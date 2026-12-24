@@ -308,6 +308,45 @@ impl NativeSession{
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
         if studio{config["artworkHead"]=json!(label);}
         if q["mode"]=="inspect"{return Ok(config)}
+        if q["mode"]=="artworkPreferenceObservation"{
+            if !studio||artwork.is_some()||correction||q["width"]!=json!(w)||q["height"]!=json!(h){
+                return Err("E_SCOPE: exact acquired Artwork encoder observation".into());
+            }
+            let n=w*h;
+            let workspace=(n as u64).checked_mul(channels as u64*40+16).and_then(|v|v.checked_add(1<<20))
+                .ok_or("E_LIMIT: Artwork preference observation")?;
+            if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Artwork preference pixels".into());}
+            let _held=self.reserve_external(workspace)?;
+            let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
+            let sha=format!("{:x}",Sha256::digest(&rgba));
+            let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+            let mut answer=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":{"shape":[1,channels,h,w],"values":values}}}),b,cancel.clone())?;
+            self.check_output_retention(&answer["dependencies"],"export",&cancel)?;
+            if answer["namespace"]!=self.source.namespace()||answer["revision"]!=self.source.revision(){return Err("E_STALE: Artwork preference producer".into());}
+            let latent=answer["result"]["outputs"]["latent"].take();
+            if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired Artwork preference latent".into());}
+            let raw=latent["values"].as_array().filter(|v|v.len()==lc*lh*lw).ok_or("E_SHAPE: learned Artwork preference features")?;
+            // Actual signed encoder representation pooled deterministically
+            // rather than treating generic saturation/detail as artistic
+            // taste. Keep channel statistics and spatial energy separate.
+            // No score or preference label is manufactured here.
+            let groups=lc.min(32);let mut sums=vec![0.;groups];let mut squares=vec![0.;groups];let mut counts=vec![0u64;groups];
+            let mut spatial=[0f64;16];let mut spatial_n=[0u64;16];
+            for channel in 0..lc{let group=channel*groups/lc;for y in 0..lh{b.check()?;for x in 0..lw{
+                let value=sample(&raw[(channel*lh+y)*lw+x])?;
+                // Bounded monotone, signed projection is numerically stable
+                // for archives with different latent code magnitude.
+                let v=value/(1.+value.abs());sums[group]+=v;squares[group]+=v*v;counts[group]+=1;
+                let cell=(y*4/lh)*4+x*4/lw;spatial[cell]+=v*v;spatial_n[cell]+=1;
+            }}}
+            b.charge((raw.len()as u64).checked_mul(24).ok_or("E_LIMIT: Artwork preference feature work")?,0)?;
+            let mut features=Vec::with_capacity(groups*2+16);
+            for i in 0..groups{let mean=sums[i]/counts[i]as f64;features.push(mean);features.push(libm::sqrt((squares[i]/counts[i]as f64-mean*mean).max(0.)));}
+            for i in 0..16{features.push(if spatial_n[i]==0{0.}else{libm::sqrt(spatial[i]/spatial_n[i]as f64)});}
+            let result=json!({"schema":"asterion.artwork-learned-preference-features/1","revision":self.source.revision(),"artworkHead":label,
+                "projectionRgbaSha256":sha,"nativeLatentShape":[1,lc,lh,lw],"features":features,"artisticAcceptance":"unreviewed"});
+            b.output(&result)?;return Ok(result)
+        }
         if q["mode"]=="artworkSubjectReconciliation"{
             if !studio||artwork.is_some()||correction{return Err("E_SCOPE: exact creative Artwork subject review".into());}
             let actual_w=axis(&q["width"],w)?;let actual_h=axis(&q["height"],h)?;

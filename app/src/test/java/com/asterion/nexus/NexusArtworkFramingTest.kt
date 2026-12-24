@@ -25,13 +25,15 @@ class NexusArtworkFramingTest {
         assertArrayEquals(expected,crop.bytes(pixels,4,6))
     }
     @Test fun oldArtworkPlansStillReopenWithoutMutatingTheirRequestIdentity(){
-        val legacy=NexusArtworkPlan(frameFit="stretch/legacy",subjectReconciliation=false).wire()
+        val legacy=NexusArtworkPlan(frameFit="stretch/legacy",subjectReconciliation=false,observeLatentPreference=false).wire()
         assertFalse(legacy.has("frameFit"))
         assertEquals("stretch/legacy",NexusArtworkJobs.plan(legacy).frameFit)
         assertFalse(NexusArtworkJobs.plan(legacy).subjectReconciliation)
+        assertFalse(NexusArtworkJobs.plan(legacy).observeLatentPreference)
         val current=NexusArtworkPlan().wire()
         assertEquals("aspect-native/1",NexusArtworkJobs.plan(current).frameFit)
         assertTrue(NexusArtworkJobs.plan(current).subjectReconciliation)
+        assertTrue(NexusArtworkJobs.plan(current).observeLatentPreference)
     }
     @Test fun noCharacterCanTradeItsIdentityForAnotherAndMissingEvidenceIsNotAGain(){
         fun review(a:Double,b:Double?=null,contrast:Double=0.1)=JSONObject()

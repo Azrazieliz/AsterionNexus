@@ -113,7 +113,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         scope.launch{
             try{
                 val result=withContext(Dispatchers.IO){
-                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat,frameFit=controlled?.plan?.frameFit?:"aspect-native/1",subjectReconciliation=controlled?.plan?.subjectReconciliation?:true)
+                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat,frameFit=controlled?.plan?.frameFit?:"aspect-native/1",subjectReconciliation=controlled?.plan?.subjectReconciliation?:true,observeLatentPreference=controlled?.plan?.observeLatentPreference?:true)
                     val pin=controlled?.producer?:NexusOrdinaryVisualEdition.open(app,"E01",signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
                     NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled)
@@ -161,6 +161,10 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     Text("Artistic preference",style=MaterialTheme.typography.titleMedium)
                     val learned by produceState("Checking rated works",automatic){value=withContext(Dispatchers.IO){NexusArtworkPreference.summary(app)}}
                     Text(learned,style=MaterialTheme.typography.bodyMedium)
+                    val collection by produceState<String?>(null,automatic){
+                        while(true){value=withContext(Dispatchers.IO){NexusArtworkPreference.collectionStatus(app)};delay(1500)}
+                    }
+                    collection?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                     Button(onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E01",project))}){Text("Training and improvement")}
                 }
             }

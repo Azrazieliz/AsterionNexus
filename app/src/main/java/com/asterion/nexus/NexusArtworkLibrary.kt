@@ -308,6 +308,16 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     NexusArtworkLearning.update(c,if(id!=null)"Preparing verified Library originals" else "Waiting for an image population")
                 }
             }
+            // The complete native optimizer remains first priority. Use a
+            // quiet charging activation to learn the owner's actual rated
+            // construction originals when no full job is competing.
+            if(!NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")=="E01"&&it.optString("state") in setOf("queued","running","waiting")}){
+                runCatching{NexusArtworkLibraryPreferenceCollector.advance(c,source,signal)}.onFailure{error->
+                    signal.throwIfCanceled()
+                    NexusArtworkPreference.collectionStatus(c,"Rated Library study waiting: "+(error.message?:"native observation unavailable"))
+                }
+                signal.throwIfCanceled()
+            }
             Result.success()
         }catch(e:Exception){
             if(isStopped)Result.failure()else{

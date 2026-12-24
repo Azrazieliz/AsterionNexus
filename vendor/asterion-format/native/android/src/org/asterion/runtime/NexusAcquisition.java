@@ -250,6 +250,34 @@ public final class NexusAcquisition {
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: immutable embedded verified snapshot",e);}
     }
 
+    /** E01's optional owner-preference observer may reopen only an exact
+     * construction member with retained explicit learning/retention rights.
+     * Browsing alone is not training authority; independent evaluation
+     * populations and deferred originals cannot enter this observation. */
+    public static NexusCorpusClient.Original openArtworkPreferenceOriginal(NexusCorpusClient client,NexusCorpusStore store,
+            String inventory,String snapshotId,long ordinal,CancellationSignal signal)throws IOException{
+        try{
+            JSONObject admission=store.requireObservedAdmission(client,inventory,snapshotId);
+            JSONObject partition=admission.getJSONObject("artworkPartition");
+            NexusCorpusClient.require("construction".equals(partition.getString("role"))&&ordinal>=0&&ordinal<admission.getLong("count"),
+                "E_PERMISSION: owner-preference original must be an admitted Artwork construction member");
+            JSONArray selected=store.selectedAssets(inventory,snapshotId,ordinal,1);
+            NexusCorpusClient.require(selected.length()==1,"E_INTEGRITY: exact Artwork preference member");
+            JSONObject asset=selected.getJSONObject(0),rights=asset.optJSONObject("memoryRights");
+            NexusCorpusClient.require(rights!=null&&Boolean.TRUE.equals(rights.opt("remember"))&&Boolean.TRUE.equals(rights.opt("learn"))&&
+                !rights.optString("rightsReceipt").isEmpty(),"E_PERMISSION: owner preference learning/retention is not granted for this original");
+            JSONObject match=store.reconcileObservedOriginal(inventory,asset.getString("assetId"),snapshotId);
+            JSONObject verified=match.getJSONObject("verifiedAsset"),pin=store.snapshot(snapshotId);
+            for(String key:new String[]{"assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime"})
+                NexusCorpusClient.require(asset.get(key).equals(verified.get(key)),"E_STALE: Artwork preference source changed");
+            if(needsReadLeaseRenewal(pin,System.currentTimeMillis())){pin=client.renew(pin);store.retain(pin);}
+            if(signal!=null)signal.throwIfCanceled();
+            if("terabox".equals(asset.getJSONObject("metadata").getString("sourceKind")))
+                return client.observedCloudOriginal(pin,asset,observedCloudBinding(inventory,asset,match),signal);
+            return client.original(pin,asset,"library_read",signal);
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: exact Artwork preference original",e);}
+    }
+
     /** Capture an independently verified observed original into a private
      * native input of the already-bound session. The original is not copied by
      * Nexus, and must be released after this operation's native consumption. */

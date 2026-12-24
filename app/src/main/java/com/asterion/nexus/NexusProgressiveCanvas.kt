@@ -350,6 +350,13 @@ internal object NexusProgressiveCanvas {
         }
     }
 
+    /** Decode a separately verified original into disposable straight RGBA
+     * for the same acquired Artwork encoder observation as a new result. */
+    fun decodeArtworkOriginal(source:File,raw:File,width:Int,height:Int,signal:CancellationSignal){
+        original(source,Layer(raw,width,height,true),signal)
+        require(raw.length()==NexusCanvasCapacity.pixels(width,height)*4)
+    }
+
     fun texture(source:File,destination:File,width:Int,height:Int,signal:CancellationSignal,limit:Long=NexusCanvasCapacity.encoded(width,height)){
         val raw=File(checkNotNull(destination.parentFile),"texture.rgba")
         val layer=Layer(raw,width,height)
@@ -597,6 +604,29 @@ internal object NexusProgressiveCanvas {
                         }
                         return answer
                     }
+                    fun preferenceObservation(layer:Layer,audit:JSONObject):JSONObject{
+                        if(artwork?.observeLatentPreference!=true||audit.has("latentPreference"))return audit
+                        signal.throwIfCanceled()
+                        val projection=NexusArtworkFeatureProjection.project(layer.file,layer.w,layer.h,tw,th,signal)
+                        val q=request("artworkPreferenceObservation").put("width",tw).put("height",th).put("rgba",NexusArtworkFeatureProjection.wire(projection))
+                        val encoded=q.toString()
+                        if(encoded.toByteArray(Charsets.UTF_8).size.toLong()>JNI_REQUEST_BYTES)return audit.put("latentPreferenceStatus","transport-capacity")
+                        try{
+                            val actual=JSONObject(native.request(encoded))
+                            NexusArtworkFeatureProjection.verify(actual,projection,pin.revision,spec.getString("artworkHead"),tw,th,audit.getString("rgbaSha256"))
+                            audit.put("latentPreference",actual)
+                        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                        catch(e:Exception){
+                            signal.throwIfCanceled();val message=e.message.orEmpty()
+                            if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_UNAVAILABLE")||message.contains("E_PENDING")))throw e
+                            audit.put("latentPreferenceStatus","unavailable")
+                        }
+                        return audit
+                    }
+                    fun auditArtwork(layer:Layer,forRanking:Boolean):JSONObject{
+                        val result=NexusArtworkAudit.inspect(layer.file,layer.w,layer.h,tw,th,signal)
+                        return if(forRanking&&NexusArtworkPreference.wantsLatent(artwork?.preference,pin.revision,spec.optString("artworkHead")))preferenceObservation(layer,result) else result
+                    }
                     var layoutSeed=record.getString("seed")
                     var anchor:JSONObject?=null
                     var currentPhase:NexusArtworkPlan.Phase?=if(artwork!=null)NexusArtworkPlan.Phase.FOUNDATION else null
@@ -824,7 +854,7 @@ internal object NexusProgressiveCanvas {
                                         generate(journal,"refine",width,height,x,y,data)
                                     }
                                     val measured=observe(trial,parentObservation)
-                                    val audit=NexusArtworkAudit.inspect(trial.file,width,height,tw,th,signal)
+                                    val audit=auditArtwork(trial,true)
                                     val trialSha=audit.getString("rgbaSha256")
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured)))
@@ -852,7 +882,7 @@ internal object NexusProgressiveCanvas {
                                     .put("winnerSeed",if(use)bestSeed else JSONObject.NULL).put("winnerRasterSha256",rasterDigest(layer,signal)))
                             }
                             // Keep the genuine five-phase raw result independently reopenable.
-                            val rawAudit=NexusArtworkAudit.inspect(layer.file,width,height,tw,th,signal)
+                            val rawAudit=auditArtwork(layer,false)
                             val rawWinner=File(dir,"artwork-raw-winner.png")
                             val rawSha=png(layer,rawWinner,signal,NexusCanvasCapacity.encoded(width,height))
                             record.put("artworkRawWinner",JSONObject().put("sha256",rawSha).put("bytes",rawWinner.length())
@@ -866,15 +896,15 @@ internal object NexusProgressiveCanvas {
                                 generate(journal,"refine",width,height,x,y,data)
                             }
                             val refined=observe(enhanced,rawObservation)
-                            val enhancedAudit=NexusArtworkAudit.inspect(enhanced.file,width,height,tw,th,signal)
+                            val enhancedAudit=auditArtwork(enhanced,false)
                             val accepted=artwork.defects(refined).isEmpty()&&
                                 NexusSceneGoals.changes(rawObservation,refined).getJSONArray("losses").length()==0&&
                                 !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,refined,rawObservation)&&
                                 (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,rawObservation,refined)||NexusArtworkAudit.preferable(rawAudit,enhancedAudit))
                             record.put("artworkEnhancement",JSONObject().put("rawSha256",rawSha).put("observation",refined)
                                 .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted))
-                            record.put("artworkFullRaster",if(accepted)enhancedAudit else rawAudit)
                             if(accepted){layer=enhanced;observation=refined}else enhanced.file.delete()
+                            record.put("artworkFullRaster",preferenceObservation(layer,if(accepted)enhancedAudit else rawAudit))
                             record.put("artworkPhases",artworkPhases).put("artisticAcceptance","unreviewed")
                             val defects=artwork.defects(observation)
                             require(defects.isEmpty()){defects.joinToString("; ")}
