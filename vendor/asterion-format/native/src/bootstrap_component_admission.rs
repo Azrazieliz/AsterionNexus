@@ -294,6 +294,7 @@ struct Model<'a> {
     profile: &'a str,
     recognition_2d: bool,
     spec: &'a Value,
+    image_profile: &'a Value,
     spec_digest: String,
     names: BTreeMap<&'a str, &'a str>, // actual canonical slot -> native wire key
     shapes: &'a Value,
@@ -378,6 +379,7 @@ impl<'a> Model<'a> {
             profile,
             recognition_2d,
             spec,
+            image_profile:&src["imageProfile"],
             spec_digest,
             names,
             shapes,
@@ -1350,6 +1352,7 @@ mod tests {
             profile: "E08",
             recognition_2d: false,
             spec: &Value::Null,
+            image_profile: &Value::Null,
             spec_digest: String::new(),
             names: BTreeMap::new(),
             shapes: &Value::Null,

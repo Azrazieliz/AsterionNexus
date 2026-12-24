@@ -37,6 +37,26 @@ class ImageBootstrapTest(TestCase):
         for slot in template['architecture']['parameters'].values():
             self.assertEqual(set(slot), {'dtype', 'trainable', 'shape', 'initializer'})
 
+    def test_explicit_artwork_production_extent_and_actual_gradient_curriculum(self):
+        from math import prod
+        spec = Architecture('E01', width=256, depth=8, heads=8, codec_widths=(64,128,256),
+                            input_channels=4, latent_channels=16, context_width=128,
+                            vocabulary=4096, window=64, memory_slots=32)
+        profile=dict(id='production-scale-architecture-check',extent=[384,384],context_capacity=48,
+                     token_capacity=256,construction=dict(nodes=32,label_tokens=64),steps=24,maximum_steps=64,
+                     architectureLimits=dict(maximum_nodes=15000,maximum_parameters=12000,
+                                             maximum_tensor_elements=64<<20,maximum_total_elements=512<<20),
+                     artworkGradientCurriculum=[dict(distance=2,weight=.25),dict(distance=8,weight=.15)])
+        proposal=image_proposal(spec,profile,self.assets,**{**self.args,'steps':1000,'maximum_sample_bytes':32<<20})
+        actual=proposal['architecture']; self.assertEqual(actual['limits'],profile['architectureLimits'])
+        self.assertGreater(sum(prod(row['shape']) for row in actual['parameters'].values()),40_000_000)
+        self.assertEqual(len(verify_image_proposal(proposal,approval_binding=self.args['approval_binding'])),8)
+        extra=proposal['acquisition']['stages'][0]['objectives'][-2:]
+        self.assertEqual([o['distance'] for o in extra],[2,8])
+        self.assertTrue(all(o['kind']=='spatial_gradient' and o['target']=='media' for o in extra))
+        tampered=deepcopy(proposal);tampered['acquisition']['stages'][0]['objectives'][-1]['distance']=4
+        with self.assertRaises(OwnedFault):verify_image_proposal(tampered,approval_binding=self.args['approval_binding'])
+
     def test_production_shape_catalog_and_both_heun_fields_match(self):
         heads = verify_image_proposal(json.loads(canonical(self.proposal)),
                                           approval_binding=self.args['approval_binding'])

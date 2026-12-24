@@ -4,7 +4,9 @@
 use super::{json, numbers, positive, text, Budget, Graph, Model, Path, Result, Value};
 use std::collections::BTreeMap;
 
-fn observed(stage: &Value, name: &str) -> Result<()> {
+#[cfg(test)]
+fn observed(stage:&Value,name:&str)->Result<()>{ observed_with_curriculum(stage,name,&Value::Null) }
+fn observed_with_curriculum(stage: &Value, name: &str, profile:&Value) -> Result<()> {
     if text(stage, "graph")? != name {
         return Err("E_MODEL: changed visual role binding".into());
     }
@@ -38,7 +40,25 @@ fn observed(stage: &Value, name: &str) -> Result<()> {
     let losses = stage["objectives"]
         .as_array()
         .ok_or("E_MODEL: missing visual objectives")?;
-    if losses.len() != expected.len()
+    let gradient=if name=="codec"{profile.get("artworkGradientCurriculum")}else{None};
+    let mut additional=0usize;
+    if let Some(selected)=gradient{
+        let rows=selected.as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: actual Artwork spatial curriculum")?;
+        let extent=profile["extent"].as_array().filter(|v|v.len()==2).ok_or("E_MODEL: Artwork gradient raster")?;
+        let maximum=extent.iter().map(|v|v.as_u64().unwrap_or(0)).max().unwrap_or(0);
+        let mut previous=0u64;
+        for row in rows{
+            let distance=row["distance"].as_u64().filter(|d|*d>previous&&*d<maximum).ok_or("E_MODEL: Artwork gradient distance")?;
+            let weight=row["weight"].as_f64().filter(|x|x.is_finite()&&*x>0.).ok_or("E_MODEL: Artwork gradient weight")?;
+            if row.as_object().is_none_or(|m|m.len()!=2)||losses.iter().filter(|o|o["kind"]=="spatial_gradient"&&o["output"]=="reconstruction"&&
+                o["target"]=="/media"&&o["validity"].is_null()&&o["distance"].as_u64()==Some(distance)&&o["weight"].as_f64()==Some(weight)).count()!=1{
+                return Err("E_EVIDENCE: spatial gradient not bound to the exact observed artwork reconstruction".into());
+            }
+            previous=distance;
+        }
+        additional=rows.len();
+    }
+    if losses.len() != expected.len()+additional
         || !expected.iter().all(|&(kind, out, target, valid)| {
             losses.iter().any(|o| {
                 o["kind"] == kind
@@ -200,6 +220,10 @@ fn production_windows(profile: &str, selected: &Value) -> Result<()> {
 pub(super) fn profile(arch: &Value, m: &Model<'_>, b: &mut Budget<'_>) -> Result<()> {
     let selected = &arch["source"]["imageProfile"];
     production_windows(m.profile, selected)?;
+    if let Some(limits)=selected.get("architectureLimits"){
+        if m.profile!="E01"||limits!=&arch["limits"]{return Err("E_MODEL: signed Artwork resource selection differs from the native graph grant".into());}
+    }
+    if m.profile!="E01"&&selected.get("artworkGradientCurriculum").is_some(){return Err("E_SCOPE: Artwork gradient curriculum belongs to E01".into());}
     let [h, w]: [u64; 2] = numbers(&selected["extent"])?
         .try_into()
         .map_err(|_| "E_MODEL: NCHW grid")?;
@@ -280,8 +304,8 @@ pub(super) fn profile(arch: &Value, m: &Model<'_>, b: &mut Budget<'_>) -> Result
 
 impl Graph<'_, '_> {
     pub(super) fn image(&self, name: &str, p: &Path<'_>, b: &mut Budget<'_>) -> Result<()> {
-        observed(self.stage, name)?;
         let m = self.model;
+        observed_with_curriculum(self.stage,name,if m.profile=="E01"{m.image_profile}else{&Value::Null})?;
         if name == "codec" {
             return decoded_neighbours(self.program, &p.shape, b);
         }
@@ -340,6 +364,18 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
 
+    #[test]
+    fn artwork_spatial_curriculum_binds_exact_oriented_reconstruction()->Result<()>{
+        let profile=json!({"extent":[384,384],"artworkGradientCurriculum":[{"distance":2,"weight":0.25},{"distance":8,"weight":0.15}]});
+        let mut stage=json!({"graph":"codec","inputs":{"media":"/media"},"objectives":[
+            {"kind":"l1","output":"reconstruction","target":"/media"},{"kind":"l1","output":"row_delta","target":"/row_delta"},
+            {"kind":"l1","output":"column_delta","target":"/column_delta"},
+            {"kind":"spatial_gradient","output":"reconstruction","target":"/media","distance":2,"weight":0.25},
+            {"kind":"spatial_gradient","output":"reconstruction","target":"/media","distance":8,"weight":0.15}]});
+        observed_with_curriculum(&stage,"codec",&profile)?;
+        stage["objectives"][4]["target"]=json!("/row_delta");assert!(observed_with_curriculum(&stage,"codec",&profile).is_err());
+        Ok(())
+    }
     #[test]
     fn projected_windows_fit_a_brief_and_complete_answer() -> Result<()> {
         let minimum = json!({"originalProjection":"asterion.initial-image-originals/1",

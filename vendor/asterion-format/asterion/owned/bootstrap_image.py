@@ -31,11 +31,45 @@ def _require(ok, message):
         raise OwnedFault('invalid_image_bootstrap', message)
 
 
+def _limits(profile, expected):
+    # The historical initial fixture keeps its exact reproducible envelope.
+    # A production E01 proposal can instead carry the owner's independently
+    # admitted native graph budget; the native constructor checks it against
+    # both the actual E09 enrollment and the acquisition grant. This is not
+    # permission to exceed memory or claim unacquired weights.
+    if expected != 'E01' or 'architectureLimits' not in profile:
+        return deepcopy(_LIMITS)
+    limits = profile['architectureLimits']
+    _require(type(limits) is dict and set(limits)==set(_LIMITS) and
+             all(type(n) is int and 0<n<2**63 for n in limits.values()),
+             'E01 needs an actual independently granted architecture extent')
+    return deepcopy(limits)
+
+
+def _spatial_objectives(profile, expected):
+    if expected != 'E01' or 'artworkGradientCurriculum' not in profile:
+        return []
+    values=profile['artworkGradientCurriculum']
+    _require(type(values) is list and values, 'Select actual Artwork gradient distances and numerical weights')
+    prior=0; result=[]
+    for row in values:
+        _require(type(row) is dict and set(row)=={'distance','weight'} and type(row['distance']) is int and
+                 prior<row['distance']<max(profile['extent']) and type(row['weight']) in (int,float) and
+                 math.isfinite(row['weight']) and row['weight']>0,
+                 'Artwork gradient distances must be distinct, ordered and defined by the actual raster')
+        prior=row['distance']
+        result.append(dict(kind='spatial_gradient', output='reconstruction', target='media',
+                           distance=prior, weight=row['weight']))
+    return result
+
+
 def _inputs(spec, profile, expected):
     _require(type(spec) is Architecture and spec.profile == expected and not spec.context_width % 2,
              f'Expected the {expected} owned architecture with paired positional channels')
-    cap = _LIMITS['maximum_tensor_elements']
-    _require(spec.depth <= 100 and len(spec.codec_widths) <= 16 and
+    limits = _limits(profile, expected)
+    cap = limits['maximum_tensor_elements']
+    depth_bound = limits['maximum_nodes'] if expected=='E01' and 'architectureLimits' in profile else 100
+    _require(spec.depth <= depth_bound and len(spec.codec_widths) <= 16 and
              all(n <= cap for n in (spec.memory_slots, spec.window, spec.sample_rate, spec.region_classes,
                                      spec.landmarks, spec.instances, spec.source_audio_channels)) and
              spec.vocabulary * max(spec.width, spec.context_width) <= cap and
@@ -120,7 +154,7 @@ def _product(spec, profile, expected):
             inputs = dict(tokens=s[tokens], native=[1, count, spec.context_width], native_mask=[1, 1, 1, count])
             heads[name] = portable.lower(source, 'sequence', inputs, root=root)
     for graph in heads.values():
-        validate_graph(graph, **_LIMITS)
+        validate_graph(graph, **_limits(profile, expected))
     _require({d['owned_name'] for g in heads.values() for d in g['parameters'].values()} == set(slots),
              'The selected image slots and the ordinary production graphs disagree')
     return source, heads, s
@@ -166,6 +200,7 @@ def _template(spec, resource_profile, expected):
         start[axis] = 1
         outputs[key] = b.binary('sub', b.slice(raster, start, shape), b.slice(raster, [0] * 4, shape))
         losses.append(dict(kind='l1', output=key, target=key, weight=1))
+    losses.extend(_spatial_objectives(resource_profile, expected))
     finish('codec', b, 'codec', outputs, losses)
 
     def field(name, typed=False):
@@ -249,6 +284,9 @@ def _template(spec, resource_profile, expected):
         _require(type(frame) is str and frame.strip() and len(frame.encode()) <= 256, 'A drawing frame is required')
         selected['drawingFrame'] = frame
     selected['adjacentDifferences'] = 'asterion.nchw-adjacent-differences/1'
+    if expected=='E01':
+        if 'architectureLimits' in resource_profile: selected['architectureLimits']=_limits(resource_profile, expected)
+        if 'artworkGradientCurriculum' in resource_profile: selected['artworkGradientCurriculum']=deepcopy(resource_profile['artworkGradientCurriculum'])
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
     if expected == 'E02':
         selected['inverse'] = dict(maximumViews=shapes['reference_valid'][1], tokenCapacity=shapes['inverse_tokens'][1])
@@ -275,7 +313,7 @@ def _template(spec, resource_profile, expected):
                    ownedArchitecture=spec.record(), acquisitionComponents=components,
                    parameterNames={k: k.removeprefix('parameter/') for k in table})
     arch = GraphArchitecture(expected, graphs, table, {k: boundary(expected, k, g) for k, g in graphs.items()},
-                             lineage, _LIMITS)
+                             lineage, _limits(resource_profile, expected))
     result = dict(architecture=arch.record(), stages=stages)
     _require(len(canonical(result)) < 1 << 20, 'The image topology cannot fit its signed request')
     return result
@@ -303,7 +341,7 @@ def _proposal(expected, spec, resource_profile, owned_assets, *, approval_bindin
     roles = 5 if expected == 'E01' else 6
     _require(type(steps) is int and roles <= steps <= 10_000_000 and type(seed) is int and 0 <= seed < 2**64
              and type(checkpoint_every) is int and 1 <= checkpoint_every <= 64
-             and type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= 1 << 20,
+             and type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes < (2**63 if expected=="E01" and "architectureLimits" in resource_profile else (1<<20)+1),
              'Every image role must be visited within its actual acquisition grant')
     _require(all(type(x) in (float, int) and math.isfinite(x) for x in (learning_rate, gradient_clip, weight_decay))
              and 1e-10 <= learning_rate <= 1 and 0 <= weight_decay <= 1 and learning_rate * weight_decay < 1
