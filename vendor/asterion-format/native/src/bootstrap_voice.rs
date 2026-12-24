@@ -9,6 +9,8 @@ mod graphs;
 mod observation;
 #[path = "bootstrap_voice_events.rs"]
 mod events;
+#[path = "bootstrap_voice_observer.rs"]
+mod observer;
 
 // Curriculum, required study competency and its actual recovered mechanism.
 const ROLES: [(&str, &str, &[&str]); 9] = [
@@ -144,6 +146,11 @@ fn heads(
                     ),
                 )
             }
+            "speech-transcription" => (
+                observer::decoder(graph,src,tokenizer)?,
+                "sequence.decode",
+                boundary(&["context_tensor","context_mask"],&["complete","values","decode_policy","bounded_search"]),
+            ),
             "flow" | "flow-source" => {
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                     "owned_architecture":graph["owned_architecture"],"integration":{"state":"state","time":"time","timeShape":[1],
@@ -271,6 +278,14 @@ fn window(
     ] {
         closure.push(json!({"table":"mechanisms","id":refs[k]}));
     }
+    let mut observed_contract=contract("e06","observe/blind-voice-window",&["media","validFrames"],
+        &["complete","candidates","sampleRate","validFrames","claimsIndependentAcceptance"]);
+    observed_contract["outputs"]["candidates"]["semantic_id"]=json!("asterion:speech/acoustically-observed-window-hypotheses");
+    observed_contract["inputs"]["media"]["shape"]=json!([1,spec["input_channels"],samples]);
+    let _observed=em.mechanism("observe/blind-voice-window",observer::program(src,&refs,namespace)?,
+        "native.program",observed_contract,true,b)?;
+    let roots=em.exports["observe/blind-voice-window"]["closureRoots"].as_array_mut().ok_or("E_MODEL: acquired Voice observation dependencies")?;
+    for k in ["speech-context","speech-transcription"]{roots.push(json!({"table":"mechanisms","id":refs[k]}));}
     let vocal_events=events::recover(src,b)?;
     let production=em.object("production","owned:production-interface",json!({
         "title":"Voice","actions":{"produce":{"operation":"produce/voice","mode":"creative"}},

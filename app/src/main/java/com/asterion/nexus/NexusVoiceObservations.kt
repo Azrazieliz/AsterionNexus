@@ -38,6 +38,108 @@ internal object NexusVoiceObservations {
             operations.singleOrNull()?.let{Observer(pin,it)}
         }}catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}catch(_:LinkageError){null}
     }
+    /** New bootstrap editions own the acquired transcript decoder directly.
+     * Only the compatible 48 kHz mono observation topology is selected here;
+     * an older edition remains usable through its original resource route. */
+    internal fun suitableWindow(contract:JSONObject):Boolean{
+        val inputs=contract.optJSONObject("inputs")?:return false
+        val out=contract.optJSONObject("outputs")?.optJSONObject("candidates")?:return false
+        return inputs.has("validFrames")&&inputs.optJSONObject("media")?.optJSONArray("shape")?.toString()=="[1,1,48000]"&&
+            out.optString("semantic_id")=="asterion:speech/acoustically-observed-window-hypotheses"
+    }
+    fun retainedWindow(c:Context,signal:CancellationSignal):Observer?{
+        val pin=try{NexusControlAssetWork.general(c,"E06")}catch(e:OperationCanceledException){throw e}catch(_:Exception){return null}
+        return try{
+            NexusVisualKnowledge.read(c,pin,signal){native->
+                val kept=NexusIntegratedExecutables.retained(c,pin);require(!kept.candidate)
+                fun q(op:String)=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
+                val manifest=JSONObject(native.request(q("manifestMetadata").put("manifestChunk",kept.manifest).toString()))
+                require(manifest.getBoolean("complete")&&manifest.getString("namespace")==pin.namespace&&manifest.getString("revision")==pin.revision&&
+                    manifest.getString("manifestChunk")==kept.manifest&&manifest.getString("profile")=="E06")
+                val op="observe/blind-voice-window"
+                val exported=manifest.getJSONObject("exports").optJSONObject(op)?:return@read null
+                val id=exported.getString("object")
+                val answer=JSONObject(native.request(q("get").put("kind","mechanisms").put("id",id).put("limit",1).toString()))
+                require(answer.getBoolean("complete"));val rows=answer.getJSONArray("records");require(rows.length()==1)
+                val row=rows.getJSONObject(0);require(row.getString("id")==id)
+                if(suitableWindow(row.getJSONObject("payload").getJSONObject("contract")))Observer(pin,op)else null
+            }
+        }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}catch(_:LinkageError){null}
+    }
+    internal fun observedWindow(answer:JSONObject,frames:Int):JSONObject{
+        require(frames in 1..48000&&answer.getInt("sampleRate")==48000&&answer.getInt("validFrames")==frames&&
+            !answer.getBoolean("claimsIndependentAcceptance"))
+        val proposals=answer.getJSONArray("candidates")
+        require(proposals.length()<=4)
+        val valid=mutableListOf<JSONObject>()
+        for(i in 0 until proposals.length()){
+            val candidate=proposals.getJSONObject(i).optJSONObject("value")?:continue
+            val accepted=runCatching{
+                val text=candidate.getString("text");require(text.isNotBlank()&&candidate.getString("language").isNotBlank())
+                require(candidate.getDouble("uncertainty") in 0.0..1.0)
+                val length=text.codePointCount(0,text.length);val support=BooleanArray(length)
+                val events=candidate.getJSONArray("events");require(events.length()>0)
+                var last=0L
+                for(j in 0 until events.length()){
+                    val row=events.getJSONObject(j)
+                    val from=p.integer(row,"startSample",last,frames.toLong()-1);val to=p.integer(row,"endSample",from+1,frames.toLong())
+                    val first=p.integer(row,"startCharacter",0,length.toLong()).toInt();val end=p.integer(row,"endCharacter",first.toLong(),length.toLong()).toInt()
+                    require(row.getDouble("uncertainty") in 0.0..1.0&&to>from)
+                    when(row.getString("kind")){
+                        "speech","singing"->{require(first<end);for(k in first until end)support[k]=true}
+                        "music","noise","silence","unknown"->require(first==end)
+                        else->error("Unknown observed acoustic event")
+                    }
+                    last=from
+                }
+                var at=0;var ordinal=0
+                while(at<text.length){val code=text.codePointAt(at);require(Character.isWhitespace(code)||support[ordinal]);ordinal++;at+=Character.charCount(code)}
+                p.copy(candidate)
+            }.getOrNull()
+            if(accepted!=null&&valid.none{p.same(it,accepted)})valid.add(accepted)
+        }
+        val complete=answer.getBoolean("complete")
+        return JSONObject().put("state",if(complete&&valid.size==1)"unambiguous-fit-hypothesis" else if(valid.size>1)"ambiguous" else "unresolved")
+            .put("alternatives",org.json.JSONArray(valid)).put("completeFrontier",complete).put("independentTruth",false)
+    }
+    fun observeWindow(c:Context,observer:Observer?,projection:JSONObject,start:Long,frames:Int,
+                      read:(Long)->Float,signal:CancellationSignal,current:()->Unit):State{
+        if(observer==null)return State.NO_OBSERVER
+        require(start>=0&&frames in 1..48000&&start+frames<=projection.getLong("observedFrames")&&projection.getInt("observedRate")==48000)
+        val pin=observer.pin
+        val identity=JSONObject().put("schema","nexus.voice-window-observation/1").put("source",p.copy(projection))
+            .put("startFrame",start).put("endFrame",start+frames).put("producer",pin.sha).put("revision",pin.revision)
+        val key=p.digest(identity);val dest=File(root(c),"$key.json");require(dest.canonicalFile==dest)
+        val journal=AtomicFile(dest)
+        if(dest.exists()||File(dest.path+".bak").exists()){
+            val saved=journal.openRead().use{stream->require(stream.channel.size() in 1..8L*1024*1024);JSONObject(stream.readBytes().toString(Charsets.UTF_8))}
+            require(p.same(saved.getJSONObject("identity"),identity)&&saved.getString("digest")==p.digest(saved.getJSONObject("observation")))
+            current();return State.RETAINED
+        }
+        return try{
+            current()
+            val values=org.json.JSONArray()
+            for(i in 0 until 48000){
+                if(i%1024==0)signal.throwIfCanceled()
+                // Explicit internal conditioning padding is masked by the
+                // actual observed frame count; no padding becomes evidence.
+                val v=if(i<frames)read(start+i)else 0f
+                require(v.isFinite()&&v in -1f..1f);values.put(v)
+            }
+            val media=JSONObject().put("shape",org.json.JSONArray(listOf(1,1,48000))).put("values",values)
+            val obs=NexusVisualKnowledge.read(c,pin,signal){native->
+                val reply=JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",observer.operation)
+                    .put("revision",pin.revision).put("inputs",JSONObject().put("media",media).put("validFrames",frames)).toString()))
+                require(reply.getString("namespace")==pin.namespace&&reply.getString("revision")==pin.revision)
+                observedWindow(reply.getJSONObject("result"),frames)
+            }
+            current()
+            val row=JSONObject().put("identity",identity).put("observation",obs).put("digest",p.digest(obs)).put("status","fit-side-hypothesis")
+            val wire=p.utf8(row.toString());require(wire.size<=8*1024*1024)
+            val out=journal.startWrite();try{out.write(wire);out.fd.sync();current();journal.finishWrite(out)}catch(e:Exception){journal.failWrite(out);throw e}
+            State.OBSERVED
+        }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();State.UNAVAILABLE}catch(_:LinkageError){State.UNAVAILABLE}
+    }
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-observations").also{
         require(it.canonicalFile==it.absoluteFile&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }

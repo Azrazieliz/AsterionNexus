@@ -97,8 +97,17 @@ internal object NexusVoiceAcousticInput {
                     }
                     return (sum/layout.channels).toFloat()
                 }
-                course.voiceObserved(sha,frames,projection,count,signal::throwIfCanceled,
-                    {index->project(index,layout.frames,layout.rate,::observed)},emit)
+                val input:(Long)->Float={index->project(index,layout.frames,layout.rate,::observed)}
+                course.voiceObserved(sha,frames,projection,count,signal::throwIfCanceled,input,emit)
+                val observer=NexusVoiceObservations.retainedWindow(c,signal)
+                if(observer!=null){
+                    val valid=minOf(48000L,frames).toInt()
+                    val begin=if(frames<=valid)0L else{
+                        val choice=NexusVoiceWindowSelection.choose(258L,frames-514L,256,1,0,signal::throwIfCanceled,input)
+                        (choice.split-valid/2).coerceIn(0L,frames-valid)
+                    }
+                    NexusVoiceObservations.observeWindow(c,observer,projection,begin,valid,input,signal,current)
+                }
             }
             current();require(NexusOriginalStore.matches(original,bytes,sha){signal.throwIfCanceled()})
         }finally{temporary?.delete()}
