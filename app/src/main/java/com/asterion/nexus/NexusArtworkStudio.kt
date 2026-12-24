@@ -113,7 +113,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         scope.launch{
             try{
                 val result=withContext(Dispatchers.IO){
-                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat,frameFit=controlled?.plan?.frameFit?:"aspect-native/1",subjectReconciliation=controlled?.plan?.subjectReconciliation?:true,observeLatentPreference=controlled?.plan?.observeLatentPreference?:true,globalContextFusion=controlled?.plan?.globalContextFusion?:true,overlapEvidence=controlled?.plan?.overlapEvidence?:true,textureCodecAlternative=controlled?.plan?.textureCodecAlternative?:true)
+                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat,frameFit=controlled?.plan?.frameFit?:"aspect-native/1",subjectReconciliation=controlled?.plan?.subjectReconciliation?:true,observeLatentPreference=controlled?.plan?.observeLatentPreference?:true,globalContextFusion=controlled?.plan?.globalContextFusion?:true,overlapEvidence=controlled?.plan?.overlapEvidence?:true,textureCodecAlternative=controlled?.plan?.textureCodecAlternative?:true,sharedFoundationLattice=controlled?.plan?.sharedFoundationLattice?:true)
                     val pin=controlled?.producer?:NexusOrdinaryVisualEdition.open(app,"E01",signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
                     NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled)

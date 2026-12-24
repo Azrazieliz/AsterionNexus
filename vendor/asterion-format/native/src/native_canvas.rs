@@ -74,6 +74,32 @@ pub(super) fn bytes(raw:&str,n:usize)->Result<Vec<u8>>{
     if !raw.is_ascii()||raw.len()!=n*2{return Err("E_SHAPE: canvas input extent".into())}
     raw.as_bytes().chunks_exact(2).map(|v|Ok(u8::from_str_radix(std::str::from_utf8(v)?,16)?)).collect()
 }
+fn lattice_tensor(raw:&Value,lc:usize,lh:usize,lw:usize,b:&mut Budget<'_>)->Result<Value>{
+    let count=lc.checked_mul(lh).and_then(|v|v.checked_mul(lw)).ok_or("E_LIMIT: lattice state extent")?;
+    let data=bytes(raw.as_str().ok_or("E_TYPE: exact lattice f32 wire")?,count.checked_mul(4).ok_or("E_LIMIT: lattice wire")?)?;
+    b.charge(count as u64*8+1,0)?;
+    let mut values=Vec::with_capacity(count);
+    for chunk in data.chunks_exact(4){
+        let v=f32::from_le_bytes(chunk.try_into()?);
+        if !v.is_finite(){return Err("E_NUMERIC: lattice state must remain finite".into());}
+        values.push(v);
+    }
+    Ok(json!({"shape":[1,lc,lh,lw],"values":values}))
+}
+fn lattice_wire(tensor:&Value,lc:usize,lh:usize,lw:usize,b:&mut Budget<'_>)->Result<String>{
+    let count=lc*lh*lw;
+    if tensor["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired lattice velocity".into());}
+    let values=tensor["values"].as_array().filter(|v|v.len()==count).ok_or("E_SHAPE: lattice velocity samples")?;
+    b.charge(count as u64*8+1,0)?;
+    let mut out=String::with_capacity(count*8);let hex=b"0123456789abcdef";
+    for row in values{
+        let v=sample(row)? as f32;
+        if !v.is_finite(){return Err("E_NUMERIC: non-finite lattice velocity".into());}
+        for v in v.to_le_bytes(){out.push(hex[(v>>4)as usize]as char);out.push(hex[(v&15)as usize]as char);}
+    }
+    Ok(out)
+}
+
 pub(super) fn gaussian(seed:&Sha256,c:usize,x:usize,y:usize)->f64{
     let mut hash=seed.clone();
     for v in [c,x,y]{hash.update((v as u64).to_le_bytes())}
@@ -349,7 +375,13 @@ impl NativeSession{
                 "fixedBytes":scene_review::FIXED_BYTES,"sceneBytesPerPixel":scene_review::SCENE_PIXEL_BYTES,
                 "sceneBytesPerItem":scene_review::SCENE_ITEM_BYTES,"rasterBytesPerPixel":scene_review::RASTER_PIXEL_BYTES,
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
-        if studio{config["artworkHead"]=json!(label);if texture_available{config["artworkTextureCodec"]=json!(true);}}
+        if studio{
+            config["artworkHead"]=json!(label);
+            if texture_available{config["artworkTextureCodec"]=json!(true);}
+            if w%lw==0&&h%lh==0&&(lc as u64*lh as u64*lw as u64*8+65536)<=q["maximumWireBytes"].as_u64().unwrap_or(b.limits.output_bytes).min(b.limits.output_bytes){
+                config["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","latentChannels":lc,"pixelStride":[w/lw,h/lh]});
+            }
+        }
         if q["mode"]=="inspect"{return Ok(config)}
         if q["mode"]=="artworkPreferenceObservation"{
             if !studio||artwork.is_some()||correction||q["width"]!=json!(w)||q["height"]!=json!(h){
@@ -432,6 +464,17 @@ impl NativeSession{
         }else{(axis(&q["width"],8192)?,axis(&q["height"],8192)?)};
         let x=q["x"].as_u64().filter(|n|*n<cw as u64).ok_or("E_FRAME: window x")? as usize;
         let y=q["y"].as_u64().filter(|n|*n<ch as u64).ok_or("E_FRAME: window y")? as usize;
+        let lattice=q.get("artworkLattice");
+        let lattice_kind=if let Some(row)=lattice{
+            if !studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||
+                row["schema"]!="asterion.artwork-shared-heun/1"||w%lw!=0||h%lh!=0||x%(w/lw)!=0||y%(h/lh)!=0||
+                row["shape"]!=json!([1,lc,lh,lw]){
+                return Err("E_SCOPE: exact shared Artwork foundation lattice".into());
+            }
+            Some(row["kind"].as_str().filter(|v|matches!(*v,"velocity"|"decode")).ok_or("E_TYPE: Artwork lattice action")?)
+        }else{None};
+        let lattice_velocity=lattice_kind==Some("velocity");
+        let lattice_decode=lattice_kind==Some("decode");
         let n=w*h;
         let reserve=(n*channels*240+lc*lh*lw*192+slots*dim*192+1048576)as u64;
         let _held=self.reserve_external(reserve)?;
@@ -462,7 +505,9 @@ impl NativeSession{
             })
         }else{None};
         let mut source=None;
-        let state=if texture_requested{
+        let state=if lattice_decode{
+            lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?
+        }else if texture_requested{
             let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
             let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
             let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
@@ -543,6 +588,20 @@ impl NativeSession{
             }
             (primary,construction_pages)
         };
+        if lattice_velocity{
+            let time=q["artworkLattice"]["time"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.0).contains(v)).ok_or("E_RANGE: lattice time")? as f32;
+            let state=lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?;
+            let digest=format!("{:x}",Sha256::digest(operative::field(&q["artworkLattice"],"state")?.as_bytes()));
+            let mut controls=json!({"artworkVelocityProbe":true,"artworkContexts":construction_pages});
+            if let Some(steps)=steps{controls["steps"]=json!(steps);}
+            let mut result=call("flow",json!({"tensors":{"native":primary["native"],"native_mask":primary["native_mask"],"state":state,
+                "time":{"shape":[1],"values":[time]}},"controls":controls}),b)?;
+            if result["artworkVelocityProbe"]!=true{return Err("E_INTEGRITY: acquired flow did not return an actual velocity observation".into());}
+            let velocity=lattice_wire(&result["outputs"]["state"].take(),lc,lh,lw,b)?;
+            let answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkLattice":{"schema":"asterion.artwork-shared-heun/1",
+                "kind":"velocity","time":time,"shape":[1,lc,lh,lw],"inputWireSha256":digest,"velocity":velocity},"qualityAccepted":false});
+            b.output(&answer)?;return Ok(answer)
+        }
         let seed=bytes(operative::field(q,"seed")?,32)?;
         let mut key=Sha256::new();
         key.update(b"asterion.canvas-noise/1");key.update(seed);
@@ -711,12 +770,30 @@ impl NativeSession{
         if let Some(weight)=global_weight{answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true});}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
+        if lattice_decode{
+            answer["artworkSteps"]=json!(0);
+            answer["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","kind":"decode",
+                "inputWireSha256":format!("{:x}",Sha256::digest(operative::field(&q["artworkLattice"],"state")?.as_bytes())), "shape":[1,lc,lh,lw]});
+        }
         b.output(&answer)?;Ok(answer)
     }
 }
 
 #[cfg(test)]
 mod coverage_tests{
+    #[test]
+    fn exact_f32_lattice_wire_has_no_implicit_quantization_or_nonfinite_values()->Result<()>{
+        use std::sync::atomic::AtomicBool;
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let tensor=json!({"shape":[1,1,2,2],"values":[-0.0,1.25,-300.5,0.125]});
+        let wire=lattice_wire(&tensor,1,2,2,&mut b)?;
+        let result=lattice_tensor(&json!(wire),1,2,2,&mut b)?;
+        for i in 0..4{assert_eq!((result["values"][i].as_f64().unwrap()as f32).to_bits(),(tensor["values"][i].as_f64().unwrap()as f32).to_bits());}
+        assert!(lattice_tensor(&json!("0000c07f"),1,1,1,&mut b).is_err());
+        Ok(())
+    }
+
     use super::*;
 
     #[test]

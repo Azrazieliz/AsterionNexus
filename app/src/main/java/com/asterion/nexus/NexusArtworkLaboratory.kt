@@ -126,6 +126,9 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                             " · ${overlap.getLong("visibleOverlapContributions")} actual visible overlaps",style=MaterialTheme.typography.bodySmall)
                     }
                 }
+                native.optJSONObject("artworkFoundationFrame")?.optJSONObject("sharedLattice")?.let{lattice->
+                    Text("Shared global latent · ${lattice.getInt("completedSteps")} synchronized steps · ${lattice.getInt("decodedWindows")} learned windows",style=MaterialTheme.typography.bodySmall)
+                }
                 val enhancement=native.optJSONObject("artworkEnhancement")
                 val texture=native.optJSONObject("artworkTextureCodec")
                 if(texture?.optBoolean("selected")==true)Text("Acquired texture reconstruction selected")

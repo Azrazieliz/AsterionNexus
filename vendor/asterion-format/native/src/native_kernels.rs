@@ -585,20 +585,20 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
                 parameters.enable_artwork_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;
             }
-            let spill=if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None};
-            let output=if let Some(storage)=spill{
-                if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
-                    owned_inference::integrate_paged_artwork(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,global_source.as_ref().map(|(v,g)|(v,*g)),&mut numeric,cancelled)?
-                }else{owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?}
-            }else{
-                if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
-                let state=original.clone();
-                owned_inference::integrate(state,steps,&mut numeric,cancelled,|state,time,b|{
+            // Exact velocity observation for one global Artwork lattice
+            // stage. The caller integrates all intersecting signed field
+            // windows together; this is not a completed local flow result.
+            let velocity_probe=q["inputs"]["controls"]["artworkVelocityProbe"]==true;
+            if velocity_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1))||
+                inputs.contains_key("source")||global_source.is_some()){
+                return Err("E_SCOPE: shared foundation velocity requires the signed unconditional Artwork field".into());
+            }
+            let calculate=|state:&Tensor,time:f32,b:&mut owned_inference::Budget|->Result<Tensor>{
                 let scratch=input_bytes.checked_add(state.bytes()?).and_then(|bytes|bytes.checked_add((time_extent as u64).checked_mul(4)?)).ok_or("E_LIMIT: flow native argument scratch")?;
                 b.reserve(scratch)?;
                 let result=(||{
                     let mut arguments=inputs.clone();arguments.insert(state_name.into(),state.clone());
-                    arguments.insert(time_name.into(),Tensor::new(time_shape.clone(),vec![time as f32;time_extent])?);
+                    arguments.insert(time_name.into(),Tensor::new(time_shape.clone(),vec![time;time_extent])?);
                     let mut combined=owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name).ok_or("E_TYPE: field velocity output")?;
                     if !artwork_contexts.is_empty(){
                         let amount=combined.bytes()?;
@@ -616,9 +616,6 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                         })();b.release(amount);result?;
                     }
                     if let Some((global,weight))=&global_source{
-                        // The wider view sees the SAME latent and integration
-                        // time as the local field. Fuse actual velocities
-                        // before the Heun update, never blend two final images.
                         let amount=combined.bytes()?;b.reserve(amount)?;
                         let evaluated=(||->Result<()>{
                             arguments.insert("native".into(),inputs.get("native").ok_or("E_TYPE: Artwork native context")?.clone());
@@ -634,7 +631,21 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                     }
                     Ok(combined)
                 })();b.release(scratch);result
-            })?};
+            };
+            let spill=if !velocity_probe{if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None}}else{None};
+            let output=if velocity_probe{
+                let time=inputs.get(time_name).ok_or("E_TYPE: exact lattice integration time")?;
+                let t=*time.values.first().filter(|v|v.is_finite()&&(0.0..=1.0).contains(*v)).ok_or("E_RANGE: lattice field time")?;
+                if time.values.iter().any(|v|*v!=t){return Err("E_SHAPE: synchronous lattice field time".into());}
+                calculate(original,t,&mut numeric)?
+            }else if let Some(storage)=spill{
+                if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
+                    owned_inference::integrate_paged_artwork(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,global_source.as_ref().map(|(v,g)|(v,*g)),&mut numeric,cancelled)?
+                }else{owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?}
+            }else{
+                if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
+                let state=original.clone();
+                owned_inference::integrate(state,steps,&mut numeric,cancelled,calculate)?};
             parameters.clear_flow_cache(&mut numeric);
             BTreeMap::from([(operative::field(plan,"output")?.to_owned(),output)])
         }
@@ -647,7 +658,10 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values,"dtype":"float32"}))).collect::<serde_json::Map<_,_>>();
     let mut value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
         "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"inferenceScratch":scratch.as_ref().map(|s|json!({"writtenBytes":s.written(),"private":true,"canonicalWrite":false})),"dispatch":numeric.acceleration.receipt()});
-    if q["kernel"]=="tensor.flow"&&source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());}
+    if q["kernel"]=="tensor.flow"&&source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
+        value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());
+        if q["inputs"]["controls"]["artworkVelocityProbe"]==true{value["artworkVelocityProbe"]=json!(true);}
+    }
     Ok(value)
     })();
     // Revocation prevents publication, not accounting for a child that already executed.

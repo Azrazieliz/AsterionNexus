@@ -14,7 +14,7 @@ internal object NexusCanvasCapacity {
         init { require(w in 8..4096&&h in 8..4096&&if(artworkHead==null)w*h<=65536 else w.toLong()*h*8+65536<=4L*1024*1024) }
 
     }
-    fun inspect(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,artwork:Boolean=false,preferredArtworkHead:String?=null,artworkTarget:Pair<Int,Int>?=null,onTextureAvailability:((Boolean)->Unit)?=null):Grid=
+    fun inspect(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,artwork:Boolean=false,preferredArtworkHead:String?=null,artworkTarget:Pair<Int,Int>?=null,onTextureAvailability:((Boolean)->Unit)?=null,onLatticeAvailability:((Boolean)->Unit)?=null):Grid=
         NexusVisualKnowledge.read(c,pin,signal){native->
             val q=JSONObject().put("method","nativeCanvas").put("mode","inspect").put("expected",pin.revision)
             if(artwork)q.put("artworkStudio",true).put("maximumWireBytes",4L*1024*1024).also{preferredArtworkHead?.let{head->q.put("artworkHead",head)}
@@ -22,6 +22,7 @@ internal object NexusCanvasCapacity {
             val spec=JSONObject(native.request(q.toString()))
             require(spec.getString("revision")==pin.revision)
             onTextureAvailability?.invoke(artwork&&spec.optBoolean("artworkTextureCodec"))
+            onLatticeAvailability?.invoke(artwork&&spec.optJSONObject("artworkLattice")?.optString("schema")=="asterion.artwork-shared-heun/1")
             Grid(pin.revision,spec.getInt("width"),spec.getInt("height"),if(artwork)spec.getString("artworkHead") else null)
         }
     /** Only private application paths participate. A SAF/remote original
@@ -59,6 +60,7 @@ internal object NexusCanvasCapacity {
                 val full=(intervals(width,grid.w)+1L)*(intervals(height,grid.h)+1L)
                 count=Math.addExact(count,Math.multiplyExact(full,4L*artwork.candidates+1L+if(artwork.textureCodecAlternative)1L else 0L))
             }
+            if(artwork?.sharedFoundationLattice==true&&artwork.candidates>1)count=Math.addExact(count,4L)
             windows=count
             val journal=Math.multiplyExact(count,grid.w*grid.h*4L+NexusCanvasWindowJournal.OVERHEAD)
             // Two alternating rasters, possible repair, base, temporary PNG

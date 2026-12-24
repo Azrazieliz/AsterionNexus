@@ -90,13 +90,14 @@ internal object NexusArtworkJobs {
         })
         if(variation!=null)require(variation.producer==pin&&variation.seed==seed)
         var hasTextureCodec=false
+        var hasSharedLattice=false
         val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true,preferredArtworkHead=variation?.grid?.artworkHead,
             artworkTarget=if(plan.frameFit=="aspect-native/1")w to h else null,
-            onTextureAvailability={hasTextureCodec=it})
+            onTextureAvailability={hasTextureCodec=it},onLatticeAvailability={hasSharedLattice=it})
         if(variation!=null)require(grid==variation.grid){"The original acquired Artwork head is not currently available"}
         // Request identity excludes mutable progress and must survive restart.
         // A controlled variation pins its original ranking hypothesis too.
-        val studiedPlan=if(variation==null)plan.copy(textureCodecAlternative=plan.textureCodecAlternative&&hasTextureCodec,preference=if(plan.observeLatentPreference)NexusArtworkPreference.snapshot(c,pin.revision,grid.artworkHead)else NexusArtworkPreference.snapshot(c))else plan.copy(preference=variation.plan.preference)
+        val studiedPlan=if(variation==null)plan.copy(textureCodecAlternative=plan.textureCodecAlternative&&hasTextureCodec,sharedFoundationLattice=plan.sharedFoundationLattice&&hasSharedLattice,preference=if(plan.observeLatentPreference)NexusArtworkPreference.snapshot(c,pin.revision,grid.artworkHead)else NexusArtworkPreference.snapshot(c))else plan.copy(preference=variation.plan.preference)
         val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString())
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
             .put("plan",studiedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
@@ -149,7 +150,7 @@ internal object NexusArtworkJobs {
         require(raw.getString("schema")=="nexus.artwork-five-phases/1")
         val score=raw.optJSONObject("themeScores")?:JSONObject()
         return NexusArtworkPlan(raw.getInt("candidates"),if(raw.isNull("steps"))null else raw.getInt("steps"),
-            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")),raw.optString("frameFit","stretch/legacy"),raw.optString("subjectReconciliation")=="localized-native/1",raw.optString("preferenceObservation")=="native-encoder/1",raw.optString("globalContextFusion")=="same-state-local-global/1",raw.optString("overlapEvidence")=="actual-window/1",raw.optString("textureCodecAlternative")=="same-original-acquired/1")
+            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")),raw.optString("frameFit","stretch/legacy"),raw.optString("subjectReconciliation")=="localized-native/1",raw.optString("preferenceObservation")=="native-encoder/1",raw.optString("globalContextFusion")=="same-state-local-global/1",raw.optString("overlapEvidence")=="actual-window/1",raw.optString("textureCodecAlternative")=="same-original-acquired/1",raw.optString("sharedFoundationLattice")=="shared-heun/1")
     }
 }
 class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
