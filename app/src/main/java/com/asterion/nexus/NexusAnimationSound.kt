@@ -63,6 +63,19 @@ internal data class E04Sound(
         }
         fun approve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null)=
             resolve(c,selection,signal,project,approving=true).first
+        /** Retained encoded artifacts can be used as audio without claiming
+         * they have an Arrangement or phrase clock. Decode the actual exact
+         * retained original using the same existing local media path. */
+        fun forAssembly(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null):E04Sound{
+            require(selection.profile in setOf("E05","E06")&&(project==null||selection.project==project))
+            signal.throwIfCanceled()
+            val artifact=try{NexusSoundLibrary.nativeArtifact(c,selection)}catch(e:android.os.OperationCanceledException){throw e}
+                catch(_:Exception){false}
+            if(!artifact)return approve(c,selection,signal,project)
+            val (exact,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,selection))
+            require(exact==selection);NexusIntegratedResults.verify(file,selection,signal)
+            return NexusAnimationOriginalAudio.capture(c,NexusIntegratedResults.uri(c,selection),signal)
+        }
     }
     fun source(c:Context,signal:CancellationSignal,project:String?=null):File{
         if(profile==NexusAnimationOriginalAudio.PROFILE)return NexusAnimationOriginalAudio.reopen(c,this,signal)

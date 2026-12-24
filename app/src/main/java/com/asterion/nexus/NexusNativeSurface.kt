@@ -94,6 +94,7 @@ internal class NexusNativeSurface(
     private val savedMotion get()=ownedKnowledge&&privateReview?.profile=="K06"&&completeMotion
     private val savedCreativeKnowledge get()=savedMethodology||savedTheme||savedStyle||savedArtist||savedMotion
     private var pendingMethodologyProducer:Uri?=null
+    private var pendingArtistVoice:Uri?=null
     private val canChooseCooperators get()=if(savedCreativeKnowledge)active?.durableTasks!=true else !compute
     private var pendingImprovement=false
     @Volatile private var approvedKnowledge:JSONObject?=null
@@ -162,6 +163,9 @@ internal class NexusNativeSurface(
             }
         }
         if(savedCreativeKnowledge)pendingMethodologyProducer=intent.getStringExtra(when{savedTheme->"themeProducer";savedStyle->"styleProducer";savedArtist->"artistProducer";savedMotion->"motionProducer";else->"methodologyProducer"})?.let(Uri::parse)
+        if(integratedExecutable&&privateReview?.profile=="E06"){
+            pendingArtistVoice=intent.getStringExtra(NexusVoiceArtists.EXTRA)?.let(Uri::parse)
+        }
         selectedArtwork=intent.getStringExtra("selectedArtwork")?.let(Uri::parse)?.takeIf{it.scheme=="content"&&it!=source}
         selectedArtworkMime=intent.getStringExtra("selectedArtworkMime")?.takeIf{it.startsWith("image/")}
         selectedArtworkName=intent.getStringExtra("selectedArtworkName")?.takeIf{it.isNotBlank()}?:"Selected artwork"
@@ -417,6 +421,22 @@ internal class NexusNativeSurface(
                         }
                     },onFailure={dependencyIssue="Retained cooperating file selection unavailable. Reselect the exact files."})
                     dependencyAction.text=if(dependencyUris.isEmpty())"Files" else "Files ("+dependencyUris.size+")"
+                }
+                if(integratedExecutable&&privateReview?.profile=="E06"&&!durable&&session!=null){
+                    pendingArtistVoice?.let{chosen->
+                        pendingArtistVoice=null
+                        val actual=runCatching{
+                            val pin=NexusPrivateReviewSource.parse(applicationContext,chosen)
+                            require(pin.kind=="knowledge"&&pin.profile=="K05")
+                            val row=NexusKnowledgeFiles.metadata(applicationContext,pin)
+                            require(NexusVoiceArtists.accepts(row,productionProject.orEmpty())&&NexusKnowledgeFiles.requireStudySelection(applicationContext,row)==pin)
+                            pin
+                        }.getOrNull()
+                        if(actual!=null){
+                            dependencyUris=(dependencyUris.filterNot{uri->runCatching{NexusPrivateReviewSource.parse(applicationContext,uri).profile in setOf("K01","K05")}.getOrDefault(false)}+chosen).distinct()
+                            dependencyAction.text="Files ("+dependencyUris.size+")"
+                        }else dependencyIssue="The selected Artist voice revision changed. Select the exact Artist again."
+                    }
                 }
                 if(savedCreativeKnowledge&&!durable&&session!=null){
                     pendingMethodologyProducer?.let{chosen->

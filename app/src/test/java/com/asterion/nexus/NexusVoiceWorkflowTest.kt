@@ -1,0 +1,34 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusVoiceWorkflowTest {
+    @Test fun exactDirectionRetainsTextAndSelectedVoice(){
+        val plan=NexusVoiceDirections.Direction("a".repeat(64),"b".repeat(64),"project","One | two\nSecond line",true,"seed",120,256,"c".repeat(64),false)
+        assertEquals(plan,NexusVoiceDirections.from(plan.wire()))
+        assertEquals("One | two",NexusVoiceScript.rows(plan.script,plan.literal).first().getString("text"))
+        assertEquals(null,NexusVoiceDirections.from(plan.copy(character=null).wire()).character)
+    }
+    @Test fun artistVoiceMustBeActualRetainedVocalKnowledge(){
+        val row=JSONObject().put("profile","K05").put("project","project").put("artistVoiceAvailable",true)
+        assertTrue(NexusVoiceArtists.accepts(row,"project"))
+        assertFalse(NexusVoiceArtists.accepts(row,"other"))
+        assertFalse(NexusVoiceArtists.accepts(row.put("artistVoiceAvailable",false),"project"))
+        assertFalse(NexusVoiceArtists.accepts(row.put("artistVoiceAvailable",true).put("visual",true),"project"))
+    }
+    @Test fun trainDispatchesOnlyUniqueAlreadyPreparedNativeAcquisition(){
+        val train=NexusVoiceTraining
+        assertEquals(NexusVoiceTraining.Action.DISPATCH,train.decision(1,0,0,0,false,false))
+        assertEquals(NexusVoiceTraining.Action.REVIEW,train.decision(2,0,0,0,false,false))
+        assertEquals(NexusVoiceTraining.Action.REVIEW,train.decision(1,0,0,0,true,false))
+        assertEquals(NexusVoiceTraining.Action.REVIEW,train.decision(0,0,1,0,false,false))
+        assertEquals(NexusVoiceTraining.Action.PREPARE,train.decision(0,0,0,0,false,true))
+        assertEquals(NexusVoiceTraining.Action.NEED_SUPERVISION,train.decision(0,0,0,0,false,false))
+    }
+    @Test fun dialoguePlacementRetainsFullSourceClockAndGap(){
+        assertEquals(listOf(0L,620_000L,1_073_334L),NexusVoiceSequence.starts(listOf(24_000L to 48_000,16_000L to 48_000,8_000L to 8_000),120))
+        assertThrows(IllegalArgumentException::class.java){NexusVoiceSequence.starts(listOf(1L to 0),0)}
+    }
+}

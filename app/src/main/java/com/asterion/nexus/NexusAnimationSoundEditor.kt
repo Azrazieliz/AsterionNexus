@@ -45,14 +45,14 @@ import java.io.File
             val before=take
             scope.launch{
                 try{
-                    val media=withContext(Dispatchers.IO){E04Sound.approve(app,sound,signal,before.project.takeIf{it.isNotBlank()})}
+                    val media=withContext(Dispatchers.IO){E04Sound.forAssembly(app,sound,signal,before.project.takeIf{it.isNotBlank()})}
                     if(available&&current==before){
-                        val added=E04Cue(media,startFrame.toInt())
+                        val added=E04Cue(media,startFrame.toInt(),role=if(sound.profile=="E06")"dialogue" else "score")
                         edit(before.copy(cues=before.cues+added))
                         focus=added.id
                     }
                 }catch(e:CancellationException){throw e}
-                catch(_:Exception){error="Select an exact retained mono or stereo Arrangement or Vocal phrase WAV."}
+                catch(_:Exception){error="Select an exact retained Sound or Voice recording."}
                 finally{busy=false}
             }
     }

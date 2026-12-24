@@ -15,7 +15,8 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 class NexusArrangementActivity:ComponentActivity(){
-    companion object{const val ELAPSED_SOUND="com.asterion.nexus.elapsed-sound"}
+    companion object{const val ELAPSED_SOUND="com.asterion.nexus.elapsed-sound"
+        const val SIGNED_AUDIO_TASK="com.asterion.nexus.signed-audio-task"}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
@@ -25,7 +26,7 @@ class NexusArrangementActivity:ComponentActivity(){
         if(ordinary&&claimsReview){finish();return}
         setContent{NexusSkin{
             when{
-                ordinary->NexusApprovedAudioScreen(this@NexusArrangementActivity,pin,intent.getStringExtra("project").orEmpty())
+                ordinary&&(pin.profile!="E06"||intent.getBooleanExtra(SIGNED_AUDIO_TASK,false))->NexusApprovedAudioScreen(this@NexusArrangementActivity,pin,intent.getStringExtra("project").orEmpty())
                 pin.profile=="E06"->NexusVoicePhraseEditor(this@NexusArrangementActivity,pin)
                 else->Arrange(pin)
             }

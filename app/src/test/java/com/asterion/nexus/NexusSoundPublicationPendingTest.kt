@@ -26,6 +26,17 @@ class NexusSoundPublicationPendingTest{
         assertNull(NexusSoundLibrary.pendingFromReceipt(measured))
         assertNull(NexusSoundLibrary.pendingFromReceipt(receipt().put("profile","E06")))
     }
+    @Test fun exactVoicePerformanceGetsItsOwnDurableLocator(){
+        val row=receipt().put("profile","E06").apply{
+            getJSONObject("nativeResult").put("schema","nexus.vocal-phrases/1")
+                .put("listeningReference","private text never exported")
+        }
+        val pending=NexusSoundLibrary.pendingFromReceipt(row)!!
+        assertEquals("E06",pending.profile);assertEquals("voice-$id.json",pending.name())
+        assertEquals("E06",pending.wire().getString("profile"));assertFalse(pending.wire().has("listeningReference"))
+        row.getJSONObject("nativeResult").put("measuredProduction",JSONObject())
+        assertNull(NexusSoundLibrary.pendingFromReceipt(row))
+    }
     @Test fun rejectsChangedDigestAndProject(){
         assertThrows(IllegalArgumentException::class.java){
             NexusSoundLibrary.pendingFromReceipt(receipt().apply{getJSONObject("nativeResult").put("waveSha256","f".repeat(64))})

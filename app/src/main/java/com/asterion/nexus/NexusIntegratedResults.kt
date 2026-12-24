@@ -348,8 +348,8 @@ internal object NexusIntegratedResults {
                 delivery.checkSignedIdentification()
                 checkNotNull(delivery.commitSignedIdentification).invoke{publish(c,directory,id,bytes)}
             }else{
-                publish(c,directory,id,bytes){if(pin.profile=="E05")NexusSoundLibrary.markPending(c,receipt)}
-                if(pin.profile=="E05")for(saved in receiptRows(File(root(c),id))){
+                publish(c,directory,id,bytes){if(pin.profile in setOf("E05","E06"))NexusSoundLibrary.markPending(c,receipt)}
+                if(pin.profile in setOf("E05","E06"))for(saved in receiptRows(File(root(c),id))){
                     if(NexusSoundLibrary.audioMime(saved.mime)!=null)runCatching{NexusSoundLibrary.enqueue(c,saved)}
                 }
             }
@@ -627,7 +627,7 @@ internal object NexusIntegratedResults {
             saved.file=="output-0.wav"&&saved.bytes==extent&&saved.sha==record.getString("waveSha256"))
         val actual=resolve(c,uri(c,saved))
         require(actual.first==saved)
-        if(pin.profile=="E05"&&!record.has("measuredProduction"))runCatching{NexusSoundLibrary.enqueue(c,saved)}
+        if(pin.profile in setOf("E05","E06")&&!record.has("measuredProduction"))runCatching{NexusSoundLibrary.enqueue(c,saved)}
         return saved
     }
     private fun audioTitle(profile:String,record:JSONObject)=when{
@@ -968,7 +968,7 @@ internal object NexusIntegratedResults {
             .put("nativeResult",record).put("qualityAccepted",false).put("knowledgeFile",false)
         val bytes=p.utf8(receipt.toString())
         require(bytes.size<=8*1024*1024)
-        publish(c,dir,id,bytes){if(pin.profile=="E05")NexusSoundLibrary.markPending(c,receipt)}
+        publish(c,dir,id,bytes){if(pin.profile in setOf("E05","E06"))NexusSoundLibrary.markPending(c,receipt)}
     }
 
     private fun retainOrderedStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,record:JSONObject,
@@ -1230,7 +1230,7 @@ internal object NexusIntegratedResults {
                 if(retained!=null)require(p.integer(retained,"written",1,maximum)==maximum-left)
                 sync(directory)
                 beforePublish();signal?.throwIfCanceled()
-                if(row.optString("profile")=="E05")NexusSoundLibrary.markPending(c,row)
+                if(row.optString("profile") in setOf("E05","E06"))NexusSoundLibrary.markPending(c,row)
                 val target=File(base,id)
                 require(!target.exists()&&directory.renameTo(target));sync(base)
                 NexusResultIndex.published(c){receiptRows(target).map(NexusResultIndex::media)}
