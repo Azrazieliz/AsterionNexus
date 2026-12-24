@@ -31,7 +31,7 @@ import java.io.File
  * generic report card. Raw and chosen render have separate authenticated
  * identities and can be compared without regenerating either. */
 @Composable
-internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:NexusIntegratedResults.Saved?){
+internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:NexusIntegratedResults.Saved?,onVary:(NexusIntegratedResults.Saved)->Unit={}){
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
     var page by remember(project){mutableStateOf<NexusResultIndex.Page?>(null)}
@@ -43,6 +43,8 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
     var report by remember(selected){mutableStateOf(false)}
     var map by remember(selected){mutableStateOf(false)}
     var selectedRegion by remember(selected){mutableStateOf<String?>(null)}
+    var compareMode by remember(selected){mutableStateOf(false)}
+    var comparison by remember(selected){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var rating by remember(selected){mutableFloatStateOf(-1f)}
     var ratingEdit by remember(selected){mutableStateOf(false)}
     var status by remember(selected){mutableStateOf("")}
@@ -87,6 +89,11 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
             FilterChip(selected=raw,enabled=observed?.raw!=null,onClick={raw=true;map=false},label={Text("Raw winner")})
             FilterChip(selected=map,enabled=observed!=null,onClick={map=!map;raw=false},label={Text("Review map")})
             TextButton(onClick=::open){Text("Full size")}
+            FilterChip(selected=compareMode,onClick={compareMode=!compareMode;if(!compareMode)comparison=null},label={Text("Compare another")})
+            TextButton(onClick={onVary(exact)}){Text("Vary artwork")}
+        }
+        if(compareMode){
+            comparison?.let{NexusArtworkComparison(activity,exact,it)}?:Text("Choose another retained artwork below to compare the actual originals.")
         }
         if(observed!=null){
             val native=observed.native
@@ -136,7 +143,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
         // not copies of full-resolution images stored in a second catalogue.
         for(item in page?.items.orEmpty().chunked(2))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             for(entry in item){val image=entry.media?:continue
-                Column(Modifier.weight(1f).clickable{selected=image;raw=false;report=false}){
+                Column(Modifier.weight(1f).clickable{if(compareMode){if(image!=exact)comparison=image}else{selected=image;raw=false;report=false}}){
                     NexusSharedArtworkPreview(NexusIntegratedResults.uri(app,image).toString(),image.name,Modifier.fillMaxWidth().height(130.dp),ContentScale.Fit,false,null)
                     Text(image.name,style=MaterialTheme.typography.labelMedium,maxLines=1)
                 }

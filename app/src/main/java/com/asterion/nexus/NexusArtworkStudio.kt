@@ -31,6 +31,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     val scope=rememberCoroutineScope()
     var rows by remember(project){mutableStateOf<List<JSONObject>?>(null)}
     var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
+    var variation by remember(project){mutableStateOf<NexusArtworkJobs.Variation?>(null)}
     var versions by remember{mutableStateOf<List<NexusArtworkKnowledge.Version>>(emptyList())}
     var versionId by remember{mutableStateOf<String?>(null)}
     var scoreValues by remember{mutableStateOf<Map<String,String>>(emptyMap())}
@@ -71,7 +72,9 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             val signal=CancellationSignal()
             try{
                 versions=withContext(Dispatchers.IO){NexusArtworkKnowledge.versions(app,theme,signal)}
-                versionId=versions.firstOrNull{it.default}?.id
+                val previous=variation?.takeIf{v->v.knowledge.any{it.optString("profile")=="K03"&&it.optString("sha256")==theme.optString("sha256")}}
+                versionId=previous?.plan?.themeVersion?.takeIf{id->versions.any{it.id==id}}?:versions.firstOrNull{it.default}?.id
+                if(previous!=null&&versionId==previous.plan.themeVersion)scoreValues=previous.plan.themeScores.mapValues{it.value.toString()}
             }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(_:Exception){versions=emptyList()}
         }
     }
@@ -102,17 +105,18 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         val exact=selected.values.toList()
         val chosenVersion=versionId
         val selectedFormat=NexusArtworkPlan.Format.fromWire(format)
-        if(jobState=="complete"){seed=UUID.randomUUID().toString();currentJob=null;jobState=""}
+        if(jobState=="complete"){if(variation==null)seed=UUID.randomUUID().toString();currentJob=null;jobState=""}
         val exactSeed=seed
+        val controlled=variation
         val chosenScores=scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDoubleOrNull()?:return}
         val signal=CancellationSignal();busy=signal;output=null;status="Preparing artwork"
         scope.launch{
             try{
                 val result=withContext(Dispatchers.IO){
-                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,outputFormat=selectedFormat)
-                    val pin=NexusOrdinaryVisualEdition.open(app,"E01",signal)
+                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat)
+                    val pin=controlled?.producer?:NexusOrdinaryVisualEdition.open(app,"E01",signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
-                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal)
+                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled)
                 }
                 signal.throwIfCanceled()
                 currentJob=result;jobEpoch++;jobState="queued";status="Artwork queued"
@@ -126,7 +130,20 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         }
         if(view!="Create"){
             when(view){
-                "Laboratory"->NexusArtworkLaboratory(activity,project,output)
+                "Laboratory"->NexusArtworkLaboratory(activity,project,output){saved->
+                    if(!idle)return@NexusArtworkLaboratory
+                    val signal=CancellationSignal();busy=signal
+                    scope.launch{
+                        try{val original=withContext(Dispatchers.IO){NexusArtworkJobs.variation(app,saved,signal)}
+                            variation=original;seed=original.seed;width=original.width.toString();height=original.height.toString()
+                            candidates=original.plan.candidates.toString();steps=original.plan.steps?.toString().orEmpty();format=original.plan.outputFormat.wire
+                            selected=original.knowledge.associateBy{row->if(row.getString("profile")=="K01")row.getString("namespace") else row.getString("profile")}
+                            versionId=original.plan.themeVersion;scoreValues=original.plan.themeScores.mapValues{it.value.toString()}
+                            currentJob=null;jobState="";output=null;status="Change the desired Knowledge or Theme control. The original seed and producer are retained.";view="Create"
+                        }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Original variation is unavailable";view="Create"}
+                        finally{if(busy===signal)busy=null}
+                    }
+                }
                 "Intelligence"->NexusArtworkIntelligence(activity)
                 "Evolution"->{
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -149,6 +166,10 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             }
             if(running)Text(status,style=MaterialTheme.typography.bodySmall)
             return@Column
+        }
+        if(variation!=null)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text("Controlled variation · same acquired model and seed",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+            TextButton(enabled=idle,onClick={variation=null;seed=UUID.randomUUID().toString();jobState="";currentJob=null;output=null}){Text("New artwork")}
         }
         Text("Select Knowledge to direct the illustration.",style=MaterialTheme.typography.bodyMedium)
         for((role,label) in profileLabels){
@@ -197,7 +218,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
             }
             Text("Five internal passes. The native PNG master is kept for review; the chosen format is saved to Library.",style=MaterialTheme.typography.bodySmall)
-            TextButton(enabled=idle,onClick={seed=UUID.randomUUID().toString();currentJob=null;jobState="";output=null;status="New variation ready"}){Text("New variation")}
+            TextButton(enabled=idle,onClick={variation=null;seed=UUID.randomUUID().toString();currentJob=null;jobState="";output=null;status="New variation ready"}){Text("New variation")}
         }
         val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(candidates.toInt(),steps.takeIf{it.isNotBlank()}?.toInt(),versionId,scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDouble()});true}.getOrDefault(false)
         if(currentJob!=null&&jobState in setOf("paused","blocked")){
@@ -205,8 +226,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 val id=checkNotNull(currentJob)
                 scope.launch{withContext(Dispatchers.IO){NexusArtworkJobs.resume(app,id)};jobState="queued";jobEpoch++}
             },modifier=Modifier.fillMaxWidth()){Text("Resume")}
-            TextButton(enabled=idle,onClick={currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("New artwork")}
-        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(jobState=="complete")"Generate another" else "Run")}
+            TextButton(enabled=idle,onClick={variation=null;currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("New artwork")}
+        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(variation!=null)"Create variation" else if(jobState=="complete")"Generate another" else "Run")}
         if(busy!=null||running){
             LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton(onClick={

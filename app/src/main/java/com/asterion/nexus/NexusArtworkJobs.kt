@@ -55,17 +55,45 @@ internal object NexusArtworkJobs {
         .filter{it.name.endsWith(".json")}.mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
         .filter{it.getJSONObject("request").optString("project")==project.orEmpty()}
         .maxByOrNull{it.optLong("updated")}
+    data class Variation(val producer:NexusPrivateReviewSource.Binding,val knowledge:List<JSONObject>,val plan:NexusArtworkPlan,
+                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String)
+    /** Recover the exact authored run rather than guess which selections or
+     * noise produced its PNG. A variation may retain the historical signed
+     * edition even when a new edition is active; current authority is checked. */
+    fun variation(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Variation{
+        val expected=NexusResultReference.save(c,saved)
+        val row=root(c).listFiles().orEmpty().asSequence().filter{it.name.endsWith(".json")}.mapNotNull{f->
+            signal.throwIfCanceled();runCatching{read(c,f.name.removeSuffix(".json"))}.getOrNull()
+        }.firstOrNull{it.optString("result")==expected}?:error("This original has no retained controlled variation request")
+        require(result(c,row)==saved)
+        val request=row.getJSONObject("request")
+        val producer=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(request.getString("producer")))
+        val retained=NexusIntegratedExecutables.retained(c,producer);require(!retained.candidate&&retained.binding==producer)
+        NexusMeasuredProduction.current(c,producer,null)
+        val inputs=request.getJSONArray("knowledge")
+        val knowledge=(0 until inputs.length()).map{i->
+            signal.throwIfCanceled();val input=inputs.getJSONObject(i)
+            val source=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(input.getString("uri")))
+            val row=NexusKnowledgeFiles.metadata(c,source)
+            require(row.getString("manifestChunk")==input.getString("manifest"));NexusKnowledgeFiles.requireStudySelection(c,row);row
+        }
+        val grid=NexusCanvasCapacity.Grid(producer.revision,request.getInt("gridWidth"),request.getInt("gridHeight"),request.getString("head"))
+        return Variation(producer,knowledge,plan(request.getJSONObject("plan")),grid,request.getInt("width"),request.getInt("height"),request.getString("seed"))
+    }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
-                              project:String?,plan:NexusArtworkPlan,signal:CancellationSignal):String{
+                              project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null):String{
         require(pin.profile=="E01"&&pin.kind=="integrated")
         NexusCanvasCapacity.pixels(w,h)
         val knowledge=JSONArray(selected.map{row->
             val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,exact).toString()).put("manifest",row.getString("manifestChunk"))
         })
-        val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true)
+        if(variation!=null)require(variation.producer==pin&&variation.seed==seed)
+        val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true,preferredArtworkHead=variation?.grid?.artworkHead)
+        if(variation!=null)require(grid==variation.grid){"The original acquired Artwork head is not currently available"}
         // Request identity excludes mutable progress and must survive restart.
-        val studiedPlan=plan.copy(preference=NexusArtworkPreference.snapshot(c))
+        // A controlled variation pins its original ranking hypothesis too.
+        val studiedPlan=if(variation==null)plan.copy(preference=NexusArtworkPreference.snapshot(c))else plan.copy(preference=variation.plan.preference)
         val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString())
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
             .put("plan",studiedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)

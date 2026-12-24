@@ -109,6 +109,26 @@ internal object NexusArtworkLibrary {
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork("artwork-library-${saved.id}",ExistingWorkPolicy.KEEP,job)
     }
+    /** Independently reopen actual E01 originals, including selective edits
+     * and earlier valid PNGs. Missing native observation is unknown, never a
+     * fabricated five-pass certificate. Ordinary new publication is still
+     * checked by the strict production receipt above. */
+    data class ComparisonSource(val file:File,val native:JSONObject,val width:Int,val height:Int)
+    fun comparisonSource(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):ComparisonSource{
+        require(saved.profile=="E01"&&saved.mime=="image/png")
+        val (exact,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved))
+        require(exact==saved);NexusIntegratedResults.verify(file,saved,signal)
+        val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        android.graphics.BitmapFactory.decodeFile(file.path,bounds)
+        require(bounds.outWidth>0&&bounds.outHeight>0&&bounds.outMimeType=="image/png")
+        val companion=File(file.parentFile,"receipt.json")
+        val native=if(companion.isFile&&companion.canonicalFile==companion.absoluteFile&&companion.length() in 1..8L*1024*1024){
+            val observed=JSONObject(companion.readText()).optJSONObject("nativeResult")
+            observed?.takeIf{it.optString("encodedSha256")==saved.sha}?:JSONObject()
+        }else JSONObject()
+        if(native.has("width")||native.has("height"))require(native.getInt("width")==bounds.outWidth&&native.getInt("height")==bounds.outHeight)
+        return ComparisonSource(file,native,bounds.outWidth,bounds.outHeight)
+    }
     data class Review(val native:JSONObject,val raw:File?)
     fun review(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Review{
         val (file,native)=receipt(c,saved)
