@@ -45,8 +45,11 @@ internal object NexusGeometryTraining {
         }
         if(prior!=null){
             val state=prior.optString("state")
+            if(state=="prepared"){
+                NexusIndependentGeometrySeed.open(c,signal)
+                return Status(source.account,"Original model population and independent Geometry training topology retained. Full role supervision and acquired production are not yet qualified.")
+            }
             return Status(source.account,when(state){
-                "prepared"->"Original GLB population retained. A full signed Geometry learning architecture is still needed."
                 "blocked"->"Model preparation waiting: "+prior.optString("error")
                 "paused"->"Model preparation is paused."
                 else->"Preparing genuine Library model originals"

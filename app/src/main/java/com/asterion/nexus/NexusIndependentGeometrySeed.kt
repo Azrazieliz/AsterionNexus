@@ -1,0 +1,129 @@
+package com.asterion.nexus
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import org.asterion.runtime.NativePackage
+import org.asterion.runtime.NexusCorpusClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileNotFoundException
+import java.util.UUID
+
+/** A genuine independently signed E03 source-only graph and raw-model
+ * preparation closure. Never exposed as an already acquired producer. */
+internal object NexusIndependentGeometrySeed {
+    private val p=NexusCorpusProtocol
+    private const val MIB=1024L*1024L
+    data class Edition(val namespace:String,val revision:String,val sha:String,val file:File,
+                       val admission:NexusNativeTaskOptions.Admission,val profile:JSONObject)
+    private fun record(c:Context):AtomicFile{
+        val folder=File(c.noBackupFilesDir.canonicalFile,"nexus-independent-geometry-training")
+        check(folder.canonicalFile==folder&&(folder.isDirectory||folder.mkdirs()||folder.isDirectory))
+        return AtomicFile(File(folder,"source.json"))
+    }
+    private fun read(f:AtomicFile):JSONObject?=try{f.openRead().use{
+        require(it.channel.size() in 1..65536);JSONObject(it.readBytes().toString(Charsets.UTF_8))
+    }}catch(e:FileNotFoundException){if(f.baseFile.exists())throw e else null}
+    private fun write(f:AtomicFile,value:JSONObject){
+        val out=f.startWrite();try{out.write(p.utf8(value.toString()));f.finishWrite(out)}
+        catch(e:Throwable){f.failWrite(out);throw e}
+    }
+    private fun admission(c:Context,namespace:String,key:String):JSONObject{
+        val state=ActivityManager.MemoryInfo()
+        requireNotNull(c.getSystemService(ActivityManager::class.java)).getMemoryInfo(state)
+        val memory=state.totalMem/4
+        require(memory>=256*MIB){"The actual Geometry source needs memory to initialize its full native topology"}
+        val store=NexusPhoneBudget.spendable(c.filesDir)
+        require(store>=1024*MIB){"Free space for actual Geometry learning"}
+        val resources=NexusNativeTaskOptions.defaultResources().put("memory_bytes",memory).put("output_bytes",minOf(store,memory))
+            .put("read_bytes",Math.multiplyExact(store,4)).put("work",Math.multiplyExact(store,256))
+        return JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(key))).put("resources",resources)
+            .put("maximumStoreBytes",store).put("maximumScratchStorageBytes",store).put("maximumScratchWriteBytes",store)
+    }
+    @Synchronized fun open(c:Context,signal:CancellationSignal):Edition{
+        NexusNativeHost.initialize(c);signal.throwIfCanceled()
+        val f=record(c)
+        val row=read(f)?:run{
+            val namespace=UUID.randomUUID().toString();val key=NexusExecutableKeys.publicKey(c)
+            JSONObject().put("schema","nexus.independent-geometry-training-source/1")
+                .put("namespace",namespace).put("publicKey",key).put("authorityEpoch",System.currentTimeMillis())
+                .put("admission",admission(c,namespace,key)).also{write(f,it)}
+        }
+        require(row.getString("schema")=="nexus.independent-geometry-training-source/1"&&
+            row.getString("publicKey")==NexusExecutableKeys.retainedPublicKey(c))
+        val namespace=row.getString("namespace")
+        val trust=NexusNativeTaskOptions.parse(row.getJSONObject("admission").toString())
+        val dir=File(c.filesDir,"asterion-documents").canonicalFile.also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
+        val stage=File(dir,"geometry-seed-"+p.digest(namespace)+".stage").canonicalFile
+        val target=File(dir,"geometry-seed-"+p.digest(namespace)+".unused").canonicalFile
+        val file=if(row.has("revision")){
+            NexusNativeMigration.retainedBaseline(c,"E03",namespace,row.getString("revision"),trust,signal)
+                ?:error("The exact previously initialized Geometry training source is unavailable. Its retained state was preserved.")
+        }else{
+            if(!stage.isFile){
+                val limit=minOf(trust.maximumStoreBytes,64*MIB)
+                val budget=NexusNativeTaskOptions.sessionBudget(trust)
+                    .put("memory_bytes",minOf(NexusResidentBudget.unclaimed(c),trust.resources.getLong("memory_bytes")))
+                    .put("output_bytes",limit)
+                require(budget.getLong("memory_bytes")>=128*MIB)
+                val request=p.copy(trust.trust).put("construct",true).put("edit",true)
+                    .put("namespace",namespace).put("profile","E03").put("authorityEpoch",row.getLong("authorityEpoch"))
+                    .put("maximumCandidateBytes",limit).put("budget",budget).put("path",target.path).put("stagingPath",stage.path)
+                    .put("standaloneGeometryTrainingSeed",true)
+                NexusExecutableKeys.withSigner(c){signer->
+                    val actual=NexusFirstFiles.constructIntegrated(request.put("signingKeyFile",signer.path).toString(),signal)
+                    require(actual.getBoolean("nativeProfileValid")&&actual.getBoolean("closureVerified")&&!actual.getBoolean("published")&&
+                        actual.getString("namespace")==namespace&&actual.getString("profile")=="E03")
+                }
+            }
+            val inspected=inspect(c,stage,namespace,trust,signal)
+            val committed=NexusNativeMigration.commitGeometrySeed(c,stage,namespace,inspected.first,trust,signal)
+            row.put("revision",inspected.first).put("sha",inspected.second);write(f,row)
+            committed
+        }
+        val checked=inspect(c,file,namespace,trust,signal)
+        require(checked.first==row.getString("revision")&&checked.second==row.getString("sha"))
+        // Only retire the separate stage after reopening the exact durable
+        // working source and saving its signed identity.
+        if(stage.isFile&&android.system.Os.stat(stage.path).st_ino==android.system.Os.stat(file.path).st_ino)
+            stage.delete()
+        return Edition(namespace,checked.first,checked.second,file,trust,checked.third)
+    }
+    private fun inspect(c:Context,file:File,namespace:String,trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):Triple<String,String,JSONObject>{
+        NexusCorpusClient.embedded(c).use{client->
+            NativePackage.openEmbedded(file,trust.trust.toString(),client).use{native->
+                signal.setOnCancelListener(native::cancel)
+                try{
+                    val caps=JSONObject(native.request("{\"method\":\"capabilities\"}"))
+                    require(caps.getString("profile")=="E03"&&caps.getString("namespace")==namespace&&caps.getString("authority")=="Authorized")
+                    val revision=caps.getString("revision")
+                    val closure=JSONObject(native.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
+                    val manifest=closure.getJSONObject("report").getString("signedManifestChunk")
+                    require(closure.getBoolean("complete")&&closure.getJSONObject("report").getLong("physicalBytes")==file.length())
+                    fun query(op:String)=JSONObject().put("method","nativeQuery").put("namespace",namespace).put("revision",revision).put("operation",op)
+                    val exports=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",manifest).toString())).getJSONObject("exports")
+                    val root=exports.getJSONObject("asterion.profile").getString("object")
+                    val values=JSONObject(native.request(query("get").put("kind","objects").put("id",root).put("limit",1).toString())).getJSONArray("records")
+                    require(values.length()==1&&values.getJSONObject(0).getString("id")==root)
+                    val data=values.getJSONObject(0).getJSONObject("payload").getJSONObject("data")
+                    require(data.getString("ownedModelState")=="untrained-source"&&data.getJSONObject("standaloneGeometrySeed").getString("profile")=="E03")
+                    val sources=data.getJSONObject("geometryCorpusTrainingProfiles")
+                    require(sources.length()==1)
+                    val operation=sources.keys().next()
+                    val profile=sources.getJSONObject(operation)
+                    require(exports.has(operation)&&exports.has(profile.getString("preparation"))&&
+                        exports.has("asterion.acquire.architecture")&&!profile.getBoolean("acquisitionPerformed"))
+                    val hash=java.security.MessageDigest.getInstance("SHA-256")
+                    file.inputStream().use{input->
+                        val block=ByteArray(65536)
+                        while(true){signal.throwIfCanceled();val bytes=input.read(block);if(bytes<0)break;hash.update(block,0,bytes)}
+                    }
+                    return Triple(revision,p.hex(hash.digest()),profile)
+                }finally{signal.setOnCancelListener(null)}
+            }
+        }
+    }
+}

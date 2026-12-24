@@ -844,6 +844,10 @@ pub(crate) fn stage_clinical_panel(q:&Value,marker:&Value,cancel:&AtomicBool,bud
     })
 }
 fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
+    if q["standaloneGeometryTrainingSeed"]==true{
+        let prepared=crate::native_session::standalone_geometry_seed_plan(q,budget)?;
+        return stage_variant(&prepared,cancel,key,budget,None);
+    }
     if q["standaloneImageTrainingSeed"]==true{
         let prepared=crate::native_session::standalone_image_seed_plan(q,budget)?;
         return stage_variant(&prepared,cancel,key,budget,None);
@@ -920,6 +924,32 @@ mod stage_visibility_tests{
             let malicious=json!({"standaloneImageTrainingSeed":true,"profile":profile,"namespace":namespace,"records":{}});
             assert!(crate::native_session::standalone_image_seed_plan(&malicious,&mut budget).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_geometry_seed_signs_actual_eight_role_source_without_publishing_a_model()->Result<()>{
+        let cancel=AtomicBool::new(false);let directory=tempfile::tempdir()?;
+        let namespace="12345678-1234-4234-8234-123456789abc";
+        let key=SigningKey::from_bytes(&[17u8;32]);
+        let public=key.verifying_key().to_bytes().iter().map(|n|format!("{n:02x}")).collect::<String>();
+        let q=json!({"construct":true,"edit":true,"namespace":namespace,"profile":"E03",
+            "standaloneGeometryTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,
+            "trustedKeys":{(namespace):[public]},"path":directory.path().join("unused.asterion"),
+            "stagingPath":directory.path().join("private.asterion")});
+        let mut budget=operative::Budget::new(operative::Limits::signed_construction(),&cancel);
+        let prepared=crate::native_session::standalone_geometry_seed_plan(&q,&mut budget)?;
+        assert_eq!(prepared["discovery"]["standaloneGeometrySeed"]["profile"],"E03");
+        assert!(prepared["exports"].get("construct/architecture/E03/main/geometry-corpus").is_some());
+        assert!(prepared["exports"].get("acquire/prepare/observe/geometry/main/geometry-corpus").is_some());
+        assert!(prepared["exports"].get("produce/geometry").is_none());
+        let mut budget=operative::Budget::new(operative::Limits::signed_construction(),&cancel);
+        let result=stage_candidate_owned_metered(&q,&cancel,&key,&mut budget)?;
+        assert_eq!(result["profile"],"E03");assert_eq!(result["nativeProfileValid"],true);
+        assert_eq!(result["published"],false);assert_eq!(result["closureVerified"],true);
+        assert_eq!(result["empiricalReleaseVerified"],false);
+        let malicious=json!({"standaloneGeometryTrainingSeed":true,"profile":"E03","namespace":namespace,"records":{}});
+        assert!(crate::native_session::standalone_geometry_seed_plan(&malicious,&mut budget).is_err());
         Ok(())
     }
 
