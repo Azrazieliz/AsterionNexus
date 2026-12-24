@@ -380,6 +380,56 @@ fn check_reopened_corpus_binding(reference:&Value,binding:&Value,known_index:&Va
     Ok(())
 }
 
+/// The deterministic signed Artwork topology consumes source identities and
+/// observations, not the full numerical training tensor. Keep the actual
+/// authenticated original preparation, metadata and tensor descriptors in
+/// the acquisition journal; its later optimizer reopens the exact original
+/// and numerical values. Never store a 512-grid texture array as semantic
+/// evidence or substitute it for the separately verified original.
+fn artwork_visit_epoch(cursor:u64,ordinal:u64,count:u64)->Result<u64>{
+    if count==0||ordinal>=count{return Err("E_INVARIANT: actual Artwork visit population".into());}
+    let position=cursor%count;
+    let offset=if ordinal>=position{ordinal-position}else{count-position+ordinal};
+    Ok(cursor.checked_add(offset).ok_or("E_LIMIT: exact Artwork visit occurrence")?/count)
+}
+#[cfg(test)]
+#[test]
+fn artwork_epoch_visit_stays_exact_when_wrapping_or_resuming()->Result<()>{
+    assert_eq!(artwork_visit_epoch(3,3,5)?,0);
+    assert_eq!(artwork_visit_epoch(3,4,5)?,0);
+    assert_eq!(artwork_visit_epoch(3,0,5)?,1);
+    assert_eq!(artwork_visit_epoch(5,0,5)?,1);
+    assert_eq!(artwork_visit_epoch(10,0,5)?,2);
+    assert!(artwork_visit_epoch(0,0,0).is_err());Ok(())
+}
+fn artwork_proposal_observations(sample:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let fields=sample["fields"].as_object().ok_or("E_EVIDENCE: actual Artwork prepared observations")?;
+    let receipts=sample["preparation"].as_array().ok_or("E_EVIDENCE: actual Artwork preparation receipts")?;
+    let media=receipts.iter().filter(|row|row["fields"]["media"]=="/media"&&
+        row["sourceObservation"]["modality"]=="image"&&row["sourceObservation"]["interpretation"]=="actual-decoded-source"&&
+        row["sourceObservation"]["claimsCanonicalTruth"]==false).collect::<Vec<_>>();
+    if media.len()!=1||!sample["evidence"].as_array().is_some_and(|roots|roots.contains(&media[0]["sourceObservation"]["sha256"])){
+        return Err("E_EVIDENCE: exact original Artwork preparation is absent from the construction occurrence".into());
+    }
+    let mut summaries=serde_json::Map::new();
+    for(name,value)in fields{
+        b.branch()?;
+        let shape=value.get("shape").and_then(Value::as_array);
+        if let Some(shape)=shape.filter(|_|value.get("values").is_some()){
+            let count=shape.iter().try_fold(1u64,|n,v|n.checked_mul(v.as_u64().filter(|v|*v>0)?))
+                .ok_or("E_SHAPE: actual prepared Artwork observation extent")?;
+            if value["values"].as_array().is_none_or(|v|v.len()as u64!=count){return Err("E_SHAPE: actual prepared Artwork observation array".into());}
+            summaries.insert(name.clone(),json!({"shape":shape,"dtype":value["dtype"],"elements":count,
+                "valuesRetainedInProposal":false,"sourcePreparation":media[0]["execution"]}));
+        }else{
+            let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+            b.charge(extent.div_ceil(16)+1,0)?;summaries.insert(name.clone(),value.clone());
+        }
+    }
+    Ok(json!({"schema":"asterion.e01-retained-source-observation-descriptors/1","originalSha256":media[0]["sourceObservation"]["sha256"],
+        "actualPreparedFields":summaries,"numericalTrainingReopensOriginal":true,"claimsCanonicalTruth":false}))
+}
+
 fn select(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Value>{
     b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: acquisition selection binding depth".into());}
     if let Some(fields)=value.as_object(){
@@ -697,7 +747,7 @@ impl NativeSession{
         }
         Ok(json!({"namespace":result["namespace"],"revision":result["revision"],"object":result["object"],"count":result["count"],"indexDigest":result["indexDigest"]}))
     }
-    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,mut cache:Option<&mut prepared_cache::Cache<'_>>,nexus_index:&mut nexus::IndexRead,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,artwork_visit:Option<u64>,mut cache:Option<&mut prepared_cache::Cache<'_>>,nexus_index:&mut nexus::IndexRead,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
         let metric=character_identity.is_some();
         let purpose=if metric{"construct_owned_file"}else{"train_owned_candidate"};
@@ -845,7 +895,24 @@ impl NativeSession{
         }
         let prepared=profile["payload"]["data"]["nativePreparationOperations"].as_object().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
         let _sources=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: actual source preparation ownership")?)?;
-        let preparations=row["preparations"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual paired source transformations required")?;
+        let original_preparations=row["preparations"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual paired source transformations required")?;
+        // Only an explicitly signed repeat-visit recipe changes its
+        // conditioning window across committed corpus epochs. The source
+        // identity, rights, role, original pixels and selection namespace
+        // remain exact. The resolved per-epoch selection enters cache keys.
+        let mut visited=Vec::new();
+        let preparations=if let Some(epoch)=artwork_visit{
+            visited=original_preparations.clone();
+            for preparation in &mut visited{
+                b.branch()?;
+                if preparation["selection"]["artworkVisitSchedule"]=="per-corpus-epoch"&&preparation["selection"]["artworkScale"]=="mixed"&&
+                    preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/image/")&&(s.ends_with("/artwork-multiscale")||s.ends_with("/artwork-texture"))){
+                    let seed=preparation["selection"]["artworkVisitSeed"].as_u64().ok_or("E_TYPE: signed Artwork visit seed")?;
+                    preparation["selection"]["artworkVisitSeed"]=json!(seed^epoch.rotate_left(17));
+                }
+            }
+            &visited
+        }else{original_preparations};
         let cache_key=if let Some(cache)=cache.as_deref().filter(|cache|cache.maximum_entry()>=1024&&
             row["memoryRights"]["remember"]!=false&&sources.values().all(|source|source["memoryRights"]["remember"]!=false)){
             Some(cache.key(&json!({"producer":self.source.namespace(),"revision":self.source.revision(),"corpus":corpus,
@@ -1473,6 +1540,8 @@ impl NativeSession{
                 if profile["payload"]["data"]["architectureProviderOperations"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|row|row==operation)){
                     return Err("E_PERMISSION: source file does not own this derivative's actual architecture construction operation".into());
                 }
+                let compact_artwork=derivative=="E01"&&operation.ends_with("/artwork-corpus")&&
+                    request["architectureObjective"]["goals"]["schema"]=="asterion.e01-native-corpus-objective/1";
                 let mut evidence=Vec::new();let mut observed=serde_json::Map::new();let mut retained=0u64;let mut evidence_memory=Vec::new();let mut media=serde_json::Map::new();
                 let mut initial_bindings=BTreeMap::new();
                 let mut metric_ports=BTreeMap::new();let mut metric_provenance=Vec::new();
@@ -1495,7 +1564,7 @@ impl NativeSession{
                     if !metric&&metric_exclusion.is_null()&&!metric_roots.is_empty(){
                         metric_exclusion=json!({"groups":metric_groups,"evidence":metric_roots});
                     }
-                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,&mut nexus_index,b,&cancel)?;
+                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,None,&mut nexus_index,b,&cancel)?;
                     initial_bindings.insert((corpus,ordinal),json!({"corpus":corpus,"ordinal":ordinal,"sampleDigest":sample["sampleDigest"],
                         "use":reference["use"],"requestedRoots":reference_roots(reference)?.map(|roots|roots.into_iter().collect::<Vec<_>>()),
                         "observedRoots":sample["evidence"]}));
@@ -1541,7 +1610,7 @@ impl NativeSession{
                             }
                         }
                     }
-                    let mut row=json!({"root":sample["sampleDigest"],"sha256":sample["sampleDigest"],"native":if metric{json!({"calibratedOccurrenceOnly":true,"claimsCanonicalTruth":false})}else{sample["fields"].clone()},"rightsReceipt":sample["rightsReceipt"],"groups":sample["groups"],
+                    let mut row=json!({"root":sample["sampleDigest"],"sha256":sample["sampleDigest"],"native":if metric{json!({"calibratedOccurrenceOnly":true,"claimsCanonicalTruth":false})}else if compact_artwork{artwork_proposal_observations(&sample,b)?}else{sample["fields"].clone()},"rightsReceipt":sample["rightsReceipt"],"groups":sample["groups"],
                         "provenance":provenance,
                         "uncertainty":["construction evidence; independent acceptance is separate"]});
                     if let Some(rights)=sample.get("memoryRights"){row["memoryRights"]=rights.clone();}
@@ -1610,8 +1679,9 @@ impl NativeSession{
                 let slice=scheduling::plan(&checked.recipe,checkpoint,&state["progress"],maximum_sample_bytes,ceiling,b)?;
                 let requested=expected_window_admitted(&checked.recipe,checkpoint,&counts,Some(&slice))?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
-                let mut prepared=BTreeMap::<(&str,u64),Arc<Value>>::new();
+                let mut prepared=BTreeMap::<(&str,u64,Option<u64>),Arc<Value>>::new();
                 let mut preparation_cache=prepared_cache::Cache::open(work,configuration,state,b)?;
+                let artwork=crate::owned_artwork_corpus::enabled(&proposal["architecture"])?;
                 for(name,ordinal)in requested{
                     let corpus=stage_corpora.get(&name).ok_or("E_INTEGRITY: exact stage corpus authority")?.as_str();
                     let declaration=&configuration["corpora"][corpus];
@@ -1624,10 +1694,14 @@ impl NativeSession{
                     held=held.checked_add(alias_bytes).filter(|n|*n<=b.limits.memory_bytes/8)
                         .ok_or("E_RESOURCE_EXHAUSTED: the admitted acquisition prefix exceeds actual stage-alias residency")?;
                     sample_memory.push(self.reserve_external(alias_bytes)?);
-                    let actual=if let Some(row)=prepared.get(&(corpus,ordinal)){
+                    let visit=if artwork{
+                        let cursor=if checkpoint.is_null(){0}else{checkpoint["cursors"][&name].as_u64().ok_or("E_INTEGRITY: exact Artwork visit cursor")?};
+                        Some(artwork_visit_epoch(cursor,ordinal,*counts.get(&name).ok_or("E_INVARIANT: exact Artwork visit count")?)?)
+                    }else{None};
+                    let actual=if let Some(row)=prepared.get(&(corpus,ordinal,visit)){
                         Arc::clone(row)
                     }else{
-                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],Some(&mut preparation_cache),&mut nexus_index,b,&cancel)?;
+                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],visit,Some(&mut preparation_cache),&mut nexus_index,b,&cancel)?;
                         let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
                         if sample_bytes>maximum_sample_bytes{
                             return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
@@ -1637,7 +1711,7 @@ impl NativeSession{
                             .ok_or("E_RESOURCE_EXHAUSTED: the next actual prepared example exceeds the host-admitted acquisition window")?;
                         sample_memory.push(self.reserve_external(resident)?);
                         let sample=Arc::new(sample);
-                        prepared.insert((corpus,ordinal),Arc::clone(&sample));
+                        prepared.insert((corpus,ordinal,visit),Arc::clone(&sample));
                         sample
                     };
                     rows.insert((name,ordinal),actual);

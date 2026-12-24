@@ -70,7 +70,11 @@ def artwork_corpus_architecture_program(namespace,plan):
     template=plan["artwork_corpus_template"]
     architecture=template["architecture"]
     inputs={"op":"input","path":""}
-    objective=get(inputs,"/objective")
+    # The ordinary native acquisition request deliberately exposes only
+    # its approved objective envelope. User-selected corpus policy belongs
+    # to goals, not alongside host authority or arbitrary request fields.
+    envelope=get(inputs,"/objective")
+    objective=get(envelope,"/goals")
     roles=("codec","image-flow","analytic-drawing","native-conditioning","edit-localization")
     binding=merge(record(schema=const("asterion.e01-native-corpus-codec-flow/1"),allowUnlabeled=get(objective,"/allowUnlabeled"),
         corpora=get(objective,"/corpora")),branch(compare("eq",get(objective,"/stageWeights",None),const(None)),const({}),
@@ -82,7 +86,7 @@ def artwork_corpus_architecture_program(namespace,plan):
     evidence=map_(get(inputs,"/evidence"),"actual",record(root=get(var("actual"),"/root"),sha256=get(var("actual"),"/sha256"),
         groups=get(var("actual"),"/groups"),rightsReceipt=get(var("actual"),"/rightsReceipt")))
     source=merge(const(architecture["source"]),record(namespace=const(namespace),revision=get(inputs,"/revision"),
-        operation=const(plan["operation"]),seed=get(inputs,"/seed"),evidence=evidence,objective=objective,imageProfile=image))
+        operation=const(plan["operation"]),seed=get(inputs,"/seed"),evidence=evidence,objective=envelope,imageProfile=image))
     stages=map_(const(template["stages"]),"stage",merge(var("stage"),record(
         corpus=at(get(objective,"/corpora"),get(var("stage"),"/entry")),
         weight=branch(compare("eq",get(objective,"/stageWeights",None),const(None)),get(var("stage"),"/weight"),

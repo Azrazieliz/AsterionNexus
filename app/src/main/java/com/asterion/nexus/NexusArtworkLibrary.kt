@@ -194,6 +194,25 @@ internal object NexusArtworkLearning {
         return "Last prepared: ${counts.getValue("construction")} training · ${counts.getValue("development")} development · ${counts.getValue("sealed")} independent review"+
             if(deferred>0)" · $deferred awaiting source grouping" else ""
     }
+    data class PendingCandidate(val job:String,val namespace:String,val revision:String,val sha:String,val bytes:Long)
+    fun pendingCandidate(c:Context):PendingCandidate?=NexusNativeAcquisitionJobs.records(c).asSequence()
+        .filter{it.optString("targetDerivative")=="E01"&&it.optString("state")=="boundary"&&it.has("materialization")}
+        .sortedByDescending{it.optLong("updated")}.mapNotNull{row->
+            val receipt=row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?:return@mapNotNull null
+            if(receipt.optString("protocol")!="nexus-private-acquired-candidate/1"||receipt.opt("signedCandidateReopened")!=true||
+                receipt.opt("accepted")!=false||receipt.opt("published")!=false)return@mapNotNull null
+            PendingCandidate(row.getString("id"),receipt.getString("namespace"),receipt.getString("revision"),receipt.getString("sha256"),receipt.getLong("bytes"))
+        }.firstOrNull()
+    fun reviewCandidate(c:Context,shown:PendingCandidate,signal:CancellationSignal):Pair<JSONObject,NexusPrivateAcquiredCandidate.Grant>{
+        require(pendingCandidate(c)==shown){"Artwork training result changed; refresh its review"}
+        val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,shown.job))
+        val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
+        val target=NexusLibraryPreparedTraining.Materialization.read(row.getJSONObject("materialization")).publicGrant(c,g,signal)
+        val receipt=row.getJSONObject("receipt").getJSONObject("privateCandidate")
+        require(receipt.getString("sha256")==shown.sha&&receipt.getString("revision")==shown.revision&&receipt.getLong("bytes")==shown.bytes)
+        signal.throwIfCanceled()
+        return receipt to target
+    }
     fun update(c:Context,message:String){prefs(c).edit().putString("status",message).apply()}
     @Synchronized fun trackDispatched(c:Context,id:String){
         val row=NexusNativeAcquisitionJobs.read(c,id)?:return

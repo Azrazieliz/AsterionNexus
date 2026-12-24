@@ -16,6 +16,35 @@ internal object NexusLibraryPreparedTraining {
     private val p=NexusCorpusProtocol
     private const val schema="nexus.library-prepared-native-training/1"
     private const val maximum=2L*1024*1024
+    /** The optional separate file-owner approval stages a private candidate
+     * after the numerical run. It is not a publication or evaluation grant. */
+    data class Materialization(val grantUri:Uri,val keyUri:Uri,val grantPin:String){
+        init{require(p.sha.matches(grantPin))}
+        fun json()=JSONObject().put("grantUri",grantUri.toString()).put("keyUri",keyUri.toString()).put("grantPin",grantPin)
+        companion object{
+            fun read(row:JSONObject):Materialization{
+                require(row.keys().asSequence().toSet()==setOf("grantUri","keyUri","grantPin"))
+                return Materialization(Uri.parse(row.getString("grantUri")),Uri.parse(row.getString("keyUri")),row.getString("grantPin"))
+            }
+        }
+        fun publicGrant(c:Context,g:NexusNativeAcquisition.Grant,signal:CancellationSignal):NexusPrivateAcquiredCandidate.Grant{
+            require(g.request.getString("derivative")=="E01"&&g.request.getString("mode")=="original")
+            require(NexusRetainedRead.has(c,grantUri)){"Restore the selected Artwork candidate approval"}
+            val text=NexusNativeMigration.readText(c,grantUri,signal)
+            require(p.digest(JSONObject(text))==grantPin){"The selected Artwork candidate approval changed"}
+            return NexusPrivateAcquiredCandidate.parse(text,g)
+        }
+        fun open(c:Context,g:NexusNativeAcquisition.Grant,signal:CancellationSignal):NexusPrivateAcquiredCandidate.Authorization{
+            require(NexusRetainedRead.has(c,keyUri)){"Restore the selected Artwork candidate signing document"}
+            return NexusPrivateAcquiredCandidate.Authorization(publicGrant(c,g,signal),keyUri)
+        }
+    }
+    fun materialization(c:Context,g:NexusNativeAcquisition.Grant,grantUri:Uri,keyUri:Uri,signal:CancellationSignal):Materialization{
+        val text=NexusNativeMigration.readText(c,grantUri,signal)
+        require(g.request.getString("derivative")=="E01"&&g.request.getString("mode")=="original")
+        NexusPrivateAcquiredCandidate.parse(text,g)
+        return Materialization(grantUri,keyUri,p.digest(JSONObject(text)))
+    }
     data class Choice(val id:String,val identity:String,val name:String,val derivative:String,val originals:Long,
                       val roster:NexusNativeRosterReview.Review,val binding:Binding)
     data class Binding(val account:String,val capturePin:String){
@@ -114,7 +143,7 @@ internal object NexusLibraryPreparedTraining {
     }
 
     fun save(c:Context,f:File,g:NexusNativeAcquisition.Grant,grantUri:Uri,key:Uri,dependencies:List<Uri>,
-             reviewed:NexusNativeRosterReview.Review,signal:CancellationSignal){
+             reviewed:NexusNativeRosterReview.Review,signal:CancellationSignal,materialization:Materialization?=null){
         signal.throwIfCanceled()
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val construction=g.bindings.keys().asSequence().map{name->
@@ -143,7 +172,8 @@ internal object NexusLibraryPreparedTraining {
         NexusNativeWorkingSource.pin(c,f,g.namespace,g.revision)?.let{row.put("workingSourcePin",it)}
         // Existing explicitly selected SAF read leases only. No signing key
         // bytes, new grants, native edits, optimizers or workers are used here.
-        (listOf(grantUri,key)+dependencies).distinct().forEach{signal.throwIfCanceled();NexusRetainedRead.retain(c,it)}
+        (listOf(grantUri,key)+dependencies+listOfNotNull(materialization?.grantUri,materialization?.keyUri)).distinct().forEach{signal.throwIfCanceled();NexusRetainedRead.retain(c,it)}
+        materialization?.let{it.open(c,g,signal);row.put("materialization",it.json())}
         val opening=exactOpening(c,row,binding,signal)
         val count=NexusNativeAcquisition.libraryFrontiers(c,opening.grant,source,catalogue,signal)
         reviewed.requireSame(NexusNativeAcquisition.reviewRoster(c,opening.grant,signal))
@@ -157,6 +187,9 @@ internal object NexusLibraryPreparedTraining {
                        catalogue:NexusLibraryInventory.PreparedObservation,signal:CancellationSignal):Choice{
         val binding=capture(source,catalogue)
         val g=exactOpening(c,row,binding,signal).grant
+        // The acquired target approval is checked at its own staging
+        // boundary, not as a prerequisite to independent numerical learning.
+        row.optJSONObject("materialization")?.let{Materialization.read(it)}
         val count=NexusNativeAcquisition.libraryFrontiers(c,g,source,catalogue,signal)
         val roster=NexusNativeAcquisition.reviewRoster(c,g,signal)
         require(roster.pin==row.getString("roster")&&roster.grantPin==row.getString("grantPin")&&roster.construction==count){

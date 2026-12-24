@@ -202,7 +202,35 @@ def artwork_texture_acquisition(operation, source, *, window, scale, texture_out
     return {"operation":operation,"source":source,"selection":{"window":window,"artworkScale":"detail","textureScale":scale},"fields":fields},objectives
 
 
-def artwork_corpus_original(operation, source, *, window, texture_scale=None, separate_extent=False):
+def artwork_corpus_preparation_profiles(plans):
+    """Match every signed E01 corpus topology to its own acquired E09 image scope.
+
+    This is a source contract calculation. It neither creates acquisition
+    authority nor enlarges the actual original-pixel observation grant.
+    """
+    result=[]
+    for plan in plans:
+        if plan.get("kind")!="native-architecture-synthesis" or plan.get("derivative")!="E01" or not plan.get("artwork_corpus_template"):
+            continue
+        operation=plan["operation"]
+        label=operation.removeprefix("construct/architecture/E01/").removesuffix("/artwork-corpus")
+        parents=[p for p in plans if p.get("kind")=="native-source-observation" and p.get("modality")=="image" and
+            p.get("operation")=="observe/image/"+label]
+        if len(parents)!=1:continue
+        parent=parents[0]
+        architecture=plan["artwork_corpus_template"]["architecture"]
+        grid=architecture["programs"]["codec"]["inputs"]["media"]["shape"]
+        if len(grid)!=4 or grid[0]!=1 or grid[1] not in (3,4) or any(type(n) is not int or n<=0 for n in grid):
+            raise OwnedFault("invalid_artwork_topology","Actual Artwork codec input must be a fixed image grid")
+        channels,height,width=grid[1:]
+        if height*width>parent["maximum_source_pixels"]:continue
+        descriptor={**parent,"source_extent":[channels,height,width],"artwork_multiscale":True,"artwork_selected_only":True}
+        base="acquire/prepare/"+parent["operation"]+"/artwork-corpus-"+str(height)+"x"+str(width)
+        result.append((operation,descriptor,base,architecture["source"]["imageProfile"]))
+    return result
+
+
+def artwork_corpus_original(operation, source, *, window, texture_scale=None, separate_extent=False, artwork_scale="detail", visit_seed=0, repeat_visits=False):
     """Bind the true source raster and its exact observed extent to E01's
     source-derived codec/flow curriculum. The fields state, time, velocity
     and gradients are intentionally absent; the acquired native codec and
@@ -210,24 +238,33 @@ def artwork_corpus_original(operation, source, *, window, texture_scale=None, se
     """
     if not isinstance(operation,str) or not operation.startswith("acquire/prepare/observe/image/") or not isinstance(source,str) or not source or type(window) is not int or not 0<=window<2**64:
         raise OwnedFault("invalid_image_preparation","Artwork corpus requires the actual authorized original window")
+    if artwork_scale not in ('overview','detail','mixed') or type(visit_seed) is not int or not 0<=visit_seed<2**64 or (artwork_scale=='overview' and window!=0):
+        raise OwnedFault("invalid_image_preparation","Select an actual Artwork corpus observation scale and deterministic visit seed")
+    if artwork_scale!='detail' and not operation.endswith(('/artwork-multiscale','/artwork-texture')):
+        raise OwnedFault("invalid_image_preparation","Whole-frame acquisition needs the signed multiscale source operation")
     selection={"window":window}
+    if type(repeat_visits) is not bool or repeat_visits and artwork_scale!='mixed':
+        raise OwnedFault("invalid_image_preparation","Repeat original visits apply to an explicitly mixed Artwork curriculum")
+    if artwork_scale=='mixed':
+        selection['artworkVisitSeed']=visit_seed
+        if repeat_visits:selection['artworkVisitSchedule']='per-corpus-epoch'
     fields={"media":"/media",("media_extent_valid" if separate_extent else "valid"):"/valid"}
     if texture_scale is not None:
         if not operation.endswith("/artwork-texture") or type(texture_scale) is not int or texture_scale<2:
             raise OwnedFault("invalid_image_preparation","Artwork texture requires the exact same-original signed preparation")
-        selection.update(artworkScale="detail",textureScale=texture_scale)
+        selection.update(artworkScale=artwork_scale,textureScale=texture_scale)
         fields.update(texture_source="/textureSource",texture_residual="/textureResidual",texture_valid="/textureValid")
     elif operation.endswith("/artwork-multiscale"):
-        selection["artworkScale"]="detail"
+        selection["artworkScale"]=artwork_scale
     return {"operation":operation,"source":source,"selection":selection,"fields":fields}
 
 
-def artwork_corpus_observations(operation, *, window, texture_scale=None, separate_extent=False):
+def artwork_corpus_observations(operation, *, window, texture_scale=None, separate_extent=False, artwork_scale="detail", visit_seed=0, repeat_visits=False):
     """Use one actual original and its own paired observed Nexus metadata.
     Semantic direction is literal and source-bound; absent labels remain
     unlabeled, not automatically a claimed Character or invented Theme.
     """
-    return [artwork_corpus_original(operation,"original",window=window,texture_scale=texture_scale,separate_extent=separate_extent),
+    return [artwork_corpus_original(operation,"original",window=window,texture_scale=texture_scale,separate_extent=separate_extent,artwork_scale=artwork_scale,visit_seed=visit_seed,repeat_visits=repeat_visits),
         {"operation":"acquire/prepare/native-record","source":"metadata","selection":{},
          "fields":{"artwork_metadata":"/native"}}]
 
@@ -296,7 +333,15 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         if modality == "image":
             artwork_multiscale=plan.get("artwork_multiscale") is True
             if artwork_multiscale:
-                scale=get(selection,"/artworkScale","detail")
+                requested_scale=get(selection,"/artworkScale","detail")
+                mixed=compare("eq",requested_scale,const("mixed"))
+                # Explicit mixed curricula derive scale and native tile from
+                # the authenticated source and a signed visit seed. They do
+                # not use a fixed top-left crop or caller-authored pixels.
+                visit={"op":"digest","domain":"asterion.e01-original-multiscale-visit/1","bytes":True,
+                    "value":record(source=get(var("decoded"),"/sourceSha256"),seed=get(selection,"/artworkVisitSeed",0))}
+                prefix.append(("artworkVisit",visit))
+                scale=branch(mixed,branch(compare("lt",at(var("artworkVisit"),const(0)),const(128)),const("overview"),const("detail")),requested_scale)
                 is_overview=compare("eq",scale,const("overview"))
                 is_detail=compare("eq",scale,const("detail"))
                 prefix.append(("artworkStudyAdmission",require(and_(or_(is_overview,is_detail),
@@ -309,7 +354,12 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 "candidate-independent-original-protection-cannot-share-a-scaled-pair-window")))
             count = branch(paired, call("image.reconstructionCount", var("decoded"), reconstruction), count)
             ordinary = branch(paired, call("image.reconstructionWindow", handle, var("decoded"), var("ordinal"), reconstruction), ordinary)
-        prefix.extend([("count", count), ("ordinal", get(selection, "/window", 0)),
+        ordinal=get(selection,"/window",0)
+        if modality=="image" and artwork_multiscale:
+            index=const(0)
+            for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("artworkVisit"),const(i)))
+            ordinal=branch(mixed,integer("rem",index,var("count")),ordinal)
+        prefix.extend([("count", count), ("ordinal", ordinal),
             ("window", require(and_(compare("ge", var("ordinal"), const(0)), compare("lt", var("ordinal"), var("count"))),
                 ordinary, "actual-acquisition-window"))])
         inside = []
@@ -317,6 +367,8 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             coordinate = integer("rem", integer("div", var("index"), product([const(n) for n in extent[axis + 1:]])), const(size))
             inside.append(compare("lt", coordinate, at(get(var("window"), "/selection/validExtent"), const(axis))))
         validity = record(shape=const([1, *extent]), dtype=const("f32"), values=map_(range_(product([const(n) for n in extent])), "index", branch(and_(*inside), const(1.0), const(0.0))))
+        if modality=="image" and artwork_multiscale:
+            validity={"op":"image.extentMask","viewExtent":const(extent),"validExtent":get(var("window"),"/selection/validExtent")}
         fields = record(media=get(var("window"), "/tensor"), valid=validity)
         if modality == "image":
             protection = get(selection, "/imageProtection", None)
@@ -325,20 +377,22 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 "sourceSha256": get(authenticated, "/sourceSha256"), "window": var("ordinal"),
                 "start": get(authenticated, "/selection/start"), "validExtent": get(authenticated, "/selection/validExtent"),
                 "viewExtent": get(authenticated, "/selection/viewExtent")}
-            fields = branch(compare("eq", protection, const(None)), fields, merge(fields, record(protected=mask)))
+            if not artwork_multiscale:
+                fields = branch(compare("eq", protection, const(None)), fields, merge(fields, record(protected=mask)))
             if artwork_multiscale:
                 # Global context and its local native detail belong to the same
                 # independently authenticated source, with exact coordinates.
                 # A codec or flow loss can bind both; no semantic label or
                 # supposed target is invented for an unlabeled artwork.
-                prefix.append(("global",branch(is_overview,var("window"),call("image.overview",handle,var("decoded")))))
-                fields=merge(fields,record(globalMedia=get(var("global"),"/tensor"),
-                    globalValid=record(shape=const([1,*extent]),dtype=const("f32"),values=map_(range_(product([const(n) for n in extent])),"index",const(1.0))),
-                    originalShape=get(var("window"),"/selection/sourceShape"),windowStart=get(var("window"),"/selection/start"),
-                    windowValidExtent=get(var("window"),"/selection/validExtent")))
+                fields=merge(fields,record(originalShape=get(var("window"),"/selection/sourceShape"),
+                    windowStart=get(var("window"),"/selection/start"),windowValidExtent=get(var("window"),"/selection/validExtent")))
+                if not plan.get("artwork_selected_only"):
+                    prefix.append(("global",branch(is_overview,var("window"),call("image.overview",handle,var("decoded")))))
+                    fields=merge(fields,record(globalMedia=get(var("global"),"/tensor"),
+                        globalValid={"op":"image.extentMask","viewExtent":const(extent),"validExtent":get(var("global"),"/selection/validExtent")}))
                 if plan.get("artwork_texture") is True:
                     texture_scale=get(selection,"/textureScale",None)
-                    prefix.append(("texture",require(and_(is_detail,compare("ne",texture_scale,const(None))),
+                    prefix.append(("texture",require(and_(or_(is_detail,is_overview),compare("ne",texture_scale,const(None))),
                         {"op":"image.textureCondition","tensor":get(var("window"),"/tensor"),
                             "validExtent":get(var("window"),"/selection/validExtent"),"scale":texture_scale,
                             "sourceSha256":get(var("window"),"/sourceSha256")},
@@ -360,12 +414,13 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         if modality == "image":
             source = branch(paired,merge(source,record(reconstructionPair=reconstruction)),source)
             if artwork_multiscale:
-                source=merge(source,record(artworkScale=scale,globalObservation=get(var("global"),"/native"),
-                    globalSourceSha256=get(var("global"),"/sourceSha256"),nativeWindowPreserved=is_detail))
+                source=merge(source,record(artworkScale=scale,nativeWindowPreserved=is_detail,selectedWindow=var("ordinal")))
+                if not plan.get("artwork_selected_only"):
+                    source=merge(source,record(globalObservation=get(var("global"),"/native"),globalSourceSha256=get(var("global"),"/sourceSha256")))
                 if plan.get("artwork_texture") is True:
                     source=merge(source,record(textureConditioning=record(schema=get(var("texture"),"/schema"),
                         sourceSha256=get(var("texture"),"/sourceSha256"),scale=get(var("texture"),"/scale"),
-                        lowShape=get(var("texture"),"/textureLowShape"),derivedInput=const(True),targetIsOriginal=const(True))))
+                        lowShape=get(var("texture"),"/textureLowShape"),derivedInput=const(True),targetIsOriginal=is_detail,targetIsObservedProjection=is_overview)))
     elif modality == "text":
         if tokenizer_operation is None or token_capacity is None or tokenizer is None:
             raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")

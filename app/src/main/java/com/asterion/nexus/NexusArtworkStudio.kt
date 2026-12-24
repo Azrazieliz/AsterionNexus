@@ -158,6 +158,26 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                         }
                         Switch(checked=automatic,onCheckedChange={on->automatic=on;scope.launch(Dispatchers.IO){NexusArtworkLearning.set(app,on)}})
                     }
+                    val pendingCandidate by produceState<NexusArtworkLearning.PendingCandidate?>(null,automatic){
+                        while(true){value=withContext(Dispatchers.IO){NexusArtworkLearning.pendingCandidate(app)};delay(1500)}
+                    }
+                    pendingCandidate?.let{candidate->
+                        Surface(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surfaceVariant,shape=MaterialTheme.shapes.medium){
+                            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                Text("Learned Artwork candidate",style=MaterialTheme.typography.titleMedium)
+                                Text("Private file ready for independent review · ${candidate.bytes/1048576} MiB",style=MaterialTheme.typography.bodySmall)
+                                Button(enabled=idle,onClick={
+                                    val signal=CancellationSignal();busy=signal
+                                    scope.launch{try{
+                                        val reviewed=withContext(Dispatchers.IO){NexusArtworkLearning.reviewCandidate(app,candidate,signal)}
+                                        signal.throwIfCanceled();NexusPrivateAcquiredCandidate.inspect(activity,reviewed.first,reviewed.second)
+                                    }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                                    catch(e:Exception){status=e.message?:"Artwork candidate review unavailable"}
+                                    finally{if(busy===signal)busy=null}}
+                                }){Text("Review learned Artwork")}
+                            }
+                        }
+                    }
                     Text("Artistic preference",style=MaterialTheme.typography.titleMedium)
                     val learned by produceState("Checking rated works",automatic){value=withContext(Dispatchers.IO){NexusArtworkPreference.summary(app)}}
                     Text(learned,style=MaterialTheme.typography.bodyMedium)
@@ -168,7 +188,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     Button(onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E01",project))}){Text("Training and improvement")}
                 }
             }
-            if(running)Text(status,style=MaterialTheme.typography.bodySmall)
+            if(running||view=="Evolution"&&status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)
             return@Column
         }
         if(variation!=null)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

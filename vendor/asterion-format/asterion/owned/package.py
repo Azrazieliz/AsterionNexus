@@ -529,7 +529,7 @@ class OwnedNeutralMaterializer:
                     artwork_identity=mechanism(artwork_program,"native.program",artwork_contract,descriptor["max_input_bytes"])
                     operations[artwork_name]=artwork_identity
                     prepared[artwork_name]={"mechanism":artwork_identity,"modality":"image","canonicalWrite":False,
-                        "derivative":"E01","artworkScales":["overview","detail"],"sourceExtent":descriptor["source_extent"],
+                        "derivative":"E01","artworkScales":["overview","detail","mixed"],"sourceExtent":descriptor["source_extent"],
                         "fields":["media","valid","globalMedia","globalValid","originalShape","windowStart","windowValidExtent"]}
                     operation_exports[artwork_name]={"object":artwork_identity,"contract":artwork_contract,"policy":descriptor["export_policy"],
                         "closureRoots":[{"table":"mechanisms","id":artwork_identity}]}
@@ -547,6 +547,32 @@ class OwnedNeutralMaterializer:
                                   "textureSource","textureResidual","textureValid","textureScale","textureLowShape"]}
                     operation_exports[texture_name]={"object":texture_identity,"contract":texture_contract,"policy":descriptor["export_policy"],
                         "closureRoots":[{"table":"mechanisms","id":texture_identity}]}
+            # The full E01 architecture is independent from E09's ordinary
+            # observation tile. Enroll a preparation at the precise learned
+            # raster grid, not a shallow generic E09 tensor subsequently
+            # rejected by the real E01 optimizer. Keep all earlier exports.
+            from .preparation_native import artwork_corpus_preparation_profiles
+            for operation,descriptor,base,image_profile in artwork_corpus_preparation_profiles(native.get("production_plans",())):
+                channels,height,width=descriptor["source_extent"]
+                names={}
+                for kind,texture in (("artwork-multiscale",False),("artwork-texture",True)):
+                    name=base+"/"+kind
+                    if name in operations:raise OwnedFault("identity_collision","Artwork corpus preparation already exists")
+                    contract_=preparation_contract(name)
+                    program=source_program(self.namespace,{**descriptor,"artwork_texture":texture},operations)
+                    identity=mechanism(program,"native.program",contract_,descriptor["max_input_bytes"])
+                    operations[name]=identity
+                    fields=["media","valid","originalShape","windowStart","windowValidExtent"]
+                    if texture:fields.extend(["textureSource","textureResidual","textureValid","textureScale","textureLowShape"])
+                    prepared[name]={"mechanism":identity,"modality":"image","canonicalWrite":False,"derivative":"E01",
+                        "artworkScales":["overview","detail","mixed"],"sourceExtent":[channels,height,width],"architectureOperation":operation,
+                        "pairedTextureOriginal":texture,"fields":fields}
+                    operation_exports[name]={"object":identity,"contract":contract_,"policy":descriptor["export_policy"],
+                        "closureRoots":[{"table":"mechanisms","id":identity}]}
+                    names[kind]=name
+                native["data"].setdefault("artworkCorpusTrainingProfiles",{})[operation]={
+                    "sourceExtent":[channels,height,width],"preparations":names,"metadataPreparation":"acquire/prepare/native-record",
+                    "imageProfile":image_profile,"acquisitionPerformed":False}
             if prepared:
                 name = "acquire/prepare/native-record"
                 contract_ = preparation_contract(name)

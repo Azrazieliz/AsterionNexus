@@ -88,12 +88,15 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var rosterRefresh by remember{mutableIntStateOf(0)}
         var preparationNotice by remember(grant,sourceGrantUri){mutableStateOf("")}
         data class PreparationSelection(val grant:NexusNativeAcquisition.Grant,val working:File,val approval:Uri,
-                                        val key:Uri,val dependencies:List<Uri>)
+                                        val key:Uri,val dependencies:List<Uri>,val candidateGrant:Uri?=null,val candidateKey:Uri?=null)
         var confirmedPreparation by remember{mutableStateOf<PreparationSelection?>(null)}
         fun preparationSelection():PreparationSelection?{
             if(creatorGrant!=null)return null
-            return PreparationSelection(grant?:return null,local?:return null,sourceGrantUri?:return null,
-                key?:return null,dependencies.toList())
+            val selected=grant?:return null
+            val artwork=selected.request.optString("derivative")=="E01"&&selected.request.optString("mode")=="original"
+            val targetPair=artwork&&targetGrant!=null&&targetGrantUri!=null&&targetKey!=null
+            return PreparationSelection(selected,local?:return null,sourceGrantUri?:return null,
+                key?:return null,dependencies.toList(),if(targetPair)targetGrantUri else null,if(targetPair)targetKey else null)
         }
         fun askRoster(operation:String){
             val exact=roster?:return
@@ -177,10 +180,13 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             preparationNotice=""
             run{signal->
                 withContext(Dispatchers.IO){
+                    val target=exact.candidateGrant?.let{NexusLibraryPreparedTraining.materialization(applicationContext,
+                        exact.grant,it,checkNotNull(exact.candidateKey),signal)}
                     NexusLibraryPreparedTraining.save(applicationContext,exact.working,exact.grant,exact.approval,
-                        exact.key,exact.dependencies,approved,signal)
+                        exact.key,exact.dependencies,approved,signal,target)
                 }
-                preparationNotice="Saved for Train in the matching TeraBox Library. No training was started."
+                preparationNotice=if(exact.candidateGrant!=null)"Saved for Library Train. The completed run will stage a private Artwork candidate for review."
+                    else "Saved for Train in the matching TeraBox Library. No training was started."
             }
         }
         fun execute(operation:String,materialize:Boolean=false,continuous:Boolean=false,
@@ -588,7 +594,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             })},
                 text={Text(if(!currentReview)"The reviewed setup changed. Close this and check its saved originals again."
                     else if(operation=="prepare-library")
-                        "Retain the selected approval, signer and source references for this exact TeraBox catalogue. No training or scheduling will occur until you review and start it in Library."
+                        "Retain the selected approval, signer and source references for this exact TeraBox catalogue. No training or scheduling will occur until you review and start it in Library."+
+                            (if(reviewedPreparation?.candidateGrant!=null)" After learning, stage the private signed Artwork candidate using the separately selected target approval. Independent review and publication remain separate." else "")
                     else if(operation=="authorize")
                     "The exact signed E09 file, separately granted learning rights, admitted evidence populations, resource ceilings and native job will be used. No training runs merely by authorizing. Advance runs a bounded native slice on this phone; all results remain unaccepted."
                     else if(operation=="start-acquisition-background")"Start the exact signed acquisition on this phone using the admitted evidence and selected authority. The background job retains its request before starting, then inspects and advances the native journal. No publication or acceptance is granted."
@@ -933,8 +940,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }
             if(roster!=null&&local!=null&&key!=null)Text("Start confirms only this producer and the checked original populations.")
             val readyToStart=roster!=null&&local!=null&&key!=null&&sourceGrantUri!=null
-            if(readyToStart&&!busy&&creatorGrant==null&&retained==null)
-                TextButton(onClick={askRoster("prepare-library")}){Text("Save for Library Train")}
+            if(readyToStart&&!busy&&creatorGrant==null&&retained==null){
+                if(privateArtwork&&grant?.request?.optString("mode")=="original"){
+                    Text("After training",style=MaterialTheme.typography.titleMedium)
+                    Text(if(targetGrant!=null&&targetKey!=null)"Stage the private signed Artwork for independent review automatically."
+                        else "Select the target's existing approval to prepare its private Artwork file when training finishes.",style=MaterialTheme.typography.bodySmall)
+                    TextButton(onClick={targetGrantPicker.launch(arrayOf("application/json","text/plain"))}){Text(if(targetGrant==null)"Choose candidate approval" else "Change candidate approval")}
+                    if(targetGrant!=null)TextButton(onClick={targetKeyPicker.launch(arrayOf("*/*"))}){Text(if(targetKey==null)"Choose its signing key" else "Change its signing key")}
+                }
+                TextButton(onClick={askRoster("prepare-library")}){Text(if(targetGrant!=null&&targetKey!=null&&privateArtwork)"Save automatic Artwork training setup" else "Save for Library Train")}
+            }
             if(preparationNotice.isNotBlank())Text(preparationNotice)
             if(!authorized){
                 if(creatorGrant!=null&&creatorKey!=null&&reviewerFile!=null&&creatorGrantUri!=null){

@@ -157,7 +157,7 @@ internal object NexusLibraryNativeTraining {
         // queue intent and scope fields must still match after confirmation.
         for(key in listOf("id","kind","family","namespace","revision","job","workingName","workingSourcePin",
             "grantPin","grantUri","creatorGrantPin","creatorGrantUri","keyUri","creatorKeyUri","reviewerUri",
-            "dependencies","targetNamespace","targetDerivative","generation","mode","state","startAttempted"))
+            "dependencies","materialization","targetNamespace","targetDerivative","generation","mode","state","startAttempted"))
             identity.put(key,row.opt(key)?:JSONObject.NULL)
         return Job(id,generation,P.digest(identity),name,derivative,mode=="start")
     }

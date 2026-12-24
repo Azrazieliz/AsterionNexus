@@ -101,17 +101,20 @@ internal object NexusNativeAcquisitionJobs {
         .put("evaluationBindings",g.evaluationBindings).put("request",g.request)
         .put("pageSize",g.pageSize).put("chunkBytes",g.chunkBytes).put("cacheBytes",g.cacheBytes)
         .put("readWork",g.readWork).put("originals",g.originals))
-    private fun references(j:JSONObject):List<Uri> = buildList{
+    private fun references(j:JSONObject,includeMaterialization:Boolean=true):List<Uri> = buildList{
         for(key in listOf("grantUri","keyUri","creatorGrantUri","creatorKeyUri","reviewerUri","researchHostKeyUri","researchCalibrationUri","receiverUri","collectionAuthorityUri"))
             if(j.has(key))add(Uri.parse(j.getString(key)))
         val rows=j.getJSONArray("dependencies")
         for(i in 0 until rows.length())add(Uri.parse(rows.getString(i)))
+        if(includeMaterialization)j.optJSONObject("materialization")?.let{
+            val selection=NexusLibraryPreparedTraining.Materialization.read(it);add(selection.grantUri);add(selection.keyUri)
+        }
     }.distinct()
     private fun retain(c:Context,uri:Uri){
         NexusRetainedRead.retain(c,uri)
     }
     private fun requirePermissions(c:Context,j:JSONObject){
-        require(references(j).all{NexusRetainedRead.has(c,it)}){"A retained document permission was revoked; restore it before resuming"}
+        require(references(j,includeMaterialization=false).all{NexusRetainedRead.has(c,it)}){"A retained document permission was revoked; restore it before resuming"}
     }
     data class AccessRepair(val id:String,val generation:Long,val missing:List<Uri>)
     fun accessRepair(c:Context,id:String):AccessRepair{
@@ -234,7 +237,18 @@ internal object NexusNativeAcquisitionJobs {
             .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
             .put("mode",mode).put("startAttempted",false).put("state","queued").put("updated",System.currentTimeMillis())
         NexusNativeWorkingSource.pin(c,f,g.namespace,g.revision)?.let{j.put("workingSourcePin",it)}
-        preparedLibrary?.let{j.put("preparedLibrary",it.binding.json())}
+        preparedLibrary?.let{
+            j.put("preparedLibrary",it.binding.json())
+            val saved=checkNotNull(NexusLibraryPreparedTraining.read(c,id))
+            require(P.digest(saved)==it.identity)
+            saved.optJSONObject("materialization")?.let{target->
+                require(g.request.getString("derivative")=="E01"&&creator==null)
+                NexusLibraryPreparedTraining.Materialization.read(target)
+                j.put("materialization",target)
+            }
+        }
+        if(mode!="start"&&previous?.optString("grantPin")==j.optString("grantPin"))
+            previous?.optJSONObject("materialization")?.let{j.put("materialization",it)}
         if(previous?.has("workingSourcePin")==true)require(j.optString("workingSourcePin")==previous.getString("workingSourcePin")){
             "Cannot replace the previous continuation's bound original"
         }
@@ -245,7 +259,7 @@ internal object NexusNativeAcquisitionJobs {
             j.put("creatorGrantUri",creatorGrantUri.toString()).put("creatorGrantPin",P.digest(parsed.raw))
                 .put("creatorKeyUri",creator.targetKey.toString()).put("reviewerUri",creator.reviewerFile.toString())
         }
-        references(j).forEach{retain(c,it)}
+        references(j,includeMaterialization=false).forEach{retain(c,it)}
         if(mode!="start"&&previous?.optString("grantPin")==j.optString("grantPin")&&
             previous?.optString("creatorGrantPin")==j.optString("creatorGrantPin")){
             previous?.optJSONObject("receipt")?.let{j.put("receipt",it)}
@@ -912,6 +926,23 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             val outcome=NexusNativeContinuation.run(opening.creator!=null,job.getString("mode")=="cancel",
                 {SystemClock.elapsedRealtime()<deadline},::invoke){receipt->
                 NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
+            }
+            // The owner selected the exact private target approval when
+            // saving the Artwork Library setup. Stage its actual learned
+            // closure only when the signed numerical acquisition ends.
+            // No evaluator outcome, current edition or publication is made.
+            if(opening.creator==null&&outcome.end==NexusNativeContinuation.End.BOUNDARY&&
+                outcome.receipt.optString("phase")=="complete"&&job.getString("mode")!="cancel"&&job.has("materialization")){
+                signal.throwIfCanceled();check(current())
+                if(SystemClock.elapsedRealtime()>=deadline)
+                    return complete(c,id,generation,NexusNativeContinuation.Outcome(NexusNativeContinuation.End.CONTINUE,outcome.receipt))
+                val materialization=NexusLibraryPreparedTraining.Materialization.read(job.getJSONObject("materialization")).open(c,opening.grant,signal)
+                val result=NexusNativeAcquisition.operation(c,opening.file,opening.grant,opening.key,opening.dependencies,
+                    "candidate",signal,materialization)
+                val candidate=result.getJSONObject("privateCandidate")
+                require(candidate.getBoolean("signedCandidateReopened")&&!candidate.getBoolean("published")&&!candidate.getBoolean("accepted"))
+                val receipt=JSONObject(outcome.receipt.toString()).put("privateCandidate",candidate).put("candidateMaterialized",true)
+                return complete(c,id,generation,NexusNativeContinuation.Outcome(NexusNativeContinuation.End.BOUNDARY,receipt))
             }
             return complete(c,id,generation,outcome)
         }catch(e:Exception){

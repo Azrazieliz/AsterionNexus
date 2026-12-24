@@ -15,6 +15,28 @@ fn srgb(v:f64)->f64{
 }
 fn axis(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual Artwork texture extent")?)?)}
 fn sample(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&(-1.0..=1.0).contains(v)).ok_or_else(||"E_EVIDENCE: actual signed-unit texture sample".into())}
+/// Produce the exact observed extent of a fixed NCHW image. This is purely
+/// representational; no pixels, labels or protected regions are inferred.
+/// A large Artwork grid should not execute a symbolic map for every channel
+/// sample merely to bind already authenticated source dimensions.
+pub(crate) fn extent_mask(view:&Value,valid:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let view=view.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual Artwork view extent")?;
+    let valid=valid.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual Artwork valid extent")?;
+    let (c,h,w)=(axis(&view[0])?,axis(&view[1])?,axis(&view[2])?);
+    let(vh,vw)=(axis(&valid[1])?,axis(&valid[2])?);
+    if !matches!(c,3|4)||valid[0]!=view[0]||vh>h||vw>w{return Err("E_SHAPE: actual observed Artwork extent must fit its signed grid".into());}
+    let count=c.checked_mul(h).and_then(|n|n.checked_mul(w)).ok_or("E_LIMIT: Artwork validity size")?;
+    let needed=(count as u64).checked_mul(std::mem::size_of::<Value>()as u64).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: exact Artwork validity storage")?;
+    if needed>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact Artwork validity storage".into());}
+    b.charge(count as u64+1,0)?;
+    let mut values=Vec::new();values.try_reserve_exact(count)?;
+    for _ in 0..c{for y in 0..h{b.check()?;
+        let observed=if y<vh{vw}else{0};
+        values.extend(std::iter::repeat_n(json!(1.0),observed));values.extend(std::iter::repeat_n(json!(0.0),w-observed));
+    }}
+    let mut result=json!({"shape":[1,c,h,w],"dtype":"f32le"});result["values"]=Value::Array(values);Ok(result)
+}
+
 pub(crate) fn condition(tensor:&Value,valid:&Value,scale:&Value,source:&Value,b:&mut Budget<'_>)->Result<Value>{
     let s=tensor["shape"].as_array().filter(|v|v.len()==4&&v[0]==1).ok_or("E_SHAPE: actual NCHW texture original")?;
     let (channels,h,w)=(axis(&s[1])?,axis(&s[2])?,axis(&s[3])?);
@@ -77,6 +99,15 @@ pub(crate) fn condition(tensor:&Value,valid:&Value,scale:&Value,source:&Value,b:
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn original_extent_mask_excludes_all_padding_at_actual_raster_capacity()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let out=extent_mask(&json!([4,128,128]),&json!([4,72,128]),&mut b)?;
+        let values=out["values"].as_array().unwrap();assert_eq!(values.len(),4*128*128);
+        assert_eq!(values.iter().filter(|v|v.as_f64()==Some(1.)).count(),4*72*128);
+        assert_eq!(values[72*128].as_f64(),Some(0.));assert_eq!(values[128*128].as_f64(),Some(1.));
+        assert!(extent_mask(&json!([4,128,128]),&json!([4,129,128]),&mut b).is_err());Ok(())
+    }
     #[test]
     fn actual_visible_pixels_supervise_texture_without_hidden_color_or_padding()->Result<()>{
         let stop=AtomicBool::new(false);

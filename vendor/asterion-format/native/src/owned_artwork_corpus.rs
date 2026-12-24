@@ -102,12 +102,10 @@ pub(crate) fn slice_ceiling(architecture:&Value,recipe:&Value,checkpoint:&Value,
     let (end,stage)=ordered.into_iter().find(|(end,_)|position<*end).ok_or("E_INVARIANT: actual Artwork schedule")?;
     let role=operative::field(stage,"graph")?;let mut count=end-position;
     if role=="native-conditioning"{count=1;}
-    if role=="image-flow"{
-        // Different ordinals receive deterministic independent coordinates
-        // inside this committed codec generation, not a repeatedly reused
-        // noise draw caused by the bounded source window alias map.
-        count=count.min(*counts.get(operative::field(stage,"name")?).filter(|n|**n>0).ok_or("E_EVIDENCE: actual Artwork flow population")?);
-    }
+    // Every actual Artwork role uses one distinct occurrence per ordinal
+    // within a detached slice. Across epochs the explicit multiscale
+    // recipe may revisit a different authenticated original window.
+    count=count.min(*counts.get(operative::field(stage,"name")?).filter(|n|**n>0).ok_or("E_EVIDENCE: actual Artwork role population")?);
     Ok(Some(count))
 }
 fn actual_image(row:&Value,field:&str,valid:Option<&str>)->Result<String>{

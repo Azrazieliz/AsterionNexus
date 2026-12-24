@@ -97,18 +97,35 @@ def image_window_functions(plan):
     # The complete oriented original is independently projected into the
     # acquired composition grid. This is not a crop masquerading as a scene.
     # The same immutable original supplies both overview and native details.
+    # Fit the whole source into the learned grid without changing its aspect.
+    # The existing authenticated scaled-source tile path returns a padded
+    # fixed tensor; only the real fitted rectangle is evidence. Use exact
+    # integer rounding and independently bind the native output canvas.
+    wide=compare("ge",integer("mul",source_w,const(height)),integer("mul",source_h,const(width)))
+    def at_least_one(value):
+        return branch(compare("gt",value,const(0)),value,const(1))
+    fitted_w=branch(wide,const(width),at_least_one(integer("div",
+        integer("add",integer("mul",source_w,const(height)),integer("div",source_h,const(2))),source_h)))
+    fitted_h=branch(wide,at_least_one(integer("div",
+        integer("add",integer("mul",source_h,const(width)),integer("div",source_w,const(2))),source_w)),const(height))
+    fitted=array(fitted_w,fitted_h)
     overview_query=query("conditionImage", codec=bounded_image_codec(get(description,"/metadata/mime")),
-        mode=const("conditioning"),conditioningExtent=const([width,height]),conditioningChannels=const(channels),
-        maximumPixels=const(maximum),maximumSourceBytes=const(plan["maximum_source_bytes"]),window=const(None))
+        mode=const("scaled-source-tile"),origin=const([0,0]),outputCanvas=var("fitted"),
+        conditioningExtent=const([width,height]),conditioningChannels=const(channels),
+        maximumPixels=const(maximum),maximumSourceBytes=const(plan["maximum_source_bytes"]),window=const(None),
+        fullSamplePrecision=compare("eq",get(description,"/metadata/mime"),const("image/png")))
     overview=var("overview")
-    overview_body=bind([("overview",overview_query)],require(and_(
+    overview_body=bind([("fitted",fitted),("overview",overview_query)],require(and_(
         compare("eq",get(overview,"/sourceSha256"),get(description,"/sourceSha256")),
         compare("eq",get(overview,"/native/width"),source_w),compare("eq",get(overview,"/native/height"),source_h),
         compare("eq",get(overview,"/native/conditioning/sourceWindow"),array(const(0),const(0),source_w,source_h)),
+        compare("eq",get(overview,"/native/conditioning/globalOutputGrid/canvas"),var("fitted")),
+        compare("eq",get(overview,"/native/conditioning/globalOutputGrid/origin"),const([0,0])),
         compare("eq",get(overview,"/pixels/shape"),const([1,channels,height,width]))),
         record(tensor=merge_dtype(get(overview,"/pixels")),selection=record(start=const([0,0,0]),
-            validExtent=const([channels,height,width]),viewExtent=const([channels,height,width]),sourceShape=shape,
-            paddingIsObserved=const(False),coordinateSystem=const("whole-original-projection")),
+            validExtent=array(const(channels),at(var("fitted"),const(1)),at(var("fitted"),const(0))),
+            viewExtent=const([channels,height,width]),sourceShape=shape,outputCanvas=var("fitted"),
+            paddingIsObserved=const(False),coordinateSystem=const("whole-original-aspect-preserving-projection")),
             sourceSha256=get(overview,"/sourceSha256"),native=get(overview,"/native")),
         "actual-original-full-frame-overview"))
     return {
