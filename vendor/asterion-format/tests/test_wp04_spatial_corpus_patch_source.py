@@ -37,3 +37,19 @@ def test_automatic_geometry_recipe_selects_real_windows_over_corpus_visits():
     assert recipe["selection"]["geometryVisitSchedule"]=="per-corpus-epoch"
     assert recipe["fields"]["geometry.topology"]=="/topology"
     assert "tensors" not in recipe
+
+
+def test_geometry_event_recipe_projects_actual_graph_learning_fields():
+    from asterion.owned.preparation_native import geometry_event_policy, geometry_event_preparation
+    limits=geometry_event_policy({"maximumVertices":256,"maximumFaces":128,"maximumNodes":1024,
+        "tokenCapacity":1024,"jointCapacity":64,"briefCapacity":128})
+    operation="acquire/prepare/observe/geometry/full"
+    plan={"modality":"geometry","maximum_source_bytes":1<<20,"entries":{"decode":"glb"},"geometry_events":limits}
+    recipe=geometry_event_preparation(operation,"original-glb")
+    assert recipe["selection"]["geometryEvents"]["window"]==0
+    assert recipe["fields"]["targets"]=="/targets"
+    assert recipe["fields"]["skin_weights_valid"]=="/skin_weights_valid"
+    body=source_program("owner",plan,{"glb":"owner:actual-glb"})
+    assert '"geometry.prepare-acquisition-events"' in __import__("json").dumps(body)
+    assert '"geometryEvents"' in __import__("json").dumps(body)
+    assert "tensors" not in recipe

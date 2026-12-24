@@ -522,6 +522,11 @@ class OwnedNeutralMaterializer:
                         geometryVisitSchedule="per-corpus-epoch",
                         fields=["positions","normals","texcoords","topology","faceArea",
                                 "positionValid","normalValid","texcoordValid","faceValid"])
+                if descriptor["modality"]=="geometry" and descriptor.get("geometry_events") is not None:
+                    from .preparation_native import _GEOMETRY_EVENT_FIELDS
+                    prepared[name].update(geometryEventPolicy=deepcopy(descriptor["geometry_events"]),
+                        geometryVisitSchedule="per-corpus-epoch",geometryEventFields=list(_GEOMETRY_EVENT_FIELDS),
+                        geometryEventGrammar="asterion.geometry-events/1")
                 operation_exports[name] = {"object": identity, "contract": contract_, "policy": descriptor["export_policy"],
                     "closureRoots": [{"table": "mechanisms", "id": identity}]}
                 if descriptor["modality"]=="image":

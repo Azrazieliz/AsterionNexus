@@ -76,6 +76,33 @@ def spatial_auto_patch_preparation(operation,source,*,first_window=0,field_prefi
             "fields":{field_prefix+"."+name:"/"+name for name in _SPATIAL_FIELDS}}
 
 
+_GEOMETRY_EVENT_FIELDS=("brief_tokens","tokens","targets","vertices","joints","vertex_target",
+    "joint_parent_target","coordinates","coordinates_valid","normals","normals_valid","uv","uv_valid",
+    "material","material_valid","joint","joint_valid","skin_weights","skin_weights_valid")
+
+
+def geometry_event_policy(value):
+    required={"maximumVertices","maximumFaces","maximumNodes","tokenCapacity","jointCapacity","briefCapacity"}
+    if (not isinstance(value,dict) or set(value)!=required or
+            any(type(n) is not int or not 1<=n<=2**31 for n in value.values()) or
+            value["maximumVertices"]<3 or value["briefCapacity"]<2 or
+            value["tokenCapacity"]<value["jointCapacity"]+11):
+        raise OwnedFault("invalid_geometry_preparation","Geometry events require actual signed model tensor and complete face-window capacities")
+    spatial_patch_policy({k:value[k] for k in ("maximumVertices","maximumFaces","maximumNodes")})
+    return deepcopy(value)
+
+
+def geometry_event_preparation(operation,source,*,first_window=0):
+    """Actual E03 autoregressive geometry tensors; no caller-provided plans or labels."""
+    if (not isinstance(operation,str) or not operation.startswith("acquire/prepare/observe/geometry/") or
+            not isinstance(source,str) or not source or type(first_window) is not int or not 0<=first_window<2**64):
+        raise OwnedFault("invalid_geometry_preparation","Exact signed geometry event source and native window required")
+    return {"operation":operation,"source":source,
+            "selection":{"geometryEvents":{"schema":"asterion.original-spatial-patch-auto/1","window":first_window},
+                         "geometryVisitSchedule":"per-corpus-epoch"},
+            "fields":{name:"/"+name for name in _GEOMETRY_EVENT_FIELDS}}
+
+
 _MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
 _PHASE_FIELDS=("phaseSeconds","phaseClockValid","phaseValues","phaseValueValid","phaseIncomingRates","phaseIncomingValid",
                "phaseOutgoingRates","phaseOutgoingValid")
@@ -463,15 +490,19 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         motion=get(selection,"/originalAnimation",None)
         has_patch=compare("ne",patch,const(None))
         has_motion=compare("ne",motion,const(None))
+        events=get(selection,"/geometryEvents",None)
+        has_events=compare("ne",events,const(None))
         prefix.extend([
             ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
                 const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
-            ("scope",require(compare("eq",and_(has_patch,has_motion),const(False)),const(True),
+            ("scope",require(and_(*[compare("eq",and_(a,z),const(False)) for a,z in
+                ((has_patch,has_motion),(has_patch,has_events),(has_events,has_motion))]),const(True),
                 "each original geometry operation must have one exact tensor profile at a time")),
         ])
         for found,selection_,key,validation,operator,name in (
                 (has_patch,patch,"geometry_patch",spatial_patch_policy,"geometry.prepare-acquisition-patch","patch"),
-                (has_motion,motion,"spatial_motion",spatial_motion_policy,"geometry.prepare-acquisition-motion","motion")):
+                (has_motion,motion,"spatial_motion",spatial_motion_policy,"geometry.prepare-acquisition-motion","motion"),
+                (has_events,events,"geometry_events",geometry_event_policy,"geometry.prepare-acquisition-events","events")):
             if plan.get(key) is not None:
                 prefix.append((name,branch(found,{"op":operator,"decoded":var("decoded"),
                     "selection":selection_,"policy":const(validation(plan[key]))},const(None))))
@@ -479,7 +510,7 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 prefix.append(("without_"+name,require(compare("eq",found,const(False)),const(True),
                     "requested observation requires the actual signed bounded "+name+" preparation")))
                 prefix.append((name,const(None)))
-        chosen=branch(has_patch,var("patch"),var("motion"))
+        chosen=branch(has_events,var("events"),branch(has_patch,var("patch"),var("motion")))
         prefix.append(("compactSpatial",chosen))
         compact=compare("ne",var("compactSpatial"),const(None))
         fields=branch(compact,get(var("compactSpatial"),"/fields"),record(native=var("decoded")))

@@ -3,6 +3,9 @@ package com.asterion.nexus
 import android.app.Activity
 import android.content.Context
 import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import androidx.work.*
+import java.util.concurrent.TimeUnit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
@@ -11,15 +14,16 @@ import kotlinx.coroutines.*
  * Source preparation is not numerical acquisition; only an independently
  * approved, prepared full E03 run can enter the actual optimizer. */
 internal object NexusGeometryTraining {
-    data class Status(val account:String?,val message:String,val job:String?=null,val needsChoice:Boolean=false)
-    fun advance(c:Context,selectedAccount:String,signal:CancellationSignal):Status{
+    data class Status(val account:String?,val message:String,val job:String?=null,val needsChoice:Boolean=false,val pending:Boolean=false)
+    fun advance(c:Context,selectedAccount:String,signal:CancellationSignal,expectedEpoch:String?=null):Status{
         signal.throwIfCanceled()
         val source=NexusLibraryNativeTraining.exactSource(selectedAccount,
             NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
             ?:return Status(null,"No single readable original-model Library connection is available.",needsChoice=true)
+        require(expectedEpoch==null||source.connectionEpoch.toString()==expectedEpoch){"The approved Library connection changed"}
         val available=NexusLibraryNativeTraining.available(c,source.account,signal,"E03")
         val prepared=available.prepared
-        if(prepared.size==1&&available.choices.isEmpty()&&available.started.isEmpty()){
+        if(prepared.size==1&&available.choices.isEmpty()&&available.started.isEmpty()&&available.saved.isEmpty()){
             val job=NexusLibraryPreparedTraining.dispatch(c,prepared.single(),signal)
             return Status(source.account,"Full Geometry training queued",job)
         }
@@ -32,7 +36,7 @@ internal object NexusGeometryTraining {
         val preparation=available.preparation
         if(preparation!=null){
             NexusLibraryNativeTraining.prepare(c,preparation)
-            return Status(source.account,"Preparing the retained Library catalogue")
+            return Status(source.account,"Preparing the retained Library catalogue",pending=true)
         }
         val review=NexusNativePreparation.review(c,source)
         val prior=NexusNativePreparation.records(c).firstOrNull{row->
@@ -46,11 +50,82 @@ internal object NexusGeometryTraining {
                 "blocked"->"Model preparation waiting: "+prior.optString("error")
                 "paused"->"Model preparation is paused."
                 else->"Preparing genuine Library model originals"
-            },needsChoice=state in setOf("paused","blocked"))
+            },needsChoice=state in setOf("paused","blocked"),pending=state in setOf("queued","running"))
         }
         val job=NexusNativePreparation.startGeometry(c,review)
         return Status(source.account,if(job!=null)"Preparing genuine Library model originals"
-            else "No supported original GLB models were found in this retained catalogue.")
+            else "No supported original GLB models were found in this retained catalogue.",pending=job!=null)
+    }
+}
+
+/** The owner's one Train action survives viewer/Activity disposal.
+ * WorkManager retries only while an actual inventory/preparation is underway;
+ * it never manufactures a full signed model or switches account authority. */
+internal object NexusGeometryTrainingContinuation {
+    private const val preference="nexus-geometry-training-continuation"
+    private const val work="nexus-e03-training-"
+    private fun prefs(c:Context)=c.getSharedPreferences(preference,Context.MODE_PRIVATE)
+    private fun key(account:String,name:String)=account+":"+name
+    @Synchronized fun begin(c:Context,requested:String):String?{
+        val source=NexusLibraryNativeTraining.exactSource(requested,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return null
+        val account=source.account;val state=status(c,account)
+        val epoch=source.connectionEpoch.toString()
+        if(state?.pending!=true||prefs(c).getString(key(account,"connection"),null)!=epoch){
+            check(prefs(c).edit().putString(key(account,"connection"),source.connectionEpoch.toString())
+                .putString(key(account,"message"),"Checking your Library for genuine 3D model originals…")
+                .putBoolean(key(account,"pending"),true).putBoolean(key(account,"choice"),false)
+                .remove(key(account,"job")).commit())
+        }
+        val request=OneTimeWorkRequestBuilder<NexusGeometryTrainingWorker>()
+            .setInputData(workDataOf("account" to account,"connection" to source.connectionEpoch.toString()))
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
+            .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
+        WorkManager.getInstance(c).enqueueUniqueWork(work+account+"-"+epoch,ExistingWorkPolicy.KEEP,request)
+            .result.get(30,TimeUnit.SECONDS)
+        return account
+    }
+    fun status(c:Context,account:String):NexusGeometryTraining.Status?{
+        val db=prefs(c);val message=db.getString(key(account,"message"),null)?:return null
+        return NexusGeometryTraining.Status(account,message,db.getString(key(account,"job"),null),
+            db.getBoolean(key(account,"choice"),false),db.getBoolean(key(account,"pending"),false))
+    }
+    fun current(c:Context,account:String,epoch:String):Boolean{
+        val actual=NexusLibraryNativeTraining.exactSource(account,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
+        return actual?.connectionEpoch?.toString()==epoch&&prefs(c).getString(key(account,"connection"),null)==epoch&&
+            status(c,account)?.pending==true
+    }
+    @Synchronized fun record(c:Context,account:String,epoch:String,result:NexusGeometryTraining.Status){
+        val db=prefs(c);if(db.getString(key(account,"connection"),null)!=epoch)return
+        val edit=db.edit().putString(key(account,"message"),result.message).putBoolean(key(account,"choice"),result.needsChoice)
+            .putBoolean(key(account,"pending"),result.pending)
+        if(result.job!=null)edit.putString(key(account,"job"),result.job)else edit.remove(key(account,"job"))
+        check(edit.commit())
+    }
+}
+class NexusGeometryTrainingWorker(context:Context,parameters:WorkerParameters):Worker(context,parameters){
+    private val signal=CancellationSignal()
+    override fun onStopped(){signal.cancel();super.onStopped()}
+    override fun doWork():Result{
+        val c=applicationContext
+        val account=inputData.getString("account")?:return Result.failure()
+        val epoch=inputData.getString("connection")?:return Result.failure()
+        if(NexusGeometryTrainingContinuation.status(c,account)?.pending!=true)return Result.success()
+        if(!NexusGeometryTrainingContinuation.current(c,account,epoch)){
+            NexusGeometryTrainingContinuation.record(c,account,epoch,NexusGeometryTraining.Status(account,
+                "The original Library connection changed. Open Train to resume.",needsChoice=true))
+            return Result.success()
+        }
+        return try{
+            val actual=NexusGeometryTraining.advance(c,account,signal,epoch)
+            signal.throwIfCanceled()
+            NexusGeometryTrainingContinuation.record(c,account,epoch,actual)
+            if(actual.pending)Result.retry()else Result.success()
+        }catch(e:OperationCanceledException){Result.retry()}
+        catch(e:Exception){
+            NexusGeometryTrainingContinuation.record(c,account,epoch,NexusGeometryTraining.Status(account,
+                e.message?:"Geometry training is waiting for its exact source",needsChoice=true))
+            Result.success()
+        }
     }
 }
 
@@ -59,12 +134,15 @@ internal fun NexusGeometryTrainAction(activity:Activity,account:String,onClose:(
     val app=activity.applicationContext
     var status by remember(account){mutableStateOf<NexusGeometryTraining.Status?>(null)}
     var follow by remember(account){mutableStateOf(false)}
-    var epoch by remember(account){mutableIntStateOf(0)}
-    val signal=remember(account,epoch){CancellationSignal()}
-    DisposableEffect(signal){onDispose{signal.cancel()}}
-    LaunchedEffect(signal){
+    LaunchedEffect(account){
         try{
-            status=withContext(Dispatchers.IO){NexusGeometryTraining.advance(app,account,signal)}
+            val selected=withContext(Dispatchers.IO){NexusGeometryTrainingContinuation.begin(app,account)}
+            if(selected==null){status=NexusGeometryTraining.Status(null,"No single readable original-model Library connection is available.",needsChoice=true);return@LaunchedEffect}
+            while(true){
+                status=withContext(Dispatchers.IO){NexusGeometryTrainingContinuation.status(app,selected)}
+                if(status?.pending==false)break
+                delay(800)
+            }
         }catch(cancel:CancellationException){throw cancel}
         catch(e:Exception){status=NexusGeometryTraining.Status(account.takeIf{it.isNotBlank()},e.message?:"Geometry training unavailable",needsChoice=true)}
     }
@@ -74,7 +152,6 @@ internal fun NexusGeometryTrainAction(activity:Activity,account:String,onClose:(
         text={Text(status?.message?:"Checking your Library for genuine 3D model originals…")},
         confirmButton={
             if(status?.needsChoice==true)TextButton(onClick={follow=true}){Text("Open training")}
-            else if(status!=null)TextButton(onClick=onClose){Text("Done")}
-        },
-        dismissButton={if(status!=null&&status?.job==null)TextButton(onClick={status=null;epoch++}){Text("Refresh")}})
+            else TextButton(onClick=onClose){Text(if(status?.pending!=false)"Continue in background" else "Done")}
+        })
 }

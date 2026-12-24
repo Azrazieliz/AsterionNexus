@@ -2532,11 +2532,13 @@ class ExecutableNativeConstructor:
                             observation_plan["video_source_limits"]={name:selected["decode_limits"][name]
                                 for name in ("maximumFrames","maximumPixels","maximumFramePixels","maximumMetadataBytes","maximumEncodedFrameBytes")}
                     elif modality=="geometry":
-                        from .preparation_native import spatial_patch_policy,spatial_motion_policy
+                        from .preparation_native import spatial_patch_policy,spatial_motion_policy,geometry_event_policy
                         if "geometry_patch" in selected:
                             observation_plan["geometry_patch"]=spatial_patch_policy(selected["geometry_patch"])
                         if "spatial_motion" in selected:
                             observation_plan["spatial_motion"]=spatial_motion_policy(selected["spatial_motion"])
+                        if "geometry_events" in selected:
+                            observation_plan["geometry_events"]=geometry_event_policy(selected["geometry_events"])
                         construction_profile=selected["construction_profile"]
                         nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]
                         observation_plan.update(construction_profile=construction_profile,decoder_context_capacity=context_capacity+nodes)
