@@ -23,7 +23,12 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
     if recipe["stepsPerCheckpoint"]!=1||stages[0]["graph"]!="codec"{
         return Err("E_MODEL: detach actual Artwork targets from a committed codec generation".into());
     }
+    // The full production cuts and actual parameter correspondence must
+    // be recoverable BEFORE spending any owner's numerical training grant.
+    crate::native_session::verify_artwork_corpus_heads(architecture,b)?;
     let codec=graphs.get("codec").ok_or("E_MODEL: actual Artwork codec graph")?;
+    crate::native_session::verify_artwork_corpus_texture(
+        &architecture["source"]["imageProfile"],&architecture["programs"]["codec"],&stages[0],b)?;
     for (index,role) in ["codec","image-flow","analytic-drawing","native-conditioning","edit-localization"].into_iter().enumerate(){
         b.branch()?;let stage=&stages[index];
         if stage["graph"]!=role||stage["corpus"]!=config["corpora"][role]||

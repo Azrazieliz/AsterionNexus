@@ -28,6 +28,14 @@ mod finish;
 mod geometry;
 #[path = "bootstrap_image_genesis.rs"]
 mod image_genesis;
+pub(crate) fn artwork_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{
+    image_genesis::corpus_publication_heads(architecture,b)
+}
+pub(crate) fn verify_artwork_corpus_heads(architecture:&Value,b:&mut Budget<'_>)->Result<()>{
+    image_genesis::recover(architecture,b)?;
+    Ok(())
+}
+
 #[path = "bootstrap_radiometric.rs"]
 mod radiometric;
 #[path = "bootstrap_recognition.rs"]

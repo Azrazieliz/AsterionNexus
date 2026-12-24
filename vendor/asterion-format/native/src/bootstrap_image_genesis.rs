@@ -86,20 +86,10 @@ pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> 
     })
 }
 
-fn heads(
-    em: &mut Emitter<'_>,
-    arch: &Value,
-    domain: &str,
-    lex: &Value,
-    b: &mut Budget<'_>,
-) -> Result<Value> {
-    let mut refs = json!({});
-    let profile = &arch["source"]["imageProfile"];
-    let prefix = format!("owned/{}/", nonempty(profile, "id")?);
-    let programs = recover(arch, b)?;
-    for (key, unbound) in programs {
-        let name = format!("{prefix}{key}");
-        let mut graph = em.fill(arch, unbound)?;
+/// Reuse exactly the same learned operation wrappers for an initial
+/// acquisition or an actual fully acquired E09 corpus. No wrapper owns
+/// initialized or fabricated parameters.
+fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&str,mut graph:Value,b:&mut Budget<'_>)->Result<(Value,&'static str,Value)>{
         // These programs are emitted only after the actual source-bound
         // acquisition, with its fitted shared codec. Historical programs do
         // not assert this capability merely because a recipe exists.
@@ -109,7 +99,7 @@ fn heads(
         let ports = |k: &str| -> Result<Vec<&str>> {
             Ok(object(&graph, k)?.keys().map(String::as_str).collect())
         };
-        let boundary = |inputs: &[&str], outputs: &[&str]| contract(domain, &name, inputs, outputs);
+        let boundary = |inputs: &[&str], outputs: &[&str]| contract(domain, name, inputs, outputs);
         let (program, kernel, c) = match key {
             "context" => {
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
@@ -162,6 +152,38 @@ fn heads(
                 (graph, "tensor.program", c)
             }
         };
+    Ok((program,kernel,c))
+}
+
+pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if arch["profile"]!="E01"{return Err("E_SCOPE: Artwork corpus production heads".into());}
+    let (lex,_)=selected(arch,b)?;
+    let profile=&arch["source"]["imageProfile"];
+    let prefix=format!("owned/{}/",nonempty(profile,"id")?);
+    let mut result=serde_json::Map::new();
+    for(key,graph)in recover(arch,b)?{
+        b.branch()?;
+        let name=format!("{prefix}{key}");
+        let (program,kernel,contract)=wrap_head(arch,profile,&lex,"e01",&name,key,graph.clone(),b)?;
+        result.insert(key.to_owned(),json!({"graph":graph,"program":program,"kernel":kernel,"contract":contract,"operation":name}));
+    }
+    Ok(Value::Object(result))
+}
+fn heads(
+    em: &mut Emitter<'_>,
+    arch: &Value,
+    domain: &str,
+    lex: &Value,
+    b: &mut Budget<'_>,
+) -> Result<Value> {
+    let mut refs = json!({});
+    let profile = &arch["source"]["imageProfile"];
+    let prefix = format!("owned/{}/", nonempty(profile, "id")?);
+    let programs = recover(arch, b)?;
+    for (key, unbound) in programs {
+        let name = format!("{prefix}{key}");
+        let graph = em.fill(arch, unbound)?;
+        let (program,kernel,c)=wrap_head(arch,profile,lex,domain,&name,key,graph,b)?;
         refs[key] = json!(em.mechanism(&name, program, kernel, c, true, b)?);
     }
     if em.primary.len() != if domain == "e01" { 8 } else { 10 } {

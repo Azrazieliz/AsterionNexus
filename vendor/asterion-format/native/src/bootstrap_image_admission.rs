@@ -176,6 +176,28 @@ fn texture_correspondence(g:&Value,b:&mut Budget<'_>)->Result<()>{
     Ok(())
 }
 
+/// The corpus codec has observed validity on original supervision, unlike
+/// the historical private full-frame fixture. Its optional texture branch
+/// must nevertheless be exactly the same acquired shared encoder/decoder.
+pub(crate) fn verify_artwork_corpus_texture(profile:&Value,graph:&Value,stage:&Value,b:&mut Budget<'_>)->Result<()>{
+    let Some(texture)=texture_curriculum(profile)?else{return Ok(())};
+    texture_correspondence(graph,b)?;
+    let losses=stage["objectives"].as_array().ok_or("E_MODEL: actual Artwork texture objectives")?;
+    for (out,target,weight) in [("texture_reconstruction","/media","reconstructionWeight"),("texture_residual","/texture_residual","residualWeight")]{
+        if losses.iter().filter(|o|o["kind"]=="l1"&&o["output"]==out&&o["target"]==target&&
+            o["validity"]=="/texture_valid"&&o["weight"].as_f64()==texture[weight].as_f64()).count()!=1{
+            return Err("E_MODEL: actual acquired shared Artwork texture objectives".into());
+        }
+    }
+    for row in texture["gradients"].as_array().ok_or("E_MODEL: actual texture distances")?{
+        if losses.iter().filter(|o|o["kind"]=="spatial_gradient"&&o["output"]=="texture_reconstruction"&&o["target"]=="/media"&&
+            o["validity"]=="/texture_valid"&&o["distance"]==row["distance"]&&o["weight"].as_f64()==row["weight"].as_f64()).count()!=1{
+            return Err("E_MODEL: actual acquired shared Artwork texture gradient".into());
+        }
+    }
+    Ok(())
+}
+
 // The owned lowering emits the same contiguous decoder twice. Compare the
 // complete subprogram after alpha-renaming, not merely a final slot name.
 fn decoder<'a>(g: &'a Value, slot: &str, port: &str) -> Result<(&'a [Value], &'a [Value])> {

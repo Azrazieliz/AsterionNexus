@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "bootstrap_image_admission.rs"]
 mod image;
+pub(crate) use image::verify_artwork_corpus_texture;
 #[path = "bootstrap_geometry_admission.rs"]
 mod geometry;
 #[path = "bootstrap_animation_admission.rs"]

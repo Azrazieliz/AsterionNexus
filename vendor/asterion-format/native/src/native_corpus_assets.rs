@@ -118,6 +118,34 @@ fn reconcile_graphs(native:&Value,graphs:&Value,assets:&Value,b:&mut Budget<'_>)
         for value in expected["parameters"].as_object_mut().ok_or("E_TYPE: actual acquired graph parameters")?.values_mut(){
             let asset=operative::field(value,"ownedAsset")?;*value=assets.get(asset).ok_or("E_INCOMPLETE: actual graph parameter asset")?["descriptor"].clone();
         }
+        if let Some(publication)=acquired.get("publication"){
+            if publication["schema"]!="asterion.acquired-artwork-production-head/1"{
+                return Err("E_INTEGRITY: actual acquired Artwork publication declaration".into());
+            }
+            let operation=operative::field(publication,"operation")?;
+            let id=operations[operation].as_str().ok_or("E_INCOMPLETE: actual acquired Artwork production operation")?;
+            if native["exports"][operation]["object"]!=id{
+                return Err("E_INCOMPLETE: actual acquired Artwork head is not exported by the full file".into());
+            }
+            let mechanism=mechanisms.get(id).ok_or("E_INCOMPLETE: actual acquired Artwork production mechanism")?;
+            let kernel=operative::field(&mechanism["payload"],"nativeKernel")?;
+            let program=operative::field(&mechanism["payload"],"program")?;
+            let actual=&native["records"]["objects"][program]["payload"];
+            let mut expected_program=publication["program"].clone();
+            let graph=match kernel{"tensor.program"=>&mut expected_program,"tensor.flow"=>&mut expected_program["field"],
+                "sequence.encode"=>&mut expected_program["encoder"],"sequence.decode"=>&mut expected_program["forward"],
+                _=>return Err("E_INTEGRITY: actual Artwork production kernel changed".into())};
+            for value in graph["parameters"].as_object_mut().ok_or("E_MODEL: exact Artwork publication parameters")?.values_mut(){
+                let name=operative::field(value,"ownedAsset")?;
+                *value=assets.get(name).ok_or("E_INCOMPLETE: actual Artwork production asset")?["descriptor"].clone();
+            }
+            if kernel!=publication["kernel"].as_str().ok_or("E_MODEL: actual Artwork publication kernel")?||
+                mechanism["payload"]["contract"]!=publication["contract"]||actual!=&expected_program||
+                !callable_graph(actual,kernel,&expected,b)?{
+                return Err("E_INTEGRITY: full-file Artwork compiler altered the actual recovered production head".into());
+            }
+            continue;
+        }
         let mut found=false;
         for(id,mechanism)in mechanisms{
             if !operations.values().any(|value|value==id){continue;}
@@ -394,7 +422,44 @@ impl NativeSession{
             let mut program=source.clone();for(parameter,value)in program["parameters"].as_object_mut().ok_or("E_TYPE: actual acquired graph parameters")?{*value=json!({"ownedAsset":format!("{model}/{parameter}")});}
             graphs.insert(format!("{model}/{name}"),json!({"program":program,"contract":architecture["boundaries"][name],"model":model,
                 "architecture":operative::digest("native-owned-architecture",architecture)?,"entry":name,"state":"trained_candidate","source":architecture["source"]}));
-        }Ok((Value::Object(assets),Value::Object(graphs)))
+        }
+        // The acquired E01 corpus owns an actual shared codec and regional
+        // field. Recover their exact production cuts from the same signed
+        // architecture used for optimization, never ask a sequence decoder
+        // to reconstruct another graph or invent the inference parameters.
+        if crate::owned_artwork_corpus::enabled(architecture)?{
+            let heads=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(architecture,b)?;
+            let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Artwork production projection")?;
+            let _head_workspace=self.reserve_external(workspace)?;
+            for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired Artwork production roster")?{
+                b.branch()?;
+                let mut graph=head["graph"].clone();
+                let mut program=head["program"].clone();
+                let kernel=operative::field(head,"kernel")?;
+                let book=match kernel{
+                    "tensor.program"=>&mut program,
+                    "tensor.flow"=>&mut program["field"],
+                    "sequence.encode"=>&mut program["encoder"],
+                    "sequence.decode"=>&mut program["forward"],
+                    _=>return Err("E_MODEL: actual Artwork production kernel".into()),
+                };
+                for target in [&mut graph,book]{
+                    for(parameter,value)in target["parameters"].as_object_mut().ok_or("E_MODEL: actual acquired Artwork production parameter")?{
+                        let key=format!("{model}/{parameter}");
+                        if !assets.contains_key(&key){return Err("E_INTEGRITY: Artwork production head requires an unacquired parameter".into());}
+                        *value=json!({"ownedAsset":key});
+                    }
+                }
+                let entry=format!("artwork-production/{name}");
+                graphs.insert(format!("{model}/{entry}"),json!({"program":graph,"contract":head["contract"],"model":model,
+                    "architecture":operative::digest("native-owned-architecture",architecture)?,
+                    "entry":entry,"state":"trained_candidate","source":{"namespace":architecture["source"]["namespace"],"revision":architecture["source"]["revision"],
+                        "operation":architecture["source"]["operation"],"imageProfile":architecture["source"]["imageProfile"]},
+                    "publication":{"schema":"asterion.acquired-artwork-production-head/1","operation":head["operation"],"kernel":kernel,
+                        "program":program,"contract":head["contract"]}}));
+            }
+        }
+        Ok((Value::Object(assets),Value::Object(graphs)))
     }
 
     /// Materialize bytes returned by an actually invoked pure specialist before

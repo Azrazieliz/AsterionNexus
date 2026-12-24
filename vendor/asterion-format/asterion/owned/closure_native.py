@@ -365,6 +365,64 @@ def full_file_program(namespace, plan, operations):
         "body":compare("ne",at(var("entry"),const(0)),const("inductionCheckpoints"))},
         "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
     proposal = var("proposal")
+    artwork_publication_setup=[]
+    artwork_publication=None
+    available_assets=call("closure.catalog")
+    if derivative=="E01":
+        acquired_graphs=get(inputs,"/acquiredGraphs",{})
+        actual_entries={"op":"entries","value":acquired_graphs}
+        actual_pair=var("actual_graph_pair");graph=at(actual_pair,const(1))
+        is_production=lambda g:compare("eq",get(g,"/publication/schema",None),const("asterion.acquired-artwork-production-head/1"))
+        artwork_publication=compare("gt",length(filter_(actual_entries,"actual_graph_pair",is_production(graph))),const(0))
+        # The acquired graph algebra and real parameter binding already
+        # belong to the native host. The learned Creator supplies the
+        # remaining semantic resolver/ordinary file proposal, not millions
+        # of previously acquired weights or another image model.
+        compact=map_(actual_entries,"actual_graph_pair",record(entry=get(graph,"/entry"),model=get(graph,"/model"),
+            architecture=get(graph,"/architecture"),state=get(graph,"/state"),contract=get(graph,"/contract"),
+            operation=get(graph,"/publication/operation",None),kernel=get(graph,"/publication/kernel",None)))
+        compact_sources=map_(get(inputs,"/evidence"),"observed",record(root=get(var("observed"),"/root"),
+            sha256=get(var("observed"),"/sha256"),groups=get(var("observed"),"/groups"),
+            rightsReceipt=get(var("observed"),"/rightsReceipt"),provenance=get(var("observed"),"/provenance",{})))
+        decoder_task=branch(artwork_publication,merge(decoder_task,record(acquiredGraphs=compact,acquiredAssets=const({}),
+            evidence=compact_sources,artworkNativeHeads=record(state=const("already-acquired-exact-native-production-wiring"),
+                operations=map_(filter_(actual_entries,"actual_graph_pair",is_production(graph)),"actual_graph_pair",get(graph,"/publication/operation")),
+                responsibility=const("Return the compatible semantic resolver and ordinary interfaces; do not redefine acquired head operations")))),decoder_task)
+        available_assets=branch(artwork_publication,const(catalog),available_assets)
+        declaration=var("artwork_head")
+        model_rows=map_(actual_entries,"actual_graph_pair",bind([
+            ("graph",graph),("publication",get(var("graph"),"/publication",None)),
+        ],record(key=concat(const("artwork-acquired:"),get(var("graph"),"/entry")),entry=get(var("graph"),"/entry"),
+            model=get(var("graph"),"/model"),state=get(var("graph"),"/state"),
+            operation=branch(is_production(var("graph")),get(var("publication"),"/operation"),
+                concat(const("study/artwork-acquired/"),get(var("graph"),"/entry"))),
+            kernel=branch(is_production(var("graph")),get(var("publication"),"/kernel"),const("tensor.program")),
+            program=branch(is_production(var("graph")),get(var("publication"),"/program"),get(var("graph"),"/program")),
+            contract=branch(is_production(var("graph")),get(var("publication"),"/contract"),get(var("graph"),"/contract")),
+            production=is_production(var("graph")),mode=const("deterministic"))))
+        mechanisms=map_(var("artwork_head_rows"),"artwork_head",record(key=get(declaration,"/key"),kernel=get(declaration,"/kernel"),
+            mode=get(declaration,"/mode"),program=get(declaration,"/program"),contract=get(declaration,"/contract")))
+        refs=object_(var("artwork_head_rows"),"artwork_head",get(declaration,"/operation"),record(nativeRef=get(declaration,"/key")))
+        exports=object_(var("artwork_head_rows"),"artwork_head",get(declaration,"/operation"),record(
+            object=record(nativeRef=get(declaration,"/key")),contract=get(declaration,"/contract"),
+            policy=get(inputs,"/objective/export_policy"),closureRoots=array(record(table=const("mechanisms"),id=record(nativeRef=get(declaration,"/key"))))))
+        study_key=concat(const("artwork-study:"),get(declaration,"/entry"))
+        training=filter_(var("artwork_head_rows"),"artwork_head",compare("eq",get(declaration,"/production"),const(False)))
+        studies=map_(training,"artwork_head",record(key=study_key,type=const("owned:mechanism-study"),payload=record(
+            title=get(declaration,"/entry"),competencies=array(get(declaration,"/entry")),
+            mechanism=array(record(nativeRef=get(declaration,"/key"))),evidence=map_(get(inputs,"/evidence"),"observed",get(var("observed"),"/root")),
+            status=const("construction-evidence"),demonstrations=const([]),artisticAcceptance=const("unreviewed"))))
+        enriched=merge(proposal,record(mechanisms=concat(get(proposal,"/mechanisms"),mechanisms),
+            objects=concat(get(proposal,"/objects"),studies),operations=merge(get(proposal,"/operations"),refs),
+            exports=merge(get(proposal,"/exports"),exports),content=merge(get(proposal,"/content"),record(**{
+                "executable.intelligence":concat(get(proposal,"/content/executable.intelligence",[]),
+                    map_(training,"artwork_head",record(nativeRef=study_key)))}))))
+        unique=all_(var("artwork_head_rows"),"artwork_head",and_(
+            compare("eq",get(declaration,"/state"),const("trained_candidate")),
+            {"op":"not","value":compare("in",get(declaration,"/operation"),keys(get(proposal,"/operations")))},
+            {"op":"not","value":compare("in",get(declaration,"/operation"),keys(get(proposal,"/exports")))}))
+        artwork_publication_setup=[("artwork_head_rows",branch(artwork_publication,model_rows,const([]))),
+            ("proposal",branch(artwork_publication,require(unique,enriched,"actual-acquired-artwork-operations-retain-exact-production-wiring"),proposal))]
     finite_motion_setup=[]
     artist_voice_setup=[]
     observed_fit_setup=[]
@@ -617,12 +675,13 @@ def full_file_program(namespace, plan, operations):
             compare("eq",get(var("retained_voice"),"/currentIndependentAcceptance"),const("required")),
             compare("eq",get(var("retained_voice"),"/closure/complete"),const(True))),const(True)),const(True),"actual-retained-Character-vocal-owner-scope")),
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=decoder_task,
-            availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
+            availableAssets=available_assets, availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
             observedMechanisms=call("closure.induction-catalog"),
             nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","originalFragment":"retainedOriginal","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
+        *artwork_publication_setup,
         *([("metric_fit_available", compare("in",const(METRIC_FIT),keys(call("closure.fit-catalog")))),
             ("metric_fit_role",const("creator-measured-K01-source")),
             ("metric_frozen_read_role",const("creator-measured-K01-frozen-metric-reader")),
