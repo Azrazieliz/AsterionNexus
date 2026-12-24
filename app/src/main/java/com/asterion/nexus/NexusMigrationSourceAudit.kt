@@ -229,7 +229,7 @@ internal object NexusMigrationSourceAudit {
         }
         return JSONObject().put("tables",tables).put("crossDatabaseAtomic",false).put("sourceWrites",false)
     }
-    @Synchronized fun capture(c:Context,g:NexusNativeMigration.Grant,uri:Uri,signal:CancellationSignal,
+    @Synchronized fun capture(c:Context,g:NexusNativeMigration.Grant,uri:Uri?,signal:CancellationSignal,
                               correctionInputs:Map<String,Uri> = emptyMap()):JSONObject{
         val dir=root(c);check(dir.isDirectory||dir.mkdirs())
         val budget=dir.usableSpace/3
@@ -243,7 +243,7 @@ internal object NexusMigrationSourceAudit {
                 val archiveFile=File(tmp,"archive-population.jsonl")
                 val previous=latest(c,g,signal)
                 val (archiveReceipt,correctionReceipt)=Lines(archiveFile,signal,budget/4).use{lines->
-                    val result=NexusNativeMigration.pinned(c,uri,signal,g.maximumArchiveBytes){archive(it,g,signal,comparison,lines)}
+                    val result=NexusNativeMigration.withArchive(c,g,uri,signal){archive(it,g,signal,comparison,lines)}
                     val corrections=corrections(c,g,correctionInputs,previous,tmp,signal,comparison,lines,budget/8)
                     result.put("file",lines.finish()) to corrections
                 }

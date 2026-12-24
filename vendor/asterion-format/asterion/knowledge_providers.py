@@ -3352,7 +3352,7 @@ def compile_taxonomy_reconciliation(taxonomy, namespace, authority, profile_id=N
               L([("page", character_page)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)),
                 L([("record", At(G(V("page"), "/records"), C(0)))],
                   Require(Q("eq", G(V("record"), "/payload/data/character/identity/canonicalForm",
-                                     G(V("record"), "/payload/canonicalForm", C(None))), G(V("after"), "/identity")),
+                                     G(V("record"), "/payload/canonicalForm", C(None))), G(V("character"), "/localIdentity", G(V("after"), "/identity"))),
                     R(state=C("pinned-Character-association"), namespace=G(V("page"), "/namespace"),
                       revision=G(V("page"), "/revision"), object=G(V("record"), "/id"),
                       independentAuthority=C(True)), "exact-canonical-Character-identity")), "one-pinned-Character-root")),

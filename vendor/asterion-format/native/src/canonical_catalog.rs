@@ -347,6 +347,13 @@ impl Catalog{
         let def=&self.namespace(&reference.canonical_namespace,false)?.definition;
         if let Some(parent)=def.parent(&reference.canonical_id)?{items.push(Link{role:"$parent".into(),target:Reference{canonical_namespace:reference.canonical_namespace.clone(),canonical_id:parent.into()}});}
         if def.kind=="character"{
+            let target=&record["payload"]["character"];
+            if target["localIdentity"].is_string()&&target["namespace"].is_string(){
+                // Reverse lookup is an index over the actual signed association,
+                // not an independently editable name or duplicate Character.
+                let owner=operative::field(target,"namespace")?;NamespaceId::from_str(owner)?;
+                items.push(Link{role:"$independent-k01".into(),target:Reference{canonical_namespace:"K01".into(),canonical_id:owner.into()}});
+            }
             for(family,attribute)in record["payload"]["attributes"].as_object().ok_or("E_TYPE: canonical Character attributes")?{
                 for id in attribute["values"].as_array().into_iter().flatten(){
                     items.push(Link{role:format!("$attribute:{family}"),target:Reference{canonical_namespace:family.clone(),canonical_id:id.as_str().ok_or("E_TYPE: canonical attribute ID")?.into()}});
@@ -890,12 +897,15 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
             catalog.validate_links(&store,taxonomy,&row,false,&store.budget)?;let hash=catalog.put(&mut store,&row,None)?;
             let result=receipt(hash,&row,"added");retain(&mut records,row,&mut retained,&store.budget)?;result
         },
-        "update"|"retire"|"restore"=>{
+        "update"|"associateIndependent"|"retire"|"restore"=>{
             let reference=action_reference(action)?;let def=catalog.namespace(&reference.canonical_namespace,true)?.definition.clone();
             let(hash,old)=catalog.entry(&store,&reference)?.ok_or("E_UNAVAILABLE: canonical entity")?;
             if action["expectedEntryDigest"]!=hash.to_string(){return Err("E_CONFLICT: canonical entry changed".into());}
             let mut next=old.clone();
-            if operation=="update"{
+            if operation=="associateIndependent"{
+                if def.kind!="character"||action["changes"]["associationStatus"]!="associated"||action["changes"]["character"]["localIdentity"].as_str().is_none(){return Err("E_SCOPE: independent Character association only".into());}
+                for key in ["character","associationStatus","attributes"]{next["payload"][key]=action["changes"][key].clone();}
+            }else if operation=="update"{
                 let changes=action["changes"].as_object().filter(|c|!c.is_empty()).ok_or("E_TYPE: canonical changes")?;
                 for(k,v)in changes{
                     if !matches!(k.as_str(),"canonicalName"|"locale"|"scope"|"aliases"|"attributes"|"relationships"|"evidence"){
@@ -1291,7 +1301,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
-    if q["mode"]!="recognition-postings"{
+    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"character-source")){
         reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
     }
     let objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};let hash=objects.get(&store,&root.key())?.ok_or("E_INTEGRITY: canonical K07 profile")?;
@@ -1367,6 +1377,24 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     push(hash,row)?;
                 }
             },
+            "character-source"=>{
+                if code!="CH"{return Err("E_SCOPE: Character association source lookup".into());}
+                let owner=operative::field(q,"characterNamespace")?;NamespaceId::from_str(owner)?;
+                let mut start=key("K01",owner);start.push(0);let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL")?=1;
+                let mut cursor=None;
+                loop{
+                    let page=catalog.incoming.range(&store,&start,Some(&end),cursor.as_ref(),MAX_PAGE,maximum,cancel)?;
+                    for(_,hash)in page.entries{
+                        let binding=raw_json(&store,hash)?;
+                        if binding["role"]!="$independent-k01"{return Err("E_INTEGRITY: independent Character source index".into());}
+                        let reference:Reference=serde_json::from_value(binding["source"].clone())?;
+                        let(hash,row)=catalog.entry(&store,&reference)?.ok_or("E_INTEGRITY: independent Character association target")?;
+                        if row["payload"]["character"]["namespace"]!=owner{return Err("E_INTEGRITY: independent Character source mismatch".into());}
+                        if active(&row){push(hash,row)?;}
+                    }
+                    cursor=page.next;if cursor.is_none(){break;}
+                }
+            },
             "recognition-postings"=>{
                 if code!="CH"{return Err("E_SCOPE: recognition postings address canonical Character identities".into());}
                 let term=operative::field(q,"term")?;let family=recognition_term(taxonomy,term)?;
@@ -1421,7 +1449,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
             _=>return Err("E_UNSUPPORTED: canonical query mode".into()),
         }
         drop(push);
-        if mode=="get"{count=entries.len()as u64;}
+        if matches!(mode,"get"|"character-source"){count=entries.len()as u64;}
         if mode=="resolve"{state=match entries.len(){0=>"not-found",1=>if entries[0]["lifecycle"]=="retired"{"retired"}else{"resolved"},_=>"ambiguous"};}
         else if entries.is_empty(){state="not-found";}
     }
@@ -1475,6 +1503,23 @@ mod tests{
         catalog.put(&mut store,&retired,Some(&changed)).unwrap();
         assert_eq!(catalog.high(&store,"CH","").unwrap(),71);
         assert_eq!(def.next(None,catalog.high(&store,"CH","").unwrap()+1).unwrap(),"CH000072");
+    }
+
+    #[test]
+    fn independent_character_source_index_survives_revision_changes_without_new_ch(){
+        let namespace=NamespaceId::mint().unwrap();let owner=NamespaceId::mint().unwrap();let mut store=MemoryStore::new(32<<20);
+        let def=definition("CH","character");let mut catalog=Catalog::default();admitted(&mut catalog,def.clone());
+        let mut first=entry(namespace,&def,"CH000071","Independent Character");
+        first["payload"]["character"]=json!({"namespace":owner.to_string(),"revision":"01".repeat(32),"object":SemanticId::mint(owner).unwrap().to_string(),"localIdentity":"independent-local-name"});
+        first["payload"]["associationStatus"]=json!("associated");refresh_record(&mut first).unwrap();catalog.put(&mut store,&first,None).unwrap();
+        let reference=ref_of(&first).unwrap();let mut index_key=key("K01",&owner.to_string());index_key.push(0);
+        index_key.extend_from_slice(&crate::operative::canonical(&json!([reference,"$independent-k01"])).unwrap());
+        let posting=catalog.incoming.get(&store,&index_key).unwrap().unwrap();assert_eq!(raw_json(&store,posting).unwrap()["source"]["canonicalId"],"CH000071");
+        let mut second=first.clone();second["payload"]["character"]["revision"]=json!("02".repeat(32));refresh_record(&mut second).unwrap();catalog.put(&mut store,&second,Some(&first)).unwrap();
+        assert_eq!(catalog.high(&store,"CH","").unwrap(),71);assert_eq!(catalog.namespace("CH",true).unwrap().count,1);
+        assert!(catalog.incoming.get(&store,&index_key).unwrap().is_some());
+        let mut removed=second.clone();removed["payload"]["character"]=Value::Null;removed["payload"]["associationStatus"]=json!("unassociated");refresh_record(&mut removed).unwrap();catalog.put(&mut store,&removed,Some(&second)).unwrap();
+        assert!(catalog.incoming.get(&store,&index_key).unwrap().is_none());assert_eq!(catalog.high(&store,"CH","").unwrap(),71);
     }
 
     #[test]

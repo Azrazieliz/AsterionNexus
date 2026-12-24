@@ -77,6 +77,8 @@ class AsterionApplication:Application() {
                     .onFailure{Log.w("NexusExecutables","Integrated state recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusCreatorJobs.recover(applicationContext)}
                     .onFailure{Log.w("NexusCreator","Creator recovery deferred")}
+                runCatching{com.asterion.nexus.NexusK07IntakeQueue.wake(applicationContext)}
+                    .onFailure{Log.w("NexusK07","Character registration scheduling deferred",it)}
                 runCatching{com.asterion.nexus.NexusNativeAcquisitionJobs.recover(applicationContext)}
                     .onSuccess{failures->failures.forEach{Log.w("NexusNativeJobs",it)}}
                     .onFailure{Log.w("NexusNativeJobs","Continuation scheduling recovery deferred",it)}

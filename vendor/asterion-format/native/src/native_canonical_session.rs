@@ -74,6 +74,86 @@ impl NativeSession{
         let expected=self.source.revision().to_owned();let previous=b.limits.memory_bytes;
         let result=self.maintain_canonical_inner(&expected,&action,b);b.limits.memory_bytes=previous;result
     }
+    /// Downstream registration of an already retained, independently signed
+    /// K01. Allocation is made by the existing canonical allocator only.
+    /// A namesake in another series is not the same identity.
+    pub(super) fn independent_k01_intake(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let grant=self.task_runtime.as_ref().and_then(|v|v.get("independentK01Intake")).ok_or("E_PERMISSION: owner-selected K01 intake")?;
+        let expected=self.source.revision().to_owned();
+        if q["expected"]!=expected||grant["source"]!=q["source"]||!self.edit||self.signing.is_none()||self.output_only||self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(7)){
+            return Err("E_SCOPE: exact owner K07 and independent K01 required".into());
+        }
+        let reference=&q["source"];
+        let namespace=operative::field(reference,"namespace")?;
+        let revision=operative::field(reference,"revision")?;
+        let object=operative::field(reference,"object")?;
+        let original=self.source_at(namespace,revision)?;
+        crate::native_storage::authorize(original.manifest(),&self.trust,b)?;
+        if original.manifest().manifest.profile!=Some(Profile::Knowledge(1))||original.manifest().manifest.exports.get("asterion.profile").map(|v|v.object.to_string()).as_deref()!=Some(object)||
+            original.manifest().chunk_digest()?.to_string()!=reference["manifestChunk"]||original.locked_commit_digest(b)?.to_string()!=reference["sha256"]{
+            return Err("E_EVIDENCE: exact retained K01 changed".into());
+        }
+        let row=PackageSnapshot::new(original).record("objects",object,b)?.ok_or("E_INCOMPLETE: signed K01 identity")?;
+        let character=&row["payload"]["data"]["character"];
+        let identity=&character["identity"];
+        let local=operative::field(identity,"canonicalForm")?;
+        if local!=reference["localIdentity"]{return Err("E_IDENTITY: retained K01 identity changed".into());}
+        let name=identity["name"].as_str().filter(|s|!s.trim().is_empty()).unwrap_or(local);
+        let series=q["series"].as_str().filter(|v|!v.trim().is_empty()).or_else(||identity["series"].as_str()).or_else(||identity["series"]["name"].as_str()).ok_or("E_INCOMPLETE: actual Character series is unknown; select its canonical series")?;
+        let signed_query=|this:&Self,code:&str,mode:&str,key:&str,value:&str,b:&mut Budget<'_>|{
+            crate::canonical_catalog::query(&this.source.reader,&json!({"revision":expected,"canonicalNamespace":code,"mode":mode,(key):value,"locale":"*","scope":"*"}),&this.lease(),this.now,b)
+        };
+        let series_result=if series.starts_with("SE")&&series.as_bytes().get(2).is_some_and(u8::is_ascii_digit){signed_query(self,"SE","get","canonicalId",series,b)?}else{signed_query(self,"SE","resolve","name",series,b)?};
+        let series_rows=series_result["entries"].as_array().ok_or("E_TYPE: canonical series results")?;
+        if series_rows.len()!=1||series_rows[0]["lifecycle"]=="retired"{return Ok(json!({"state":"series-review-required","seriesCandidates":series_rows,"published":false}));}
+        let series_row=&series_rows[0];let code=operative::field(series_row,"canonicalId")?;
+        // If the K01 recorded a series, a selected SE must agree with the
+        // actual signed identity or its resolved aliases, not an arbitrary label.
+        if let Some(recorded)=identity["series"].as_str().or_else(||identity["series"]["name"].as_str()){
+            let known=if recorded.starts_with("SE")&&recorded.as_bytes().get(2).is_some_and(u8::is_ascii_digit){signed_query(self,"SE","get","canonicalId",recorded,b)?}else{signed_query(self,"SE","resolve","name",recorded,b)?};
+            if !known["entries"].as_array().is_some_and(|rows|rows.iter().any(|r|r["canonicalId"]==code)){return Err("E_IDENTITY: selected series conflicts with signed K01 identity".into());}
+        }
+        let bound=signed_query(self,"CH","character-source","characterNamespace",namespace,b)?;
+        let results=if bound["entries"].as_array().is_some_and(|r|!r.is_empty()){bound}else if crate::canonical_catalog::existing_character_spelling(&json!({"canonicalId":local})){signed_query(self,"CH","get","canonicalId",local,b)?}else{signed_query(self,"CH","resolve","name",name,b)?};
+        let candidates=results["entries"].as_array().ok_or("E_TYPE: canonical Character results")?.iter().filter(|r|r["lifecycle"]!="retired"&&(r["scope"]==code||r["series_code"]==code||r["series"]==code||r["relationships"].as_array().is_some_and(|rows|rows.iter().any(|x|x["target"]["canonicalNamespace"]=="SE"&&x["target"]["canonicalId"]==code)))).cloned().collect::<Vec<_>>();
+        if results["entries"].as_array().is_some_and(|rows|rows.iter().any(|e|e["character"]["namespace"]==namespace))&&candidates.is_empty(){return Err("E_IDENTITY: existing K01 association belongs to another series".into());}
+        if candidates.len()>1{return Ok(json!({"state":"character-review-required","series":code,"candidates":candidates,"published":false}));}
+        let existing=candidates.first();
+        if existing.is_some_and(|e|!e["character"].is_null()&&e["character"]["namespace"]!=namespace){return Ok(json!({"state":"existing-independent-character-conflict","candidates":candidates,"published":false}));}
+        let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile")?.object;
+        let root=self.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: K07 taxonomy")?;
+        let taxonomy=&root["payload"]["data"]["taxonomy"];
+        crate::canonical_catalog::require_local_association_authority(taxonomy)?;
+        let unresolved=crate::native_session::registration::unregistered_character_terms(character,taxonomy,b)?;
+        let target=json!({"namespace":namespace,"revision":revision,"object":object,"manifestChunk":reference["manifestChunk"],"localIdentity":local,"unresolvedTaxonomyIds":unresolved});
+        let attributes=crate::native_session::registration::derive_character_attributes(character,taxonomy,&target,b)?;
+        if let Some(e)=existing{if e["character"]==target&&e["attributes"]==attributes&&e["associationStatus"]=="associated"{
+            return Ok(json!({"state":"already-associated","revision":expected,"canonicalId":e["canonicalId"],"object":e["object"],"entryDigest":e["entryDigest"],"character":target,"published":false}));
+        }}
+        let selection=json!({"source":reference,"series":code,"seriesDigest":series_row["entryDigest"],"candidate":existing.map(|e|&e["canonicalId"]),"candidateDigest":existing.map(|e|&e["entryDigest"]),"name":name});
+        let preview=operative::digest("independent-k01-intake/v1",&selection)?;
+        if q["operation"]=="preview"{return Ok(json!({"state":"ready","preview":preview,"selection":selection,"published":false}));}
+        if q["operation"]!="commit"||grant["commit"]!=true||q["preview"]!=preview{return Err("E_STALE: exact owner-reviewed K01 intake preview required".into());}
+        let mut action=json!({"canonicalNamespace":"CH","intent":"Associate independently created signed Character with canonical K07","evidence":[reference["sha256"]]});
+        if let Some(e)=existing{
+            action["operation"]=json!("associateIndependent");action["canonicalId"]=e["canonicalId"].clone();action["expectedEntryDigest"]=e["entryDigest"].clone();
+            action["changes"]=json!({"character":target,"associationStatus":"associated","attributes":attributes});
+        }else{
+            // Do not allocate a duplicate under an old canonical ID or an
+            // unresolved namesake. The established CH allocator mints the ID.
+            if crate::canonical_catalog::existing_character_spelling(&json!({"canonicalId":local})){return Err("E_IDENTITY: unresolved pre-existing canonical Character ID".into());}
+            let definitions=crate::canonical_catalog::query(&self.source.reader,&json!({"revision":expected,"mode":"namespaces","name":"CH"}),&self.lease(),self.now,b)?;
+            let def=definitions["entries"].as_array().and_then(|v|v.first()).ok_or("E_INCOMPLETE: canonical CH namespace")?;
+            let mut links=Vec::new();
+            if let Some(roles)=def["definition"]["relationships"].as_object(){for(role,rule)in roles{
+                if rule["targetKinds"].as_array().is_some_and(|v|v.iter().any(|k|k=="series"))&&rule["minimum"].as_u64().unwrap_or(0)>0&&rule["maximum"].as_u64().unwrap_or(0)>0{links.push(json!({"role":role,"target":{"canonicalNamespace":"SE","canonicalId":code}}));}
+            }}
+            action["operation"]=json!("add");action["entry"]=json!({"canonicalName":name,"locale":"und","scope":code,"series_code":code,"character":target,"associationStatus":"associated","attributes":attributes,"relationships":links,"status":"owner-approved-independent-character"});
+        }
+        let memory=b.limits.memory_bytes;let result=self.maintain_canonical_inner(&expected,&action,b);b.limits.memory_bytes=memory;let result=result?;
+        Ok(result)
+    }
+
     /// One-time owner migration from the original JSON and separately sourced
     /// corrections. No Nexus canonical mutation grant participates.
     pub(super) fn migrate_legacy_canonical(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -247,6 +327,7 @@ impl NativeSession{
     // Internal callers must establish the exact captured owner authorization before entering this transaction.
     pub(super) fn maintain_canonical_inner(&mut self,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
         let cancel=budget.cancellation();let namespace=self.source.reader.manifest().manifest.namespace;
+        if action["operation"]=="associateIndependent"&&self.task_runtime.as_ref().and_then(|v|v.get("independentK01Intake")).is_none_or(|v|v["commit"]!=true){return Err("E_PERMISSION: owner-reviewed independent K01 intake required".into());}
         if let Some(publication)=&self.publication{
             if operative::transactions::Journal::open_readonly(&publication.journal)?.current_bounded(budget)?!=publication.vector{
                 return Err("E_CONFLICT: canonical common publication vector moved".into());

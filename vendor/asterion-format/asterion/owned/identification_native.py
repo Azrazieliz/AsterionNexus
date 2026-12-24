@@ -220,7 +220,7 @@ def comparison_functions(plan):
         ("profile",get(require({"op":"and","items":[get(var("queried"),"/complete"),compare("eq",length(get(var("queried"),"/records")),const(1))]},
             at(get(var("queried"),"/records"),const(0)),"actual-pinned-Character-profile"),"/payload")),
         ("same_identity",require(compare("eq",get(var("profile"),"/data/character/identity/canonicalForm",None),
-            get(var("candidate"),"/identity")),const(True),"canonical-identity-of-pinned-Character")),
+            get(var("link"),"/localIdentity",get(var("candidate"),"/identity"))),const(True),"canonical-or-K07-bound-local-identity-of-pinned-Character")),
         ("owned_operation",get(var("profile"),"/operations/character.graph-match",None)),
         ("match",branch(compare("eq",var("owned_operation"),const(None)),{"op":"native.query","request":graph_request},
             get({"op":"native.invoke","request":scoped_request(handle,operation=var("owned_operation"),inputs=owned_inputs)},"/result"))),

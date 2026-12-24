@@ -33,6 +33,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
     @Composable private fun MigrationPane(){
         val scope=rememberCoroutineScope()
         var grant by remember{mutableStateOf<NexusNativeMigration.Grant?>(null)}
+        var grantSource by remember{mutableStateOf<Uri?>(null)}
         var key by remember{mutableStateOf<Uri?>(null)}
         var archive by remember{mutableStateOf<Uri?>(null)}
         var local by remember{mutableStateOf<File?>(null)}
@@ -53,6 +54,8 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var characterIntake by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var intakePosition by remember{mutableIntStateOf(0)}
         var verifiedIntake by remember{mutableStateOf<JSONObject?>(null)}
+        var intakeSeries by remember{mutableStateOf("")}
+        var intakePreview by remember{mutableStateOf<JSONObject?>(null)}
         val auditCorrections=remember{mutableStateMapOf<String,Uri>()}
         fun run(action:suspend(CancellationSignal)->Unit){
             if(busy)return
@@ -70,7 +73,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     NexusK01IdentificationIntake.pending(applicationContext,signal)
             }
             files=result.first;characterIntake=result.second
-            intakePosition=0;verifiedIntake=null
+            intakePosition=0;verifiedIntake=null;intakePreview=null;intakeSeries=""
         }}
         fun operation(action:(File,NexusNativeMigration.Grant,Uri,CancellationSignal)->JSONObject){
             val target=local?:return
@@ -100,7 +103,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     }
                     when(kind){
                         "archive"->NexusNativeMigration.retainArchiveAll(applicationContext,target,admitted,signing,
-                            input?:error("Select the original ZIP"),signal,progress)
+                            input,signal,progress)
                         "corrections"->NexusNativeMigration.retainSelectedCorrections(applicationContext,target,admitted,signing,
                             corrections,signal,progress)
                         "verification"->NexusNativeMigration.verifyAll(applicationContext,target,admitted,signing,signal,progress)
@@ -116,7 +119,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 val loaded=withContext(Dispatchers.IO){
                     NexusNativeMigration.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
                 }
-                grant=loaded;authorized=false;status=null;member="";comparison=null;auditMember="";auditCorrections.clear()
+                grant=loaded;grantSource=uri;authorized=false;status=null;member="";comparison=null;auditMember="";auditCorrections.clear()
                 local=null;key=null;archive=null;continueStage=null
                 installedEvidence=null;installedVerification=null;fieldPage=null
                 runCatching{withContext(Dispatchers.IO){NexusMigrationSourceAudit.latest(applicationContext,loaded,signal)}}.onSuccess{comparison=it}
@@ -181,20 +184,52 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             Text("Staging never transfers authority. Check the signed head before deciding whether to transfer or recover.")
             Text("Character intake",style=MaterialTheme.typography.titleMedium)
             Text(characterIntake.size.toString()+" independently created K01 files await Identification registration.")
+            val automatic=NexusK07IntakeQueue.current(applicationContext)?.optBoolean("enabled")==true
+            Text(if(automatic)"Automatic K01 registration enabled · "+NexusK07IntakeQueue.report(applicationContext) else "K01 registration can run automatically after K07 has become the active writer.")
+            if(automatic)TextButton(enabled=!busy,onClick={NexusK07IntakeQueue.disable(applicationContext);message="Automatic registration paused."}){Text("Pause automatic registration")}
+            else TextButton(enabled=!busy&&local!=null&&grant!=null&&key!=null&&grantSource!=null,onClick={run{signal->
+                val f=checkNotNull(local);val g=checkNotNull(grant);val k=checkNotNull(key);val uri=checkNotNull(grantSource)
+                withContext(Dispatchers.IO){NexusK07IntakeQueue.enable(applicationContext,f,uri,k,g,signal)}
+                message="Automatic registration enabled. Exact K01 sources are queued downstream."
+            }}){Text("Enable automatic K01 registration")}
+
             // Creation no longer waits for this writer. Inspect the exact
             // queued source before any future canonical association.
             characterIntake.getOrNull(intakePosition)?.let{source->
                 Text(source.getString("title")+" · "+source.getString("localIdentity"))
                 Text("Revision "+source.getString("revision").take(16),style=MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                    TextButton(enabled=!busy&&intakePosition>0,onClick={intakePosition--;verifiedIntake=null}){Text("Previous")}
-                    TextButton(enabled=!busy&&intakePosition+1<characterIntake.size,onClick={intakePosition++;verifiedIntake=null}){Text("Next")}
+                    TextButton(enabled=!busy&&intakePosition>0,onClick={intakePosition--;verifiedIntake=null;intakePreview=null;intakeSeries=""}){Text("Previous")}
+                    TextButton(enabled=!busy&&intakePosition+1<characterIntake.size,onClick={intakePosition++;verifiedIntake=null;intakePreview=null;intakeSeries=""}){Text("Next")}
                     TextButton(enabled=!busy,onClick={run{signal->
                         verifiedIntake=withContext(Dispatchers.IO){NexusK01IdentificationIntake.read(applicationContext,source,signal)}
                     }}){Text("Inspect source")}
                 }
                 verifiedIntake?.takeIf{it.optJSONObject("source")?.optString("sha256")==source.getString("sha256")}?.let{
-                    Text("Exact signed Character source verified. Awaiting canonical identity association.")
+                    Text("Exact signed Character source verified. The native K07 writer can now resolve or allocate its canonical identity.")
+                    OutlinedTextField(value=intakeSeries,onValueChange={intakeSeries=it;intakePreview=null},label={Text("Series (optional if stored in K01)")},singleLine=true)
+                    TextButton(enabled=!busy&&local!=null&&grant!=null&&key!=null,onClick={run{signal->
+                        val f=checkNotNull(local);val g=checkNotNull(grant);val k=checkNotNull(key)
+                        intakePreview=withContext(Dispatchers.IO){NexusK07Transfer.independentIntake(applicationContext,f,g,k,source,intakeSeries,null,signal)}
+                    }}){Text("Resolve canonical association")}
+                    intakePreview?.let{review->
+                        Text(when(review.optString("state")){
+                            "ready"->{val selection=review.getJSONObject("selection");"${selection.getString("name")} · ${selection.getString("series")} · "+(if(selection.isNull("candidate"))"Allocate new CH" else selection.getString("candidate"))}
+                            "already-associated"->"Already associated with ${review.optString("canonicalId")}"
+                            else->review.optString("state")
+                        })
+                        if(review.optString("state")=="ready")Button(enabled=!busy,onClick={run{signal->
+                            val f=checkNotNull(local);val g=checkNotNull(grant);val k=checkNotNull(key)
+                            val result=withContext(Dispatchers.IO){
+                                NexusK07Transfer.independentIntake(applicationContext,f,g,k,source,intakeSeries,review.getString("preview"),signal).also{
+                                    require(NexusK07Transfer.associated(applicationContext,source,signal)){"Association not yet verified in the canonical head"}
+                                }
+                            }
+                            message="Canonical registration verified: "+result.optJSONObject("canonicalMaintenance")?.optString("canonicalId").orEmpty()
+                            characterIntake=withContext(Dispatchers.IO){NexusK01IdentificationIntake.pending(applicationContext,signal)}
+                            intakePosition=0;verifiedIntake=null;intakePreview=null;intakeSeries=""
+                        }}){Text("Register exact Character")}
+                    }
                     TextButton(enabled=!busy,onClick={run{signal->
                         val opening=withContext(Dispatchers.IO){
                             signal.throwIfCanceled()
@@ -206,6 +241,23 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 }
             }
 
+            if(characterIntake.isNotEmpty()&&local!=null&&grant!=null&&key!=null)OutlinedButton(enabled=!busy,onClick={run{signal->
+                val f=checkNotNull(local);val g=checkNotNull(grant);val k=checkNotNull(key)
+                val results=withContext(Dispatchers.IO){
+                    var done=0;val unresolved=ArrayList<String>()
+                    for(source in characterIntake){signal.throwIfCanceled()
+                        try{
+                            val preview=NexusK07Transfer.independentIntake(applicationContext,f,g,k,source,null,null,signal)
+                            if(preview.optString("state")=="ready")NexusK07Transfer.independentIntake(applicationContext,f,g,k,source,null,preview.getString("preview"),signal)
+                            if(NexusK07Transfer.associated(applicationContext,source,signal))done++ else unresolved.add(source.optString("title")+": "+preview.optString("state"))
+                        }catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){unresolved.add(source.optString("title")+": "+e.message)}
+                    }
+                    done to unresolved
+                }
+                message="Verified ${results.first} registrations. "+results.second.joinToString("; ")
+                characterIntake=withContext(Dispatchers.IO){NexusK01IdentificationIntake.pending(applicationContext,signal)}
+                intakePosition=0;verifiedIntake=null;intakePreview=null;intakeSeries=""
+            }}){Text("Populate K07 from pending Characters")}
             Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select owner migration grant")}
             grant?.let{selected->
                 Text("Declared canonical population: "+selected.source.getLong("entryCount"))
@@ -224,7 +276,8 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 Text("Verify linked K07 original · read only")
             }
             Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
-            Button(enabled=!busy,onClick={archivePicker.launch(arrayOf("*/*"))}){Text(if(archive==null)"Select original Fusion ZIP" else "Change selected Fusion ZIP")}
+            if(archive==null&&grant?.let(NexusNativeMigration::bundledOriginal)==true)Text("Your original Jsons.zip is included and already matches this grant. No ZIP selection is needed.")
+            Button(enabled=!busy,onClick={archivePicker.launch(arrayOf("*/*"))}){Text(if(archive==null)"Select a different original Fusion ZIP" else "Change selected Fusion ZIP")}
             Text("Independent source reconciliation",style=MaterialTheme.typography.titleMedium)
             Text("Read the exact original ZIP, separately selected corrections and installed Fusion/Knowledge databases without writing to any source. Keep identity differences and raw typed records, not an inferred canonical merge.")
             val auditNames=grant?.let{NexusMigrationSourceAudit.correctionNames(it)}.orEmpty()
@@ -243,9 +296,9 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     Text("Select exact correction for comparison")
                 }
             }
-            OutlinedButton(enabled=!busy&&grant!=null&&archive!=null,onClick={
+            OutlinedButton(enabled=!busy&&grant!=null&&(archive!=null||grant?.let(NexusNativeMigration::bundledOriginal)==true),onClick={
                 val admitted=grant?:return@OutlinedButton
-                val source=archive?:return@OutlinedButton
+                val source=archive
                 val corrections=auditCorrections.toMap()
                 run{signal->
                     comparison=withContext(Dispatchers.IO){NexusMigrationSourceAudit.capture(applicationContext,admitted,source,signal,corrections)}
@@ -336,8 +389,8 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     }
                     status?.let{NexusNativeReceiptDetails(it,"Signed staging evidence")}
                     if(phase=="receiving"&&pending.optLong("nextOrdinal")==0L){
-                        Button(enabled=!busy&&archive!=null,onClick={continueStage="archive"}){Text("Retain complete original ZIP")}
-                        TextButton(enabled=!busy&&archive!=null,onClick={val input=archive?:return@TextButton
+                        Button(enabled=!busy&&(archive!=null||grant?.let(NexusNativeMigration::bundledOriginal)==true),onClick={continueStage="archive"}){Text("Retain complete original ZIP")}
+                        TextButton(enabled=!busy&&(archive!=null||grant?.let(NexusNativeMigration::bundledOriginal)==true),onClick={val input=archive
                             operation{f,g,k,s->NexusNativeMigration.retainArchive(applicationContext,f,g,k,input,s)}
                         }){Text("Retain one bounded archive slice")}
                         val manifest=grant?.header?.getJSONObject("legacyMembers")

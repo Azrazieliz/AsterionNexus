@@ -159,7 +159,7 @@ internal object NexusNativeMigration {
      * native writer checks expected revision under its own publication lock.
      * No private signing key is copied, persisted in preferences or logged. */
     @Synchronized private fun <T> session(c:Context,file:File,grant:Grant,key:Uri,signal:CancellationSignal,
-                            transfer:JSONObject?=null,block:(NativePackage,JSONObject)->T):T{
+                            transfer:JSONObject?=null,intake:JSONObject?=null,block:(NativePackage,JSONObject)->T):T{
         val target=local(c,file)
         NexusNativeWorkingSource.source(c,target,grant.namespace,grant.baseline)
         NexusNativeHost.initialize(c)
@@ -175,6 +175,20 @@ internal object NexusNativeMigration {
             }
             val options=JSONObject(grant.trust.trust.toString()).put("edit",true).put("compute",true)
                 .put("signingKeyFile",keyPath.path).put("taskRuntime",host)
+            if(intake!=null){
+                val source=intake.getJSONObject("source")
+                val row=NexusKnowledgeFiles.resolve(c,source.getString("namespace"),source.getString("sha256"))
+                val pin=NexusKnowledgeFiles.binding(row);require(pin.profile=="K01"&&pin.revision==source.getString("revision"))
+                val sourceTrust=NexusKnowledgeFiles.admission(c,pin).trust
+                val roots=options.getJSONObject("trustedKeys");val ns=pin.namespace
+                fun strings(a:org.json.JSONArray?)=(0 until (a?.length()?:0)).map{a!!.getString(it).lowercase()}
+                roots.put(ns,org.json.JSONArray((strings(roots.optJSONArray(ns))+strings(sourceTrust.getJSONObject("trustedKeys").getJSONArray(ns))).distinct()))
+                options.put("revokedKeys",org.json.JSONArray((strings(options.optJSONArray("revokedKeys"))+strings(sourceTrust.optJSONArray("revokedKeys"))).distinct()))
+                val epochs=options.optJSONObject("minimumEpochs")?:JSONObject()
+                epochs.put(ns,maxOf(epochs.optLong(ns),sourceTrust.optJSONObject("minimumEpochs")?.optLong(ns)?:0L));options.put("minimumEpochs",epochs)
+                options.put("dependencies",org.json.JSONArray().put(JSONObject().put("path",NexusKnowledgeFiles.file(c,pin).path).put("revision",pin.revision)))
+                host.put("independentK01Intake",JSONObject().put("source",source).put("commit",intake.optBoolean("commit")))
+            }
             NexusNativeHost.configureTrustedCompute(c,options,grant.trust)
             NexusCorpusClient.embedded(c).use{client->
                 NativePackage.openEmbedded(target,options.toString(),client).use{runtime->
@@ -194,6 +208,20 @@ internal object NexusNativeMigration {
         }
     }
     fun status(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){_,status->status}
+    internal fun independentIntake(c:Context,file:File,g:Grant,key:Uri,source:JSONObject,series:String?,preview:String?,s:CancellationSignal):JSONObject{
+        val verified=NexusK01IdentificationIntake.read(c,source,s)
+        require(verified.getString("state")=="source-verified-registration-pending")
+        val authorization=JSONObject().put("source",source).put("commit",preview!=null)
+        return session(c,file,g,key,s,intake=authorization){runtime,status->
+            require(status.getJSONObject("nativeMigration").getString("mode")=="local-k07")
+            val q=JSONObject().put("method","nativeIndependentK01Intake").put("expected",status.getString("revision"))
+                .put("source",source).put("operation",if(preview==null)"preview" else "commit")
+            if(!series.isNullOrBlank())q.put("series",series)
+            if(preview!=null)q.put("preview",preview)
+            JSONObject(runtime.request(q.toString()))
+        }
+    }
+
     private fun reviewed(g:Grant,inputs:NexusK07Review.Inputs)=JSONObject()
         .put("reviewAuthority",requireNotNull(g.reviewAuthority){"A separately enrolled reviewer is required"})
         .put("installedReview",inputs.statement).put("installedEvidence",inputs.binding)
@@ -283,7 +311,24 @@ internal object NexusNativeMigration {
         require(bytes>=128L*1024){"Insufficient working memory for the original ZIP directory"}
         return bytes
     }
-    private fun <T> verifiedArchive(c:Context,g:Grant,archive:Uri,s:CancellationSignal,
+    private const val ORIGINAL_ARCHIVE_SHA="f895e4ee3083f91203205f1d4269cdfb7da81b4648408078f643bf5f67dd9bf3"
+    fun bundledOriginal(g:Grant)=g.source.optString("archiveSha256")==ORIGINAL_ARCHIVE_SHA
+    internal fun <T> withArchive(c:Context,g:Grant,archive:Uri?,s:CancellationSignal,block:(File)->T):T{
+        if(archive!=null)return pinned(c,archive,s,g.maximumArchiveBytes,block)
+        require(bundledOriginal(g)){"Select the exact original ZIP for this migration grant"}
+        val temp=File.createTempFile("k07-owner-original-",".zip",c.cacheDir)
+        try{
+            val hash=java.security.MessageDigest.getInstance("SHA-256")
+            c.assets.open("k07/Jsons.zip").use{input->temp.outputStream().use{out->
+                val bytes=ByteArray(32768);var count=0L
+                while(true){s.throwIfCanceled();val n=input.read(bytes);if(n<0)break
+                    count+=n;require(count<=g.maximumArchiveBytes);hash.update(bytes,0,n);out.write(bytes,0,n)}
+            }}
+            require(NexusCorpusProtocol.hex(hash.digest())==ORIGINAL_ARCHIVE_SHA){"Bundled owner archive changed"}
+            return block(temp)
+        }finally{temp.delete()}
+    }
+    private fun <T> verifiedArchive(c:Context,g:Grant,archive:Uri?,s:CancellationSignal,
                                     block:(FusionArchiveMigration.VerifiedArchive,List<String>)->T):T{
         NexusPhoneBudget.ready(c,s)
         val members=g.header.getJSONObject("legacyMembers")
@@ -291,13 +336,13 @@ internal object NexusNativeMigration {
         val vm=Runtime.getRuntime()
         val maximum=archiveIndexBytes(g.trust.resources.getLong("memory_bytes"),
             vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))
-        return pinned(c,archive,s,g.maximumArchiveBytes){path->
+        return withArchive(c,g,archive,s){path->
             FusionArchiveMigration.openVerifiedArchive(path,g.source,members,g.maximumArchiveBytes,maximum,s).use{verified->
                 block(verified,order)
             }
         }
     }
-    fun retainArchive(c:Context,file:File,g:Grant,key:Uri,archive:Uri,s:CancellationSignal)=
+    fun retainArchive(c:Context,file:File,g:Grant,key:Uri,archive:Uri?,s:CancellationSignal)=
         verifiedArchive(c,g,archive,s){verified,order->retainSlice(c,file,g,key,verified,order,null,s)}
 
     private fun retainSlice(c:Context,file:File,g:Grant,key:Uri,archive:FusionArchiveMigration.VerifiedArchive,
@@ -336,7 +381,7 @@ internal object NexusNativeMigration {
     /** Explicit foreground continuation. Reopen each actual committed
      * signed head and use the exact retained original-member frontier.
      * An interrupted request never advances a host-only counter. */
-    @Synchronized fun retainArchiveAll(c:Context,file:File,g:Grant,key:Uri,archive:Uri,s:CancellationSignal,
+    @Synchronized fun retainArchiveAll(c:Context,file:File,g:Grant,key:Uri,archive:Uri?,s:CancellationSignal,
                                        progress:(JSONObject)->Unit):JSONObject{
         var live=status(c,file,g,key,s)
         progress(live)

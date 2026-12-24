@@ -1662,6 +1662,7 @@ impl NativeSession {
             "nativeCanonicalObserved"=>self.external_canonical_observed(&q,&mut b),
             "nativeCanonicalSync"=>self.synchronize_external_canonical(&q,&mut b),
             "nativeCanonicalMigrate"=>self.migrate_legacy_canonical(&q,&mut b),
+            "nativeIndependentK01Intake"=>self.independent_k01_intake(&q,&mut b),
             "nativeRendererCache"=>{
                 if self.source.reader.authority()!=AuthorityState::Authorized||q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
                     return Err("E_PERMISSION: exact signed renderer cache receiver required".into());

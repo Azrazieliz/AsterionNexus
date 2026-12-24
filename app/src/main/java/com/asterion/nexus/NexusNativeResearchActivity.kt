@@ -215,12 +215,17 @@ class NexusNativeResearchActivity:ComponentActivity(){
             hint="Series title";isSingleLine=true
             visibility=if(isCharacterEntry)android.view.View.VISIBLE else android.view.View.GONE
         }
+        val watch=android.widget.CheckBox(this).apply{text="Watch this series for new Characters";visibility=android.view.View.GONE}
+        val hours=EditText(this).apply{hint="Check every N hours";inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText("24");visibility=android.view.View.GONE}
+        watch.setOnCheckedChangeListener{_,checked->hours.visibility=if(checked)android.view.View.VISIBLE else android.view.View.GONE}
         group.setOnCheckedChangeListener{_,selected->
             reference.hint=when(selected){subject.id->"Character name";update.id->"Exact SE identifier";else->"Series title"}
             series.visibility=if(selected==subject.id)android.view.View.VISIBLE else android.view.View.GONE
+            watch.visibility=if(selected==update.id)android.view.View.VISIBLE else android.view.View.GONE
+            if(selected!=update.id)watch.isChecked=false
         }
         val locale=EditText(this).apply{hint="Evidence language";isSingleLine=true;setText(java.util.Locale.getDefault().toLanguageTag())}
-        body.addView(reference);body.addView(series);if(!isCharacterEntry)body.addView(locale)
+        body.addView(reference);body.addView(series);if(!isCharacterEntry){body.addView(locale);body.addView(watch);body.addView(hours)}
         text(body,evidence(g)+" · "+deps.size+" cooperating native files")
         g.research.optJSONObject("webOriginalCapture")?.getJSONArray("providers")?.let{providers->
             for(i in 0 until providers.length()){
@@ -245,7 +250,16 @@ class NexusNativeResearchActivity:ComponentActivity(){
                     },
                     reference.text.toString().trim(),locale.text.toString().trim(),requestedSeries)
                 }catch(e:Exception){reference.error=e.message?:"Check the Character, series and language";return@setOnClickListener}
+                val watchHours=if(watch.isChecked)hours.text.toString().toLongOrNull() else null
+                if(watch.isChecked&&(watchHours==null||watchHours<1)){hours.error="Enter a positive interval in hours";return@setOnClickListener}
                 dialog.dismiss()
+                if(watchHours!=null){
+                    runOwner("Save recurring K07 roster investigation",{signal->
+                        val setup=NexusNativeAcquisitionJobs.saveResearchSetup(this,file,g,uri,pk,hk,deps,calUri,cal,signal)
+                        NexusK07RosterWatch.start(this,setup,objective.reference,objective.locale,watchHours)
+                    }){showForm("Recurring roster investigation scheduled. Results appear in research jobs.")}
+                    return@setOnClickListener
+                }
                 runOwner("Retain and schedule authorized investigation",{signal->
                     signal.throwIfCanceled()
                     NexusNativeAcquisitionJobs.enqueueResearch(this,file,g,uri,pk,hk,deps,calUri,cal,objective)
@@ -279,6 +293,11 @@ class NexusNativeResearchActivity:ComponentActivity(){
         text(root,if(isCharacterEntry)"Enter a Character name and series. File Creator searches only your approved HTTPS sources and checks the actual references. Review comes before creating a signed file."
             else "Open the genuine E09 workspace. Library browsing alone does not grant research, construction, or canonical writes.")
         button(root,"Retained research jobs"){showJobs()}
+        if(!isCharacterEntry)for(watch in NexusK07RosterWatch.rows(this).filter{it.optBoolean("enabled")}){
+            text(root,"Roster watch · ${watch.optString("series")} · every ${watch.optLong("hours")} h\n${watch.optString("state")}")
+            button(root,"Stop ${watch.optString("series")} watch"){NexusK07RosterWatch.stop(this,watch.getString("id"));showForm()}
+        }
+
         val restored=retainedJob
         if(restored!=null){
             text(root,"Retained investigation: "+restored.optString("targetNamespace")+"\nRun: "+restored.getString("job"))
@@ -288,6 +307,13 @@ class NexusNativeResearchActivity:ComponentActivity(){
             matched?.let{receipt->
                 text(root,"Last observed native phase: "+receipt.optString("phase")+" · checkpoint "+receipt.optLong("sequence"))
                 if(receipt.has("candidateCount"))text(root,receipt.optInt("candidateCount").toString()+" proposed identities; review the actual originals.")
+                receipt.optJSONObject("rosterWatchDelta")?.let{delta->
+                    if(delta.has("unavailable"))text(root,delta.getString("unavailable")) else{
+                        val fresh=delta.getJSONArray("newCandidates")
+                        text(root,"${fresh.length()} new candidates against current K07 · ${delta.getInt("known")} known · ${delta.getInt("ambiguous")} ambiguous")
+                        for(i in 0 until fresh.length())text(root,fresh.getJSONObject(i).getString("name"))
+                    }
+                }
                 if(receipt.optString("phase")=="admitted"&&receipt.optBoolean("constructionQueueRetained")){
                     val choice=NexusNativeResearchContinuation.constructionRequest(restored)
                     if(choice==null)text(root,"Reopen the signed admission to recover the exact construction queue.")

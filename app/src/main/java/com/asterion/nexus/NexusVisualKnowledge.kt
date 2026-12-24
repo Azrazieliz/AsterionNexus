@@ -349,7 +349,7 @@ internal object NexusVisualKnowledge {
                 .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
             if(pin.profile=="K01"){
                 val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
-                require(rule.getJSONObject("model").getString("identity")==identity&&identity==row.getString("title"))
+                require(rule.getJSONObject("model").getString("identity")==identity&&identity==(NexusCharacterReceipt.identity(row)?:row.getString("title")))
                 rule.put("profileObject",root).put("identityObject",payload.getJSONObject("content").getJSONArray("character.identity").getString(0))
             }
             Study(data,rule)
@@ -434,7 +434,7 @@ internal object NexusVisualKnowledge {
             val root=get(metadata.getJSONObject("exports").getJSONObject("asterion.profile").getString("object"))
             val identity=root.getJSONObject("data").getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
             val content=root.getJSONObject("content")
-            require(identity==row.getString("title")&&get(content.getJSONArray("character.identity").getString(0)).getString("canonicalForm")==identity)
+            require(identity==(NexusCharacterReceipt.identity(row)?:row.getString("title"))&&get(content.getJSONArray("character.identity").getString(0)).getString("canonicalForm")==identity)
             val illustration=get(content.getJSONArray("character.canonical").getString(0))
             val resource=illustration.getString("resource")
             val descriptor=get(resource)
@@ -552,10 +552,12 @@ internal object NexusVisualKnowledge {
             try{
                 for(rule in rules){
                     signal.throwIfCanceled()
-                    val id=rule.getJSONObject("model").getString("identity")
-                    require(characterLookup(id)){"K07 comparison requires an enrolled CH identity"}
+                    val localId=rule.getJSONObject("model").getString("identity")
+                    val canonical=characterLookup(localId)
                     val query=JSONObject().put("method","nativeQuery").put("namespace",pin.namespace).put("revision",pin.revision)
-                        .put("operation","canonicalCatalog").put("mode","get").put("canonicalNamespace","CH").put("canonicalId",id)
+                        .put("operation","canonicalCatalog").put("canonicalNamespace","CH")
+                    if(canonical)query.put("mode","get").put("canonicalId",localId)
+                    else query.put("mode","character-source").put("characterNamespace",rule.getString("namespace"))
                     val response=JSONObject(native.request(query.toString()))
                     require(response.getString("canonicalAuthority")=="pinned-signed-K07"&&response.getString("revision")==pin.revision&&
                         response.getString("namespace")==pin.namespace&&response.getBoolean("complete")&&!response.getBoolean("ownerWrite"))
@@ -563,9 +565,10 @@ internal object NexusVisualKnowledge {
                     require(entries.length()<=1)
                     val entry=entries.optJSONObject(0)
                     val source=entry?.optJSONObject("character")
+                    val id=if(canonical)localId else entry?.optString("canonicalId").orEmpty()
                     val association=when{
                         entry==null->"unavailable"
-                        !exactCharacter(id,entry)->error("The exact signed K07 identity or historical enrollment differs")
+                        !exactCharacter(id,entry)||(!canonical&&source?.optString("localIdentity")!=localId)->error("The exact signed K07 identity or historical enrollment differs")
                         entry.optString("lifecycle")!="active"->"inactive"
                         entry.optString("associationStatus")!="associated"->"unconfirmed"
                         source==null||source.optString("namespace")!=rule.getString("namespace")||
@@ -575,6 +578,7 @@ internal object NexusVisualKnowledge {
                     }
                     val result=JSONObject().put("namespace",pin.namespace).put("revision",pin.revision)
                         .put("sha256",pin.sha).put("association",association).put("entryDigest",entry?.optString("entryDigest"))
+                        .put("canonicalId",if(association=="exact")id else JSONObject.NULL).put("localIdentity",localId)
                     if(association=="exact"){
                         val attributes=checkNotNull(entry).getJSONObject("attributes")
                         val known=JSONObject()

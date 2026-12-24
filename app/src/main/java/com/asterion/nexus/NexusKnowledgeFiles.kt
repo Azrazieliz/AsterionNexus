@@ -199,6 +199,7 @@ internal object NexusKnowledgeFiles {
                 save(head,row)
             }
         }
+        if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
     }
     fun opening(c:Context,row:JSONObject):Intent{
         val pin=binding(row)

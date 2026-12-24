@@ -10,7 +10,10 @@ import org.json.JSONObject
  * the source. Its existing canonical identity, vocabulary and publication
  * checks are performed by its authorized writer when available. */
 internal object NexusK01IdentificationIntake {
-    fun pending(c:Context,signal:CancellationSignal)=NexusKnowledgeFiles.pendingIdentification(c,signal)
+    fun pending(c:Context,signal:CancellationSignal)=NexusKnowledgeFiles.pendingIdentification(c,signal).filterNot{source->
+        signal.throwIfCanceled()
+        try{NexusK07Transfer.associated(c,source,signal)}catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){false}
+    }
 
     fun read(c:Context,reference:JSONObject,signal:CancellationSignal):JSONObject{
         require(reference.getString("state")=="pending-k07-association")

@@ -321,7 +321,9 @@ internal object NexusNativeCreator {
                 val sha=actual.getString("publishedSha256");val bytes=actual.getLong("publishedBytes")
                 require(sha==actual.getJSONObject("verification").getString("candidateSha256")&&bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
                 val file=NexusPublishedRevisionStore.readback(root(c),P.digest(grant.namespace),sha,bytes)
-                return NexusKnowledgeFiles.retainIndependentCreatorKnowledge(c,file,g,grant,actual,signal)
+                return NexusKnowledgeFiles.retainIndependentCreatorKnowledge(c,file,g,grant,actual,signal).also{retained->
+                    if(retained.optString("profile")=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
+                }
             }
         }
     }

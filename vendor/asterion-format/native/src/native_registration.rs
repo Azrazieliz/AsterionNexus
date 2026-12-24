@@ -20,6 +20,17 @@ fn remaining_registration_memory(limit:u64,live:&[u64])->Result<u64>{
     limit.checked_sub(held).filter(|left|*left>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: simultaneous registration state".into())
 }
 
+/// Keep unregistered K01 terms in the association as unresolved references.
+/// They cannot be indexed as observed canonical facts until admitted by K07.
+pub(super) fn unregistered_character_terms(character:&Value,taxonomy:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    let identity=&character["identity"];let mut result=BTreeSet::new();
+    if let Some(ids)=identity["taxonomyIds"].as_array(){for item in ids{
+        budget.charge(1,0)?;let id=item.as_str().or_else(||item["id"].as_str()).ok_or("E_TYPE: signed K01 identity taxonomy ID")?;
+        if id!=identity["canonicalForm"].as_str().unwrap_or("")&&!id.starts_with("SE")&&taxonomy["terms"].get(id).is_none(){result.insert(id);}
+    }}
+    Ok(json!(result))
+}
+
 /// Derive disposable recognition postings only from the actual K01 identity
 /// and exact signed K07 vocabulary. An asserted artwork tag is not intrinsic
 /// appearance, and absent K01 assertions are not negative evidence.
@@ -36,7 +47,10 @@ pub(super) fn derive_character_attributes(character:&Value,taxonomy:&Value,refer
         // The identity card may list its own CH and SE references alongside
         // terms. A registry reference is not an appearance attribute.
         if id==identity["canonicalForm"].as_str().unwrap_or("")||id.starts_with("SE"){continue;}
-        let term=taxonomy["terms"].get(id).ok_or("E_RELATION: K01 identity references an unknown K07 taxonomy ID")?;
+        let Some(term)=taxonomy["terms"].get(id)else{
+            if reference["localIdentity"].is_string()&&reference["unresolvedTaxonomyIds"].as_array().is_some_and(|ids|ids.iter().any(|stored|stored==id)){continue;}
+            return Err("E_RELATION: K01 identity references an unknown K07 taxonomy ID".into());
+        };
         let family=operative::field(term,"family")?;
         match taxonomy["families"][family]["scope"].as_str(){
             Some("image")=>continue,
@@ -95,7 +109,18 @@ impl NativeSession{
         let character=PackageSnapshot::new(source).record("objects",object,budget)?.ok_or("E_INCOMPLETE: actual native Character profile")?;
         let character=&character["payload"]["data"]["character"];
         if character["identity"]["canonicalForm"]!=payload["identity"]{
-            return Err("E_IDENTITY: independent native Character and canonical CH identity disagree".into());
+            // Independently created K01 files retain their own local identity.
+            // A new mapping requires an exact owner-selected native intake;
+            // an already signed unchanged mapping remains valid for rechecks.
+            let selected=self.task_runtime.as_ref().and_then(|v|v.get("independentK01Intake")).filter(|v|v["commit"]==true).map(|v|&v["source"]);
+            let authorized=selected.is_some_and(|source|["namespace","revision","object","manifestChunk","localIdentity"].iter().all(|k|source[k]==target[k]));
+            let unchanged=prior.is_some_and(|old|old["payload"]["character"]==*target);
+            if target["localIdentity"]!=character["identity"]["canonicalForm"]||!(authorized||unchanged){
+                return Err("E_IDENTITY: independent native Character and canonical CH identity disagree".into());
+            }
+        }
+        if target["localIdentity"].is_string()&&target["unresolvedTaxonomyIds"]!=unregistered_character_terms(character,&root["payload"]["data"]["taxonomy"],budget)?{
+            return Err("E_EVIDENCE: unresolved K01 references must match the signed Character and current canonical vocabulary".into());
         }
         let derived=derive_character_attributes(character,&root["payload"]["data"]["taxonomy"],target,budget)?;
         if payload["attributes"]!=derived{return Err("E_EVIDENCE: canonical Character postings must match the signed K01 identity exactly".into());}

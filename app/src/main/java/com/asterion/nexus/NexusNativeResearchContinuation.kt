@@ -221,6 +221,7 @@ internal object NexusNativeResearchContinuation {
             .put("externalCanonicalWrite",value.getBoolean("externalCanonicalWrite"))
             .put("authoritativeLiveState",false)
         value.optJSONObject("proposal")?.optJSONArray("candidates")?.let{result.put("candidateCount",it.length())}
+        value.optJSONObject("rosterWatchDelta")?.let{result.put("rosterWatchDelta",it)}
         submissionPin(value)?.let{result.put("submissionPin",it)}
         val admission=value.optJSONObject("admission")
         result.put("constructionQueueRetained",admission?.optJSONObject("constructionQueue")!=null)

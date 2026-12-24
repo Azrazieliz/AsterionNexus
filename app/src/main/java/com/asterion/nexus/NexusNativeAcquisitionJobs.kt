@@ -263,7 +263,7 @@ internal object NexusNativeAcquisitionJobs {
      * findings, owner decisions or signing secrets are invented here. */
     @Synchronized fun enqueueResearch(c:Context,file:File,g:NexusNativeResearch.Grant,grantUri:Uri,
         packageKey:Uri,hostKey:Uri,dependencies:List<Uri>,calibrationUri:Uri?,calibration:JSONArray?,
-        objective:NexusNativeResearchContinuation.Objective):String{
+        objective:NexusNativeResearchContinuation.Objective,rosterWatch:String?=null):String{
         require((calibrationUri==null)==(calibration==null))
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
         val signal=CancellationSignal()
@@ -289,6 +289,7 @@ internal object NexusNativeAcquisitionJobs {
             .put("dependencies",JSONArray(dependencies.map{it.toString()}))
             .put("generation",1L).put("mode","start").put("startAttempted",false)
             .put("state","queued").put("updated",System.currentTimeMillis())
+        if(rosterWatch!=null){require(P.sha.matches(rosterWatch)&&objective.mode=="update-characters");row.put("rosterWatch",rosterWatch)}
         NexusNativeWorkingSource.pin(c,file,g.namespace,g.revision)?.let{row.put("workingSourcePin",it)}
         require(file.name==NexusNativeMigration.exactWorkingName("E09",g.revision)&&workingFile(c,row)==file.canonicalFile)
         if(calibrationUri!=null){
@@ -1026,7 +1027,26 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     signal.throwIfCanceled();check(current()){"Research activation superseded"}
                     NexusResearchWebAuthority.requireLive(c,opening.grant)
                     if(q.getString("operation")=="admit")NexusNativeResearch.requireCanonicalAdmissionOpening(c,opening.grant)
-                    return JSONObject(session.runtime.request(q.toString())).also{scope.check(it)}
+                    return JSONObject(session.runtime.request(q.toString())).also{report->
+                        scope.check(report)
+                        if(job.has("rosterWatch")&&NexusNativeResearchContinuation.reviewReady(report)){
+                            val delta = try {
+                                NexusK07Transfer.rosterDelta(c, opening.grant.research.getJSONObject("taxonomy").getString("namespace"), opening.objective.reference, report, signal)
+                            } catch (e: android.os.OperationCanceledException) {
+                                throw e
+                            } catch (e: Exception) {
+                                JSONObject().put("unavailable", e.message ?: "Current canonical delta unavailable")
+                            }
+                            report.put("rosterWatchDelta", delta)
+                            val notice = if (delta.has("unavailable")) delta.getString("unavailable") else {
+                                val newCount = delta.getJSONArray("newCandidates").length()
+                                val knownCount = delta.getInt("known")
+                                val ambiguousCount = delta.getInt("ambiguous")
+                                "$newCount new candidates · $knownCount known · $ambiguousCount ambiguous"
+                            }
+                            NexusK07RosterWatch.state(c, job.getString("rosterWatch"), notice, id)
+                        }
+                    }
                 }
                 if(mode=="start"){
                     if(!NexusNativeAcquisitionJobs.beginStart(c,id,generation))
