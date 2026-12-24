@@ -21,6 +21,8 @@ internal object NexusExecutableTraining {
         else->false
     }
 
+    internal fun useCloudIntake(profile:String,account:String)=account.isNotBlank()&&profile !in setOf("E01","E02")
+
     fun matches(profile:String?,derivative:String):Boolean=
         profile==null||supports(profile)&&profile==derivative
 
@@ -34,7 +36,7 @@ internal object NexusExecutableTraining {
 @Composable
 internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:String="",project:String="",onClose:()->Unit){
     if(!NexusExecutableTraining.supports(profile))return
-    if(account.isNotBlank()&&profile!="E01"){
+    if(NexusExecutableTraining.useCloudIntake(profile,account)){
         NexusLibraryNativeTrainingChoice(host,account,profile,onClose)
         return
     }

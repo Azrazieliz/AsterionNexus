@@ -21,6 +21,13 @@ class NexusLibraryPreparedTrainingTest{
         assertFalse(NexusLibraryPreparedTraining.supportsPrivateMaterialization("E03","original"))
     }
 
+    @Test fun linkedCloudAccountsUseTheSameOneClickImageStudio(){
+        assertFalse(NexusExecutableTraining.useCloudIntake("E01","linked"))
+        assertFalse(NexusExecutableTraining.useCloudIntake("E02","linked"))
+        assertTrue(NexusExecutableTraining.useCloudIntake("E03","linked"))
+        assertFalse(NexusExecutableTraining.useCloudIntake("E03",""))
+    }
+
     @Test fun changingTheAccountConnectionOrObservedCatalogueCannotInheritPreparation(){
         assertTrue(NexusLibraryPreparedTraining.matches(draft(),binding,false))
         assertEquals(binding,NexusLibraryPreparedTraining.Binding.read(binding.json()))
