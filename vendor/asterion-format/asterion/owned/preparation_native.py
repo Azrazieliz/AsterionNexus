@@ -142,6 +142,33 @@ def protected_image_acquisition(operation, source, *, window, source_sha256, pro
              "validityTopology":"image-protection-nchw","weight":weight})
 
 
+def artwork_multiscale_acquisition(operation, source, *, window, overview_output, detail_output,
+                                   overview_distances, detail_distances, field_prefix="artwork"):
+    """One actual source provides paired global composition and local detail.
+
+    This is an operative owned-graph corpus recipe, not an aesthetic rating or
+    acceptance rule. The owner chooses the already existing reconstruction
+    output edges and positive weights; both targets come from the same
+    authenticated original. Native detail is never fabricated from the overview.
+    """
+    if (not all(isinstance(v,str) and v for v in (operation,source,overview_output,detail_output,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/image/")
+            or not operation.endswith("/artwork-multiscale") or overview_output==detail_output
+            or type(window) is not int or not 0<=window<2**64):
+        raise OwnedFault("invalid_image_preparation", "Artwork needs the native multiscale source and actual distinct reconstruction outputs")
+    fields={field_prefix+"."+name:"/"+path for name,path in {
+        "overview":"globalMedia","overviewValid":"globalValid","detail":"media","detailValid":"valid",
+        "originalShape":"originalShape","windowStart":"windowStart","windowValidExtent":"windowValidExtent"}.items()}
+    objectives=[]
+    pointer=lambda name:"/"+(field_prefix+"."+name).replace("~","~0").replace("/","~1")
+    for name,output,distances in (("overview",overview_output,overview_distances),("detail",detail_output,detail_distances)):
+        if not isinstance(distances,dict) or not distances or any(type(d) is not int or d<=0 or type(w) not in (int,float) or not math.isfinite(w) or w<=0 for d,w in distances.items()):
+            raise OwnedFault("invalid_image_preparation", "Spatial observations require explicit positive distances and numerical weights")
+        for distance,weight in sorted(distances.items()):
+            objectives.append({"kind":"spatial_gradient","output":output,"target":pointer(name),"validity":pointer(name+"Valid"),"distance":distance,"weight":weight})
+    return {"operation":operation,"source":source,"selection":{"window":window,"artworkScale":"detail"},"fields":fields},objectives
+
+
 def learned_enlargement_preparations(operation, low_source, high_source, *, window,
                                      low_sha256, high_sha256, target_canvas, field_prefix="enlargement"):
     """Prepare distinct low and target originals on one declared target grid.

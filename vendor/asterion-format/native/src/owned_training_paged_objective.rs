@@ -27,6 +27,30 @@ pub(super) fn run(store:&dyn CheckpointStorage,prediction:&Value,target:&Value,v
     if let Some(prior)=prior{if integers(&prior["shape"])?!=shape||prior["dtype"]!="f64le"{return Err("E_INTEGRITY: previous objective adjoint topology".into());}}
     let mut p=Pages::new(store,&records,b,c)?;b.reserve(64<<10)?;b.charge(bytes(size,32)?,c)?;
     let mut loss=0.0;
+    if kind=="spatial_gradient"{
+        if integers(&target["shape"])?!=shape{return Err("E_MODEL: spatial gradient target shape".into());}
+        let layout=SpatialGradient::new(&shape,objective)?;
+        let per_channel=if let Some(record)=validity{let mask_shape=integers(&record["shape"])?;let exact=mask_shape==shape;
+            if !exact&&mask_shape.as_slice()!=layout.mask_shape(&shape){return Err("E_EVIDENCE: spatial gradient validity topology".into());}exact}else{false};
+        fn valid(p:&mut Pages<'_>,mask:Option<usize>,layout:SpatialGradient,per_channel:bool,i:usize,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+            let v=if let Some(k)=mask{p.get(k,if per_channel{i}else{layout.mask(i)},b,c)?}else{1.0};if !(0.0..=1.0).contains(&v){return Err("E_EVIDENCE: spatial gradient validity".into());}Ok(v)
+        }
+        fn residual(p:&mut Pages<'_>,i:usize,b:&mut Budget,c:&AtomicBool)->Result<f64>{Ok(p.get(0,i,b,c)?-p.get(1,i,b,c)?)}
+        let mut divisor=0.0;
+        for i in 0..size{if i%16384==0{b.charge(1,c)?;}let a=valid(&mut p,mask,layout,per_channel,i,b,c)?;let r=residual(&mut p,i,b,c)?;
+            for j in layout.neighbours(i)[..2].iter().flatten().copied(){let w=a.min(valid(&mut p,mask,layout,per_channel,j,b,c)?);let delta=r-residual(&mut p,j,b,c)?;loss+=w*delta*delta;divisor+=w;}
+        }
+        if divisor<=0.0||!divisor.is_finite(){return Err("E_EVIDENCE: spatial gradient has no observed pair".into());}
+        let factor=weight/divisor;loss*=factor;if !loss.is_finite(){return Err("E_NUMERIC: spatial gradient loss".into());}
+        let record=store.write_f64_blocks(&shape,&mut |start,n,b,c|{
+            let mut out=Vec::new();out.try_reserve_exact(n)?;
+            for i in start..start+n{if i%16384==0{b.charge(1,c)?;}let a=valid(&mut p,mask,layout,per_channel,i,b,c)?;let r=residual(&mut p,i,b,c)?;let mut gradient=0.0;
+                for j in layout.neighbours(i).iter().flatten().copied(){gradient+=2.0*factor*a.min(valid(&mut p,mask,layout,per_channel,j,b,c)?)*(r-residual(&mut p,j,b,c)?);}
+                if let Some(j)=previous{gradient+=p.get(j,i,b,c)?;}out.push(gradient);
+            }Ok(out)
+        },b,c)?;
+        return Ok((loss,record));
+    }
     let record=if kind=="cross_entropy"{
         if validity.is_some(){return Err("E_MODEL: categorical acquisition validity uses its exact ignore_index".into());}
         let axis=integer(objective,"class_axis")?;if axis>=shape.len(){return Err("E_MODEL: class axis".into());}

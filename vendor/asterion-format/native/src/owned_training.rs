@@ -396,6 +396,28 @@ fn validate_image_protection_evidence(shape:&[usize],target:&Value,mask:Option<&
     }Ok(())
 }
 
+// A signed image-reconstruction objective can acquire matching spatial
+// differences rather than reward arbitrary sharpness. Each pair uses only
+// actual observed endpoints, within the same image/channel/row.
+#[derive(Clone,Copy)]
+struct SpatialGradient { height:usize,width:usize,pixels:usize,channels:usize,distance:usize }
+impl SpatialGradient {
+    fn new(shape:&[usize],objective:&Value)->Result<Self>{
+        let [batch,channels,height,width]=shape else{return Err("E_MODEL: spatial gradient requires NCHW".into());};
+        let distance=integer(objective,"distance")?;
+        if *batch==0||*channels==0||*height==0||*width==0||distance==0||distance>=(*height).max(*width){return Err("E_MODEL: spatial gradient extent/distance".into());}
+        Ok(Self{height:*height,width:*width,pixels:extent(&shape[2..])?,channels:*channels,distance})
+    }
+    fn mask_shape(self,shape:&[usize])->[usize;4]{[shape[0],1,self.height,self.width]}
+    fn mask(self,code:usize)->usize{(code/(self.channels*self.pixels))*self.pixels+code%self.pixels}
+    // All four incident differences, with orientation from the centre. The
+    // forward pair traversal and per-element adjoint use exactly these edges.
+    fn neighbours(self,i:usize)->[Option<usize>;4]{
+        let x=i%self.width;let y=(i/self.width)%self.height;let d=self.distance;
+        [if x+d<self.width{Some(i+d)}else{None},if y+d<self.height{Some(i+d*self.width)}else{None},
+         if x>=d{Some(i-d)}else{None},if y>=d{Some(i-d*self.width)}else{None}]
+    }
+}
 /// Objectives reduce only over actual valid elements; absent labels and empty
 /// masks cannot manufacture a successful loss or count as acquired evidence.
 fn objective(prediction:&Tensor,target:&Tensor,validity:Option<&Tensor>,objective:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,Vec<f64>)>{
@@ -431,6 +453,25 @@ fn objective(prediction:&Tensor,target:&Tensor,validity:Option<&Tensor>,objectiv
         for value in &mut gradient{*value*=weight/valid as f64;}return Ok((loss*weight/valid as f64,gradient));
     }
     if target.shape!=prediction.shape{return Err("E_MODEL: objective targets cannot silently broadcast".into());}
+    if kind=="spatial_gradient" {
+        let layout=SpatialGradient::new(&prediction.shape,objective)?;
+        let per_channel=validity.is_some_and(|mask|mask.shape==prediction.shape);
+        if validity.is_some_and(|mask|(!per_channel&&mask.shape.as_slice()!=layout.mask_shape(&prediction.shape))||mask.values.iter().any(|v|!v.is_finite()||*v<0.0||*v>1.0)){return Err("E_EVIDENCE: spatial gradient validity topology".into());}
+        let valid=|i:usize|validity.map_or(1.0,|mask|mask.values[if per_channel{i}else{layout.mask(i)}]as f64);
+        let residual=|i:usize|prediction.values[i]as f64-target.values[i]as f64;
+        let(mut loss,mut divisor)=(0.0,0.0);
+        for i in 0..size { if i%16384==0{b.charge(1,c)?;}
+            for j in layout.neighbours(i)[..2].iter().flatten().copied(){let w=valid(i).min(valid(j));let delta=residual(i)-residual(j);
+                loss+=w*delta*delta;divisor+=w; }
+        }
+        if divisor<=0.0||!divisor.is_finite(){return Err("E_EVIDENCE: spatial gradient has no observed pair".into());}
+        let factor=weight/divisor;
+        for i in 0..size{if i%16384==0{b.charge(1,c)?;}
+            for j in layout.neighbours(i).iter().flatten().copied(){gradient[i]+=2.0*factor*valid(i).min(valid(j))*(residual(i)-residual(j));}
+        }
+        loss*=factor;if !loss.is_finite()||gradient.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: spatial gradient objective".into());}
+        return Ok((loss,gradient));
+    }
     let axis=if kind=="cosine"{let axis=integer(objective,"axis")?;if axis>=prediction.shape.len(){return Err("E_MODEL: cosine feature axis".into());}Some(axis)}else{None};
     let mut reduced=prediction.shape.clone();if let Some(axis)=axis{reduced.remove(axis);}
     let expected_mask=protection.as_ref().map(|layout|&layout.mask_shape[..]).unwrap_or(&reduced);
@@ -878,6 +919,18 @@ pub(crate) mod tests{
         assert!(objective(&p,&target,None,&json!({"kind":"cross_entropy","class_axis":1,"ignore_index":-100,"weight":1.0}),&mut b,&c).is_err());
     }
     #[test]
+    fn spatial_gradient_ignores_padding_and_preserves_oriented_detail(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let p=Tensor::new(vec![1,1,2,3],vec![0.0,2.0,99.0,1.0,3.0,99.0]).unwrap();
+        let target=Tensor::new(p.shape.clone(),vec![0.0,1.0,0.0,1.0,2.0,0.0]).unwrap();
+        let mask=Tensor::new(p.shape.clone(),vec![1.0,1.0,0.0,1.0,1.0,0.0]).unwrap();
+        let attrs=json!({"kind":"spatial_gradient","distance":1,"weight":1.0});
+        let(loss,g)=objective(&p,&target,Some(&mask),&attrs,&mut b,&c).unwrap();
+        assert_eq!(loss,0.5);assert_eq!(g,vec![-0.5,0.5,0.0,-0.5,0.5,0.0]);
+        let mut shifted=p.clone();for i in [0,1,3,4]{shifted.values[i]+=2.0;}
+        let(other,_)=objective(&shifted,&target,Some(&mask),&attrs,&mut b,&c).unwrap();assert_eq!(other,loss);
+    }
+    #[test]
     fn objective_adjoints_follow_actual_reduced_validity(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
         let p=Tensor::new(vec![2],vec![2.0,9.0]).unwrap();let target=Tensor::new(vec![2],vec![1.0,0.0]).unwrap();let mask=Tensor::new(vec![2],vec![1.0,0.0]).unwrap();
@@ -1131,6 +1184,7 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
     for (kind,attrs,p,target,validity) in [
         ("image-protection-l1",json!({"kind":"l1","validityTopology":"image-protection-nchw","target":"/original","validity":"/protected","weight":2.0}),tensor(vec![2,3,1,2])?,
             Tensor::new(vec![2,3,1,2],vec![0.5;12])?,Some(Tensor::new(vec![2,1,1,2],vec![1.0,0.0,0.25,1.0])?)),
+        ("spatial_gradient",json!({"kind":"spatial_gradient","distance":1,"weight":2.0}),tensor(vec![2,3,2,3])?,Tensor::new(vec![2,3,2,3],vec![0.5;36])?,Some(Tensor::new(vec![2,1,2,3],vec![1.0,0.0,0.5,1.0,1.0,0.0,0.0,1.0,1.0,0.0,1.0,1.0])?)),
         ("mse",json!({"kind":"mse","weight":2.0}),tensor(vec![2,3])?,tensor(vec![2,3])?,Some(Tensor::new(vec![2,3],vec![1.0,0.0,0.5,1.0,0.0,1.0])?)),
         ("cross_entropy",json!({"kind":"cross_entropy","class_axis":1,"ignore_index":-100,"weight":1.0}),tensor(vec![2,3])?,Tensor::new(vec![2],vec![2.0,-100.0])?,None),
         ("cosine",json!({"kind":"cosine","axis":1,"epsilon":1e-8,"weight":1.0}),tensor(vec![2,3])?,tensor(vec![2,3])?,Some(Tensor::new(vec![2],vec![1.0,0.5])?)),

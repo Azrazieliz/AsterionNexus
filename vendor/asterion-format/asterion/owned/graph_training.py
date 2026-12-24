@@ -284,6 +284,31 @@ def objective_loss(outputs, sample, objective):
         if target.shape != prediction.shape:
             raise OwnedFault("invalid_training_sample", "Actual acquired target cannot broadcast over a different native topology")
         target = target.to(prediction.dtype)
+        if kind == "spatial_gradient":
+            distance = integer(objective["distance"], minimum=1)
+            if prediction.ndim != 4 or distance >= max(prediction.shape[-2:]):
+                raise OwnedFault("invalid_training_sample", "Spatial gradient requires NCHW and a valid observation distance")
+            if objective.get("validity") is None:
+                mask = torch.ones_like(prediction[:, :1])
+            else:
+                mask = torch.as_tensor(sample[objective["validity"]], dtype=prediction.dtype, device=prediction.device)
+                if mask.shape not in (prediction.shape, prediction[:, :1].shape) or not torch.isfinite(mask).all() or ((mask < 0) | (mask > 1)).any():
+                    raise OwnedFault("invalid_training_sample", "Spatial gradient needs exact observed image validity")
+            residual = prediction-target
+            total = prediction.new_zeros(())
+            divisor = prediction.new_zeros(())
+            for axis in (-2, -1):
+                if distance >= prediction.shape[axis]:
+                    continue
+                left = residual.narrow(axis, 0, prediction.shape[axis]-distance)
+                right = residual.narrow(axis, distance, prediction.shape[axis]-distance)
+                valid = torch.minimum(mask.narrow(axis, 0, prediction.shape[axis]-distance),
+                                      mask.narrow(axis, distance, prediction.shape[axis]-distance))
+                total = total + ((left-right).square()*valid).sum()
+                divisor = divisor + valid.sum()*(prediction.shape[1] if mask.shape[1] == 1 else 1)
+            if divisor <= 0:
+                raise OwnedFault("invalid_training_sample", "Spatial gradient has no actually observed pair")
+            return total/divisor*weight
         if kind == "mse": values = (prediction-target).square()
         elif kind == "l1": values = (prediction-target).abs()
         elif kind == "huber": values = F.huber_loss(prediction, target, reduction="none", delta=finite(objective["delta"], positive=True))
@@ -325,8 +350,14 @@ def validate_acquisition_plan(architecture, plan):
         if set(stage["inputs"]) != set(graph["inputs"]) or not stage["objectives"] or not isinstance(stage["corpus"], str):
             raise OwnedFault("invalid_training_plan", "Acquisition target/input/evidence schema differs from the native graph")
         for objective in stage["objectives"]:
-            if objective["output"] not in graph["outputs"] or objective["kind"] not in ("mse", "l1", "huber", "cross_entropy", "binary_cross_entropy", "cosine"):
+            if objective["output"] not in graph["outputs"] or objective["kind"] not in ("mse", "l1", "huber", "cross_entropy", "binary_cross_entropy", "cosine", "spatial_gradient"):
                 raise OwnedFault("invalid_training_plan", "An acquisition objective has no actual reachable native output")
+            if objective["kind"] == "spatial_gradient":
+                integer(objective["distance"], minimum=1)
+                if set(objective)-{"kind", "output", "target", "validity", "weight", "distance"}:
+                    raise OwnedFault("invalid_training_objective", "Spatial gradient objective must use exact observation fields")
+            elif "distance" in objective:
+                raise OwnedFault("invalid_training_objective", "Distance is only a spatial gradient parameter")
             finite(objective["weight"], positive=True)
             reached.update(checked["output_dependencies"][objective["output"]])
     missing = {name for name, declaration in architecture.parameters.items() if declaration["trainable"]} - reached

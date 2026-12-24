@@ -218,14 +218,17 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
         let objectives=stage["objectives"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_MODEL: actual curriculum objectives")?;let mut actual=Vec::new();
         for objective in objectives{
             let port=named(&objective["output"])?;let reached=dependencies[entry].get(port).ok_or("E_MODEL: objective has no actual computed graph output")?;
-            if !matches!(objective["kind"].as_str(),Some("mse"|"l1"|"huber"|"cross_entropy"|"binary_cross_entropy"|"cosine"|"ctc"))||scalar(&objective["weight"])?<=0.0{return Err("E_MODEL: actual native objective and positive weight required".into());}
-            if objective.as_object().is_none_or(|fields|fields.keys().any(|name|!matches!(name.as_str(),"kind"|"output"|"target"|"validity"|"weight"|"class_axis"|"ignore_index"|"axis"|"epsilon"|"delta"))){
+            if !matches!(objective["kind"].as_str(),Some("mse"|"l1"|"huber"|"cross_entropy"|"binary_cross_entropy"|"cosine"|"ctc"|"spatial_gradient"))||scalar(&objective["weight"])?<=0.0{return Err("E_MODEL: actual native objective and positive weight required".into());}
+            if objective.as_object().is_none_or(|fields|fields.keys().any(|name|!matches!(name.as_str(),"kind"|"output"|"target"|"validity"|"weight"|"class_axis"|"ignore_index"|"axis"|"epsilon"|"delta"|"distance"))){
                 return Err("E_MODEL: objective fields must have actual implemented numerical semantics".into());
             }
             if objective["kind"]=="ctc" && objective.as_object().is_some_and(|fields|
                 fields.keys().any(|name|!matches!(name.as_str(),"kind"|"output"|"target"|"weight"))){
                 return Err("E_MODEL: blank-zero CTC accepts only its exact BTC output and packed measured label rows".into());
             }
+            if objective["kind"]=="spatial_gradient" {
+                if objective["distance"].as_u64().is_none_or(|d|d==0)||objective.as_object().is_some_and(|f|f.keys().any(|n|!matches!(n.as_str(),"kind"|"output"|"target"|"validity"|"weight"|"distance"))){return Err("E_MODEL: exact spatial gradient objective fields and positive distance".into());}
+            }else if objective.get("distance").is_some(){return Err("E_MODEL: distance is only a spatial gradient parameter".into());}
             named(&objective["target"])?;
             learned.extend(reached.iter().cloned());let mut objective=objective.clone();
             for field in ["target","validity"]{if let Some(value)=objective.get(field).filter(|v|!v.is_null()){let pointer=named(value)?;if !pointer.starts_with('/') {objective[field]=json!(format!("/{}",pointer.replace('~',"~0").replace('/',"~1")));}}}
