@@ -10,7 +10,7 @@ import java.nio.ByteOrder
 class NexusAnimationOriginalAudioTest {
     @Test fun exactExistingPcm16SamplesAreExpandedWithoutInventingSamples(){
         val file=File.createTempFile("e04-audio-test-",".pcm")
-        try{val raw=ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putShort(Short.MIN_VALUE).putShort(-1).putShort(0).putShort(Short.MAX_VALUE).flip()
+        try{val raw=ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putShort(Short.MIN_VALUE).putShort(-1).putShort(0).putShort(Short.MAX_VALUE);raw.flip()
             RandomAccessFile(file,"rw").use{out->assertEquals(2,NexusAnimationOriginalAudio.append24(out,raw,16,2,{}))}
             assertArrayEquals(byteArrayOf(0,0,-128,0,-1,-1,0,0,0,0,-1,127),file.readBytes())
         }finally{file.delete()}

@@ -19,7 +19,7 @@ def _require(ok, message):
         raise OwnedFault("invalid_media_bootstrap", message)
 
 
-def media_shapes(spec, *, roots, stem=None, dimensions=None, edit=False):
+def media_shapes(spec, *, roots, stem=None, dimensions=None, edit=False, temporal_levels=None):
     """Emit the actual active sequence, intent, construction and flow slots."""
     table = {}
     width, ctx, vocab = spec.width, spec.context_width, spec.vocabulary
@@ -86,12 +86,13 @@ def media_shapes(spec, *, roots, stem=None, dimensions=None, edit=False):
     weight(stem + 'codec.encoder.' + str(2 * len(spec.codec_widths)), latent, widths[-1], *((1,) * dimensions), bias=True)
     weight(stem + 'codec.decoder.0', widths[-1], latent, *((1,) * dimensions), bias=True)
     for i, current in enumerate(spec.codec_widths):
-        weight(stem + f'codec.encoder.{2*i}', current, widths[i], *((4,) * dimensions), bias=True)
+        kernel=((4 if i<temporal_levels else 3),4,4) if temporal_levels is not None else ((4,)*dimensions)
+        weight(stem + f'codec.encoder.{2*i}', current, widths[i], *kernel, bias=True)
         residual(stem + f'codec.encoder.{2*i+1}', current)
         reverse = 2 * (len(spec.codec_widths) - i)
         residual(stem + f'codec.decoder.{reverse-1}', current)
         # Transposed weights use [input, output, *kernel].
-        weight(stem + f'codec.decoder.{reverse}', current, widths[i], *((4,) * dimensions))
+        weight(stem + f'codec.decoder.{reverse}', current, widths[i], *kernel)
         table[stem + f'codec.decoder.{reverse}.bias'] = dict(shape=[widths[i]], dtype='f32le')
     weight(stem + 'input', width, latent, *((3,) * dimensions), bias=True)
     weight(stem + 'source', width, latent, *((1,) * dimensions), bias=True)
@@ -102,6 +103,9 @@ def media_shapes(spec, *, roots, stem=None, dimensions=None, edit=False):
         for k in range(4):
             weight(f'{base}.norms.{k}', width)
         attention(base + '.local', width, width)
+        if temporal_levels is not None:
+            weight(base+'.temporal_norm',width)
+            attention(base+'.temporal',width,width)
         attention(base + '.global_attention', width, width)
         attention(base + '.native', width, ctx)
         ff(base + '.ff', width)

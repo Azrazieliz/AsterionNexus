@@ -42,7 +42,7 @@ def architecture_program(template,name):
 
 def build():
     spec=Architecture("E04",width=64,depth=4,heads=4,codec_widths=(16,32,64),input_channels=4,latent_channels=8,context_width=64,vocabulary=264,window=32,memory_slots=16)
-    profile={"id":"animation-corpus-mobile","extent":[8,128,128],"context_capacity":256,"token_capacity":512,
+    profile={"id":"animation-corpus-spatiotemporal-mobile","extent":[8,128,128],"temporal_downsample_levels":1,"context_capacity":256,"token_capacity":512,
         "construction":{"nodes":32,"label_tokens":128},"steps":24,"maximum_steps":64}
     limits={"maximum_nodes":20000,"maximum_parameters":12000,"maximum_tensor_elements":32<<20,"maximum_total_elements":256<<20}
     template=animation_template(spec,profile,architecture_limits=limits,maximum_proposal_bytes=8<<20)

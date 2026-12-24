@@ -187,7 +187,7 @@ fn exact_texture(row:&Value,hash:&str,architecture:&Value)->Result<()>{
     if found!=1{return Err("E_EVIDENCE: same-original Artwork texture conditioning needs its exact signed preparation".into());}
     Ok(())
 }
-fn observed_terms(source:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
+pub(crate) fn observed_terms(source:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
     let mut terms=Vec::new();
     let mut seen=std::collections::BTreeSet::new();
     // Real Fusion/Nexus source facts remain observations. Prefer literal
@@ -217,7 +217,7 @@ fn observed_terms(source:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
     }
     Ok(terms)
 }
-fn fit_literal(terms:&[String],tokenizer:&Value,capacity:usize,b:&mut Budget<'_>)->Result<Option<(String,Vec<usize>)>>{
+pub(crate) fn fit_literal(terms:&[String],tokenizer:&Value,capacity:usize,b:&mut Budget<'_>)->Result<Option<(String,Vec<usize>)>>{
     if capacity<2{return Err("E_MODEL: actual Artwork context tokenizer extent".into());}
     let mut text=String::new();let mut selected=None;
     let c=b.cancellation();let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));

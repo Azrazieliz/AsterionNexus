@@ -88,14 +88,18 @@ pub(super) fn profile(arch: &Value, m: &Model<'_>) -> Result<()> {
     }
     let c = m.n("input_channels");
     let (t, h, w) = (grid[0], grid[1], grid[2]);
-    let factor = 1u64
-        .checked_shl(numbers(&m.spec["codec_widths"])?.len().try_into()?)
-        .ok_or("E_LIMIT: E04 codec factor")?;
+    let levels=numbers(&m.spec["codec_widths"])?.len();
+    let factor = 1u64.checked_shl(levels.try_into()?).ok_or("E_LIMIT: E04 codec factor")?;
+    let temporal_factor=if let Some(value)=profile.get("temporal_downsample_levels"){
+        let n=value.as_u64().filter(|n|*n<levels as u64).ok_or("E_MODEL: actual E04 temporal codec levels")?;
+        let f=1u64.checked_shl(n.try_into()?).ok_or("E_LIMIT: E04 temporal factor")?;
+        if t.div_ceil(f)<2{return Err("E_MODEL: E04 temporal attention requires distinct latent samples".into());}f
+    }else{factor};
     let image = json!([1, c, h, w]);
     let state = json!([
         1,
         m.n("latent_channels"),
-        t.div_ceil(factor),
+        t.div_ceil(temporal_factor),
         h.div_ceil(factor),
         w.div_ceil(factor)
     ]);

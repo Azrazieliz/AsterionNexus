@@ -97,9 +97,13 @@ class ProgramBuilder:
         bias = self.parameter(prefix + ".bias")
         source, kernel = self.shapes[x], self.shapes[weight]
         dims = len(source) - 2
-        spatial = tuple((n - 1) * stride - 2 * padding + k if transpose else (n + 2 * padding - k) // stride + 1 for n, k in zip(source[2:], kernel[2:]))
+        steps = (stride,) * dims if isinstance(stride, int) else tuple(stride)
+        pads = (padding,) * dims if isinstance(padding, int) else tuple(padding)
+        if len(steps)!=dims or len(pads)!=dims or any(v<=0 for v in steps) or any(v<0 for v in pads):
+            raise OwnedFault("invalid_convolution_shape", "Exact per-axis stride and padding required")
+        spatial = tuple((n - 1) * st - 2 * pad + k if transpose else (n + 2 * pad - k) // st + 1 for n,k,st,pad in zip(source[2:],kernel[2:],steps,pads))
         shape = (source[0], kernel[1] if transpose else kernel[0], *spatial)
-        return self.node("conv_transpose" if transpose else "conv", (x, weight, bias), shape, stride=[stride] * dims, padding=[padding] * dims)
+        return self.node("conv_transpose" if transpose else "conv", (x, weight, bias), shape, stride=list(steps), padding=list(pads))
 
     def residual(self, x, prefix):
         channels = self.shapes[x][1]
@@ -209,29 +213,30 @@ def construction_context(builder, spec):
     return {"context": state, "mask": mask}
 
 
-def codec_encode(builder, media, spec, root=""):
+def codec_encode(builder, media, spec, root="", temporal_levels=None):
     shape = builder.shapes[media]
     factor = 2 ** len(spec.codec_widths)
-    padded = (*shape[:2], *(math.ceil(n / factor) * factor for n in shape[2:]))
+    factors=(2**temporal_levels,factor,factor) if temporal_levels is not None else (factor,)*(len(shape)-2)
+    padded = (*shape[:2], *(math.ceil(n / f) * f for n,f in zip(shape[2:],factors)))
     x = builder.pad(media, padded) if padded != shape else media
     for i in range(len(spec.codec_widths)):
-        x = builder.convolution(x, prefix(root, f"codec.encoder.{i*2}"), stride=2, padding=1)
+        x = builder.convolution(x, prefix(root, f"codec.encoder.{i*2}"), stride=(2 if i<temporal_levels else 1,2,2) if temporal_levels is not None else 2, padding=1)
         x = builder.residual(x, prefix(root, f"codec.encoder.{i*2+1}"))
     return builder.convolution(x, prefix(root, f"codec.encoder.{len(spec.codec_widths)*2}"))
 
 
-def codec_decode(builder, latent, spec, root="", extent=None):
+def codec_decode(builder, latent, spec, root="", extent=None, temporal_levels=None):
     x = builder.convolution(latent, prefix(root, "codec.decoder.0"))
     for i in range(len(spec.codec_widths)):
         x = builder.residual(x, prefix(root, f"codec.decoder.{i*2+1}"))
-        x = builder.convolution(x, prefix(root, f"codec.decoder.{i*2+2}"), stride=2, padding=1, transpose=True)
+        x = builder.convolution(x, prefix(root, f"codec.decoder.{i*2+2}"), stride=(2 if len(spec.codec_widths)-1-i<temporal_levels else 1,2,2) if temporal_levels is not None else 2, padding=1, transpose=True)
     if extent:
         shape = (*builder.shapes[x][:2], *extent)
         x = builder.slice(x, [0] * len(shape), shape)
     return x
 
 
-def media_velocity(builder, state, time, native, spec, root="", source=None, native_mask=None):
+def media_velocity(builder, state, time, native, spec, root="", source=None, native_mask=None, temporal_attention=False):
     x = builder.convolution(state, prefix(root, "input"), padding=1)
     if source:
         x = builder.binary("add", x, builder.convolution(source, prefix(root, "source")))
@@ -258,6 +263,16 @@ def media_velocity(builder, state, time, native, spec, root="", source=None, nat
         if padded != n:
             local = builder.slice(local, (0, 0, 0), (b, n, d))
         x = builder.binary("add", x, local)
+        if temporal_attention:
+            # Independently learned attention along the actual latent time
+            # axis at each spatial address. Spatial attention, global scene
+            # memory and source-conditioned fields remain intact.
+            frames= image_shape[2];space=elements(image_shape[3:])
+            temporal=builder.reshape(builder.transpose(builder.reshape(x,(b,frames,space,d)),(0,2,1,3)),(b*space,frames,d))
+            normalized_temporal=builder.rms(temporal,block+".temporal_norm")
+            delta=builder.attention(normalized_temporal,normalized_temporal,block+".temporal",spec.heads)
+            delta=builder.reshape(builder.transpose(builder.reshape(delta,(b,space,frames,d)),(0,2,1,3)),(b,n,d))
+            x=builder.binary("add",x,delta)
         normalized = builder.rms(x, block + ".norms.1")
         summary = builder.node("adaptive_avg_pool", (normalized,), (b, min(n, spec.memory_slots), d), length=min(n, spec.memory_slots))
         x = builder.binary("add", x, builder.attention(normalized, summary, block + ".global_attention", spec.heads))
@@ -321,6 +336,7 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
     supplied, and no model/source code is executed while building the graph.
     """
     spec = Architecture.from_record(manifest["architecture"])
+    temporal_levels=manifest.get("animationTemporalCodecLevels") if spec.profile=="E04" else None
     builder = ProgramBuilder(manifest["parameters"], input_shapes)
     # Lexical indices are discrete native values. The portable arithmetic
     # engine stores f32, so admit only an exactly representable index copy;
@@ -383,18 +399,18 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
         logits=builder.slice(state,(0,0,0,0),(batch,1,height,width))
         result={"logits":logits,"probability":builder.unary("sigmoid",logits)}
     elif entry == "codec.encode":
-        result = {"latent": codec_encode(builder, "media", spec, root)}
+        result = {"latent": codec_encode(builder, "media", spec, root,temporal_levels)}
     elif entry == "codec.decode":
-        result = {"media": codec_decode(builder, "latent", spec, root, output_extent)}
+        result = {"media": codec_decode(builder, "latent", spec, root, output_extent,temporal_levels)}
     elif entry == "media.velocity":
         result = {"velocity": media_velocity(builder, "state", "time", "native", spec, root,
-            "source" if "source" in input_shapes else None, "native_mask" if "native_mask" in input_shapes else None)}
+            "source" if "source" in input_shapes else None, "native_mask" if "native_mask" in input_shapes else None,temporal_attention=temporal_levels is not None)}
     elif entry == "source.animation":
         batch, channels, height, width = input_shapes["media"]
         frames = output_extent[0]
         expanded = builder.reshape("media", (batch, channels, 1, height, width))
         expanded = builder.node("expand", (expanded,), (batch, channels, frames, height, width), shape=[batch, channels, frames, height, width])
-        result = {"latent": codec_encode(builder, expanded, spec, root)}
+        result = {"latent": codec_encode(builder, expanded, spec, root,temporal_levels)}
     elif entry == "realistic.source.context":
         latent = codec_encode(builder, "media", spec)
         batch, channels, *extent = builder.shapes[latent]
@@ -403,7 +419,7 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
     elif entry == "animation.source.context":
         batch, channels, height, width = input_shapes["media"]
         image = builder.reshape("media", (batch, channels, 1, height, width))
-        latent = codec_encode(builder, image, spec)
+        latent = codec_encode(builder, image, spec,temporal_levels=temporal_levels)
         batch, channels, *extent = builder.shapes[latent]
         fields = builder.transpose(builder.reshape(latent, (batch, channels, math.prod(extent))), (0, 2, 1))
         result = {"context": builder.linear(fields, "artwork_source_context")}

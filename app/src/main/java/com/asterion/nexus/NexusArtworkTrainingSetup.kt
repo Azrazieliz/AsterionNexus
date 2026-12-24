@@ -373,17 +373,23 @@ internal object NexusArtworkTrainingSetup {
         val original=JSONObject().put("operation",seed.profile.getString("preparation")).put("source","original")
             .put("selection",JSONObject().put("animationVisit",0).put("animationVisitSchedule","per-corpus-epoch"))
             .put("fields",JSONObject().put("media","/media").put("valid","/valid"))
+        val metadata=JSONObject().put("operation",seed.profile.getString("metadataPreparation")).put("source","metadata")
+            .put("selection",JSONObject()).put("fields",JSONObject().put("animation_metadata","/native"))
         val declarations=JSONObject().put("animation",JSONObject().put("kind","nexus-snapshot").put("rightsReceipt",p.digest(approved))
             .put("purposes",JSONArray().put("train_owned_candidate")).put("notBefore",requestedAt/1000).put("expires",Long.MAX_VALUE)
-            .put("preparations",JSONArray().put(original)))
+            .put("preparations",JSONArray().put(original).put(metadata)))
         val identity=JSONObject().put("schema",RECORD).put("sourceProfile","E04").put("approval",p.digest(approved)).put("account",scope.account)
             .put("capture",NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
-            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection())
+            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection()).put("animationCurriculumRevision",2)
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
         val id=p.digest(identity);val job="animation-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
         val trust=trust(seed.admission);val resources=trust.getJSONObject("resources");val store=trust.getLong("maximumStoreBytes");val sampleBytes=resources.getLong("memory_bytes")/4
-        val steps=Math.multiplyExact(Math.multiplyExact(if(prior==null)count else fresh.coerceAtLeast(count),stages.size.toLong()),if(prior==null)4L else 1L)
+        // Continue the learned Adam state with every newly admitted work and
+        // bounded replay from the existing construction population. Do not
+        // revisit the whole video library on every incremental training run.
+        val trainingCount=if(prior==null)count else Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
+        val steps=Math.multiplyExact(Math.multiplyExact(trainingCount,stages.size.toLong()),if(prior==null)4L else 1L)
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
         fun range(v:Double)=JSONArray().put(v).put(v)

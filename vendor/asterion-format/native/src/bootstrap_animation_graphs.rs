@@ -292,6 +292,22 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     let width = dimension(&spec["context_width"])?;
     let shape = |head: &str, port: &str| &heads[head]["inputs"][port]["shape"];
     let latent = shape("flow", "state");
+    if let Some(levels)=profile.get("temporal_downsample_levels"){
+        let levels=levels.as_u64().ok_or("E_MODEL: temporal downsample levels")?;
+        let codec_levels=spec["codec_widths"].as_array().ok_or("E_MODEL: codec topology")?.len()as u64;
+        if levels>=codec_levels||dimension(&latent[2])?!=dimension(&profile["extent"][0])?.div_ceil(1u64.checked_shl(levels.try_into()?).ok_or("E_LIMIT: temporal axis")?)||dimension(&latent[2])?<2{
+            return Err("E_MODEL: actual E04 temporal latent does not preserve distinct samples".into());
+        }
+        // Both actual training fields must exercise independent temporal
+        // attention slots, not just carry unused names in a parameter table.
+        for head in ["flow","flow-source"]{
+            let parameters=heads[head]["parameters"].as_object().ok_or("E_MODEL: temporal attention parameters")?;
+            for i in 0..dimension(&spec["depth"])?{for slot in ["temporal_norm.weight","temporal.q.weight","temporal.k.weight","temporal.v.weight","temporal.out.weight"]{
+                let expected=format!("blocks.{i}.{slot}");
+                if !parameters.values().any(|row|row["owned_name"]==expected){return Err("E_MODEL: missing acquired temporal-axis field".into());}
+            }}
+        }
+    }
     let patches = dimension(&latent[3])? * dimension(&latent[4])?;
     if heads.len() != 12
         || spec["input_channels"] != 4
@@ -348,6 +364,8 @@ mod temporal_detail_tests {
         let heads=recover(&architecture,&mut b)?;
         assert_eq!(heads.len(),12);let encoder=&heads["clip-encoder"];
         assert_eq!(encoder["inputs"]["media"]["shape"],json!([1,4,8,128,128]));
+        assert_eq!(heads["flow"]["inputs"]["state"]["shape"],json!([1,8,4,16,16]));
+        assert!(heads["flow"]["parameters"].as_object().unwrap().values().any(|row|row["owned_name"]=="blocks.0.temporal.q.weight"));
         let slots=|graph:&Value|graph["parameters"].as_object().unwrap().values().map(|row|row["owned_name"].as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
         let temporal=slots(encoder);let still=slots(&heads["source-encode"]);
         assert!(!temporal.is_empty());assert_eq!(temporal,still);

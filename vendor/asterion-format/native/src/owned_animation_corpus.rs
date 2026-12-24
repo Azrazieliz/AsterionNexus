@@ -55,6 +55,46 @@ fn latent_mask(v:&Tensor,shape:&[usize],b:&mut Budget<'_>)->Result<Value>{
     }}}
     let mut out=Vec::with_capacity(n);for _ in 0..*c{out.extend_from_slice(&p);}Ok(rec(shape,out))
 }
+/// Sample a regular temporal training grid using only the actual declared
+/// presentation holds. No optical interpolation, invented missing samples or
+/// reference-frame leakage. Keep the source rational clock separately.
+fn held_presentation(media:&Tensor,valid:&Tensor,clock:&Value,b:&mut Budget<'_>)->Result<(Tensor,Tensor,Vec<f64>,Value)>{
+    use num_bigint::BigInt;
+    use crate::operative::contracts::Rational;
+    let (f,h,w)=axes(media)?;let plane=h*w;
+    let positions:Vec<Rational>=serde_json::from_value(clock["positions"].clone())?;
+    let durations:Vec<Rational>=serde_json::from_value(clock["durations"].clone())?;
+    if positions.len()!=durations.len()||positions.len()<2||positions.len()>f{return Err("E_CLOCK: native temporal hold window".into());}
+    for i in 0..positions.len(){positions[i].validate()?;durations[i].validate()?;
+        if positions[i].numerator<0||durations[i].numerator<0||i>0&&positions[i-1].compare(&positions[i])?.is_gt(){return Err("E_CLOCK: native presentation order".into());}}
+    let pair=|r:Rational|(BigInt::from(r.numerator),BigInt::from(r.denominator));
+    let add=|a:Rational,d:Rational|{let(an,ad)=pair(a);let(dn,dd)=pair(d);(&an*&dd+&dn*&ad,ad*dd)};
+    let (start_n,start_d)=pair(positions[0]);let(last_n,last_d)=add(*positions.last().unwrap(),*durations.last().unwrap());
+    if &last_n*&start_d<=&start_n*&last_d{return Err("E_CLOCK: no actual positive presentation extent".into());}
+    let bytes=media.values.len()as u64*8;
+    if bytes>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact temporal presentation projection".into());}
+    let mut samples=vec![0f32;media.values.len()];let mut support=vec![0f32;valid.values.len()];let mut times=Vec::with_capacity(f);let mut map=Vec::with_capacity(f);let mut targets=Vec::with_capacity(f);
+    let first=positions[0].numerator as f64/positions[0].denominator as f64;
+    let final_position=*positions.last().unwrap();let final_duration=*durations.last().unwrap();
+    let end=final_position.numerator as f64/final_position.denominator as f64+final_duration.numerator as f64/final_duration.denominator as f64;
+    let denom=&start_d*&last_d*BigInt::from(f);
+    for t in 0..f{b.check()?;b.charge(plane as u64*16+128,0)?;
+        let num=&start_n*&last_d*BigInt::from(f-t)+&last_n*&start_d*BigInt::from(t);
+        let mut selected=None;
+        for i in 0..positions.len(){let (pn,pd)=pair(positions[i]);let (en,ed)=add(positions[i],durations[i]);
+            // The latest actual frame owns its declared hold; gaps remain
+            // unknown rather than being reconstructed from adjacent pixels.
+            if &pn*&denom<=&num*&pd&&&num*&ed<&en*&denom{selected=Some(i);}
+        }
+        if let Some(i)=selected{for c in 0..4{let src=(c*f+i)*plane;let dst=(c*f+t)*plane;
+            samples[dst..dst+plane].copy_from_slice(&media.values[src..src+plane]);support[dst..dst+plane].copy_from_slice(&valid.values[src..src+plane]);}}
+        times.push(first+(end-first)*t as f64/f as f64);map.push(selected);targets.push(json!({"numerator":num.to_string(),"denominator":denom.to_string()}));
+    }
+    let observed=json!({"schema":"asterion.e04-exact-presentation-holds/1","sourceFrameClockDigest":clock["frameClockDigest"],"sourceFrame":map,"firstFrame":clock["firstFrame"],
+        "uniformTimes":targets,"interpolatedPixels":false,"unobservedGapsAreUnknown":true});
+    let sample=Tensor::new(media.shape.clone(),samples)?;let mask=Tensor::new(valid.shape.clone(),support)?;
+    Ok((sample,mask,times,observed))
+}
 // Actual frame-zero conditioning and observed changes. Unknown/padded future
 // samples never count as a stationary pixel, edit label or movement target.
 fn evidence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Value,Value,Value,Value)>{
@@ -120,6 +160,36 @@ fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Resul
     Ok((json!({"kind":"reversible-screen-correspondence","grid":[4,4],"intervals":rows,"cameraMotionKnown":false}),
         json!({"kind":"motion","displacementMilliAndSupport":direction}),json!({"kind":"opening-spatial-raster","rgbAndSupport":appearance})))
 }
+// Signed metadata enriches the actual moving-image direction without
+// replacing a video with text or inventing an action from its filename.
+fn animation_direction(row:&Value,original:&str,b:&mut Budget<'_>)->Result<(Vec<String>,Value)>{
+    let Some(actual)=row["fields"].get("animation_metadata")else{return Ok((vec![],Value::Null));};
+    let receipt=row["preparation"].as_array().into_iter().flatten().filter(|r|r["operation"]=="acquire/prepare/native-record"&&r["fields"]["animation_metadata"]=="/native").count();
+    let source=&actual["payload"]["source"];
+    if receipt!=1||actual["type"]!="acquisition:source-metadata"||actual["payload"]["schema"]!="asterion.nexus-source-metadata/1"||
+        actual["payload"]["epistemic"]!="observed"||actual["payload"]["claimsCanonicalTruth"]!=false||source["contract"]!="asterion.nexus-corpus/1"||source["originalSha256"]!=original{
+        return Err("E_EVIDENCE: Animation labels must come from the actual same-original Nexus metadata record".into());
+    }
+    let terms=crate::owned_artwork_corpus::observed_terms(source,b)?;
+    Ok((terms,json!({"schema":"asterion.observed-animation-direction/1","originalSha256":original,"metadataRevision":source["metadataRevision"],"claimsCanonicalTruth":false})))
+}
+// Pixel trajectories supervise a literal screen-space motion instruction
+// for the flow heads. They are NOT semantic action names, camera estimates,
+// physical anatomy or inference-time access to the target clip.
+fn observed_motion_terms(motion:&Value)->Vec<String>{
+    let Some(regions)=motion["displacementMilliAndSupport"].as_array().filter(|r|r.len()==16)else{return vec![];};
+    let mut ranked=Vec::new();
+    for (i,r) in regions.iter().enumerate(){
+        let (Some(dx),Some(dy),Some(n))=(r[0].as_i64(),r[1].as_i64(),r[2].as_i64())else{continue;};
+        if n>0&&(dx.abs()+dy.abs())>0{ranked.push((i,dx,dy,n));}
+    }
+    ranked.sort_by_key(|(_,dx,dy,n)|std::cmp::Reverse((dx.abs()+dy.abs())*n));
+    ranked.into_iter().take(3).map(|(i,dx,dy,_)|{
+        let x=if dx>0{"right"}else if dx<0{"left"}else{""};let y=if dy>0{"down"}else if dy<0{"up"}else{""};
+        let column=["far left","mid-left","mid-right","far right"][i%4];let row=["top","upper middle","lower middle","bottom"][i/4];
+        format!("Move {row} {column} image region {}",[x,y].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" and "))
+    }).collect()
+}
 fn tokens(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
     let ids=crate::owned_decode::literal_observed_tokens(raw.as_bytes(),lex,&mut n,c);b.record_observed(n.work,0,false)?;
@@ -167,30 +237,47 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let role=operative::field(stage,"graph")?;let graph=&checked.graphs[role];let codec=&checked.graphs["temporal-codec"];
         let row=Arc::get_mut(shared).ok_or("E_INVARIANT: aliased animation study")?;
         let source=actual_source(row)?.clone();
-        let media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
-        let valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;mask(&media,&valid)?;
+        let (metadata_terms,mut direction)=animation_direction(row,operative::field(&source,"sha256")?,b)?;
+        let mut media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
+        let mut valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;mask(&media,&valid)?;
         let scratch=(media.values.len()as u64).checked_mul(if role=="temporal-codec"{320}else{64}).ok_or("E_LIMIT: animation sample memory")?;
         if scratch>b.limits.memory_bytes.saturating_sub(held){return Err("E_RESOURCE_EXHAUSTED: animation sample workspace".into());}
+        let mut projected_times=None;
+        // Alternate the time-grid overview with the original ordinal detail
+        // visits. The latter retain brief source events even if a regular
+        // presentation grid falls entirely between their actual timestamps.
+        if a["source"]["animationProfile"].get("temporal_downsample_levels").is_some() &&
+            source["window"]["coordinateSystem"]=="original-full-canvas-fit"{
+            let (sample,support,times,evidence)=held_presentation(&media,&valid,&source["clock"],b)?;
+            if support.values[..support.values.len()/4].contains(&1.) && support.values[..axes(&sample)?.1*axes(&sample)?.2].contains(&1.){
+                media=sample;valid=support;mask(&media,&valid)?;projected_times=Some(times);row["animationPresentationProjection"]=evidence;
+            }
+        }
         let fields=row["fields"].as_object_mut().ok_or("E_EVIDENCE: actual video fields")?;
-        fields.remove("valid");
+        fields.remove("valid");fields.remove("animation_metadata");if projected_times.is_some(){fields.insert("media".into(),rec(&media.shape,media.values.clone()));}
         if role=="temporal-codec"{
             put(fields,"media_valid",rec(&media.shape,valid.values.clone()))?;
             for(axis,key)in[(2,"frame_delta"),(3,"row_delta"),(4,"column_delta")]{
                 let(d,v)=adjacent(&media,&valid,axis,b)?;put(fields,key,d)?;put(fields,&format!("{key}_valid"),v)?;
             }
         }else{
-            let times=source["clock"]["positions"].as_array().ok_or("E_EVIDENCE: actual video presentation positions")?.iter().map(|q|{
+            let times=if let Some(times)=projected_times{times}else{source["clock"]["positions"].as_array().ok_or("E_EVIDENCE: actual video presentation positions")?.iter().map(|q|{
                 let n=q["numerator"].as_f64().ok_or("E_TYPE: presentation numerator")?;
                 let d=q["denominator"].as_f64().filter(|v|*v>0.).ok_or("E_TYPE: presentation denominator")?;
                 Ok(n/d)
-            }).collect::<Result<Vec<f64>>>()?;
+            }).collect::<Result<Vec<f64>>>()?};
             let (image,activity,support,observation)=evidence(&media,&valid,&times,b)?;
             let (tracks,motion,scene)=if role=="edit-localization"{(Value::Null,Value::Null,Value::Null)}else{correspondence(&media,&valid,&times,b)?};
             let tokenizer=crate::native_session::artwork_corpus_tokenizer(a,b)?;
             let elapsed=times.last().copied().unwrap()-times[0];
             let brief=format!("Animate {} observed frames over {:.6} seconds; preserve spatial appearance.",times.len(),elapsed);
             let cap=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: animation context capacity")?as usize;
-            let mut ids=tokens(&brief,cap,&tokenizer,b)?;ids.resize(cap,0);
+            let mut terms=if matches!(role,"temporal-flow"|"native-conditioning"){observed_motion_terms(&motion)}else{Vec::new()};
+            terms.extend(metadata_terms);terms.push(brief);
+            let (literal,ids)=crate::owned_artwork_corpus::fit_literal(&terms,&tokenizer,cap,b)?.ok_or("E_MODEL: actual animation brief token capacity")?;
+            if direction.is_null(){direction=json!({"schema":"asterion.observed-animation-direction/1","originalSha256":source["sha256"],"claimsCanonicalTruth":false});}
+            direction["literalDigest"]=json!(operative::digest_metered("animation-observed-literal-direction",&json!({"original":source["sha256"],"clock":source["clock"]["frameClockDigest"],"literal":literal,"projection":source["window"]}),&mut |n|b.charge(n,0))?);
+            direction["motionTermsAreMeasuredScreenSpace"]=json!(matches!(role,"temporal-flow"|"native-conditioning"));
             put(fields,"brief_tokens",json!({"shape":[1,cap],"dtype":"int32","values":ids}))?;
             if role!="artwork-correspondence"{fields.remove("media");}
             if matches!(role,"temporal-flow"|"native-conditioning"){
@@ -230,7 +317,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 put(fields,"tokens",json!({"shape":[1,cap],"dtype":"int32","values":x}))?;
                 put(fields,"targets",json!({"shape":[1,cap],"dtype":"int32","values":y}))?;
             }
-            row["animationObservation"]=observation;row["animationCorrespondence"]=tracks;
+            row["animationDirection"]=direction;row["animationObservation"]=observation;row["animationCorrespondence"]=tracks;
             row["animationOpeningStructure"]=scene;
         }
         let bytes=crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?;
@@ -242,6 +329,32 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn actual_animation_direction_rejects_another_original_and_uses_measured_motion()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let sha="a".repeat(64);
+        let mut row=json!({"fields":{"animation_metadata":{"type":"acquisition:source-metadata","payload":{"schema":"asterion.nexus-source-metadata/1","epistemic":"observed","claimsCanonicalTruth":false,"source":{"contract":"asterion.nexus-corpus/1","originalSha256":sha,"metadataRevision":"recorded","canonicalAssociations":[{"scope":"image","sourceTable":"fusion_image_characters","record":{"character_id":"real-id"}}]}}}},"preparation":[{"operation":"acquire/prepare/native-record","fields":{"animation_metadata":"/native"}}]});
+        let(terms,proof)=animation_direction(&row,&sha,&mut b)?;assert_eq!(terms,vec!["character real-id"]);assert_eq!(proof["originalSha256"],sha);
+        row["fields"]["animation_metadata"]["payload"]["source"]["originalSha256"]=json!("b".repeat(64));
+        assert!(animation_direction(&row,&sha,&mut b).is_err());
+        let mut regions=vec![Value::Null;16];regions[0]=json!([50,-20,3]);regions[15]=json!([0,0,9]);
+        assert_eq!(observed_motion_terms(&json!({"displacementMilliAndSupport":regions})),vec!["Move top far left image region right and up"]);
+        Ok(())
+    }
+    #[test]
+    fn held_presentation_retains_exact_pixels_and_unknown_gaps()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let shape=vec![1,4,4,2,2];let mut values=vec![0.;64];let mut support=vec![0.;64];
+        for c in 0..4{for i in 0..3{values[c*16+i*4..c*16+i*4+4].fill((i+1)as f32/4.);support[c*16+i*4..c*16+i*4+4].fill(1.);}}
+        let media=Tensor::new(shape.clone(),values)?;let valid=Tensor::new(shape,support)?;
+        let r=|n,d|json!({"numerator":n,"denominator":d});
+        let clock=json!({"positions":[r(0,1),r(1,8),r(3,4)],"durations":[r(1,8),r(3,8),r(1,4)],"firstFrame":9,"frameClockDigest":"a".repeat(64)});
+        let (held,mask,times,proof)=held_presentation(&media,&valid,&clock,&mut b)?;
+        assert_eq!(times,vec![0.,0.25,0.5,0.75]);assert_eq!(proof["sourceFrame"],json!([0,1,null,2]));
+        for c in 0..4{assert_eq!(&held.values[c*16..c*16+16],&[0.25;4].into_iter().chain([0.5;4]).chain([0.;4]).chain([0.75;4]).collect::<Vec<_>>());assert_eq!(mask.values[c*16+8],0.);}
+        Ok(())
+    }
     #[test]
     fn actual_temporal_differences_respect_channels_and_padding()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);

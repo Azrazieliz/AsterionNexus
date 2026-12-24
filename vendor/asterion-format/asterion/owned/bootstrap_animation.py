@@ -57,13 +57,18 @@ def _inputs(spec, profile, limits=_LIMITS):
              'Animation requires distinct frames, a 2D grid, and positive profile bounds')
     count, channels = context + nodes, spec.input_channels
     factor = 2 ** len(spec.codec_widths)
-    latent = [(n + factor - 1) // factor for n in (frames, height, width)]
+    temporal=profile.get('temporal_downsample_levels')
+    if temporal is not None:
+        _require(type(temporal) is int and 0<=temporal<len(spec.codec_widths), 'Preserve an explicit temporal latent axis')
+    factors=(2**temporal,factor,factor) if temporal is not None else (factor,)*3
+    latent = [(n + f - 1) // f for n,f in zip((frames,height,width),factors)]
+    if temporal is not None:_require(latent[0]>1,'Actual temporal attention requires distinct latent samples')
     shapes = dict(brief_tokens=[1, context], tokens=[1, tokens], media=[1, channels, frames, height, width],
                   image=[1, channels, height, width], state=[1, spec.latent_channels, *latent], time=[1],
                   labels=[1, nodes, labels], fields=[1, nodes, 16], adjacency=[1, nodes, nodes], valid=[1, nodes],
                   native=[1, count, spec.context_width], native_mask=[1, 1, 1, count])
     _require(all(math.prod(s) <= cap for s in shapes.values()) and tokens * spec.vocabulary <= cap
-             and channels * math.prod(latent) * factor**3 <= cap and nodes * labels * spec.context_width <= cap
+             and channels * math.prod(latent) * math.prod(factors) <= cap and nodes * labels * spec.context_width <= cap
              and (count + math.prod(latent[1:])) * spec.context_width <= cap
              and math.ceil(math.prod(latent) / spec.window) * spec.window * spec.width <= cap,
              'A padded animation tensor cannot fit the selected native topology')
@@ -78,10 +83,11 @@ def _product(spec, profile, limits=_LIMITS):
     The input clip encoder is used only for the reconstruction curriculum.
     """
     s = _inputs(spec, profile, limits)
-    slots = media_shapes(spec, roots=[row[1] for row in _PLANNERS], stem='', dimensions=3, edit=True)
+    temporal=profile.get('temporal_downsample_levels')
+    slots = media_shapes(spec, roots=[row[1] for row in _PLANNERS], stem='', dimensions=3, edit=True,temporal_levels=temporal)
     slots['artwork_source_context.weight'] = dict(shape=[spec.context_width, spec.latent_channels], dtype='f32le')
     slots['artwork_source_context.bias'] = dict(shape=[spec.context_width], dtype='f32le')
-    source = dict(architecture=spec.record(), parameters=slots)
+    source = dict(architecture=spec.record(), parameters=slots,animationTemporalCodecLevels=temporal)
     native = {k: s[k] for k in ('native', 'native_mask')}
     flow = dict(state=s['state'], time=s['time'], **native)
     heads = {
@@ -188,6 +194,7 @@ def animation_template(spec, resource_profile, *, architecture_limits=None, maxi
     table = parameters(source['parameters'])
     selected = {k: deepcopy(resource_profile[k]) for k in
                 ('id', 'extent', 'context_capacity', 'token_capacity', 'steps', 'maximum_steps')}
+    if resource_profile.get('temporal_downsample_levels') is not None:selected['temporal_downsample_levels']=resource_profile['temporal_downsample_levels']
     selected['adjacentDifferences'] = 'asterion.ncthw-adjacent-differences/1'
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
     lineage = dict(author='asterion-developed', purpose='initial-owned-acquisition', animationProfile=selected,
