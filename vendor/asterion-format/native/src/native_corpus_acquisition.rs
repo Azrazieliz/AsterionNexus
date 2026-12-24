@@ -1646,6 +1646,27 @@ impl NativeSession{
                 held=held.checked_add(crate::native_program::value_bytes(&checked.program,b.limits.memory_bytes,0)?).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: complete owned acquisition context")?;
                 for graph in checked.graphs.values(){held=held.checked_add(crate::native_program::value_bytes(graph,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: complete owned graph context")?;}
                 let _context=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: actual acquisition context residency")?)?;
+                // The exact acquired codec is read through its own
+                // one-use, metered private projection capability. Close that
+                // capability before opening optimizer storage: neither grant
+                // can be rebound or write to a signed input generation.
+                let derived=if crate::owned_artwork_corpus::enabled(&proposal["architecture"])?{
+                    let projection=acquisition_storage::Storage::open(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),b)?;
+                    let metadata=b.limits.memory_bytes/16;
+                    let _index=self.reserve_external(metadata)?;projection.admit_metadata(metadata)?;
+                    let reads=b.nested_read_meter(b.limits.read_bytes.saturating_sub(b.read_bytes)/2);
+                    let write=b.limits.output_bytes.saturating_sub(b.output_bytes)/2;
+                    projection.grant(reads.clone(),write)?;
+                    let available=self.available_memory()?.min(b.limits.memory_bytes);
+                    let result=b.with_memory_cap(available,|b|crate::owned_artwork_corpus::derive(
+                        &proposal["architecture"],&checked,checkpoint,&projection,&mut rows,maximum_sample_bytes,b));
+                    b.record_observed(0,reads.used(),true)?;
+                    b.output_bytes=b.output_bytes.checked_add(projection.written()).filter(|v|*v<=b.limits.output_bytes)
+                        .ok_or("E_RESOURCE_EXHAUSTED: actual Artwork codec projection scratch")?;
+                    drop(projection);
+                    result?
+                }else{0};
+                let _derived=self.reserve_external(derived)?;
                 let storage=Arc::new(acquisition_storage::Storage::open_with_retention(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),history,b)?);
                 drop(history_memory);
                 let metadata=b.limits.memory_bytes/16;let _storage=self.reserve_external(metadata)?;storage.admit_metadata(metadata)?;

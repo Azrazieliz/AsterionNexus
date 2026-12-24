@@ -72,6 +72,22 @@ class ImageBootstrapTest(TestCase):
         altered=deepcopy(proposal);altered['acquisition']['stages'][0]['objectives'][-2]['target']='media'
         with self.assertRaises(OwnedFault):verify_image_proposal(altered,approval_binding=self.args['approval_binding'])
 
+    def test_full_artwork_corpus_has_actual_banks_and_derived_targets(self):
+        from asterion.owned.bootstrap_image import artwork_corpus_proposal
+        names={role:"admitted-"+role for role in ("codec","image-flow","analytic-drawing","native-conditioning","edit-localization")}
+        proposal=artwork_corpus_proposal(self.spec,self.profile,self.assets,corpora=names,
+            allow_unlabeled=True,**{**self.args,'checkpoint_every':1})
+        marker=proposal['architecture']['source']['imageProfile']['corpusFlowProjection']
+        self.assertEqual(marker,dict(schema='asterion.e01-native-corpus-codec-flow/1',allowUnlabeled=True,corpora=names))
+        self.assertEqual([r['corpus'] for r in proposal['acquisition']['stages']],list(names.values()))
+        codec,flow=proposal['acquisition']['stages'][:2]
+        self.assertEqual([r['validity'] for r in codec['objectives']],['media_valid','row_delta_valid','column_delta_valid'])
+        self.assertEqual(flow['objectives'][0]['validity'],'latent_valid')
+        self.assertEqual(len(verify_image_proposal(proposal,approval_binding=self.args['approval_binding'])),8)
+        bad=deepcopy(proposal);bad['acquisition']['stages'][1]['objectives'][0]['target']='media'
+        with self.assertRaises(OwnedFault):verify_image_proposal(bad,approval_binding=self.args['approval_binding'])
+        with self.assertRaises(OwnedFault):artwork_corpus_proposal(self.spec,self.profile,self.assets,corpora=names,**self.args)
+
     def test_production_shape_catalog_and_both_heun_fields_match(self):
         heads = verify_image_proposal(json.loads(canonical(self.proposal)),
                                           approval_binding=self.args['approval_binding'])

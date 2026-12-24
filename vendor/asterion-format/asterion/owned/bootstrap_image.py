@@ -82,6 +82,19 @@ def _texture_curriculum(profile, expected):
     return deepcopy(value)
 
 
+def _corpus_curriculum(profile, expected):
+    value=profile.get('corpusFlowProjection')
+    if value is None:
+        return None
+    roles={'codec','image-flow','analytic-drawing','native-conditioning','edit-localization'}
+    _require(expected=='E01' and type(value) is dict and set(value)=={'schema','allowUnlabeled','corpora'} and
+             value['schema']=='asterion.e01-native-corpus-codec-flow/1' and type(value['allowUnlabeled']) is bool and
+             type(value['corpora']) is dict and set(value['corpora'])==roles and
+             all(isinstance(v,str) and v.strip() for v in value['corpora'].values()),
+             'The full Artwork corpus must select its actual five independently admitted evidence banks')
+    return deepcopy(value)
+
+
 def _inputs(spec, profile, expected):
     _require(type(spec) is Architecture and spec.profile == expected and not spec.context_width % 2,
              f'Expected the {expected} owned architecture with paired positional channels')
@@ -318,7 +331,20 @@ def _template(spec, resource_profile, expected):
             frame = drawing.get('frame')
         _require(type(frame) is str and frame.strip() and len(frame.encode()) <= 256, 'A drawing frame is required')
         selected['drawingFrame'] = frame
+    corpus=_corpus_curriculum(resource_profile,expected)
+    if corpus is not None:
+        # The host derives exact observed gradients and detached flow from
+        # the currently acquired codec after the actual source is reopened.
+        # Only valid source support participates in these numerical losses.
+        for stage in stages:
+            name=stage['entry'];stage['corpus']=corpus['corpora'][name]
+            for loss in stage['objectives']:
+                if name=='codec' and loss['output'] in ('reconstruction','row_delta','column_delta'):
+                    loss['validity']={'reconstruction':'media_valid','row_delta':'row_delta_valid','column_delta':'column_delta_valid'}[loss['output']]
+                if name in ('image-flow','native-conditioning') and loss['output']=='velocity':
+                    loss['validity']='latent_valid'
     selected['adjacentDifferences'] = 'asterion.nchw-adjacent-differences/1'
+    if corpus is not None: selected['corpusFlowProjection']=corpus
     if expected=='E01':
         if 'architectureLimits' in resource_profile: selected['architectureLimits']=_limits(resource_profile, expected)
         if 'artworkGradientCurriculum' in resource_profile: selected['artworkGradientCurriculum']=deepcopy(resource_profile['artworkGradientCurriculum'])
@@ -345,7 +371,7 @@ def _template(spec, resource_profile, expected):
             _require(type(count) is int and 0 < count <= (1 << 17),
                      'The signed physical spectrum must fit the bounded native 2x2x2 material grid')
             selected['spectralCount'] = count
-    lineage = dict(author='asterion-developed', purpose='initial-owned-acquisition', imageProfile=selected,
+    lineage = dict(author='asterion-developed', purpose='native-corpus-acquisition' if corpus is not None else 'initial-owned-acquisition', imageProfile=selected,
                    ownedArchitecture=spec.record(), acquisitionComponents=components,
                    parameterNames={k: k.removeprefix('parameter/') for k in table})
     arch = GraphArchitecture(expected, graphs, table, {k: boundary(expected, k, g) for k, g in graphs.items()},
@@ -399,6 +425,10 @@ def _proposal(expected, spec, resource_profile, owned_assets, *, approval_bindin
     ByteTokenizer(merges)
     arch = template['architecture']
     arch['source'].update(approvalBinding=approval_binding, ownedAssets=dict(tokenizer=dict(merges=deepcopy(merges))))
+    corpus=_corpus_curriculum(resource_profile,expected)
+    if corpus is not None:
+        _require(checkpoint_every==1 and 'initialImages' not in owned_assets and 'flowProjection' not in resource_profile,
+                 'The full native Artwork corpus detaches from its committed codec, not the private initial-image path')
     if 'initialImages' in owned_assets:
         # A projected journal can become an operative file. Do not spend
         # its signed schedule on a grid whose first brief or supervised
@@ -444,6 +474,16 @@ def _proposal(expected, spec, resource_profile, owned_assets, *, approval_bindin
 def image_proposal(spec, resource_profile, owned_assets, **policy):
     """E01 only. Select the learned drawing and native image programs."""
     return _proposal('E01', spec, resource_profile, owned_assets, **policy)
+
+
+def artwork_corpus_proposal(spec, resource_profile, owned_assets, *, corpora, allow_unlabeled=True, **policy):
+    """E09-selectable full E01 architecture; known corpus IDs reference real
+    already approved banks, never embed pixels, rights or optimized weights.
+    Unlabeled observations teach only the actual visual distribution.
+    """
+    profile={**resource_profile,'corpusFlowProjection':{
+        'schema':'asterion.e01-native-corpus-codec-flow/1','allowUnlabeled':allow_unlabeled,'corpora':deepcopy(corpora)}}
+    return _proposal('E01',spec,profile,owned_assets,**policy)
 
 
 def radiometric_proposal(spec, resource_profile, owned_assets, **policy):

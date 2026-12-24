@@ -202,6 +202,26 @@ def artwork_texture_acquisition(operation, source, *, window, scale, texture_out
     return {"operation":operation,"source":source,"selection":{"window":window,"artworkScale":"detail","textureScale":scale},"fields":fields},objectives
 
 
+def artwork_corpus_original(operation, source, *, window, texture_scale=None):
+    """Bind the true source raster and its exact observed extent to E01's
+    source-derived codec/flow curriculum. The fields state, time, velocity
+    and gradients are intentionally absent; the acquired native codec and
+    actual source samples derive them at each committed training step.
+    """
+    if not isinstance(operation,str) or not operation.startswith("acquire/prepare/observe/image/") or not isinstance(source,str) or not source or type(window) is not int or not 0<=window<2**64:
+        raise OwnedFault("invalid_image_preparation","Artwork corpus requires the actual authorized original window")
+    selection={"window":window}
+    fields={"media":"/media","valid":"/valid"}
+    if texture_scale is not None:
+        if not operation.endswith("/artwork-texture") or type(texture_scale) is not int or texture_scale<2:
+            raise OwnedFault("invalid_image_preparation","Artwork texture requires the exact same-original signed preparation")
+        selection.update(artworkScale="detail",textureScale=texture_scale)
+        fields.update(texture_source="/textureSource",texture_residual="/textureResidual",texture_valid="/textureValid")
+    elif operation.endswith("/artwork-multiscale"):
+        selection["artworkScale"]="detail"
+    return {"operation":operation,"source":source,"selection":selection,"fields":fields}
+
+
 def learned_enlargement_preparations(operation, low_source, high_source, *, window,
                                      low_sha256, high_sha256, target_canvas, field_prefix="enlargement"):
     """Prepare distinct low and target originals on one declared target grid.

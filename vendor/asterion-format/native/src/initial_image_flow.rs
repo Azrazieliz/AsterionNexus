@@ -7,7 +7,8 @@ use crate::{
     native_kernels::tensor_for,
     native_program::value_bytes,
     owned_graph::Checked,
-    owned_inference::{self, Budget as Numeric, ParameterSource, Tensor},
+    owned_inference::{self, Budget as Numeric, Tensor},
+    owned_artwork_flow::{Acquired,encoder,coordinates},
     owned_training::{self, CheckpointStorage, SampleBatch},
 };
 use std::{
@@ -43,107 +44,6 @@ pub(in super::super) fn selected_flow(request: &Value, role: &str) -> Result<boo
         }
         _ => Ok(false),
     }
-}
-
-struct Acquired<'a> {
-    saved: &'a Value,
-    store: &'a dyn CheckpointStorage,
-}
-
-impl ParameterSource for Acquired<'_> {
-    fn load(
-        &self,
-        name: &str,
-        descriptor: &Value,
-        b: &mut Numeric,
-        c: &AtomicBool,
-    ) -> Result<Tensor> {
-        let row = &self.saved["parameters"][name];
-        let tensor = &row["tensor"];
-        if !name.starts_with("parameter/codec.encoder.")
-            || descriptor["acquisitionKey"] != name
-            || descriptor["dtype"] != "f32le"
-            || tensor["dtype"] != "f32le"
-            || tensor["shape"] != descriptor["shape"]
-            || row["step"]
-                .as_u64()
-                .is_none_or(|n| n == 0 || n > self.saved["step"].as_u64().unwrap_or(0))
-            || tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty)
-        {
-            return Err("E_INTEGRITY: no acquired visual encoder slot at this signed step".into());
-        }
-        self.store.load_f32(tensor, b, c)
-    }
-}
-
-// Stop at the actual first shared decoder edge; do not infer a latent
-// shape from pixels, perform a second optimization or build another model.
-fn encoder(graph: &Value, shape: &Value) -> Result<Value> {
-    let rows = graph["nodes"].as_array().ok_or("E_MODEL: codec nodes")?;
-    let split = rows
-        .iter()
-        .position(|row| {
-            row["op"] == "conv" && row["inputs"][1] == "parameter/codec.decoder.0.weight"
-        })
-        .filter(|&n| n > 0)
-        .ok_or("E_MODEL: visual decoder boundary")?;
-    let latent = &rows[split]["inputs"][0];
-    if !latent.is_string()
-        || &rows[split - 1]["id"] != latent
-        || &rows[split - 1]["shape"] != shape
-        || rows[0]["inputs"][0] != "media"
-        || graph["inputs"].as_object().is_none_or(|m| m.len() != 1)
-    {
-        return Err("E_MODEL: acquired visual codec is not the selected flow encoder".into());
-    }
-    let mut prefix = graph.clone();
-    prefix["nodes"]
-        .as_array_mut()
-        .ok_or("E_MODEL: codec nodes")?
-        .truncate(split);
-    prefix["outputs"] = json!({"latent":latent});
-    prefix["parameters"]
-        .as_object_mut()
-        .ok_or("E_MODEL: codec parameters")?
-        .retain(|key, _| key.starts_with("parameter/codec.encoder."));
-    Ok(prefix)
-}
-
-fn coordinates(
-    mut target: Tensor,
-    seed: &Value,
-    b: &mut Numeric,
-    c: &AtomicBool,
-) -> Result<(Tensor, f32, Tensor)> {
-    let mut noise = owned_training::initialize(
-        "visual.flow.noise",
-        &json!({"shape":target.shape,"initializer":{"kind":"normal","mean":0,"standard_deviation":1}}),
-        seed,
-        b,
-        c,
-    )?;
-    let t = owned_training::initialize(
-        "visual.flow.time",
-        &json!({"shape":[1],"initializer":{"kind":"uniform","low":0,"high":1}}),
-        seed,
-        b,
-        c,
-    )?
-    .values[0];
-    b.charge(target.values.len() as u64 * 8 + 1, c)?;
-    for (i, (y, z)) in target.values.iter_mut().zip(&mut noise.values).enumerate() {
-        if i % 1024 == 0 {
-            b.charge(1, c)?;
-        }
-        let state = (1.0 - t) * *z + t * *y;
-        let velocity = *y - *z;
-        if !state.is_finite() || !velocity.is_finite() {
-            return Err("E_NUMERIC: non-finite visual supervision".into());
-        }
-        *y = state;
-        *z = velocity;
-    }
-    Ok((target, t, noise))
 }
 
 pub(in super::super) fn derive(

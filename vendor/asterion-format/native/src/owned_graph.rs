@@ -248,6 +248,7 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
     let recipe=json!({"steps":steps,"stepsPerCheckpoint":checkpoint,"seed":plan["seed"],"trainable":trainable,"stages":converted});
     let mut policy=enrollment["policy"].clone();policy["optimizer"]=optimizer;
     if let Some(acceleration)=plan.get("acceleration"){policy["acceleration"]=acceleration.clone();}
+    crate::owned_artwork_corpus::admit(architecture,&recipe,&graphs,b)?;
     let program=json!({"schema":"asterion.native-acquisition/1","origin":"asterion-developed","source":"owned-architecture-corpus",
         "architecture":architecture,"parameters":parameters,"policy":policy,"releaseAuthority":"independent-product-admission"});
     Ok(Checked{graphs,parameters:Value::Object(parameters),recipe,program})

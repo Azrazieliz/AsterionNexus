@@ -78,3 +78,12 @@ def test_same_original_texture_preparation_binds_actual_window_and_validity():
     assert "/sourceSha256" in list(walk(nodes[0]["sourceSha256"]))
     assert "/textureScale" in list(walk(nodes[0]["scale"]))
     assert not any(isinstance(v,dict) and v.get("op")=="image.textureCondition" for v in walk(original["body"]))
+
+
+def test_full_artwork_original_does_not_supply_detached_targets():
+    from asterion.owned.preparation_native import artwork_corpus_original
+    actual=artwork_corpus_original("acquire/prepare/observe/image/actual/artwork-texture","actual",window=9,texture_scale=2)
+    assert actual["selection"]=={"window":9,"artworkScale":"detail","textureScale":2}
+    assert actual["fields"]=={"media":"/media","valid":"/valid","texture_source":"/textureSource",
+        "texture_residual":"/textureResidual","texture_valid":"/textureValid"}
+    assert not set(actual["fields"])&{"state","time","target_velocity","row_delta","column_delta","brief_tokens"}
