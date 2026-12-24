@@ -117,6 +117,7 @@ internal object NexusArtworkLearning {
         }else{
             WorkManager.getInstance(c).cancelUniqueWork(KEY)
             WorkManager.getInstance(c).cancelUniqueWork("$KEY-first")
+            NexusNativePreparation.stopArtwork(c)
         }
     }
     private fun constraints()=Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true)
@@ -160,7 +161,35 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 // teaching authorization or change the prior training census.
                 NexusLibraryNativeTraining.prepare(c,available.preparation)
                 NexusArtworkLearning.update(c,"Updating Library training catalogue")
-            }else NexusArtworkLearning.update(c,"Waiting for an eligible full Artwork training setup")
+            }else{
+                // The user opted in to ongoing Library learning. Prepare the
+                // actual image originals from the exact retained observation,
+                // even before the full native E09 optimizer is selected. This
+                // uses the ordinary observed admission journal and never
+                // manufactures the missing independent teaching authority.
+                val owner=NexusPartnerBridge.embeddedOwner(c)
+                val scope=NexusLibraryNativeTraining.exactSource(source,NexusCorpusConsent.scopes(c,owner))
+                val reviewed=scope?.let{NexusNativePreparation.review(c,it)}
+                val catalogue=reviewed?.observation?.takeIf{it.capture!=null}
+                val existing=catalogue?.let{observation->NexusNativePreparation.records(c).firstOrNull{it.optString("inventoryKey")==observation.key}}
+                if(reviewed==null||catalogue==null)NexusArtworkLearning.update(c,"Waiting for the Library catalogue")
+                else if(existing!=null){
+                    val state=existing.optString("state")
+                    val counts=existing.optJSONObject("frontier")?.optJSONObject("inventory")?.optJSONObject("counts")
+                    val verified=counts?.optLong("verified")?:0L
+                    NexusArtworkLearning.update(c,when(state){
+                        "queued","running"->"Preparing original images · $verified verified"
+                        "prepared"->"Library evidence ready · $verified verified · waiting for Artwork teaching setup"
+                        "paused"->"Library preparation paused"
+                        "blocked"->"Library preparation waiting: ${existing.optString("error")}"
+                        else->"Waiting for Artwork source preparation"
+                    })
+                }else if(NexusArtworkLearning.enabled(c)){
+                    signal.throwIfCanceled()
+                    val id=NexusNativePreparation.startArtwork(c,reviewed)
+                    NexusArtworkLearning.update(c,if(id!=null)"Preparing verified Library originals" else "Waiting for an image population")
+                }
+            }
             Result.success()
         }catch(e:Exception){
             if(isStopped)Result.failure()else{

@@ -84,9 +84,12 @@ internal object NexusNativePreparation {
         return scope
     }
     private fun schedule(c:Context,id:String,generation:Long){
+        val conditions=Constraints.Builder().setRequiresStorageNotLow(true)
+        if(read(c,id)?.optBoolean("automaticArtwork")==true)conditions.setRequiresCharging(true).setRequiresBatteryNotLow(true)
+            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
             .setInputData(workDataOf("id" to id,"generation" to generation))
-            .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).build())
+            .setConstraints(conditions.build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,10,TimeUnit.SECONDS).build()
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
@@ -100,7 +103,7 @@ internal object NexusNativePreparation {
         val errors=ArrayList<String>()
         for(j in records(c).filter(::recoverable)){
             val id=j.getString("id")
-            try{resume(c,id)}catch(e:InterruptedException){
+            try{resume(c,id,manual=false)}catch(e:InterruptedException){
                 Thread.currentThread().interrupt();errors.add("$id: scheduling recovery interrupted");break
             }catch(e:Exception){errors.add("$id: "+(e.message?:"Preparation scheduling unavailable"))}
         }
@@ -135,8 +138,23 @@ internal object NexusNativePreparation {
         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Preparation cancelled")
     }
 
-    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>):String{
+    /** E01's standing Library learning switch also authorizes preparing the
+     * actual verified image population. This never creates, expands or
+     * replaces an acquisition/teaching grant. Do not resume a manual stop. */
+    @Synchronized fun startArtwork(c:Context,review:SourceReview):String?{
+        require(NexusArtworkLearning.enabled(c))
+        val observation=review.observation?.takeIf{it.capture!=null&&"image/*" in it.mediaTypes}?:return null
+        if(records(c).any{it.optString("inventoryKey")==observation.key})return null
+        return start(c,review,listOf("image/*"),automaticArtwork=true)
+    }
+    @Synchronized fun stopArtwork(c:Context){
+        for(job in records(c).filter{it.optBoolean("automaticArtwork")&&it.optString("state") in setOf("queued","running")}){
+            pause(c,job.getString("id"))
+        }
+    }
+    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)
+        if(automaticArtwork)require(NexusArtworkLearning.enabled(c)&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null)
         val collection=review.scope.id
         requireReviewActive()
         requireReviewMatches(review,NexusCorpusConsent.requireScope(c,owner,collection),
@@ -153,7 +171,7 @@ internal object NexusNativePreparation {
             requireReviewActive()
             requireReviewMatches(review,NexusCorpusConsent.requireScope(c,owner,collection),previous)
             val id=it.getString("id")
-            if(it.getString("state")!="prepared")resume(c,id)
+            if(it.getString("state")!="prepared"&&!automaticArtwork)resume(c,id)
             return id
         }
         if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.key}){
@@ -165,6 +183,7 @@ internal object NexusNativePreparation {
         val job=JSONObject().put("id",id).put("collection",collection).put("mimes",JSONArray(policy))
             .put("inventoryKey",previous?.key?:UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
+        if(automaticArtwork)job.put("automaticArtwork",true)
         if(previous!=null){
             job.put("reviewedInventoryId",previous.id)
             previous.capture?.let{job.put("reviewedCatalogue",it.json())}
@@ -173,19 +192,24 @@ internal object NexusNativePreparation {
         // index promoted another population immediately after confirmation.
         requireLiveConnection(c,job,expectedInventoryId=previous?.id,expectedCapture=previous?.capture)
         requireReviewActive()
+        if(automaticArtwork)require(NexusArtworkLearning.enabled(c))
         write(c,job)
         requireReviewActive()
         schedule(c,id,1L)
         return id
     }
-    @Synchronized fun resume(c:Context,id:String){
+    @Synchronized fun resume(c:Context,id:String,manual:Boolean=true){
         val job=read(c,id)?:throw IOException("Preparation request unavailable")
         require(job.getString("state") in setOf("queued","running","paused","blocked"))
         val liveScope=requireLiveConnection(c,job)
         if(!job.has("connectionEpoch")){job.put("connectionEpoch",liveScope.connectionEpoch);write(c,job)}
         val state=job.getString("state")
+        val wasAutomatic=job.optBoolean("automaticArtwork")
+        if(wasAutomatic&&!manual&&!NexusArtworkLearning.enabled(c)){pause(c,id);return}
+        if(wasAutomatic&&manual){job.remove("automaticArtwork");write(c,job)}
         var generation=job.optLong("generation",0L)
-        if(state in setOf("paused","blocked")){
+        if(state in setOf("paused","blocked")||wasAutomatic&&manual){
+            if(wasAutomatic&&manual)WorkManager.getInstance(c).cancelUniqueWork(name(id,generation))
             // Keep the exact inventory and snapshot request keys. Only the
             // worker activation identity changes; stale callbacks cannot
             // overwrite a resumed or cancelled generation.
@@ -213,6 +237,7 @@ internal object NexusNativePreparation {
             JSONArray(NexusCorpusInventory.retryableAssets(c,owner,inventory,32))
         require(selected.length()>0){"No transient failed originals are available to retry; inspect stale or unavailable source evidence"}
         val generation=Math.addExact(job.optLong("generation",0L),1L)
+        job.remove("automaticArtwork")
         job.put("retryAssets",selected).put("retryInventory",inventory)
             .put("generation",generation).put("state","queued").put("error","")
             .put("updated",System.currentTimeMillis())
@@ -328,6 +353,9 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
                 if(!NexusNativePreparation.active(c,id,generation))return Result.success()
                 val current=NexusNativePreparation.read(c,id)?:return Result.success()
                 if(current.optLong("generation",0L)!=generation)return Result.success()
+                if(current.optBoolean("automaticArtwork")&&!NexusArtworkLearning.enabled(c)){
+                    NexusNativePreparation.pause(c,id);return Result.success()
+                }
                 val receipt=NexusNativePreparation.advance(c,current,signal)
                 val stage=receipt.getString("stage")
                 when{

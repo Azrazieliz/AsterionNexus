@@ -6,6 +6,16 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.CancellationSignal
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import org.json.JSONObject
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -31,6 +41,8 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
     var failure by remember(selected){mutableStateOf(false)}
     var raw by remember(selected){mutableStateOf(false)}
     var report by remember(selected){mutableStateOf(false)}
+    var map by remember(selected){mutableStateOf(false)}
+    var selectedRegion by remember(selected){mutableStateOf<String?>(null)}
     var rating by remember(selected){mutableFloatStateOf(-1f)}
     var ratingEdit by remember(selected){mutableStateOf(false)}
     var status by remember(selected){mutableStateOf("")}
@@ -57,11 +69,23 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                 .onFailure{activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(exact)))}
         }
         val observed=review
-        if(raw&&observed?.raw!=null)RawArtworkPreview(observed.raw,Modifier.fillMaxWidth().height(315.dp))
-        else NexusSharedArtworkPreview(uri.toString(),exact.name,Modifier.fillMaxWidth().height(315.dp).clickable(onClick=::open),ContentScale.Fit,true,null)
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        val regions=observed?.native?.let(::artworkReviewRegions).orEmpty()
+        Box(Modifier.fillMaxWidth().height(315.dp)){
+            if(raw&&observed?.raw!=null)RawArtworkPreview(observed.raw,Modifier.fillMaxSize())
+            else NexusSharedArtworkPreview(uri.toString(),exact.name,Modifier.fillMaxSize().clickable(enabled=!map,onClick=::open),ContentScale.Fit,true,null)
+            if(map&&!raw&&observed!=null)ArtworkReviewOverlay(observed.native.getInt("width"),observed.native.getInt("height"),regions,
+                selectedRegion,{selectedRegion=it},Modifier.matchParentSize())
+        }
+        if(map&&!raw){
+            val chosen=regions.firstOrNull{it.id==selectedRegion}
+            if(chosen!=null){Text(chosen.label,style=MaterialTheme.typography.titleSmall);Text(chosen.explanation,style=MaterialTheme.typography.bodySmall)}
+            else Text(if(regions.isEmpty())"No localized observation retained" else "Tap a mapped observation",style=MaterialTheme.typography.bodySmall)
+            Text("Observed support, not a canonical identity or artistic verdict.",style=MaterialTheme.typography.bodySmall)
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             FilterChip(selected=!raw,onClick={raw=false},label={Text("Finished")})
-            FilterChip(selected=raw,enabled=observed?.raw!=null,onClick={raw=true},label={Text("Raw winner")})
+            FilterChip(selected=raw,enabled=observed?.raw!=null,onClick={raw=true;map=false},label={Text("Raw winner")})
+            FilterChip(selected=map,enabled=observed!=null,onClick={map=!map;raw=false},label={Text("Review map")})
             TextButton(onClick=::open){Text("Full size")}
         }
         if(observed!=null){
@@ -122,6 +146,64 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
         Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
             page?.previous?.let{TextButton(onClick={cursor=it}){Text("Newer")}}
             page?.next?.let{TextButton(onClick={cursor=it}){Text("Older")}}
+        }
+    }
+}
+private data class ArtworkRegion(val id:String,val label:String,val explanation:String,val bounds:List<Float>,val correction:Boolean)
+/** Convert only explicitly reported native coordinates. Parts are in the
+ * observer's projected raster, planned subject supports are normalized.
+ * Neither is a guessed face detector or proof of canonical identity. */
+private fun artworkReviewRegions(native:JSONObject):List<ArtworkRegion>{
+    val review=native.optJSONObject("review")?:return emptyList()
+    val result=mutableListOf<ArtworkRegion>()
+    val resolution=review.optJSONArray("observedResolution")
+    val w=resolution?.optInt(0)?:0;val h=resolution?.optInt(1)?:0
+    fun bounds(values:List<Double>):List<Float>?=values.takeIf{it.size==4&&it.all{v->v.isFinite()&&v in 0.0..1.0}&&it[2]>it[0]&&it[3]>it[1]}?.map{it.toFloat()}
+    val characters=native.optJSONObject("artworkConstruction")?.optJSONArray("characters")
+    val names=buildMap<String,String>{if(characters!=null)for(i in 0 until characters.length()){
+        val row=characters.optJSONObject(i)?:continue;put(row.optString("id"),row.optString("name"))}}
+    val subjects=review.optJSONArray("subjectObservations")
+    if(subjects!=null)for(i in 0 until subjects.length()){
+        val row=subjects.optJSONObject(i)?:continue;val box=row.optJSONArray("bounds")?:continue
+        val support=bounds((0..3).map{box.optDouble(it)})?:continue
+        val id=row.getString("identity");val state=row.optString("state")
+        val message=when(state){
+            "bounded-appearance-observed"->"Measured appearance within this explicitly bound subject region."
+            "ambiguous-appearance"->"A competing selected character explains this observed appearance at least as well."
+            "no-measured-appearance"->"Planned subject support is known; no acquired appearance evidence was available."
+            else->"Subject appearance is unresolved on the observed raster."
+        }
+        result.add(ArtworkRegion("subject/$i",names[id]?.takeIf{it.isNotBlank()}?:"Subject ${i+1}",message,support,state!="bounded-appearance-observed"))
+    }
+    val corrections=review.optJSONArray("correctionRegions")
+    if(corrections!=null&&w>0&&h>0)for(i in 0 until corrections.length()){
+        val row=corrections.optJSONObject(i)?:continue;val box=row.optJSONArray("box")?:continue
+        val lo=box.optJSONArray(0)?:continue;val hi=box.optJSONArray(1)?:continue
+        val support=bounds(listOf(lo.optDouble(0)/w,lo.optDouble(1)/h,(hi.optDouble(0)+1)/w,(hi.optDouble(1)+1)/h))?:continue
+        val causes=row.optJSONArray("causes")?:continue
+        val reasons=(0 until causes.length()).mapNotNull{j->causes.optJSONObject(j)?.optString("measurement")?.substringBefore('/')}
+            .distinct().map{when(it){"shape"->"shape mismatch";"fragmentation"->"fragmented support";"absent"->"missing support";else->it}}
+        result.add(ArtworkRegion("part/$i","Construction region ${row.optInt("part",i)+1}",reasons.joinToString(", ").replaceFirstChar{it.uppercase()},support,true))
+    }
+    return result
+}
+private fun artworkFrame(w:Float,h:Float,imageW:Int,imageH:Int):Pair<Offset,Size>{
+    val scale=minOf(w/imageW,h/imageH);val size=Size(imageW*scale,imageH*scale)
+    return Offset((w-size.width)/2,(h-size.height)/2) to size
+}
+@Composable private fun ArtworkReviewOverlay(w:Int,h:Int,regions:List<ArtworkRegion>,chosen:String?,select:(String?)->Unit,modifier:Modifier){
+    Canvas(modifier.pointerInput(w,h,regions){detectTapGestures{point->
+        val (origin,frame)=artworkFrame(size.width.toFloat(),size.height.toFloat(),w,h)
+        val x=(point.x-origin.x)/frame.width;val y=(point.y-origin.y)/frame.height
+        select(regions.filter{r->x in r.bounds[0]..r.bounds[2]&&y in r.bounds[1]..r.bounds[3]}
+            .minByOrNull{r->(r.bounds[2]-r.bounds[0])*(r.bounds[3]-r.bounds[1])}?.id)
+    }}){
+        val (origin,frame)=artworkFrame(size.width,size.height,w,h)
+        for(region in regions){val b=region.bounds;val top=origin+Offset(b[0]*frame.width,b[1]*frame.height)
+            val area=Size((b[2]-b[0])*frame.width,(b[3]-b[1])*frame.height)
+            val color=if(region.correction)Color(0xFFFFB85C) else Color(0xFF66D9D0)
+            if(region.id==chosen)drawRect(color.copy(alpha=.22f),topLeft=top,size=area)
+            drawRect(color,topLeft=top,size=area,style=Stroke(width=if(region.id==chosen)3.dp.toPx() else 1.5.dp.toPx()))
         }
     }
 }

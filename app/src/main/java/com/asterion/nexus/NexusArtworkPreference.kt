@@ -47,7 +47,7 @@ internal object NexusArtworkPreference {
         }
         // Revisions of the same Character or Theme are not independent
         // held-out examples. Hold the entire source cohort out together.
-        return NexusCorpusProtocol.digest(JSONArray(if(characters.isNotEmpty())characters else if(themes.isNotEmpty())themes else styles).toString())
+        return JSONArray(if(characters.isNotEmpty())characters else if(themes.isNotEmpty())themes else styles).toString()
     }
     private data class Example(val group:String,val score:Double,val features:DoubleArray)
     private class Stats{
@@ -139,7 +139,22 @@ internal object NexusArtworkPreference {
             }
             for((sha,score) in changed)if(score<0)db.delete("observations","sha=?",arrayOf(sha))else db.execSQL("UPDATE observations SET score=? WHERE sha=?",arrayOf(score,sha))
         }
-        val groups=examples.groupBy{it.group};val all=Stats();examples.forEach(all::add)
+        // Connected cohorts, not just identical selections. A work with A+B
+        // must not teach a held-out A+C work through A. Unknown or legacy
+        // cohorts are kept together rather than assumed independent.
+        val parent=HashMap<String,String>()
+        fun keys(e:Example):List<String> = runCatching{
+            val a=JSONArray(e.group);(0 until a.length()).map{a.getString(it)}
+        }.getOrDefault(emptyList()).ifEmpty{listOf("unlocalized-owner-work")}
+        fun root(value:String):String{
+            var r=value
+            while(parent[r]!=null&&parent[r]!=r)r=checkNotNull(parent[r])
+            var i=value
+            while(parent[i]!=null&&parent[i]!=r){val next=checkNotNull(parent[i]);parent[i]=r;i=next}
+            return r
+        }
+        for(e in examples){val ids=keys(e);val first=root(ids.first());for(id in ids.drop(1)){val next=root(id);if(next!=first)parent[next]=first}}
+        val groups=examples.groupBy{root(keys(it).first())};val all=Stats();examples.forEach(all::add)
         var error=0.0;var baseline=0.0;var tested=0
         if(groups.size>=2)for(rows in groups.values){
             val holdout=Stats();rows.forEach(holdout::add)
