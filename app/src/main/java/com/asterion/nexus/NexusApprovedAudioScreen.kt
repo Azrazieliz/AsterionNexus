@@ -123,6 +123,7 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
             }
             if(!voice){
                 OutlinedButton(enabled=active==null,onClick={NexusSoundEditActivity.open(activity)}){Text("Edit Library recording")}
+                OutlinedButton(enabled=active==null,onClick={NexusSoundMixActivity.open(activity,project)}){Text("Mix existing Sound / Voice")}
                 OutlinedButton(enabled=active==null,onClick={
                     activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)
                         .setData(NexusPrivateReviewSource.uri(activity,pin)).putExtra("project",project)

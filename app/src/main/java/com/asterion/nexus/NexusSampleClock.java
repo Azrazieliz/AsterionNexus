@@ -1,0 +1,34 @@
+package com.asterion.nexus;
+
+import java.math.BigDecimal;
+
+/** Shared pure elapsed-time and source-to-mix sample clock. No DSP or media
+ * bytes; a test can independently check the Android clock against Rust. */
+public final class NexusSampleClock {
+    private static final long MICROS=1_000_000L;
+    private NexusSampleClock(){}
+    public static long parseDuration(String seconds){
+        long value=new BigDecimal(seconds.trim()).movePointRight(6).longValueExact();
+        if(value<=0)throw new IllegalArgumentException("Duration must be positive.");
+        return value;
+    }
+    public static long[] elapsedEnds(int rate,int count,long micros){
+        if(rate<=0||count<1||count>128||micros<=0)
+            throw new IllegalArgumentException("Enter a positive duration for each section.");
+        long[] ends=new long[count+1];
+        for(int i=1;i<=count;i++){
+            ends[i]=Math.addExact(Math.multiplyExact(Math.multiplyExact(micros,i),rate),500_000L)/MICROS;
+            if(ends[i]<=ends[i-1])throw new IllegalArgumentException("A section must contain at least one sample frame.");
+        }
+        return ends;
+    }
+    public static long startFrame(long micros,int rate){
+        if(micros<0||rate<=0)throw new IllegalArgumentException("Check the track start time.");
+        return Math.addExact(Math.multiplyExact(micros,rate),MICROS-1)/MICROS;
+    }
+    public static long durationFrames(long sourceFrames,int sourceRate,int targetRate){
+        if(sourceFrames<=0||sourceRate<=0||targetRate<sourceRate)
+            throw new IllegalArgumentException("Invalid source or target sample clock.");
+        return Math.addExact(Math.multiplyExact(sourceFrames,targetRate),sourceRate-1L)/sourceRate;
+    }
+}

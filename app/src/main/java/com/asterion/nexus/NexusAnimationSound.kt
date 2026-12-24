@@ -157,11 +157,20 @@ internal object NexusAnimationSound{
         return range(placements,files,rate,0L,samples,check,sink)
     }
     internal fun range(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,first:Long,samples:Long,
-                       check:()->Unit,sink:(ByteArray,Int)->Unit):String{
+                       check:()->Unit,sink:(ByteArray,Int)->Unit):String=
+        rangeDepth(placements,files,rate,first,samples,16,check,sink)
+    /** Standalone Sound mixes retain 24-bit precision; E04's existing
+     * movie mix and signed energy observations continue using exact PCM16. */
+    internal fun render24(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,samples:Long,
+                          check:()->Unit,sink:(ByteArray,Int)->Unit):String=
+        rangeDepth(placements,files,rate,0L,samples,24,check,sink)
+    private fun rangeDepth(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,first:Long,samples:Long,
+                           bits:Int,check:()->Unit,sink:(ByteArray,Int)->Unit):String{
         require(first>=0&&first<samples&&samples in 1..0xffff_ffffL&&rate in 8000..65535&&placements.isNotEmpty())
+        require(bits==16||bits==24)
         val hash=MessageDigest.getInstance("SHA-256")
         val block=4096
-        val pcm=ByteBuffer.allocate(block*4).order(ByteOrder.LITTLE_ENDIAN)
+        val pcm=ByteBuffer.allocate(block*2*(bits/8)).order(ByteOrder.LITTLE_ENDIAN)
         val mixed=DoubleArray(block*2)
         val raw=ByteArray((block+2)*6)
         var at=first
@@ -203,7 +212,11 @@ internal object NexusAnimationSound{
             repeat(n*2){index->
                 val level=mixed[index]
                 require(level in -1.0..1.0){"The mix clips at sample ${at+index/2}. Lower the gain of overlapping cues."}
-                pcm.putShort((level*32768).roundToInt().coerceIn(-32768,32767).toShort())
+                if(bits==16)pcm.putShort((level*32768).roundToInt().coerceIn(-32768,32767).toShort())
+                else{
+                    val v=(level*8388608).roundToInt().coerceIn(-8388608,8388607)
+                    pcm.put(v.toByte());pcm.put((v shr 8).toByte());pcm.put((v shr 16).toByte())
+                }
             }
             hash.update(pcm.array(),0,pcm.position())
             sink(pcm.array(),pcm.position())

@@ -73,18 +73,10 @@ internal object NexusSoundEstimate {
         val frames=(count.toLong()*bars*beats*60*layout.rate+bpm/2)/bpm
         return spaceAt(layout,frames,if(memory)count*bars else count,memory,oneCopy)
     }
-    fun durationEnds(rate:Int,count:Int,micros:Long):LongArray{
-        require(rate>0&&count in 1..128&&micros>0){"Enter a positive duration for each section."}
-        val ends=LongArray(count+1){i->
-            Math.addExact(Math.multiplyExact(Math.multiplyExact(micros,i.toLong()),rate.toLong()),500_000L)/1_000_000L
-        }
-        require((1..count).all{ends[it]>ends[it-1]}){"A section must contain at least one sample frame."}
-        return ends
-    }
+    fun durationEnds(rate:Int,count:Int,micros:Long):LongArray=NexusSampleClock.elapsedEnds(rate,count,micros)
     fun durationSpace(layout:Edition,count:Int,micros:Long,oneCopy:Boolean):Space=
         spaceAt(layout,durationEnds(layout.rate,count,micros).last(),count,false,oneCopy)
-    fun parseDuration(seconds:String):Long=
-        java.math.BigDecimal(seconds.trim()).movePointRight(6).longValueExact().also{require(it>0){"Duration must be positive."}}
+    fun parseDuration(seconds:String):Long=NexusSampleClock.parseDuration(seconds)
     private fun spaceAt(layout:Edition,frames:Long,sections:Int,memory:Boolean,oneCopy:Boolean):Space{
         val stride=3*layout.channels
         require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){

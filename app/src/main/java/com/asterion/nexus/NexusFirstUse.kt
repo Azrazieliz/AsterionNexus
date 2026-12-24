@@ -430,6 +430,7 @@ internal fun NexusFirstUsePanel(
             Text(problem,color = MaterialTheme.colorScheme.error)
         }
         if(profile=="E05")OutlinedButton(onClick={NexusSoundEditActivity.open(activity)},enabled=free,modifier=Modifier.fillMaxWidth()){Text("Edit Library recording")}
+        if(profile=="E05")OutlinedButton(onClick={NexusSoundMixActivity.open(activity,project)},enabled=free,modifier=Modifier.fillMaxWidth()){Text("Mix existing Sound / Voice")}
         if(profile=="E07")TextButton(onClick={
             activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
         },enabled=free){Text("Saved documents")}
