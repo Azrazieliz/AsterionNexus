@@ -28,7 +28,7 @@ internal object NexusLibraryPreparedTraining {
             }
         }
         fun publicGrant(c:Context,g:NexusNativeAcquisition.Grant,signal:CancellationSignal):NexusPrivateAcquiredCandidate.Grant{
-            require(g.request.getString("derivative")=="E01"&&g.request.getString("mode")=="original")
+            require(g.request.getString("derivative") in setOf("E01","E02")&&g.request.getString("mode")=="original")
             require(NexusRetainedRead.has(c,grantUri)){"Restore the selected Artwork candidate approval"}
             val text=NexusNativeMigration.readText(c,grantUri,signal)
             require(p.digest(JSONObject(text))==grantPin){"The selected Artwork candidate approval changed"}
@@ -41,7 +41,7 @@ internal object NexusLibraryPreparedTraining {
     }
     fun materialization(c:Context,g:NexusNativeAcquisition.Grant,grantUri:Uri,keyUri:Uri,signal:CancellationSignal):Materialization{
         val text=NexusNativeMigration.readText(c,grantUri,signal)
-        require(g.request.getString("derivative")=="E01"&&g.request.getString("mode")=="original")
+        require(g.request.getString("derivative") in setOf("E01","E02")&&g.request.getString("mode")=="original")
         NexusPrivateAcquiredCandidate.parse(text,g)
         return Materialization(grantUri,keyUri,p.digest(JSONObject(text)))
     }

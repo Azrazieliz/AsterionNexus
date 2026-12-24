@@ -148,7 +148,7 @@ internal object NexusNativeAcquisition {
         }
         fun evaluator(role:String)=frontiers(c,g.evaluationBindings.getJSONObject(role)){_,_,_->signal.throwIfCanceled()}
         NexusLibraryNativeTraining.requireIndependentInventories(construction,evaluator("development"),evaluator("sealed"),
-            if(g.request.optString("derivative")=="E01")constructionFrontiers?:frontiers(c,g.bindings) else null)
+            if(g.request.optString("derivative") in setOf("E01","E02"))constructionFrontiers?:frontiers(c,g.bindings) else null)
     }
 
     private fun frontiers(c:Context,bindings:JSONObject,

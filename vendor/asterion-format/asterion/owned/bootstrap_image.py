@@ -37,7 +37,7 @@ def _limits(profile, expected):
     # admitted native graph budget; the native constructor checks it against
     # both the actual E09 enrollment and the acquisition grant. This is not
     # permission to exceed memory or claim unacquired weights.
-    if expected != 'E01' or 'architectureLimits' not in profile:
+    if expected not in ('E01','E02') or 'architectureLimits' not in profile:
         return deepcopy(_LIMITS)
     limits = profile['architectureLimits']
     _require(type(limits) is dict and set(limits)==set(_LIMITS) and
@@ -47,7 +47,7 @@ def _limits(profile, expected):
 
 
 def _spatial_objectives(profile, expected):
-    if expected != 'E01' or 'artworkGradientCurriculum' not in profile:
+    if expected not in ('E01','E02') or 'artworkGradientCurriculum' not in profile:
         return []
     values=profile['artworkGradientCurriculum']
     _require(type(values) is list and values, 'Select actual Artwork gradient distances and numerical weights')
@@ -67,7 +67,7 @@ def _texture_curriculum(profile, expected):
     value=profile.get('artworkTextureCurriculum')
     if value is None:
         return None
-    _require(expected=='E01' and type(value) is dict and set(value)=={'scale','reconstructionWeight','residualWeight','gradients'}
+    _require(expected in ('E01','E02') and type(value) is dict and set(value)=={'scale','reconstructionWeight','residualWeight','gradients'}
              and type(value['scale']) is int and 2<=value['scale']<=min(profile['extent'])
              and all(type(value[k]) in (int,float) and math.isfinite(value[k]) and value[k]>0 for k in ('reconstructionWeight','residualWeight'))
              and type(value['gradients']) is list,
@@ -86,9 +86,9 @@ def _corpus_curriculum(profile, expected):
     value=profile.get('corpusFlowProjection')
     if value is None:
         return None
-    roles={'codec','image-flow','analytic-drawing','native-conditioning','edit-localization'}
-    _require(expected=='E01' and type(value) is dict and {'schema','allowUnlabeled','corpora'} <= set(value) <= {'schema','allowUnlabeled','corpora','stageWeights','selfSupervision'} and
-             value['schema']=='asterion.e01-native-corpus-codec-flow/1' and type(value['allowUnlabeled']) is bool and
+    roles={'codec','image-flow','analytic-drawing','native-conditioning','edit-localization'} if expected=='E01' else {'codec','realistic-image-flow','native-conditioning','edit-localization'}
+    _require(expected in ('E01','E02') and type(value) is dict and {'schema','allowUnlabeled','corpora'} <= set(value) <= {'schema','allowUnlabeled','corpora','stageWeights','selfSupervision'} and
+             value['schema']==f'asterion.{expected.lower()}-native-corpus-codec-flow/1' and type(value['allowUnlabeled']) is bool and
              type(value['corpora']) is dict and set(value['corpora'])==roles and
              all(isinstance(v,str) and v.strip() for v in value['corpora'].values()) and
              ('stageWeights' not in value or type(value['stageWeights']) is dict and set(value['stageWeights'])==roles and
@@ -97,9 +97,9 @@ def _corpus_curriculum(profile, expected):
     intervention=value.get('selfSupervision')
     if intervention is not None:
         _require(type(intervention) is dict and set(intervention)=={'schema','regions','contours'} and
-                 intervention['schema']=='asterion.e01-same-original-interventions/1' and
+                 intervention['schema']==f'asterion.{expected.lower()}-same-original-interventions/1' and
                  type(intervention['regions']) is bool and type(intervention['contours']) is bool and
-                 not (intervention['contours'] and ('drawingFrame' in profile or 'drawing' in profile)),
+                 not (intervention['contours'] and (expected=='E02' or 'drawingFrame' in profile or 'drawing' in profile)),
                  'Same-original regions and planar observations are explicit; they cannot teach a full drawing document')
     return deepcopy(value)
 
@@ -109,7 +109,7 @@ def _inputs(spec, profile, expected):
              f'Expected the {expected} owned architecture with paired positional channels')
     limits = _limits(profile, expected)
     cap = limits['maximum_tensor_elements']
-    depth_bound = limits['maximum_nodes'] if expected=='E01' and 'architectureLimits' in profile else 100
+    depth_bound = limits['maximum_nodes'] if expected in ('E01','E02') and 'architectureLimits' in profile else 100
     _require(spec.depth <= depth_bound and len(spec.codec_widths) <= 16 and
              all(n <= cap for n in (spec.memory_slots, spec.window, spec.sample_rate, spec.region_classes,
                                      spec.landmarks, spec.instances, spec.source_audio_channels)) and
@@ -143,7 +143,7 @@ def _inputs(spec, profile, expected):
              and (count + math.prod(latent)) * spec.context_width <= cap
              and math.ceil(math.prod(latent) / spec.window) * spec.window * spec.width <= cap,
              'A padded image tensor cannot fit the selected native topology')
-    if expected == 'E02':
+    if expected == 'E02' and profile.get('corpusFlowProjection') is None:
         # Production profiles contain the complete physical policy; a
         # retained topology only needs the selected inverse tensor bounds.
         physical = profile.get('physical', profile)
@@ -165,9 +165,9 @@ def _inputs(spec, profile, expected):
 def _product(spec, profile, expected):
     """Lower the weighted interiors of ExecutableNativeConstructor entries."""
     s = _inputs(spec, profile, expected)
-    roots = ['analytic_drawing'] if expected == 'E01' else ['radiance_scene', 'radiance_inverse']
+    roots = ['analytic_drawing'] if expected == 'E01' else ([] if profile.get('corpusFlowProjection') is not None else ['radiance_scene', 'radiance_inverse'])
     slots = media_shapes(spec, roots=roots, stem='', dimensions=2, edit=True)
-    if expected == 'E02':
+    if expected == 'E02' and profile.get('corpusFlowProjection') is None:
         slots['radiance_source_context.weight'] = dict(shape=[spec.context_width, spec.latent_channels], dtype='f32le')
         slots['radiance_source_context.bias'] = dict(shape=[spec.context_width], dtype='f32le')
     source = dict(architecture=spec.record(), parameters=slots)
@@ -186,7 +186,7 @@ def _product(spec, profile, expected):
     if expected == 'E01':
         heads['analytic-drawing'] = portable.lower(source, 'sequence', dict(tokens=s['tokens'], **native),
                                                     root='analytic_drawing')
-    else:
+    elif profile.get('corpusFlowProjection') is None:
         heads['physical-source'] = portable.lower(source, 'realistic.source.context', {'media': s['media']})
         cells = math.prod(s['state'][2:])
         for name, root, tokens, views in (
@@ -292,6 +292,7 @@ def _template(spec, resource_profile, expected):
     else:
         field('realistic-image-flow')
         field('native-conditioning', typed=True)
+    if expected=='E02' and resource_profile.get('corpusFlowProjection') is None:
         cells = math.prod(shapes['state'][2:])
         b = begin('brief_tokens', 'tokens', 'media')
         context, mask = direction(b)
@@ -351,16 +352,16 @@ def _template(spec, resource_profile, expected):
             for loss in stage['objectives']:
                 if name=='codec' and loss['output'] in ('reconstruction','row_delta','column_delta'):
                     loss['validity']={'reconstruction':'media_valid','row_delta':'row_delta_valid','column_delta':'column_delta_valid'}[loss['output']]
-                if name in ('image-flow','native-conditioning') and loss['output']=='velocity':
+                if name in ('image-flow','realistic-image-flow','native-conditioning') and loss['output']=='velocity':
                     loss['validity']='latent_valid'
     selected['adjacentDifferences'] = 'asterion.nchw-adjacent-differences/1'
     if corpus is not None: selected['corpusFlowProjection']=corpus
-    if expected=='E01':
+    if expected in ('E01','E02'):
         if 'architectureLimits' in resource_profile: selected['architectureLimits']=_limits(resource_profile, expected)
         if 'artworkGradientCurriculum' in resource_profile: selected['artworkGradientCurriculum']=deepcopy(resource_profile['artworkGradientCurriculum'])
         if texture is not None: selected['artworkTextureCurriculum']=texture
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
-    if expected == 'E02':
+    if expected == 'E02' and corpus is None:
         selected['inverse'] = dict(maximumViews=shapes['reference_valid'][1], tokenCapacity=shapes['inverse_tokens'][1])
         # A camera's output-channel count does not determine the spectral
         # extent of the source scene. Preserve the explicitly selected band
@@ -410,10 +411,10 @@ def _proposal(expected, spec, resource_profile, owned_assets, *, approval_bindin
     """
     _require(type(approval_binding) is str and re.fullmatch('[a-f0-9]{64}', approval_binding)
              and approval_binding != '0' * 64, 'Independent approval binding required')
-    roles = 5 if expected == 'E01' else 6
+    roles = 5 if expected == 'E01' else (4 if resource_profile.get('corpusFlowProjection') is not None else 6)
     _require(type(steps) is int and roles <= steps <= 10_000_000 and type(seed) is int and 0 <= seed < 2**64
              and type(checkpoint_every) is int and 1 <= checkpoint_every <= 64
-             and type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes < (2**63 if expected=="E01" and "architectureLimits" in resource_profile else (1<<20)+1),
+             and type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes < (2**63 if expected in ("E01","E02") and "architectureLimits" in resource_profile else (1<<20)+1),
              'Every image role must be visited within its actual acquisition grant')
     _require(all(type(x) in (float, int) and math.isfinite(x) for x in (learning_rate, gradient_clip, weight_decay))
              and 1e-10 <= learning_rate <= 1 and 0 <= weight_decay <= 1 and learning_rate * weight_decay < 1
@@ -494,10 +495,10 @@ def artwork_corpus_proposal(spec, resource_profile, owned_assets, *, corpora, al
     Unlabeled observations teach only the actual visual distribution.
     """
     profile={**resource_profile,'corpusFlowProjection':{
-        'schema':'asterion.e01-native-corpus-codec-flow/1','allowUnlabeled':allow_unlabeled,'corpora':deepcopy(corpora)}}
+        'schema':f'asterion.{spec.profile.lower()}-native-corpus-codec-flow/1','allowUnlabeled':allow_unlabeled,'corpora':deepcopy(corpora)}}
     if stage_weights is not None: profile['corpusFlowProjection']['stageWeights']=deepcopy(stage_weights)
     if self_supervision is not None: profile['corpusFlowProjection']['selfSupervision']=deepcopy(self_supervision)
-    return _proposal('E01',spec,profile,owned_assets,**policy)
+    return _proposal(spec.profile,spec,profile,owned_assets,**policy)
 
 
 def radiometric_proposal(spec, resource_profile, owned_assets, **policy):

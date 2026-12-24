@@ -89,14 +89,14 @@ internal object NexusArtworkPartitions {
             try{require(NexusRelationRevision.stamp(registry)==plan.relations){"Artwork source relations changed; rebuild the partition"}}finally{registry.endTransaction()}
         }
     }
-    private fun build(c:Context,store:NexusCorpusStore,inventory:String,snapshot:String,parent:JSONObject,prior:NexusArtworkTrainingSetup.Prior?,signal:CancellationSignal):Plan{
+    private fun build(c:Context,store:NexusCorpusStore,inventory:String,snapshot:String,parent:JSONObject,prior:NexusArtworkTrainingSetup.Prior?,selection:JSONObject,signal:CancellationSignal):Plan{
         val total=parent.getLong("count")
         return NexusRegistry(c).corpusReadDatabase().use{registry->
             if(android.os.Build.VERSION.SDK_INT>=35)registry.beginTransactionReadOnly()else registry.beginTransactionNonExclusive()
             try{NexusCorpusEvidence.Reader(c).use{evidence->
                 val relations=NexusRelationRevision.stamp(registry)
                 val identity=JSONObject().put("schema","nexus.e01-source-partition/3").put("inventory",inventory).put("snapshot",snapshot)
-                    .put("parent",parent.getString("digest")).put("evidence",evidence.revision).put("relations",relations)
+                    .put("parent",parent.getString("digest")).put("evidence",evidence.revision).put("relations",relations).put("sourceSelection",selection)
                 prior?.let{identity.put("incrementalParent",it.proof)}
                 val id=p.digest(identity)
                 Database(c).use database@{helper->
@@ -129,7 +129,8 @@ internal object NexusArtworkPartitions {
                         transaction(db){for(i in 0 until page.length()){
                             signal.throwIfCanceled();val asset=page.getJSONObject(i);val keys=NexusCorpusEvidence.groupingKeys(asset)
                             val groups=asset.optJSONArray("groups")
-                            val grouped=!asset.optJSONObject("provenance")?.optString("sourceWork").isNullOrBlank()&&groups!=null&&groups.length()>0&&
+                            val included=NexusCorpusStore.artworkFolderMatches(asset,selection)
+                            val grouped=included&&!asset.optJSONObject("provenance")?.optString("sourceWork").isNullOrBlank()&&groups!=null&&groups.length()>0&&
                                 (0 until groups.length()).all{(groups.opt(it) as? String)?.isNotBlank()==true}
                             NexusCorpusEvidence.checkPinned(evidence,asset)
                             val sha=node(db,id,"sha",asset.getString("originalSha256"))
@@ -198,20 +199,23 @@ internal object NexusArtworkPartitions {
     private fun populationStatus(frontiers:JSONObject):String{
         val deferred=frontiers.getJSONObject("construction").getJSONObject("admission").getJSONObject("artworkPartition").optLong("deferredCount")
         val witness=frontiers.getJSONObject("construction").getJSONObject("admission").getJSONObject("artworkPartition")
+        val outside=witness.optLong("excludedCount")
         val changes=if(witness.has("freshConstructionCount"))"${witness.getLong("freshConstructionCount")} new or changed originals · " else ""
-        return "Independent Artwork populations ready · "+changes+(if(deferred>0)"$deferred awaiting actual source grouping · " else "")+"preparing Artwork engine setup"
+        return "Independent Artwork populations ready · "+changes+(if(deferred>0)"$deferred awaiting actual source grouping · " else "")+(if(outside>0)"$outside outside selected folder · " else "")+"preparing Artwork engine setup"
     }
     private fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,signal:CancellationSignal){
         NexusCorpusPartition.audit(c,client,store,JSONObject().put("artwork",frontiers.getJSONObject("construction")),JSONArray(),signal,
             JSONObject().put("development",JSONObject().put("artwork",frontiers.getJSONObject("development")))
                 .put("sealed",JSONObject().put("artwork",frontiers.getJSONObject("sealed"))))
     }
-    private fun retained(c:Context,parent:JSONObject,prior:NexusArtworkTrainingSetup.Prior?):JSONObject?{
+    private fun retained(c:Context,parent:JSONObject,prior:NexusArtworkTrainingSetup.Prior?,selection:JSONObject):JSONObject?{
         val sets=NexusNativePreparation.records(c).filter{it.optString("artworkPartitionParent")==parent.getString("id")&&it.optString("state")=="prepared"}
             .groupBy{it.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")}
         val rows=sets.values.firstOrNull{rows->rows.size==3&&rows.map{row->row.getString("artworkPartitionRole")}.toSet()==roles.toSet()&&rows.all{row->
-            val ppin=row.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").optJSONObject("incrementalParent")
-            if(prior==null)ppin==null else ppin!=null&&p.same(ppin,prior.proof)
+            val proof=row.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition")
+            val ppin=proof.optJSONObject("incrementalParent")
+            proof.optJSONObject("sourceSelection")?.let{p.same(it,selection)}==true&&
+                (if(prior==null)ppin==null else ppin!=null&&p.same(ppin,prior.proof))
         }}?:return null
         return JSONObject().also{frontiers->for(row in rows){NexusNativePreparation.requireLiveConnection(c,row,true);frontiers.put(row.getString("artworkPartitionRole"),row.getJSONObject("frontier"))}}
     }
@@ -225,6 +229,7 @@ internal object NexusArtworkPartitions {
         if(latest==null||latest.key!=parentJob.getString("inventoryKey")||latest.id!=parentJob.optString("reviewedInventoryId"))
             return Progress("Library observation advanced; preparing its current Artwork population",true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
+        val selection=NexusArtworkTrainingFolder.selection(c,profile,scope.account)
         val prior=NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,latest).capturePin,signal,profile)
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
@@ -233,11 +238,11 @@ internal object NexusArtworkPartitions {
             // create three more snapshot indexes. Re-audit the immutable
             // retained populations against current actual relationships.
             // A real overlap or stale source still fails the existing audit.
-            retained(c,parentJob,prior)?.let{frontiers->
+            retained(c,parentJob,prior,selection)?.let{frontiers->
                 audit(c,client,store,frontiers,signal)
                 return Progress(populationStatus(frontiers),true)
             }
-            val plan=build(c,store,inventory,snapshot,parent,prior,signal)
+            val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
             if(plan.phase<0)return Progress("Comparing new originals with the previously learned Library")
             if(plan.phase<5)return Progress("Grouping verified Artwork originals for independent learning and evaluation")
             current(c,plan);val targets=JSONObject()
@@ -246,7 +251,7 @@ internal object NexusArtworkPartitions {
                 targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return Progress("Retaining independent Artwork populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,prior?.proof,{asset->
+                store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,prior?.proof,selection,{asset->
                     db.rawQuery("SELECT CASE WHEN a.grouped=0 THEN 'deferred' ELSE c.role END,a.fresh FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{
                         require(it.moveToFirst());val role=it.getString(0)
                         if(prior!=null&&role=="construction")if(it.getInt(1)==1)"construction-new" else "construction-replay" else role

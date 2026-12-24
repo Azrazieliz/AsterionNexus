@@ -96,6 +96,12 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                     style=MaterialTheme.typography.headlineSmall)
                                 if(profile in setOf("E01","E02")){
                                     Text("Artwork learns from your verified Library originals using its full native acquisition.")
+                                    var trainingFolder by remember(profile){mutableStateOf(NexusArtworkTrainingFolder.title(applicationContext,profile))}
+                                    Text("Training source: $trainingFolder")
+                                    Row{
+                                        TextButton(onClick={NexusArtworkTrainingFolder.choose(this@NexusExecutableLearningActivity,profile){trainingFolder=NexusArtworkTrainingFolder.title(applicationContext,profile);NexusArtworkLearning.kick(applicationContext,profile)}}){Text("Change folder")}
+                                        TextButton(onClick={NexusArtworkTrainingFolder.reset(applicationContext,profile);trainingFolder=NexusArtworkTrainingFolder.title(applicationContext,profile);NexusArtworkLearning.kick(applicationContext,profile)}){Text("Default")}
+                                    }
                                     val status by produceState("Checking Artwork learning",Unit){
                                         while(true){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.status(applicationContext,profile)};kotlinx.coroutines.delay(1500)}
                                     }
@@ -131,9 +137,9 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                             Text("Small, explicitly selected research lesson. It does not establish a production Artwork generator.",style=MaterialTheme.typography.bodySmall)
                                             NexusVisualIntakeUi(profile,protect,::completed,showAdvancedLesson=false)
                                         }else{
-                                            val summary by produceState<String?>(null){value=withContext(kotlinx.coroutines.Dispatchers.IO){if(profile=="E01")NexusArtworkLearning.populationSummary(applicationContext) else null}}
+                                            val summary by produceState<String?>(null){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.populationSummary(applicationContext,profile)}}
                                             summary?.let{Text(it)}
-                                            Text(if(profile=="E01")"Nexus prepares the current Library and Creator setup internally. Learning continues in the background while enabled." else "Nexus uses retained realistic training and the Library catalogue. The status shows when a native E02 acquisition is ready.")
+                                            Text("Nexus prepares the current Library and Creator setup internally. Learning continues in the background while enabled.")
                                         }
                                         "E03","E04"->NexusSpatialIntakeUi(profile,protect,::completed)
                                         "E05"->NexusSoundIntakeUi(protect,::completed,integrated=true)

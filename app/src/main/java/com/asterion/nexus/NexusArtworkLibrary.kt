@@ -186,14 +186,17 @@ internal object NexusArtworkLearning {
     fun enabled(c:Context,profile:String="E01")=prefs(c,profile).getBoolean("enabled",false)
     fun anyEnabled(c:Context)=enabled(c,"E01")||enabled(c,"E02")
     fun status(c:Context,profile:String="E01")=prefs(c,profile).getString("status","Ready when a training source is approved").orEmpty()
-    fun populationSummary(c:Context):String?{
-        val retained=NexusNativePreparation.records(c).filter{it.has("artworkPartitionRole")&&it.optString("state")=="prepared"}
+    fun populationSummary(c:Context,profile:String="E01"):String?{
+        val account=com.openlocal.office.core.FgTeraboxClient.accounts(c).map{it.scope}.distinct().singleOrNull()?:return null
+        val chosen=NexusArtworkTrainingFolder.selection(c,profile,account)
+        val retained=NexusNativePreparation.records(c).filter{it.has("artworkPartitionRole")&&it.optString("state")=="prepared"&&it.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").optJSONObject("sourceSelection")?.let{folder->NexusCorpusProtocol.same(folder,chosen)}==true}
             .groupBy{it.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")}
             .values.firstOrNull{rows->rows.size==3&&rows.map{it.getString("artworkPartitionRole")}.toSet()==setOf("construction","development","sealed")}?:return null
         val counts=retained.associate{it.getString("artworkPartitionRole") to it.getJSONObject("frontier").getJSONObject("admission").getLong("count")}
-        val deferred=retained.first().getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").optLong("deferredCount")
+        val witness=retained.first().getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition")
+        val deferred=witness.optLong("deferredCount");val outside=witness.optLong("excludedCount")
         return "Last prepared: ${counts.getValue("construction")} training · ${counts.getValue("development")} development · ${counts.getValue("sealed")} independent review"+
-            if(deferred>0)" · $deferred awaiting source grouping" else ""
+            (if(deferred>0)" · $deferred awaiting source grouping" else "")+(if(outside>0)" · $outside outside selected folder" else "")
     }
     data class PendingCandidate(val job:String,val namespace:String,val revision:String,val sha:String,val bytes:Long)
     fun pendingCandidate(c:Context,profile:String="E01"):PendingCandidate?=NexusNativeAcquisitionJobs.records(c).asSequence()
@@ -241,7 +244,7 @@ internal object NexusArtworkLearning {
         signal.throwIfCanceled();NexusNativeAcquisitionJobs.resumeFromCloudLibrary(c,choice,signal);trackDispatched(c,id,profile);return true
     }
     @Synchronized fun set(c:Context,on:Boolean,account:String?=null,profile:String="E01"){
-        if(on){if(profile=="E01")NexusArtworkTrainingSetup.request(c,account);update(c,"Preparing Library training",profile)}
+        if(on){NexusArtworkTrainingSetup.request(c,account,profile);update(c,"Preparing Library training",profile)}
         prefs(c,profile).edit().putBoolean("enabled",on).putBoolean("explicitTrain",on).commit()
         if(on){
             recover(c,profile)
@@ -272,101 +275,41 @@ internal object NexusArtworkLearning {
 class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
     private val signal=CancellationSignal()
     override fun onStopped(){signal.cancel();super.onStopped()}
-    /** Reuse already admitted native realistic acquisitions and the exact
-     * observed Library index. E02 scene/inverse evidence is not fabricated
-     * from an unrelated E01 corpus or ordinary photographs. */
-    private fun realistic(c:Context):Result{
-        val profile="E02"
-        fun update(message:String)=NexusArtworkLearning.update(c,message,profile)
-        return try{
-            val account=com.openlocal.office.core.FgTeraboxClient.accounts(c).map{it.scope}.distinct().singleOrNull()
-            if(account==null){update("Waiting for the Library connection");return Result.success()}
-            if(NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&it.optString("state") in setOf("queued","running","waiting")}){
-                NexusArtworkLearning.consumeTrain(c,profile);update("Training realistic images from Library");return Result.success()
-            }
-            val available=NexusLibraryNativeTraining.available(c,account,signal,profile)
-            if(NexusArtworkLearning.resumeDispatched(c,available.choices,signal,profile)){update("Resuming exact realistic checkpoint");return Result.success()}
-            if(NexusArtworkLearning.explicitTrain(c,profile)&&available.choices.isNotEmpty()){
-                val choice=available.choices.singleOrNull()
-                if(choice!=null){
-                    NexusNativeAcquisitionJobs.resumeFromCloudLibrary(c,choice,signal)
-                    NexusArtworkLearning.trackDispatched(c,choice.job.id,profile);NexusArtworkLearning.consumeTrain(c,profile)
-                    update("Resuming realistic training from its saved checkpoint");return Result.success()
-                }
-                update("Several realistic runs exist; choose the retained run in advanced tools.");return Result.success()
-            }
-            val scope=NexusLibraryNativeTraining.exactSource(account,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
-            val catalogue=scope?.let{NexusLibraryInventory.preparedObservation(c,it.id)}?.takeIf{it.capture!=null}
-            val previous=if(scope!=null&&catalogue!=null)NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin,signal,profile)else null
-            val prepared=available.prepared.filter{choice->
-                if(previous==null)true else {
-                    val row=NexusLibraryPreparedTraining.read(c,choice.id)?:return@filter false
-                    val grant=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,android.net.Uri.parse(row.getString("grantUri")),signal))
-                    grant.request.optJSONObject("incrementalParent")?.let{NexusCorpusProtocol.same(it,previous.request())}==true
-                }
-            }
-            if(prepared.isNotEmpty()){
-                val next=prepared.first();require(next.derivative==profile);signal.throwIfCanceled()
-                if(!NexusArtworkLearning.enabled(c,profile))return Result.success()
-                NexusPhoneBudget.ready(c,signal)
-                val id=NexusLibraryPreparedTraining.dispatch(c,next,signal)
-                NexusArtworkLearning.trackDispatched(c,id,profile);NexusArtworkLearning.consumeTrain(c,profile)
-                update("Realistic native training queued · ${next.originals} originals")
-            }else if(available.preparation!=null){
-                NexusLibraryNativeTraining.prepare(c,available.preparation);update("Updating the Library training catalogue")
-            }else{
-                // Shared, persisted original preparation: no separate E02
-                // index or repeated original download. Both visual tools
-                // can read the same independently verified source bank.
-                val reviewed=scope?.let{NexusNativePreparation.review(c,it)}
-                if(reviewed==null||catalogue==null)update("Waiting for the Library catalogue")
-                else{
-                    val existing=NexusNativePreparation.records(c).firstOrNull{it.optString("inventoryKey")==catalogue.key&&!it.has("artworkPartitionRole")&&it.optInt("artworkRecipeRevision")==NexusNativePreparation.ARTWORK_RECIPE_REVISION}
-                    when(existing?.optString("state")){
-                        "prepared"->{NexusArtworkPartitions.schedule(c,checkNotNull(existing),profile)
-                            update("Library originals retained · waiting for Creator's full E02 acquisition profile")}
-                        "queued","running"->update("Preparing verified Library originals")
-                        "paused"->{NexusNativePreparation.resumeArtworkStopped(c,checkNotNull(existing).getString("id"));update("Resuming Library preparation")}
-                        "blocked"->update("Library preparation waiting: ${checkNotNull(existing).optString("error")}")
-                        null->{NexusNativePreparation.startArtwork(c,reviewed);update("Preparing verified Library originals")}
-                        else->update("Waiting for verified Library originals")
-                    }
-                }
-            }
-            Result.success()
-        }catch(e:Exception){if(isStopped)Result.failure()else{update("Realistic training waiting: ${e.message?:"native acquisition unavailable"}");Result.retry()}}
-        catch(e:LinkageError){update("Native realistic training unavailable");Result.failure()}
-    }
     override fun doWork():Result{
         val c=applicationContext
         val profile=inputData.getString("profile")?:"E01"
         require(profile in setOf("E01","E02"))
+        fun update(message:String)=NexusArtworkLearning.update(c,message,profile)
         if(!NexusArtworkLearning.enabled(c,profile))return Result.success()
-        if(profile=="E02")return realistic(c)
-        return try{
+                return try{
             // Preference is a separate optional learned decision, with its
             // own held-out evidence; its absence never blocks full training.
-            runCatching{NexusArtworkPreference.refresh(c,signal)}
+            if(profile=="E01")runCatching{NexusArtworkPreference.refresh(c,signal)}
             signal.throwIfCanceled()
             val source=com.openlocal.office.core.FgTeraboxClient.accounts(c).map{it.scope}.distinct().singleOrNull()
-            if(source==null){NexusArtworkLearning.update(c,"Waiting for the Library connection");return Result.success()}
+            if(source==null){update("Waiting for the Library connection");return Result.success()}
             // Never undo a manual stop or start a competing optimizer. Active
             // full native jobs already continue through their own journal.
-            val active=NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")=="E01"&&
+            val active=NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&
                 it.optString("state") in setOf("queued","running","waiting")}
-            if(active){NexusArtworkLearning.consumeTrain(c);NexusArtworkLearning.update(c,"Training from Library");return Result.success()}
-            val available=NexusLibraryNativeTraining.available(c,source,signal,"E01")
-            if(NexusArtworkLearning.resumeDispatched(c,available.choices,signal)){
-                NexusArtworkLearning.update(c,"Resuming exact Artwork Library training");return Result.success()
+            if(active){NexusArtworkLearning.consumeTrain(c,profile);update("Training from Library");return Result.success()}
+            val available=NexusLibraryNativeTraining.available(c,source,signal,profile)
+            val matchingChoices=available.choices.filter{choice->
+                val row=NexusNativeAcquisitionJobs.read(c,choice.job.id)?:return@filter false
+                val grant=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
+                NexusArtworkTrainingSetup.matchesSelection(c,grant,profile,source)
             }
-            if(NexusArtworkLearning.explicitTrain(c)&&available.choices.isNotEmpty()){
-                val choice=available.choices.singleOrNull()
+            if(NexusArtworkLearning.resumeDispatched(c,matchingChoices,signal,profile)){
+                update("Resuming exact Artwork Library training");return Result.success()
+            }
+            if(NexusArtworkLearning.explicitTrain(c,profile)&&matchingChoices.isNotEmpty()){
+                val choice=matchingChoices.singleOrNull()
                 if(choice!=null){
                     signal.throwIfCanceled();NexusNativeAcquisitionJobs.resumeFromCloudLibrary(c,choice,signal)
-                    NexusArtworkLearning.trackDispatched(c,choice.job.id);NexusArtworkLearning.consumeTrain(c)
-                    NexusArtworkLearning.update(c,"Resuming Artwork training from its saved checkpoint");return Result.success()
+                    NexusArtworkLearning.trackDispatched(c,choice.job.id,profile);NexusArtworkLearning.consumeTrain(c,profile)
+                    update("Resuming Artwork training from its saved checkpoint");return Result.success()
                 }
-                NexusArtworkLearning.update(c,"Several saved Artwork runs exist; choose the one to continue in Saved training and progress.")
+                update("Several saved Artwork runs exist; choose the one to continue in Saved training and progress.")
                 return Result.success()
             }
             // A Train click records the owner's teaching instruction. After
@@ -376,45 +319,46 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val exactScope=NexusLibraryNativeTraining.exactSource(source,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
             val exactCatalogue=exactScope?.let{NexusLibraryInventory.preparedObservation(c,it.id)}?.takeIf{it.capture!=null}
             val previous=if(exactScope!=null&&exactCatalogue!=null)NexusArtworkTrainingSetup.prior(c,exactScope.account,
-                NexusLibraryPreparedTraining.capture(exactScope,exactCatalogue).capturePin,signal)else null
-            var prepared=if(previous==null)available.prepared else available.prepared.filter{choice->
+                NexusLibraryPreparedTraining.capture(exactScope,exactCatalogue).capturePin,signal,profile)else null
+            var prepared=available.prepared.filter{choice->
                 // A legacy saved new-initialization draft must never replace
                 // a genuinely completed cumulative Artwork history.
                 val row=NexusLibraryPreparedTraining.read(c,choice.id)?:return@filter false
                 val grant=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,android.net.Uri.parse(row.getString("grantUri")),signal))
-                grant.request.optJSONObject("incrementalParent")?.let{NexusCorpusProtocol.same(it,previous.request())}==true
+                NexusArtworkTrainingSetup.matchesSelection(c,grant,profile,source)&&
+                    (previous==null||grant.request.optJSONObject("incrementalParent")?.let{NexusCorpusProtocol.same(it,previous.request())}==true)
             }
             if(prepared.isEmpty()&&exactScope!=null&&exactCatalogue!=null){
                 // A manual stop is not a request for another competing run.
-                val paused=NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")=="E01"&&it.optString("state")=="paused"}
-                if(!paused||NexusArtworkLearning.explicitTrain(c)){
-                    when(NexusArtworkTrainingSetup.advance(c,exactScope,exactCatalogue,signal)){
+                val paused=NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&it.optString("state")=="paused"}
+                if(!paused||NexusArtworkLearning.explicitTrain(c,profile)){
+                    when(NexusArtworkTrainingSetup.advance(c,exactScope,exactCatalogue,signal,profile)){
                         NexusArtworkTrainingSetup.State.PREPARED->{
-                            prepared=NexusLibraryPreparedTraining.choices(c,exactScope,exactCatalogue,signal,"E01").ready
+                            prepared=NexusLibraryPreparedTraining.choices(c,exactScope,exactCatalogue,signal,profile).ready
                         }
-                        NexusArtworkTrainingSetup.State.WAITING_CREATOR->{NexusArtworkLearning.update(c,"Library prepared · waiting for Creator (E09)");return Result.success()}
-                        NexusArtworkTrainingSetup.State.WAITING_SIGNER->{NexusArtworkLearning.update(c,"Creator needs its existing Nexus signing identity");return Result.success()}
-                        NexusArtworkTrainingSetup.State.ALREADY_STARTED->{NexusArtworkLearning.update(c,if(NexusArtworkLearning.pendingCandidate(c)!=null)"A learned Artwork candidate is ready for visual review" else "This Library revision already has a retained Artwork training run");return Result.success()}
-                        NexusArtworkTrainingSetup.State.NO_NEW_ORIGINALS->{NexusArtworkLearning.update(c,"Artwork is current · no new or changed learning originals");return Result.success()}
+                        NexusArtworkTrainingSetup.State.WAITING_CREATOR->{update("Library prepared · waiting for Creator (E09)");return Result.success()}
+                        NexusArtworkTrainingSetup.State.WAITING_SIGNER->{update("Creator needs its existing Nexus signing identity");return Result.success()}
+                        NexusArtworkTrainingSetup.State.ALREADY_STARTED->{update(if(NexusArtworkLearning.pendingCandidate(c,profile)!=null)"A learned Artwork candidate is ready for visual review" else "This Library revision already has a retained Artwork training run");return Result.success()}
+                        NexusArtworkTrainingSetup.State.NO_NEW_ORIGINALS->{update("Artwork is current · no new or changed learning originals");return Result.success()}
                         NexusArtworkTrainingSetup.State.NO_CONSENT,NexusArtworkTrainingSetup.State.WAITING_POPULATION->Unit
                     }
                 }
             }
             if(prepared.isNotEmpty()){
                 signal.throwIfCanceled()
-                if(!NexusArtworkLearning.enabled(c))return Result.success()
+                if(!NexusArtworkLearning.enabled(c,profile))return Result.success()
                 val next=prepared.first()
-                require(next.derivative=="E01")
+                require(next.derivative==profile)
                 NexusPhoneBudget.ready(c,signal)
                 val dispatched=NexusLibraryPreparedTraining.dispatch(c,next,signal)
-                NexusArtworkLearning.trackDispatched(c,dispatched)
-                NexusArtworkLearning.consumeTrain(c)
-                NexusArtworkLearning.update(c,"Full Artwork training queued · ${next.originals} originals")
+                NexusArtworkLearning.trackDispatched(c,dispatched,profile)
+                NexusArtworkLearning.consumeTrain(c,profile)
+                update("Full Artwork training queued · ${next.originals} originals")
             }else if(available.preparation!=null){
                 // Only metadata preparation; it does not manufacture a
                 // teaching authorization or change the prior training census.
                 NexusLibraryNativeTraining.prepare(c,available.preparation)
-                NexusArtworkLearning.update(c,"Updating Library training catalogue")
+                update("Updating Library training catalogue")
             }else{
                 // The user opted in to ongoing Library learning. Prepare the
                 // actual image originals from the exact retained observation,
@@ -426,31 +370,31 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val reviewed=scope?.let{NexusNativePreparation.review(c,it)}
                 val catalogue=reviewed?.observation?.takeIf{it.capture!=null}
                 val existing=catalogue?.let{observation->NexusNativePreparation.records(c).firstOrNull{it.optString("inventoryKey")==observation.key&&!it.has("artworkPartitionRole")&&it.optInt("artworkRecipeRevision")==NexusNativePreparation.ARTWORK_RECIPE_REVISION}}
-                if(reviewed==null||catalogue==null)NexusArtworkLearning.update(c,"Waiting for the Library catalogue")
+                if(reviewed==null||catalogue==null)update("Waiting for the Library catalogue")
                 else if(existing!=null){
                     val state=existing.optString("state")
                     val counts=existing.optJSONObject("frontier")?.optJSONObject("inventory")?.optJSONObject("counts")
                     val verified=counts?.optLong("verified")?:0L
-                    NexusArtworkLearning.update(c,when(state){
+                    update(when(state){
                         "queued","running"->"Preparing original images · $verified verified"
                         "prepared"->{
-                            NexusArtworkPartitions.schedule(c,existing)
-                            NexusArtworkLearning.status(c).takeIf{it.contains("Artwork")&&it.contains("population")}?:"Preparing independent Artwork populations"
+                            NexusArtworkPartitions.schedule(c,existing,profile)
+                            NexusArtworkLearning.status(c,profile).takeIf{it.contains("Artwork")&&it.contains("population")}?:"Preparing independent Artwork populations"
                         }
                         "paused"->if(NexusNativePreparation.resumeArtworkStopped(c,existing.getString("id")))"Resuming verified Library original preparation" else "Library preparation paused"
                         "blocked"->"Library preparation waiting: ${existing.optString("error")}"
                         else->"Waiting for Artwork source preparation"
                     })
-                }else if(NexusArtworkLearning.enabled(c)){
+                }else if(NexusArtworkLearning.enabled(c,profile)){
                     signal.throwIfCanceled()
                     val id=NexusNativePreparation.startArtwork(c,reviewed)
-                    NexusArtworkLearning.update(c,if(id!=null)"Preparing verified Library originals" else "Waiting for an image population")
+                    update(if(id!=null)"Preparing verified Library originals" else "Waiting for an image population")
                 }
             }
             // The complete native optimizer remains first priority. Use a
             // quiet charging activation to learn the owner's actual rated
             // construction originals when no full job is competing.
-            if(!NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")=="E01"&&it.optString("state") in setOf("queued","running","waiting")}){
+            if(profile=="E01"&&!NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&it.optString("state") in setOf("queued","running","waiting")}){
                 runCatching{NexusArtworkLibraryPreferenceCollector.advance(c,source,signal)}.onFailure{error->
                     signal.throwIfCanceled()
                     NexusArtworkPreference.collectionStatus(c,"Rated Library study waiting: "+(error.message?:"native observation unavailable"))
@@ -460,9 +404,9 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             Result.success()
         }catch(e:Exception){
             if(isStopped)Result.failure()else{
-                NexusArtworkLearning.update(c,"Training waiting: ${e.message?:"native acquisition unavailable"}")
+                update("Training waiting: ${e.message?:"native acquisition unavailable"}")
                 Result.retry()
             }
-        }catch(failure:LinkageError){NexusArtworkLearning.update(c,"Native training unavailable");Result.failure()}
+        }catch(failure:LinkageError){update("Native training unavailable");Result.failure()}
     }
 }

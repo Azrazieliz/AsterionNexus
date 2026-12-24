@@ -564,7 +564,7 @@ class OwnedNeutralMaterializer:
                     operations[name]=identity
                     fields=["media","valid","originalShape","windowStart","windowValidExtent"]
                     if texture:fields.extend(["textureSource","textureResidual","textureValid","textureScale","textureLowShape"])
-                    prepared[name]={"mechanism":identity,"modality":"image","canonicalWrite":False,"derivative":"E01",
+                    prepared[name]={"mechanism":identity,"modality":"image","canonicalWrite":False,"derivative":operation.split("/")[2],
                         "artworkScales":["overview","detail","mixed"],"sourceExtent":[channels,height,width],"architectureOperation":operation,
                         "pairedTextureOriginal":texture,"fields":fields}
                     operation_exports[name]={"object":identity,"contract":contract_,"policy":descriptor["export_policy"],

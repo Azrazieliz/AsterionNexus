@@ -51,7 +51,7 @@ fn selected(arch: &Value, b: &mut Budget<'_>) -> Result<(Value, String)> {
 
 pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<BTreeMap<&'static str, Value>> {
     let mut heads = graphs::recover(arch, b)?;
-    if arch["source"]["ownedArchitecture"]["profile"] == "E02" {
+    if arch["source"]["ownedArchitecture"]["profile"] == "E02" && arch["source"]["imageProfile"].get("corpusFlowProjection").is_none() {
         radiometric::extend(arch, &mut heads, b)?;
     }
     let names = object(&arch["source"], "parameterNames")?;
@@ -93,7 +93,7 @@ fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&st
         // These programs are emitted only after the actual source-bound
         // acquisition, with its fitted shared codec. Historical programs do
         // not assert this capability merely because a recipe exists.
-        if domain=="e01"&&matches!(key,"source-encode"|"decode"){
+        if matches!(domain,"e01"|"e02")&&matches!(key,"source-encode"|"decode"){
             if let Some(texture)=profile.get("artworkTextureCurriculum"){graph["artworkTextureCurriculum"]=texture.clone();}
         }
         let ports = |k: &str| -> Result<Vec<&str>> {
@@ -105,7 +105,7 @@ fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&st
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                     "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex});
                 p["encoder"] = graph;
-                if domain=="e01"{if let Some(corpus)=profile.get("corpusFlowProjection"){p["artworkCorpusFlowProjection"]=corpus.clone();}}
+                if matches!(domain,"e01"|"e02"){if let Some(corpus)=profile.get("corpusFlowProjection"){p["artworkCorpusFlowProjection"]=corpus.clone();}}
                 (
                     p,
                     "sequence.encode",
@@ -157,7 +157,7 @@ fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&st
 }
 
 pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
-    if arch["profile"]!="E01"{return Err("E_SCOPE: Artwork corpus production heads".into());}
+    let domain=match arch["profile"].as_str(){Some("E01")=>"e01",Some("E02")=>"e02",_=>return Err("E_SCOPE: Artwork corpus production heads".into())};
     let (lex,_)=selected(arch,b)?;
     let profile=&arch["source"]["imageProfile"];
     let prefix=format!("owned/{}/",nonempty(profile,"id")?);
@@ -165,7 +165,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
     for(key,graph)in recover(arch,b)?{
         b.branch()?;
         let name=format!("{prefix}{key}");
-        let (program,kernel,contract)=wrap_head(arch,profile,&lex,"e01",&name,key,graph.clone(),b)?;
+        let (program,kernel,contract)=wrap_head(arch,profile,&lex,domain,&name,key,graph.clone(),b)?;
         result.insert(key.to_owned(),json!({"graph":graph,"program":program,"kernel":kernel,"contract":contract,"operation":name}));
     }
     Ok(Value::Object(result))
@@ -291,19 +291,21 @@ fn image_controller(mut p:Value,refs:&Value,domain:&str,operation:&str,source:&s
 pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
     let profile=&arch["source"]["imageProfile"];
     let mut refs=json!({});
-    for role in ["context","source-encode","decode","flow","flow-source","native-construction","edit-localization","analytic-drawing","export"]{
+    let domain=match arch["profile"].as_str(){Some("E01")=>"e01",Some("E02")=>"e02",_=>return Err("E_SCOPE: image corpus auxiliary operations".into())};
+    for role in ["context","source-encode","decode","flow","flow-source","native-construction","edit-localization","export"]{
         refs[role]=json!({"nativeRef":format!("artwork-acquired:artwork-production/{role}")});
     }
-    let refs=image_refs(arch,json!({"nativeOwner":true}),"e01",refs)?;
+    if domain=="e01"{refs["analytic-drawing"]=json!({"nativeRef":"artwork-acquired:artwork-production/analytic-drawing"});}
+    let refs=image_refs(arch,json!({"nativeOwner":true}),domain,refs)?;
     let mut templates=parse(include_bytes!("bootstrap_image.json"),b)?;
     let mut result=serde_json::Map::new();
     let export=format!("owned/{}/export",nonempty(profile,"id")?);
     result.insert("export".to_owned(),json!({"schema":"asterion.acquired-artwork-production-operation/1","operation":export,
         "mode":"deterministic","kernel":"media.encode","program":{"schema":"asterion.codec/1","format":"png","input":"media",
         "layout":"NCHW","sampleDomain":"signed-unit","nativeRasterObservation":true},
-        "contract":contract("e01",&export,&["media"],&["bytes","mime","sha256","format","metadata"]),"dependencies":[]}));
+        "contract":contract(domain,&export,&["media"],&["bytes","mime","sha256","format","metadata"]),"dependencies":[]}));
     for (role,operation,source) in [("image","produce/image","render"),("image-edit","produce/image-edit","edit")]{
-        let (program,c,dependencies)=image_controller(templates[source].take(),&refs,"e01",operation,source)?;
+        let (program,c,dependencies)=image_controller(templates[source].take(),&refs,domain,operation,source)?;
         let dependencies=dependencies.into_iter().map(|name|format!("artwork-acquired:artwork-production/{name}")).collect::<Vec<_>>();
         result.insert(role.to_owned(),json!({"schema":"asterion.acquired-artwork-production-operation/1","operation":operation,
             "mode":"creative","kernel":"native.program","program":program,"contract":c,"dependencies":dependencies}));

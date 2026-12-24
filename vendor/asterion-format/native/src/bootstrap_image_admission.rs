@@ -310,10 +310,11 @@ fn production_windows(profile: &str, selected: &Value) -> Result<()> {
 pub(super) fn profile(arch: &Value, m: &Model<'_>, b: &mut Budget<'_>) -> Result<()> {
     let selected = &arch["source"]["imageProfile"];
     production_windows(m.profile, selected)?;
+    let realistic_corpus=m.profile=="E02"&&selected["corpusFlowProjection"]["schema"]=="asterion.e02-native-corpus-codec-flow/1";
     if let Some(limits)=selected.get("architectureLimits"){
-        if m.profile!="E01"||limits!=&arch["limits"]{return Err("E_MODEL: signed Artwork resource selection differs from the native graph grant".into());}
+        if (m.profile!="E01"&&!realistic_corpus)||limits!=&arch["limits"]{return Err("E_MODEL: signed Artwork resource selection differs from the native graph grant".into());}
     }
-    if m.profile!="E01"&&(selected.get("artworkGradientCurriculum").is_some()||selected.get("artworkTextureCurriculum").is_some()){
+    if m.profile!="E01"&&!realistic_corpus&&(selected.get("artworkGradientCurriculum").is_some()||selected.get("artworkTextureCurriculum").is_some()){
         return Err("E_SCOPE: Artwork spatial and texture curricula belong to E01".into());
     }
     let texture=texture_curriculum(selected)?;

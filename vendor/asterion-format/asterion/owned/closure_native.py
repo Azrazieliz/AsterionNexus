@@ -368,7 +368,7 @@ def full_file_program(namespace, plan, operations):
     artwork_publication_setup=[]
     artwork_publication=None
     available_assets=call("closure.catalog")
-    if derivative=="E01":
+    if derivative in ("E01","E02"):
         acquired_graphs=get(inputs,"/acquiredGraphs",{})
         actual_entries={"op":"entries","value":acquired_graphs}
         actual_pair=var("actual_graph_pair");graph=at(actual_pair,const(1))

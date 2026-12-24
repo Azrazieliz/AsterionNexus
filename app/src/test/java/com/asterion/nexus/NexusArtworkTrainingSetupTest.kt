@@ -38,6 +38,25 @@ class NexusArtworkTrainingSetupTest {
             .getJSONObject("program").getJSONObject("architectureProviders").put("E01",JSONArray())
         assertTrue(runCatching{NexusArtworkTrainingSetup.source(changed,exports())}.isFailure)
     }
+    @Test fun realisticTrainUsesIndependentProfileAndActualFourRoleImageCurriculum(){
+        val d=JSONObject(metadata().toString().replace("E01","E02"))
+        val e=JSONObject(exports().toString().replace("E01","E02"))
+        val source=NexusArtworkTrainingSetup.source(d,e,"E02")
+        assertEquals("E02",source.profile)
+        assertEquals("asterion.e02.profile/1",source.profileContract.getString("id"))
+        assertTrue(runCatching{NexusArtworkTrainingSetup.source(d,e,"E01")}.isFailure)
+        val trust=JSONObject().put("trustedKeys",JSONObject().put(creator,JSONArray().put(digest)))
+            .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",16L*1024*1024*1024)
+        val bound=mapOf("construction" to binding("construction",1200),"development" to binding("development",100),"sealed" to binding("sealed",100))
+        val raw=NexusArtworkTrainingSetup.plan(source,trust,creator,digest,target,"realistic-test","owner",1000L,bound,123L)
+        val grant=NexusNativeAcquisition.parse(raw.toString())
+        assertEquals("E02",grant.request.getString("derivative"))
+        val goals=grant.request.getJSONObject("architectureObjective").getJSONObject("goals")
+        assertEquals("asterion.e02-native-corpus-objective/1",goals.getString("schema"))
+        assertEquals(1200L*4*4,goals.getLong("steps"))
+        assertEquals(setOf("codec","realistic-image-flow","native-conditioning","edit-localization"),goals.getJSONObject("corpora").keys().asSequence().toSet())
+        assertFalse(goals.getJSONObject("selfSupervision").getBoolean("contours"))
+    }
     @Test fun ordinaryTrainConstructsNativeGrantFromExactObservedPopulations(){
         val trust=JSONObject().put("trustedKeys",JSONObject().put(creator,JSONArray().put(digest)))
             .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",16L*1024*1024*1024)

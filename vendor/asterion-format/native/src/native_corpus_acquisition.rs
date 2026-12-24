@@ -1654,8 +1654,8 @@ impl NativeSession{
                 if profile["payload"]["data"]["architectureProviderOperations"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|row|row==operation)){
                     return Err("E_PERMISSION: source file does not own this derivative's actual architecture construction operation".into());
                 }
-                let compact_artwork=derivative=="E01"&&operation.ends_with("/artwork-corpus")&&
-                    request["architectureObjective"]["goals"]["schema"]=="asterion.e01-native-corpus-objective/1";
+                let compact_artwork=matches!(derivative,"E01"|"E02")&&operation.ends_with("/artwork-corpus")&&
+                    request["architectureObjective"]["goals"]["schema"]==if derivative=="E02"{"asterion.e02-native-corpus-objective/1"}else{"asterion.e01-native-corpus-objective/1"};
                 let mut evidence=Vec::new();let mut observed=serde_json::Map::new();let mut retained=0u64;let mut evidence_memory=Vec::new();let mut media=serde_json::Map::new();
                 let mut initial_bindings=BTreeMap::new();
                 let mut metric_ports=BTreeMap::new();let mut metric_provenance=Vec::new();

@@ -534,7 +534,7 @@ impl NativeSession{
         }else{
         let text=operative::field(q,"instruction")?;
         if text.trim().is_empty(){return Err("E_TYPE: empty image instruction".into())}
-        let ordinary=if studio&&artwork.is_some()&&text=="Original anime illustration"{
+        let ordinary=if studio&&artwork.is_some()&&matches!(text,"Original anime illustration"|"Original realistic photograph"){
             let context=self.canvas_program(&op("context"),b)?;
             crate::owned_artwork_corpus::ordinary_direction(&q["artworkConstruction"],&context,b)?
         }else{None};

@@ -8,24 +8,36 @@ use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::Arc};
 
 const PROJECTION:&str="asterion.e01-native-corpus-codec-flow/1";
+const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
+fn roles(profile:&Value)->Result<&'static [&'static str]>{
+    match profile.as_str(){
+        Some("E01")=>Ok(&["codec","image-flow","analytic-drawing","native-conditioning","edit-localization"]),
+        Some("E02")=>Ok(&["codec","realistic-image-flow","native-conditioning","edit-localization"]),
+        _=>Err("E_MODEL: actual image corpus profile".into()),
+    }
+}
+
 fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     let Some(value)=architecture["source"]["imageProfile"].get("corpusFlowProjection")else{return Ok(None)};
-    if architecture["profile"]!="E01"||value["schema"]!=PROJECTION||value["allowUnlabeled"].as_bool().is_none()||
-        value.as_object().is_none_or(|v|!(3..=5).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"allowUnlabeled"|"corpora"|"stageWeights"|"selfSupervision")))||value["corpora"].as_object().is_none_or(|v|v.len()!=5){
+    let role_count=roles(&architecture["profile"])?.len();
+    let projection=if architecture["profile"]=="E02"{REALISTIC_PROJECTION}else{PROJECTION};
+    if value["schema"]!=projection||value["allowUnlabeled"].as_bool().is_none()||
+        value.as_object().is_none_or(|v|!(3..=5).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"allowUnlabeled"|"corpora"|"stageWeights"|"selfSupervision")))||value["corpora"].as_object().is_none_or(|v|v.len()!=role_count||roles(&architecture["profile"]).is_err()||roles(&architecture["profile"]).is_ok_and(|r|r.iter().any(|name|!v.contains_key(*name)))){
         return Err("E_MODEL: explicit E01 full-corpus source-derived flow curriculum".into());
     }
     if let Some(weights)=value.get("stageWeights"){
-        let rows=weights.as_object().filter(|v|v.len()==5).ok_or("E_MODEL: actual Artwork stage weights")?;
+        let rows=weights.as_object().filter(|v|v.len()==role_count).ok_or("E_MODEL: actual Artwork stage weights")?;
         if rows.keys().any(|name|value["corpora"].get(name).is_none())||rows.values().any(|v|v.as_u64().is_none_or(|n|n==0)){
             return Err("E_MODEL: actual positive Artwork stage allocation".into());
         }
     }
     if let Some(policy)=value.get("selfSupervision"){
-        if policy["schema"]!="asterion.e01-same-original-interventions/1"||policy.as_object().is_none_or(|v|v.len()!=3)||
+        let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|v.len()!=3)||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none(){
             return Err("E_MODEL: explicit same-original Artwork intervention policy".into());
         }
-        if policy["contours"]==true&&architecture["source"]["imageProfile"].get("drawingFrame").is_some(){
+        if policy["contours"]==true&&(architecture["profile"]=="E02"||architecture["source"]["imageProfile"].get("drawingFrame").is_some()){
             return Err("E_MODEL: observed planar commands do not teach a complete drawing document".into());
         }
     }
@@ -34,7 +46,8 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
 pub(crate) fn enabled(architecture:&Value)->Result<bool>{Ok(marker(architecture)?.is_some())}
 pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Value>,b:&mut Budget<'_>)->Result<()>{
     let Some(config)=marker(architecture)?else{return Ok(())};
-    let stages=recipe["stages"].as_array().filter(|v|v.len()==5).ok_or("E_MODEL: full Artwork acquisition role roster")?;
+    let role_list=roles(&architecture["profile"])?;
+    let stages=recipe["stages"].as_array().filter(|v|v.len()==role_list.len()).ok_or("E_MODEL: full Artwork acquisition role roster")?;
     let total=stages.iter().try_fold(0u64,|sum,stage|sum.checked_add(stage["weight"].as_u64().unwrap_or(0)).ok_or("E_LIMIT: actual Artwork role schedule"))?;
     if recipe["steps"].as_u64().is_none_or(|steps|steps<total){return Err("E_MODEL: actual Artwork curriculum cannot visit all its acquired roles".into());}
     if recipe["stepsPerCheckpoint"].as_u64().is_none_or(|n|n==0)||stages[0]["graph"]!="codec"{
@@ -46,7 +59,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
     let codec=graphs.get("codec").ok_or("E_MODEL: actual Artwork codec graph")?;
     crate::native_session::verify_artwork_corpus_texture(
         &architecture["source"]["imageProfile"],&architecture["programs"]["codec"],&stages[0],b)?;
-    for (index,role) in ["codec","image-flow","analytic-drawing","native-conditioning","edit-localization"].into_iter().enumerate(){
+    for (index,&role) in role_list.iter().enumerate(){
         b.branch()?;let stage=&stages[index];
         if stage["graph"]!=role||stage["corpus"]!=config["corpora"][role]||
             config.get("stageWeights").is_some_and(|weights|stage["weight"]!=weights[role])||
@@ -66,7 +79,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
                 return Err("E_MODEL: exact observed Artwork image and adjacent differences with native validity".into());
             }
         }
-        if matches!(role,"image-flow"|"native-conditioning"){
+        if matches!(role,"image-flow"|"realistic-image-flow"|"native-conditioning"){
             let graph=graphs.get(role).ok_or("E_MODEL: actual Artwork vector field")?;
             let shape=&graph["inputs"]["state"]["shape"];
             if !has("mse","velocity","/target_velocity","/latent_valid")||
@@ -241,7 +254,7 @@ fn metadata_direction(row:&Value,hash:&str,architecture:&Value,graph:&Value,b:&m
 }
 pub(crate) fn ordinary_direction(context:&Value,program:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
     let marker=&program["artworkCorpusFlowProjection"];
-    if marker["schema"]!=PROJECTION{return Ok(None);}
+    if marker["schema"]!=PROJECTION&&marker["schema"]!=REALISTIC_PROJECTION{return Ok(None);}
     let mut terms=Vec::new();
     for row in context["characters"].as_array().into_iter().flatten(){
         if let Some(id)=row["id"].as_str().filter(|v|!v.trim().is_empty()&&!v.chars().any(char::is_control)){
@@ -265,7 +278,7 @@ pub(crate) fn derive(architecture:&Value,checked:&Checked,checkpoint:&Value,stor
     if rows.keys().any(|(name,_)|name!=&first){return Err("E_INTEGRITY: detached Artwork batch crossed a native role boundary".into());}
     let stage=stages.iter().find(|r|r["name"]==first).ok_or("E_MODEL: actual Artwork stage")?;
     let role=operative::field(stage,"graph")?;
-    if !matches!(role,"codec"|"image-flow"|"native-conditioning")&&!(role=="analytic-drawing"&&config["selfSupervision"]["contours"]==true)&&!(role=="edit-localization"&&config["selfSupervision"]["regions"]==true){return Ok(0);}
+    if !matches!(role,"codec"|"image-flow"|"realistic-image-flow"|"native-conditioning")&&!(role=="analytic-drawing"&&config["selfSupervision"]["contours"]==true)&&!(role=="edit-localization"&&config["selfSupervision"]["regions"]==true){return Ok(0);}
     if role=="native-conditioning"&&rows.len()!=1{return Err("E_INTEGRITY: source-conditioned codec update needs its own generation".into());}
     let mut held=0u64;
     for ((name,ordinal),shared) in rows.iter_mut(){
@@ -286,7 +299,7 @@ fn blank_brief(graph:&Value)->Result<Value>{
 fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,
     name:&str,ordinal:u64,shared:&mut Arc<Value>,stage:&Value,config:&Value,maximum:u64,b:&mut Budget<'_>)->Result<u64>{
     let role=operative::field(stage,"graph")?;
-    if !matches!(role,"codec"|"image-flow"|"native-conditioning")&&!(role=="analytic-drawing"&&config["selfSupervision"]["contours"]==true)&&!(role=="edit-localization"&&config["selfSupervision"]["regions"]==true){return Ok(0);}
+    if !matches!(role,"codec"|"image-flow"|"realistic-image-flow"|"native-conditioning")&&!(role=="analytic-drawing"&&config["selfSupervision"]["contours"]==true)&&!(role=="edit-localization"&&config["selfSupervision"]["regions"]==true){return Ok(0);}
     let row=Arc::get_mut(shared).ok_or("E_INVARIANT: aliased acquired Artwork sample")?;
     // Retain already supplied genuine paired and analytic banks. Only
     // explicitly requested, otherwise unprovided roles derive observations.
@@ -413,7 +426,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             if let Some((brief,proof))=metadata_direction(row,&hash,architecture,graph,b)?{
                 additions.insert("brief_tokens",brief);row["artworkDirection"]=proof;
             }else{
-            if config["allowUnlabeled"]!=true||(role!="image-flow"&&row.get("artworkIntervention").is_none()){
+            if config["allowUnlabeled"]!=true||(!matches!(role,"image-flow"|"realistic-image-flow")&&row.get("artworkIntervention").is_none()){
                 return Err("E_EVIDENCE: this Artwork conditioning role needs its actual source-bound observed direction".into());
             }
             additions.insert("brief_tokens",blank_brief(graph)?);
@@ -423,7 +436,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     let fields=row["fields"].as_object_mut().ok_or("E_EVIDENCE: actual prepared Artwork fields")?;
     fields.remove(extent_field);
     fields.remove("artwork_metadata");
-    if matches!(role,"image-flow"|"analytic-drawing"|"edit-localization"){fields.remove("media");}
+    if matches!(role,"image-flow"|"realistic-image-flow"|"analytic-drawing"|"edit-localization"){fields.remove("media");}
     for (key,value) in additions{
         if fields.insert(key.into(),value).is_some(){return Err("E_EVIDENCE: source-derived Artwork objective cannot be supplied by a corpus label".into());}
     }

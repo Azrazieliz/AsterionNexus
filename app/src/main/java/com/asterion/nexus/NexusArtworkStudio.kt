@@ -155,6 +155,12 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 }
                 "Intelligence"->NexusArtworkIntelligence(activity,profile)
                 "Evolution"->{
+                    var trainingFolder by remember(profile){mutableStateOf(NexusArtworkTrainingFolder.title(app,profile))}
+                    Text("Training source: $trainingFolder",style=MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        TextButton(onClick={NexusArtworkTrainingFolder.choose(activity,profile){trainingFolder=NexusArtworkTrainingFolder.title(app,profile);NexusArtworkLearning.kick(app,profile)}}){Text("Change folder")}
+                        TextButton(onClick={NexusArtworkTrainingFolder.reset(app,profile);trainingFolder=NexusArtworkTrainingFolder.title(app,profile);NexusArtworkLearning.kick(app,profile)}){Text("Default")}
+                    }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
                             Text("Automatic Library training",style=MaterialTheme.typography.titleMedium)
@@ -162,7 +168,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                                 while(automatic){value=withContext(Dispatchers.IO){NexusArtworkLearning.status(app,profile)};delay(1500)}
                             }
                             Text(currentTraining,style=MaterialTheme.typography.bodySmall)
-                            val population by produceState<String?>(null,currentTraining){value=withContext(Dispatchers.IO){if(realistic)null else NexusArtworkLearning.populationSummary(app)}}
+                            val population by produceState<String?>(null,currentTraining){value=withContext(Dispatchers.IO){NexusArtworkLearning.populationSummary(app,profile)}}
                             population?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                         }
                         Switch(checked=automatic,onCheckedChange={on->scope.launch{

@@ -2680,12 +2680,12 @@ class ExecutableNativeConstructor:
                         "architecture_limits":profile["architecture_limits"],
                         "contract":contract(architecture_operation,["evidence","objective","seed","revision","deterministic"],
                             ["architectureProposal","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed","requiredVerification"],nullable=("deterministic",))})
-                    if derivative=="E01":
+                    if derivative in ("E01","E02"):
                         from .synthesis_native import artwork_corpus_template
-                        artwork_template=artwork_corpus_template(profile,tokenizer)
+                        artwork_template=artwork_corpus_template(profile,tokenizer,derivative)
                         if artwork_template is not None:
                             artwork_operation=architecture_operation+"/artwork-corpus"
-                            plans.append({**plan,"operation":artwork_operation,"kind":"native-architecture-synthesis","derivative":"E01",
+                            plans.append({**plan,"operation":artwork_operation,"kind":"native-architecture-synthesis","derivative":derivative,
                                 "entries":{},"mode":"deterministic","input_defaults":{"deterministic":True},
                                 "architecture_limits":profile["architecture_limits"],"artwork_corpus_template":artwork_template,
                                 "contract":contract(artwork_operation,["evidence","objective","seed","revision","deterministic"],

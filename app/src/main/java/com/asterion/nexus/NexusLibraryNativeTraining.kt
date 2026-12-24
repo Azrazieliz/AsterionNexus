@@ -115,6 +115,7 @@ internal object NexusLibraryNativeTraining {
             "Independent development and sealed admissions require exact separate source populations"}
         var plan:String?=null;var parent:String?=null;var population:Long?=null;var deferred:Long?=null;var sum=0L
         var incremental:JSONObject?=null;var freshCount:Long?=null;var observedIncremental:Boolean?=null
+        var selectedFolder:JSONObject?=null;var excluded:Long?=null;var observedSelection:Boolean?=null
         val snapshots=mutableSetOf<String>()
         for((role,frontiers) in listOf("construction" to checkNotNull(constructionFrontiers),"development" to development,"sealed" to sealed)){
             val selected=rows(frontiers).map{it.getJSONObject("admission")}
@@ -123,6 +124,10 @@ internal object NexusLibraryNativeTraining {
             require(witness.getBoolean("complete")&&witness.getString("role")==role&&selected.getBoolean("complete")&&snapshots.add(selected.getString("snapshotId")))
             val id=witness.getString("plan");val source=witness.getString("parentDigest");val count=witness.getLong("population")
             val pending=if(witness.has("deferredCount"))P.integer(witness,"deferredCount",0,count)else 0L
+            val folder=witness.optJSONObject("sourceSelection");val outside=witness.optLong("excludedCount",0)
+            require(outside in 0..count&&(observedSelection==null||observedSelection==(folder!=null))&&(excluded==null||excluded==outside))
+            if(folder!=null){require(selectedFolder==null||P.same(checkNotNull(selectedFolder),folder));selectedFolder=folder}
+            observedSelection=folder!=null;excluded=outside
             require(P.sha.matches(id)&&P.sha.matches(source)&&count>0L&&(plan==null||plan==id)&&(parent==null||parent==source)&&
                 (population==null||population==count)&&(deferred==null||deferred==pending)&&selected.getLong("count")>0)
             val previous=witness.optJSONObject("incrementalParent");val fresh=if(previous!=null)P.integer(witness,"freshConstructionCount",0,count)else null
@@ -132,7 +137,7 @@ internal object NexusLibraryNativeTraining {
             observedIncremental=previous!=null
             plan=id;parent=source;population=count;deferred=pending;sum=Math.addExact(sum,selected.getLong("count"))
         }
-        require(Math.addExact(sum,checkNotNull(deferred))==population){"Artwork partition does not account for its exact frozen population"}
+        require(Math.addExact(Math.addExact(sum,checkNotNull(deferred)),checkNotNull(excluded))==population){"Artwork partition does not account for its exact frozen population"}
     }
 
     internal fun requireReviewedIdentity(review:Review,source:NexusCorpusConsent.Scope?,

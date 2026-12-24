@@ -17,17 +17,18 @@ from .construction_native import and_
 from .identification_native import all_, keys
 
 
-def artwork_corpus_template(profile, tokenizer):
+def artwork_corpus_template(profile, tokenizer, derivative="E01"):
     """Select an actual owned E01 topology under the signed E09 envelope.
     This is architecture lowering only, not a pretrained model, test raster,
     learned parameter bank or claim of production competence.
     """
-    from .bootstrap_image import image_template
+    from .bootstrap_image import image_template, radiometric_template
     from .contracts import Architecture
     from copy import deepcopy
-    roles=("codec","image-flow","analytic-drawing","native-conditioning","edit-localization")
+    roles=("codec","image-flow","analytic-drawing","native-conditioning","edit-localization") if derivative=="E01" else ("codec","realistic-image-flow","native-conditioning","edit-localization")
+    if derivative not in ("E01","E02"): raise OwnedFault("invalid_derivative","Native image corpus profile")
     limits=profile["architecture_limits"]
-    explicit=profile.get("artwork_corpus_topology")
+    explicit=profile.get("artwork_corpus_topology" if derivative=="E01" else "realistic_corpus_topology")
     if explicit is not None:
         if type(explicit) is not dict or set(explicit)!={"architecture","imageProfile"}:
             raise OwnedFault("invalid_artwork_topology","Expected explicit owned Artwork architecture and image resource profile")
@@ -39,7 +40,7 @@ def artwork_corpus_template(profile, tokenizer):
         # only if the existing *actual* E09 enrollment fits it. Do not
         # silently substitute the historical 8/16px component curriculum.
         for extent,width,depth,heads,codec in ((512,384,12,8,(64,128,256,384)),(384,256,8,8,(64,128,256))):
-            spec=Architecture("E01",width=width,depth=depth,heads=heads,codec_widths=codec,input_channels=4,
+            spec=Architecture(derivative,width=width,depth=depth,heads=heads,codec_widths=codec,input_channels=4,
                 latent_channels=16,context_width=128,vocabulary=tokenizer.vocabulary,window=64,memory_slots=32)
             candidates.append((spec,{"id":"artwork-corpus-"+str(extent),"extent":[extent,extent],
                 "context_capacity":96,"token_capacity":256,"construction":{"nodes":32,"label_tokens":256},
@@ -48,12 +49,12 @@ def artwork_corpus_template(profile, tokenizer):
                     "gradients":[{"distance":2,"weight":.25},{"distance":8,"weight":.15}]}}))
     for spec,image in candidates:
         try:
-            if spec.profile!="E01" or spec.vocabulary!=tokenizer.vocabulary:
+            if spec.profile!=derivative or spec.vocabulary!=tokenizer.vocabulary:
                 raise OwnedFault("invalid_artwork_topology","Actual E01 byte tokenizer and architecture disagree")
             image={**image,"architectureLimits":deepcopy(limits),
-                "corpusFlowProjection":{"schema":"asterion.e01-native-corpus-codec-flow/1","allowUnlabeled":False,
+                "corpusFlowProjection":{"schema":f"asterion.{derivative.lower()}-native-corpus-codec-flow/1","allowUnlabeled":False,
                     "corpora":{role:role for role in roles}}}
-            template=image_template(spec,image)
+            template=(image_template if derivative=="E01" else radiometric_template)(spec,image)
             template["architecture"]["source"]["ownedAssets"]={"tokenizer":{"merges":[list(row) for row in tokenizer.merges]}}
             return template
         except (OwnedFault,ValueError,TypeError,OverflowError):
@@ -69,14 +70,15 @@ def artwork_corpus_architecture_program(namespace,plan):
     """
     template=plan["artwork_corpus_template"]
     architecture=template["architecture"]
+    derivative=plan["derivative"]
     inputs={"op":"input","path":""}
     # The ordinary native acquisition request deliberately exposes only
     # its approved objective envelope. User-selected corpus policy belongs
     # to goals, not alongside host authority or arbitrary request fields.
     envelope=get(inputs,"/objective")
     objective=get(envelope,"/goals")
-    roles=("codec","image-flow","analytic-drawing","native-conditioning","edit-localization")
-    binding=merge(record(schema=const("asterion.e01-native-corpus-codec-flow/1"),allowUnlabeled=get(objective,"/allowUnlabeled"),
+    roles=("codec","image-flow","analytic-drawing","native-conditioning","edit-localization") if derivative=="E01" else ("codec","realistic-image-flow","native-conditioning","edit-localization")
+    binding=merge(record(schema=const(f"asterion.{derivative.lower()}-native-corpus-codec-flow/1"),allowUnlabeled=get(objective,"/allowUnlabeled"),
         corpora=get(objective,"/corpora")),branch(compare("eq",get(objective,"/stageWeights",None),const(None)),const({}),
             record(stageWeights=get(objective,"/stageWeights"))))
     binding=merge(binding,branch(compare("eq",get(objective,"/selfSupervision",None),const(None)),const({}),
@@ -96,7 +98,7 @@ def artwork_corpus_architecture_program(namespace,plan):
         gradient_clip=get(objective,"/gradientClip"),maximum_sample_bytes=get(objective,"/maximumSampleBytes"),
         device=get(objective,"/device"),stages=stages),branch(compare("eq",get(objective,"/acceleration",None),const(None)),const({}),
             record(acceleration=get(objective,"/acceleration"))))
-    body=bind([("scope",require(and_(compare("eq",get(objective,"/schema"),const("asterion.e01-native-corpus-objective/1")),
+    body=bind([("scope",require(and_(compare("eq",get(objective,"/schema"),const(f"asterion.{derivative.lower()}-native-corpus-objective/1")),
         compare("eq",length(keys(get(objective,"/corpora"))),const(len(roles))),
         *[compare("ne",get(get(objective,"/corpora"),"/"+role,None),const(None)) for role in roles],
         compare("gt",length(get(inputs,"/evidence")),const(0))),const(True),"actual-E01-corpus-architecture-objective")),
@@ -104,7 +106,7 @@ def artwork_corpus_architecture_program(namespace,plan):
         record(architectureProposal=record(architecture=var("architecture"),acquisition=schedule,
             rationale=const("Owned multiscale Artwork codec, conditioned flow, drawing and correction graphs with actual same-original supervision"),
             uncertainty=const(["No parameters acquired; no artistic or operational acceptance"]),
-            nativeContracts=const(architecture["boundaries"])),derivative=const("E01"),sourceRevision=get(inputs,"/revision"),
+            nativeContracts=const(architecture["boundaries"])),derivative=const(derivative),sourceRevision=get(inputs,"/revision"),
             state=const("unaccepted-owned-architecture"),canonicalWrite=const(False),acquisitionPerformed=const(False),
             requiredVerification=const(["complete-native-type-algebra","authorized-evidence-acquisition","actual-parameter-learning",
                 "portable-numerical-conformance","independent-product-admission"])))
@@ -113,7 +115,7 @@ def artwork_corpus_architecture_program(namespace,plan):
 
 def architecture_program(namespace, plan, operations):
     if plan.get("artwork_corpus_template") is not None:
-        if plan["derivative"]!="E01":
+        if plan["derivative"] not in ("E01","E02"):
             raise OwnedFault("invalid_derivative","Artwork corpus topology belongs to E01")
         return artwork_corpus_architecture_program(namespace,plan)
     derivative = plan["derivative"]

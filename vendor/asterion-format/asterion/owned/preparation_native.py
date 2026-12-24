@@ -210,10 +210,10 @@ def artwork_corpus_preparation_profiles(plans):
     """
     result=[]
     for plan in plans:
-        if plan.get("kind")!="native-architecture-synthesis" or plan.get("derivative")!="E01" or not plan.get("artwork_corpus_template"):
+        if plan.get("kind")!="native-architecture-synthesis" or plan.get("derivative") not in ("E01","E02") or not plan.get("artwork_corpus_template"):
             continue
         operation=plan["operation"]
-        label=operation.removeprefix("construct/architecture/E01/").removesuffix("/artwork-corpus")
+        label=operation.removeprefix("construct/architecture/"+plan["derivative"]+"/").removesuffix("/artwork-corpus")
         parents=[p for p in plans if p.get("kind")=="native-source-observation" and p.get("modality")=="image" and
             p.get("operation")=="observe/image/"+label]
         if len(parents)!=1:continue
@@ -225,7 +225,7 @@ def artwork_corpus_preparation_profiles(plans):
         channels,height,width=grid[1:]
         if height*width>parent["maximum_source_pixels"]:continue
         descriptor={**parent,"source_extent":[channels,height,width],"artwork_multiscale":True,"artwork_selected_only":True}
-        base="acquire/prepare/"+parent["operation"]+"/artwork-corpus-"+str(height)+"x"+str(width)
+        base="acquire/prepare/"+parent["operation"]+("/artwork-corpus-" if plan["derivative"]=="E01" else "/realistic-corpus-")+str(height)+"x"+str(width)
         result.append((operation,descriptor,base,architecture["source"]["imageProfile"]))
     return result
 
