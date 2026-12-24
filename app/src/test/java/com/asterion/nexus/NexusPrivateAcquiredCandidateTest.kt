@@ -7,6 +7,13 @@ import org.junit.Test
 import java.io.File
 
 class NexusPrivateAcquiredCandidateTest{
+    @Test fun ownerCeilingIsNotARequirementToAllocateAllAvailableSpace(){
+        val gib=1L shl 30
+        val available=NexusPrivateAcquiredCandidate.candidateWorkspace(40*gib,43*gib)
+        assertTrue(available in gib..(43*gib/2))
+        assertEquals(2*gib,NexusPrivateAcquiredCandidate.candidateWorkspace(2*gib,43*gib))
+        assertEquals(0L,NexusPrivateAcquiredCandidate.candidateWorkspace(40*gib,0))
+    }
     @Test fun inlineProjectionBytesHaveActualDigestAndRejectInvalidOctets(){
         val chunk=JSONObject().put("kind",1).put("bytes",JSONObject().put("nativeBytes",JSONArray().put(1).put(2)))
         val rows=NexusPrivateAcquiredCandidate.chunks(JSONArray().put(chunk),File("/private"))

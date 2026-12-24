@@ -128,6 +128,15 @@ internal object NexusPrivateAcquiredCandidate {
         }
         return q
     }
+    /** A standing owner ceiling is not an allocation request. Retain the
+     * actual current storage reserve and admit a finite materialization slice;
+     * the signed source target, exact chunk set and final byte verification do
+     * not change. A smaller actual candidate need not have the owner's entire
+     * originally available volume free at the end of training. */
+    internal fun candidateWorkspace(ownerCeiling:Long,usable:Long):Long{
+        require(ownerCeiling>0&&usable>=0)
+        return minOf(ownerCeiling,usable/2,NexusPhoneBudget.spendableFrom(usable))
+    }
     fun stage(c:Context,runtime:NativePackage,g:NexusNativeAcquisition.Grant,auth:Authorization,
               native:JSONObject,result:JSONObject,work:File,audit:JSONObject,signal:CancellationSignal,
               requireCurrent:()->Unit):JSONObject{
@@ -148,13 +157,15 @@ internal object NexusPrivateAcquiredCandidate {
                 require(!target.exists()){"Private target was unexpectedly published; no overwrite is authorized"}
                 var nativeReceipt:JSONObject?=null
                 if(!stage.exists()){
-                    require(grant.maximumBytes<=dir.usableSpace/2){"Insufficient separately granted candidate workspace"}
+                    val available=candidateWorkspace(grant.maximumBytes,dir.usableSpace)
+                    require(available>=1024){"Insufficient actual free workspace for the acquired candidate"}
+                    val workspace=grant.copy(maximumBytes=available)
                     val jobRoot=File(work,g.job).canonicalFile
                     require(jobRoot.parentFile==work.canonicalFile)
                     nativeReceipt=NexusNativeMigration.pinned(c,auth.key,signal,32){keyPath->
                         require(keyPath.length()==32L){"Exact independent target signing key required"}
                         signal.throwIfCanceled()
-                        val encoded=construction(native,grant,jobRoot,binding,stage,target,keyPath).toString()
+                        val encoded=construction(native,workspace,jobRoot,binding,stage,target,keyPath).toString()
                         requireCurrent()
                         JSONObject(runtime.request(encoded))
                     }
@@ -162,7 +173,7 @@ internal object NexusPrivateAcquiredCandidate {
                     require(receipt.getString("candidateFile")==stage.path&&receipt.getString("targetPath")==target.path&&
                         receipt.getString("state")=="private_unpublished_candidate"&&receipt.get("published")==false&&
                         receipt.get("nativeProfileValid")==true&&receipt.get("closureVerified")==true&&receipt.get("empiricalReleaseVerified")==false&&
-                        receipt.getString("namespace")==grant.namespace&&receipt.getString("profile")==grant.profile)
+                        receipt.getString("namespace")==grant.namespace&&receipt.getString("profile")==grant.profile&&receipt.getLong("candidateBytes") in 1..available)
                 }
                 // Independent trusted read-only reopen also recovers a
                 // process death after the native create-only commit. It never

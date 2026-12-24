@@ -157,7 +157,9 @@ direct_train = (src / "NexusExecutableTraining.kt").read_text()
 assert '"E07"->true' in direct_train and '"E08"->NexusFullAcquisition.route(profile)!=null' in direct_train
 assert '"E09"->' not in direct_train
 assert 'NexusLibraryNativeTrainingChoice(host,account,profile,onClose)' in direct_train
-assert 'NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()})' in direct_train
+assert 'NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()},account)' in direct_train
+assert 'NexusGeometryTrainAction(host,account,onClose)' in direct_train
+assert direct_train.index('NexusGeometryTrainAction(host,account,onClose)') < direct_train.index('NexusLibraryNativeTrainingChoice(host,account,profile,onClose)')
 direct_form = activity.split('if(directTraining){',1)[1].split('else if (libraryStudy)',1)[0]
 for form in ('NexusVisualIntakeUi','NexusSpatialIntakeUi','NexusSoundIntakeUi','NexusVoiceIntakeUi',
              'NexusFirstWritingPage','NexusRecognitionIntakeUi'):

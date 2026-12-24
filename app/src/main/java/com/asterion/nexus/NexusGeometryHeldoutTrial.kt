@@ -25,6 +25,7 @@ internal object NexusGeometryHeldoutTrial {
     private val p=NexusCorpusProtocol
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-geometry-heldout-trial").also{check(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,id:String)=AtomicFile(File(root(c),"$id.signed")).also{require(p.sha.matches(id))}
+    private fun referenceFile(c:Context,id:String)=AtomicFile(File(root(c),"$id-reference.signed")).also{require(p.sha.matches(id))}
     fun status(c:Context,id:String):JSONObject?=NexusPhoneReview.load(file(c,id))
     fun result(c:Context,id:String,signal:CancellationSignal):NexusGeometryPrivateTrial.Result?{
         val row=status(c,id)?:return null
@@ -44,7 +45,7 @@ internal object NexusGeometryHeldoutTrial {
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e03-heldout-$id",ExistingWorkPolicy.KEEP,work)
     }
     private data class Reference(val proof:JSONObject,val direction:String)
-    private fun reference(c:Context,g:NexusNativeAcquisition.Grant,signal:CancellationSignal):Reference{
+    private fun reference(c:Context,g:NexusNativeAcquisition.Grant,cached:JSONObject?,signal:CancellationSignal):Reference{
         // The ordinary native training audit already bound and isolated this
         // actual bank. Reopen its exact observed admission; never use the
         // construction bank or invent a reference from model-produced bytes.
@@ -53,7 +54,7 @@ internal object NexusGeometryHeldoutTrial {
         val record=checkNotNull(NexusNativePreparation.read(c,binding.getString("jobId")))
         NexusNativePreparation.requireLiveConnection(c,record,true)
         NexusNativeHost.initialize(c)
-        return NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+        return NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use storeScope@{store->
             val observed=store.requireObservedAdmission(client,inventory,snapshot)
             require(observed.getString("digest")==binding.getString("selectionDigest")&&observed.getString("revision")==binding.getString("snapshotRevision")&&observed.getLong("count")==binding.getLong("selectionCount")&&
                 observed.getJSONObject("artworkPartition").getString("role")=="sealed")
@@ -63,6 +64,15 @@ internal object NexusGeometryHeldoutTrial {
             val sha=asset.getString("originalSha256");val size=asset.getLong("originalBytes");require(size>0&&p.sha.matches(sha))
             val literal=asset.optJSONObject("metadata")?.optString("relativePath").orEmpty().substringAfterLast('/').substringBeforeLast('.').trim()
             require(literal.isNotBlank()){"The held-out model has no observed literal direction for a meaningful independent creation trial"}
+            if(cached!=null){
+                // Reopen the exact same sealed admission and original identity;
+                // its already measured observation can survive process death.
+                require(cached.getString("partition")=="sealed"&&cached.getString("inventory")==inventory&&cached.getString("snapshot")==snapshot&&
+                    cached.getString("snapshotRevision")==binding.getString("snapshotRevision")&&cached.getString("selectionDigest")==binding.getString("selectionDigest")&&
+                    cached.getLong("ordinal")==ordinal&&cached.getString("originalSha256")==sha&&cached.getLong("originalBytes")==size&&
+                    cached.getString("directionDigest")==p.digest(literal)&&cached.getJSONObject("observation").getBoolean("independentStructuralReadback"))
+                return@storeScope Reference(cached,literal)
+            }
             var lease=store.snapshot(snapshot);if(lease.getLong("expiresAtEpochMs")<=System.currentTimeMillis()+30_000){lease=client.renew(lease);store.retain(lease)}
             require(size<=NexusPhoneBudget.spendable(c.cacheDir)){"Free space for independently reading the held-out model"}
             val tmp=File.createTempFile("e03-heldout-",".glb",c.cacheDir).canonicalFile
@@ -75,7 +85,7 @@ internal object NexusGeometryHeldoutTrial {
                 signal.throwIfCanceled()
                 val observation=RandomAccessFile(tmp,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled,g.trust.maximumStoreBytes,g.trust.resources.getLong("memory_bytes")/8)}
                 Reference(JSONObject().put("partition","sealed").put("inventory",inventory).put("snapshot",snapshot).put("snapshotRevision",binding.getString("snapshotRevision")).put("selectionDigest",binding.getString("selectionDigest"))
-                    .put("ordinal",ordinal).put("originalSha256",sha).put("originalBytes",size).put("observation",observation),literal)
+                    .put("ordinal",ordinal).put("originalSha256",sha).put("originalBytes",size).put("directionDigest",p.digest(literal)).put("observation",observation),literal)
             }finally{tmp.delete()}
         }}
     }
@@ -83,14 +93,25 @@ internal object NexusGeometryHeldoutTrial {
         result(c,id,signal)?.let{return it}
         val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,id));require(row.optString("targetDerivative")=="E03"&&row.optString("state")=="boundary")
         val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal);require(g.sourceProfile=="E03")
-        progress("Observing a genuine independent held-out 3D original")
-        val source=reference(c,g,signal)
+        val candidate=row.getJSONObject("receipt").getJSONObject("privateCandidate").getString("sha256")
+        val saved=NexusPhoneReview.load(referenceFile(c,id))
+        saved?.let{require(it.getString("schema")=="nexus.geometry-heldout-reference/1"&&it.getString("job")==id&&it.getString("candidate")==candidate&&it.getString("grant")==NexusNativeAcquisitionJobs.grantPin(g))}
+        progress(if(saved==null)"Observing a genuine independent held-out 3D original" else "Reusing the exact retained independent original observation")
+        val source=reference(c,g,saved?.getJSONObject("reference"),signal)
+        if(saved==null)NexusPhoneReview.save(referenceFile(c,id),JSONObject().put("schema","nexus.geometry-heldout-reference/1").put("job",id).put("candidate",candidate).put("grant",NexusNativeAcquisitionJobs.grantPin(g)).put("reference",source.proof))
         return NexusGeometryPrivateTrial.runHeldout(c,id,source.proof,source.direction,signal,progress)
     }
+    internal class Waiting(message:String):java.io.IOException(message)
     fun run(c:Context,id:String,signal:CancellationSignal){try{
         val result=execute(c,id,signal){message->signal.throwIfCanceled();save(c,id,"running",message)}
         signal.throwIfCanceled();save(c,id,"complete","Actual held-out Geometry trial retained for inspection",result.id)
-    }catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){save(c,id,"blocked",e.message?:"Independent Geometry trial unavailable");throw e}}
+    }catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){
+        val message=e.message?:"Independent Geometry trial unavailable"
+        if(message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")){
+            save(c,id,"waiting","Waiting for the exact independent source; the same trial is retained");throw Waiting(message)
+        }
+        save(c,id,"blocked",message);throw e
+    }}
 }
 class NexusGeometryHeldoutTrialWorker(c:Context,p:WorkerParameters):Worker(c,p){
     private val signal=CancellationSignal()
@@ -103,6 +124,6 @@ class NexusGeometryHeldoutTrialWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val note=Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_menu_gallery).setContentTitle("Asterion 3D").setContentText("Testing the learned model").setOngoing(true).build()
             setForegroundAsync(ForegroundInfo(maxOf(1,id.take(7).toInt(16)),note,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get()
             NexusGeometryHeldoutTrial.run(c,id,signal);Result.success()
-        }catch(e:android.os.OperationCanceledException){Result.retry()}catch(e:Exception){Result.failure()}
+        }catch(e:android.os.OperationCanceledException){Result.retry()}catch(e:NexusGeometryHeldoutTrial.Waiting){Result.retry()}catch(e:Exception){Result.failure()}
     }
 }
