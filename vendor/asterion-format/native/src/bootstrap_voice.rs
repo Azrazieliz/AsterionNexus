@@ -7,6 +7,8 @@ use super::*;
 mod graphs;
 #[path = "bootstrap_voice_observations.rs"]
 mod observation;
+#[path = "bootstrap_voice_events.rs"]
+mod events;
 
 // Curriculum, required study competency and its actual recovered mechanism.
 const ROLES: [(&str, &str, &[&str]); 9] = [
@@ -269,11 +271,12 @@ fn window(
     ] {
         closure.push(json!({"table":"mechanisms","id":refs[k]}));
     }
+    let vocal_events=events::recover(src,b)?;
     let production=em.object("production","owned:production-interface",json!({
         "title":"Voice","actions":{"produce":{"operation":"produce/voice","mode":"creative"}},
         "actionLabels":{"produce":"Render a vocal phrase"},"inputSlots":[],
         "parameterControls":[{"id":"instruction","label":"Words to voice","type":"text"}],
-        "defaults":{"phones":[],"notes":[]},"phoneInventory":inventory,"phoneCapacity":cap,
+        "defaults":{"phones":[],"notes":[]},"phoneInventory":inventory,"phoneCapacity":cap,"vocalEvents":vocal_events,
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."}),b)?;

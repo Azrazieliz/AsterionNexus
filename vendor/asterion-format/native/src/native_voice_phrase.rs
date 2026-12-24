@@ -60,6 +60,7 @@ impl NativeSession{
             let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"maximumSamples":samples,
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
+            if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
             if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
             b.output(&result)?;return Ok(result)
         }

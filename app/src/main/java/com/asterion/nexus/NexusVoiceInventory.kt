@@ -17,7 +17,8 @@ import org.json.JSONObject
 /** The production contract supplies actual acquired identifiers. This
  * searchable view has no aliases, inferred phones or outside vocabulary. */
 internal object NexusVoiceInventory{
-    data class Phone(val language:String,val id:Int,val symbol:String)
+    data class Event(val label:String,val source:String,val start:Long,val end:Long)
+    data class Phone(val language:String,val id:Int,val symbol:String,val event:Event?=null)
     data class Snapshot(val capacity:Int,val samples:Int,val rate:Int,val phones:List<Phone>,val textBytes:Int,val nativePlanner:Boolean=false)
     data class Page(val rows:List<Phone>,val total:Int)
     const val PAGE=24
@@ -25,17 +26,35 @@ internal object NexusVoiceInventory{
         require(info.getString("revision")==revision)
         val rows=info.getJSONArray("inventory")
         val seen=HashSet<Int>()
+        val events=info.optJSONArray("vocalEvents")
+        val mapped=(0 until (events?.length()?:0)).associate{i->
+            val row=checkNotNull(events).getJSONObject(i)
+            val id=Math.toIntExact(NexusNativeTaskOptions.positiveInteger(row,"phoneId"))
+            require(NexusCorpusProtocol.sha.matches(row.getString("recordingSha256"))&&
+                NexusCorpusProtocol.sha.matches(row.getString("performanceEvidence"))&&
+                NexusCorpusProtocol.sha.matches(row.getString("waveformEvidence"))&&!row.getBoolean("qualityVerified"))
+            val event=Event(row.getString("label"),row.getString("recordingSha256"),row.getLong("startSample"),row.getLong("endSample"))
+            require(event.label.isNotBlank()&&event.start>=0&&event.end>event.start)
+            id to (row to event)
+        }
+        require(mapped.size==(events?.length()?:0))
         val phones=List(rows.length()){i->
             val row=rows.getJSONObject(i)
-            Phone(row.getString("language"),Math.toIntExact(NexusNativeTaskOptions.positiveInteger(row,"id")),
-                row.getString("symbol")).also{phone->
+            val id=Math.toIntExact(NexusNativeTaskOptions.positiveInteger(row,"id"))
+            val language=row.getString("language");val symbol=row.getString("symbol")
+            val event=mapped[id]?.let{(record,observed)->
+                require(record.getString("language")==language&&record.getString("symbol")==symbol&&
+                    observed.end<=info.getLong("maximumSamples"))
+                observed
+            }
+            Phone(language,id,symbol,event).also{phone->
                 require(seen.add(phone.id)){
                     "This signed Voice inventory has ambiguous phone rows"
                 }
             }
         }
         fun value(key:String)=Math.toIntExact(NexusNativeTaskOptions.positiveInteger(info,key))
-        require(phones.isNotEmpty())
+        require(phones.isNotEmpty()&&mapped.keys.all{it in seen})
         return Snapshot(value("phoneCapacity"),value("maximumSamples"),value("sampleRate"),phones,value("textBytes"),info.optBoolean("nativePlanner",false))
     }
     fun page(phones:List<Phone>,query:String,page:Int,check:()->Unit={}):Page{
@@ -47,7 +66,7 @@ internal object NexusVoiceInventory{
         for((index,phone) in phones.withIndex()){
             if(index%256==0)check()
             if(words.any{word->!phone.language.contains(word,ignoreCase=true)&&
-                    !phone.symbol.contains(word,ignoreCase=true)&&phone.id.toString()!=word})continue
+                    !phone.symbol.contains(word,ignoreCase=true)&&phone.event?.label?.contains(word,ignoreCase=true)!=true&&phone.id.toString()!=word})continue
             if(total.toLong() in first until first+PAGE)visible.add(phone)
             total=Math.addExact(total,1)
         }

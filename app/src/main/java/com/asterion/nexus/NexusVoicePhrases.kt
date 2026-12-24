@@ -303,6 +303,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var phraseSequence by remember(pin,permit){mutableStateOf(false)}
     var seed by remember{mutableStateOf(if(measured)"0" else "1")}
     var listening by remember{mutableStateOf(false)}
+    var eventChoice by remember(pin){mutableStateOf<NexusVoiceDirections.EventChoice?>(null)}
+    var eventPicker by remember(pin){mutableStateOf(false)}
     var gap by remember{mutableStateOf(if(measured)"0" else "120")}
     var maximum by remember{mutableStateOf("256")}
     var status by remember{mutableStateOf("")}
@@ -358,7 +360,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                             String(bytes,Charsets.UTF_8).also{require(it.toByteArray(Charsets.UTF_8).contentEquals(bytes)){"Choose UTF-8 text."}}
                         }?:error("The text original could not be opened.")
                     }
-                    script=original;suggested=null;status="Text loaded."
+                    script=original;eventChoice=null;suggested=null;status="Text loaded."
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){status=e.message?:"Could not open this text."}
                 finally{planning=false}
@@ -387,7 +389,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         }
         if(!measured)savedDirection?.let{plan->
             TextButton(enabled=idle,onClick={
-                script=plan.script;seed=plan.seed;gap=plan.pauseMs.toString();maximum=plan.maximumMiB.toString();listening=plan.listenerText
+                script=plan.script;eventChoice=plan.event;seed=plan.seed;gap=plan.pauseMs.toString();maximum=plan.maximumMiB.toString();listening=plan.listenerText
                 chosen=characters.singleOrNull{it.optString("sha256")==plan.character}
                 missingVoice=plan.character?.takeIf{chosen==null};suggested=null
                 status=if(missingVoice!=null)"The original Character revision is unavailable. Select a replacement explicitly." else "Exact retained performance reopened."
@@ -401,6 +403,24 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             Text(inspectNotice)
             TextButton(enabled=idle&&!inspecting,onClick={refreshed++}){Text("Check the inventory again")}
         }
+        if(simpleTask&&inventory?.phones?.any{it.event!=null}==true){
+            TextButton(enabled=idle,onClick={eventPicker=true}){Text("Vocal expressions")}
+            if(eventPicker)AlertDialog(onDismissRequest={eventPicker=false},title={Text("Choose an acquired expression")},text={
+                Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){
+                    for(phone in checkNotNull(inventory).phones.filter{it.event!=null}){
+                        val label=checkNotNull(phone.event).label
+                        TextButton(onClick={
+                            try{
+                                val line=NexusVoiceScore.line(checkNotNull(inventory),label,listOf(NexusVoiceScore.Pick(phone,null,null)),false)
+                                eventChoice=NexusVoiceDirections.EventChoice(phone.id,line)
+                                script=label;listening=false;suggested=null;status="Acquired expression selected."
+                            }catch(e:Exception){status=e.message?:"Expression unavailable."}
+                            eventPicker=false
+                        }){Text(label)}
+                    }
+                }
+            },confirmButton={TextButton(onClick={eventPicker=false}){Text("Close")}})
+        }
         if(!simpleTask)NexusVoiceInventoryPanel(inventory,idle,measured){line->
             script=NexusVoiceScore.insert(script,line,measured,phraseSequence)
             suggested=null
@@ -410,14 +430,14 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         if(!simpleTask)Text(if(phraseSequence)"Reviewed production: one phrase or two lines in the same language and delivery mode. Set the pause to 0 for a direct join or single line. Only seed 0 and reviewed Knowledge are used. Listen to check the words and performance." else if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
         OutlinedTextField(script,{next->
-            if(next.length<=131072){script=next;suggested=null}
+            if(next.length<=131072){script=next;eventChoice=null;suggested=null}
             else status="That text exceeds this workspace’s allowance. Your earlier draft was kept."
         },enabled=idle,singleLine=measured&&!phraseSequence,minLines=if(phraseSequence)2 else if(measured)1 else 4,
-            label={Text(if(simpleTask)"Words to speak" else if(phraseSequence)"One or two phrases" else if(measured)"One phrase" else "Phrases")})
+            label={Text(if(eventChoice!=null)"Vocal expression" else if(simpleTask)"Words to speak" else if(phraseSequence)"One or two phrases" else if(measured)"One phrase" else "Phrases")})
         if(phraseSequence)OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Between lines · 0–5000 milliseconds")})
         if(!measured){
             val signedBytes=inventory?.textBytes
-            TextButton(enabled=idle&&script.isNotBlank()&&signedBytes!=null,onClick={
+            TextButton(enabled=idle&&script.isNotBlank()&&signedBytes!=null&&eventChoice==null,onClick={
                 val original=script;val bytes=checkNotNull(signedBytes);planning=true;suggested=null
                 scope.launch{
                     try{
@@ -464,7 +484,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             },confirmButton={TextButton(onClick={chooseVoice=false}){Text("Close")}})
         }
         if(showDetails)Row{
-            Checkbox(listening,{listening=it},enabled=idle)
+            Checkbox(listening,{listening=it},enabled=idle&&eventChoice==null)
             Text("Save the intended words privately for one listener transcription. Up to 2,048 normalized characters. Only the WAV is exported.")
         }
         if(!simpleTask)Text("For singing, results also report measured pitch where a central window has a clear period. This cannot verify words.")
@@ -478,19 +498,24 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         if(limit==null)Text("Use a WAV limit from 1 to 4,096 MiB.",color=MaterialTheme.colorScheme.error)
         val checked=inventory
         val needsCheck=checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null
-        var forecast by remember(script,checked,pause,limit,measured,listening,phraseSequence){mutableStateOf<NexusVoiceScore.Preview?>(null)}
-        var automatic by remember(script,checked,pause,limit,measured,listening,phraseSequence){mutableStateOf<NexusVoicePhrasePlan.Draft?>(null)}
-        LaunchedEffect(script,checked,pause,limit,measured,listening,phraseSequence){
+        var forecast by remember(script,checked,pause,limit,measured,listening,phraseSequence,eventChoice){mutableStateOf<NexusVoiceScore.Preview?>(null)}
+        var automatic by remember(script,checked,pause,limit,measured,listening,phraseSequence,eventChoice){mutableStateOf<NexusVoicePhrasePlan.Draft?>(null)}
+        LaunchedEffect(script,checked,pause,limit,measured,listening,phraseSequence,eventChoice){
             if(checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null){
                 val text=script
+                val event=eventChoice
                 val retainWords=listening
                 delay(120)
                 val inspection=withContext(Dispatchers.Default){
                     val task=currentCoroutineContext()
                     try{
-                        val draft=if(simpleTask)NexusVoicePhrasePlan.draft(text,checked.textBytes,task::ensureActive,literalText=true)else null
-                        val preview=NexusVoiceScore.preview(draft?.text?:text,checked,pause,limit,measured,retainWords,task::ensureActive,phraseSequence,
-                            literalText=simpleTask)
+                        val draft=if(simpleTask&&event==null)NexusVoicePhrasePlan.draft(text,checked.textBytes,task::ensureActive,literalText=true)else null
+                        if(event!=null){
+                            val phone=requireNotNull(checked.phones.singleOrNull{it.id==event.phone&&it.event!=null}){"The acquired vocal expression is unavailable."}
+                            require(NexusVoiceScore.line(checked,checkNotNull(phone.event).label,listOf(NexusVoiceScore.Pick(phone,null,null)),false)==event.line)
+                        }
+                        val preview=NexusVoiceScore.preview(event?.line?:draft?.text?:text,checked,pause,limit,measured,retainWords,task::ensureActive,phraseSequence,
+                            literalText=simpleTask&&event==null)
                         draft to preview
                     }catch(e:IllegalArgumentException){null to NexusVoiceScore.Preview("",e.message?:"Review the text boundaries.")}
                 }
@@ -507,20 +532,21 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             val signal=CancellationSignal();active=signal;latestAttemptSaved=false
             scope.launch{
                 try{
-                    val prepared=automatic?.text?:script
-                    val exactScript=if(simpleTask&&inventory?.nativePlanner==true)withContext(Dispatchers.IO){
+                    val expression=eventChoice
+                    val prepared=expression?.line?:automatic?.text?:script
+                    val exactScript=if(simpleTask&&expression==null&&inventory?.nativePlanner==true)withContext(Dispatchers.IO){
                         NexusVoicePhrases.measuredPlan(c,pin,prepared,signal){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }else prepared
-                    val direction=if(!measured)NexusVoiceDirections.Direction(pin.sha,pin.revision,project,exactScript,simpleTask,seed,
+                    val direction=if(!measured)NexusVoiceDirections.Direction(pin.sha,pin.revision,project,if(expression!=null)script else exactScript,simpleTask,seed,
                         checkNotNull(pause),checkNotNull(limit),chosen?.getString("sha256"),listening,
-                        script.takeIf{it!=exactScript})else null
+                        script.takeIf{expression==null&&it!=exactScript},expression)else null
                     val selected=chosen
                     if(direction!=null)savedDirection=direction
                     val saved=withContext(Dispatchers.IO){
                         direction?.let{NexusVoiceDirections.save(c,it)}
-                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask){step->
+                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }
