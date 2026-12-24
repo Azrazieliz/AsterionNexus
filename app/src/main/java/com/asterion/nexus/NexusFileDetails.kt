@@ -695,6 +695,10 @@ object NexusFileDetails {
                     text="Trim audio"
                     setOnClickListener{mediaAction{NexusMediaActions.trimAudio(activity,it)}}
                 })
+                body.addView(android.widget.Button(activity).apply{
+                    text="Edit PCM recording"
+                    setOnClickListener{mediaAction{NexusSoundEditActivity.open(activity,it)}}
+                })
             }
             if(type.startsWith("image/")||type.startsWith("video/")){
                 body.addView(android.widget.Button(activity).apply{
