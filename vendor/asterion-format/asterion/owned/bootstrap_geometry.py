@@ -67,8 +67,9 @@ def _slots(spec):
     return slots
 
 
-def _selection(spec, profile):
-    cap = _LIMITS['maximum_tensor_elements']
+def _selection(spec, profile, limits=None):
+    limits = _LIMITS if limits is None else limits
+    cap = limits['maximum_tensor_elements']
     _require(type(spec) is Architecture and spec.profile == 'E03' and spec.input_channels in (3, 4)
              and not spec.context_width % 2 and spec.vocabulary >= 264 and spec.depth <= 100
              and len(spec.codec_widths) <= 16 and max(spec.codec_widths) ** 2 * 16 <= cap
@@ -124,8 +125,9 @@ def _selection(spec, profile):
     return selected, shapes
 
 
-def _product(spec, profile):
-    selected, s = _selection(spec, profile)
+def _product(spec, profile, limits=None):
+    limits = _LIMITS if limits is None else limits
+    selected, s = _selection(spec, profile, limits)
     slots = _slots(spec)
     source = dict(architecture=spec.record(), parameters=slots)
     base = s['brief_tokens'][1] + s['labels'][1]
@@ -161,15 +163,19 @@ def _product(spec, profile):
                                ('reference-correspondence', 'reference_observation', counts['reference'])]:
         heads[entry] = portable.lower(source, 'sequence', dict(tokens=s['tokens'], **context(base + extra)), root=root)
     for g in heads.values():
-        validate_graph(g, **_LIMITS)
+        validate_graph(g, **limits)
     _require({p['owned_name'] for g in heads.values() for p in g['parameters'].values()} == set(slots),
              'Geometry production and acquisition have different model slots')
     return selected, s, source, heads
 
 
-def geometry_template(spec, resource_profile):
+def geometry_template(spec, resource_profile, *, architecture_limits=None, maximum_proposal_bytes=1 << 20):
     """Build the eight shared-slot roles without approval, originals, keys or parameters."""
-    profile, shapes, source, heads = _product(spec, resource_profile)
+    limits=deepcopy(_LIMITS if architecture_limits is None else architecture_limits)
+    _require(set(limits)==set(_LIMITS) and all(type(v) is int and v>0 for v in limits.values()) and
+             type(maximum_proposal_bytes) is int and maximum_proposal_bytes>0,
+             "Actual signed native geometry architecture and request budget required")
+    profile, shapes, source, heads = _product(spec, resource_profile, limits)
     stages, graphs, components = [], {}, []
     base = shapes['brief_tokens'][1] + shapes['labels'][1]
 
@@ -262,9 +268,9 @@ def geometry_template(spec, resource_profile):
                    ownedArchitecture=spec.record(), acquisitionComponents=components,
                    parameterNames={k: k.removeprefix('parameter/') for k in table})
     arch = GraphArchitecture('E03', graphs, table, {k: boundary('E03', k, g) for k, g in graphs.items()},
-                             lineage, _LIMITS)
+                             lineage, limits)
     result = dict(architecture=arch.record(), stages=stages)
-    _require(len(canonical(result)) < 1 << 20, 'The geometry topology exceeds the native request limit')
+    _require(len(canonical(result)) < maximum_proposal_bytes, 'The geometry topology exceeds the actual signed native request budget')
     return result
 
 

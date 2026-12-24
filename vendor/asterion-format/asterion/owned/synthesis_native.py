@@ -113,7 +113,76 @@ def artwork_corpus_architecture_program(namespace,plan):
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body}
 
 
+GEOMETRY_ROLES=("geometry","reference-reconstruction","native-surface","solid-depth-construction",
+                "reference-correspondence","native-conditioning","surface-codec","surface-flow")
+
+
+def geometry_corpus_template(profile,tokenizer):
+    """Lower the explicitly enrolled full E03 graph, not the legacy strip.
+    Actual resource/optimizer grants, not an arbitrary demo tensor size, own
+    the architecture. A proposal remains untrained and independently unaccepted.
+    """
+    from .bootstrap_geometry import geometry_template
+    from .contracts import Architecture
+    explicit=profile.get("geometry_corpus_topology")
+    if explicit is None:
+        return None
+    if not isinstance(explicit,dict) or set(explicit)!={"architecture","geometryProfile","originalPreparation"}:
+        raise OwnedFault("invalid_geometry_topology","Exact owned E03 architecture, geometry resources and original preparation are required")
+    spec=Architecture.from_record(explicit["architecture"])
+    if spec.profile!="E03" or spec.vocabulary!=tokenizer.vocabulary:
+        raise OwnedFault("invalid_geometry_topology","Geometry topology and actual byte vocabulary disagree")
+    template=geometry_template(spec,explicit["geometryProfile"],
+        architecture_limits=profile["architecture_limits"],maximum_proposal_bytes=profile["maximum_constructed_input_bytes"])
+    source=template["architecture"]["source"]
+    source["purpose"]="owned-geometry-corpus-acquisition"
+    source["ownedAssets"]={"tokenizer":{"merges":[list(row) for row in tokenizer.merges]}}
+    from .preparation_native import geometry_event_policy,geometry_view_policy,geometry_surface_policy
+    p=source["geometryProfile"]; original=explicit["originalPreparation"]
+    if not isinstance(original,dict) or set(original)!={"maximumNodes","maximumFaces","render"}:
+        raise OwnedFault("invalid_geometry_topology","Original geometry corpus requires exact renderer and source incidence budgets")
+    events=geometry_event_policy({"maximumVertices":p["vertex_capacity"],"maximumFaces":original["maximumFaces"],
+        "maximumNodes":original["maximumNodes"],"tokenCapacity":p["token_capacity"],"jointCapacity":p["joint_capacity"],"briefCapacity":p["context_capacity"]})
+    views=geometry_view_policy({"events":events,"reference":{"height":p["references"]["extent"][0],"width":p["references"]["extent"][1],
+        "views":p["references"]["maximum_views"],"channels":spec.input_channels},
+        "depth":{"height":p["depth_conditioning"]["extent"][0],"width":p["depth_conditioning"]["extent"][1],
+            "views":p["solid_reconstruction"]["maximumSources"]},"render":original["render"]})
+    source["geometryCorpusPreparations"]={"events":events,"views":views,"surface":geometry_surface_policy({"events":events})}
+    return template
+
+
+def geometry_corpus_architecture_program(namespace,plan):
+    """Actual deterministic provider for all eight enrolled E03 roles.
+    It cannot manufacture a signed original, calibrated view, data partition,
+    fitted parameter, qualified artifact, or release approval."""
+    template=plan["geometry_corpus_template"];architecture=template["architecture"];inputs={"op":"input","path":""}
+    envelope=get(inputs,"/objective");objective=get(envelope,"/goals")
+    evidence=map_(get(inputs,"/evidence"),"actual",record(root=get(var("actual"),"/root"),sha256=get(var("actual"),"/sha256"),
+        groups=get(var("actual"),"/groups"),rightsReceipt=get(var("actual"),"/rightsReceipt")))
+    source=merge(const(architecture["source"]),record(namespace=const(namespace),revision=get(inputs,"/revision"),
+        operation=const(plan["operation"]),seed=get(inputs,"/seed"),evidence=evidence,objective=envelope))
+    stages=map_(const(template["stages"]),"stage",merge(var("stage"),record(
+        corpus=at(get(objective,"/corpora"),get(var("stage"),"/entry")))))
+    schedule=record(steps=get(objective,"/steps"),seed=get(objective,"/numericalSeed"),checkpoint_every=get(objective,"/stepsPerCheckpoint",1),
+        learning_rate=get(objective,"/learningRate"),weight_decay=get(objective,"/weightDecay"),gradient_clip=get(objective,"/gradientClip"),
+        maximum_sample_bytes=get(objective,"/maximumSampleBytes"),device=get(objective,"/device"),stages=stages)
+    body=bind([("scope",require(and_(compare("eq",get(objective,"/schema"),const("asterion.e03-native-corpus-objective/1")),
+        compare("eq",length(keys(get(objective,"/corpora"))),const(len(GEOMETRY_ROLES))),
+        *[compare("ne",get(get(objective,"/corpora"),"/"+role,None),const(None)) for role in GEOMETRY_ROLES],
+        compare("gt",length(get(inputs,"/evidence")),const(0))),const(True),"actual-complete-E03-corpus-objective")),
+        ("source",source),("architecture",merge(const(architecture),record(source=var("source"))))],
+        record(architectureProposal=record(architecture=var("architecture"),acquisition=schedule,
+            rationale=const("Full native geometry, surface, depth, reference, material, and conditioned construction curriculum"),
+            uncertainty=const(["No parameters acquired; original supervision and independent output qualification remain required"]),
+            nativeContracts=const(architecture["boundaries"])),derivative=const("E03"),sourceRevision=get(inputs,"/revision"),
+            state=const("unaccepted-owned-architecture"),canonicalWrite=const(False),acquisitionPerformed=const(False),
+            requiredVerification=const(["actual-optimize","reopen-closure","independent-geometry-and-output-evaluation"])))
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body}
+
+
 def architecture_program(namespace, plan, operations):
+    if plan.get("geometry_corpus_template") is not None:
+        return geometry_corpus_architecture_program(namespace,plan)
     if plan.get("artwork_corpus_template") is not None:
         if plan["derivative"] not in ("E01","E02"):
             raise OwnedFault("invalid_derivative","Artwork corpus topology belongs to E01")

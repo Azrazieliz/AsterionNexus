@@ -81,6 +81,24 @@ _GEOMETRY_EVENT_FIELDS=("brief_tokens","tokens","targets","vertices","joints","v
     "material","material_valid","joint","joint_valid","skin_weights","skin_weights_valid")
 
 
+def geometry_corpus_preparation_profiles(plans):
+    """Match the exact full E03 graph shape to its original GLB preparation.
+    No generic E09 observation extent is substituted for geometry curriculum."""
+    for plan in plans:
+        template=plan.get("geometry_corpus_template")
+        if template is None:continue
+        operation=plan["operation"]
+        label=operation.removeprefix("construct/architecture/E03/").removesuffix("/geometry-corpus")
+        parent=next((v for v in plans if v.get("modality")=="geometry" and
+            v.get("kind")=="native-source-observation" and v.get("operation")=="observe/geometry/"+label),None)
+        if parent is None:
+            raise OwnedFault("incomplete_geometry_corpus","Full E03 geometry has no exact original GLB decoder")
+        source=template["architecture"]["source"]
+        policy=source["geometryCorpusPreparations"]
+        descriptor={**parent,"geometry_events":policy["events"],"geometry_views":policy["views"],"geometry_surface":policy["surface"]}
+        yield operation,descriptor,"acquire/prepare/"+parent["operation"]+"/geometry-corpus",source["geometryProfile"]
+
+
 def geometry_event_policy(value):
     required={"maximumVertices","maximumFaces","maximumNodes","tokenCapacity","jointCapacity","briefCapacity"}
     if (not isinstance(value,dict) or set(value)!=required or
@@ -126,6 +144,20 @@ def geometry_view_preparation(operation,source,*,first_window=0,kind="reference"
     recipe=geometry_event_preparation(operation,source,first_window=first_window)
     recipe["selection"]["geometryViewStudy"]={**recipe["selection"].pop("geometryEvents"),"kind":kind}
     recipe["fields"]={key:"/"+key for key in (("reference_images","reference_valid") if kind=="reference" else ("depth_images","depth_valid"))}
+    return recipe
+
+
+def geometry_surface_policy(value):
+    if not isinstance(value,dict) or set(value)!={"events"}:
+        raise OwnedFault("invalid_geometry_preparation","Exact native surface sequence topology required")
+    geometry_event_policy(value["events"])
+    return deepcopy(value)
+
+
+def geometry_surface_preparation(operation,source,*,first_window=0):
+    recipe=geometry_event_preparation(operation,source,first_window=first_window)
+    recipe["selection"]["geometrySurfaceStudy"]=recipe["selection"].pop("geometryEvents")
+    recipe["fields"]={key:"/"+key for key in ("brief_tokens","tokens","targets")}
     return recipe
 
 
@@ -520,19 +552,23 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         has_events=compare("ne",events,const(None))
         views=get(selection,"/geometryViewStudy",None)
         has_views=compare("ne",views,const(None))
+        surface=get(selection,"/geometrySurfaceStudy",None)
+        has_surface=compare("ne",surface,const(None))
         prefix.extend([
             ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
                 const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
             ("scope",require(and_(*[compare("eq",and_(a,z),const(False)) for a,z in
                 ((has_patch,has_motion),(has_patch,has_events),(has_events,has_motion),
-                 (has_views,has_patch),(has_views,has_motion),(has_views,has_events))]),const(True),
+                 (has_views,has_patch),(has_views,has_motion),(has_views,has_events),
+                 (has_surface,has_patch),(has_surface,has_motion),(has_surface,has_events),(has_surface,has_views))]),const(True),
                 "each original geometry operation must have one exact tensor profile at a time")),
         ])
         for found,selection_,key,validation,operator,name in (
                 (has_patch,patch,"geometry_patch",spatial_patch_policy,"geometry.prepare-acquisition-patch","patch"),
                 (has_motion,motion,"spatial_motion",spatial_motion_policy,"geometry.prepare-acquisition-motion","motion"),
                 (has_events,events,"geometry_events",geometry_event_policy,"geometry.prepare-acquisition-events","events"),
-                (has_views,views,"geometry_views",geometry_view_policy,"geometry.prepare-acquisition-views","views")):
+                (has_views,views,"geometry_views",geometry_view_policy,"geometry.prepare-acquisition-views","views"),
+                (has_surface,surface,"geometry_surface",geometry_surface_policy,"geometry.prepare-acquisition-surface","surface")):
             if plan.get(key) is not None:
                 prefix.append((name,branch(found,{"op":operator,"decoded":var("decoded"),
                     "selection":selection_,"policy":const(validation(plan[key]))},const(None))))
@@ -540,7 +576,7 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 prefix.append(("without_"+name,require(compare("eq",found,const(False)),const(True),
                     "requested observation requires the actual signed bounded "+name+" preparation")))
                 prefix.append((name,const(None)))
-        chosen=branch(has_views,var("views"),branch(has_events,var("events"),branch(has_patch,var("patch"),var("motion"))))
+        chosen=branch(has_surface,var("surface"),branch(has_views,var("views"),branch(has_events,var("events"),branch(has_patch,var("patch"),var("motion")))))
         prefix.append(("compactSpatial",chosen))
         compact=compare("ne",var("compactSpatial"),const(None))
         fields=branch(compact,get(var("compactSpatial"),"/fields"),record(native=var("decoded")))

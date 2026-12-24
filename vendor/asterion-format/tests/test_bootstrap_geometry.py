@@ -186,3 +186,33 @@ class GeometryBootstrapTest(TestCase):
         for media, fields in (([png], {'media': {}}), ([png, png], {}), ([b'not an image'], {})):
             with self.assertRaises(OwnedFault):
                 page(media, fields)
+
+
+class GeometryCorpusTopologyTest(TestCase):
+    def test_explicit_corpus_graph_carries_all_actual_roles_and_original_preparations(self):
+        from asterion.owned.synthesis_native import geometry_corpus_template, geometry_corpus_architecture_program, GEOMETRY_ROLES
+        from asterion.owned.preparation_native import geometry_corpus_preparation_profiles, source_program
+        from asterion.owned.tokenization import ByteTokenizer
+        spec,resources,_,_=selected()
+        resources.update(token_capacity=2048,vertex_capacity=32,joint_capacity=8,context_capacity=32,
+                         construction={"nodes":8,"label_tokens":32})
+        limits={"maximum_nodes":8192,"maximum_parameters":8192,
+                "maximum_tensor_elements":8<<20,"maximum_total_elements":128<<20}
+        context={"architecture_limits":limits,"maximum_constructed_input_bytes":32<<20,
+            "geometry_corpus_topology":{"architecture":spec.record(),"geometryProfile":resources,
+                "originalPreparation":{"maximumNodes":1024,"maximumFaces":128,
+                    "render":{"resourceBytes":1<<27,"decodedBytes":1<<28}}}}
+        template=geometry_corpus_template(context,ByteTokenizer([]))
+        self.assertEqual(set(template["architecture"]["programs"]),set(GEOMETRY_ROLES))
+        self.assertEqual(template["architecture"]["programs"]["geometry"]["inputs"]["tokens"]["shape"],[1,2048])
+        operation="construct/architecture/E03/main/geometry-corpus"
+        plan={"operation":operation,"geometry_corpus_template":template}
+        self.assertEqual(geometry_corpus_architecture_program("owner",plan)["schema"],"asterion.program/1")
+        parent={"kind":"native-source-observation","modality":"geometry","operation":"observe/geometry/main",
+                "maximum_source_bytes":1<<20,"entries":{"decode":"glb"}}
+        _,descriptor,name,_=list(geometry_corpus_preparation_profiles([plan,parent]))[0]
+        self.assertTrue(name.endswith("/geometry-corpus"))
+        self.assertEqual(descriptor["geometry_events"]["tokenCapacity"],2048)
+        text=json.dumps(source_program("owner",descriptor,{"glb":"owner:actual-glb"}))
+        for operation in ("geometry.prepare-acquisition-events","geometry.prepare-acquisition-views","geometry.prepare-acquisition-surface"):
+            self.assertIn(operation,text)

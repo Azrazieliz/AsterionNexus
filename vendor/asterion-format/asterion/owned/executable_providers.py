@@ -2532,7 +2532,7 @@ class ExecutableNativeConstructor:
                             observation_plan["video_source_limits"]={name:selected["decode_limits"][name]
                                 for name in ("maximumFrames","maximumPixels","maximumFramePixels","maximumMetadataBytes","maximumEncodedFrameBytes")}
                     elif modality=="geometry":
-                        from .preparation_native import spatial_patch_policy,spatial_motion_policy,geometry_event_policy,geometry_view_policy
+                        from .preparation_native import spatial_patch_policy,spatial_motion_policy,geometry_event_policy,geometry_view_policy,geometry_surface_policy
                         if "geometry_patch" in selected:
                             observation_plan["geometry_patch"]=spatial_patch_policy(selected["geometry_patch"])
                         if "spatial_motion" in selected:
@@ -2541,6 +2541,8 @@ class ExecutableNativeConstructor:
                             observation_plan["geometry_events"]=geometry_event_policy(selected["geometry_events"])
                         if "geometry_views" in selected:
                             observation_plan["geometry_views"]=geometry_view_policy(selected["geometry_views"])
+                        if "geometry_surface" in selected:
+                            observation_plan["geometry_surface"]=geometry_surface_policy(selected["geometry_surface"])
                         construction_profile=selected["construction_profile"]
                         nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]
                         observation_plan.update(construction_profile=construction_profile,decoder_context_capacity=context_capacity+nodes)
@@ -2693,6 +2695,16 @@ class ExecutableNativeConstructor:
                                 "entries":{},"mode":"deterministic","input_defaults":{"deterministic":True},
                                 "architecture_limits":profile["architecture_limits"],"artwork_corpus_template":artwork_template,
                                 "contract":contract(artwork_operation,["evidence","objective","seed","revision","deterministic"],
+                                    ["architectureProposal","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed","requiredVerification"],nullable=("deterministic",))})
+                    if derivative=="E03":
+                        from .synthesis_native import geometry_corpus_template
+                        geometry_template=geometry_corpus_template(profile,tokenizer)
+                        if geometry_template is not None:
+                            geometry_operation=architecture_operation+"/geometry-corpus"
+                            plans.append({**plan,"operation":geometry_operation,"kind":"native-architecture-synthesis","derivative":"E03",
+                                "entries":{},"mode":"deterministic","input_defaults":{"deterministic":True},
+                                "architecture_limits":profile["architecture_limits"],"geometry_corpus_template":geometry_template,
+                                "contract":contract(geometry_operation,["evidence","objective","seed","revision","deterministic"],
                                     ["architectureProposal","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed","requiredVerification"],nullable=("deterministic",))})
                     name = prefix + derivative + "-neutral-construction"
                     decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)

@@ -1,0 +1,170 @@
+//! Native surface-sequence targets derived from a genuine original GLB.
+//! These are local rest-surface studies, not new authored rig/physical claims.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use std::sync::atomic::AtomicBool;
+
+fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual source surface field".into())}
+fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or("E_TYPE: signed surface extent")?)?)}
+fn n(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_NUMERIC: original surface value".into())}
+fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: original source face index")?)?)}
+fn sub(a:[f64;3],z:[f64;3])->[f64;3]{std::array::from_fn(|i|a[i]-z[i])}
+fn d(a:[f64;3])->f64{a[0].hypot(a[1]).hypot(a[2])}
+fn cross(a:[f64;3],z:[f64;3])->[f64;3]{[a[1]*z[2]-a[2]*z[1],a[2]*z[0]-a[0]*z[2],a[0]*z[1]-a[1]*z[0]]}
+fn tensor(shape:&[usize],values:Vec<i64>)->Value{json!({"shape":shape,"dtype":"int64","values":values})}
+fn collect<const W:usize>(v:&[Value],count:usize)->Result<Vec<[f64;W]>>{
+    if v.len()<count.checked_mul(W).ok_or("E_LIMIT: actual surface rows")?{return Err("E_SHAPE: actual complete surface field".into());}
+    v.chunks_exact(W).take(count).map(|row|{
+        let mut a=[0.;W];for (i,value) in row.iter().enumerate(){a[i]=n(value)?;}Ok(a)
+    }).collect()
+}
+fn from_field<'a>(patch:&'a Value,name:&str)->Result<&'a Vec<Value>>{rows(&patch["fields"][name]["values"])}
+fn count_mask(patch:&Value,name:&str)->Result<usize>{Ok(from_field(patch,name)?.iter().filter(|v|v.as_f64()==Some(1.)).count())}
+fn connected(vertices:usize,faces:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<(usize,Option<usize>,Option<usize>)>{
+    let mut edges=BTreeMap::<(usize,usize),Vec<bool>>::new();
+    let mut graph=vec![BTreeSet::<usize>::new();vertices];
+    for &[a,z,q] in faces{
+        b.charge(12,c)?;
+        for (x,y) in [(a,z),(z,q),(q,a)]{
+            if x==y||x>=vertices||y>=vertices{return Err("E_TOPOLOGY: actual distinct face incidence".into());}
+            graph[x].insert(y);graph[y].insert(x);edges.entry((x.min(y),x.max(y))).or_default().push(x<y);
+        }
+    }
+    let visit=|g:&[BTreeSet<usize>],active:&BTreeSet<usize>,b:&mut Budget,c:&AtomicBool|->Result<usize>{
+        let mut seen=BTreeSet::new();let mut count=0;
+        for &root in active{if seen.contains(&root){continue;}count+=1;let mut stack=vec![root];while let Some(v)=stack.pop(){
+            b.charge(1,c)?;if seen.insert(v){for &other in &g[v]{if !seen.contains(&other){stack.push(other);}}}
+        }}Ok(count)
+    };
+    let active=(0..vertices).collect::<BTreeSet<_>>();
+    let components=visit(&graph,&active,b,c)?;
+    let mut boundary=BTreeSet::new();let mut boundary_graph=vec![BTreeSet::new();vertices];
+    let mut manifold_oriented=true;
+    for (&(x,y),directions) in &edges{
+        b.charge(4,c)?;
+        if directions.len()==1{boundary.insert(x);boundary.insert(y);boundary_graph[x].insert(y);boundary_graph[y].insert(x);}
+        else if directions.len()!=2||directions[0]==directions[1]{manifold_oriented=false;}
+    }
+    // A vertex incident to multiple disconnected face fans is a
+    // nonmanifold pinch even when every edge has at most two faces.
+    let mut links=vec![BTreeMap::<usize,BTreeSet<usize>>::new();vertices];
+    for &[a,z,q] in faces{for (x,y,v) in [(a,z,q),(z,q,a),(q,a,z)]{
+        links[x].entry(y).or_default().insert(v);links[x].entry(v).or_default().insert(y);
+    }}
+    for link in &links{
+        let Some((&root,_))=link.first_key_value() else{manifold_oriented=false;continue};
+        let mut seen=BTreeSet::new();let mut stack=vec![root];
+        while let Some(v)=stack.pop(){b.charge(1,c)?;if seen.insert(v){for &next in &link[&v]{if !seen.contains(&next){stack.push(next);}}}}
+        if seen.len()!=link.len()||link.values().any(|r|r.len()>2){manifold_oriented=false;}
+    }
+    let loops=if manifold_oriented&&boundary.iter().all(|i|boundary_graph[*i].len()==2){
+        Some(visit(&boundary_graph,&boundary,b,c)?)
+    }else{None};
+    let chi=vertices as i128-edges.len() as i128+faces.len() as i128;
+    let genus=loops.and_then(|loops|{let v=2*components as i128-loops as i128-chi;
+        if v>=0&&v%2==0{usize::try_from(v/2).ok()}else{None}});
+    Ok((components,loops,genus))
+}
+
+pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let events=&policy["events"];let t=cap(events,"tokenCapacity")?;let brief=cap(events,"briefCapacity")?;
+        let patch_policy=crate::owned_spatial_corpus_events::patch_policy(events)?;
+        // Native surface JSON has a different byte-token budget from event
+        // tokens. Conservative per-face accounting is based on actual f64 JSON
+        // width; the exact serialization is checked below, never truncated.
+        let max_faces=(t.saturating_sub(1024)/900).max(1);
+        let mut patch_policy=patch_policy;patch_policy["maximumFaces"]=json!(cap(&patch_policy,"maximumFaces")?.min(max_faces));
+        let patch=crate::owned_spatial_corpus_patch::extract(decoded,selection,&patch_policy,b,c)?;
+        let vertices=count_mask(&patch,"positionValid")?;let faces=count_mask(&patch,"faceValid")?;
+        // A rigged original's bind accessor is not world coordinates or a
+        // recovered posed surface. Its event/rig observations are separate.
+        if patch["source"]["frame"]!="original-active-world-metres"{return Err("E_EVIDENCE: original static world-surface label not established; use original rig event curriculum".into());}
+        if count_mask(&patch,"texcoordValid")?!=vertices{return Err("E_EVIDENCE: original UV observation missing; do not invent a trained texture chart".into());}
+        b.reserve((vertices as u64).checked_mul(512).and_then(|n|n.checked_add((faces as u64).checked_mul(1024)?))
+            .and_then(|n|n.checked_add((t as u64).checked_mul(128)?)).ok_or("E_LIMIT: actual surface teaching workspace")?)?;
+        let positions=collect::<3>(from_field(&patch,"positions")?,vertices)?;
+        let uv=collect::<2>(from_field(&patch,"texcoords")?,vertices)?;
+        let flat=from_field(&patch,"topology")?;
+        let mut triangles=Vec::new();let mut edge_lengths=Vec::new();
+        let mut generated=vec![[0.;3];vertices];
+        for row in flat.chunks_exact(3).take(faces){
+            b.charge(24,c)?;let ids=[index(&row[0])?,index(&row[1])?,index(&row[2])?];
+            if ids.iter().any(|x|*x>=vertices){return Err("E_INTEGRITY: original face target".into());}
+            let [a,z,q]=ids.map(|i|positions[i]);let normal=cross(sub(z,a),sub(q,a));
+            for i in ids{for k in 0..3{generated[i][k]+=normal[k];}}
+            for (x,y) in [(a,z),(z,q),(q,a)]{edge_lengths.push(d(sub(x,y)));}
+            triangles.push(ids);
+        }
+        let mut normals=collect::<3>(from_field(&patch,"normals")?,vertices)?;
+        let validity=from_field(&patch,"normalValid")?;let mut derived=0usize;
+        for (i,row) in normals.iter_mut().enumerate(){
+            if validity[i].as_f64()!=Some(1.){
+                let norm=d(generated[i]);if !norm.is_finite()||norm<=0.{return Err("E_EVIDENCE: selected geometry normal unresolved".into());}
+                *row=generated[i].map(|v|v/norm);derived+=1;
+            }
+        }
+        let (components,boundary,genus)=connected(vertices,&triangles,b,c)?;
+        edge_lengths.sort_by(f64::total_cmp);
+        let edge=*edge_lengths.get(edge_lengths.len()/2).filter(|v|v.is_finite()&&**v>0.).ok_or("E_EVIDENCE: actual source edge length")?;
+        let material_index=patch["source"]["observedSourceMaterial"].as_u64();
+        let mat=material_index.and_then(|i|decoded["document"]["materials"].get(i as usize)).cloned().unwrap_or(json!({}));
+        let p=&mat["pbrMetallicRoughness"];
+        let color=if p["baseColorFactor"].is_null(){json!([1.,1.,1.,1.])}else{p["baseColorFactor"].clone()};
+        let metallic=if p["metallicFactor"].is_null(){1.}else{n(&p["metallicFactor"])?};
+        let roughness=if p["roughnessFactor"].is_null(){1.}else{n(&p["roughnessFactor"])?};
+        // "c" and "m" are local IDs, not semantic labels. Source identity
+        // and face ordinals remain explicitly bound outside the model target.
+        let mut material=json!({"id":"m","base_color":color,"metallic":metallic,"roughness":roughness,"native_controls":[0.,0.,0.,0.,0.,0.]});
+        if let Some(value)=mat.get("doubleSided"){material["doubleSided"]=value.clone();}
+        if let Some(value)=mat.get("emissiveFactor"){material["emissive"]=value.clone();}
+        let target=json!({"lengthUnit":"m","frame":"world","matrixConvention":"row-major","componentCoordinates":"bind-world","skinConvention":"world-joint-times-inverse-bind",
+            "components":[{"id":"c","vertices":positions,"triangles":triangles,"normals":normals,"uv":uv,"material":0,"weights":[],"joint_indices":[]}],
+            "materials":[material],"joints":[],"inverse_bind_matrices":[],
+            "surfaceConstruction":{"components":[{"component":"c","faceLabels":(0..faces).map(|i|format!("f{i}")).collect::<Vec<_>>(),
+                "protectedVertices":[],"featureEdges":[],"targetEdgeLength":edge,"connectedComponents":components,"boundaryLoops":boundary,"genusSum":genus,"uvMode":"preserve"}]},
+            "solidReconstruction":null});
+        let wire=serde_json::to_string(&target)?;
+        if wire.len().checked_add(1).is_none_or(|x|x>t){return Err("E_LIMIT: exact original native surface JSON exceeds the signed sequence capacity; enlarge actual topology or use finer complete windows".into());}
+        let mut tokens=vec![0;t];let mut targets=vec![-100;t];tokens[0]=1;
+        for (i,v) in wire.as_bytes().iter().enumerate(){targets[i]=8+*v as i64;tokens[i+1]=8+*v as i64;}
+        targets[wire.len()]=2;
+        let mut brief_tokens=vec![0;brief];brief_tokens[0]=1;
+        let source_node=index(&patch["source"]["node"])?;
+        let label=decoded["nodes"][source_node]["name"].as_str().unwrap_or("");
+        let mut at=1;
+        for ch in label.chars(){let mut utf=[0;4];let bytes=ch.encode_utf8(&mut utf).as_bytes();if at+bytes.len()>=brief{break;}
+            for v in bytes{brief_tokens[at]=8+*v as i64;at+=1;}}
+        brief_tokens[at]=2;
+        Ok(json!({"fields":{"brief_tokens":tensor(&[1,brief],brief_tokens),"tokens":tensor(&[1,t],tokens),"targets":tensor(&[1,t],targets)},
+            "source":{"schema":"asterion.e03-original-native-surface-sequence/1","originalSha256":decoded["sourceSha256"],"patch":patch["source"],
+                "localSurfaceStudy":true,"surfaceJson":target,"actualAuthoredUVs":true,"derivedNormalCount":derived,
+                "neutralNativeControlsUnobserved":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}}))
+    }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn complete_original_surface_teacher_preserves_uv_and_open_topology(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let source=json!({"sourceSha256":"a".repeat(64),"document":{"scene":0,"scenes":[{"nodes":[0]}]},
+            "nodes":[{"index":0,"name":"panel","matrixLayout":"column-major","mesh":0,"children":[],"matrix":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[1.,2.,3.,1.]]}],
+            "parts":[{"mesh":0,"primitive":0,"mode":"Triangles","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"indices":[0,1,2],
+                "uv":[[0.,0.],[1.,0.],[0.,1.]],"morphTargets":[]}]});
+        let policy=json!({"events":{"maximumVertices":3,"maximumFaces":2,"maximumNodes":16,"tokenCapacity":4096,"jointCapacity":4,"briefCapacity":32}});
+        let actual=prepare(&source,&json!({"schema":"asterion.original-spatial-patch-auto/1","window":0}),&policy,&mut b,&c).unwrap();
+        let target=&actual["source"]["surfaceJson"];
+        assert_eq!(target["components"][0]["vertices"],json!([[1.,2.,3.],[2.,2.,3.],[1.,3.,3.]]));
+        assert_eq!(target["components"][0]["uv"],json!([[0.,0.],[1.,0.],[0.,1.]]));
+        assert_eq!(target["surfaceConstruction"]["components"][0]["connectedComponents"],1);
+        assert_eq!(target["surfaceConstruction"]["components"][0]["boundaryLoops"],1);
+        assert_eq!(target["surfaceConstruction"]["components"][0]["genusSum"],0);
+        let bytes=actual["fields"]["targets"]["values"].as_array().unwrap().iter().take_while(|v|v.as_i64()!=Some(2)).map(|v|u8::try_from(v.as_i64().unwrap()-8).unwrap()).collect::<Vec<_>>();
+        let recovered:Value=serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(recovered,*target);
+        assert_eq!(actual["source"]["derivedNormalCount"],3);
+        assert_eq!(actual["source"]["independentEvaluation"],false);
+    }
+}
