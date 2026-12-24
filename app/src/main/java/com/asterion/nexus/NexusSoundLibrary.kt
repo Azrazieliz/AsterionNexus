@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
+import android.util.AtomicFile
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -22,6 +23,65 @@ internal object NexusSoundLibrary{
     private const val KIND="nexus-sound"
     data class Delivered(val item:NexusRegistry.Item,val cloudQueued:Boolean)
     private fun identity(saved:NexusIntegratedResults.Saved)="sound/1/"+saved.locator+"/"+saved.sha
+    internal data class Pending(val id:String,val sha:String){
+        init{require(NexusCorpusProtocol.uuid.matches(id)&&NexusCorpusProtocol.sha.matches(sha))}
+        fun wire()=JSONObject().put("schema","nexus.sound-library-pending/1").put("id",id).put("sha",sha)
+    }
+    private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-sound-library-pending").also{
+        require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
+    }
+    private fun pendingFile(c:Context,id:String):AtomicFile{
+        require(NexusCorpusProtocol.uuid.matches(id))
+        val f=File(root(c),"$id.json");require(f.canonicalFile==f)
+        return AtomicFile(f)
+    }
+    internal fun pendingFromReceipt(row:JSONObject):Pending?{
+        if(row.optString("profile")!="E05"||row.optString("schema")!="nexus.generated-content/1")return null
+        val native=row.optJSONObject("nativeResult")?:return null
+        if(native.optString("schema")!="nexus.sound-arrangement/3"||native.has("measuredProduction"))return null
+        val files=row.getJSONArray("files");require(files.length()==1)
+        val f=files.getJSONObject(0)
+        require(f.getString("file")=="output-0.wav"&&f.getString("mime")=="audio/wav"&&f.getLong("bytes")>0&&
+            native.getString("waveSha256")==f.getString("sha256")&&native.getString("revision")==row.getString("revision")&&
+            native.getString("executable")==row.getString("executableSha256")&&native.optString("productionProject")==row.optString("project"))
+        return Pending(row.getString("id"),f.getString("sha256"))
+    }
+    /** The sealed receipt establishes eligibility. Write the small pending
+     * delivery marker BEFORE moving that result into its visible directory;
+     * interruption after the rename cannot lose the Library obligation. */
+    @Synchronized fun markPending(c:Context,row:JSONObject){
+        pendingFromReceipt(row)?.let{remember(c,it)}
+    }
+    private fun remember(c:Context,value:Pending){
+        val journal=pendingFile(c,value.id)
+        val stream=journal.startWrite()
+        try{stream.write(NexusCorpusProtocol.utf8(value.wire().toString()));journal.finishWrite(stream)}
+        catch(e:Exception){journal.failWrite(stream);throw e}
+    }
+    private fun read(c:Context,id:String):Pending{
+        val value=pendingFile(c,id).openRead().use{stream->
+            val bytes=stream.readBytes();require(bytes.size in 1..4096);JSONObject(String(bytes,Charsets.UTF_8))
+        }
+        require(value.getString("schema")=="nexus.sound-library-pending/1"&&value.getString("id")==id)
+        return Pending(id,value.getString("sha"))
+    }
+    private fun committed(c:Context,p:Pending):NexusIntegratedResults.Saved{
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+            .appendPath("E05").appendPath(p.id).appendPath("output-0.wav").build()
+        return NexusIntegratedResults.resolve(c,uri).first.also{require(it.sha==p.sha)}
+    }
+    /** Startup checks only unresolved delivery markers, never enumerates the
+     * owner Library or renders anything. The ordinary result recovery has
+     * already restored sealed pending result directories. */
+    fun recover(c:Context){
+        for(f in root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")||it.name.endsWith(".json.bak")}){
+            val id=f.name.removeSuffix(".bak").removeSuffix(".json")
+            runCatching{
+                val p=read(c,id)
+                enqueue(c,committed(c,p))
+            }
+        }
+    }
     private fun original(c:Context,saved:NexusIntegratedResults.Saved):Pair<File,JSONObject>{
         require(saved.profile=="E05"&&saved.mime=="audio/wav"&&saved.file=="output-0.wav")
         val (exact,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved))
@@ -57,9 +117,23 @@ internal object NexusSoundLibrary{
         }
         require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime==saved.mime&&registry.verifyOriginal(item))
         signal.throwIfCanceled()
-        return Delivered(item,runCatching{NexusCloudPublication.enqueueIfConnected(c,item)}.getOrDefault(false))
+        val queued=runCatching{NexusCloudPublication.enqueueIfConnected(c,item)}.getOrDefault(false)
+        // The normal Library file is durable before retiring this obligation.
+        pendingFile(c,saved.id).delete()
+        return Delivered(item,queued)
     }
-    fun enqueue(c:Context,saved:NexusIntegratedResults.Saved){
+    @Synchronized fun enqueue(c:Context,saved:NexusIntegratedResults.Saved){
+        original(c,saved)
+        val registry=NexusRegistry(c)
+        val existing=registry.findSourceIdentity(KIND,"device",identity(saved))
+        if(existing!=null&&existing.sha256==saved.sha&&existing.length==saved.bytes&&registry.verifyOriginal(existing)){
+            pendingFile(c,saved.id).delete()
+            return
+        }
+        remember(c,Pending(saved.id,saved.sha))
+        schedule(c,saved)
+    }
+    private fun schedule(c:Context,saved:NexusIntegratedResults.Saved){
         require(saved.profile=="E05"&&saved.mime=="audio/wav")
         val work=OneTimeWorkRequestBuilder<NexusSoundLibraryWorker>().setInputData(
             workDataOf("id" to saved.id,"file" to saved.file,"sha" to saved.sha))

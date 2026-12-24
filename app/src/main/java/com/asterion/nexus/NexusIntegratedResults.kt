@@ -91,12 +91,13 @@ internal object NexusIntegratedResults {
     }
     // Only a sealed transaction can survive interrupted publication. A receipt
     // must not be visible to startup recovery while it is still being written.
-    private fun publish(c:Context,dir:File,id:String,bytes:ByteArray){
+    private fun publish(c:Context,dir:File,id:String,bytes:ByteArray,beforeRename:()->Unit={}){
         room(dir,0)
         val pending=File(dir,"receipt.pending")
         pending.outputStream().use{it.write(bytes);it.fd.sync()}
         check(pending.renameTo(File(dir,"receipt.json")))
         sync(dir)
+        beforeRename()
         val published=File(root(c),id)
         check(dir.renameTo(published))
         sync(root(c))
@@ -962,7 +963,7 @@ internal object NexusIntegratedResults {
             .put("nativeResult",record).put("qualityAccepted",false).put("knowledgeFile",false)
         val bytes=p.utf8(receipt.toString())
         require(bytes.size<=8*1024*1024)
-        publish(c,dir,id,bytes)
+        publish(c,dir,id,bytes){if(pin.profile=="E05")NexusSoundLibrary.markPending(c,receipt)}
     }
 
     private fun retainOrderedStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,record:JSONObject,
@@ -1224,6 +1225,7 @@ internal object NexusIntegratedResults {
                 if(retained!=null)require(p.integer(retained,"written",1,maximum)==maximum-left)
                 sync(directory)
                 beforePublish();signal?.throwIfCanceled()
+                if(row.optString("profile")=="E05")NexusSoundLibrary.markPending(c,row)
                 val target=File(base,id)
                 require(!target.exists()&&directory.renameTo(target));sync(base)
                 NexusResultIndex.published(c){receiptRows(target).map(NexusResultIndex::media)}
