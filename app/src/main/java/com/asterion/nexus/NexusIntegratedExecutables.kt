@@ -22,7 +22,8 @@ internal object NexusIntegratedExecutables {
     data class Status(val profile: String, val identity: String, val phase: Phase,
                       val revision: String? = null, val detail: String = "")
     data class Revision(val binding: NexusPrivateReviewSource.Binding,
-                        val admission: NexusNativeTaskOptions.Admission, val manifest: String, val candidate:Boolean=false)
+                        val admission: NexusNativeTaskOptions.Admission, val manifest: String, val candidate:Boolean=false,
+                        val creatorArtworkAdmission:JSONObject?=null)
     private val p = NexusCorpusProtocol
     private fun signedControl(file:File)=file.name.endsWith(".comparison.json")||file.name.endsWith(".competence.json")||
         file.name.endsWith(".diagnosis.json")||file.name.endsWith(".outcome.json")
@@ -457,9 +458,13 @@ internal object NexusIntegratedExecutables {
             p.sha.matches(row.getString("manifestChunk")))
         val pin = binding(row)
         NexusPrivateReviewSource.validate(pin)
+        val publication=row.optString("creatorArtworkAdmission").takeIf{it.isNotBlank()}?.let{expected->
+            val proof=checkNotNull(NexusPhoneReview.load(AtomicFile(File(directory,"$sha.creator-artwork.signed"))))
+            require(p.digest(proof)==expected);NexusE09ArtworkAdmission.requirePublication(proof,pin);proof
+        }
         return Revision(pin, attenuate(NexusNativeTaskOptions.parse(row.getJSONObject("opening").toString()),snapshot),
             row.getString("manifestChunk"),row.optString("evaluationState")=="pending-independent-comparison"&&
-                snapshot.getJSONArray("revisions").let{list->(0 until list.length()).none{list.getString(it)==sha}})
+                snapshot.getJSONArray("revisions").let{list->(0 until list.length()).none{list.getString(it)==sha}},publication)
     }
     fun file(c: Context, pin: NexusPrivateReviewSource.Binding): File {
         require(pin.kind == "integrated" && pin.key == pin.sha && pin.profile in profiles)
@@ -574,7 +579,11 @@ internal object NexusIntegratedExecutables {
                     selected.admission.maximumStoreBytes)==selected.manifest)
                 require(JSONObject(native.request("{\"method\":\"derivativeValidate\"}"))
                     .getString("state") == "structurally-admissible")
-                NexusInitialRoutes.read(JSONObject().put("profile", pin.profile).put("namespace", pin.namespace)
+                val creatorArtwork=selected.creatorArtworkAdmission
+                if(creatorArtwork!=null){
+                    NexusE09ArtworkAdmission.requirePublication(creatorArtwork,pin)
+                    require(NexusE09ArtworkAdmission.inspect(native,pin,selected.manifest)==creatorArtwork.getString("routeDigest"))
+                }else NexusInitialRoutes.read(JSONObject().put("profile", pin.profile).put("namespace", pin.namespace)
                     .put("revision", pin.revision).put("manifestChunk", selected.manifest), native::request)
                 val metadata=JSONObject(native.request(JSONObject().put("method","nativeQuery")
                     .put("operation","manifestMetadata").put("namespace",pin.namespace).put("revision",pin.revision)
@@ -587,7 +596,7 @@ internal object NexusIntegratedExecutables {
                 val payload=rows.getJSONObject(0).getJSONObject("payload")
                 val operation=NexusJointActivation.operation(pin.profile)
                 require(payload.getJSONObject("operations").has(operation)&&
-                    payload.getJSONObject("content").getJSONArray("executable.production").length()==1){
+                    (creatorArtwork!=null||payload.getJSONObject("content").getJSONArray("executable.production").length()==1)){
                     "The learned state has no operational production workspace"
                 }
                 signal.throwIfCanceled()
@@ -941,9 +950,10 @@ internal object NexusIntegratedExecutables {
      * from an incomplete transaction are never selected by directory ordering. */
     fun install(c: Context, profile: String, source: File, granted: NexusNativeTaskOptions.Admission,
                 signal: CancellationSignal, candidateBaseline:String? = null, evidence:JSONObject?=null, journal:JSONObject?=null,
-                prepared:JSONObject?=null): Revision = locked(c, profile) { directory ->
+                prepared:JSONObject?=null,creatorArtwork:JSONObject?=null): Revision = locked(c, profile) { directory ->
         val identity = state(directory, profile)
         val opening=attenuate(granted,identity)
+        if(creatorArtwork!=null)require(profile=="E01"&&candidateBaseline==null&&evidence==null&&journal==null&&prepared==null)
         require(source.isFile && source.length() in 1..opening.maximumStoreBytes)
         if(prepared!=null){
             // External imports must retain the independent copy below. Only
@@ -1033,7 +1043,8 @@ internal object NexusIntegratedExecutables {
             row.put("imageEvidence",evidence)
         }
         if(journal!=null)row.put("journal",p.copy(journal).apply{remove("visualScope")})
-        val selected = Revision(binding(row), opening, row.getString("manifestChunk"))
+        creatorArtwork?.let{proof->NexusE09ArtworkAdmission.requirePublication(proof,binding(row));row.put("creatorArtworkAdmission",p.digest(proof))}
+        val selected = Revision(binding(row), opening, row.getString("manifestChunk"),creatorArtworkAdmission=creatorArtwork)
         inspect(c, checkedFile, selected, signal)
         val revisions = identity.getJSONArray("revisions")
         if(prepared!=null&&candidateBaseline==null)require(revisions.length()==0){"Initial baseline changed during preparation"}
@@ -1074,6 +1085,11 @@ internal object NexusIntegratedExecutables {
             require((0 until trials.length()).none{trials.getString(it)==sha}){"A trial is not a recovery baseline"}
         }
         if(identity.has("activation"))require(index!=null){"Restore a previously accepted edition first"}
+        creatorArtwork?.let{proof->
+            val witness=AtomicFile(File(directory,"$sha.creator-artwork.signed"))
+            val prior=NexusPhoneReview.load(witness)
+            if(prior==null)NexusPhoneReview.save(witness,proof)else require(p.same(prior,proof))
+        }
         if(index!=null){
             val old=read(File(directory,"$sha.json"))
             for(key in listOf("journal","imageEvidence","baselineSha256","embeddedLearningOrigin","learningRecoveryAvailability"))

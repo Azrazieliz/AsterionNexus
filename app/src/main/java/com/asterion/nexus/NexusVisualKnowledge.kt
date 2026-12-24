@@ -158,6 +158,13 @@ internal object NexusVisualKnowledge {
     fun <T> read(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,block:(NativePackage)->T):T=
         readGranted(c,pin,signal,null,block=block)
 
+    fun <T> readArtwork(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                       privateReview:NexusArtworkPrivateReview.Opening?,block:(NativePackage)->T):T{
+        if(privateReview==null)return read(c,pin,signal,block)
+        require(pin.profile=="E01"&&privateReview.pin==pin)
+        return NexusArtworkPrivateReview.read(c,privateReview,signal,block)
+    }
+
     fun <T> comparison(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
                        suite:JSONObject,block:(NativePackage)->T):T=
         readGranted(c,pin,signal,null,suite,block)

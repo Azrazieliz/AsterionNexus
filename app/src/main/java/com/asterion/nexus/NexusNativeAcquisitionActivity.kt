@@ -1090,6 +1090,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                     }){Text("Save "+kind+" in File Creator")}
                                 }
                             }
+                            if(review.profile=="E01"&&g!=null){
+                                Text("Independently reviewed Artwork file. Use it as the ordinary edition when ready.",style=MaterialTheme.typography.bodySmall)
+                                Button(enabled=!busy,onClick={
+                                    run{signal->
+                                        val edition=withContext(Dispatchers.IO){NexusNativeCreator.retainPublishedArtwork(applicationContext,g,review,dependencies,actual,signal)}
+                                        preparationNotice="Reviewed Artwork edition available · "+edition.binding.revision.take(12)
+                                        startActivity(NexusExecutableLearningActivity.production(this@NexusNativeAcquisitionActivity,"E01"))
+                                    }
+                                }){Text("Use independently reviewed Artwork")}
+                            }
                             TextButton(enabled=!busy,onClick={
                                 creatorExportReceipt=actual
                                 creatorExportPicker.launch(review.profile+"-"+actual.getString("revision").take(16)+".asterion")

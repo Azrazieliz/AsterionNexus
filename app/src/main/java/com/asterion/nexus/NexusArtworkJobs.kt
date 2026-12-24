@@ -81,8 +81,9 @@ internal object NexusArtworkJobs {
         return Variation(producer,knowledge,plan(request.getJSONObject("plan")),grid,request.getInt("width"),request.getInt("height"),request.getString("seed"))
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
-                              project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null):String{
-        require(pin.profile=="E01"&&pin.kind=="integrated")
+                              project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null):String{
+        require(pin.profile=="E01"&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
+        privateReview?.let{NexusArtworkPrivateReview.requireSame(c,it,signal)}
         NexusCanvasCapacity.pixels(w,h)
         val knowledge=JSONArray(selected.map{row->
             val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
@@ -94,20 +95,23 @@ internal object NexusArtworkJobs {
         var hasAnalyticFoundation=false
         val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true,preferredArtworkHead=variation?.grid?.artworkHead,
             artworkTarget=if(plan.frameFit=="aspect-native/1")w to h else null,
-            onTextureAvailability={hasTextureCodec=it},onLatticeAvailability={hasSharedLattice=it},onAnalyticAvailability={hasAnalyticFoundation=it})
+            onTextureAvailability={hasTextureCodec=it},onLatticeAvailability={hasSharedLattice=it},onAnalyticAvailability={hasAnalyticFoundation=it},privateReview=privateReview)
         if(variation!=null)require(grid==variation.grid){"The original acquired Artwork head is not currently available"}
         // Request identity excludes mutable progress and must survive restart.
         // A controlled variation pins its original ranking hypothesis too.
         val studiedPlan=if(variation==null)plan.copy(textureCodecAlternative=plan.textureCodecAlternative&&hasTextureCodec,sharedFoundationLattice=plan.sharedFoundationLattice&&hasSharedLattice,analyticFoundation=plan.analyticFoundation&&hasAnalyticFoundation,preference=if(plan.observeLatentPreference)NexusArtworkPreference.snapshot(c,pin.revision,grid.artworkHead)else NexusArtworkPreference.snapshot(c))else plan.copy(preference=variation.plan.preference)
+        val requestedPlan=if(privateReview==null)studiedPlan else studiedPlan.copy(outputFormat=NexusArtworkPlan.Format.PNG)
         val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString())
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
-            .put("plan",studiedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
+            .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
+        privateReview?.let{request.put("privateReviewJob",it.job).put("privateReviewGrant",it.targetGrantPin)}
         val id=p.digest(request);val old=read(c,id)
         if(old!=null&&old.getString("state") in setOf("queued","running","complete"))return id
         val next=JSONObject().put("schema",schema).put("id",id).put("request",request)
             .put("generation",Math.addExact(old?.optLong("generation")?:0L,1L)).put("state","queued")
             .put("message","Artwork queued").put("updated",System.currentTimeMillis())
         old?.optString("result")?.takeIf{it.isNotBlank()}?.let{next.put("result",it)}
+        old?.optString("privateWork")?.takeIf{it.isNotBlank()}?.let{next.put("privateWork",it)}
         write(c,next);schedule(c,next);return id
     }
     @Synchronized fun pause(c:Context,id:String){
@@ -128,10 +132,12 @@ internal object NexusArtworkJobs {
     @Synchronized fun current(c:Context,id:String,generation:Long):JSONObject?=read(c,id)?.takeIf{
         it.getLong("generation")==generation&&it.getString("state") in setOf("queued","running")
     }
-    @Synchronized fun update(c:Context,id:String,generation:Long,state:String,message:String,token:String?=null):Boolean{
+    @Synchronized fun update(c:Context,id:String,generation:Long,state:String,message:String,token:String?=null,privateWork:String?=null):Boolean{
         val row=current(c,id,generation)?:return false
         row.put("state",state).put("message",message.take(300)).put("updated",System.currentTimeMillis())
-        token?.let{row.put("result",it)};write(c,row);return true
+        token?.let{require(!row.getJSONObject("request").has("privateReviewJob"));row.put("result",it)}
+        privateWork?.let{require(row.getJSONObject("request").has("privateReviewJob")&&p.sha.matches(it));row.put("privateWork",it)}
+        write(c,row);return true
     }
     fun result(c:Context,row:JSONObject):NexusIntegratedResults.Saved?{
         val token=row.optString("result").takeIf{it.isNotBlank()}?:return null
@@ -140,6 +146,17 @@ internal object NexusArtworkJobs {
         val pin=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(request.getString("producer")))
         require(saved.producer==pin.sha&&saved.revision==pin.revision&&saved.namespace==pin.namespace&&saved.project.orEmpty()==request.optString("project"))
         return saved
+    }
+    fun privateOpening(c:Context,q:JSONObject,signal:CancellationSignal):NexusArtworkPrivateReview.Opening?{
+        val job=q.optString("privateReviewJob").takeIf{it.isNotBlank()}?:return null
+        val opening=NexusArtworkPrivateReview.open(c,job,signal)
+        require(opening.pin==NexusPrivateReviewSource.parse(c,android.net.Uri.parse(q.getString("producer")))&&opening.targetGrantPin==q.getString("privateReviewGrant"))
+        return opening
+    }
+    fun privateResult(c:Context,row:JSONObject,signal:CancellationSignal):NexusArtworkPrivateReview.Result?{
+        val work=row.optString("privateWork").takeIf{it.isNotBlank()}?:return null
+        val q=row.getJSONObject("request");val opening=checkNotNull(privateOpening(c,q,signal))
+        return NexusArtworkPrivateReview.result(c,opening,work,signal)
     }
     fun recover(c:Context){
         root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}.forEach{f->
@@ -174,6 +191,14 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             setForegroundAsync(foreground(id)).get()
             if(!NexusArtworkJobs.update(c,id,generation,"running","Opening Artwork"))return Result.success()
             val q=initial.getJSONObject("request")
+            val privateReview=NexusArtworkJobs.privateOpening(c,q,signal)
+            if(privateReview!=null){
+                // A sealed private review never enters Library publication.
+                NexusArtworkJobs.privateResult(c,initial,signal)?.let{complete->
+                    NexusArtworkJobs.update(c,id,generation,"complete","Private full-resolution review retained · not published",privateWork=complete.work)
+                    return Result.success()
+                }
+            }
             // Output publication is a separate durable frontier. A paused or
             // interrupted format/export/Library transfer must not rerun five
             // expensive phases once the exact native master was retained.
@@ -184,9 +209,11 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 return Result.success()
             }
             val pin=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(q.getString("producer")))
-            val retained=NexusIntegratedExecutables.retained(c,pin)
-            require(!retained.candidate&&retained.binding==pin){"The exact selected Artwork edition is unavailable"}
-            NexusMeasuredProduction.current(c,pin,null)
+            if(privateReview==null){
+                val retained=NexusIntegratedExecutables.retained(c,pin)
+                require(!retained.candidate&&retained.binding==pin){"The exact selected Artwork edition is unavailable"}
+                NexusMeasuredProduction.current(c,pin,null)
+            }else require(privateReview.pin==pin)
             val refs=q.getJSONArray("knowledge")
             val knowledge=(0 until refs.length()).map{i->
                 signal.throwIfCanceled()
@@ -203,10 +230,13 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val frame=NexusCanvasCapacity.Plan(grid,width,height,false,plan)
             val project=q.optString("project").takeIf{it.isNotBlank()}
             var saved:NexusIntegratedResults.Saved?=null
+            var privateSaved:NexusArtworkPrivateReview.Result?=null
             var last=0L
             NexusIntegratedExecutables.learningLease(c,"E01"){
                 NexusProgressiveCanvas.run(c,pin,"Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
-                    approved=frame,project=project,artwork=plan,onSaved={saved=it}){message->
+                    approved=frame,project=if(privateReview==null)project else null,artwork=plan,
+                    onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
+                    onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null){message->
                     signal.throwIfCanceled()
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(now-last>1000L){
@@ -216,6 +246,11 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 }
             }
             signal.throwIfCanceled()
+            if(privateReview!=null){
+                val complete=checkNotNull(privateSaved)
+                NexusArtworkJobs.update(c,id,generation,"complete","Private full-resolution review retained · not published",privateWork=complete.work)
+                return Result.success()
+            }
             val complete=checkNotNull(saved)
             val token=NexusResultReference.save(c,complete)
             check(NexusArtworkJobs.update(c,id,generation,"running","Native artwork complete · saving to Library",token)){"Artwork paused"}

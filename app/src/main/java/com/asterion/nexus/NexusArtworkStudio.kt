@@ -47,6 +47,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     val running=jobState in setOf("queued","running")
     var status by remember{mutableStateOf("")}
     var output by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    var privateReviewJob by rememberSaveable(project){mutableStateOf<String?>(null)}
+    var privateOutput by remember{mutableStateOf<NexusArtworkPrivateReview.Result?>(null)}
     var automatic by remember{mutableStateOf(NexusArtworkLearning.enabled(app))}
     var options by rememberSaveable{mutableStateOf(false)}
     var width by rememberSaveable{mutableStateOf("1536")}
@@ -84,12 +86,15 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         while(true){
             val row=withContext(Dispatchers.IO){NexusArtworkJobs.read(app,id)}?:break
             jobState=row.getString("state");status=row.optString("message")
-            if(jobState=="complete"){
-                output=withContext(Dispatchers.IO){runCatching{NexusArtworkJobs.result(app,row)}.getOrNull()}
-                break
-            }
-            if(jobState in setOf("paused","blocked")){
-                output=withContext(Dispatchers.IO){runCatching{NexusArtworkJobs.result(app,row)}.getOrNull()}
+            privateReviewJob=row.getJSONObject("request").optString("privateReviewJob").takeIf{it.isNotBlank()}
+            if(jobState=="complete"||jobState in setOf("paused","blocked")){
+                if(privateReviewJob==null){
+                    privateOutput=null;output=withContext(Dispatchers.IO){runCatching{NexusArtworkJobs.result(app,row)}.getOrNull()}
+                }else{
+                    output=null
+                    try{privateOutput=withContext(Dispatchers.IO){NexusArtworkJobs.privateResult(app,row,access)}}
+                    catch(cancel:CancellationException){throw cancel}catch(e:Exception){status=e.message?:"Private review result unavailable"}
+                }
                 break
             }
             delay(700)
@@ -104,19 +109,21 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         if(steps.isNotBlank()&&count==null)return
         val exact=selected.values.toList()
         val chosenVersion=versionId
-        val selectedFormat=NexusArtworkPlan.Format.fromWire(format)
+        val reviewTarget=privateReviewJob
+        val selectedFormat=if(reviewTarget==null)NexusArtworkPlan.Format.fromWire(format)else NexusArtworkPlan.Format.PNG
         if(jobState=="complete"){if(variation==null)seed=UUID.randomUUID().toString();currentJob=null;jobState=""}
         val exactSeed=seed
         val controlled=variation
         val chosenScores=scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDoubleOrNull()?:return}
-        val signal=CancellationSignal();busy=signal;output=null;status="Preparing artwork"
+        val signal=CancellationSignal();busy=signal;output=null;privateOutput=null;status=if(reviewTarget==null)"Preparing artwork" else "Preparing private Artwork review"
         scope.launch{
             try{
                 val result=withContext(Dispatchers.IO){
                     val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat,frameFit=controlled?.plan?.frameFit?:"aspect-native/1",subjectReconciliation=controlled?.plan?.subjectReconciliation?:true,observeLatentPreference=controlled?.plan?.observeLatentPreference?:true,globalContextFusion=controlled?.plan?.globalContextFusion?:true,overlapEvidence=controlled?.plan?.overlapEvidence?:true,textureCodecAlternative=controlled?.plan?.textureCodecAlternative?:true,sharedFoundationLattice=controlled?.plan?.sharedFoundationLattice?:true,analyticFoundation=controlled?.plan?.analyticFoundation?:true)
-                    val pin=controlled?.producer?:NexusOrdinaryVisualEdition.open(app,"E01",signal)
+                    val review=reviewTarget?.let{NexusArtworkPrivateReview.open(app,it,signal)}
+                    val pin=review?.pin?:controlled?.producer?:NexusOrdinaryVisualEdition.open(app,"E01",signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
-                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled)
+                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled,review)
                 }
                 signal.throwIfCanceled()
                 currentJob=result;jobEpoch++;jobState="queued";status="Artwork queued"
@@ -135,7 +142,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     val signal=CancellationSignal();busy=signal
                     scope.launch{
                         try{val original=withContext(Dispatchers.IO){NexusArtworkJobs.variation(app,saved,signal)}
-                            variation=original;seed=original.seed;width=original.width.toString();height=original.height.toString()
+                            privateReviewJob=null;privateOutput=null;variation=original;seed=original.seed;width=original.width.toString();height=original.height.toString()
                             candidates=original.plan.candidates.toString();steps=original.plan.steps?.toString().orEmpty();format=original.plan.outputFormat.wire
                             selected=original.knowledge.associateBy{row->if(row.getString("profile")=="K01")row.getString("namespace") else row.getString("profile")}
                             versionId=original.plan.themeVersion;scoreValues=original.plan.themeScores.mapValues{it.value.toString()}
@@ -174,7 +181,11 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                                     }catch(cancel:CancellationException){signal.cancel();throw cancel}
                                     catch(e:Exception){status=e.message?:"Artwork candidate review unavailable"}
                                     finally{if(busy===signal)busy=null}}
-                                }){Text("Review learned Artwork")}
+                                }){Text("Inspect learned Artwork file")}
+                                TextButton(enabled=idle,onClick={
+                                    privateReviewJob=candidate.job;privateOutput=null;output=null;variation=null
+                                    currentJob=null;jobState="";seed=UUID.randomUUID().toString();status="Choose Knowledge for the private full-resolution review.";view="Create"
+                                }){Text("Generate review artwork")}
                             }
                         }
                     }
@@ -190,6 +201,15 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             }
             if(running||view=="Evolution"&&status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)
             return@Column
+        }
+        if(privateReviewJob!=null){
+            Surface(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surfaceVariant,shape=MaterialTheme.shapes.medium){
+                Column(Modifier.padding(12.dp)){
+                    Text("Private candidate review",style=MaterialTheme.typography.titleMedium)
+                    Text("The same five-pass Artwork pipeline runs the actual learned file. PNGs stay private and are not added to the Library or accepted automatically.",style=MaterialTheme.typography.bodySmall)
+                    TextButton(enabled=idle,onClick={privateReviewJob=null;privateOutput=null;currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("Return to ordinary creation")}
+                }
+            }
         }
         if(variation!=null)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Controlled variation · same acquired model and seed",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
@@ -223,7 +243,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 OutlinedTextField(width,{width=it},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Width")},keyboardOptions=numeric)
                 OutlinedTextField(height,{height=it},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Height")},keyboardOptions=numeric)
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            if(privateReviewJob==null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 for(option in NexusArtworkPlan.Format.entries)FilterChip(selected=format==option.wire,enabled=idle,onClick={format=option.wire},label={Text(option.title)})
             }
             OutlinedTextField(candidates,{candidates=it},Modifier.fillMaxWidth(),singleLine=true,enabled=idle,label={Text("Candidates per pass")},keyboardOptions=numeric)
@@ -241,7 +261,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     label={Text(score.label)},placeholder={Text(score.default.toString())},singleLine=true,enabled=idle,
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
             }
-            Text("Five internal passes. The native PNG master is kept for review; the chosen format is saved to Library.",style=MaterialTheme.typography.bodySmall)
+            Text(if(privateReviewJob==null)"Five internal passes. The native PNG master is kept for review; the chosen format is saved to Library."
+                else "Five internal passes, with exact full-resolution raw and final PNGs retained privately.",style=MaterialTheme.typography.bodySmall)
             TextButton(enabled=idle,onClick={variation=null;seed=UUID.randomUUID().toString();currentJob=null;jobState="";output=null;status="New variation ready"}){Text("New variation")}
         }
         val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(candidates.toInt(),steps.takeIf{it.isNotBlank()}?.toInt(),versionId,scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDouble()});true}.getOrDefault(false)
@@ -251,8 +272,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 scope.launch{withContext(Dispatchers.IO){NexusArtworkJobs.resume(app,id)};jobState="queued";jobEpoch++}
             },modifier=Modifier.fillMaxWidth()){Text("Resume")}
             TextButton(enabled=idle,onClick={variation=null;currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("New artwork")}
-        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(variation!=null)"Create variation" else if(jobState=="complete")"Generate another" else "Run")}
-        TextButton(enabled=idle,onClick={
+        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(privateReviewJob!=null)"Generate private review" else if(variation!=null)"Create variation" else if(jobState=="complete")"Generate another" else "Run")}
+        if(privateReviewJob==null)TextButton(enabled=idle,onClick={
             val signal=CancellationSignal();busy=signal
             scope.launch{
                 try{val original=withContext(Dispatchers.IO){NexusOrdinaryVisualEdition.open(app,"E01",signal)}
@@ -270,6 +291,34 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             }){Text("Pause")}
         }
         if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
+        privateOutput?.let{result->
+            val job=privateReviewJob?:return@let
+            Text("Review · ${result.receipt.getInt("width")} × ${result.receipt.getInt("height")}",style=MaterialTheme.typography.titleMedium)
+            Text("Actual candidate output. Artistic acceptance remains unreviewed.",style=MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                for(raw in listOf(true,false)){
+                    val uri=NexusArtworkPrivateReview.uri(app,job,result,raw)
+                    val label=if(raw)"Raw winner" else "Final artwork"
+                    Column(Modifier.weight(1f)){
+                        Text(label,style=MaterialTheme.typography.labelLarge)
+                        NexusSharedArtworkPreview(uri.toString(),label,Modifier.fillMaxWidth().height(220.dp).clickable(enabled=idle){
+                            activity.startActivity(android.content.Intent(activity,NexusArtworkPrivateReviewImageActivity::class.java).setData(uri))
+                        },ContentScale.Fit,true,null)
+                    }
+                }
+            }
+            var rating by remember(result.work){mutableFloatStateOf(-1f)}
+            LaunchedEffect(result.work){try{rating=withContext(Dispatchers.IO){NexusArtworkPrivateReview.ownerRating(app,result)?.toFloat()?:-1f}}
+                catch(cancel:CancellationException){throw cancel}catch(e:Exception){status=e.message?:"Private review score unavailable"}}
+            Text(if(rating<0)"Owner artistic review: not rated" else "Your rating: ${rating.toInt()}/100",style=MaterialTheme.typography.bodyMedium)
+            Slider(value=if(rating<0)50f else rating,onValueChange={rating=it},valueRange=0f..100f,enabled=idle)
+            OutlinedButton(enabled=idle&&rating>=0,onClick={
+                val score=rating.toInt();val signal=CancellationSignal();busy=signal
+                scope.launch{try{withContext(Dispatchers.IO){NexusArtworkPrivateReview.saveOwnerRating(app,job,result,score,signal)};status="Your artistic review was saved privately."}
+                    catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Private review could not be saved"}
+                    finally{if(busy===signal)busy=null}}
+            }){Text("Save artistic review")}
+        }
         output?.let{result->
             val uri=NexusIntegratedResults.uri(app,result)
             fun open(){

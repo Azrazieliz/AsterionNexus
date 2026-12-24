@@ -423,8 +423,17 @@ internal object NexusProgressiveCanvas {
             selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,permit:String?=null,
             retainedEdit:NexusCanvasOriginal?=null,onSaved:((NexusIntegratedResults.Saved)->Unit)?=null,
             signedTask:JSONObject?=null,checkSignedTask:((NativePackage?)->Unit)?=null,
-            checkSignedConditioning:((JSONArray)->Unit)?=null,artwork:NexusArtworkPlan?=null,progress:(String)->Unit){
+            checkSignedConditioning:((JSONArray)->Unit)?=null,artwork:NexusArtworkPlan?=null,
+            privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,progress:(String)->Unit){
         require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
+        require((privateReview==null)==(onPrivateSaved==null))
+        if(privateReview!=null){
+            // Same complete five-pass generator, separate exact private
+            // destination. Never obtain a general-edition or Library lease.
+            require(privateReview.pin==pin&&pin.kind=="candidate"&&artwork!=null&&signedTask==null&&measurement==null&&
+                project==null&&onSaved==null&&uri==null&&rect==null&&retainedEdit==null&&permit==null)
+            NexusArtworkPrivateReview.requireSame(c,privateReview,signal)
+        }
         if(signedTask!=null)require(permit==null&&measurement==null&&uri==null&&rect==null&&retainedEdit==null)
         require(retainedEdit==null||(uri==null&&measurement==null))
         require(artwork==null||(pin.profile=="E01"&&uri==null&&rect==null&&measurement==null&&permit==null&&retainedEdit==null))
@@ -436,7 +445,7 @@ internal object NexusProgressiveCanvas {
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null){"Review a large canvas plan before starting"}
         if(measurement!=null)require(uri==null&&rect==null&&permit==null&&project==null&&review==null&&onSaved==null)
-        val oneCopy=measurement!=null||NexusCanvasCapacity.samePrivateVolume(c)
+        val oneCopy=measurement!=null||privateReview!=null||NexusCanvasCapacity.samePrivateVolume(c)
         approved?.let{
             require(it.grid.revision==pin.revision&&width==it.width&&height==it.height&&it.edit==(uri!=null||retainedEdit!=null))
             // Retained inputs were admitted at selection and already count
@@ -445,7 +454,7 @@ internal object NexusProgressiveCanvas {
             NexusPhoneBudget.ready(c,signal)
         }
         // Development measurements use their own explicitly paired arms.
-        val route=if(measurement==null)NexusMeasuredProduction.current(c,pin,permit)else null
+        val route=if(measurement==null&&privateReview==null)NexusMeasuredProduction.current(c,pin,permit)else null
         if(route!=null)require(seed=="0"&&selected.isEmpty()&&brief.lineSequence().none{it.trimStart().startsWith('@')}&&
             width.toLong()*height>=1048576L&&(rect==null||rect!=Rect(0,0,width,height))){
             "Open the general canvas for other dimensions, inputs, scene markup, seeds or whole-image edits."
@@ -481,6 +490,7 @@ internal object NexusProgressiveCanvas {
             record.put("artworkCorrection",true).put("artworkHead",checkNotNull(approved?.grid?.artworkHead))
                 .put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
         }
+        privateReview?.let{record.put("privateArtworkReviewJob",it.job).put("privateArtworkReviewGrant",it.targetGrantPin)}
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
@@ -507,6 +517,7 @@ internal object NexusProgressiveCanvas {
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
                     for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak")){
+                        if(privateReview!=null&&name=="output.png")continue
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
@@ -523,15 +534,23 @@ internal object NexusProgressiveCanvas {
                     }
                     route?.check(c)
                     checkSignedTask?.invoke(null)
-                    val recovered=NexusIntegratedResults.recoverCanvasResult(c,pin,retained,extent,
-                        finished||resumable,signal,project)
-                    if(recovered!=null||finished){
-                        val exact=recovered?:NexusIntegratedResults.retainProgressiveCanvas(c,pin,output,retained,signal,project)
-                        releaseCompletedDraft()
-                        retained.optJSONObject("review")?.let{review?.invoke(it)}
-                        progress("Recovered the exact retained PNG")
-                        onSaved?.invoke(exact)
-                        return
+                    if(privateReview!=null){
+                        if(finished){
+                            val exact=NexusArtworkPrivateReview.result(c,privateReview,workId,signal)
+                            releaseCompletedDraft();progress("Recovered the exact private review PNG")
+                            onPrivateSaved?.invoke(exact);return
+                        }
+                    }else{
+                        val recovered=NexusIntegratedResults.recoverCanvasResult(c,pin,retained,extent,
+                            finished||resumable,signal,project)
+                        if(recovered!=null||finished){
+                            val exact=recovered?:NexusIntegratedResults.retainProgressiveCanvas(c,pin,output,retained,signal,project)
+                            releaseCompletedDraft()
+                            retained.optJSONObject("review")?.let{review?.invoke(it)}
+                            progress("Recovered the exact retained PNG")
+                            onSaved?.invoke(exact)
+                            return
+                        }
                     }
                     if(output.exists())require(resumable&&output.canonicalFile==output&&output.isFile&&
                         output.length()<extent&&output.delete()){"The private Canvas draft changed"}
@@ -558,7 +577,7 @@ internal object NexusProgressiveCanvas {
                 }else if(measurement!=null)require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){
                     "Insufficient working space for the canvas and its journal"
                 }
-                NexusVisualKnowledge.read(c,pin,signal){native->
+                NexusVisualKnowledge.readArtwork(c,pin,signal,privateReview){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision).also{q->
                         if(artworkRouting){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
                             approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}}
@@ -1180,6 +1199,7 @@ internal object NexusProgressiveCanvas {
                                 route?.check(c)
                                 checkSignedTask?.invoke(native)
                                 if(artwork!=null)selected.forEach{row->NexusVisualKnowledge.read(c,NexusKnowledgeFiles.binding(row),signal){Unit}}
+                                privateReview?.let{NexusArtworkPrivateReview.requireSame(c,it,signal)}
                                 signal.throwIfCanceled()
                                 record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
                                 val retained=if(previousPublication==null){
@@ -1191,14 +1211,19 @@ internal object NexusProgressiveCanvas {
                                     require(!output.exists()&&target.renameTo(output))
                                     original
                                 }
-                                val exact=NexusIntegratedResults.retainProgressiveCanvas(c,pin,output,retained,signal,project)
-                                if(previousPublication!=null)retained.optJSONObject("review")?.let{review?.invoke(it)}
-                                onSaved?.invoke(exact)
+                                if(privateReview!=null){
+                                    val exact=NexusArtworkPrivateReview.result(c,privateReview,workId,signal)
+                                    onPrivateSaved?.invoke(exact)
+                                }else{
+                                    val exact=NexusIntegratedResults.retainProgressiveCanvas(c,pin,output,retained,signal,project)
+                                    if(previousPublication!=null)retained.optJSONObject("review")?.let{review?.invoke(it)}
+                                    onSaved?.invoke(exact)
+                                }
                             }finally{if(target!=output)target.delete()}
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
-                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))File(dir,name).delete()
+                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))if(privateReview==null||name!="output.png")File(dir,name).delete()
                     }
                 }
             }

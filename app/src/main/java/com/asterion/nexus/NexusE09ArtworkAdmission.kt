@@ -1,0 +1,114 @@
+package com.asterion.nexus
+
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** E09's full-corpus Artwork closure is not the historical phone Genesis
+ * checkpoint. Read its own signed mechanisms and actual acquired parameter
+ * descriptors, instead of fabricating the old initialOwnedAcquisition record.
+ * This is structural reopening only; publication needs the separate actual
+ * Creator review receipt. */
+internal object NexusE09ArtworkAdmission {
+    private val p=NexusCorpusProtocol
+    private val weighted=setOf("context","source-encode","decode","flow","flow-source","native-construction","edit-localization","analytic-drawing")
+    private fun descriptor(row:JSONObject):String{
+        val sha=row.getString("sha256");val bytes=row.getLong("bytes");val shape=row.getJSONArray("shape")
+        require(p.sha.matches(sha)&&row.getString("dtype") in setOf("f32le","<f4")&&bytes>0L&&shape.length()>0)
+        var expected=4L
+        for(i in 0 until shape.length()){
+            val axis=shape.get(i);require(axis is Int||axis is Long);val n=shape.getLong(i);require(n>0&&expected<=bytes/n);expected*=n
+        }
+        require(expected==bytes)
+        val chunks=row.getJSONArray("chunks");require(chunks.length()>0)
+        var remaining=bytes
+        for(i in 0 until chunks.length()){
+            val chunk=chunks.getJSONObject(i);val count=chunk.getLong("bytes")
+            require(p.sha.matches(chunk.getString("chunk"))&&chunk.getInt("kind")==6&&count in 1..remaining);remaining-=count
+        }
+        require(remaining==0L)
+        return p.digest(JSONObject().put("sha256",sha).put("bytes",bytes).put("shape",shape).put("chunks",chunks))
+    }
+    internal fun acquiredHead(body:JSONObject,program:JSONObject):String{
+        require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="trained_candidate"&&
+            body.getString("abi")=="asterion.native/1"&&body.getJSONArray("effects").length()==0)
+        val assets=body.getJSONArray("acquiredAssets");require(assets.length()>0)
+        val models=mutableSetOf<String>();val expected=mutableSetOf<String>()
+        for(i in 0 until assets.length()){
+            val asset=assets.getJSONObject(i);val model=asset.getString("model")
+            require(p.sha.matches(model)&&asset.getString("origin")=="asterion-developed"&&asset.getString("profile")=="E01"&&asset.getString("state") in setOf("trained_candidate","accepted"))
+            val lineage=asset.getJSONObject("acquisition")
+            require(lineage.getLong("updates")>0&&lineage.getJSONArray("evidence").length()>0&&lineage.getJSONArray("objectives").length()>0)
+            models.add(model);expected.add(descriptor(asset.getJSONObject("descriptor")))
+        }
+        val actual=mutableSetOf<String>()
+        for(part in listOf(program)+listOf("field","encoder","forward").mapNotNull{program.optJSONObject(it)})
+            part.optJSONObject("parameters")?.let{parameters->for(k in parameters.keys())actual.add(descriptor(parameters.getJSONObject(k)))}
+        require(expected==actual&&actual.isNotEmpty()&&models.size==1){"Acquired Artwork parameter descriptors do not match the actual signed head"}
+        return models.single()
+    }
+    fun requirePublication(proof:JSONObject,pin:NexusPrivateReviewSource.Binding){
+        require(proof.getString("schema")=="nexus.independently-published-artwork/1"&&pin.profile=="E01"&&
+            proof.getString("namespace")==pin.namespace&&proof.getString("revision")==pin.revision&&proof.getString("candidateSha256")==pin.sha&&
+            proof.getLong("bytes")==pin.bytes&&p.sha.matches(proof.getString("routeDigest"))&&p.sha.matches(proof.getString("producerRevision")))
+        val actual=proof.getJSONObject("verification")
+        require(actual.getBoolean("independent")&&actual.getBoolean("actualExecution")&&actual.getString("candidateRevision")==pin.revision&&
+            actual.getString("candidateSha256")==pin.sha&&actual.getString("verifierNamespace")!=pin.namespace&&
+            actual.getString("verifierNamespace")!=proof.getString("producerNamespace"))
+        val witnesses=actual.getJSONObject("witnesses")
+        require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
+    }
+    fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String):String{
+        require(pin.profile=="E01"&&p.sha.matches(manifest))
+        fun query(op:String,configure:(JSONObject)->Unit):JSONObject{
+            val q=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
+            configure(q)
+            return JSONObject(native.request(q.toString())).also{require(it.getBoolean("complete")&&it.getString("namespace")==pin.namespace&&it.getString("revision")==pin.revision)}
+        }
+        val meta=query("manifestMetadata"){it.put("manifestChunk",manifest)}
+        require(meta.getString("manifestChunk")==manifest&&meta.getString("profile")=="E01")
+        val exports=meta.getJSONObject("exports")
+        fun record(kind:String,id:String,type:String):JSONObject{
+            require(id.startsWith(pin.namespace+":"))
+            val rows=query("get"){it.put("kind",kind).put("id",id).put("limit",1)}.getJSONArray("records")
+            require(rows.length()==1);val row=rows.getJSONObject(0)
+            require(row.getString("id")==id&&row.getString("type")==type)
+            return row.getJSONObject("payload")
+        }
+        val root=record("objects",exports.getJSONObject("asterion.profile").getString("object"),"asterion:profile")
+        val operations=root.getJSONObject("operations")
+        fun mechanism(name:String,type:String):JSONObject{
+            val exported=exports.getJSONObject(name).getString("object")
+            require(operations.getString(name)==exported)
+            return record("mechanisms",exported,type)
+        }
+        val labels=exports.keys().asSequence().filter{it.startsWith("owned/")&&it.endsWith("/flow-source")}
+            .map{it.removePrefix("owned/").removeSuffix("/flow-source")}.toList()
+        require(labels.isNotEmpty())
+        val models=linkedSetOf<String>();val roster=JSONArray()
+        for(label in labels){
+            val headModels=linkedSetOf<String>()
+            for(role in weighted.sorted()){
+                val name="owned/$label/$role";val body=mechanism(name,"owned:learned-closure")
+                val program=record("objects",body.getString("program"),"owned:constructed-program")
+                headModels.add(acquiredHead(body,program));roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
+            }
+            require(headModels.size==1);models.add(headModels.single())
+            val exporter=mechanism("owned/$label/export","owned:program-closure")
+            require(exporter.getString("origin")=="asterion-developed"&&exporter.getString("acquisitionState")=="source-constructed")
+        }
+        for(name in listOf("produce/image","produce/image-edit")){
+            val body=mechanism(name,"owned:program-closure")
+            require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="source-constructed"&&body.getJSONArray("effects").length()==0)
+            val program=record("objects",body.getString("program"),"owned:constructed-program")
+            require(program.getString("schema")=="asterion.program/1")
+        }
+        val production=root.getJSONObject("content").getJSONArray("executable.production")
+        require((0 until production.length()).any{i->
+            val body=record("objects",production.getString(i),"owned:production-interface")
+            body.optJSONObject("actions")?.optJSONObject("produce")?.optString("operation")=="produce/image"&&
+                body.optJSONObject("gridCorrection")?.optString("operation")=="produce/image-edit"&&body.optBoolean("nativeStateRetained")
+        }){"The signed learned Artwork has no actual ordinary production interface"}
+        return p.digest(JSONObject().put("candidate",pin.sha).put("revision",pin.revision).put("models",JSONArray(models.toList())).put("heads",roster))
+    }
+}
