@@ -39,7 +39,7 @@ private object ArtworkStudies {
         val pin=edition.binding
         return NexusVisualKnowledge.read(c,pin,signal){native->
             val manifest=JSONObject(native.request(query(pin,"manifestMetadata").put("manifestChunk",edition.manifest).toString()))
-            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="E01"&&manifest.getString("revision")==pin.revision)
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")==pin.profile&&pin.profile in setOf("E01","E02")&&manifest.getString("revision")==pin.revision)
             val profile=record(pin,native,manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")).getJSONObject("payload")
             val links=profile.getJSONObject("content").optJSONArray("executable.mechanisms")?:return@read emptyList()
             (0 until links.length()).mapNotNull{i->

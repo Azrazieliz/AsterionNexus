@@ -436,9 +436,9 @@ internal object NexusProgressiveCanvas {
         }
         if(signedTask!=null)require(permit==null&&measurement==null&&uri==null&&rect==null&&retainedEdit==null)
         require(retainedEdit==null||(uri==null&&measurement==null))
-        require(artwork==null||(pin.profile=="E01"&&uri==null&&rect==null&&measurement==null&&permit==null&&retainedEdit==null))
+        require(artwork==null||(pin.profile in setOf("E01","E02")&&uri==null&&rect==null&&measurement==null&&permit==null&&retainedEdit==null))
         require(approved==null||approved.artwork==artwork)
-        val artworkCorrection=artwork==null&&pin.profile=="E01"&&approved?.grid?.artworkHead!=null&&
+        val artworkCorrection=artwork==null&&pin.profile in setOf("E01","E02")&&approved?.grid?.artworkHead!=null&&
             (uri!=null||retainedEdit!=null)&&rect!=null&&measurement==null&&permit==null
         val artworkRouting=artwork!=null||artworkCorrection
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
@@ -467,7 +467,7 @@ internal object NexusProgressiveCanvas {
             ?:uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
-        val nativeArtwork=if(artworkCorrection)NexusArtworkKnowledge.prepareCorrection(c,selected,signal)else artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal)}
+        val nativeArtwork=if(artworkCorrection)NexusArtworkKnowledge.prepareCorrection(c,selected,signal,pin.profile)else artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal,pin.profile)}
         val rules=nativeArtwork?.rules?:route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         checkSignedConditioning?.invoke(rules)
         NexusSceneGoals.compose(scene,rules)

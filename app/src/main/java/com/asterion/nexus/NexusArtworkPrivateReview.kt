@@ -41,10 +41,10 @@ internal object NexusArtworkPrivateReview {
     fun open(c:Context,job:String,signal:CancellationSignal):Opening{
         require(p.sha.matches(job))
         val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,job)){"The learned Artwork review job is unavailable"}
-        require(row.optString("targetDerivative")=="E01"&&row.optString("state")=="boundary")
+        require(row.optString("targetDerivative") in setOf("E01","E02")&&row.optString("state")=="boundary")
         val receipt=row.getJSONObject("receipt").getJSONObject("privateCandidate")
         require(receipt.getString("protocol")=="nexus-private-acquired-candidate/1"&&receipt.getBoolean("signedCandidateReopened")&&
-            !receipt.getBoolean("published")&&!receipt.getBoolean("accepted")&&receipt.getString("profile")=="E01")
+            !receipt.getBoolean("published")&&!receipt.getBoolean("accepted")&&receipt.getString("profile")==row.getString("targetDerivative"))
         val grant=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
         val selected=NexusLibraryPreparedTraining.Materialization.read(row.getJSONObject("materialization"))
         val target=selected.publicGrant(c,grant,signal)
@@ -52,7 +52,7 @@ internal object NexusArtworkPrivateReview {
         require(p.digest(binding)==receipt.getString("id")&&binding.getString("targetTrustDigest")==p.digest(target.trust)&&
             binding.getString("targetNamespace")==target.namespace&&receipt.getString("namespace")==target.namespace&&
             receipt.getLong("bytes")<=target.maximumBytes)
-        val pin=NexusPrivateReviewSource.Binding("candidate",receipt.getString("id"),target.namespace,"E01",receipt.getString("revision"),receipt.getString("sha256"),receipt.getLong("bytes"))
+        val pin=NexusPrivateReviewSource.Binding("candidate",receipt.getString("id"),target.namespace,row.getString("targetDerivative"),receipt.getString("revision"),receipt.getString("sha256"),receipt.getLong("bytes"))
         // Explicit review reuses the owner's finite resource envelope, not
         // the source Creator's trust identities or acceleration certificates.
         val admission=grant.trust.copy(trust=target.trust,maximumStoreBytes=minOf(grant.trust.maximumStoreBytes,target.maximumBytes),accelerationQualifications=null)
@@ -86,7 +86,7 @@ internal object NexusArtworkPrivateReview {
             signal.setOnCancelListener(native::cancel)
             try{
                 val actual=JSONObject(native.request("{\"method\":\"capabilities\"}"))
-                require(actual.getString("authority")=="Authorized"&&actual.getString("profile")=="E01"&&actual.getString("namespace")==pin.namespace&&
+                require(actual.getString("authority")=="Authorized"&&actual.getString("profile")==pin.profile&&actual.getString("namespace")==pin.namespace&&
                     actual.getString("revision")==pin.revision&&actual.getBoolean("compute")&&!actual.getBoolean("edit"))
                 signal.throwIfCanceled();block(native)
             }finally{signal.setOnCancelListener(null)}

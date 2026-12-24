@@ -551,8 +551,8 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             // from unrelated independent renders or oversized context tensors.
             let mut artwork_contexts=Vec::new();
             if let Some(raw)=q["inputs"]["controls"].get("artworkContexts"){
-                if source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1)){
-                    return Err("E_SCOPE: paged artwork context belongs to E01".into());
+                if !matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
+                    return Err("E_SCOPE: paged artwork context requires a signed image executable".into());
                 }
                 let expected_native=inputs.get("native").ok_or("E_TYPE: artwork native context")?;
                 let expected_mask=inputs.get("native_mask").ok_or("E_TYPE: artwork native mask")?;

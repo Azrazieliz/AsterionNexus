@@ -118,15 +118,17 @@ internal object NexusArtworkKnowledge {
     /** Selective Artwork transformation consumes Character identity as
      * typed native context without re-laying out the original whole scene.
      * Actual style/methodology region operators stay distinct. */
-    fun prepareCorrection(c:Context,selected:List<JSONObject>,signal:CancellationSignal):Prepared{
+    fun prepareCorrection(c:Context,selected:List<JSONObject>,signal:CancellationSignal,profile:String="E01"):Prepared{
+        require(profile in setOf("E01","E02"))
         val sources=selected.filter{it.optString("profile")=="K01"}.map{source(c,it,signal)}
         val characters=JSONArray(sources.map{character(c,it,signal)})
         val context=JSONObject()
         if(characters.length()>0)context.put("characters",characters)
-        val rules=NexusVisualKnowledge.production(c,"E01",selected.filter{it.optString("profile") in setOf("K02","K04")&&it.optBoolean("visual")},signal)
+        val rules=NexusVisualKnowledge.production(c,profile,selected.filter{it.optString("profile") in setOf("K02","K04")&&it.optBoolean("visual")},signal)
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
     }
-    fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal):Prepared{
+    fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String="E01"):Prepared{
+        require(profile in setOf("E01","E02"))
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
         val sources=selected.map{source(c,it,signal)}
@@ -203,7 +205,7 @@ internal object NexusArtworkKnowledge {
         // independently. Use the actual signed per-subject typed data above
         // for multiple subjects; never apply one subject's palette globally.
         val legacy=selected.filter{it.optBoolean("visual")&&(it.getString("profile")!="K01"||characters.length()==1)}
-        val rules=NexusVisualKnowledge.production(c,"E01",legacy,signal)
+        val rules=NexusVisualKnowledge.production(c,profile,legacy,signal)
         for(i in 0 until rules.length()){
             val rule=rules.getJSONObject(i)
             if(rule.getString("profile")=="K03"&&scene==null){rule.optJSONObject("relations")?.let{context.put("observedRelations",it)}}

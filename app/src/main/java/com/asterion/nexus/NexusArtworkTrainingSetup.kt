@@ -173,15 +173,16 @@ internal object NexusArtworkTrainingSetup {
         val digest get()=proof.getJSONObject("construction").getString("selectionDigest")
         fun request()=JSONObject().put("job",job).put("requestDigest",requestDigest)
     }
-    internal fun prior(c:Context,account:String,capturePin:String,signal:CancellationSignal):Prior?{
+    internal fun prior(c:Context,account:String,capturePin:String,signal:CancellationSignal,profile:String="E01"):Prior?{
+        require(profile in setOf("E01","E02"))
         val row=NexusNativeAcquisitionJobs.records(c).firstOrNull{
-            it.optString("targetDerivative")=="E01"&&it.optJSONObject("preparedLibrary")?.optString("account")==account&&
+            it.optString("targetDerivative")==profile&&it.optJSONObject("preparedLibrary")?.optString("account")==account&&
             it.optJSONObject("preparedLibrary")?.optString("capturePin")!=capturePin&&it.optString("state")=="boundary"&&
             it.optJSONObject("receipt")?.optString("phase")=="complete"
         }?:return null
         signal.throwIfCanceled()
         val candidate=row.getJSONObject("receipt").optJSONObject("privateCandidate")?:error("The earlier Artwork learning is retained; finish its candidate recovery before adding more originals")
-        require(candidate.optBoolean("signedCandidateReopened")&&candidate.optString("profile")=="E01")
+        require(candidate.optBoolean("signedCandidateReopened")&&candidate.optString("profile")==profile)
         val b=candidate.getJSONObject("binding");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
         require(b.getString("sourceNamespace")==g.namespace&&b.getString("sourceRevision")==g.revision&&b.getString("job")==g.job&&
             b.getString("targetNamespace")==g.request.getString("namespace")&&p.sha.matches(b.getString("requestDigest")))

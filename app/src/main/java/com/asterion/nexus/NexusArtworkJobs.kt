@@ -51,9 +51,9 @@ internal object NexusArtworkJobs {
             .build()
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
     }
-    fun latest(c:Context,project:String?):JSONObject?=root(c).listFiles().orEmpty()
+    fun latest(c:Context,project:String?,profile:String="E01"):JSONObject?=root(c).listFiles().orEmpty()
         .filter{it.name.endsWith(".json")}.mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
-        .filter{it.getJSONObject("request").optString("project")==project.orEmpty()}
+        .filter{it.getJSONObject("request").let{q->q.optString("project")==project.orEmpty()&&q.optString("profile","E01")==profile}}
         .maxByOrNull{it.optLong("updated")}
     data class Variation(val producer:NexusPrivateReviewSource.Binding,val knowledge:List<JSONObject>,val plan:NexusArtworkPlan,
                          val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String)
@@ -82,7 +82,7 @@ internal object NexusArtworkJobs {
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
                               project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null):String{
-        require(pin.profile=="E01"&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
+        require(pin.profile in setOf("E01","E02")&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
         privateReview?.let{NexusArtworkPrivateReview.requireSame(c,it,signal)}
         NexusCanvasCapacity.pixels(w,h)
         val knowledge=JSONArray(selected.map{row->
@@ -101,7 +101,7 @@ internal object NexusArtworkJobs {
         // A controlled variation pins its original ranking hypothesis too.
         val studiedPlan=if(variation==null)plan.copy(textureCodecAlternative=plan.textureCodecAlternative&&hasTextureCodec,sharedFoundationLattice=plan.sharedFoundationLattice&&hasSharedLattice,analyticFoundation=plan.analyticFoundation&&hasAnalyticFoundation,preference=if(plan.observeLatentPreference)NexusArtworkPreference.snapshot(c,pin.revision,grid.artworkHead)else NexusArtworkPreference.snapshot(c))else plan.copy(preference=variation.plan.preference)
         val requestedPlan=if(privateReview==null)studiedPlan else studiedPlan.copy(outputFormat=NexusArtworkPlan.Format.PNG)
-        val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString())
+        val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString()).also{if(pin.profile!="E01")it.put("profile",pin.profile)}
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
         privateReview?.let{request.put("privateReviewJob",it.job).put("privateReviewGrant",it.targetGrantPin)}
@@ -141,7 +141,7 @@ internal object NexusArtworkJobs {
     }
     fun result(c:Context,row:JSONObject):NexusIntegratedResults.Saved?{
         val token=row.optString("result").takeIf{it.isNotBlank()}?:return null
-        val saved=NexusResultReference.reopen(c,"E01",token)
+        val saved=NexusResultReference.reopen(c,row.getJSONObject("request").optString("profile","E01"),token)
         val request=row.getJSONObject("request")
         val pin=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(request.getString("producer")))
         require(saved.producer==pin.sha&&saved.revision==pin.revision&&saved.namespace==pin.namespace&&saved.project.orEmpty()==request.optString("project"))
@@ -232,8 +232,8 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             var saved:NexusIntegratedResults.Saved?=null
             var privateSaved:NexusArtworkPrivateReview.Result?=null
             var last=0L
-            NexusIntegratedExecutables.learningLease(c,"E01"){
-                NexusProgressiveCanvas.run(c,pin,"Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
+            NexusIntegratedExecutables.learningLease(c,pin.profile){
+                NexusProgressiveCanvas.run(c,pin,if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
                     onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null){message->

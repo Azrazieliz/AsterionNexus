@@ -29,18 +29,18 @@ internal object NexusArtworkPartitions {
     private val p=NexusCorpusProtocol
     private val roles=listOf("construction","development","sealed")
     data class Progress(val status:String,val complete:Boolean=false)
-    private fun job(id:String)="e01-library-partition-$id"
-    fun schedule(c:Context,parent:JSONObject){
+    private fun job(id:String,profile:String)="${profile.lowercase(java.util.Locale.ROOT)}-library-partition-$id"
+    fun schedule(c:Context,parent:JSONObject,profile:String="E01"){
         require(parent.getString("state")=="prepared"&&!parent.has("artworkPartitionRole"))
-        if(!NexusArtworkLearning.enabled(c))return
+        if(!NexusArtworkLearning.enabled(c,profile))return
         val id=parent.getString("id")
-        val request=OneTimeWorkRequestBuilder<NexusArtworkPartitionWorker>().setInputData(workDataOf("parent" to id))
+        val request=OneTimeWorkRequestBuilder<NexusArtworkPartitionWorker>().setInputData(workDataOf("parent" to id,"profile" to profile))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
                 .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(c).enqueueUniqueWork(job(id),ExistingWorkPolicy.KEEP,request)
+        WorkManager.getInstance(c).enqueueUniqueWork(job(id,profile),ExistingWorkPolicy.KEEP,request)
     }
-    fun stop(c:Context){for(parent in NexusNativePreparation.records(c).filter{!it.has("artworkPartitionRole")})
-        WorkManager.getInstance(c).cancelUniqueWork(job(parent.getString("id")))}
+    fun stop(c:Context,profile:String="E01"){for(parent in NexusNativePreparation.records(c).filter{!it.has("artworkPartitionRole")})
+        WorkManager.getInstance(c).cancelUniqueWork(job(parent.getString("id"),profile))}
     private class Database(c:Context):SQLiteOpenHelper(c,"nexus-artwork-partition-plan.sqlite",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE plans(id TEXT PRIMARY KEY,phase INTEGER NOT NULL DEFAULT 0,next_ordinal INTEGER NOT NULL DEFAULT 0,requests TEXT NOT NULL)")
@@ -218,14 +218,14 @@ internal object NexusArtworkPartitions {
     /** A bounded activation advances actual metadata, no image pixels are
      * read again and no learning starts. Evaluation remains independently
      * audited by the already existing native acquisition gate. */
-    @Synchronized fun advance(c:Context,parentJob:JSONObject,signal:CancellationSignal):Progress{
-        require(NexusArtworkLearning.enabled(c)&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
+    @Synchronized fun advance(c:Context,parentJob:JSONObject,signal:CancellationSignal,profile:String="E01"):Progress{
+        require(NexusArtworkLearning.enabled(c,profile)&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         val scope=NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val latest=NexusLibraryInventory.preparedObservation(c,scope.id)
         if(latest==null||latest.key!=parentJob.getString("inventoryKey")||latest.id!=parentJob.optString("reviewedInventoryId"))
             return Progress("Library observation advanced; preparing its current Artwork population",true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
-        val prior=NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,latest).capturePin,signal)
+        val prior=NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,latest).capturePin,signal,profile)
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
@@ -259,7 +259,7 @@ internal object NexusArtworkPartitions {
             // Use the existing complete independent work/derivative audit,
             // not the splitter's assignment alone, as the final evidence gate.
             audit(c,client,store,frontiers,signal)
-            current(c,plan);signal.throwIfCanceled();require(NexusArtworkLearning.enabled(c))
+            current(c,plan);signal.throwIfCanceled();require(NexusArtworkLearning.enabled(c,profile))
             Database(c).use{helper->val db=helper.writableDatabase;transaction(db){
                 val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND h.role<>c.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()}
                 require(!conflict){"Artwork group assignment changed after independent observation"}
@@ -285,20 +285,21 @@ class NexusArtworkPartitionWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun onStopped(){signal.cancel();super.onStopped()}
     override fun doWork():Result{
         val c=applicationContext;val id=inputData.getString("parent")?:return Result.failure()
+        val profile=inputData.getString("profile")?:"E01"
         val deadline=SystemClock.elapsedRealtime()+7*60*1000L
         return try{
-            while(!isStopped&&NexusArtworkLearning.enabled(c)&&SystemClock.elapsedRealtime()<deadline){
+            while(!isStopped&&NexusArtworkLearning.enabled(c,profile)&&SystemClock.elapsedRealtime()<deadline){
                 signal.throwIfCanceled()
                 val parent=NexusNativePreparation.read(c,id)?:return Result.failure()
-                val progress=NexusArtworkPartitions.advance(c,parent,signal)
-                NexusArtworkLearning.update(c,progress.status)
-                if(progress.complete){NexusArtworkLearning.kick(c);return Result.success()}
+                val progress=NexusArtworkPartitions.advance(c,parent,signal,profile)
+                NexusArtworkLearning.update(c,progress.status,profile)
+                if(progress.complete){NexusArtworkLearning.kick(c,profile);return Result.success()}
                 Thread.sleep(1000)
             }
-            if(isStopped||!NexusArtworkLearning.enabled(c))Result.success()else Result.retry()
+            if(isStopped||!NexusArtworkLearning.enabled(c,profile))Result.success()else Result.retry()
         }catch(e:Exception){
-            if(isStopped||signal.isCanceled||!NexusArtworkLearning.enabled(c))Result.success()
-            else{NexusArtworkLearning.update(c,"Artwork partition waiting: "+(e.message?:"source unavailable"));Result.retry()}
+            if(isStopped||signal.isCanceled||!NexusArtworkLearning.enabled(c,profile))Result.success()
+            else{NexusArtworkLearning.update(c,"Artwork partition waiting: "+(e.message?:"source unavailable"),profile);Result.retry()}
         }
     }
 }

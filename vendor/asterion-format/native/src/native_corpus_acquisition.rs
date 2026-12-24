@@ -41,7 +41,7 @@ pub(super) fn artwork_inheritance_pending(state:&Value)->bool{
 }
 fn incremental_parent<'a>(request:&'a Value,job:&str)->Result<Option<&'a Value>>{
     let Some(parent)=request.get("incrementalParent")else{return Ok(None)};
-    if request["derivative"]!="E01"||request["mode"]!="original"||parent.as_object().is_none_or(|m|m.len()!=2||m.keys().any(|k|!matches!(k.as_str(),"job"|"requestDigest"))){
+    if !matches!(request["derivative"].as_str(),Some("E01"|"E02"))||request["mode"]!="original"||parent.as_object().is_none_or(|m|m.len()!=2||m.keys().any(|k|!matches!(k.as_str(),"job"|"requestDigest"))){
         return Err("E_PERMISSION: exact incremental Artwork predecessor only".into());
     }
     let id=operative::field(parent,"job")?;Digest::from_str(operative::field(parent,"requestDigest")?)?;
@@ -51,7 +51,7 @@ fn incremental_parent<'a>(request:&'a Value,job:&str)->Result<Option<&'a Value>>
 fn check_parent_identity(previous:&Value,current:&Value,reference:&Value)->Result<()> {
     if previous["schema"]!="asterion.native-corpus-acquisition/1"||previous["id"]!=reference["job"]||
         previous["requestDigest"]!=reference["requestDigest"]||previous["owner"]!=current["owner"]||previous["baseline"]!=current["baseline"]||
-        previous["phase"]!="complete"||previous["request"]["derivative"]!="E01"||previous["request"]["namespace"]!=current["request"]["namespace"]||
+        previous["phase"]!="complete"||previous["request"]["derivative"]!=current["request"]["derivative"]||previous["request"]["namespace"]!=current["request"]["namespace"]||
         previous["request"]["identity"]!=current["request"]["identity"]||previous["request"]["architectureOperation"]!=current["request"]["architectureOperation"]||
         previous["request"]["acquisitionOperation"]!=current["request"]["acquisitionOperation"]||
         previous["acquisition"]["result"]["complete"]!=true||previous["acquisitionCheckpoint"]["step"]!=previous["proposal"]["result"]["architectureProposal"]["acquisition"]["steps"]||
@@ -1957,7 +1957,13 @@ impl NativeSession{
         let current=json!({"owner":"producer","baseline":"exact","request":request});
         let old=json!({"schema":"asterion.native-corpus-acquisition/1","id":"old","requestDigest":pin,"owner":"producer","baseline":"exact","phase":"complete",
             "request":request,"acquisition":{"result":{"complete":true}},"acquisitionCheckpoint":{"step":12},"proposal":{"result":{"architectureProposal":{"acquisition":{"steps":12}}}}});
-        assert!(check_parent_identity(&old,&current,&parent).is_ok());let mut different=old.clone();different["request"]["namespace"]=json!("other");
+        assert!(check_parent_identity(&old,&current,&parent).is_ok());
+        let mut realistic=current.clone();realistic["request"]["derivative"]=json!("E02");
+        assert!(incremental_parent(&realistic["request"],"next").unwrap().is_some());
+        assert!(check_parent_identity(&old,&realistic,&parent).is_err());
+        let mut realistic_old=old.clone();realistic_old["request"]["derivative"]=json!("E02");
+        assert!(check_parent_identity(&realistic_old,&realistic,&parent).is_ok());
+        let mut different=old.clone();different["request"]["namespace"]=json!("other");
         assert!(check_parent_identity(&different,&current,&parent).is_err());
         let old=json!({"architecture":{"profile":"E01","version":1,"kind":"native-graph","programs":{"a":1},"parameters":{"weight":2},"boundaries":{},"limits":{},"source":{"imageProfile":{"extent":[512,512]}}},
             "acquisition":{"steps":20,"stages":[],"learning_rate":0.01,"weight_decay":0,"gradient_clip":1,"device":"native"}});

@@ -90,7 +90,7 @@ class NexusCanvasActivity:ComponentActivity(){
         var knowledgeRetry by remember(pin.sha){mutableIntStateOf(0)}
         var knowledge by remember(pin.sha,knowledgeRetry){mutableStateOf<CanvasKnowledgeListing?>(null)}
         val editing=sourceKey!=null
-        val artworkEdit=pin.profile=="E01"&&permit==null&&(intent.hasExtra(ARTWORK_RESULT)||intent.getBooleanExtra(ARTWORK_REFERENCE,false))
+        val artworkEdit=pin.profile in setOf("E01","E02")&&permit==null&&(intent.hasExtra(ARTWORK_RESULT)||intent.getBooleanExtra(ARTWORK_REFERENCE,false))
         fun applicable(profile:String)=NexusCanvasKnowledgeScope.applies(profile,editing)||(artworkEdit&&editing&&profile=="K01")
         val area=source?.let{NexusCanvasCrop.parse(box,it.width,it.height)}
         val pixels=source?.let{it.width.toLong()*it.height}
@@ -187,10 +187,10 @@ class NexusCanvasActivity:ComponentActivity(){
             }
         }
         LaunchedEffect(Unit){
-            if(sourceKey!=null){sourceKey?.let{bind(null,it)}}else if(permit==null&&pin.profile=="E01"){
+            if(sourceKey!=null){sourceKey?.let{bind(null,it)}}else if(permit==null&&pin.profile in setOf("E01","E02")){
                 intent.getStringExtra(ARTWORK_RESULT)?.let{token->
                     try{
-                        val saved=withContext(Dispatchers.IO){NexusResultReference.reopen(applicationContext,"E01",token)}
+                        val saved=withContext(Dispatchers.IO){NexusResultReference.reopen(applicationContext,pin.profile,token)}
                         require(saved.mime=="image/png"&&saved.project.orEmpty()==project.orEmpty())
                         if(brief.isBlank())brief="Refine the selected region while preserving established identity, design, materials and composition."
                         bind(NexusIntegratedResults.uri(applicationContext,saved),null,earlier=saved)

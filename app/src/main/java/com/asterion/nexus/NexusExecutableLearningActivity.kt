@@ -76,17 +76,17 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                 if(directTraining){
                     var artworkComponentStudy by rememberSaveable(profile){mutableStateOf(false)}
                     var firstTrain by rememberSaveable(profile){mutableStateOf(false)}
-                    var artworkEnabled by remember{mutableStateOf(NexusArtworkLearning.enabled(applicationContext))}
+                    var artworkEnabled by remember(profile){mutableStateOf(profile in setOf("E01","E02")&&NexusArtworkLearning.enabled(applicationContext,profile))}
                     var trainingError by remember{mutableStateOf("")}
                     val trainScope=rememberCoroutineScope()
                     fun train(on:Boolean){
                         trainScope.launch(kotlinx.coroutines.Dispatchers.IO){
-                            try{NexusArtworkLearning.set(applicationContext,on,cloudAccount.takeIf{it.isNotBlank()})
+                            try{NexusArtworkLearning.set(applicationContext,on,cloudAccount.takeIf{it.isNotBlank()},profile)
                                 withContext(kotlinx.coroutines.Dispatchers.Main){artworkEnabled=on;trainingError=""}}
-                            catch(e:Exception){withContext(kotlinx.coroutines.Dispatchers.Main){artworkEnabled=NexusArtworkLearning.enabled(applicationContext);trainingError=e.message?:"Training unavailable"}}
+                            catch(e:Exception){withContext(kotlinx.coroutines.Dispatchers.Main){artworkEnabled=NexusArtworkLearning.enabled(applicationContext,profile);trainingError=e.message?:"Training unavailable"}}
                         }
                     }
-                    LaunchedEffect(profile){if(profile=="E01"&&!firstTrain){firstTrain=true;train(true)}}
+                    LaunchedEffect(profile){if(profile in setOf("E01","E02")&&!firstTrain){firstTrain=true;train(true)}}
                     Surface(Modifier.fillMaxSize()){
                         Column(Modifier.fillMaxSize().safeDrawingPadding()){
                             Column(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),
@@ -94,10 +94,10 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                 TextButton(onClick={finish()}){Text("Back")}
                                 Text("Train · "+NexusInitialBaselines.profiles.getValue(profile),
                                     style=MaterialTheme.typography.headlineSmall)
-                                if(profile=="E01"){
+                                if(profile in setOf("E01","E02")){
                                     Text("Artwork learns from your verified Library originals using its full native acquisition.")
                                     val status by produceState("Checking Artwork learning",Unit){
-                                        while(true){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.status(applicationContext)};kotlinx.coroutines.delay(1500)}
+                                        while(true){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.status(applicationContext,profile)};kotlinx.coroutines.delay(1500)}
                                     }
                                     Text(status,style=MaterialTheme.typography.bodySmall)
                                     if(trainingError.isNotBlank())Text(trainingError,style=MaterialTheme.typography.bodySmall)
@@ -127,15 +127,14 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
                                     verticalArrangement=Arrangement.spacedBy(8.dp)){
                                     when(profile){
-                                        "E01"->if(artworkComponentStudy){
+                                        "E01","E02"->if(artworkComponentStudy){
                                             Text("Small, explicitly selected research lesson. It does not establish a production Artwork generator.",style=MaterialTheme.typography.bodySmall)
                                             NexusVisualIntakeUi(profile,protect,::completed,showAdvancedLesson=false)
                                         }else{
-                                            val summary by produceState<String?>(null){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.populationSummary(applicationContext)}}
+                                            val summary by produceState<String?>(null){value=withContext(kotlinx.coroutines.Dispatchers.IO){if(profile=="E01")NexusArtworkLearning.populationSummary(applicationContext) else null}}
                                             summary?.let{Text(it)}
-                                            Text("Nexus prepares the current Library and Creator setup internally. Learning continues in the background while enabled.")
+                                            Text(if(profile=="E01")"Nexus prepares the current Library and Creator setup internally. Learning continues in the background while enabled." else "Nexus uses retained realistic training and the Library catalogue. The status shows when a native E02 acquisition is ready.")
                                         }
-                                        "E02"->NexusVisualIntakeUi(profile,protect,::completed,showAdvancedLesson=false)
                                         "E03","E04"->NexusSpatialIntakeUi(profile,protect,::completed)
                                         "E05"->NexusSoundIntakeUi(protect,::completed,integrated=true)
                                         "E06"->NexusVoiceIntakeUi(protect,::completed,integrated=true)

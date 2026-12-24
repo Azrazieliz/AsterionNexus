@@ -31,7 +31,7 @@ import java.io.File
  * generic report card. Raw and chosen render have separate authenticated
  * identities and can be compared without regenerating either. */
 @Composable
-internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:NexusIntegratedResults.Saved?,onVary:(NexusIntegratedResults.Saved)->Unit={}){
+internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:NexusIntegratedResults.Saved?,profile:String="E01",onVary:(NexusIntegratedResults.Saved)->Unit={}){
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
     var page by remember(project){mutableStateOf<NexusResultIndex.Page?>(null)}
@@ -49,7 +49,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
     var ratingEdit by remember(selected){mutableStateOf(false)}
     var status by remember(selected){mutableStateOf("")}
     LaunchedEffect(cursor,project){
-        page=withContext(Dispatchers.IO){NexusResultIndex.page(app,NexusResultIndex.Filter(project=project,profile="E01",mediaOnly=true,mime="image/png"),cursor,12)}
+        page=withContext(Dispatchers.IO){NexusResultIndex.page(app,NexusResultIndex.Filter(project=project,profile=profile,mediaOnly=true,mime="image/png"),cursor,12)}
         if(selected==null)selected=page?.items?.firstOrNull()?.media
     }
     val exact=selected
@@ -147,7 +147,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                     try{
                         val intent=withContext(Dispatchers.IO){
                             NexusIntegratedResults.resolve(app,uri).also{(current,file)->require(current==exact);NexusIntegratedResults.verify(file,current,signal)}
-                            val receiver=NexusIntegratedExecutables.retainedBinding(app,"E01",exact.producer)
+                            val receiver=NexusIntegratedExecutables.retainedBinding(app,profile,exact.producer)
                             require(receiver.revision==exact.revision&&receiver.namespace==exact.namespace&&!NexusIntegratedExecutables.retained(app,receiver).candidate)
                             NexusMeasuredProduction.current(app,receiver,null)
                             val observation=NexusArtworkLibrary.comparisonSource(app,exact,signal).native
@@ -258,7 +258,7 @@ private fun artworkFrame(w:Float,h:Float,imageW:Int,imageH:Int):Pair<Offset,Size
     preview?.let{Image(it.asImageBitmap(),"Verified raw artwork",modifier,contentScale=ContentScale.Fit)}?:Box(modifier){CircularProgressIndicator()}
 }
 
-@Composable internal fun NexusArtworkIntelligence(activity:Activity){
+@Composable internal fun NexusArtworkIntelligence(activity:Activity,profile:String="E01"){
     val app=activity.applicationContext
     var editions by remember{mutableStateOf<List<NexusIntegratedExecutables.Revision>>(emptyList())}
     var selected by remember{mutableStateOf<String?>(null)}
@@ -270,13 +270,13 @@ private fun artworkFrame(w:Float,h:Float,imageW:Int,imageH:Int):Pair<Offset,Size
     LaunchedEffect(Unit){
         try{
             val result=withContext(Dispatchers.IO){
-                val active=try{NexusOrdinaryVisualEdition.open(app,"E01",signal)}
+                val active=try{NexusOrdinaryVisualEdition.open(app,profile,signal)}
                 catch(cancel:CancellationException){throw cancel}
                 catch(_:Exception){signal.throwIfCanceled();null}
-                val retained=NexusIntegratedExecutables.editions(app,"E01").mapNotNull{row->
+                val retained=NexusIntegratedExecutables.editions(app,profile).mapNotNull{row->
                     runCatching{NexusIntegratedExecutables.retained(app,
-                        NexusIntegratedExecutables.retainedBinding(app,"E01",row.sha))}.getOrNull()
-                }+NexusIntegratedExecutables.candidates(app,"E01")
+                        NexusIntegratedExecutables.retainedBinding(app,profile,row.sha))}.getOrNull()
+                }+NexusIntegratedExecutables.candidates(app,profile)
                 val activeRevision=active?.let{NexusIntegratedExecutables.retained(app,it)}
                 (listOfNotNull(activeRevision)+retained).distinctBy{it.binding.sha} to active?.sha
             }
@@ -306,7 +306,7 @@ private fun artworkFrame(w:Float,h:Float,imageW:Int,imageH:Int):Pair<Offset,Size
             key(current.binding.sha){NexusArtworkStudies(activity,current)}
             Button(onClick={NexusPrivateReviewSource.launch(activity,current.binding,current.admission.trust)}){Text("Explore its visual studies")}
         }
-        Text("Native studies, construction geometry, rendering and observed revisions are owned by this exact E01 file. A ready edition is not proof of artistic competence.",style=MaterialTheme.typography.bodyMedium)
+        Text("Native studies, construction geometry, rendering and observed revisions are owned by this exact $profile file. A ready edition is not proof of artistic competence.",style=MaterialTheme.typography.bodyMedium)
         if(status.isNotBlank())Text(status)
     }
 }

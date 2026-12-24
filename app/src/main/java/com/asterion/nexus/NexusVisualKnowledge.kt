@@ -161,7 +161,7 @@ internal object NexusVisualKnowledge {
     fun <T> readArtwork(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
                        privateReview:NexusArtworkPrivateReview.Opening?,block:(NativePackage)->T):T{
         if(privateReview==null)return read(c,pin,signal,block)
-        require(pin.profile=="E01"&&privateReview.pin==pin)
+        require(pin.profile in setOf("E01","E02")&&privateReview.pin==pin)
         return NexusArtworkPrivateReview.read(c,privateReview,signal,block)
     }
 
@@ -182,7 +182,7 @@ internal object NexusVisualKnowledge {
         // A production E01 edition can have much larger signed operands
         // than one resident phone step. Use the existing owner-bounded,
         // host-private inference scratch; never alter its memory/rights grant.
-        if(!knowledge&&pin.profile=="E01")NexusNativeHost.configureTrustedCompute(c,options,admission)
+        if(!knowledge&&pin.profile in setOf("E01","E02"))NexusNativeHost.configureTrustedCompute(c,options,admission)
         else NexusNativeTaskOptions.applyOpeningGrant(options,admission)
         if(artist!=null)options.put("artistOriginals",artist.opening(pin))
         if(comparison!=null){

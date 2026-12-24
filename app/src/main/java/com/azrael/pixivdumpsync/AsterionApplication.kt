@@ -76,6 +76,7 @@ class AsterionApplication:Application() {
                 runCatching{com.asterion.nexus.NexusArtworkJobs.recover(applicationContext)}
                     .onFailure{Log.w("NexusArtwork","Artwork job recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusArtworkLearning.recover(applicationContext)}
+                runCatching{com.asterion.nexus.NexusArtworkLearning.recover(applicationContext,"E02")}
                     .onFailure{Log.w("NexusArtwork","Library learning recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusIntegratedExecutables.recover(applicationContext)}
                     .onFailure{Log.w("NexusExecutables","Integrated state recovery deferred",it)}

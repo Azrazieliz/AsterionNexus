@@ -143,7 +143,7 @@ internal object NexusNativePreparation {
      * actual verified image population. This never creates, expands or
      * replaces an acquisition/teaching grant. Do not resume a manual stop. */
     @Synchronized fun retainArtworkPartitions(c:Context,parent:JSONObject,plan:String,frontiers:JSONObject){
-        require(NexusArtworkLearning.enabled(c)&&NexusCorpusProtocol.sha.matches(plan))
+        require(NexusArtworkLearning.anyEnabled(c)&&NexusCorpusProtocol.sha.matches(plan))
         val current=read(c,parent.getString("id"))?:error("Artwork preparation no longer retained")
         require(current.getString("state")=="prepared"&&NexusCorpusProtocol.same(current.getJSONObject("frontier"),parent.getJSONObject("frontier")))
         requireLiveConnection(c,current,true)
@@ -161,7 +161,7 @@ internal object NexusNativePreparation {
         }
     }
     @Synchronized fun startArtwork(c:Context,review:SourceReview):String?{
-        require(NexusArtworkLearning.enabled(c))
+        require(NexusArtworkLearning.anyEnabled(c))
         val observation=review.observation?.takeIf{it.capture!=null&&"image/*" in it.mediaTypes}?:return null
         if(records(c).any{it.optString("inventoryKey")==observation.key&&it.optInt("artworkRecipeRevision")==ARTWORK_RECIPE_REVISION})return null
         return start(c,review,listOf("image/*"),automaticArtwork=true)
@@ -178,14 +178,14 @@ internal object NexusNativePreparation {
         read(c,id)?.takeIf{it.optString("state")=="paused"}?.let{it.put("automaticArtworkStopped",true);write(c,it)}
     }
     @Synchronized fun resumeArtworkStopped(c:Context,id:String):Boolean{
-        if(!NexusArtworkLearning.enabled(c))return false
+        if(!NexusArtworkLearning.anyEnabled(c))return false
         val row=read(c,id)?:return false
         if(!row.optBoolean("automaticArtwork")||!row.optBoolean("automaticArtworkStopped")||row.optString("state")!="paused")return false
         row.remove("automaticArtworkStopped");write(c,row);resume(c,id,manual=false);return true
     }
     @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)
-        if(automaticArtwork)require(NexusArtworkLearning.enabled(c)&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null)
+        if(automaticArtwork)require(NexusArtworkLearning.anyEnabled(c)&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null)
         val collection=review.scope.id
         requireReviewActive()
         requireReviewMatches(review,NexusCorpusConsent.requireScope(c,owner,collection),
@@ -225,7 +225,7 @@ internal object NexusNativePreparation {
         // index promoted another population immediately after confirmation.
         requireLiveConnection(c,job,expectedInventoryId=previous?.id,expectedCapture=previous?.capture)
         requireReviewActive()
-        if(automaticArtwork)require(NexusArtworkLearning.enabled(c))
+        if(automaticArtwork)require(NexusArtworkLearning.anyEnabled(c))
         write(c,job)
         requireReviewActive()
         schedule(c,id,1L)
@@ -238,7 +238,7 @@ internal object NexusNativePreparation {
         if(!job.has("connectionEpoch")){job.put("connectionEpoch",liveScope.connectionEpoch);write(c,job)}
         val state=job.getString("state")
         val wasAutomatic=job.optBoolean("automaticArtwork")
-        if(wasAutomatic&&!manual&&!NexusArtworkLearning.enabled(c)){pauseArtwork(c,id);return}
+        if(wasAutomatic&&!manual&&!NexusArtworkLearning.anyEnabled(c)){pauseArtwork(c,id);return}
         if(wasAutomatic&&manual){job.remove("automaticArtwork");job.remove("automaticArtworkStopped");write(c,job)}
         var generation=job.optLong("generation",0L)
         if(state in setOf("paused","blocked")||wasAutomatic&&manual){
@@ -386,7 +386,7 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
                 if(!NexusNativePreparation.active(c,id,generation))return Result.success()
                 val current=NexusNativePreparation.read(c,id)?:return Result.success()
                 if(current.optLong("generation",0L)!=generation)return Result.success()
-                if(current.optBoolean("automaticArtwork")&&!NexusArtworkLearning.enabled(c)){
+                if(current.optBoolean("automaticArtwork")&&!NexusArtworkLearning.anyEnabled(c)){
                     NexusNativePreparation.pauseArtwork(c,id);return Result.success()
                 }
                 val receipt=NexusNativePreparation.advance(c,current,signal)

@@ -281,7 +281,7 @@ impl NativeSession{
             return Err("E_PERMISSION: current self-contained signed image intelligence required".into())
         }
         let studio=q["artworkStudio"]==true;
-        if studio&&manifest.profile!=Some(Profile::Executable(1)){return Err("E_SCOPE: Artwork studio requires E01".into())}
+        if studio&&!matches!(manifest.profile,Some(Profile::Executable(1|2))){return Err("E_SCOPE: Artwork studio requires a signed image executable".into())}
         let mut choices=manifest.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));
         let first=choices.next().ok_or("E_UNAVAILABLE: missing acquired regional flow")?;
         let label=if studio{
@@ -345,9 +345,9 @@ impl NativeSession{
             Some(Value::String(name)) if name=="coverage-native/2"&&studio&&artwork.is_some()=>true,
             _=>return Err("E_SCOPE: exact Artwork creative compositor protocol".into()),
         };
-        if artwork.is_some() && (!matches!(manifest.profile,Some(Profile::Executable(1))) ||
+        if artwork.is_some() && (!matches!(manifest.profile,Some(Profile::Executable(1|2))) ||
             !matches!(q["mode"].as_str(),Some("layout"|"refine"))) {
-            return Err("E_SCOPE: Artwork passes belong to E01 production".into());
+            return Err("E_SCOPE: Artwork passes require native image production".into());
         }
         if artwork.is_some() && ((artwork==Some(ArtworkPhase::Foundation)) != (q["mode"]=="layout")){
             return Err("E_SCOPE: Artwork pass parent".into());

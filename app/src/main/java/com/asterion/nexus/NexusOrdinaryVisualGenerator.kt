@@ -47,7 +47,7 @@ internal object NexusOrdinaryVisualEdition {
 internal fun NexusOrdinaryVisualGenerator(activity:Activity,profile:String,project:String?,idle:Boolean) {
     val scope=project.orEmpty()
     require(profile in NexusOrdinaryVisualEdition.profiles)
-    if(profile=="E01"){NexusArtworkStudio(activity,project,idle);return}
+    if(profile in setOf("E01","E02")){NexusArtworkStudio(activity,project,idle,profile);return}
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("Compatible Knowledge · "+NexusFirstUse.inputProfiles(profile).joinToString(", "){
             NexusInitialBaselines.profiles.getValue(it)
