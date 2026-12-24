@@ -59,6 +59,21 @@ internal object NexusAnimationStudioPlan {
         }
         return result
     }
+    /** Context windows are not cuts. A physical shot may have many textual
+     * directions, each covering part of one uninterrupted presentation clock.
+     * At least two opening samples make the following known-frame evidence
+     * possible; later directions may occupy a single actual frame. */
+    internal data class Direction(val text:String,val first:Int,val end:Int)
+    internal fun directionMinimum(text:String,bytes:Int):Int {
+        val n=sections(text,bytes).size;require(n>0);return if(n==1)1 else Math.addExact(n,1)
+    }
+    internal fun timedDirections(text:String,bytes:Int,frames:Int):List<Direction>{
+        val chunks=sections(text,bytes);require(chunks.isNotEmpty())
+        val minimum=chunks.indices.map{if(it==0&&chunks.size>1)2 else 1}
+        require(frames>=minimum.sum()){"The direction changes need enough actual frames for their motion continuity. Increase the duration."}
+        val counts=allocate(frames,minimum,chunks.map{it.codePointCount(0,it.length).coerceAtLeast(1)})
+        var first=0;return chunks.mapIndexed{i,chunk->val start=first;first=Math.addExact(first,counts[i]);Direction(chunk,start,first)}
+    }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
               sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null):E04Take{
         require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
@@ -75,10 +90,9 @@ internal object NexusAnimationStudioPlan {
         val fullDirection=if(labels.isBlank())"" else " Selected Knowledge: $labels."
         val cap=contextCapacity?.let{it-2}
         val direction=if(cap==null||fullDirection.toByteArray(Charsets.UTF_8).size<cap/3)fullDirection else ""
-        val budget=cap?.minus(direction.toByteArray(Charsets.UTF_8).size)
-        val sections=if(mode!=Mode.PLANNED)listOf(if(budget==null||brief.toByteArray(Charsets.UTF_8).size<=budget)brief
-            else if(mode==Mode.RIG)"Animate the selected 3D model using the selected references and Knowledge." else "Animate the selected original illustration.")
-        else if(budget==null)brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()} else sections(brief,budget)
+        // Preserve the owner's physical cuts. Splitting a long paragraph
+        // for the native token capacity must never reset temporal motion.
+        val sections=if(mode!=Mode.PLANNED)listOf(brief)else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
         require(sections.isNotEmpty()&&sections.size<=total){"The authored sequence has more shots than available frames"}
         // Preserve the supplied order. For an explicit multi-shot plan, distribute
         // actual reference moments over the shots, and retain every source.
@@ -89,7 +103,8 @@ internal object NexusAnimationStudioPlan {
         val lastExtra=loop&&references.isNotEmpty()&&sections.size>1
         if(lastExtra&&assigned.last().lastOrNull()!=references.first())assigned.last().add(references.first())
         val minimum=assigned.mapIndexed{i,items->maxOf(1,items.size+if(sections.size==1&&loop&&items.isNotEmpty())1 else 0,
-            if(lastExtra&&i==sections.lastIndex&&items.size==1)2 else 1)}
+            if(lastExtra&&i==sections.lastIndex&&items.size==1)2 else 1,
+            if(cap==null)1 else directionMinimum(sections[i]+direction,cap))}
         val frames=allocate(total,minimum,sections.map{it.codePointCount(0,it.length).coerceAtLeast(1)})
         val shots=sections.mapIndexed{i,section->
             val items=assigned[i]

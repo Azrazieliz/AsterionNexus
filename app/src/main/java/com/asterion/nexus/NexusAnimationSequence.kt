@@ -394,16 +394,25 @@ internal object NexusAnimationSequence {
                         NexusPhoneBudget.ready(c,signal)
                         art.sample(c,width,height,signal,project=take.project.takeIf{it.isNotBlank()&&shot.drawings.isNotEmpty()})
                     }
+                    // A long authored physical shot may need several native
+                    // text windows. They share exactly the same shot clock,
+                    // reference keys and actual preceding motion; only a
+                    // deliberate cut starts a new physical shot.
+                    val directions=if(take.studioBrief!=null&&shot.writing==null)
+                        NexusAnimationStudioPlan.timedDirections(shot.instruction,layout.getInt("contextCapacity")-2,shot.frames)
+                        else listOf(NexusAnimationStudioPlan.Direction(shot.instruction,0,shot.frames))
                     var previous:ByteArray?=null
-                    var offset=0
+                    var offset=0;var directionIndex=0
                     while(offset<limit){
+                        while(offset>=directions[directionIndex].end)directionIndex++
+                        val direction=directions[directionIndex];require(offset in direction.first until direction.end)
                         NexusPhoneBudget.ready(c,signal)
                         ordinaryCurrent?.invoke()
                         report(if(openingOnly)"Establishing the opening appearance" else "Shot ${i+1} of ${take.shots.size}  ·  $done of $pictureCount frames")
                         val shotAddress=if(route==null)shot.id else NexusAnimationReview.identifier(i)
                         val seed=p.digest("${take.seed}/$shotAddress/$offset")
                         val source=JSONObject().put("schema","nexus.e04-plate/1").put("producer",pin.sha)
-                            .put("layout",layout).put("mode","generate").put("instruction",shot.instruction)
+                            .put("layout",layout).put("mode","generate").put("instruction",direction.text)
                             .put("seed",seed).put("knowledge",knowledge)
                         take.studioSteps?.let{source.put("steps",it)}
                         semantic?.let{source.put("animationConstruction",it)}
@@ -416,7 +425,11 @@ internal object NexusAnimationSequence {
                         script?.let{source.put("writing",it.put("offset",offset))}
                         val clip=plate(base,source,stride,window,previous!=null,writing,transport,::invoke)
                         if(identity==null)identity=clip.bytes.copyOfRange(0,stride)
-                        val emitted=keys.emitted(clip.bytes)
+                        // Consume only actual frames inside this direction's
+                        // interval. The unused decoder tail is not a new
+                        // motion history or an extra published frame.
+                        val available=minOf(clip.frames,direction.end-offset)
+                        val emitted=keys.emitted(if(available==clip.frames)clip.bytes else clip.bytes.copyOf(available*stride))
                         if(openingOnly)break
                         val count=minOf(limit-offset,emitted.size/stride)
                         val used=if(count*stride==emitted.size)emitted else emitted.copyOf(count*stride)
@@ -437,7 +450,7 @@ internal object NexusAnimationSequence {
                         if(stage==null)require(!projection.has("stageEvidence"))else stage.observe(projection,offset,count)
                         val missing=projection.getJSONArray("unobservedPixels");require(missing.length()==count)
                         if(detail!=null){
-                            val detailReceipt=NexusAnimationDetail.render(detail,base,pixels,count,shot.instruction,semantic,pin.sha,seed,
+                            val detailReceipt=NexusAnimationDetail.render(detail,base,pixels,count,direction.text,semantic,pin.sha,seed,
                                 take.studioSteps?:layout.getInt("flowSteps"),signal,::invoke,report,::emit)
                             detailDigest.update(p.utf8(p.canonical(detailReceipt)));detailWindows++
                         }

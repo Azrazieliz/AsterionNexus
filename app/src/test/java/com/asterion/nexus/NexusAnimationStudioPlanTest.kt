@@ -33,9 +33,45 @@ class NexusAnimationStudioPlanTest {
         val text=(1..30).joinToString(" "){i->"Scene $i: 空の光、夕方。"}
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,text,emptyList(),emptyList(),120,24,false,contextCapacity=80)
         assertEquals(text,take.studioBrief);assertEquals(2880,take.check())
-        assertTrue(take.shots.size>1)
-        assertTrue(take.shots.all{it.instruction.toByteArray(Charsets.UTF_8).size<=78})
-        assertEquals(text.filterNot{it.isWhitespace()},take.shots.joinToString(""){it.instruction}.filterNot{it.isWhitespace()})
+        assertEquals(1,take.shots.size)
+        val directions=NexusAnimationStudioPlan.timedDirections(take.shots.single().instruction,78,2880)
+        assertTrue(directions.size>1);assertTrue(directions.all{it.text.toByteArray(Charsets.UTF_8).size<=78})
+        assertEquals(text.filterNot{it.isWhitespace()},directions.joinToString(""){it.text}.filterNot{it.isWhitespace()})
+        assertEquals(0,directions.first().first);assertEquals(2880,directions.last().end)
+        assertTrue(directions.first().end>=2&&directions.zipWithNext().all{it.first.end==it.second.first})
+    }
+
+    @Test fun technicalTextWindowsStayWithinTheSameShotWhileAuthoredCutsRemainDistinct(){
+        val first=(1..20).joinToString(" "){"Continue the same ongoing movement $it."};val plan="$first\nCut 2: Shift to the next scene."
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,plan,emptyList(),emptyList(),10,24,false,contextCapacity=80)
+        assertEquals(2,take.shots.size);assertEquals(plan,take.studioBrief)
+        val firstDirections=NexusAnimationStudioPlan.timedDirections(take.shots.first().instruction,78,take.shots.first().frames)
+        assertTrue(firstDirections.size>1);assertEquals(take.shots.first().frames,firstDirections.last().end)
+        assertTrue(take.shots[1].instruction.startsWith("Cut 2:"))
+        val direct=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,first,emptyList(),listOf(original('d')),10,24,false,contextCapacity=80)
+        assertEquals(first,direct.shots.single().instruction);assertTrue(NexusAnimationStudioPlan.timedDirections(first,78,240).size>1)
+    }
+
+    @Test fun truncatedTechnicalWindowsRetainOnlyTheActualPrecedingSamples(){
+        val shot=E04Shot(instruction=(1..12).joinToString(" "){"Continue movement $it."},frames=63)
+        val directions=NexusAnimationStudioPlan.timedDirections(shot.instruction,38,shot.frames)
+        assertTrue(directions.size>1)
+        val keys=NexusAnimationKeys(shot,4){error("No artwork key is configured")}
+        var previous:ByteArray?=null;var offset=0
+        for(direction in directions){
+            assertEquals(direction.first,offset)
+            while(offset<direction.end){
+                if(offset>0)assertArrayEquals(ByteArray(8){i->(offset-2+i/4).toByte()},previous)
+                keys.attach(JSONObject(),offset)
+                val decoded=ByteArray(6*4){i->(offset+i/4).toByte()}
+                val count=minOf(6,direction.end-offset)
+                val emitted=keys.emitted(decoded.copyOf(count*4))
+                assertEquals(count*4,emitted.size)
+                if(offset+count<shot.frames)previous=keys.prior(previous,emitted)
+                offset+=count
+            }
+        }
+        assertEquals(shot.frames,offset);keys.finish(JSONObject())
     }
 
     @Test fun ordinaryAudioPreservesSingleCueLevelAndAccountsForOverlap(){
