@@ -9,7 +9,9 @@ import org.json.JSONObject
 internal object NexusRecognitionWideDrawing {
     const val SIDE=32
     const val QUERIES=8
-    val classes=listOf("Background","Subject","Subject part","Object")
+    // Region classifier has three visible classes; its final logit is
+    // reserved for independently observed absence, not another object.
+    val classes=listOf("Subject","Subject part","Object")
     val questions=listOf("Region search brief" to 128,"Observation question" to 128,"Observed answer" to 127,
         "Conditional question" to 64,"Condition" to 64,"Answer under this condition" to 127,
         "Correction question" to 64,"Prior answer" to 64,"Corrected answer" to 127)
@@ -29,7 +31,7 @@ internal object NexusRecognitionWideDrawing {
                 (inside.maxOf{it%SIDE}+1)/SIDE.toDouble(),(inside.maxOf{it/SIDE}+1)/SIDE.toDouble())
         }
     }
-    data class Draft(val regions:List<Region> = List(QUERIES){Region()},val text:List<String> = List(questions.size){""})
+    data class Draft(val regions:List<Region> = List(QUERIES){Region()},val text:List<String> = List(questions.size){""},val completeCoverage:Boolean=false)
     fun encode(source:String,draft:Draft):String{
         require(NexusCorpusProtocol.sha.matches(source)&&draft.regions.size==QUERIES&&draft.text.size==questions.size)
         val r=draft.regions
@@ -50,11 +52,15 @@ internal object NexusRecognitionWideDrawing {
         require(t[1]!=t[2]&&t[5] !in listOf(t[3],t[4])&&t[8] !in listOf(t[6],t[7])){"Answers must differ from the questions and prior answers."}
         val valid=r.map{if(it.used)1 else 0}
         val known=r.map{if(it.known==true)1 else 0}
+        // Only the owner's explicit complete coverage can teach no-object
+        // slots. Otherwise unmarked queries remain ignored, not negatives.
+        val knownValid=r.map{if(it.used||draft.completeCoverage)1 else 0}
+        val maskValidity=r.flatMap{v->if(!v.used&&draft.completeCoverage)List(SIDE*SIDE){1}else v.cells.map{if(it==-1)0 else 1}}
         val positions=r.flatMap{v->v.point?.let{listOf((it%SIDE+.5)/SIDE,(it/SIDE+.5)/SIDE,0.0,0.0)}?:List(4){0.0}}
         val cells=r.flatMap{it.cells}
         val perception=JSONObject().put("brief",t[0])
-            .put("masks",JSONArray(cells.map{if(it==1)1 else 0})).put("mask_valid",JSONArray(cells.map{if(it==-1)0 else 1}))
-            .put("classes",JSONArray(r.map{it.category?:-100})).put("knownness",JSONArray(known)).put("knownness_valid",JSONArray(valid))
+            .put("masks",JSONArray(cells.map{if(it==1)1 else 0})).put("mask_valid",JSONArray(maskValidity))
+            .put("classes",JSONArray(r.map{it.category?:if(draft.completeCoverage)3 else -100})).put("knownness",JSONArray(known)).put("knownness_valid",JSONArray(knownValid))
             .put("boxes",JSONArray(r.flatMap{if(it.used)it.box()else List(4){0.0}}))
             .put("boxes_valid",JSONArray(valid.flatMap{v->List(4){v}}))
             .put("positions",JSONArray(positions)).put("positions_valid",JSONArray(valid.flatMap{v->listOf(v,v,0,0)}))

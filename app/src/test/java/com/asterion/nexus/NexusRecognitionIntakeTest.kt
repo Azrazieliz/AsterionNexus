@@ -148,6 +148,11 @@ class NexusRecognitionIntakeTest {
         assertEquals(-100,first.getJSONObject("classes").getJSONArray("values").getInt(1))
         assertEquals(0,first.getJSONObject("knownness_valid").getJSONArray("values").getInt(1))
         assertFalse(first.has("inverse_depth"));assertFalse(first.has("box_variance"))
+        val complete=NexusRecognitionWideDrawing.encode(source,draft.copy(completeCoverage=true)).toByteArray()
+        val declared=NexusRecognitionIntake.observations(source,complete).first()
+        assertEquals(3,declared.getJSONObject("classes").getJSONArray("values").getInt(1))
+        assertEquals(1,declared.getJSONObject("knownness_valid").getJSONArray("values").getInt(1))
+        assertEquals(1,declared.getJSONObject("mask_valid").getJSONArray("values").getInt(32*32))
         val pair=listOf(image,encoded)
         val pin=NexusRecognitionIntake.inspect(refs,pair,scope)
         assertTrue(pin.wide)
@@ -155,6 +160,33 @@ class NexusRecognitionIntakeTest {
         val request=NexusRecognitionIntake.request(asset,refs,pair,scope,pin)
         assertEquals("observed-2d-regions/1",request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getString("recognitionSupervision"))
         NexusFullAcquisition.admit(request,checkNotNull(NexusFullAcquisition.route("E08")),pin.job,false,pin.binding)
+    }
+
+    @Test fun everyWiderBatchRoleHasTheSameExactOrderedSources(){
+        val second=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAEUlEQVR4nGMQsdmCFTEMpAQAK6gwwVtuAN8AAAAASUVORK5CYII=")
+        val secondSha=NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(second))
+        val region=NexusRecognitionWideDrawing.Region().mark(34,NexusRecognitionDrawing.Tool.POINT)
+            .mark(67,NexusRecognitionDrawing.Tool.OUTSIDE).copy(category=1,known=true)
+        fun labels(sha:String,name:String)=NexusRecognitionWideDrawing.encode(sha,NexusRecognitionWideDrawing.Draft(
+            regions=listOf(region)+List(7){NexusRecognitionWideDrawing.Region()},
+            text=listOf("Regions","What is visible?",name,"Where?","left","A block at left","Correct hue?","other",name))).toByteArray()
+        val inputs=listOf(image,labels(source,"red"),second,labels(secondSha,"blue"))
+        val refs=this.refs+listOf("local:original2","local:observations2")
+        val pin=NexusRecognitionIntake.inspect(refs,inputs,scope)
+        assertEquals(2,pin.sources.size)
+        val asset=File("src/main/assets/"+NexusRecognitionIntake.WIDE_ASSET).readBytes()
+        val request=NexusRecognitionIntake.request(asset,refs,inputs,scope,pin)
+        val route=checkNotNull(NexusFullAcquisition.route("E08"))
+        NexusFullAcquisition.admit(request,route,pin.job,false,pin.binding)
+        val rows=request.getJSONArray("samples")
+        assertEquals(8,rows.length())
+        repeat(4){i->
+            assertEquals("stage-$i",rows.getJSONObject(i*2).getString("stage"))
+            assertEquals(source,rows.getJSONObject(i*2).getJSONArray("evidence").getString(0))
+            assertEquals(secondSha,rows.getJSONObject(i*2+1).getJSONArray("evidence").getString(0))
+        }
+        rows.getJSONObject(3).put("evidence",JSONArray().put(source))
+        assertTrue(runCatching{NexusFullAcquisition.admit(request,route,pin.job,false,pin.binding)}.isFailure)
     }
 
 }

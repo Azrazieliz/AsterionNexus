@@ -233,6 +233,10 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
                         }
                         Button(onClick={page++}){Text(if(page+1==count)"Record answers" else "Next region")}
                     } else {
+                        Row(verticalAlignment=Alignment.CenterVertically){
+                            Checkbox(checked=observations.completeCoverage,onCheckedChange={observations=observations.copy(completeCoverage=it)})
+                            Text("I marked every visible region in this picture.")
+                        }
                         Text("Use your own observations. Enter a direct answer, one conditional answer and a correction of a prior answer.")
                         NexusRecognitionWideDrawing.questions.forEachIndexed { i, (name, maximum) ->
                             val line = observations.text[i]

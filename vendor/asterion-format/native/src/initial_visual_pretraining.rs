@@ -160,4 +160,46 @@ mod tests{
         assert!(coverage.iter().all(|&count|count==1));
         Ok(())
     }
+    /// Real numerical operator/optimizer path, not a recognition-quality
+    /// fixture. The small CPU case verifies continuation on unseen mask phases.
+    #[test]
+    fn actual_shared_pyramid_updates_and_resumes_moments()->Result<()>{
+        use crate::{owned_graph,owned_inference::Budget as Numeric,owned_training,native_kernels::tensor_for};
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{memory_bytes:1<<30,work:1<<36,..crate::operative::Limits::default()},&cancel);
+        let template:Value=serde_json::from_str(include_str!("initial_visual_pretraining.json"))?;
+        let pixels:Vec<u8>=(0..12288).map(|i|if i%64<32{50+(i/4096*70)as u8}else{180-(i/4096*50)as u8}).collect();
+        let sha="a".repeat(64);let digest=format!("{:x}",Sha256::digest(&pixels));
+        let windows:Vec<_>=(0..4).map(|phase|json!({"originalSha256":sha,"orientedExtent":[64,64],"rect":[0,0,64,64],"phase":phase,"pixelSha256":digest})).collect();
+        let mut samples:Vec<_>=(0..4).map(|i|json!({"stage":"stage-0","evidence":[sha],"fields":{"window":i,"originalRgb":{
+            "shape":[1,3,64,64],"dtype":"f32le","values":pixels}}})).collect();
+        let mut arch=template["architecture"].clone();arch["source"]["visualWindows"]=json!(windows);
+        let plan=json!({"steps":4,"checkpoint_every":2,"seed":123,"learning_rate":0.001,"weight_decay":0.01,
+            "gradient_clip":1.0,"maximum_sample_bytes":1048576,"device":"cpu","stages":template["stages"]});
+        let q=json!({"schema":"asterion.initial-native-acquisition/2","profile":"E08","authority":{"originals":[sha]},
+            "proposal":{"architecture":arch,"acquisition":plan},"samples":samples});
+        admit(&q)?;
+        let limits=&arch["limits"];
+        let enrollment=json!({"derivatives":["E08"],"architectureLimits":limits,"policy":{"maximumStepsPerCall":64,
+            "optimizer":{"kind":"adamw","beta1":0.9,"beta2":0.999,"epsilon":1e-8}}});
+        let authority=json!({"devices":["cpu"],"architectureLimits":limits,"maximumSteps":10000000,"maximumSampleBytes":1048576,
+            "maximumStages":128,"maximumScheduleWeight":1048576,"learningRateRange":[1e-10,1.0],"weightDecayRange":[0.0,1.0],"gradientClipRange":[1e-9,10000.0]});
+        let checked=owned_graph::admit(&q["proposal"],&enrollment,&authority,&json!({}),&mut b)?;
+        for sample in &mut samples{project(&q,sample,&mut b)?;}
+        let mut input=json!({"revision":"e08-fixture","recipe":checked.recipe,"samples":samples,"checkpoint":null});
+        let mut n=Numeric::new(1<<30,1<<36);
+        let first=owned_training::acquire(&checked.program,&checked.graphs,&input,&super::super::NoParents,&mut n,&cancel,&tensor_for,None,None)?;
+        assert_eq!(first["checkpoint"]["step"],2);
+        input["checkpoint"]=first["checkpoint"].clone();
+        let mut n=Numeric::new(1<<30,1<<36);
+        let next=owned_training::acquire(&checked.program,&checked.graphs,&input,&super::super::NoParents,&mut n,&cancel,&tensor_for,None,None)?;
+        assert_eq!(next["checkpoint"]["step"],4);
+        let a=&first["checkpoint"]["parameters"]["parameter/stages.0.0.weight"];
+        let z=&next["checkpoint"]["parameters"]["parameter/stages.0.0.weight"];
+        assert_eq!(a["step"],2);assert_eq!(z["step"],4);assert_ne!(a["tensor"],z["tensor"]);
+        assert_ne!(a["first"],z["first"]);assert_ne!(a["second"],z["second"]);
+        assert!(next["last"]["loss"].as_f64().unwrap().is_finite());
+        Ok(())
+    }
+
 }
