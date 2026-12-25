@@ -334,3 +334,42 @@ fn malformed_methodology_branch_is_not_an_open_literal_or_an_unbounded_recursive
     source["data"]["methodology"]["taxonomy"]["nodes"]["SF1"]["children"]=json!(["BC1"]);
     assert!(knowledge_native::methodology_select(&source,&json!({"count":15,"seed":7,"selections":["X"]})).is_err());
 }
+
+#[test]
+fn artist_vocal_readiness_preserves_partial_recordings_and_requires_bound_identity() {
+    let mut source=snapshot("K05","artist",json!({}));
+    let validate=|s:&Value|derivatives::validate(s,&json!({})).unwrap()["vocalAvailability"].clone();
+    assert_eq!(validate(&source)["state"],"missing-evidence");
+    source["objects"]["audio"]=json!({"id":"audio","payload":{"resource":"bytes","mime":"audio/wav","attribution":{"canonicalIdentity":"fixture-artist"},"evidence":["fixture-source"],"source":{"root":"fixture-source"}}});
+    source["resources"]["bytes"]=json!({"size":128,"sha256":"synthetic-recording-digest"});
+    source["objects"]["status"]=json!({"id":"status","payload":{"schema":"asterion.artist-vocal-availability/1",
+        "state":"partial","canonicalIdentity":"fixture-artist","sampleObjects":["audio"],"sampleCount":1,"playbackAvailable":true,
+        "identityRealizationAvailable":false,"identityMechanism":null,"coverage":{"state":"partial"}}});
+    source["content"]["artist.voice.samples"]=json!(["audio"]);
+    source["content"]["artist.voice.status"]=json!(["status"]);
+    let partial=validate(&source);
+    assert_eq!(partial["playbackAvailable"],true);
+    assert_eq!(partial["constructionComplete"],false);
+    assert_eq!(partial["state"],"partial");
+    // A public alias not bound to retained voice content does not qualify.
+    source["operations"]["artist.voice"]=json!("voice");
+    assert_eq!(validate(&source)["identityRealizationAvailable"],false);
+    source["mechanisms"]["voice"]=json!({"id":"voice","payload":{"body":{},"contract":{
+        "inputs":{"performance":{"semantic_id":"asterion:voice/performance"}},
+        "outputs":{"vocalState":{"semantic_id":"asterion:voice/realization"}}}}});
+    source["content"]["artist.voice.mechanisms"]=json!(["voice"]);
+    source["objects"]["status"]["payload"]["identityRealizationAvailable"]=json!(true);
+    source["objects"]["status"]["payload"]["identityMechanism"]=json!("voice");
+    source["objects"]["status"]["payload"]["state"]=json!("acquired-unaccepted");
+    let incomplete=validate(&source);
+    assert_eq!(incomplete["identityRealizationAvailable"],true);
+    assert_eq!(incomplete["constructionComplete"],false);
+    source["objects"]["status"]["payload"]["coverage"]=json!({"state":"measured-scoped-regimes",
+        "regimes":[{"register":"test","state":"fitted-unaccepted-regime"}]});
+    let acquired=validate(&source);
+    assert_eq!(acquired["constructionComplete"],true);
+    assert_eq!(acquired["state"],"acquired-unaccepted");
+    assert_eq!(acquired["independentVocalAcceptance"],"required");
+    source["objects"]["status"]["payload"]["sampleCount"]=json!(2);
+    assert_eq!(validate(&source)["constructionComplete"],false);
+}

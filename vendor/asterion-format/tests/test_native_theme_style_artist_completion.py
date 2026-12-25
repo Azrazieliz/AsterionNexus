@@ -101,6 +101,15 @@ class NativeCompletion(unittest.TestCase):
             ordinary_contract("artist","fixture-binding",["proposal","catalog","objective"],["proposal"]))["proposal"]
         self.assertNotIn("artist.voice",only["exports"])
         self.assertEqual(len(only["content"]["artist.voice.samples"]),1)
+        self.assertEqual(only["data"]["artist"]["voice"]["availability"]["state"],"partial")
+        absent=proposal()
+        absent["operations"]["artist.voice"]="decoded-alias"
+        absent["exports"]["artist.voice"]={"object":"decoded-alias"}
+        missing=self.invoke(wrapper,{"proposal":absent,"catalog":{},"objective":{"identity":"fixture","export_policy":{}}},
+            ordinary_contract("artist","fixture-binding",["proposal","catalog","objective"],["proposal"]))["proposal"]
+        self.assertNotIn("artist.voice",missing["exports"])
+        self.assertNotIn("artist.voice",missing["operations"])
+        self.assertEqual(missing["data"]["artist"]["voice"]["availability"]["state"],"missing-evidence")
 
 
 if __name__=="__main__":

@@ -355,6 +355,9 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                 startActivity(NexusCharacterFactsActivity.intent(this@NexusExecutableResultsActivity,row))
                             }){Text("Inspect identity facts")}
                         }
+                        if(row.getString("profile")=="K05"){
+                            Text(NexusArtistKnowledgeStatus.label(row),style=MaterialTheme.typography.bodySmall)
+                        }
                         Text(projectTitle(row.opt("project") as? String),style=MaterialTheme.typography.bodySmall)
                         val digest=row.getString("sha256")
                         KnowledgeRevisionLinks(row,enabled=!busy&&pending==null)

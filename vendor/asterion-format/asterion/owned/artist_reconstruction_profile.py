@@ -58,7 +58,9 @@ def artist_voice_setup():
     return [("artistVoiceFit",branch(compare("in",const(key),keys(catalog)),at(catalog,const(key)),const({}))),
         ("artistVocalResources",get(voice,"/resources",[])),
         ("artistHasVocalLaw",compare("eq",get(voice,"/kind",None),const("vocal-identity"))),
-        ("proposal",branch(compare("gt",length(voice),const(0)),require(and_(
+        # Missing fit is an explicit absent package, not permission for a
+        # decoded proposal to advertise an unacquired vocal identity.
+        ("proposal",require(and_(
             compare("eq",length(filter_(get(proposal,"/mechanisms"),"row",compare("eq",get(var("row"),"/key"),const(role)))),const(0)),
             compare("eq",length(filter_(get(proposal,"/objects"),"row",compare("eq",get(var("row"),"/key"),const(status_role)))),const(0))),
-            update,"reserved-native-Artist-vocal-roles"),proposal))]
+            update,"reserved-native-Artist-vocal-roles"))]

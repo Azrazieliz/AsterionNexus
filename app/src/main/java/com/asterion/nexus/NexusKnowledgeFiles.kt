@@ -439,7 +439,8 @@ internal object NexusKnowledgeFiles {
                             require(closure.getBoolean("complete")&&p.sha.matches(manifest)&&report.getString("namespace")==namespace&&
                                 report.getString("revision")==revision&&report.getString("profile")==derivative&&
                                 report.getLong("physicalBytes")==bytes&&report.getLong("committedBytes")==bytes&&report.getLong("ignoredTailBytes")==0L)
-                            require(JSONObject(native.request("""{"method":"derivativeValidate"}""")).getString("state")=="structurally-admissible")
+                            val structure=JSONObject(native.request("""{"method":"derivativeValidate"}"""))
+                            require(structure.getString("state")=="structurally-admissible")
                             fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
                                 .put("namespace",namespace).put("revision",revision)
                             val metadata=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",manifest).toString()))
@@ -490,6 +491,8 @@ internal object NexusKnowledgeFiles {
                                 observed.put("title",identity.optString("title").ifBlank{
                                     identity.optString("name").ifBlank{grant.request.getString("identity")}})
                                     .put("artistEraCount",eras.length()).put("artistVoiceAvailable",exports.has("artist.voice"))
+                                    .put("artistVocalAvailability",structure.getJSONObject("vocalAvailability"))
+                                    .put("artistIncompleteCapabilities",structure.getJSONArray("incompleteCapabilities"))
                             }else if(derivative=="K06"){
                                 val exports=metadata.getJSONObject("exports")
                                 require(listOf("motion.evaluate","motion.sample-fields","motion.sample-timeline",
@@ -558,6 +561,8 @@ internal object NexusKnowledgeFiles {
                     }else if(derivative=="K05"){
                         row.put("artistEraCount",observed.getInt("artistEraCount"))
                             .put("artistVoiceAvailable",observed.getBoolean("artistVoiceAvailable"))
+                            .put("artistVocalAvailability",observed.getJSONObject("artistVocalAvailability"))
+                            .put("artistIncompleteCapabilities",observed.getJSONArray("artistIncompleteCapabilities"))
                     }else if(derivative=="K06"){
                         row.put("motionDriverCount",observed.getInt("motionDriverCount"))
                             .put("responsiveMotion",observed.getBoolean("responsiveMotion"))

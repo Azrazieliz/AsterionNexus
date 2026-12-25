@@ -556,6 +556,17 @@ impl NativeSession {
             let taxonomy = body["data"].get("taxonomy").or_else(|| body.get("taxonomy")).unwrap_or(&Value::Null);
             let taxonomy = p.copy(taxonomy)?; p.reserve(ENTRY)?; p.snapshot["data"]["taxonomy"] = taxonomy;
         }
+        // Voice capability is not necessarily a card action; validating an
+        // Artist must load the actual signed operation even when its status
+        // card contains only data. Never infer absence from a sparse view.
+        if profile == "K05" && q["method"] == "derivativeValidate" && !header_only {
+            if let Some(declaration) = body["operations"].get("artist.voice") {
+                let value = p.copy(declaration)?;
+                p.reserve(ENTRY)?;
+                p.snapshot["operations"]["artist.voice"] = value;
+                p.refs(declaration, 0, 0)?;
+            }
+        }
         p.hydrate(&body["operations"])?;
         if profile == "K01" && !header_only {
             let character = body["data"].get("character").or_else(|| body.get("character")).unwrap_or(&Value::Null);

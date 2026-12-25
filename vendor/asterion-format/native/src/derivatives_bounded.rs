@@ -1047,6 +1047,86 @@ fn character_voice_admission(view: &View<'_>, p: &mut Projection<'_, '_>, failur
     Ok(result)
 }
 
+/// K05 can retain a musically useful study before its vocal identity is
+/// acquired. Report actual content and bound operation independently of the
+/// structural admission of the rest of the Artist. The presence of a Voice
+/// tab, spectral treatment, or a proposed alias is not a vocal package.
+fn artist_voice_admission(view: &View<'_>, p: &mut Projection<'_, '_>, incomplete: &mut Value) -> Result<Value> {
+    let samples = role_refs(view, "artist.voice.samples", p)?;
+    let mechanisms = role_refs(view, "artist.voice.mechanisms", p)?;
+    let statuses = role_refs(view, "artist.voice.status", p)?;
+    let public = view.snapshot["operations"]["artist.voice"].as_str();
+    let recorded = match statuses.as_array().and_then(|r| r.first()).and_then(Value::as_str) {
+        Some(id) => match view.object(id, p) {
+            Ok(value) => body(value), Err(error) if fatal(error.as_ref()) => return Err(error), Err(_) => &Value::Null,
+        },
+        None => &Value::Null,
+    };
+    let canonical = recorded["canonicalIdentity"].as_str().filter(|s|!s.is_empty());
+    let mut playable = 0usize;
+    let mut attributed = 0usize;
+    for id in samples.as_array().ok_or("E_TYPE: Artist samples")?.iter().filter_map(Value::as_str) {
+        p.budget.charge(1, 0)?;
+        let value = match view.object(id, p) {
+            Ok(value) => body(value), Err(error) if fatal(error.as_ref()) => return Err(error), Err(_) => continue,
+        };
+        // Full-provider representations link an audio resource. Native
+        // acquired fit resources can themselves own the exact audio chunks.
+        let directly_retained = value["chunks"].as_array().is_some_and(|r| !r.is_empty())
+            && value["size"].as_u64().is_some_and(|n| n > 0) && value["sha256"].is_string();
+        if value["mime"].as_str().is_some_and(|m| m.starts_with("audio/"))
+            && (directly_retained || native_content(view, value, "audio", p)?) {
+            playable += 1;
+            if canonical.is_some() && value["attribution"]["canonicalIdentity"].as_str() == canonical
+                && value["evidence"].as_array().is_some_and(|rows|!rows.is_empty())
+                && (!value["source"].is_null() || !value["provenance"].is_null()) { attributed += 1; }
+        }
+    }
+    let bound = public.is_some_and(|id| {
+        mechanisms.as_array().is_some_and(|rows| rows.iter().any(|r| r.as_str() == Some(id)))
+            && view.snapshot["mechanisms"].get(id).map(body).is_some_and(|native|
+                native["contract"]["inputs"]["performance"]["semantic_id"] == "asterion:voice/performance"
+                && native["contract"]["outputs"]["vocalState"]["semantic_id"] == "asterion:voice/realization"
+                && native.get("body").is_some())
+    });
+    let declared = recorded["schema"] == "asterion.artist-vocal-availability/1";
+    let coverage = &recorded["coverage"];
+    let mut missing_regimes = 0usize;
+    for regime in coverage["regimes"].as_array().into_iter().flatten() {
+        p.budget.charge(1, 0)?;
+        if matches!(regime["state"].as_str(), Some("missing-independent-aligned-evidence" | "unsupported-acoustic-fit")) {
+            missing_regimes += 1;
+        }
+    }
+    let coverage_incomplete = missing_regimes > 0 || coverage["state"].as_str().is_none_or(|s| matches!(s, "partial" | "unsupported" | "missing-evidence" | "unassessed"));
+    let status_matches = declared && recorded["sampleCount"].as_u64() == Some(playable as u64)
+        && recorded["playbackAvailable"].as_bool() == Some(playable > 0)
+        && recorded["identityRealizationAvailable"].as_bool() == Some(bound)
+        && recorded["identityMechanism"].as_str() == public
+        && p.equal(&recorded["sampleObjects"], &samples)?;
+    let acquired = playable > 0 && attributed == playable && bound && status_matches && !coverage_incomplete
+        && matches!(recorded["state"].as_str(), Some("acquired" | "acquired-unaccepted"))
+        && recorded["constructionComplete"] != false;
+    let state = if acquired { "acquired-unaccepted" } else if playable > 0 || bound { "partial" }
+        else { "missing-evidence" };
+    if playable == 0 { failure(p, incomplete, &[("role", "artist.voice.samples"), ("state", "missing-evidence"), ("code", "E_VOCAL_OBLIGATION_INCOMPLETE")])?; }
+    if attributed < playable { failure(p, incomplete, &[("role", "artist.voice.attribution"), ("state", "unverified"), ("code", "E_VOCAL_OBLIGATION_INCOMPLETE")])?; }
+    if !bound { failure(p, incomplete, &[("role", "artist.voice.mechanisms"), ("state", "not-acquired"), ("code", "E_VOCAL_OBLIGATION_INCOMPLETE")])?; }
+    if coverage_incomplete { failure(p, incomplete, &[("role", "artist.voice.coverage"), ("state", "partial"), ("code", "E_VOCAL_OBLIGATION_INCOMPLETE")])?; }
+    if !status_matches { failure(p, incomplete, &[("role", "artist.voice.status"), ("state", "unverified"), ("code", "E_VOCAL_OBLIGATION_INCOMPLETE")])?; }
+    let mut result = p.object()?;
+    put!(p, &mut result, "state", p.string(state)?);
+    put!(p, &mut result, "sampleCount", p.scalar(Value::from(playable as u64))?);
+    put!(p, &mut result, "attributedSampleCount", p.scalar(Value::from(attributed as u64))?);
+    put!(p, &mut result, "playbackAvailable", p.scalar(Value::Bool(playable > 0))?);
+    put!(p, &mut result, "identityRealizationAvailable", p.scalar(Value::Bool(bound))?);
+    put!(p, &mut result, "constructionComplete", p.scalar(Value::Bool(acquired))?);
+    put!(p, &mut result, "incompleteRegimes", p.scalar(Value::from(missing_regimes as u64))?);
+    put!(p, &mut result, "independentVocalAcceptance", p.string(if acquired { "required" } else { "incomplete" })?);
+    p.drop_value(samples)?; p.drop_value(mechanisms)?; p.drop_value(statuses)?;
+    Ok(result)
+}
+
 /// Structural source admission remains explicitly separate from the future
 /// independent behavior, quality and owner UX evidence. This path shares the
 /// caller's real work/memory/cancellation grant rather than starting a budget.
@@ -1070,7 +1150,13 @@ pub fn validate_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'
                     p.reserve(MAP_ENTRY.checked_add(object_id.len() as u64).ok_or("E_LIMIT: admission identity set")?)?;
                     inspected.insert(object_id.to_owned());
                 }
-                let object = match view.object(object_id, &mut p) {
+                // Artist vocal mechanisms are actual signed mechanism
+                // records, not presentation objects. Their fixed Voice slot
+                // must not make an otherwise valid vocal Artist unopenable.
+                let vocal_mechanism = id == "K05" && slot.id == "artist.voice.mechanisms";
+                let object = match if vocal_mechanism {
+                    view.snapshot["mechanisms"].get(object_id).map(Ok).unwrap_or_else(||view.object(object_id, &mut p))
+                } else { view.object(object_id, &mut p) } {
                     Ok(value) => value,
                     Err(error) if fatal(error.as_ref()) => return Err(error),
                     Err(_) => { failure(&mut p, &mut failures, &[("object", object_id), ("code", "E_MISSING_OBJECT")])?; continue; },
@@ -1141,6 +1227,9 @@ pub fn validate_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'
     if id == "K01" {
         vocal_availability = Some(character_voice_admission(&view, &mut p, &mut failures, &mut incomplete, &mut inspected)?);
     }
+    if id == "K05" {
+        vocal_availability = Some(artist_voice_admission(&view, &mut p, &mut incomplete)?);
+    }
     if id == "K07" {
         let taxonomy = domain(snapshot, "taxonomy");
         for field in ["families", "terms"] {
@@ -1178,6 +1267,7 @@ pub fn validate_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'
         push!(&mut p, &mut remaining, p.string(obligation)?);
     }
     if id == "K01" { push!(&mut p, &mut remaining, p.string("independent-Character-vocal-evidence-coverage-and-quality")?); }
+    if id == "K05" { push!(&mut p, &mut remaining, p.string("independent-Artist-vocal-evidence-coverage-and-quality")?); }
     p.put(&mut out, "remainingAdmission", remaining)?;
     for key in ["implementationComplete", "runtimeVerified"] { put!(&mut p, &mut out, key, p.scalar(Value::Bool(false))?); }
     if let Some(projection) = snapshot.get("projection") { p.put_copy(&mut out, "projection", projection)?; }

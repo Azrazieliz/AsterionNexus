@@ -50,7 +50,7 @@ import org.json.JSONObject
                 Text("Choose an independent Artist file. A Sound edition is selected only when its signed native producer accepts the Artist's actual musical score.")
                 if(running!=null)LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(problem.isNotBlank())Text(problem,color=MaterialTheme.colorScheme.error)
-                if(rows.isEmpty()&&running==null&&problem.isBlank())Text("No complete Artist Knowledge is saved yet.")
+                if(rows.isEmpty()&&running==null&&problem.isBlank())Text("No independently retained musical Artist Knowledge is saved yet.")
                 val chosen=selectedArtist
                 if(chosen==null)for(row in rows)OutlinedButton(enabled=running==null,onClick={
                     val signal=CancellationSignal();running=signal;problem=""
@@ -77,7 +77,10 @@ import org.json.JSONObject
                         catch(e:Exception){problem=e.message?:"The Artist or Sound edition changed."}
                         finally{if(running===signal)running=null}
                     }
-                },modifier=Modifier.fillMaxWidth()){Text(row.optString("title").ifBlank{NexusVisualKnowledge.label(row)})}
+                },modifier=Modifier.fillMaxWidth()){Column{
+                    Text(row.optString("title").ifBlank{NexusVisualKnowledge.label(row)})
+                    Text(NexusArtistKnowledgeStatus.label(row),style=MaterialTheme.typography.bodySmall)
+                }}
                 if(chosen!=null){
                     Text("The current Sound edition does not declare the native musical-score input. It can still use independently authored Sound layers.")
                     if(running==null&&alternate==null)Text("No compatible earlier retained Sound edition was found.")
