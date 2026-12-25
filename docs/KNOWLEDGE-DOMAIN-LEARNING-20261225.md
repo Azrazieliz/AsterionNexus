@@ -61,3 +61,19 @@ host harness: source grouping/circular phase, measured relation/procedure
 outcomes, and source-bound cumulative fitting/idempotent replay. Native library
 checks passed on the actual source. The tests do not establish device runtime,
 future source attribution, or high-level autonomous specialist quality.
+
+## Source qualification result
+The actual Android `:app:compileDebugKotlin` source-verification task passed
+in 6m49s with the available JDK compiler modules and a scratch-only
+Java 8 source/target verification adjustment (no production build script was
+changed and no APK was assembled). Its staged Kotlin source already matched
+the final checkpoint except five subsequent files:
+`NexusKnowledgeEvolutionActivity.kt`, `NexusKnowledgeSourcePin.kt`,
+`NexusKnowledgeStudyQueue.kt`, `NexusVisualStudyScreen.kt`, and
+`AsterionApplication.kt`. Those exact five final files separately compiled
+successfully with Kotlin 2.2.10, the actual Compose compiler, the preceding
+compiled application and library classes, and Android API 36. This is
+source/integration compilation evidence, not an installed application test.
+The final native library check passed; two study helper, three domain learner
+and one Kotlin immutable source-pin regressions passed. None is a
+real Library-trained quality or process-death device qualification.
