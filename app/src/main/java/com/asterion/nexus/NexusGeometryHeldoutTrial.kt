@@ -42,8 +42,10 @@ internal object NexusGeometryHeldoutTrial {
         val prior=status(c,id)?.optString("state")
         if(prior=="complete"||(prior=="blocked"&&!retryBlocked))return
         if(prior=="blocked")save(c,id,"waiting","Continuing the same independent Geometry trial")
+        val conditions=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+        if(!row.has("localLab"))conditions.setRequiredNetworkType(NetworkType.CONNECTED)
         val work=OneTimeWorkRequestBuilder<NexusGeometryHeldoutTrialWorker>().setInputData(workDataOf("job" to id))
-            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+            .setConstraints(conditions.build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e03-heldout-$id",ExistingWorkPolicy.KEEP,work)
     }
     private data class Reference(val proof:JSONObject,val direction:String)
@@ -64,7 +66,10 @@ internal object NexusGeometryHeldoutTrial {
             val ordinal=p.digest(g.job+binding.getString("selectionDigest")).take(15).toLong(16)%count
             val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
             val sha=asset.getString("originalSha256");val size=asset.getLong("originalBytes");require(size>0&&p.sha.matches(sha))
-            val literal=asset.optJSONObject("metadata")?.optString("relativePath").orEmpty().substringAfterLast('/').substringBeforeLast('.').trim()
+            val metadata=asset.optJSONObject("metadata")
+            val path=(metadata?.opt("relativePath") as? String)?.takeIf{it.isNotBlank()}
+                ?: (metadata?.opt("displayName") as? String) ?: asset.optString("displayName")
+            val literal=path.substringAfterLast('/').substringBeforeLast('.').trim()
             require(literal.isNotBlank()){"The held-out model has no observed literal direction for a meaningful independent creation trial"}
             if(cached!=null){
                 // Reopen the exact same sealed admission and original identity;

@@ -78,6 +78,7 @@ internal class NexusVoiceForeground private constructor(
             if(permission.topology!=NexusVoiceIntake.library)return null
             val previous=NexusIntegratedExecutables.operationalJournal(c,"E06")
             if(previous!=null&&NexusCreatorTraining.fullVoiceTopology(c,previous.getString("job"),signal)=="nexus.voice.library48k.v2")return null
+            NexusSelfTraining.acousticFoundation(c,signal)?.let{return it}
             val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return null
             if(NexusArtworkTrainingSetup.voiceAcousticConsent(c,scope.account)==null)return null
             val parent=NexusArtworkPartitions.latestVoiceAcousticParent(c,scope.account)?:return null

@@ -408,6 +408,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                 TextButton(enabled=!busy,onClick={
                                     startActivity(NexusKnowledgeQuestionsActivity.intent(this@NexusFirstFilesActivity,pin))
                                 }){Text("Ask Knowledge")}
+                                NexusKnowledgeRatingButton(applicationContext,pin,!busy)
                             }
                         }
                     }

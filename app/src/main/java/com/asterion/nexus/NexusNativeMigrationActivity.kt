@@ -193,6 +193,15 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             }
             Text("Staging never transfers authority. Check the signed head before deciding whether to transfer or recover.")
             Text("Living Identification",style=MaterialTheme.typography.titleMedium)
+            val currentK07 by produceState<NexusPrivateReviewSource.Binding?>(null,busy){
+                value=withContext(Dispatchers.IO){
+                    runCatching{
+                        val catalogs=NexusK07Transfer.catalogs(applicationContext,CancellationSignal())
+                        (catalogs.singleOrNull{it.optBoolean("workingK07")}?:catalogs.singleOrNull())?.let(NexusFirstFiles::binding)
+                    }.getOrNull()
+                }
+            }
+            currentK07?.let{NexusKnowledgeRatingButton(applicationContext,it,!busy)}
             TextButton(enabled=!busy,onClick={run{signal->
                 val catalogs=withContext(Dispatchers.IO){NexusK07Transfer.catalogs(applicationContext,signal)}
                 val selected=catalogs.singleOrNull{it.optBoolean("workingK07")}?:catalogs.singleOrNull()

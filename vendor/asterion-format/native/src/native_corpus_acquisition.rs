@@ -41,7 +41,7 @@ pub(super) fn artwork_inheritance_pending(state:&Value)->bool{
 }
 fn incremental_parent<'a>(request:&'a Value,job:&str)->Result<Option<&'a Value>>{
     let Some(parent)=request.get("incrementalParent")else{return Ok(None)};
-    if !matches!(request["derivative"].as_str(),Some("E01"|"E02"|"E04"|"E05"))||request["mode"]!="original"||parent.as_object().is_none_or(|m|m.len()!=2||m.keys().any(|k|!matches!(k.as_str(),"job"|"requestDigest"))){
+    if !matches!(request["derivative"].as_str(),Some("E01"|"E02"|"E03"|"E04"|"E05"))||request["mode"]!="original"||parent.as_object().is_none_or(|m|m.len()!=2||m.keys().any(|k|!matches!(k.as_str(),"job"|"requestDigest"))){
         return Err("E_PERMISSION: exact incremental Artwork predecessor only".into());
     }
     let id=operative::field(parent,"job")?;Digest::from_str(operative::field(parent,"requestDigest")?)?;
@@ -63,7 +63,7 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
     for key in ["profile","version","kind","programs","parameters","boundaries","limits"]{
         if a.get(key).is_none()||a[key]!=z[key]{return Err("E_MODEL: incremental Artwork requires the actual previous topology and parameter identities".into());}
     }
-    if a["source"]["imageProfile"]!=z["source"]["imageProfile"]||a["source"]["animationProfile"]!=z["source"]["animationProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
+    if a["source"]["imageProfile"]!=z["source"]["imageProfile"]||a["source"]["animationProfile"]!=z["source"]["animationProfile"]||a["source"]["geometryProfile"]!=z["source"]["geometryProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
     for key in ["stages","learning_rate","weight_decay","gradient_clip","device","acceleration"]{
         if old["acquisition"].get(key)!=new["acquisition"].get(key){return Err("E_MODEL: Artwork successor altered its previous operative optimizer or graph objectives".into());}
     }

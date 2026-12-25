@@ -1,0 +1,80 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
+
+/** Local independent geometry study population. Ordinary generated GLBs
+ * remain user results; laboratory-only analytic examples have their own
+ * provenance and are never uploaded. No remote collection is needed. */
+internal object NexusGeometryLabDataset {
+    private val p=NexusCorpusProtocol
+    const val KIND="nexus-geometry-laboratory"
+    internal fun structurallySound(proof:JSONObject):Boolean=
+        proof.optBoolean("independentStructuralReadback")&&proof.optLong("vertices",0)>0&&proof.optLong("triangles",0)>0&&
+        proof.optLong("triangles")==proof.optLong("measuredTriangles",-1)&&proof.optLong("zeroAreaTriangles",-1)==0L&&
+        proof.optLong("unmeasuredPrimitives",-1)==0L&&proof.optDouble("localSurfaceArea",0.0)>0.0
+    private fun observe(c:Context,item:NexusRegistry.Item,s:CancellationSignal):JSONObject{
+        val registry=NexusRegistry(c);val file=registry.original(item)
+        require(registry.verifyOriginal(item));NexusGeometryRetained.checkGlb(file,item.length,s::throwIfCanceled)
+        return RandomAccessFile(file,"r").use{r->NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,r.length()),
+            s::throwIfCanceled,item.length,minOf(item.length,16L*1024*1024))}
+    }
+    fun prepare(c:Context,approval:JSONObject,signal:CancellationSignal):JSONObject{
+        require(approval.getString("profile")=="E03"&&approval.getString("source")=="local-self-laboratory")
+        val rights=p.digest(approval);val registry=NexusRegistry(c);val items=linkedMapOf<String,JSONObject>()
+        fun remember(item:NexusRegistry.Item,work:String,proof:JSONObject,origin:String,preference:Double){
+            require(structurallySound(proof));signal.throwIfCanceled()
+            val test=p.digest(proof)
+            NexusCorpusEvidence.retainLaboratoryGeometry(c,item,work,test,rights,origin,signal)
+            items[item.sha256]=JSONObject().put("sha256",item.sha256).put("work",work).put("test",test)
+                .put("location",item.locationId).put("source",origin).put("preference",preference)
+        }
+        // Existing E03 outputs may be useful without treating their own
+        // artistic or factual claims as labels. Only independently reopened
+        // valid meshes enter a positive structural training population.
+        NexusIntegratedResults.visitReceipts(c){dir->
+            signal.throwIfCanceled()
+            val receiptFile=java.io.File(dir,"receipt.json")
+            if(!receiptFile.isFile)return@visitReceipts
+            try{
+                val raw=receiptFile.readBytes();val receipt=JSONObject(raw.toString(Charsets.UTF_8))
+                if(receipt.optString("profile")!="E03")return@visitReceipts
+                val checked=NexusIntegratedResults.evolutionReceipt(c,dir.name,p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw)),signal)
+                val saved=NexusIntegratedResults.receiptRows(dir).singleOrNull{it.mime==NexusGeometryRetained.MIME}?:return@visitReceipts
+                val studio=checked.optJSONObject("nativeResult")?.optJSONObject("geometryStudio")?:return@visitReceipts
+                val source=java.io.File(dir,saved.file);NexusIntegratedResults.verify(source,saved,signal)
+                val key="geometry/1/"+saved.locator+"/"+saved.sha
+                val item=registry.findSourceIdentity("nexus-geometry","device",key)?:return@visitReceipts
+                if(item.sha256!=saved.sha||item.length!=saved.bytes)return@visitReceipts
+                // Different seeds from the same selected knowledge belong
+                // to one work family; never put siblings on both sides.
+                val refs=NexusKnowledgeObservationQueue.references(checked).map{it.namespace}.distinct().sorted()
+                val work="generated-geometry:"+p.digest(JSONArray(refs).toString()+":"+studio.optString("project"))
+                val proof=observe(c,item,signal)
+                if(structurallySound(proof))remember(item,work,proof,"verified-own-output",NexusKnowledgeRatings.preference(NexusKnowledgeRatings.feedback(c,checked,saved)))
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled()} // Not a positive teaching example.
+        }
+        // The cold-start source does not require existing artwork, models,
+        // voice packages or E09. These local known-shape exercises remain
+        // separate from ordinary user outputs and are not presented as art.
+        for(family in NexusGeometryLabModels.families){
+            signal.throwIfCanceled();val authored=NexusGeometryLabModels.build(family,check=signal::throwIfCanceled)
+            val sha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(authored.bytes));val key="parametric-geometry/1/"+family+"/"+sha
+            val item=registry.findSourceIdentity(KIND,"device",key)?:authored.bytes.inputStream().use{
+                registry.ingest(it,"Training geometry · $family.glb",NexusGeometryRetained.MIME,KIND,"device",key,authored.bytes.size.toLong(),sha)
+            }
+            require(item.sha256==sha&&item.length==authored.bytes.size.toLong())
+            val proof=observe(c,item,signal)
+            require(proof.getLong("vertices")==authored.expectedVertices.toLong()&&proof.getLong("triangles")==authored.expectedTriangles.toLong()&&
+                proof.getInt("uvPrimitives")>0&&proof.getInt("riggedPrimitives")>0&&proof.getInt("embeddedImages")>0)
+            remember(item,"analytic-geometry-family:"+family,proof,"authored-independent-exercise",50.0)
+        }
+        return JSONObject().put("schema","nexus.geometry-lab-population/1").put("approval",rights)
+            .put("items",JSONArray(items.values.sortedWith(compareByDescending<JSONObject>{it.getDouble("preference")}.thenBy{it.getString("sha256")})))
+    }
+}

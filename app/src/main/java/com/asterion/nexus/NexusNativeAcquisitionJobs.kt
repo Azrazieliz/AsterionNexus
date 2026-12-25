@@ -191,9 +191,19 @@ internal object NexusNativeAcquisitionJobs {
     @Synchronized fun enqueue(c:Context,f:File,g:NexusNativeAcquisition.Grant,grantUri:Uri,key:Uri,dependencies:List<Uri>,
                               creatorGrantUri:Uri?=null,creator:NexusNativeCreator.Selection?=null,startInBackground:Boolean=false,
                               reviewed:NexusNativeRosterReview.Review,signal:CancellationSignal,
-                              preparedLibrary:NexusLibraryPreparedTraining.Choice?=null):String{
+                              preparedLibrary:NexusLibraryPreparedTraining.Choice?=null,
+                              localMaterialization:NexusLibraryPreparedTraining.Materialization?=null,localLab:String?=null):String{
         signal.throwIfCanceled()
         require((creatorGrantUri==null)==(creator==null))
+        require((localMaterialization==null)==(localLab==null))
+        if(localLab!=null){
+            require(P.uuid.matches(localLab)&&preparedLibrary==null&&creator==null&&startInBackground&&g.sourceProfile=="E03")
+            require(grantUri.authority==c.packageName+".artwork-training"&&grantUri.pathSegments.size==2)
+            val setup=NexusArtworkTrainingSetup.stored(c,grantUri.pathSegments.first())
+            val identity=setup.getJSONObject("identity")
+            require(identity.optString("trainingSource")=="local-self-laboratory"&&identity.optString("lab")==localLab)
+            checkNotNull(localMaterialization).publicGrant(c,g,signal)
+        }
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
         NexusNativeAcquisition.requireLiveGrant(g)
         require(g.evaluationBindings.length()>0){"Independent development and sealed populations are required"}
@@ -247,6 +257,7 @@ internal object NexusNativeAcquisitionJobs {
                 j.put("materialization",target)
             }
         }
+        if(localMaterialization!=null)j.put("materialization",localMaterialization.json()).put("localLab",localLab)
         if(mode!="start"&&previous?.optString("grantPin")==j.optString("grantPin"))
             previous?.optJSONObject("materialization")?.let{j.put("materialization",it)}
         if(previous?.has("workingSourcePin")==true)require(j.optString("workingSourcePin")==previous.getString("workingSourcePin")){

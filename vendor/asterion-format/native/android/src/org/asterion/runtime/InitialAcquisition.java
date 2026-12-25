@@ -344,6 +344,22 @@ public final class InitialAcquisition {
             byte[] privatePath, long maximumBytes, byte[] namespace, long epoch, long sourceBytes,
             byte[] seed, java.io.OutputStream pack, byte[][] review) throws IOException;
 
+    /** Reopen authenticated learned weights and compare on a disjoint signed
+     * sealed bank. The heldout bytes never cross the optimizer. */
+    public static byte[] evaluateLaboratory(byte[] requestUtf8,byte[] requestSignature,byte[] progressUtf8,byte[] progressSignature,
+            PublicKey key,File privateRoot,long maximumBytes,byte[] holdoutUtf8,byte[] holdoutSignature)throws IOException{
+        if(privateRoot==null||!privateRoot.isAbsolute()||!privateRoot.isDirectory()||maximumBytes<(4L<<20))
+            throw new IOException("E_PERMISSION: isolated laboratory journal required");
+        try{
+            byte[] request=checked(requestUtf8,requestSignature,requestLimit(),key);
+            byte[] progress=checked(progressUtf8,progressSignature,progressLimit(),key);
+            byte[] holdout=checked(holdoutUtf8,holdoutSignature,requestLimit(),key);
+            System.loadLibrary("asterion_store");
+            return laboratoryEvaluate0(request,progress,fingerprint(key),privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8),maximumBytes,holdout);
+        }catch(GeneralSecurityException ex){throw new IOException("E_PERMISSION: laboratory observation authentication",ex);}
+    }
+    private static native byte[] laboratoryEvaluate0(byte[] request,byte[] previous,byte[] keyDigest,byte[] privatePath,long maximumBytes,byte[] holdout)throws IOException;
+
     private static native byte[] sequence0(byte[] request, byte[] previous, byte[] keyDigest,
             byte[] privatePath, long maximumBytes, byte[] prompt) throws IOException;
     private static native byte[] refined0(byte[] request, byte[] previous, byte[] keyDigest,

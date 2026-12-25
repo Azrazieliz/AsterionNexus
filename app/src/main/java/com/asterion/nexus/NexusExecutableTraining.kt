@@ -45,7 +45,7 @@ internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:
         return
     }
     if(profile=="E06"){
-        NexusVoiceTrainAction(host,account,onClose)
+        NexusSelfTrainingAction(host,profile,account,onClose)
         return
     }
     if(profile=="E05"){
@@ -57,7 +57,7 @@ internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:
         return
     }
     if(profile=="E03"){
-        NexusGeometryTrainAction(host,account,onClose)
+        NexusSelfTrainingAction(host,profile,account,onClose)
         return
     }
     if(NexusExecutableTraining.useCloudIntake(profile,account)){

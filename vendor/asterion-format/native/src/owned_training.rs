@@ -426,7 +426,7 @@ impl SpatialGradient {
 }
 /// Objectives reduce only over actual valid elements; absent labels and empty
 /// masks cannot manufacture a successful loss or count as acquired evidence.
-fn objective(prediction:&Tensor,target:&Tensor,validity:Option<&Tensor>,objective:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,Vec<f64>)>{
+pub(crate) fn objective(prediction:&Tensor,target:&Tensor,validity:Option<&Tensor>,objective:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,Vec<f64>)>{
     let kind=field(objective,"kind")?;let weight=number(objective,"weight",1.0)?;if weight<=0.0{return Err("E_MODEL: positive objective weight".into());}
     let protection=image_protection(&prediction.shape,objective)?;
     let size=prediction.values.len();b.reserve(bytes(size,8)?)?;b.charge(bytes(size,32)?,c)?;

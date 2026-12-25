@@ -279,7 +279,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         }
         TextButton(enabled=idle,onClick={training=true}){Text("Train")}
     }
-    if(training)NexusGeometryTrainAction(activity,""){training=false}
+    if(training)NexusSelfTrainingAction(activity,"E03",""){training=false}
     picker?.let{role->
         AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={
             Column(verticalArrangement=Arrangement.spacedBy(7.dp)){

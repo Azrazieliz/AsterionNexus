@@ -1,0 +1,273 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.content.Context
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import android.util.AtomicFile
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.work.*
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/** Train from independently tested local exercises and actual generated
+ * outputs. Work is private, signed, resumable, and its test populations
+ * never become an optimizer's teaching bank. No network requirement. */
+internal object NexusSelfTraining {
+    private val p=NexusCorpusProtocol
+    private val profiles=setOf("E03","E06")
+    private val active=setOf("queued","preparing","learning","testing")
+    private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-self-training").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
+    private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
+    private fun accepted(c:Context,profile:String)=AtomicFile(File(root(c),"$profile-accepted.signed"))
+    private fun directory(c:Context,id:String)=File(root(c),id).also{require(p.uuid.matches(id)&&it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
+    fun status(c:Context,profile:String)=NexusPhoneReview.load(file(c,profile))
+    private fun save(c:Context,profile:String,row:JSONObject){require(row.getString("profile")==profile);NexusPhoneReview.save(file(c,profile),row)}
+    private fun name(id:String)="nexus-self-training-$id"
+    private fun schedule(c:Context,row:JSONObject){
+        val id=row.getString("id")
+        val request=OneTimeWorkRequestBuilder<NexusSelfTrainingWorker>()
+            .setInputData(workDataOf("profile" to row.getString("profile"),"lab" to id))
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
+            .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
+        WorkManager.getInstance(c).enqueueUniqueWork(name(id),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
+    }
+    @Synchronized fun begin(c:Context,profile:String):String{
+        require(profile in profiles)
+        val prior=status(c,profile)
+        if(prior!=null&&prior.optString("phase") in active){schedule(c,prior);return prior.getString("id")}
+        if(prior?.optString("phase")=="paused"){
+            prior.put("phase","queued").put("message","Resuming the exact retained laboratory.")
+            save(c,profile,prior);schedule(c,prior);return prior.getString("id")
+        }
+        val id=UUID.randomUUID().toString();val at=System.currentTimeMillis()
+        val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile",profile)
+            .put("phase","queued").put("message","Preparing independent local exercises and tested outputs").put("requestedAt",at)
+        if(profile=="E03")row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id))
+        NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
+        save(c,profile,row);schedule(c,row);return id
+    }
+    @Synchronized fun recover(c:Context){
+        for(profile in profiles)status(c,profile)?.takeIf{it.optString("phase") in active}?.let{schedule(c,it)}
+    }
+    @Synchronized fun pause(c:Context,profile:String){
+        val row=status(c,profile)?:return
+        if(row.optString("phase") !in active)return
+        row.put("phase","paused").put("message","Paused. Exact source population and checkpoints retained.")
+        save(c,profile,row);WorkManager.getInstance(c).cancelUniqueWork(name(row.getString("id")))
+        row.optString("nativeJob").takeIf{it.isNotBlank()}?.let{NexusNativeAcquisitionJobs.pause(c,it)}
+    }
+    private fun current(c:Context,row:JSONObject,s:CancellationSignal){
+        s.throwIfCanceled();val live=status(c,row.getString("profile"))
+        require(live!=null&&live.getString("id")==row.getString("id")&&live.getString("phase") in active){"Laboratory paused or superseded."}
+    }
+    @Synchronized private fun record(c:Context,row:JSONObject,phase:String,message:String,s:CancellationSignal){
+        current(c,row,s);row.put("phase",phase).put("message",message)
+        save(c,row.getString("profile"),row)
+    }
+    @Synchronized fun failure(c:Context,profile:String,id:String,message:String){
+        val row=status(c,profile)?:return
+        if(row.getString("id")!=id||row.getString("phase") !in active)return
+        row.put("phase","blocked").put("message",message);save(c,profile,row)
+    }
+    fun advance(c:Context,profile:String,id:String,s:CancellationSignal):Boolean{
+        val row=status(c,profile)?:return false
+        if(row.getString("id")!=id||row.getString("phase") !in active)return false
+        current(c,row,s)
+        return if(profile=="E03")geometry(c,row,s)else voice(c,row,s)
+    }
+    private fun geometry(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
+        val profile="E03";val id=row.getString("id")
+        val population=row.optJSONObject("population")?:NexusGeometryLabDataset.prepare(c,row.getJSONObject("approval").getJSONObject("body"),s).also{
+            row.put("population",it);record(c,row,"preparing","Verified local model exercises and own outputs retained",s)
+        }
+        val preparation=row.optString("preparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startGeometryLab(c,population).also{
+            row.put("preparation",it);record(c,row,"preparing","Preparing the actual full native Geometry curriculum",s)
+        }
+        val job=checkNotNull(NexusNativePreparation.read(c,preparation))
+        if(job.optString("state")=="blocked")error(job.optString("error","Local model preparation blocked"))
+        if(job.optString("state")=="paused"){NexusNativePreparation.resume(c,preparation);return true}
+        if(job.optString("state")!="prepared")return true
+        // All eight distinct roles and disjoint construction/development/
+        // sealed GLBs use the actual standalone native acquisition closure.
+        val existing=NexusNativeAcquisitionJobs.records(c).firstOrNull{it.optString("localLab")==id}
+        if(existing==null){
+            val seed=NexusIndependentGeometrySeed.open(c,s)
+            val bound=NexusArtworkPartitions.advanceGeometry(c,job,seed,s)
+            if(bound.bindings==null){record(c,row,"preparing",bound.message,s);return true}
+            val scope=NexusNativePreparation.requireLiveConnection(c,job,true)
+            val previous=row.optJSONObject("parent")?.optJSONObject("acquisition")
+            val state=NexusArtworkTrainingSetup.prepareGeometry(c,scope,null,seed,bound.bindings,s,population,row.getJSONObject("approval"),previous)
+            record(c,row,"learning","Native Geometry acquisition: "+state.name.lowercase().replace('_',' '),s)
+            return true
+        }
+        val nativeId=existing.getString("id")
+        row.put("nativeJob",nativeId)
+        if(existing.optString("state")=="paused"){NexusNativeAcquisitionJobs.resume(c,nativeId);record(c,row,"learning","Resuming exact native candidate",s);return true}
+        if(existing.optString("state") in setOf("blocked","cancelled","failed"))error(existing.optString("error","Geometry acquisition interrupted"))
+        if(existing.optString("state")!="boundary"||existing.optJSONObject("receipt")?.optString("phase")!="complete"){
+            record(c,row,"learning","Native Geometry optimizer: "+existing.optJSONObject("receipt")?.optString("phase").orEmpty().ifBlank{existing.optString("state")},s);return true
+        }
+        NexusGeometryHeldoutTrial.enqueue(c,nativeId)
+        val test=NexusGeometryHeldoutTrial.status(c,nativeId)
+        if(test?.optString("state")=="blocked")error(test.optString("message","Independent model test unavailable"))
+        if(test?.optString("state")!="complete"){record(c,row,"testing","Testing candidate on an independently held-out GLB",s);return true}
+        val trial=checkNotNull(NexusGeometryHeldoutTrial.result(c,nativeId,s))
+        val proof=trial.receipt.getJSONObject("observation")
+        val valid=NexusGeometryLabDataset.structurallySound(proof)
+        row.put("observation",proof).put("trial",trial.id).put("structuralTestPassed",valid)
+        if(valid){
+            val receipt=existing.getJSONObject("receipt");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,existing,s)
+            // Numerical parent only; this does not promote or accept artistic quality.
+            val lineage=JSONObject().put("job",g.job).put("requestDigest",receipt.getJSONObject("privateCandidate").getJSONObject("binding").getString("requestDigest"))
+            require(p.sha.matches(lineage.getString("requestDigest")))
+            NexusPhoneReview.save(accepted(c,profile),JSONObject().put("lab",id).put("nativeJob",nativeId)
+                .put("acquisition",lineage).put("evidence",p.digest(proof)))
+        }
+        record(c,row,"complete",if(valid)"Native candidate trained and structurally tested on held-out geometry. Artistic quality remains unverified."
+            else "Native candidate retained. Independent structural test did not pass; previous usable state kept.",s)
+        return false
+    }
+    private fun voice(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
+        val profile="E06";val id=row.getString("id");val dir=directory(c,id)
+        val prior=row.optJSONObject("parent")
+        val seen=prior?.optJSONArray("learned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
+        val population=row.optJSONObject("population")?:NexusVoiceLabDataset.population(c,dir,id,seen,s).also{
+            row.put("population",it);record(c,row,"preparing","Verified acoustic exercises and own outputs retained",s)
+        }
+        val training=population.getJSONArray("construction");val evaluation=population.getJSONArray("sealed")
+        val roots=(0 until training.length()).map{training.getJSONObject(it).getString("sha256")}
+        val holdout=(0 until evaluation.length()).map{evaluation.getJSONObject(it).getString("sha256")}
+        require(roots.toSet().intersect(holdout.toSet()).isEmpty()&&seen.intersect(holdout.toSet()).isEmpty())
+        fun workGroups(a:JSONArray)= (0 until a.length()).map{a.getJSONObject(it).getString("work")}.toSet()
+        require(workGroups(training).intersect(workGroups(evaluation)).isEmpty())
+        val binding=p.digest(population)
+        val maximum=row.optLong("maximum").takeIf{it>0}?:minOf(NexusCreatorSpans.MAX_BYTES,NexusPhoneBudget.spendable(c.noBackupFilesDir)).also{
+            NexusCreatorSpans.range(it);row.put("maximum",it);record(c,row,"learning","Exact acoustic training scope retained",s)
+        }
+        fun live(){current(c,row,s)}
+        fun course(bank:JSONArray,bankId:String):JSONObject{
+            val course=NexusCreatorCurriculum(bankId,"E06",binding,bank.length())
+            for(i in 0 until bank.length()){
+                live();val sample=bank.getJSONObject(i);val file=NexusVoiceLabDataset.open(c,dir,sample,s)
+                val sha=sample.getString("sha256")
+                course.add(sha){count,emit->NexusVoiceAcousticInput.captureFile(c,file,sha,sample.getLong("bytes"),course,count,s,::live,emit,observeIdentity=false)}
+            }
+            return course.request()
+        }
+        val completed=NexusIntegratedExecutables.learningLease(c,profile){
+            NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,id).exclusive draft@{
+                fun enrollment(q:JSONObject)=NexusLibraryLearningExecution.checkEnrollment(q,id,profile,binding,maximum,roots)
+                val stored=NexusCreatorTraining.committedLibraryComponent(c,id,s,::enrollment)
+                if(stored?.progress?.optBoolean("complete")==true)return@draft true
+                val request=if(stored==null){
+                    course(training,id).also{q->
+                        q.getJSONObject("authority").put("maximumStorageBytes",maximum)
+                        NexusCreatorTraining.acousticTopology(q)
+                        prior?.optJSONObject("parent")?.let{old->q.getJSONObject("proposal").getJSONObject("architecture")
+                            .getJSONObject("source").put("componentAcousticParent",old)}
+                    }
+                }else null
+                NexusLessonCustody.enroll(c,s){
+                    live()
+                    NexusVisualLessonVault.enforceBoundaries(c,roots.toSet(),holdout.toSet(),s)
+                    NexusCreatorPersonalVault.enforceBoundaries(c,roots.toSet(),holdout.toSet(),s)
+                    NexusNativeHost.initialize(c)
+                    fun reserve()=NexusPhoneBudget.beforeSlice(c,s,id,maximum)
+                    if(stored==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),s,::live,::reserve){}
+                    else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,s,::live,::reserve,::enrollment){}
+                }
+                val next=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,id,s,::enrollment)?.progress)
+                record(c,row,"learning","Native acoustic parameter updates: "+next.getInt("step")+"/"+next.getInt("steps"),s)
+                next.getBoolean("complete")
+            }}
+        }
+        if(!completed)return true
+        record(c,row,"testing","Comparing the acquired acoustic component with independent sealed exercises",s)
+        val hold=NexusPhoneBudget.exclusive(c,s){course(evaluation,UUID.nameUUIDFromBytes(p.utf8("$id/holdout")).toString())}
+        val sealedBank=JSONObject().put("schema","asterion.local-laboratory-holdout/1").put("profile","E06")
+            .put("authority",JSONObject().put("partition","sealed").put("learningAllowed",false).put("sealedTruth",true).put("originals",JSONArray(holdout)))
+            .put("samples",hold.getJSONArray("samples"))
+        val tested=NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.evaluateLaboratory(c,id,sealedBank,s)}}
+        val parentTest=prior?.optJSONObject("parent")?.let{previous->
+            NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,previous.getString("job")).exclusive{
+                NexusCreatorTraining.evaluateLaboratory(c,previous.getString("job"),sealedBank,s)
+            }}
+        }
+        val approved=beneficial(parentTest?.getJSONArray("after")?:tested.getJSONArray("before"),tested.getJSONArray("after"))
+        row.put("comparison",tested).put("componentImproved",approved)
+        if(approved){
+            val terminal=NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.acousticTerminal(c,id,s)}
+            val acceptedRow=JSONObject().put("lab",id).put("parent",NexusVoiceIntake.Parent.read(terminal).wire())
+                .put("learned",JSONArray((seen+roots).toList())).put("comparison",p.digest(tested))
+            live();NexusPhoneReview.save(accepted(c,profile),acceptedRow)
+        }
+        record(c,row,"complete",if(approved)"Acoustic component improved on independent tested exercises. Ready for compatible full Voice learning; identity and pronunciation are not certified."
+            else "Candidate did not improve the independent acoustic tests. Kept the previous component.",s)
+        return false
+    }
+    internal fun beneficial(before:JSONArray,after:JSONArray):Boolean{
+        if(before.length()==0||before.length()!=after.length())return false
+        val b=(0 until before.length()).map{before.getDouble(it)}
+        val a=(0 until after.length()).map{after.getDouble(it)}
+        if((a+b).any{!it.isFinite()||it<0})return false
+        val margin={v:Double->1e-8*(1+v)}
+        return a.indices.all{a[it]<=b[it]+margin(b[it])}&&a.sum()<b.sum()-margin(b.sum())
+    }
+    /** Full Voice acquisition can inherit only a genuinely tested component,
+     * not a raw generated recording or an arbitrary model checkpoint. */
+    fun acousticFoundation(c:Context,s:CancellationSignal):NexusVoiceIntake.Parent?{
+        val row=NexusPhoneReview.load(accepted(c,"E06"))?:return null
+        val parent=NexusVoiceIntake.Parent.read(row.getJSONObject("parent"))
+        NexusCreatorDrafts(c,parent.job).exclusive{
+            val actual=NexusCreatorTraining.acousticTerminal(c,parent.job,s)
+            require(actual.getString("requestSha256")==parent.request&&actual.getString("checkpointSha256")==parent.checkpoint)
+        }
+        return parent
+    }
+}
+
+class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
+    private val signal=CancellationSignal()
+    override fun onStopped(){signal.cancel();super.onStopped()}
+    override fun doWork():Result{
+        val c=applicationContext;val profile=inputData.getString("profile")?:return Result.failure()
+        val id=inputData.getString("lab")?:return Result.failure()
+        return try{
+            val deadline=android.os.SystemClock.elapsedRealtime()+6*60_000
+            var pending=NexusSelfTraining.advance(c,profile,id,signal)
+            while(pending&&!isStopped&&android.os.SystemClock.elapsedRealtime()<deadline){
+                Thread.sleep(800);pending=NexusSelfTraining.advance(c,profile,id,signal)
+            }
+            if(pending&&!isStopped)Result.retry()else Result.success()
+        }catch(_:OperationCanceledException){Result.retry()}
+        catch(e:Exception){if(!isStopped&&!signal.isCanceled)NexusSelfTraining.failure(c,profile,id,e.message?: "Local laboratory unavailable");Result.success()}
+        catch(_:LinkageError){NexusSelfTraining.failure(c,profile,id,"Install the matching native runtime to resume this laboratory.");Result.success()}
+    }
+}
+@Composable internal fun NexusSelfTrainingAction(host:Activity,profile:String,account:String,onClose:()->Unit){
+    var status by remember{mutableStateOf<JSONObject?>(null)}
+    var error by remember{mutableStateOf("")}
+    var library by remember{mutableStateOf(false)}
+    val scope=rememberCoroutineScope()
+    LaunchedEffect(profile){
+        try{
+            withContext(Dispatchers.IO){NexusSelfTraining.begin(host.applicationContext,profile)}
+            while(true){status=withContext(Dispatchers.IO){NexusSelfTraining.status(host.applicationContext,profile)};if(status?.optString("phase") in setOf("complete","blocked","paused"))break;delay(1000)}
+        }catch(cancel:CancellationException){throw cancel}
+        catch(e:Exception){error=e.message?:"Laboratory could not start"}
+    }
+    if(library){if(profile=="E03")NexusGeometryTrainAction(host,account,onClose)
+        else NexusVoiceTrainAction(host,account,onClose)
+    }else AlertDialog(onDismissRequest=onClose,title={Text(if(profile=="E03")"Train Geometry" else "Train Voice")},
+        text={Text(error.ifBlank{status?.optString("message")?:"Starting local independent laboratory…"})},
+        confirmButton={TextButton(onClick=onClose){Text(if(status?.optString("phase") in setOf("complete","blocked","paused"))"Close" else "Continue in background")}},
+        dismissButton={
+            TextButton(onClick={scope.launch{withContext(Dispatchers.IO){NexusSelfTraining.pause(host.applicationContext,profile)};library=true}}){Text("Use Library instead")}
+        })
+}

@@ -62,7 +62,7 @@ internal object NexusVoiceAcousticInput {
     /** Caller holds the exact original lease and rechecks the verified source
      * at enrollment. The staged file is always the original, not generated audio. */
     fun captureFile(c:Context,original:File,sha:String,bytes:Long,course:NexusCreatorCurriculum,count:Int,
-                    signal:CancellationSignal,current:()->Unit,emit:(List<Number>,List<Number>)->Unit){
+                    signal:CancellationSignal,current:()->Unit,emit:(List<Number>,List<Number>)->Unit,observeIdentity:Boolean=true){
         current();require(NexusOriginalStore.matches(original,bytes,sha){signal.throwIfCanceled()})
         var temporary:File?=null
         try{
@@ -99,7 +99,7 @@ internal object NexusVoiceAcousticInput {
                 }
                 val input:(Long)->Float={index->project(index,layout.frames,layout.rate,::observed)}
                 course.voiceObserved(sha,frames,projection,count,signal::throwIfCanceled,input,emit)
-                val observer=NexusVoiceObservations.retainedWindow(c,signal)
+                val observer=if(observeIdentity)NexusVoiceObservations.retainedWindow(c,signal) else null
                 if(observer!=null){
                     val valid=minOf(48000L,frames).toInt()
                     val begin=if(frames<=valid)0L else{

@@ -1730,6 +1730,23 @@ internal object NexusCreatorTraining {
         return LibraryReadback(cursor,if(step==0)null else checkNotNull(checked.summary))
     }
 
+    /** Independently observe a completed private component on a signed,
+     * disjoint evaluation bank. The optimizer never sees these samples. */
+    internal fun evaluateLaboratory(c:Context,id:String,holdout:JSONObject,signal:CancellationSignal):JSONObject{
+        val journal=Journal(c,id,signal=signal);require(journal.head()==STEPS)
+        val head=open(journal,STEPS,id);val last=checkNotNull(head.previous)
+        val raw=NexusSymbolicRequest.value(holdout)
+        val signed=sign(raw);signal.throwIfCanceled()
+        val reply=org.asterion.runtime.InitialAcquisition.evaluateLaboratory(head.request.raw,head.request.proof,last.raw,last.proof,
+            journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(head.request.json()),signed.raw,signed.proof)
+        signal.throwIfCanceled()
+        return JSONObject(reply.toString(Charsets.UTF_8)).also{
+            require(it.getString("schema")=="asterion.local-laboratory-comparison/1"&&it.getString("requestSha256")==sha(head.request.raw)&&
+                it.getString("checkpointSha256")==sha(last.raw)&&it.getString("holdoutSha256")==sha(raw)&&
+                !it.getBoolean("heldoutConsumedByOptimizer")&&!it.getBoolean("canonicalWrite"))
+        }
+    }
+
     /** Same learned acoustic component only. Topology excludes the owner
      * recording roster, but includes every graph, parameter and objective.
      * This is not a full Voice genesis/refinement certificate. */

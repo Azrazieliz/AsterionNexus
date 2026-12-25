@@ -241,6 +241,10 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=JSONObject().put("kind","geometry-curriculum").put("sourceRevision",seed.revision)
+        val lab=parentJob.optJSONObject("geometryLabPopulation")
+        val labRows=lab?.getJSONArray("items")
+        val permitted=labRows?.let{a->(0 until a.length()).associate{a.getJSONObject(it).getString("sha256") to a.getJSONObject(it)}}
+        if(permitted!=null)selection.put("labOriginals",JSONArray(permitted.keys.sorted())).put("lab",p.digest(checkNotNull(lab)))
         val recipes=seed.profile.getJSONObject("rolePreparations");require(recipes.keys().asSequence().toSet()==geometryRoles.toSet())
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
@@ -266,6 +270,10 @@ internal object NexusArtworkPartitions {
                                 signal.throwIfCanceled();val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
                                 require(asset.getString("assetId")==id);val sha=asset.getString("originalSha256");require(p.sha.matches(sha))
                                 val pin=p.digest(JSONObject().put("source",seed.sha).put("role",recipes.getJSONArray(curriculum)))
+                                if(permitted!=null&&sha !in permitted){
+                                    db.execSQL("INSERT OR IGNORE INTO geometry_role_census(plan,role,asset,eligible,proof) VALUES(?,?,?,?,?)",
+                                        arrayOf(plan.id,curriculum,id,0,p.digest("not-selected-lab:"+sha)));continue
+                                }
                                 val previous=db.rawQuery("SELECT eligible,proof FROM geometry_role_receipts WHERE pin=? AND role=? AND sha=?",arrayOf(pin,curriculum,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1) else null}
                                 val result=previous?:run{
                                     val receipts=JSONArray();var eligible=1
@@ -320,6 +328,7 @@ internal object NexusArtworkPartitions {
                     }}
                     val census=p.hex(hash.digest())
                     val roleSelection=JSONObject().put("kind","geometry-role").put("curriculum",curriculum).put("census",census).put("groupPlan",plan.id).put("sourceRevision",seed.revision)
+                    if(permitted!=null)roleSelection.put("labOriginals",JSONArray(permitted.keys.sorted())).put("lab",p.digest(checkNotNull(lab)))
                     for(role in roles){val n=db.rawQuery("SELECT COUNT(*) FROM assets a JOIN components c ON c.plan=a.plan AND c.root=a.root JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND c.role=? AND g.role=? AND g.eligible=1",arrayOf(plan.id,role,curriculum)).use{r->r.moveToFirst();r.getLong(0)}
                         require(n>0){"Geometry $curriculum has $count suitable originals, but no independently grouped $role original. Retained originals and learned state are unchanged."}}
                     val rolePlan=p.digest(roleSelection);val targets=JSONObject();val requests=JSONObject()
@@ -336,7 +345,7 @@ internal object NexusArtworkPartitions {
                     return GeometryProgress("Prepared separate Geometry $curriculum originals")
                 }
                 require(bound.keys==geometryRoles.toSet());current(c,plan)
-                transaction(db){db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))}
+                transaction(db){db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND EXISTS(SELECT 1 FROM assets a WHERE a.plan=n.plan AND a.root=n.component_root AND a.grouped=1)",arrayOf(plan.id))}
                 return GeometryProgress("Eight Geometry curriculum populations retained",bound)
             }
         }}

@@ -191,10 +191,17 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
     var finished by remember{mutableStateOf(false)}
     var reference by remember{mutableStateOf<CoreOwnerArtworkAnalysis.Ref?>(null)}
     var visualScope by remember{mutableStateOf<String?>(null)}
+    var libraryStudy by remember{mutableStateOf(false)}
     val close by rememberUpdatedState(onClose)
     DisposableEffect(Unit){onDispose{signal.cancel()}}
-    LaunchedEffect(Unit){
+    LaunchedEffect(libraryStudy){
         try{
+            if(!libraryStudy){
+                message=withContext(Dispatchers.IO){NexusE08DirectEvidence.train(host.applicationContext,signal)}
+                message+="\nNormal automation continues learning from verified recognition and Review corrections."
+                return@LaunchedEffect
+            }
+            finished=false
             reference=withContext(Dispatchers.IO){NexusE08LibraryTraining.begin(host.applicationContext)}
             val ref=reference
             if(ref==null){
@@ -228,7 +235,9 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
             visualScope?.let{NexusE08VisualTraining.stop(host.applicationContext,it)}
             close()
         }){Text("Pause")} else if(finished)TextButton(onClick={
-            host.startActivity(NexusExecutableLearningActivity.training(host,"E08",project.takeIf{it.isNotBlank()},""))
-            close()
-        }){Text("Full perception training")}})
+            if(!libraryStudy)libraryStudy=true else{
+                host.startActivity(NexusExecutableLearningActivity.training(host,"E08",project.takeIf{it.isNotBlank()},""))
+                close()
+            }
+        }){Text(if(libraryStudy)"Full perception training" else "Acquire Library perception")}})
 }

@@ -207,6 +207,51 @@ internal object NexusCorpusEvidence {
         }
     }
 
+    /** Separate derivation from an actual local self-training exercise or
+     * verified Nexus Geometry output and the user's Train authorization.
+     * This never enters the owner-manifest import path or replaces an
+     * existing owner's asserted facts. */
+    @Synchronized internal fun retainLaboratoryGeometry(c:Context,item:NexusRegistry.Item,work:String,test:String,
+        approval:String,origin:String,signal:android.os.CancellationSignal){
+        require(item.sourceKind in setOf("nexus-geometry",NexusGeometryLabDataset.KIND)&&P.sha.matches(test)&&P.sha.matches(approval))
+        require((item.sourceKind==NexusGeometryLabDataset.KIND)==(origin=="authored-independent-exercise"))
+        require(origin in setOf("authored-independent-exercise","verified-own-output"))
+        signal.throwIfCanceled()
+        require(NexusRegistry(c).verifyOriginal(item))
+        val id=NexusRegisteredSource.id(item.locationId);val rev=NexusRegisteredSource.revision(item.locationId,item.sha256,item.length)
+        val row=JSONObject().put("assetId",id).put("assetRevision",rev).put("originalSha256",item.sha256)
+            .put("provenance",JSONObject().put("sourceWork",work).put("origin",origin).put("independentStructuralTest",test)
+                .put("artisticAcceptance",false))
+            .put("groups",JSONArray().put(work))
+            .put("memoryRights",JSONObject().put("remember",true).put("learn",true).put("rightsReceipt",approval))
+        val value=validate(row)
+        Store(c).use{store->
+            val db=store.writableDatabase;db.beginTransaction()
+            var changed=false
+            try{
+                val prior=db.rawQuery("SELECT payload FROM evidence WHERE asset_id=? AND asset_revision=? AND sha=?",
+                    arrayOf(id,rev,item.sha256)).use{r->if(r.moveToFirst())JSONObject(r.getString(0)) else null}
+                if(prior!=null){
+                    // Respect previously admitted evidence and any withdrawal;
+                    // a later Train does not silently replace such a record.
+                    require(prior.optJSONObject("memoryRights")?.optBoolean("learn")==true){
+                        "This original does not have learning authority in its retained evidence."
+                    }
+                }else{
+                    val assertion=db.rawQuery("SELECT revision FROM evidence_epoch",null).use{r->require(r.moveToFirst());Math.addExact(r.getLong(0),1)}
+                    val importId="lab-"+P.digest(row)
+                    db.execSQL("INSERT INTO evidence(asset_id,asset_revision,sha,payload,updated,assertion_revision) VALUES(?,?,?,?,?,?)",
+                        arrayOf(id,rev,item.sha256,P.canonical(value),System.currentTimeMillis(),assertion))
+                    db.execSQL("INSERT OR IGNORE INTO evidence_imports VALUES(?,?,?,?,?)",arrayOf(importId,P.digest(row),P.utf8(P.canonical(row)).size,1,System.currentTimeMillis()))
+                    db.execSQL("INSERT INTO evidence_history VALUES(?,?,?,?,?)",arrayOf(importId,id,rev,item.sha256,P.canonical(value)))
+                    indexKeys(db,id,rev,item.sha256,value)
+                    db.execSQL("UPDATE evidence_epoch SET revision=?",arrayOf(assertion));changed=true
+                }
+                signal.throwIfCanceled();db.setTransactionSuccessful()
+            }finally{db.endTransaction();if(changed)generation.incrementAndGet()}
+        }
+    }
+
     /** One read transaction pins all assertions across an immutable snapshot. */
     internal class Reader(c: Context): java.io.Closeable {
         private val db:SQLiteDatabase? = c.getDatabasePath(DB).takeIf{it.isFile}?.let {

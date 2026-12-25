@@ -184,6 +184,24 @@ internal object NexusNativePreparation {
         if(!row.optBoolean("automaticArtwork")||!row.optBoolean("automaticArtworkStopped")||row.optString("state")!="paused")return false
         row.remove("automaticArtworkStopped");write(c,row);resume(c,id,manual=false);return true
     }
+    /** Local test population uses ordinary same-app read transport but
+     * an independent immutable selection. Never substitute TeraBox or an
+     * existing unrestricted Library training job. */
+    @Synchronized fun startGeometryLab(c:Context,population:JSONObject):String{
+        require(population.getString("schema")=="nexus.geometry-lab-population/1"&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
+        val items=population.getJSONArray("items");require(items.length()>=3)
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
+        val digest=NexusCorpusProtocol.digest(population)
+        records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.optString("geometryLabDigest")==digest&&
+            it.optString("state") in setOf("queued","running","prepared","paused","blocked") }?.let{return it.getString("id")}
+        val id=UUID.randomUUID().toString()
+        val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray().put("model/gltf-binary"))
+            .put("inventoryKey",UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
+            .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
+            .put("geometryOriginalPreparation",true).put("geometryLabDigest",digest).put("geometryLabPopulation",population)
+        write(c,job);schedule(c,id,1);return id
+    }
     /** Geometry uses the same retained incremental Library inventory, but
      * admits a separate original-GLB population rather than reusing the
      * Artwork selection or demanding a manually constructed source JSON. */

@@ -32,6 +32,8 @@ use std::{
 
 #[path = "initial_sequence.rs"]
 mod sequence;
+#[path = "initial_laboratory_eval.rs"]
+mod laboratory_eval;
 #[path = "initial_recognition_supervision.rs"]
 mod recognition_supervision;
 #[path = "initial_visual_pretraining.rs"]
