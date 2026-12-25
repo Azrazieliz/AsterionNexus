@@ -220,8 +220,9 @@ internal class NexusCreatorForeground private constructor(
 
     override fun prepare(c: Context, signal: CancellationSignal): JSONObject {
         val (current, sources) = reopen(c, signal)
-        val graphs = ByteArray(NexusCreatorIntake.GRAPH_BYTES)
-        DataInputStream(c.assets.open(NexusCreatorIntake.ASSET)).use {
+        val graph=NexusCreatorTraining.creatorGraphForIntake(c,job,signal)
+        val graphs = ByteArray(graph.bytes)
+        DataInputStream(c.assets.open(graph.asset)).use {
             it.readFully(graphs)
             require(it.read() == -1)
         }

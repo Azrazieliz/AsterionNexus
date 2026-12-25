@@ -14,6 +14,19 @@ internal object NexusCreatorIntake {
     const val ASSET = "asterion/creator-graphs-v1.json"
     const val TEMPLATE = "517aa099d78380aaa24d63c65fb755a0704d37dc810104224fca23514d832409"
     const val GRAPH_BYTES = 239330
+    /** Legacy exact graph stays available to resume old signed journals.
+     * New complete local acquisition may use the higher-capacity topology
+     * only when there is no incompatible retained learned predecessor. */
+    enum class Graph(val id:String,val asset:String,val sha:String,val bytes:Int){
+        LEGACY("nexus.creator.raw.v1",ASSET,TEMPLATE,GRAPH_BYTES),
+        SEMANTIC("nexus.creator.native-32.v2","asterion/creator-graphs-v2.json",
+            "40f3bd1404daa20df8d9bb7d042db74860ae99b23c88449152cc6455a417b34e",352438);
+        companion object{
+            fun profile(id:String)=entries.singleOrNull{it.id==id}
+                ?:error("Unknown acquired Creator graph profile: $id")
+            fun frozen(value:JSONObject)=value.optString("graphProfile").takeIf{it.isNotBlank()}?.let(::profile)?:LEGACY
+        }
+    }
     private const val CONTEXT = 96
     private const val CAPACITY = 256
     private val p = NexusCorpusProtocol
@@ -189,11 +202,13 @@ internal object NexusCreatorIntake {
     }
     fun inspect(inputs: List<Source>, approval: NexusCreatorApproval) = open(inputs, approval).pin
     fun request(asset: ByteArray, inputs: List<Source>, approval: NexusCreatorApproval, approved: Pin): JSONObject {
-        require(asset.size == GRAPH_BYTES && hash(asset) == TEMPLATE)
+        val selectedGraph=Graph.entries.singleOrNull{asset.size==it.bytes&&hash(asset)==it.sha}
+            ?:error("Creator graph is not an exact owned source template")
         val bank = open(inputs, approval)
         require(approved == bank.pin)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
+        require(architecture.getJSONObject("source").getJSONObject("creatorProfile").getString("id")==selectedGraph.id)
         architecture.getJSONObject("source").put("ownedAssets", bank.assets).put("approvalBinding", approved.binding)
         val stages=template.getJSONArray("stages")
         val blueprint=NexusCreatorApproval.document(approval.lessons.getValue("native-construction"))

@@ -94,6 +94,16 @@ class NexusCreatorPersonalLessonTest {
         assertEquals(listOf(9,1,1,1,0,0,0,0),NexusFullAcquisition.schedule(listOf(9,1,1,1,1,1,1,1),12).counts)
         assertEquals(listOf(9,1,1,1,1,1,1,1),NexusFullAcquisition.schedule(listOf(9,1,1,1,1,1,1,1),16).counts)
         NexusFullAcquisition.admit(request,checkNotNull(NexusFullAcquisition.route("E09")),pin.job,false,pin.binding)
+        val larger=NexusCreatorIntake.request(java.io.File(assets,"creator-graphs-v2.json").readBytes(),lesson.media,approval,pin)
+        NexusFullAcquisition.admit(larger,checkNotNull(NexusFullAcquisition.route("E09")),pin.job,false,pin.binding)
+        val source=larger.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        assertEquals(32,source.getJSONObject("ownedArchitecture").getInt("width"))
+        assertEquals(3,source.getJSONObject("ownedArchitecture").getInt("depth"))
+        assertEquals(4,source.getJSONObject("ownedArchitecture").getInt("heads"))
+        assertEquals(NexusCreatorIntake.Graph.SEMANTIC.id,source.getJSONObject("creatorProfile").getString("id"))
+        assertEquals(request.getJSONArray("samples").toString(),larger.getJSONArray("samples").toString())
+        assertEquals(NexusCreatorIntake.Graph.LEGACY,NexusCreatorIntake.Graph.frozen(JSONObject()))
+        assertEquals(NexusCreatorIntake.Graph.SEMANTIC,NexusCreatorIntake.Graph.frozen(JSONObject().put("graphProfile",NexusCreatorIntake.Graph.SEMANTIC.id)))
     }
 
     @Test fun rejectsReusedReserveSilentFramesAndMisleadingPointShapes() {

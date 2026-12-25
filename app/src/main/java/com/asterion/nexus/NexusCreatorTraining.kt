@@ -89,6 +89,39 @@ internal object NexusCreatorTraining {
     }
     fun architectureSource(c:Context,profile:String):JSONObject=architectureSelectionSource(c,profile).request
 
+    /** Select a genuinely new Creator foundation only on first acquisition.
+     * Existing learned parameters and optimizer lineage retain their original
+     * profile; an architecture growth experiment remains separate. */
+    private fun creatorGraph(request:JSONObject):NexusCreatorIntake.Graph{
+        require(request.getString("profile")=="E09")
+        val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        return NexusCreatorIntake.Graph.profile(source.getJSONObject("creatorProfile").getString("id"))
+    }
+    internal fun localCreatorGraph(c:Context,signal:CancellationSignal):NexusCreatorIntake.Graph{
+        signal.throwIfCanceled()
+        val parent=NexusIntegratedExecutables.acquisition(c,"E09")
+        if(parent==null){
+            // A retained edition without a complete private acquisition
+            // must follow the existing recovery path, not initialize a new
+            // model merely because its journal is temporarily unavailable.
+            return if(NexusIntegratedExecutables.hasRetainedState(c,"E09"))NexusCreatorIntake.Graph.LEGACY
+                else NexusCreatorIntake.Graph.SEMANTIC
+        }
+        val route=checkNotNull(NexusFullAcquisition.route("E09"))
+        require(parent.getBoolean("complete")&&parent.getString("profile")=="E09")
+        val request=Journal(c,parent.getString("job"),full=route,signal=signal).read(0)
+        require(sha(request.raw)==parent.getString("requestSha256"))
+        return creatorGraph(request.json())
+    }
+    internal fun creatorGraphForIntake(c:Context,job:String,signal:CancellationSignal):NexusCreatorIntake.Graph{
+        signal.throwIfCanceled()
+        val journal=Journal(c,job,full=checkNotNull(NexusFullAcquisition.route("E09")),signal=signal)
+        return journal.staged(0)?.let{creatorGraph(it.json())}
+            ?:journal.recovery()?.json()?.takeIf{it.optJSONObject("proposal")?.optJSONObject("architecture")!=null}
+                ?.let{creatorGraph(it)}
+            ?:localCreatorGraph(c,signal)
+    }
+
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     @Synchronized private fun enroll() {

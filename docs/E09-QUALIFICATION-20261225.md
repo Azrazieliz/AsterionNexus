@@ -554,3 +554,38 @@ all source examples have been consumed, existing iterative practice
 remains possible. Actual tested outputs still take priority. Six JVM
 tests passed, including repeated identical job selection with alternate
 previously unseen source and separate heldout work.
+
+### Higher-capacity Creator acquisition topology (23:54 UTC)
+
+The fully typed frontier and grounded-source native cdylib compiled
+successfully. On the old acquired 18,819-parameter revision the stricter
+compiler-interface checks correctly rejected the semantically malformed
+candidate; the learned predictor still exhausted 4,324 tokens without
+a structurally usable result (nearest 42 required bytes). This is
+evidence that the original foundation cannot yet construct the requested
+domain, not a reason to admit a malformed file.
+
+The previous bare architecture had width 4, one layer/head and 18,819
+parameters across its shared numerical roles. A second independently
+reproducible **untrained** topology now has width 32, depth three, four
+heads and 379,299 numerical parameters across the same eight roles,
+without changing the original graph bytes. Both preserve exact dynamic
+context and target window reflow. New first acquisitions choose the
+higher-capacity graph; signed/resuming journals, learned parents and
+embedded recovery retain the real original architecture instead of
+silently replacing learned parameters or optimizer history. The heldout
+exercise's source remains fixed and is evaluated with the actual retained
+graph. The two asset hashes are verified by the release verifier.
+
+The higher-capacity source graph reflow passed on all three actual
+semantic teaching pairs, preserving the exact parameter catalogue.
+Android source compilation through the real foreground, self-training,
+recovery and signed intake routes and all six focused JVM tests passed;
+the two source-route regressions passed. The generated legacy and new
+assets match the deterministic Files topology exporter. This is a
+substantive representational upgrade, not a learned general-purpose
+Creator or a claim that the phone can yet train it at acceptable speed.
+The earlier signed V2 optimizer replay, on the original smaller topology,
+has committed 8 construction updates (stage-0 cursor 8, 50 moved
+parameters, last loss 6.030302080170913); it is not silently restarted
+with different graphs or lesson bytes.

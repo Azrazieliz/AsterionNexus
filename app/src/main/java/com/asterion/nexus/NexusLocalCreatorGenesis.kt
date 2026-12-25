@@ -28,18 +28,20 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
         val actual=restore(population,signal)
         require(actual.job==job&&actual.binding==binding&&actual.approval.sheetSha==approval.sheetSha)
     }
-    private fun request(c:Context,signal:CancellationSignal):JSONObject{
+    private fun request(c:Context,signal:CancellationSignal,
+                        graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.frozen(population)):JSONObject{
         recheck(c,signal)
-        val raw=c.assets.open(NexusCreatorIntake.ASSET).use{it.readBytes()}
+        val raw=c.assets.open(graph.asset).use{it.readBytes()}
         return NexusCreatorIntake.request(raw,prepared.media,approval,pin)
     }
     override fun prepare(c:Context,signal:CancellationSignal):JSONObject{
         require(!population.getBoolean("heldOut")){"Sealed Creator exercises are never optimizer inputs."}
         return request(c,signal)
     }
-    fun heldout(c:Context,signal:CancellationSignal):JSONObject{
+    fun heldout(c:Context,signal:CancellationSignal,
+                graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.frozen(population)):JSONObject{
         require(population.getBoolean("heldOut"))
-        val source=request(c,signal)
+        val source=request(c,signal,graph)
         val samples=source.getJSONArray("samples");source.remove("samples")
         val authority=source.getJSONObject("authority").put("partition","sealed").put("learningAllowed",false).put("sealedTruth",true)
         return JSONObject().put("schema","asterion.local-laboratory-holdout/1").put("profile","E09")
@@ -69,7 +71,8 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
             }.array()
             return Fixture(frames,audio,points,cycles,amplitude)
         }
-        fun freeze(id:String,at:Long,maximum:Long,signal:CancellationSignal,heldOut:Boolean=false,fullPair:JSONObject?=null):JSONObject{
+        fun freeze(id:String,at:Long,maximum:Long,signal:CancellationSignal,heldOut:Boolean=false,fullPair:JSONObject?=null,
+                   graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY):JSONObject{
             signal.throwIfCanceled();require(p.uuid.matches(id));NexusCreatorSpans.range(maximum)
             val actual=fixture(id,heldOut);val held=fixture(id,!heldOut)
             val roots=actual.frames.map{hash(imageBytes(it))}+hash(actual.audio)
@@ -88,6 +91,7 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
             val envelope=prepared.envelope(operator,NexusExecutableKeys.sign(p.utf8(prepared.signed)))
             val frozen=JSONObject().put("schema","nexus.local-creator-laboratory/1").put("id",id)
                 .put("recipe",recipe.wire()).put("owner",owner).put("heldOut",heldOut).put("envelope",envelope.toString(Charsets.UTF_8))
+                .put("graphProfile",graph.id)
             fullPair?.let{frozen.put("fullPair",it)}
             restore(frozen,signal)
             return frozen
@@ -95,6 +99,7 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
         fun restore(population:JSONObject,signal:CancellationSignal):NexusLocalCreatorGenesis{
             signal.throwIfCanceled()
             require(population.getString("schema")=="nexus.local-creator-laboratory/1")
+            NexusCreatorIntake.Graph.frozen(population)
             val id=population.getString("id");require(p.uuid.matches(id))
             val recipe=NexusCreatorPersonalLesson.Recipe.read(population.getJSONObject("recipe"))
             val heldOut=population.getBoolean("heldOut");val actual=fixture(id,heldOut);val held=fixture(id,!heldOut)

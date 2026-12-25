@@ -38,8 +38,11 @@ VOICE_LIBRARY_GRAPH = "assets/asterion/voice-graphs-library48k-v2.json"
 VOICE_LIBRARY_SHA = "c7514afc8a12100cad82e70733c916f3a1eb6582ae174f8172cc6202211ba9fa"
 CREATOR_GRAPH = "assets/asterion/creator-graphs-v1.json"
 CREATOR_SHA = "517aa099d78380aaa24d63c65fb755a0704d37dc810104224fca23514d832409"
+CREATOR_SEMANTIC_GRAPH = "assets/asterion/creator-graphs-v2.json"
+CREATOR_SEMANTIC_SHA = "40f3bd1404daa20df8d9bb7d042db74860ae99b23c88449152cc6455a417b34e"
 NEXUS_GRAPHS = {
-    CREATOR_GRAPH: ("Creator", CREATOR_SHA),
+    CREATOR_GRAPH: ("Creator legacy", CREATOR_SHA),
+    CREATOR_SEMANTIC_GRAPH: ("Creator semantic", CREATOR_SEMANTIC_SHA),
     VOICE_GRAPH: ("Voice", VOICE_SHA),
     VOICE_LIBRARY_GRAPH: ("Voice Library 48 kHz", VOICE_LIBRARY_SHA),
     WRITING_GRAPH: ("Writing", WRITING_SHA),

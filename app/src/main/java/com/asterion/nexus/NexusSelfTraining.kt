@@ -139,18 +139,21 @@ internal object NexusSelfTraining {
             val fullSeen=row.optJSONObject("parent")?.optJSONArray("fullPairLearned")?.let{a->
                 (0 until a.length()).map(a::getString).toSet()}.orEmpty()
             val frozen=row.optJSONObject("fullCreatorPopulation")?:NexusLocalCreatorGenesis.freeze(id,
-                System.currentTimeMillis(),row.getLong("maximum"),s,fullPair=NexusCreatorFullPair.select(c,id,false,s,fullSeen)).also{
+                System.currentTimeMillis(),row.getLong("maximum"),s,fullPair=NexusCreatorFullPair.select(c,id,false,s,fullSeen),
+                graph=NexusCreatorTraining.localCreatorGraph(c,s)).also{
                 row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing eight Creator roles, including the complete captured-context constructor pair.",s)
             }
             // Freeze an independent work before the optimizer sees the new
             // construction exercises. Holdout bytes never enter prepare().
             val held=row.optJSONObject("fullCreatorHoldout")?:NexusLocalCreatorGenesis.freeze(
                 UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString(),
-                System.currentTimeMillis(),row.getLong("maximum"),s,heldOut=true,fullPair=NexusCreatorFullPair.select(c,id,true,s)).also{
+                System.currentTimeMillis(),row.getLong("maximum"),s,heldOut=true,fullPair=NexusCreatorFullPair.select(c,id,true,s),
+                graph=NexusCreatorIntake.Graph.frozen(frozen)).also{
                     row.put("fullCreatorHoldout",it)
                     NexusIntegratedExecutables.acquisition(c,profile)?.let{prior->row.put("fullCreatorParent",prior)}
                     record(c,row,"preparing","Independent full Creator holdout retained.",s)
                 }
+            require(NexusCreatorIntake.Graph.frozen(frozen)==NexusCreatorIntake.Graph.frozen(held))
             val intake=NexusLocalCreatorGenesis.restore(frozen,s)
             val previous=row.optJSONObject("fullCreatorParent")
             val result=row.optJSONObject("fullCreatorLearning")?.takeIf{it.optBoolean("complete")}?:NexusCreatorTraining.runFull(c,intake,s){message->
@@ -162,7 +165,8 @@ internal object NexusSelfTraining {
                 return true
             }
             record(c,row,"testing","Testing all eight Creator roles against separate measured exercises.",s)
-            val observation=NexusLocalCreatorGenesis.restore(held,s).heldout(c,s)
+            val actualGraph=NexusCreatorTraining.creatorGraphForIntake(c,intake.job,s)
+            val observation=NexusLocalCreatorGenesis.restore(held,s).heldout(c,s,actualGraph)
             val tested=NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,intake.job).exclusive{
                 NexusCreatorTraining.evaluateFullCreatorLaboratory(c,intake.job,observation,s)
             }}

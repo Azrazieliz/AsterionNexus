@@ -143,7 +143,7 @@ internal object NexusLearningRecovery {
         if(tokenizer!=null)require(preparedTokenizer!=null&&NexusCorpusProtocol.same(tokenizer,preparedTokenizer)){
             "Prepare the new evidence with this edition's recovered tokenizer before resuming learning"
         }
-        for(key in listOf("ownedArchitecture","parameterNames","nativeEvolution"))
+        for(key in listOf("ownedArchitecture","parameterNames","nativeEvolution","creatorProfile"))
             if(inherited.has(key))source.put(key,inherited.get(key))
         architecture.put("source",source)
         reviewed.getJSONObject("proposal").put("architecture",architecture)

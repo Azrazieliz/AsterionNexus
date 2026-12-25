@@ -18,27 +18,36 @@ def main():
     from asterion.owned.bootstrap_creator import creator_template
     from asterion.owned.contracts import Architecture, canonical
 
-    spec = Architecture('E09', width=4, depth=1, heads=1, codec_widths=(4,), input_channels=4,
-                        latent_channels=2, context_width=4, vocabulary=264, window=4,
-                        memory_slots=2, sample_rate=8000)
-    profile = dict(id='nexus.creator.raw.v1', context_capacity=96, token_capacity=256,
-                   observation_profiles=dict(image=dict(source_extent=[4, 8, 8]),
-                       audio=dict(source_extent=[2, 256]), video=dict(source_extent=[4, 4, 8, 8]),
-                       geometry=dict(construction_profile=dict(nodes=4, label_tokens=16)), text={}))
-    template = creator_template(spec, profile)
-    if (set(template) != {'architecture', 'stages'} or
-            set(template['architecture']['source']) != {'author', 'purpose', 'ownedArchitecture',
-                'acquisitionComponents', 'parameterNames', 'creatorProfile'} or
-            [r['entry'] for r in template['stages']] != ['native-construction', 'operator-induction',
-                'source-image', 'source-audio', 'source-video', 'source-geometry', 'source-text', 'architecture-synthesis']):
-        raise SystemExit('Not a bare eight-stage Creator template')
-    data = canonical(template) + b'\n'
-    dest = root / 'app/src/main/assets/asterion/creator-graphs-v1.json'
-    if args.write:
-        dest.write_bytes(data)
-    if data != dest.read_bytes():
-        raise SystemExit('Creator template differs from Files')
-    print(sha256(data).hexdigest(), len(data))
+    variants = [
+        ("v1", "nexus.creator.raw.v1", dict(width=4, depth=1, heads=1, codec_widths=(4,),
+            latent_channels=2, context_width=4, memory_slots=2)),
+        ("v2", "nexus.creator.native-32.v2", dict(width=32, depth=3, heads=4, codec_widths=(8,16),
+            latent_channels=8, context_width=32, memory_slots=8)),
+    ]
+    for version, identity, dimensions in variants:
+        spec = Architecture('E09', input_channels=4, vocabulary=264, window=4,
+                            sample_rate=8000, **dimensions)
+        # Numerical lab evidence keeps the existing exact source extents.
+        # The new topology raises representational capacity and retains the
+        # complete dynamic context/target windows. No learned weights.
+        profile = dict(id=identity, context_capacity=96, token_capacity=256,
+                       observation_profiles=dict(image=dict(source_extent=[4, 8, 8]),
+                           audio=dict(source_extent=[2, 256]), video=dict(source_extent=[4, 4, 8, 8]),
+                           geometry=dict(construction_profile=dict(nodes=4, label_tokens=16)), text={}))
+        template = creator_template(spec, profile)
+        if (set(template) != {'architecture', 'stages'} or
+                set(template['architecture']['source']) != {'author', 'purpose', 'ownedArchitecture',
+                    'acquisitionComponents', 'parameterNames', 'creatorProfile'} or
+                [r['entry'] for r in template['stages']] != ['native-construction', 'operator-induction',
+                    'source-image', 'source-audio', 'source-video', 'source-geometry', 'source-text', 'architecture-synthesis']):
+            raise SystemExit('Not a bare eight-stage Creator template')
+        data = canonical(template) + b'\n'
+        dest = root / f'app/src/main/assets/asterion/creator-graphs-{version}.json'
+        if args.write:
+            dest.write_bytes(data)
+        if data != dest.read_bytes():
+            raise SystemExit(f'Creator {version} template differs from Files')
+        print(version, sha256(data).hexdigest(), len(data))
 
 
 if __name__ == '__main__':
