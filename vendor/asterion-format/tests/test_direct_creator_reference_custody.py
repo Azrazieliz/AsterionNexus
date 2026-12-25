@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 from asterion.knowledge_providers import C,I,R,Call,Program,ordinary_contract
-from asterion.owned.closure_native import direct_reference_custody_functions
+from asterion.owned.closure_native import direct_reference_custody_functions,direct_constructor_context
 from asterion.store import Fault
 from scripts.generate_creator_knowledge_providers import build
 
@@ -20,6 +20,7 @@ class ReferenceProviderPackaging(unittest.TestCase):
                 functions=bundle["compiler"]["functions"]
                 self.assertEqual("closure.direct-references" in functions,profile in ("K01","K04","K05"))
                 self.assertEqual("closure.direct-reference-object" in functions,profile in ("K01","K04","K05"))
+                self.assertIn("closure.direct-context",functions)
 
 
 def install_native_tests():
@@ -91,12 +92,28 @@ def install_native_tests():
             raw=session.request({"method":"nativeResourceRead","id":answer["resource"],"revision":revision,"start":0,"end":len(original)})
             self.assertEqual(bytes(raw["bytes"]),original)
 
+    def test_learned_projection_retains_actual_observation_without_duplicate_custody(self):
+        observed={"observations":[{"selection":{"text":"Compare the observed width."}}],"referenceCustody":{"chunks":[{"chunk":"a"*64,"bytes":42}]}}
+        src={"root":"a"*64,"sha256":"a"*64,"mime":"text/plain","bytes":42,"rightsReceipt":"host-proof",
+             "provenance":{"kind":"fixture"},"native":observed}
+        inputs={"objective":{"identity":"Test method","goals":{"writtenMethodology":True},"constraints":{},"profile_contract":{"host":"exact"}},
+            "evidence":[src],"seed":"unused-by-semantic-context","acquiredAssets":{"large":"duplicated"}}
+        result=self.invoke(Program(R(projected=Call("closure.direct-context")),{"closure.direct-context":direct_constructor_context()}),
+            inputs,ordinary_contract("fixture","direct-context",list(inputs),["projected"]))["projected"]
+        self.assertEqual(result["objective"]["identity"],"Test method")
+        self.assertEqual(result["evidence"][0]["native"]["observations"],observed["observations"])
+        self.assertNotIn("referenceCustody",result["evidence"][0]["native"])
+        self.assertNotIn("acquiredAssets",result)
+        self.assertNotIn("rightsReceipt",result["evidence"][0])
+        self.assertEqual(inputs["evidence"][0]["native"]["referenceCustody"],observed["referenceCustody"])
+
     # Do not import every unrelated native reconstruction test into this module.
     class NativeDirectReferenceCustody(unittest.TestCase):
         setUp=NativeKnowledgeReconstruction.setUp
         invoke=NativeKnowledgeReconstruction.invoke
         test_exact_custody_and_rejected_mismatches=test_direct_reference_custody
         test_original_bytes_reopen=test_signed_native_resource_reopens_original
+        test_context_projection=test_learned_projection_retains_actual_observation_without_duplicate_custody
 
     return NativeDirectReferenceCustody
 

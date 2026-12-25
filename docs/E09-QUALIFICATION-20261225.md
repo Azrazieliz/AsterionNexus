@@ -175,3 +175,43 @@ assertion is claimed from those source/JVM tests.
   the matching Compose compiler. Six JVM tests passed (three complete
   proposal/feedback tests and the three source-custody tests). This was a
   targeted source qualification, not a second APK build.
+
+## Actual direct edition smoke and context correction after fb7c2c8
+
+A host-only neutral, synthetic eight-role Creator curriculum ran the real
+stored acquisition ABI through all four learning slices (16 updates). The
+independently signed direct E09 edition lowered without any E07 journal,
+was materialized by the actual private native writer, reopened Authorized,
+and verified with complete closure and all six `construct/file/K01–K06/main`
+exports. This is a genuine acquisition/lowering/materialization smoke,
+not an actual owner-Library training run. The exact test edition revision
+was `026abde675eb0dc625d386f967b1d40125f4ad26b83204573b30e1cfdc8b717c`.
+The unmetered compatibility host's 128 MiB learning allowance could not
+lower the full record set; an explicit 1 GiB process learning grant did.
+The 1 GiB construction workspace refused record-table retention; the
+private staging test passed with a 4 GiB native operation allowance.
+These are host fixture allowances, not measured Android requirements.
+
+Critically, invoking the signed edition's K02 constructor on a neutral
+authored methodology returned `E_BUDGET: owned inference work` without
+a candidate. This is not a successful Knowledge creation. The synthetic
+seed never learned a full file proposal, and a valid signed E09 envelope
+does not qualify the actual learned decoder.
+
+The direct native compiler context now presents the actual source
+observations and objective once, omitting duplicate numerical catalogs,
+host signatures, random seed and raw chunk-page custody manifests.
+The full original inputs remain available to the native compiler and
+writer; source evidence is not discarded or replaced. Four tests passed
+against the real native shared library, including the new exact
+context-projection predicate; all generated provider bundles reproduce
+and the updated native library source check passed. The newly embedded
+provider set has not itself been rebuilt into a fresh host edition for
+another full inference attempt.
+
+Remaining completion work: acquire and independently evaluate a
+full-construction model on diverse complete typed proposals and real
+multimodal evidence; verify complete K01–K06 production and actual
+device memory/work behavior. The output structure-continuation learner
+is not the full Creator's semantic constructor. No owner-library content
+was accessed for the host fixture and no APK/device operation occurred.

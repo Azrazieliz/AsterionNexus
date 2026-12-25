@@ -330,6 +330,27 @@ def _measured_element_export(inputs,contract):
     return record(object=element_mechanism,contract=const(contract),policy=get(inputs,"/objective/export_policy"),closureRoots=roots)
 
 
+def direct_constructor_context():
+    """Present construction evidence once. Native custody/authority still
+    consumes the complete original input, not a shortened source. The
+    learned context does not need duplicate host receipts, chunk-page
+    manifests, random seed or repeated numerical model catalogs.
+    """
+    inputs={"op":"input","path":""}
+    source=var("source")
+    observations=get(source,"/native",{})
+    semantic=object_(filter_({"op":"entries","value":observations},"entry",
+        compare("ne",at(var("entry"),const(0)),const("referenceCustody"))),
+        "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
+    objective=get(inputs,"/objective")
+    return function([],record(
+        objective=record(identity=get(objective,"/identity"),goals=get(objective,"/goals",{}),
+            constraints=get(objective,"/constraints",{})),
+        evidence=map_(get(inputs,"/evidence"),"source",record(root=get(source,"/root"),
+            sha256=get(source,"/sha256"),mime=get(source,"/mime"),bytes=get(source,"/bytes"),
+            sourceKind=get(source,"/provenance/kind",None),native=semantic))))
+
+
 def direct_reference_custody_functions():
     """Lower host-verified original chunks as native readable evidence.
 
@@ -433,6 +454,9 @@ def full_file_program(namespace, plan, operations):
     decoder_task = object_({"op":"filter","value":{"op":"entries","value":inputs},"itemName":"entry",
         "body":compare("ne",at(var("entry"),const(0)),const("inductionCheckpoints"))},
         "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
+    if plan.get("direct_context_projection") is True:
+        functions["closure.direct-context"]=direct_constructor_context()
+        decoder_task=call("closure.direct-context")
     if derivative in ("K01","K02","K03","K04","K05","K06"):
         from ..knowledge_providers import measured_knowledge_evolution_declaration
         # The learned constructor sees the actual portable mechanism contract:
