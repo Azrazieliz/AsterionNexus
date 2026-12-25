@@ -165,7 +165,7 @@ def candidate_priority_functions():
     # subject terms of the exact K07 are admitted. They never become observed
     # attributes, calibrated identification probabilities or exclusions.
     supported_learned=filter_(get(subject,"/reviewedConceptProposals",[]),"learned",branch(
-        {"op":"and","items":[compare("eq",get(learned,"/status"),const("learned-concept-proposal")),
+        {"op":"and","items":[compare("in",get(learned,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
             compare("eq",get(learned,"/calibrated"),const(False)),
             compare("eq",get(learned,"/scope"),const("subject")),
             compare("in",learned_term,keys(get(definition,"/terms")))]},
@@ -177,6 +177,15 @@ def candidate_priority_functions():
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),
         {"op":"unique","value":concat(filter_(map_(supported_family,"candidate_family",safe_term),"priority_term",
             compare("ne",var("priority_term"),const(None))),map_(supported_learned,"learned",learned_term))},const([])))
+    proposed=var("proposal");proposed_id=get(proposed,"/term")
+    functions["candidate.priority-identities"]=function(["subject","taxonomy_definition"],branch(
+        compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),
+        {"op":"unique","value":map_(filter_(get(subject,"/reviewedConceptProposals",[]),"proposal",
+            branch({"op":"and","items":[compare("eq",get(proposed,"/scope"),const("subject")),
+                compare("in",get(proposed,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
+                compare("eq",get(proposed,"/calibrated"),const(False)),compare("gt",length(proposed_id),const(2))]},
+                compare("eq",{"op":"text.slice","value":proposed_id,"start":const(0),"end":const(2)},const("CH")),const(False))),
+            "proposal",proposed_id)},const([])))
     functions["candidate.priority-term"]=function(["subject","taxonomy_definition"],bind([
         ("priority_terms",call("candidate.priority-terms",subject,definition)),
     ],branch(compare("gt",length(var("priority_terms")),const(0)),at(var("priority_terms"),const(0)),const(None))))
@@ -274,7 +283,8 @@ def comparison_functions(plan):
         inputs=record(revision=get(var("taxonomy"),"/revision"),limit=var("page_limit"),cursor=get(var("state"),"/cursor")))},"/result")
     indexed_page=bind([
         ("posting",{"op":"native.query","request":scoped_request(var("taxonomy"),operation=const("canonicalCatalog"),
-            mode=const("recognition-shortlist"),canonicalNamespace=const("CH"),terms=var("priority_terms"),limit=var("page_limit"))}),
+            mode=const("recognition-shortlist"),canonicalNamespace=const("CH"),terms=var("priority_terms"),
+            reviewedCandidates=var("priority_identities"),limit=var("page_limit"))}),
         ("positive",require({"op":"and","items":[compare("eq",get(var("posting"),"/scope"),const("positive-character-support-only")),
             get(var("posting"),"/missingKnowledgeDoesNotEliminate"),get(var("posting"),"/requiresCharacterGraphComparison")]},
             get(var("posting"),"/entries"),"pinned-positive-Character-postings")),
@@ -355,7 +365,8 @@ def comparison_functions(plan):
         branch(get(var("state"),"/complete"),var("state"),bind([
             ("priority_terms",branch(get(var("state"),"/priorityChecked",False),const([]),call("candidate.priority-terms",subject,definition))),
             ("priority_term",branch(compare("gt",length(var("priority_terms")),const(0)),at(var("priority_terms"),const(0)),const(None))),
-            ("priority",compare("gt",length(var("priority_terms")),const(0))),
+            ("priority_identities",branch(get(var("state"),"/priorityChecked",False),const([]),call("candidate.priority-identities",subject,definition))),
+            ("priority",compare("gt",length(concat(var("priority_terms"),var("priority_identities"))),const(0))),
             ("page",branch(var("priority"),indexed_page,ordinary_page)),
             ("valid",require(compare("eq",get(var("page"),"/revision"),get(var("taxonomy"),"/revision")),const(True),"pinned-canonical-candidate-page")),
             ("prioritized",get(var("state"),"/priorityIds",[])),
@@ -380,7 +391,7 @@ def comparison_functions(plan):
             candidates=concat(get(var("state"),"/candidates"),var("candidates")),
             trace=concat(get(var("state"),"/trace"),array(record(page=get(var("page"),"/entries"),comparison=var("compared"),
                 scanOrder=branch(var("priority"),const("positive-K01-postings"),const("complete-catalog-fallback")),
-                priorityTerm=var("priority_term"),priorityTerms=var("priority_terms"),previouslyCompared=branch(var("priority"),const([]),
+                priorityTerm=var("priority_term"),priorityTerms=var("priority_terms"),reviewedPriorityIdentities=var("priority_identities"),previouslyCompared=branch(var("priority"),const([]),
                     map_(filter_(get(var("page"),"/entries"),"entry",compare("in",entry_identity,var("prioritized"))),"entry",entry_identity)))))))))
     probability_=get(var("item"),"/probability")
     functions["identity_decision"]=function(["state","subject","taxonomy"],bind([
@@ -406,7 +417,7 @@ def comparison_functions(plan):
         ("characterization",get({"op":"native.invoke","request":scoped_request(var("taxonomy"),
             operation=at(var("operations"),const("taxonomy.traverse")),inputs=record(subject=get(var("subject"),"/identity"),
                 observations=get(var("subject"),"/observations"),sceneryOnly=const(False)))},"/result")),
-        ("state",{"op":"fold","value":{"op":"range","start":const(0),"end":integer("add",var("maximum_pages"),branch(compare("ne",call("candidate.priority-term",subject,definition),const(None)),const(1),const(0)))},
+        ("state",{"op":"fold","value":{"op":"range","start":const(0),"end":integer("add",var("maximum_pages"),branch(compare("gt",length(concat(call("candidate.priority-terms",subject,definition),call("candidate.priority-identities",subject,definition))),const(0)),const(1),const(0)))},
             "initial":const({"cursor":None,"complete":False,"candidates":[],"trace":[]}),
             "body":call("candidate_page",var("acc"),var("taxonomy"),var("operations"),var("subject"),definition,var("characters"),var("page_limit"),var("work"),carrier,producer)}),
         ("classificationComplete",all_(get(var("characterization"),"/rows"),"row",

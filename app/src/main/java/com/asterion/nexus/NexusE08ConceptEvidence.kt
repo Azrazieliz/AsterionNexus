@@ -63,7 +63,7 @@ internal object NexusE08ConceptEvidence {
                 .put("embedding",embedding).put("model",model)
             val output=JSONArray(request(native,revision,"predict",q))
             for(j in 0 until output.length()){
-                val row=output.getJSONObject(j);require(row.getString("status")=="learned-concept-proposal"&&!row.getBoolean("calibrated"))
+                val row=output.getJSONObject(j);require(row.getString("status") in setOf("learned-concept-proposal","learned-positive-retrieval")&&!row.getBoolean("calibrated"))
                 if(index!=null)row.put("subjectIndex",index)
                 results.put(row)
             }

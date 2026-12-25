@@ -221,6 +221,7 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if !adapt(&mut x,&model["population"][sc])?{return Ok(json!([]));}
     if model["dimensions"][sc]!=json!(x.len()) {return Ok(json!([]));}
     let mut proposals=Vec::new();
+    let mut positive_only=BTreeMap::<String,(f64,Value)>::new();
     for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
         b.charge(x.len() as u64,c)?;
         if row["scope"]!=sc{continue;}
@@ -232,9 +233,25 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if let (Some(p),Some(n))=(p,n){
             if p>n{proposals.push(json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
                 "margin":p-n,"status":"learned-concept-proposal","calibrated":false}));}
+        }else if let (Some(p),None)=(p,n){
+            // Early positive-only teaching can still improve retrieval,
+            // without a fabricated contrasting class. Keep the nearest
+            // positive prototype per lexical canonical namespace; live K07
+            // independently validates the actual term and scope. No
+            // probability, negative evidence, or observation is asserted.
+            let term=text(&row["term"])?;
+            let namespace:String=term.chars().take_while(|c|c.is_ascii_alphabetic()).collect();
+            if namespace.is_empty(){continue;}
+            if positive_only.get(&namespace).is_none_or(|(score,_)|p>*score){
+                positive_only.insert(namespace,(p,json!({"term":term,"scope":sc,"positiveSimilarity":p,
+                    "negativeSimilarity":null,"margin":null,"status":"learned-positive-retrieval","calibrated":false})));
+            }
         }
     }
     proposals.sort_by(|a,b|b["margin"].as_f64().unwrap_or(0.0).total_cmp(&a["margin"].as_f64().unwrap_or(0.0)));
+    let mut retrieval=positive_only.into_values().collect::<Vec<_>>();
+    retrieval.sort_by(|a,b|b.0.total_cmp(&a.0));
+    proposals.extend(retrieval.into_iter().map(|(_,value)|value));
     Ok(json!(proposals))
 }
 
@@ -253,6 +270,43 @@ mod tests{
         q["embedding"]=json!([0.1,0.9,0.]);assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
         q["embedding"]=json!([1.,0.,0.]);q["scope"]=json!("image");assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
         q["scope"]=json!("subject");q["source"]=json!(source);assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
+    }
+    #[test]fn separate_reviewed_apertures_and_population_feature_spaces(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let edition="1".repeat(64);let source="2".repeat(64);
+        let model=fit(&json!({"edition":edition,"examples":[
+            {"term":"HC999","scope":"subject","source":source,"aperture":"A","positive":true,"embedding":[1.,0.,0.]},
+            {"term":"HC999","scope":"subject","source":source,"aperture":"B","positive":false,"embedding":[0.,1.,0.]},
+            {"term":"EN999","scope":"image","source":"3".repeat(64),"positive":true,"embedding":[0.,1.]},
+            {"term":"EN999","scope":"image","source":"4".repeat(64),"positive":false,"embedding":[1.,0.]}
+        ],"population":{"subject":{"count":3,"sum":[1.,1.,1.],"squares":[1.,1.,1.]}}}),&mut b,&c).unwrap();
+        assert_eq!(model["dimensions"],json!({"subject":3,"image":2}));
+        assert_eq!(model["population"]["subject"]["distinctOriginals"],3);
+        let unseen=json!({"model":model,"edition":edition,"scope":"subject","source":"5".repeat(64),"embedding":[0.95,0.02,0.04]});
+        assert_eq!(predict(&unseen,&mut b,&c).unwrap()[0]["term"],"HC999");
+        let mut other=unseen;other["embedding"]=json!([0.02,0.95,0.04]);assert_eq!(predict(&other,&mut b,&c).unwrap(),json!([]));
+    }
+    #[test]fn measured_region_projection_does_not_consume_other_regions(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let f=json!({"shape":[1,2,2],"values":[2.,0.,0.,7.]});
+        let m=json!([{"shape":{"area":0.2}},{"shape":{"area":0.8},"texture":{"schema":"asterion.region-gradient/1","samples":4,"orientations":[1.,0.,0.,0.,0.,0.,0.,0.]}}]);
+        let before=project_measured(&f,&json!([0]),&m,&mut b,&c).unwrap();
+        let other=json!([m[0],{"shape":{"area":0.1}}]);
+        assert_eq!(before,project_measured(&f,&json!([0]),&other,&mut b,&c).unwrap());
+        assert_eq!(before.unwrap().len(),46);
+    }
+    #[test]fn positive_only_new_term_is_retrieval_not_a_claim(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let edition="1".repeat(64);
+        let model=fit(&json!({"edition":edition,"examples":[
+            {"term":"CH888888","scope":"subject","source":"2".repeat(64),"positive":true,"embedding":[1.,0.]},
+            {"term":"CH999999","scope":"subject","source":"3".repeat(64),"positive":true,"embedding":[0.,1.]}
+        ]}),&mut b,&c).unwrap();
+        let q=json!({"model":model,"edition":edition,"scope":"subject","source":"4".repeat(64),"embedding":[0.9,0.1]});
+        let found=predict(&q,&mut b,&c).unwrap();
+        assert_eq!(found.as_array().unwrap().len(),1);assert_eq!(found[0]["term"],"CH888888");
+        assert_eq!(found[0]["status"],"learned-positive-retrieval");assert_eq!(found[0]["calibrated"],false);
+        assert!(found[0]["margin"].is_null()&&found[0]["negativeSimilarity"].is_null());
     }
     #[test]fn embedding_projection_has_no_cross_subject_feature(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,10000);

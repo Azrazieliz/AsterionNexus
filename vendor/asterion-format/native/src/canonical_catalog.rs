@@ -1397,7 +1397,9 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
             },
             "recognition-shortlist"=>{
                 if code!="CH"{return Err("E_SCOPE: recognition shortlist addresses Character identities".into());}
-                let terms=q["terms"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual active observed terms")?;
+                let terms=q["terms"].as_array().ok_or("E_TYPE: actual active observed terms")?;
+                let empty=Vec::new();let reviewed=q["reviewedCandidates"].as_array().unwrap_or(&empty);
+                if terms.is_empty()&&reviewed.is_empty(){return Err("E_TYPE: actual observed or reviewed retrieval evidence required".into());}
                 let limit=q["limit"].as_u64().filter(|n|(1..=MAX_PAGE as u64).contains(n)).ok_or("E_LIMIT: shortlist page")? as usize;
                 // Each *family*, not each synonym or repeated term, contributes
                 // only once. This score is a retrieval priority, not a posterior.
@@ -1442,16 +1444,34 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                         }
                     }
                 }
-                let mut ranked=counts.into_iter().map(|(id,matched)|(matched.len(),id)).collect::<Vec<_>>();
-                ranked.sort_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
-                let plan=operative::digest("k07-recognition-shortlist/v1",&json!({"revision":revision,"families":families,"lease":lease.fingerprint()?}))?;
+                // A learned same-subject identity hypothesis can reopen
+                // an unusual depiction even when the ordinary attribute
+                // posting slate is different. Validate the actual active CH
+                // record; this is scheduling priority only, never identity.
+                let mut reviewed_ids=BTreeSet::<String>::new();
+                for id in reviewed{
+                    let Some(id)=id.as_str()else{continue;};
+                    if n.definition.parse(id).is_err(){continue;}
+                    if let Some((_,row))=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id.into()})?{
+                        if active(&row){
+                            if reviewed_ids.insert(id.to_owned()){
+                                held.set(held.get().checked_add((id.len()+512)as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: reviewed shortlist identities")?);
+                            }
+                            counts.entry(id.to_owned()).or_default();
+                        }
+                    }
+                }
+                let mut ranked=counts.into_iter().map(|(id,matched)|(reviewed_ids.contains(&id),matched.len(),id)).collect::<Vec<_>>();
+                ranked.sort_by(|a,b|b.0.cmp(&a.0).then_with(||b.1.cmp(&a.1)).then_with(||a.2.cmp(&b.2)));
+                let plan=operative::digest("k07-recognition-shortlist/v2",&json!({"revision":revision,"families":families,
+                    "reviewedCandidates":reviewed_ids,"lease":lease.fingerprint()?}))?;
                 let offset=q.get("cursor").filter(|c|!c.is_null()).map(|c|->Result<usize>{
                     if c["revision"]!=revision||c["query"]!=plan{return Err("E_STALE: shortlist continuation".into());}
                     let after=operative::field(c,"after")?;
-                    ranked.iter().position(|(_,id)|id==after).map(|p|p+1).ok_or_else(||"E_SCOPE: shortlist continuation left ranked candidates".into())
+                    ranked.iter().position(|(_,_,id)|id==after).map(|p|p+1).ok_or_else(||"E_SCOPE: shortlist continuation left ranked candidates".into())
                 }).transpose()?.unwrap_or(0);
                 let mut last=None;
-                for(_,id)in ranked.iter().skip(offset).take(limit){
+                for(_,_,id)in ranked.iter().skip(offset).take(limit){
                     let(hash,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id.clone()})?.ok_or("E_INTEGRITY: shortlist winner lost canonical identity")?;
                     push(hash,row)?;last=Some(id.clone());
                 }
@@ -1525,7 +1545,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     if mode=="recognition-postings"||mode=="recognition-shortlist"{
         result["scope"]=json!("positive-character-support-only");
         if mode=="recognition-postings"{result["count"]=json!(result["entries"].as_array().map_or(0,Vec::len));}
-        else {result["ranking"]=json!("distinct-matching-canonical-families-descending");result["posterior"]=json!(false);result["exclusionAuthority"]=json!(false);}
+        else {result["ranking"]=json!("reviewed-identity-priority-then-distinct-matching-canonical-families-descending");result["posterior"]=json!(false);result["exclusionAuthority"]=json!(false);}
         result["missingKnowledgeDoesNotEliminate"]=json!(true);result["requiresCharacterGraphComparison"]=json!(true);
     }
     budget.output(&result)?;Ok(result)
