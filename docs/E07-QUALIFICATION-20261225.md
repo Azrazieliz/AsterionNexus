@@ -9,7 +9,7 @@ Start: Nexus `8aa2feaeabf1d0fce6ee5a7a7ecd69786e205628`, vendored Files in its e
 - Direct TeraBox Train reuses verified source catalogue and work-group separation. Actual EPUB authored spine / UTF-8 originals, retained whole-work projections, adjacent byte windows and actual optimizer slices. Distinct from the old manually prepared four-study route. The new graph shares 50 parameter descriptors with the full E07 topology; it learns language continuation only. It must not be presented as acquired narrative, literary, character-belief or revision competence. Exact continuation checkpoints are retained per work/window and use authenticated native refinement. Separate full supervised model transfer and actual book-corpus qualification remain outstanding.
 
 ## Pending proof
-- Source compilation and focused tests, no intermediate APK.
+- Engineering source checks completed (see evidence below); no intermediate APK.
 - Train on the actual owner Library including complete independent work groups. No user Library accessible in this host. Validate held-out novel, lyrics and game dialogue, chapter-scale continuity, causally unaffected passages, distinct character knowledge and actual native writing quality. Current initial topology/decoder windows remain bounded; no claim of novel-length competence or training of unobserved semantic labels.
 
 ## Follow-up
@@ -19,3 +19,5 @@ Start: Nexus `8aa2feaeabf1d0fce6ee5a7a7ecd69786e205628`, vendored Files in its e
 - Native host `cargo check --lib` passed on the updated source. Five focused JVM tests on actual genre/request, native impact decision contract and sequential UTF-8 sample construction passed. These do not prove a learned voice, literary quality, or a full book training run. The whole-app Kotlin/Java source build is independently attempted; no APK packaging.
 - Successful Library slices immediately schedule the next app-owned worker rather than accumulating retry backoff. Same-process original projection verification is reused only while its actual private inode and timestamps are unchanged; reopening in another process rehashes the complete retained projection. No repeated original downloads are required for an unchanged book.
 - Raw E07 enrollment uses the same typed symbolic request encoder as full E07, preserving JSON numeric kinds so native graph admission sees the identical lowering. The legacy component writer remains unchanged for existing Executables.
+
+- Android `:app:compileDebugKotlin :app:compileDebugJavaWithJavac` source-verification build succeeded (53 tasks, 6m 16s), including the typed raw-E07 request path. Native host compilation and five focused JVM tests also passed. This is not an assembled or installed APK, nor proof of trained generation, full specialist acquisition, or a Library run. Source checkpoint `d79753c77d271a1ffd05c6ca4f4ec3cde0c3abd3`; E08 has not been started.
