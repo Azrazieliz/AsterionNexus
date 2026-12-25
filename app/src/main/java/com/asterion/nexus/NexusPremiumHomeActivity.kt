@@ -182,7 +182,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private data class RegisteredOpen(val ticket:Any,val item:NexusRegistry.Item,val position:Long,
                                       val choice:NexusCopyChoice?,val failed:Boolean=false)
     private var registeredOpen by mutableStateOf<RegisteredOpen?>(null)
-    private fun restore(target:NexusNavigationFrame){
+    private fun restore(frame:NexusNavigationFrame){
+        val target=frame.withoutRetiredCollection()
         pickedDocument.cancel()
         localFile.supersede()
         homeHandoff.cancel()
@@ -212,7 +213,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(NexusNavigationFrame.isLibraryBrowser(current))
             destinationContext.edit().putString("primary_library",current.encode()).apply()
     }
-    private fun navigate(route:String){
+    private fun navigate(requestedRoute:String){
+        val route=NexusNavigationFrame.activeSection(requestedRoute)
         if(route==activeSection)return
         val previous=frame()
         val from=NexusNavigationFrame.destination(previous.section)
@@ -392,9 +394,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         NexusPhoneUploadActions.attach(this)
         localFile.attach(savedInstanceState?.getBoolean("nexus_local_copy")==true)
-        activeSection=savedInstanceState?.getString("nexus_section") ?:
+        val restoredSection=savedInstanceState?.getString("nexus_section") ?:
             navigation.getString("section","Home").orEmpty()
                 .takeUnless{it.isBlank()||it==NEXUS_HOME_SHELVES}?:"Home"
+        val retiredCollection=NexusNavigationFrame.retiredCollection(restoredSection)
+        activeSection=NexusNavigationFrame.activeSection(restoredSection)
         routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.takeLast(40)
             ?.mapNotNull(NexusNavigationFrame.Companion::decode)
             ?: NexusNavigationFrame.savedTrail(
@@ -418,6 +422,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 android.widget.Toast.LENGTH_LONG).show()
         }
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
+        if(retiredCollection){query="";showSearch=false}
         directDialog=savedInstanceState?.getBoolean("nexus_direct_dialog",false)?:false
         // Capture the old destination before a notification changes it.
         if(NexusNavigationFrame.websiteSection(activeSection)){
@@ -1703,7 +1708,6 @@ private fun NexusHome(
                             when(target){
                                 "CoreGallery"->select("Library","Folders")
                                 "Library:DeviceFolders"->openPhoneRoot()
-                                "Collections"->onRoute("Collections")
                                 "Cloud"->onRoute("Cloud")
                                 "CloudConnect","Review:files"->onRoute(target)
                                 "ReturnLibrary"->select("Library",libraryContext)

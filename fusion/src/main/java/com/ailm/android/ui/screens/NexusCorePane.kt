@@ -42,9 +42,13 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
 @Composable
 fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composable ()->Unit){
     val context=LocalContext.current
+    if(section in setOf("Collections","Core:Collections")){
+        LaunchedEffect(section){onRoute("ReturnLibrary")}
+        return
+    }
     val root=when(section){
         "CoreGallery"->AppDestination.LibraryBrowser
-        "Collections","Preference suggestions"->AppDestination.Collections
+        "Preference suggestions"->AppDestination.Collections
         "Taxonomy"->AppDestination.Tags
         "Review"->AppDestination.ReviewQueue
         "Intelligence"->AppDestination.PluginManager
@@ -86,6 +90,10 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
         return
     }
     val screen=AppDestination.valueOf(trail.last())
+    if(screen==AppDestination.Collections&&section!="Preference suggestions"){
+        LaunchedEffect(section){onRoute("ReturnLibrary")}
+        return
+    }
     fun returnFromScreen(){
         if(trail.size>1)trail=ArrayList(trail.dropLast(1)) else onRoute("Back")
     }
@@ -111,7 +119,7 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
             AppDestination.LibraryBrowser->openGallery(
                 if(section=="Review"&&screen==AppDestination.ReviewQueue) "CoreGallery" else "Core:LibraryBrowser"
             )
-            AppDestination.Collections->onRoute("Collections")
+            AppDestination.Collections->onRoute("ReturnLibrary")
             AppDestination.Automation->onRoute("Activity")
             AppDestination.ReviewQueue->onRoute("Review")
             AppDestination.Tags->onRoute("Taxonomy")

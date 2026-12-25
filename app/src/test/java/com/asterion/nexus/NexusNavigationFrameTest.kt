@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusNavigationFrameTest {
+    @Test fun retiredCollectionsAlwaysReturnToOriginalLibraryWithoutGroupQuery(){
+        val library=NexusNavigationFrame("Library","Books","",true,"owner",false)
+        for(route in listOf("Collections","Core:Collections")){
+            val stale=library.copy(section=route,query="old virtual group",search=true,focus="legacy")
+            assertEquals(library,stale.withoutRetiredCollection())
+            assertEquals(library,NexusNavigationFrame.decode(stale.encode()))
+            assertEquals(library,NexusNavigationFrame.resumeDestination(library,stale))
+            assertEquals(library,NexusNavigationFrame.explicitRoute(library,route,stale))
+            assertEquals(library,library.returnTarget(stale){})
+        }
+        assertEquals("Preference suggestions",NexusNavigationFrame.activeSection("Preference suggestions"))
+    }
     @Test fun privateAndExternalQueriesNeverResumeEachOthersDestination(){
         val privateSearch=NexusNavigationFrame("Library:Search","All","private title",true,"primary",true)
         val external=NexusNavigationFrame("Search","All","",true,"",false)

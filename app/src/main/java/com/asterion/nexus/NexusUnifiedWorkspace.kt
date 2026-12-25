@@ -221,7 +221,7 @@ fun NexusWorkspace(
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
-        "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
+        "Collections","Core:Collections"->LaunchedEffect(section){onCoreRoute("ReturnLibrary")}
         "Review","Review:files"->NexusCombinedReview(onCoreRoute,section=="Review:files")
         "Activity"->com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute){
             Column {

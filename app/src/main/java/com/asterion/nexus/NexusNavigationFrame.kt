@@ -8,6 +8,11 @@ internal data class NexusNavigationFrame(
     val account:String,val search:Boolean,val focus:String?=null,
     val registered:NexusRegisteredView=NexusRegisteredView()
 ){
+    /** Historical virtual group destinations are retired, never translated
+     * into a folder, a query, or a different provider. */
+    fun withoutRetiredCollection():NexusNavigationFrame=
+        if(retiredCollection(section))copy(section="Library",query="",search=false,focus=null,registered=NexusRegisteredView())
+        else this
     fun encode():String=JSONObject().put("section",section).put("category",category)
         .put("query",query).put("cloud",cloud).put("account",account).put("search",search)
         .apply{
@@ -19,7 +24,7 @@ internal data class NexusNavigationFrame(
     fun returnTarget(previous:NexusNavigationFrame?,rememberLeaving:(NexusNavigationFrame)->Unit):NexusNavigationFrame?{
         val target=previous?:if(section=="Home")return null else copy(section="Home",query="",search=false,focus=null)
         if(destination(section)!=destination(target.section))rememberLeaving(this)
-        return target
+        return target.withoutRetiredCollection()
     }
 
     /** One Back entry for Show all, not one per cleared filter. A sort
@@ -92,15 +97,18 @@ internal data class NexusNavigationFrame(
             else->FolderBack.DEFER
         }
 
+        fun retiredCollection(section:String)=section=="Collections"||section=="Core:Collections"
+        fun activeSection(section:String)=if(retiredCollection(section))"Library" else section
         fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
-            saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested
+            (saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested).withoutRetiredCollection()
 
         /** Explicit shortcuts choose a screen. Only a destination switch resumes
          * its inner screen. Folders keeps Library's scope, not an old query. */
-        fun explicitRoute(previous:NexusNavigationFrame,route:String,saved:NexusNavigationFrame?):NexusNavigationFrame{
+        fun explicitRoute(previous:NexusNavigationFrame,requestedRoute:String,saved:NexusNavigationFrame?):NexusNavigationFrame{
+            val route=activeSection(requestedRoute)
             if(route=="Library"){
                 val scope=saved?.takeIf{it.cloud&&destination(it.section)=="Library"}?:previous
-                return scope.copy(section="Library",query="",search=false,focus=null)
+                return scope.copy(section="Library",query="",search=false,focus=null).withoutRetiredCollection()
             }
             val target=saved?.takeIf{it.section==route}?:previous.copy(section=route)
             // TeraBox's previous media category can otherwise make a
@@ -163,7 +171,7 @@ internal data class NexusNavigationFrame(
             NexusNavigationFrame(section,row.optString("category","All"),
                 query,row.optBoolean("cloud",true),row.optString("account",""),
                 row.optBoolean("search",false),checkedFocus(section,row.optString("focus")),
-                NexusRegisteredView.decode(row.optString("registered","").takeIf{section=="Library:DeviceFolders"}))
+                NexusRegisteredView.decode(row.optString("registered","").takeIf{section=="Library:DeviceFolders"})).withoutRetiredCollection()
         }.getOrNull()
     }
 }
