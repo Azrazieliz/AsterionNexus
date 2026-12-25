@@ -138,16 +138,26 @@ internal object NexusSelfTraining {
         if(row.optBoolean("structureCompleted")){
             val fullSeen=row.optJSONObject("parent")?.optJSONArray("fullPairLearned")?.let{a->
                 (0 until a.length()).map(a::getString).toSet()}.orEmpty()
-            val frozen=row.optJSONObject("fullCreatorPopulation")?:NexusLocalCreatorGenesis.freeze(id,
-                System.currentTimeMillis(),row.getLong("maximum"),s,fullPair=NexusCreatorFullPair.select(c,id,false,s,fullSeen),
-                graph=NexusCreatorTraining.localCreatorGraph(c,s)).also{
-                row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing eight Creator roles, including the complete captured-context constructor pair.",s)
+            val frozen=row.optJSONObject("fullCreatorPopulation")?:run{
+                val graph=NexusCreatorTraining.localCreatorGraph(c,s)
+                // The old 128 MiB structure lesson envelope is not a full
+                // Creator storage limit. Retain the actual available training
+                // grant after the phone's recovery reserve; never preallocate
+                // it or change a frozen/signed run's scope.
+                val fullMaximum=if(graph==NexusCreatorIntake.Graph.SEMANTIC)
+                    minOf(NexusCreatorSpans.STORAGE_LIMIT,NexusPhoneBudget.spendable(c.noBackupFilesDir))
+                    else row.getLong("maximum")
+                NexusCreatorSpans.range(fullMaximum)
+                NexusLocalCreatorGenesis.freeze(id,System.currentTimeMillis(),fullMaximum,s,
+                    fullPair=NexusCreatorFullPair.select(c,id,false,s,fullSeen),graph=graph).also{
+                    row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing eight Creator roles, including the complete captured-context constructor pair.",s)
+                }
             }
             // Freeze an independent work before the optimizer sees the new
             // construction exercises. Holdout bytes never enter prepare().
             val held=row.optJSONObject("fullCreatorHoldout")?:NexusLocalCreatorGenesis.freeze(
                 UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString(),
-                System.currentTimeMillis(),row.getLong("maximum"),s,heldOut=true,fullPair=NexusCreatorFullPair.select(c,id,true,s),
+                System.currentTimeMillis(),frozen.getJSONObject("recipe").getLong("maximum"),s,heldOut=true,fullPair=NexusCreatorFullPair.select(c,id,true,s),
                 graph=NexusCreatorIntake.Graph.frozen(frozen)).also{
                     row.put("fullCreatorHoldout",it)
                     NexusIntegratedExecutables.acquisition(c,profile)?.let{prior->row.put("fullCreatorParent",prior)}

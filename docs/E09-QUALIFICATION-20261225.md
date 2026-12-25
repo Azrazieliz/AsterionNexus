@@ -589,3 +589,36 @@ The earlier signed V2 optimizer replay, on the original smaller topology,
 has committed 8 construction updates (stage-0 cursor 8, 50 moved
 parameters, last loss 6.030302080170913); it is not silently restarted
 with different graphs or lesson bytes.
+
+### Completed weighted native acquisition and actual re-lowering (23:58 UTC)
+
+The signed blueprint study completed all 16 updates with exact per-role
+cursors [9,1,1,1,1,1,1,1] and 168 changed parameter sets. All eight sealed
+losses improved, but modestly: construction 6.1011339203 → 6.0267018944
+(-1.21997%), aggregate -1.94473%. The sealed population was not consumed,
+no canonical write occurred and qualification was false. The first
+two four-step construction slices measured 12,351,489,841 and
+12,344,375,365 work units at approximately 167–170 MiB peak reported
+native bytes. These measurements establish that the wider architecture
+cannot blindly inherit the old analytic work and storage defaults.
+
+The same signed learned checkpoint was re-lowered through the latest
+actual native compiler without changing its acquisition proof, emitted
+and signed with the synthetic host fixture key, and independently
+reopened Authorized with complete semantic closure. Its exact test
+revision was `b3cf9daa50824844797666471bb5ce343452fc21e5fe2c929fa18d8fd68bd3c1`,
+including all six native construction exports. An actual invocation on a
+new neutral written source still returned `E_PREDICATE: decode-frontier-incomplete`.
+E09 remains unqualified for independent creation.
+
+The higher-capacity local full acquisition now uses a separate signed
+storage envelope based on actual currently spendable private storage
+after the phone's existing recovery reserve, rather than inheriting the
+historical 128 MiB structure-lesson default. This is a maximum allowance,
+not preallocation. Its default numerical work allowance is derived from
+that same signed grant using the existing native 16 billion plus 64
+times storage ceiling. Explicit user/campaign values and existing signed
+requests are preserved. Heldout source bytes remain in a separate
+sealed work. Six focused actual Android-source JVM tests passed after
+this change. Actual wider-topology numerical learning and quality remain
+to be verified.

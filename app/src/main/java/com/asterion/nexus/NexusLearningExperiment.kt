@@ -130,6 +130,15 @@ internal object NexusLearningExperiment {
         }
         val granted=campaign?:local?:settings(profile)
         for(key in settingsKeys)if(granted.has(key))auth.put(key,granted.get(key))
+        if(campaign==null&&!auth.has(WORK)&&profile=="E09"&&
+            request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                .optJSONObject("creatorProfile")?.optString("id")==NexusCreatorIntake.Graph.SEMANTIC.id){
+            // A larger real graph must not inherit the 16-billion-unit
+            // default from the four-wide exercise. Use only the ceiling
+            // already derived from this job's authorized storage grant.
+            // The user/campaign's explicit narrower work choice wins.
+            auth.put(WORK,workLimit(NexusCreatorSpans.scopeMaximum(auth)))
+        }
         NexusMatrixDeviceCheck.bindPlan(request,null)
         if(local==null)matrix(profile,null)
         validate(auth)
