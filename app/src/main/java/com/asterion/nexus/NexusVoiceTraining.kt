@@ -98,6 +98,27 @@ internal object NexusVoiceTraining {
         current();val review=NexusVoiceForeground.reopenReview(c,saved,signal)
         require(review.pin.job==saved.job&&review.pin.binding==saved.binding)
         val intake=review.start(signal)
+        // A verified terminal lesson is not a new training request. This
+        // matters when a previous run already staged its private candidate:
+        // do not reopen the optimizer or overwrite that pending comparison.
+        if(NexusCreatorTraining.reviewedAudioStep(c,saved,signal)==NexusVoiceIntake.STEPS){
+            val checkpoint=NexusCreatorDrafts(c,saved.job).exclusive{
+                checkNotNull(NexusCreatorTraining.fullTerminal(c,saved.job,"E06",signal)).also{
+                    require(it.profile=="E06"&&it.job==saved.job&&it.approval==saved.binding)
+                }
+            }
+            val acquired=NexusIntegratedExecutables.acquisition(c,"E06")
+            if(acquired?.optString("job")==saved.job&&acquired.getString("checkpointSha256")==checkpoint.checkpointSha&&
+                !NexusIntegratedExecutables.isCurrentCheckpoint(c,"E06",checkpoint.checkpointSha)){
+                current();NexusIntegratedExecutables.learningLease(c,"E06"){
+                    val live=NexusIntegratedExecutables.acquisition(c,"E06")
+                    if(live?.optString("job")==saved.job&&live.getString("checkpointSha256")==checkpoint.checkpointSha)
+                        NexusIntegratedLearning.completed(c,"E06",signal)
+                }
+            }
+            intake.recheck(c,signal);current();retainReviewedComplete(c,saved)
+            return Status("Full native Voice learning checkpoint retained; production quality still requires evaluation.")
+        }
         val result=NexusCreatorTraining.runFull(c,intake,signal){message->current();progress(message)}
         require(result.getString("profile")=="E06"&&result.getString("job")==saved.job&&result.getString("approvalBinding")==saved.binding)
         current()
@@ -121,9 +142,28 @@ internal object NexusVoiceTraining {
         val full=runReviewed(c,saved,signal,::live){message->record(c,account,epoch,Status(message,pending=true))}
         return if(full.pending)full else Status(full.message+" Checking the Library for new acoustic originals…",pending=true)
     }
-    internal enum class Action{DISPATCH,REVIEW,PREPARE,NEED_SUPERVISION}
+    /** New already-authorized lessons are acquired directly from the actual
+     * registered Library. This is separate from mining unlabelled audio for
+     * its acoustic component, and both use the same ordinary Train action. */
+    private fun advanceLibrary(c:Context,actual:NexusCorpusConsent.Scope,epoch:String,signal:CancellationSignal):Status{
+        val account=actual.account
+        automaticReviewed(c,account,epoch,signal)?.let{return it}
+        val retained=try{retainedLocal(c,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){null}
+        fun live(){signal.throwIfCanceled();require(current(c,account,epoch))}
+        val discovery=NexusVoiceLibraryLessons.discover(c,account,retained,signal,::live)
+        discovery.selected?.let{saved->
+            val result=runReviewed(c,saved,signal,::live){message->record(c,account,epoch,Status(message,pending=true))}
+            if(result.pending)return result
+            NexusVoiceLibraryLessons.completed(c,account,saved)
+            return Status(result.message+" Checking the Library for further learning…",pending=true)
+        }
+        val raw=NexusVoiceCloudAcoustics.advance(c,actual,signal)
+        return if(discovery.more&&!raw.pending)Status("Continuing the approved vocal lesson catalogue. ${raw.message}",pending=true)else raw
+    }
+    internal enum class Action{DISPATCH,RESUME,REVIEW,PREPARE,NEED_SUPERVISION}
     internal fun decision(prepared:Int,choices:Int,started:Int,saved:Int,needsReview:Boolean,canPrepare:Boolean):Action=when{
         prepared==1&&choices==0&&started==0&&saved==0&&!needsReview->Action.DISPATCH
+        prepared==0&&choices==1&&started==0&&saved==0&&!needsReview->Action.RESUME
         prepared>0||choices>0||started>0||saved>0||needsReview->Action.REVIEW
         canPrepare->Action.PREPARE
         else->Action.NEED_SUPERVISION
@@ -147,9 +187,14 @@ internal object NexusVoiceTraining {
                 NexusLibraryPreparedTraining.dispatch(c,available.prepared.single(),signal)
                 Status("Exact native Voice training queued.",review=true)
             }
+            Action.RESUME->{
+                signal.throwIfCanceled();require(current(c,account,epoch))
+                NexusNativeAcquisitionJobs.resumeFromCloudLibrary(c,available.choices.single(),signal)
+                Status("Retained native Voice training resumed from its exact checkpoint.",review=true)
+            }
             Action.REVIEW->Status("Reopen the retained Voice training or review its exact supervision.",review=true)
             Action.PREPARE->{NexusLibraryNativeTraining.prepare(c,checkNotNull(available.preparation));Status("Preparing the retained Library catalogue…",pending=true)}
-            Action.NEED_SUPERVISION->automaticReviewed(c,account,epoch,signal)?:NexusVoiceCloudAcoustics.advance(c,actual,signal)
+            Action.NEED_SUPERVISION->advanceLibrary(c,actual,epoch,signal)
         }
     }
 }

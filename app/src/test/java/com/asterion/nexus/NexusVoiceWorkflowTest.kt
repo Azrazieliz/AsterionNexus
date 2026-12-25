@@ -21,6 +21,8 @@ class NexusVoiceWorkflowTest {
     @Test fun trainDispatchesOnlyUniqueAlreadyPreparedNativeAcquisition(){
         val train=NexusVoiceTraining
         assertEquals(NexusVoiceTraining.Action.DISPATCH,train.decision(1,0,0,0,false,false))
+        assertEquals(NexusVoiceTraining.Action.RESUME,train.decision(0,1,0,0,false,false))
+        assertEquals(NexusVoiceTraining.Action.REVIEW,train.decision(0,2,0,0,false,false))
         assertEquals(NexusVoiceTraining.Action.REVIEW,train.decision(2,0,0,0,false,false))
         assertEquals(NexusVoiceTraining.Action.REVIEW,train.decision(1,0,0,0,true,false))
         assertEquals(NexusVoiceTraining.Action.REVIEW,train.decision(0,0,1,0,false,false))

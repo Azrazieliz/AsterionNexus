@@ -32,7 +32,8 @@ internal class NexusVoiceForeground private constructor(
     companion object {
         private fun bytes(c: Context, uri: Uri, signal: CancellationSignal, limit: Int): ByteArray {
             signal.throwIfCanceled()
-            require(NexusCreatorWriting.local(c, uri) && NexusRetainedRead.has(c, uri))
+            require(NexusVoiceLibrarySource.permitted(c,uri) && NexusRetainedRead.has(c, uri))
+            if(NexusVoiceLibrarySource.library(c,uri))return NexusVoiceLibrarySource.read(c,uri,limit,signal)
             val source = NexusCreatorEvidence.read(c, uri, signal, motion = false, remaining = limit.toLong(), acquire = true)
             return checkNotNull(source.sample).also {
                 require(source.evidence.getLong("length") == it.size.toLong() && NexusRetainedRead.has(c, uri))
@@ -90,7 +91,7 @@ internal class NexusVoiceForeground private constructor(
         fun inspect(c: Context, sheet: Uri, owner: String, speech: Uri, singing: Uri, signal: CancellationSignal,
             previewedSheetSha: String? = null): Review {
             val files = listOf(sheet, speech, singing)
-            require(files.distinct().size == 3 && files.all { NexusCreatorWriting.local(c, it) })
+            require(files.distinct().size == 3 && files.all { NexusVoiceLibrarySource.permitted(c,it) })
             signal.throwIfCanceled()
             NexusRetainedRead.retain(c, sheet)
             val permission = permit(c, sheet, owner, signal)

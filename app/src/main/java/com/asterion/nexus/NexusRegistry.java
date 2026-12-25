@@ -3314,6 +3314,30 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
 
+    /** E06 automatic study discovery walks only registered structured
+     * documents, by primary-key continuation rather than reindexing media.
+     * Metadata alone never grants training authority. */
+    public List<Item> voiceStudyDocuments(String account,long after,int limit){
+        if(account==null||after<0||limit<1||limit>64)throw new IllegalArgumentException("Invalid Voice study page");
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND o.byte_length<=4194304 AND (lower(o.mime) IN ('application/json','text/json') OR lower(l.display_name) LIKE '%.json') AND (l.source_kind<>'cloud-verified' OR l.account_key=?) ORDER BY l.id LIMIT ?",
+            new String[]{Long.toString(after),account,Integer.toString(limit)})){
+            List<Item> result=new ArrayList<>();while(c.moveToNext())result.add(item(c));return result;
+        }finally{helper.close();}
+    }
+    /** Resolve an exact enrolled recording hash, never a similar title,
+     * another cloud account, or an unverified catalogue-only object. */
+    public List<Item> voiceStudySources(String sha,String account){
+        if(sha==null||!sha.matches("[0-9a-f]{64}")||account==null)throw new IllegalArgumentException("Invalid Voice source pin");
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.sha256=? AND (l.source_kind<>'cloud-verified' OR l.account_key=?) ORDER BY CASE WHEN l.source_kind='cloud-verified' THEN 1 ELSE 0 END,l.id",
+            new String[]{sha,account})){
+            List<Item> result=new ArrayList<>();while(c.moveToNext())result.add(item(c));return result;
+        }finally{helper.close();}
+    }
+
     /** A catalogue row is a location, not merely a content hash. */
     public Item findLocation(long id,String sha){
         if(id<=0||sha==null||!sha.matches("[0-9a-f]{64}"))return null;
