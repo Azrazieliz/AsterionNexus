@@ -1,0 +1,149 @@
+package com.asterion.nexus
+
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.content.Context
+import android.content.Intent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Ordinary Knowledge development. The controls come from the selected
+ * file's signed schema, not a JSON editor or an E09 research objective. */
+class NexusKnowledgeEvolutionActivity:ComponentActivity(){
+    companion object{
+        internal fun intent(c:Context,row:JSONObject)=Intent(c,NexusKnowledgeEvolutionActivity::class.java)
+            .setData(NexusPrivateReviewSource.uri(c,NexusKnowledgeFiles.binding(row)))
+    }
+    private var running:CancellationSignal?=null
+    override fun onDestroy(){running?.cancel();super.onDestroy()}
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        val pin=runCatching{NexusPrivateReviewSource.parse(this,checkNotNull(intent.data))}.getOrNull()
+        if(pin==null||pin.kind!="knowledge"||pin.profile=="K07"){finish();return}
+        setContent{NexusSkin{Pane(pin)}}
+    }
+    @Composable private fun Pane(pin:NexusPrivateReviewSource.Binding){
+        val scope=rememberCoroutineScope()
+        val app=applicationContext
+        var row by remember{mutableStateOf<JSONObject?>(null)}
+        var fields by remember{mutableStateOf<JSONObject?>(null)}
+        var chosen by remember{mutableStateOf("")}
+        var text by remember{mutableStateOf("")}
+        var status by remember{mutableStateOf("")}
+        var busy by remember{mutableStateOf(false)}
+        var signerAvailable by remember{mutableStateOf(NexusKnowledgeEvolution.key(app,pin.namespace)!=null)}
+        var menu by remember{mutableStateOf(false)}
+        fun execute(block:suspend(CancellationSignal)->Unit){
+            if(busy)return
+            busy=true;status=""
+            val signal=CancellationSignal();running=signal
+            scope.launch{
+                try{block(signal)}
+                catch(e:CancellationException){signal.cancel();throw e}
+                catch(e:Exception){status=e.message?:"Knowledge could not evolve"}
+                finally{if(running===signal)running=null;busy=false}
+            }
+        }
+        suspend fun refresh(signal:CancellationSignal){
+            val result=withContext(Dispatchers.IO){
+                val current=checkNotNull(NexusKnowledgeFiles.current(app,pin.namespace))
+                current to NexusKnowledgeEvolution.describe(app,current,signal)
+            }
+            row=result.first;fields=result.second
+            val choices=result.second.getJSONObject("fields")
+            if(!choices.has(chosen)){chosen="";text=""}
+        }
+        LaunchedEffect(pin){execute{signal->refresh(signal)}}
+        val key=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null&&row!=null)execute{signal->
+                withContext(Dispatchers.IO){signal.throwIfCanceled();NexusKnowledgeEvolution.rememberSigner(app,checkNotNull(row),uri)}
+                signerAvailable=true;status="Local signing document retained for future Knowledge revisions."
+            }
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                Text("Develop "+NexusInitialBaselines.profiles.getValue(pin.profile),style=MaterialTheme.typography.titleLarge)
+                TextButton(onClick={finish()}){Text("Done")}
+            }
+            Text(row?.optString("title").orEmpty())
+            Text("Changes run the selected file's own reconstruction and validation operations. Earlier revisions remain available.")
+            if(!signerAvailable)OutlinedButton(enabled=!busy&&row!=null,onClick={key.launch(arrayOf("*/*"))}){Text("Connect this file's signing document once")}
+            else Text("Local evolution enabled",style=MaterialTheme.typography.bodySmall)
+            if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(status.isNotBlank())Text(status)
+            val choices=fields?.optJSONObject("fields")
+            if(choices!=null&&choices.length()==0){
+                Text("This edition does not yet expose a native reconciled edit field. Its existing knowledge remains usable; a missing update law is not a successful evolution.")
+            }
+            if(choices!=null&&choices.length()>0){
+                fun title(id:String)=choices.getJSONObject(id).optString("label").ifBlank{id}
+                Box{
+                    OutlinedButton(enabled=!busy,onClick={menu=true}){Text(if(chosen.isBlank())"Choose what to develop" else title(chosen))}
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                        for(id in choices.keys().asSequence().sorted()){
+                            DropdownMenuItem(text={Text(title(id))},onClick={
+                                chosen=id;menu=false
+                                val value=choices.getJSONObject(id).get("value")
+                                text=if(value is JSONArray&&(0 until value.length()).all{value.opt(it) is String})(0 until value.length()).joinToString("\n"){value.getString(it)}
+                                    else if(value is JSONArray||value is JSONObject||value==JSONObject.NULL)"" else value.toString()
+                            })
+                        }
+                    }
+                }
+                val field=choices.optJSONObject(chosen)
+                if(field!=null){
+                    val schema=field.optJSONObject("schema")?:JSONObject()
+                    val type=schema.optString("type")
+                    val values=schema.optJSONArray("enum")
+                    val strings=type=="array"&&schema.optJSONObject("items")?.optString("type")=="string"
+                    val editable=type in setOf("string","number","integer","boolean")||strings||values!=null
+                    if(editable)Text("Current value: "+text.take(500))
+                    else Text("Current retained structured knowledge")
+                    if(values!=null){
+                        for(i in 0 until values.length()){
+                            val value=values.get(i)
+                            FilterChip(selected=text==value.toString(),onClick={text=value.toString()},label={Text(value.toString())})
+                        }
+                    }else if(type=="boolean"){
+                        Row{RadioButton(selected=text=="true",onClick={text="true"});Text("Yes")
+                            RadioButton(selected=text=="false",onClick={text="false"});Text("No")}
+                    }else if(editable)OutlinedTextField(text,{text=it},label={Text(if(strings)"New values, one per line" else "New value")},singleLine=!strings)
+                    else Text("This structured field is developed through its file-owned native observation or construction operation.")
+                    if(editable)Button(enabled=!busy&&signerAvailable,onClick={execute{signal->
+                        val replacement:Any=when{
+                            values!=null->(0 until values.length()).map{values.get(it)}.first{it.toString()==text}
+                            type=="integer"->text.trim().toLong()
+                            type=="number"->text.trim().toDouble().also{require(it.isFinite())}
+                            type=="boolean"->text=="true"
+                            strings->JSONArray(text.lines().map(String::trim).filter(String::isNotEmpty))
+                            else->text
+                        }
+                        val change=JSONObject().put("field",chosen).put("expected",field.get("value")).put("replacement",replacement)
+                        val result=withContext(Dispatchers.IO){NexusKnowledgeEvolution.apply(app,checkNotNull(row),
+                            JSONObject().put("operation","apply").put("changes",JSONArray().put(change)),signal)}
+                        require(result.optString("state")=="evolved")
+                        chosen="";text="";refresh(signal);status="New reconciled Knowledge revision saved."
+                    }}){Text("Apply and evolve")}
+                }
+            }
+            fields?.optJSONObject("evolutionOperations")?.let{operations->
+                Text(if(operations.length()>0)"File-owned observation learning laws: "+operations.length()
+                    else "No automatic observation learning law exposed by this edition.",style=MaterialTheme.typography.bodySmall)
+            }
+            TextButton(enabled=!busy,onClick={execute{refresh(it)}}){Text("Refresh current revision")}
+        }
+    }
+}

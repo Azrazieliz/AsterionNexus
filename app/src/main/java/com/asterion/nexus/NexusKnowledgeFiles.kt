@@ -201,6 +201,162 @@ internal object NexusKnowledgeFiles {
         }
         if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
     }
+    private fun fullEvolutionOpening(admission:NexusNativeTaskOptions.Admission)=p.copy(admission.trust)
+        .put("resources",admission.resources).put("maximumStoreBytes",admission.maximumStoreBytes)
+        .put("maximumScratchStorageBytes",admission.maximumScratchStorageBytes).put("maximumScratchWriteBytes",admission.maximumScratchWriteBytes)
+        .apply{admission.accelerationQualifications?.let{put("accelerationQualifications",it)}}
+    private fun evolutionAdmission(row:JSONObject)=NexusNativeTaskOptions.parse(
+        (row.optJSONObject("evolutionOpening")?:row.getJSONObject("opening")).toString())
+    /** Direct file-owned evolution uses an independent copy of the exact
+     * selected revision. Original bytes and their previous locators are
+     * never edited or overwritten. The native file itself reconciles and
+     * validates the proposed domain change before publication. */
+    internal fun current(c:Context,namespace:String):JSONObject?=selected(c,folder(c,namespace))
+    fun directEvolution(c:Context,selectedRow:JSONObject,request:JSONObject,key:android.net.Uri?,signal:CancellationSignal):JSONObject{
+        val pin=binding(selectedRow)
+        require(pin.profile in setOf("K01","K02","K03","K04","K05","K06"))
+        val dir=folder(c,pin.namespace)
+        val operation=request.getString("operation")
+        require(operation in setOf("describe","apply","learn"))
+        val writeOperation=operation!="describe"
+        RandomAccessFile(File(dir,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is being revised")).use{
+                val actual=requireNotNull(selected(c,dir))
+                require(binding(actual)==pin){"Reopen the current Knowledge revision"}
+                val source=extent(c,pin)
+                val admission=evolutionAdmission(actual)
+                NexusNativeHost.initialize(c)
+                val stage=File(dir,"evolve-"+pin.sha+".pending")
+                fun invoke(target:File,keyFile:File?):JSONObject{
+                    val host=NexusNativeTaskOptions.durable(c,pin.revision,admission)
+                        .put("taskGrant",false).put("executionAuthorized",false)
+                        .put("knowledgeDirectEvolution",JSONObject().put("namespace",pin.namespace).put("request",request).put("write",writeOperation))
+                    val options=p.copy(admission.trust).put("compute",true).put("edit",writeOperation)
+                        .put("revision",pin.revision).put("taskRuntime",host)
+                    if(keyFile!=null)options.put("signingKeyFile",keyFile.path)
+                    NexusNativeHost.configureTrustedCompute(c,options,admission)
+                    return NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+                        signal.setOnCancelListener(native::cancel)
+                        try{
+                            val cap=JSONObject(native.request("""{"method":"capabilities"}"""))
+                            require(cap.getString("namespace")==pin.namespace&&cap.getString("revision")==pin.revision&&
+                                cap.getString("profile")==pin.profile&&cap.getString("authority")=="Authorized")
+                            signal.throwIfCanceled()
+                            JSONObject(native.request(JSONObject().put("method","nativeKnowledgeDirectEvolution")
+                                .put("expected",pin.revision).put("request",request).toString()))
+                        }finally{signal.setOnCancelListener(null)}
+                    }
+                }
+                if(!writeOperation){
+                    val digest=java.security.MessageDigest.getInstance("SHA-256")
+                    source.inputStream().buffered().use{input->
+                        val buffer=ByteArray(128*1024);var count=0L
+                        while(true){signal.throwIfCanceled();val n=input.read(buffer);if(n<0)break
+                            require(n>0&&n.toLong()<=pin.bytes-count);count+=n;digest.update(buffer,0,n)}
+                        require(count==pin.bytes&&p.hex(digest.digest())==pin.sha)
+                    }
+                    return invoke(source,null)
+                }
+                require(key!=null&&NexusRetainedRead.has(c,key)){"Retain this Knowledge owner's signing document once"}
+                require(stage.canonicalFile==stage)
+                // Interrupted, never-published work is not a new selected
+                // revision. Recover by replaying the same immutable parent.
+                if(stage.exists())require(stage.delete())
+                require(NexusPhoneBudget.spendable(dir)>=pin.bytes){"Not enough space to preserve the existing Knowledge revision"}
+                try{
+                    val digest=java.security.MessageDigest.getInstance("SHA-256")
+                    source.inputStream().buffered().use{input->stage.outputStream().use{output->
+                        val buffer=ByteArray(128*1024);var count=0L
+                        while(true){signal.throwIfCanceled();val n=input.read(buffer);if(n<0)break
+                            require(n>0&&n.toLong()<=pin.bytes-count);count+=n;digest.update(buffer,0,n);output.write(buffer,0,n)}
+                        require(count==pin.bytes&&p.hex(digest.digest())==pin.sha)
+                        output.fd.sync()
+                    }}
+                    val response=NexusNativeMigration.pinned(c,key,signal,32){keyFile->
+                        require(keyFile.length()==32L);invoke(stage,keyFile)
+                    }
+                    if(response.optString("state")=="no-change"&&!response.optBoolean("published"))return response
+                    require(response.optBoolean("published")&&response.optBoolean("independentKnowledgeEvolution"))
+                    val revision=response.getString("revision");require(p.sha.matches(revision)&&revision!=pin.revision)
+                    val bytes=stage.length();require(bytes>0)
+                    val nextDigest=java.security.MessageDigest.getInstance("SHA-256")
+                    stage.inputStream().buffered().use{input->
+                        val buffer=ByteArray(128*1024);var count=0L
+                        while(true){signal.throwIfCanceled();val n=input.read(buffer);if(n<0)break
+                            require(n>0&&n.toLong()<=bytes-count);count+=n;nextDigest.update(buffer,0,n)}
+                        require(count==bytes)
+                    }
+                    val sha=p.hex(nextDigest.digest())
+                    val verifiedOptions=p.copy(admission.trust).put("compute",false).put("edit",false).put("revision",revision)
+                        .put("preservedBaselineSha256",sha)
+                    NexusNativeTaskOptions.applyOpeningGrant(verifiedOptions,admission)
+                    NexusResidentBudget.requireOpening(c,verifiedOptions)
+                    val verified=NativePackage.openEmbedded(stage,verifiedOptions.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+                        signal.setOnCancelListener(native::cancel)
+                        try{
+                            val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""))
+                            val report=closure.getJSONObject("report");val manifest=report.getString("signedManifestChunk")
+                            require(closure.getBoolean("complete")&&p.sha.matches(manifest)&&report.getString("namespace")==pin.namespace&&
+                                report.getString("revision")==revision&&report.getString("profile")==pin.profile&&
+                                report.getLong("committedBytes")==bytes&&report.getLong("physicalBytes")==bytes&&report.getLong("ignoredTailBytes")==0L)
+                            val structure=JSONObject(native.request("""{"method":"derivativeValidate"}"""))
+                            require(structure.getString("state")=="structurally-admissible")
+                            val verified=JSONObject().put("manifest",manifest).put("structure",structure)
+                            if(pin.profile=="K01"){
+                                fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
+                                    .put("namespace",pin.namespace).put("revision",revision)
+                                val meta=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",manifest).toString()))
+                                val objectId=meta.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                                val identity=JSONObject(native.request(query("get").put("kind","objects").put("id",objectId)
+                                    .put("pointer","/payload/data/character/identity").put("limit",1).toString()))
+                                    .getJSONArray("records").getJSONObject(0).getJSONObject("value")
+                                verified.put("profileObject",objectId).put("localIdentity",identity.getString("canonicalForm"))
+                            }
+                            verified
+                        }finally{signal.setOnCancelListener(null)}
+                    }
+                    signal.throwIfCanceled()
+                    val row=p.copy(actual).put("revision",revision).put("sha256",sha).put("bytes",bytes)
+                        .put("manifestChunk",verified.getString("manifest")).put("opening",knowledgeOpening(admission,admission.trust,bytes))
+                        .put("evolutionOpening",fullEvolutionOpening(admission))
+                        .put("qualityAccepted",false).put("previousRevision",pin.revision).put("previousSha",pin.sha)
+                        .put("created",System.currentTimeMillis()).put("directEvolution",JSONObject().put("parent",pin.revision)
+                            .put("patchId",response.getString("patchId")).put("learnedFromOwnedObservation",response.optBoolean("learnedFromOwnedObservation"))
+                            .apply{if(operation=="learn"){put("law",request.getString("law"));put("evidence",request.getJSONArray("evidence"))}})
+                    // The newly signed edition must not inherit the previous
+                    // edition's empirical acceptance as if the edit were an
+                    // independent production-quality witness.
+                    row.remove("creatorReviewDigest")
+                    if(pin.profile=="K05"){
+                        val availability=verified.getJSONObject("structure").optJSONObject("vocalAvailability")
+                        if(availability!=null)row.put("artistVocalAvailability",availability)
+                            .put("artistVoiceAvailable",availability.optBoolean("identityRealizationAvailable"))
+                            .put("artistIncompleteCapabilities",verified.getJSONObject("structure").getJSONArray("incompleteCapabilities"))
+                    }
+                    if(pin.profile=="K01"){
+                        row.remove("canonicalAssociation")
+                        val identity=verified.getString("localIdentity")
+                        // Initial admission remains a fact about the lineage,
+                        // but a K07 comparison must attach the new exact head.
+                        if(actual.optBoolean("independentCreatorAdmitted")||actual.optBoolean("collectionIndependentlyAdmitted")){
+                            row.put("independentCreatorAdmitted",true).put("collectionIndependentlyAdmitted",false)
+                            row.put("identificationRegistration",JSONObject().put("state","pending-k07-association")
+                                .put("namespace",pin.namespace).put("revision",revision).put("object",verified.getString("profileObject"))
+                                .put("manifestChunk",verified.getString("manifest")).put("sha256",sha).put("localIdentity",identity))
+                        }
+                    }
+                    val target=File(dir,sha+".asterion");require(target.canonicalFile==target)
+                    if(!target.exists())require(stage.renameTo(target))
+                    else require(target.length()==bytes)
+                    save(File(dir,sha+".json"),row)
+                    save(File(dir,"head.json"),row)
+                    NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
+                    if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
+                    return JSONObject().put("state","evolved").put("row",row).put("qualityAccepted",false)
+                }finally{if(stage.exists())stage.delete()}
+            }
+        }
+    }
     fun opening(c:Context,row:JSONObject):Intent{
         val pin=binding(row)
         require(pin.profile!="K07"){"K07 is a machine-only reference"}
@@ -544,6 +700,7 @@ internal object NexusKnowledgeFiles {
                         .put("previousSha",previous?.optString("sha256")?:"").put("created",System.currentTimeMillis())
                     require(row.getString("manifestChunk")==observed.getString("manifestChunk"))
                     row.put("independentCreatorAdmitted",true).put("creatorReviewDigest",p.digest(receipt.getJSONObject("verification")))
+                    row.put("evolutionOpening",fullEvolutionOpening(g.trust))
                     if(derivative=="K01"){
                         val existing=NexusCharacterReceipt.identity(row)
                         require(existing==null||existing==observed.getString("identity"))

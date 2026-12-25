@@ -232,6 +232,51 @@ internal object NexusK07Transfer {
         }
         result
     }
+    /** Direct tag and roster maintenance reuses the active K07 writer, never
+     * an E09 research setup. Every published native revision refreshes the
+     * E08 catalog locator while earlier exact references remain readable. */
+    fun living(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,request:JSONObject,s:CancellationSignal):JSONObject=exclusive(c){
+        val saved=reservation(c,file,g)
+        require(saved.getString("phase")=="local-k07"&&retainedFile(c,saved,s)==file)
+        val result=native.living(c,file,g,key,request,s)
+        if(result.optBoolean("published")){
+            val prior=saved.getJSONObject("catalog");val current=NexusK07Catalog.latest(c,file,saved,prior,s)
+            require(current.getString("revision")==result.getString("revision"))
+            NexusK07Catalog.remember(c,saved,prior);NexusK07Catalog.remember(c,saved,current)
+            write(c,saved.put("catalog",current).put("head",current.getString("revision")))
+            NexusPhoneBudget.changed("K07")
+        }
+        result
+    }
+    /** A discovered roster may contain many entries. Keep the existing
+     * per-entry native CAS, but refresh and hash the signed byte prefix only
+     * once after the batch (including partial success). A stopped worker
+     * can resume from the durable catalog without rewriting earlier entries. */
+    fun livingBatch(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,requests:List<JSONObject>,s:CancellationSignal,
+                    onResult:(JSONObject,JSONObject)->Unit)=exclusive(c){
+        val saved=reservation(c,file,g)
+        require(saved.getString("phase")=="local-k07"&&retainedFile(c,saved,s)==file)
+        try{
+            for(request in requests){
+                s.throwIfCanceled()
+                require(request.getString("operation")=="register-character")
+                val result=native.living(c,file,g,key,request,s)
+                onResult(request,result)
+            }
+        }finally{
+            // If interrupted, the signed head is authoritative and catalogs()
+            // will repair the locator on the next read. Never roll it back.
+            if(!s.isCanceled){
+                val prior=saved.getJSONObject("catalog")
+                if(file.length()!=prior.getLong("bytes")){
+                    val current=NexusK07Catalog.latest(c,file,saved,prior,s)
+                    NexusK07Catalog.remember(c,saved,prior);NexusK07Catalog.remember(c,saved,current)
+                    write(c,saved.put("catalog",current).put("head",current.getString("revision")))
+                    NexusPhoneBudget.changed("K07")
+                }
+            }
+        }
+    }
     /** Consume the current signed reverse association rather than rewriting the
      * immutable K01 receipt or treating a local queue flag as canonical fact. */
     fun associated(c:Context,source:JSONObject,s:CancellationSignal):Boolean=exclusive(c){

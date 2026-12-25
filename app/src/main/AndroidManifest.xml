@@ -304,6 +304,7 @@
             android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name="com.asterion.nexus.NexusEmbeddedDataActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusNativeMigrationActivity" android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusKnowledgeEvolutionActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusCreatorActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name="com.asterion.nexus.NexusFirstFilesActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusExecutablePackActivity" android:exported="false"/>

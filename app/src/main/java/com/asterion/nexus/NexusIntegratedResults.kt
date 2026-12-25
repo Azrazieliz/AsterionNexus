@@ -102,6 +102,10 @@ internal object NexusIntegratedResults {
         check(dir.renameTo(published))
         sync(root(c))
         NexusResultIndex.published(c){receiptRows(published).map(NexusResultIndex::media)}
+        // A producer receipt is an observation, not an accepted quality
+        // witness. Only an explicitly enrolled file-owned learning law may
+        // use it. The producer's publication must never wait for evolution.
+        runCatching{NexusKnowledgeObservationQueue.enqueue(c,id,bytes)}
     }
     fun retain(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,
                signal:CancellationSignal=CancellationSignal(),delivery:Delivery=Delivery(pin)){
@@ -1170,6 +1174,23 @@ internal object NexusIntegratedResults {
         require(directory.canonicalFile==directory&&directory.isDirectory&&receipt.canonicalFile==receipt&&
             receipt.isFile&&receipt.length() in 1..METADATA)
         return readFiles(JSONObject(receipt.readText()),directory.name)
+    }
+    internal fun evolutionReceipt(c:Context,id:String,sha:String,signal:CancellationSignal):JSONObject{
+        require(p.uuid.matches(id)&&p.sha.matches(sha))
+        val directory=File(root(c),id);val receipt=File(directory,"receipt.json")
+        require(directory.canonicalFile==directory&&receipt.canonicalFile==receipt&&receipt.isFile&&receipt.length() in 1..METADATA)
+        val raw=receipt.readBytes()
+        require(p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==sha){"Production observation changed"}
+        val row=JSONObject(raw.toString(Charsets.UTF_8));require(row.getString("id")==id)
+        for(saved in readFiles(row,id)){
+            signal.throwIfCanceled()
+            verify(File(directory,saved.file),saved,signal)
+        }
+        // Verify the exact producer edition is still an authorized retained
+        // source, not a local string claiming to have run a model.
+        val producer=NexusIntegratedExecutables.retainedBinding(c,row.getString("profile"),row.getString("executableSha256"))
+        require(producer.namespace==row.getString("namespace")&&producer.revision==row.getString("revision"))
+        return row
     }
     internal fun visitReceipts(c:Context,visit:(File)->Unit){
         java.nio.file.Files.newDirectoryStream(root(c).toPath()).use{dirs->

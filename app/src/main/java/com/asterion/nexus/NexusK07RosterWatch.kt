@@ -4,23 +4,29 @@ import android.content.Context
 import android.os.CancellationSignal
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 
-/** An owner-selected recurring series investigation. The native E09
- * researcher performs discovery and owns evidence, proposal and admission.
- * This merely revisits a live roster using the exact retained source grant.
- * It does not manufacture new IDs, replace existing K01s, or bypass review. */
+/** Native living index watches are direct K07 operations, not queued E09
+ * investigations. A watch scopes one selected writer and series; its approved
+ * structured public source can be revisited without a new grant per entry. */
 internal object NexusK07RosterWatch {
     private val p=NexusCorpusProtocol
     private fun prefs(c:Context)=c.getSharedPreferences("nexus-k07-roster-watches-v1",Context.MODE_PRIVATE)
     private fun name(id:String)="nexus-k07-roster-watch:$id"
+    private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED)
+        .setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build()
     @Synchronized fun rows(c:Context):List<JSONObject> = prefs(c).all.values.mapNotNull{raw->
         runCatching{JSONObject(raw as String)}.getOrNull()
     }.sortedBy{it.optString("series")}
@@ -28,71 +34,153 @@ internal object NexusK07RosterWatch {
     @Synchronized private fun save(c:Context,row:JSONObject){
         check(prefs(c).edit().putString(row.getString("id"),row.toString()).commit())
     }
-    fun start(c:Context,setupId:String,series:String,locale:String,hours:Long):String{
-        require(hours>=1&&p.sha.matches(setupId))
-        val objective=NexusNativeResearchContinuation.Objective("update-characters",series,locale)
-        require(series.matches(Regex("SE[0-9]{4,}(?:-[0-9]+)?")))
-        val setup=checkNotNull(NexusNativeResearchSetups.read(c,setupId))
-        val opening=NexusNativeAcquisitionJobs.researchSetupOpening(c,setup,CancellationSignal())
-        require((opening.grant.research.optJSONObject("webOriginalCapture")?.optJSONArray("providers")?.length() ?: 0) > 0){"Select a research setup with approved online roster sources"}
-        val id=p.digest("k07-watch:$setupId:${objective.reference}:${objective.locale}")
-        synchronized(this){save(c,JSONObject().put("id",id).put("setup",setupId).put("series",series).put("locale",locale)
-            .put("hours",hours).put("enabled",true).put("state","scheduled").put("updated",System.currentTimeMillis()))}
+    fun start(c:Context,series:String,locale:String,hours:Long,sourceItem:String?=null):String{
+        val selected=series.trim()
+        require(hours>=1&&selected.isNotEmpty()&&selected.length<=2048)
+        require(sourceItem.isNullOrBlank()||sourceItem.matches(Regex("Q[1-9][0-9]{0,19}")))
+        val writer=NexusK07LivingIndex.opening(c,CancellationSignal())
+        val id=p.digest("k07-living:${writer.identity}:${NexusK07Wikidata.normalized(selected)}:$locale:${sourceItem.orEmpty()}")
+        synchronized(this){
+            val old=read(c,id)?:JSONObject().put("id",id).put("series",selected).put("locale",locale)
+                .put("writer",writer.identity).put("sourceItem",sourceItem.orEmpty())
+            save(c,old.put("hours",hours).put("enabled",true).put("state","scheduled").put("updated",System.currentTimeMillis()))
+        }
         val request=PeriodicWorkRequestBuilder<NexusK07RosterWatchWorker>(hours,TimeUnit.HOURS)
-            .setInputData(workDataOf("watch" to id))
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED)
-                .setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build()).build()
+            .setInputData(workDataOf("watch" to id)).setConstraints(constraints()).build()
         WorkManager.getInstance(c).enqueueUniquePeriodicWork(name(id),ExistingPeriodicWorkPolicy.UPDATE,request).result.get(30,TimeUnit.SECONDS)
+        runNow(c,id)
         return id
+    }
+    // Older E09 research UI already supplies a setup ID. It is not consumed
+    // or opened: the direct active K07 writer is sufficient.
+    @Deprecated("Use the direct Identification watch")
+    fun start(c:Context,setupId:String,series:String,locale:String,hours:Long):String=start(c,series,locale,hours)
+    fun runNow(c:Context,id:String){
+        require(p.sha.matches(id)&&read(c,id)?.optBoolean("enabled")==true)
+        val work=OneTimeWorkRequestBuilder<NexusK07RosterWatchWorker>().setInputData(workDataOf("watch" to id))
+            .setConstraints(constraints()).build()
+        WorkManager.getInstance(c).enqueueUniqueWork(name(id)+":now",ExistingWorkPolicy.KEEP,work)
     }
     fun stop(c:Context,id:String){
         synchronized(this){read(c,id)?.let{save(c,it.put("enabled",false).put("state","paused"))}}
-        WorkManager.getInstance(c).cancelUniqueWork(name(id))
+        val manager=WorkManager.getInstance(c);manager.cancelUniqueWork(name(id));manager.cancelUniqueWork(name(id)+":now")
     }
     @Synchronized fun state(c:Context,id:String,status:String,job:String?=null){
         val row=read(c,id)?:return
-        if(!row.optBoolean("enabled"))return
+        // Legacy E09 receipts may arrive after an update: do not replace the
+        // independent watch's state with a research job's outcome.
+        if(!row.optBoolean("enabled")||(job!=null&&row.has("writer")))return
         row.put("state",status).put("updated",System.currentTimeMillis())
         if(job!=null)row.put("lastJob",job)
         save(c,row)
     }
-}
-
-class NexusK07RosterWatchWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
-    private val signal = CancellationSignal()
-    override fun onStopped() {
-        signal.cancel()
-        super.onStopped()
+    @Synchronized fun bind(c:Context,id:String,canonical:String,source:String){
+        val row=read(c,id)?:return
+        if(!row.optBoolean("enabled"))return
+        val prior=row.optString("canonicalSeries");val work=row.optString("sourceItem")
+        require((prior.isEmpty()||prior==canonical)&&(work.isEmpty()||work==source)){"Retained watch scope changed"}
+        save(c,row.put("canonicalSeries",canonical).put("sourceItem",source))
     }
-    override fun doWork(): Result {
-        val c = applicationContext
-        val id = inputData.getString("watch") ?: return Result.failure()
-        val watch = NexusK07RosterWatch.read(c, id) ?: return Result.success()
-        if (!watch.optBoolean("enabled")) return Result.success()
-        try {
-            val setup = checkNotNull(NexusNativeResearchSetups.read(c, watch.getString("setup")))
-            val opening = NexusNativeAcquisitionJobs.researchSetupOpening(c, setup, signal)
-            NexusResearchWebAuthority.requireLive(c, opening.grant)
-            signal.throwIfCanceled()
-            val objective = NexusNativeResearchContinuation.Objective("update-characters", watch.getString("series"), watch.getString("locale"))
-            // Exactly one ongoing investigation per approved native opening.
-            // Finished reviews remain durable, even while later rosters arrive.
-            val active = NexusNativeAcquisitionJobs.records(c).any { job ->
-                job.optString("grantPin") == opening.grant.identity && job.optString("state") in setOf("queued", "running", "waiting")
-            }
-            if (active) {
-                NexusK07RosterWatch.state(c, id, "Waiting for active native research")
-                return Result.retry()
-            }
-            if (isStopped || NexusK07RosterWatch.read(c, id)?.optBoolean("enabled") != true) return Result.success()
-            val job = NexusNativeAcquisitionJobs.enqueueResearch(c, opening.file, opening.grant, opening.grantUri, opening.packageKey, opening.hostKey,
-                opening.dependencies, opening.calibrationUri, opening.calibration, objective, rosterWatch = id)
-            NexusK07RosterWatch.state(c, id, "Investigation queued", job)
+}
+class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Worker(context,parameters){
+    private val signal=CancellationSignal()
+    override fun onStopped(){signal.cancel();super.onStopped()}
+    override fun doWork():Result{
+        val c=applicationContext
+        val id=inputData.getString("watch")?:return Result.failure()
+        val watch=NexusK07RosterWatch.read(c,id)?:return Result.success()
+        if(!watch.optBoolean("enabled"))return Result.success()
+        // Previous E09-specific watches do not silently acquire a new writer
+        // scope. They can be restarted directly with the same series.
+        if(!watch.has("writer")){
+            NexusK07RosterWatch.state(c,id,"Restart this series in Identification to use its active K07 writer independently")
             return Result.success()
-        } catch (e: android.os.OperationCanceledException) {
-            return Result.retry()
-        } catch (e: Exception) {
-            NexusK07RosterWatch.state(c, id, e.message ?: "Research opening unavailable")
+        }
+        val lock=File(c.noBackupFilesDir.canonicalFile,"k07-roster-$id.lock")
+        if(lock.canonicalFile!=lock||!NexusCorpusProtocol.sha.matches(id))return Result.failure()
+        try{
+            RandomAccessFile(lock,"rw").use{handle->
+                val held=try{handle.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
+                if(held==null)return Result.retry()
+                held.use{
+                    val opening=NexusK07LivingIndex.opening(c,signal)
+                    require(opening.identity==watch.getString("writer")){"This watch belongs to the previous K07 writer"}
+                    fun active(){
+                        signal.throwIfCanceled()
+                        require(!isStopped&&NexusK07RosterWatch.read(c,id)?.optBoolean("enabled")==true){"Watch paused"}
+                    }
+                    fun request(action:JSONObject):JSONObject{active();return NexusK07LivingIndex.request(c,opening,action,signal)}
+                    val entered=watch.getString("series");val locale=watch.getString("locale")
+                    val series=watch.optString("canonicalSeries").ifBlank{entered}
+                    val answer=request(JSONObject().put("operation","resolve-series").put("series",series))
+                    val candidates=answer.getJSONArray("entries")
+                    if(candidates.length()>1){
+                        NexusK07RosterWatch.state(c,id,"Series name is ambiguous; use its exact SE code")
+                        return Result.success()
+                    }
+                    var canonical=candidates.optJSONObject(0)
+                    if(canonical?.optString("lifecycle")=="retired"){
+                        NexusK07RosterWatch.state(c,id,"Selected canonical series is retired")
+                        return Result.success()
+                    }
+                    if(canonical==null&&(series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))||watch.has("canonicalSeries"))){
+                        NexusK07RosterWatch.state(c,id,"Selected canonical series is unavailable")
+                        return Result.success()
+                    }
+                    val terms=linkedSetOf<String>()
+                    terms.add(canonical?.optString("canonicalName")?.takeIf{it.isNotBlank()}?:entered)
+                    canonical?.optJSONArray("aliases")?.let{a->for(i in 0 until a.length()){
+                        val alias=a.opt(i);if(alias is String)terms.add(alias)else if(alias is JSONObject)terms.add(alias.optString("text"))
+                    }}
+                    NexusK07RosterWatch.state(c,id,"Looking up public series and roster")
+                    val work=NexusK07Wikidata.work(c,terms,locale,watch.optString("sourceItem"),signal)
+                    active()
+                    if(canonical==null){
+                        request(JSONObject().put("operation","add-series").put("name",entered)
+                            .put("aliases",JSONArray((listOf(work.name)+work.aliases).filter{it!=entered}.distinct().take(64)))
+                            .put("source",work.evidence))
+                        val registered=request(JSONObject().put("operation","resolve-series").put("series",entered)).getJSONArray("entries")
+                        require(registered.length()==1&&registered.getJSONObject(0).optString("lifecycle")!="retired"){"New series registration needs review"}
+                        canonical=registered.getJSONObject(0)
+                    }
+                    val code=checkNotNull(canonical).getString("canonicalId")
+                    NexusK07RosterWatch.bind(c,id,code,work.id)
+                    NexusK07RosterLedger(c).use{ledger->
+                        val roster=NexusK07Wikidata.roster(c,work,locale,signal){external->ledger.known(id,work.id,external)}
+                        var added=0;var known=roster.alreadyKnown;var ambiguous=roster.ambiguous+roster.unlabeled
+                        for(batch in roster.members.chunked(32)){
+                            active()
+                            val actions=batch.map{member->JSONObject().put("operation","register-character").put("series",code)
+                                .put("name",member.name).put("aliases",JSONArray(member.aliases)).put("source",member.source)}
+                            NexusK07Transfer.livingBatch(c,opening.file,opening.grant,opening.key,actions,signal){action,result->
+                                val receipt=result.optJSONObject("canonicalMaintenance")?:result
+                                val canonicalId=receipt.optString("canonicalId")
+                                when(receipt.optString("state")){
+                                    "added","existing"->{
+                                        if(canonicalId.isBlank()){ambiguous++}
+                                        else{
+                                            ledger.remember(id,work.id,action.getJSONObject("source").getString("character"),canonicalId)
+                                            if(receipt.optString("state")=="added")added++ else known++
+                                        }
+                                    }
+                                    else->ambiguous++
+                                }
+                            }
+                            NexusK07RosterWatch.state(c,id,"$added registered · $known known · $ambiguous unresolved")
+                        }
+                        val detail=if(roster.members.isEmpty()&&roster.alreadyKnown==0&&ambiguous==0)
+                            "No structured roster found for this series; source coverage incomplete"
+                            else "$added registered · $known known · $ambiguous unresolved"
+                        NexusK07RosterWatch.state(c,id,detail)
+                    }
+                }
+            }
+            return Result.success()
+        }catch(e:NexusK07Wikidata.Ambiguous){
+            NexusK07RosterWatch.state(c,id,e.message.orEmpty());return Result.success()
+        }catch(e:android.os.OperationCanceledException){return Result.retry()}
+        catch(e:Exception){
+            NexusK07RosterWatch.state(c,id,e.message?:"Direct roster update unavailable")
             return Result.retry()
         }
     }

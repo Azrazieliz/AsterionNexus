@@ -60,6 +60,8 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_graph.rs"]mod graph;
 #[path="native_staged_reads.rs"]mod staged_reads;
 #[path="native_canonical_session.rs"]mod canonical_session;
+#[path="native_k07_evolution.rs"]mod k07_evolution;
+#[path="native_knowledge_evolution_direct.rs"]mod knowledge_evolution_direct;
 #[path="native_nexus_receipt.rs"]mod nexus_receipt;
 #[path="native_experience.rs"]mod experience;
 #[path="native_direct_experience.rs"]mod direct_experience;
@@ -1760,6 +1762,8 @@ impl NativeSession {
             "nativeCanonicalSync"=>self.synchronize_external_canonical(&q,&mut b),
             "nativeCanonicalMigrate"=>self.migrate_legacy_canonical(&q,&mut b),
             "nativeIndependentK01Intake"=>self.independent_k01_intake(&q,&mut b),
+            "nativeK07LivingIndex"=>self.evolve_k07(&q,&mut b),
+            "nativeKnowledgeDirectEvolution"=>self.evolve_knowledge_direct(&q,&mut b,cancel.clone()),
             "nativeRendererCache"=>{
                 if self.source.reader.authority()!=AuthorityState::Authorized||q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
                     return Err("E_PERMISSION: exact signed renderer cache receiver required".into());

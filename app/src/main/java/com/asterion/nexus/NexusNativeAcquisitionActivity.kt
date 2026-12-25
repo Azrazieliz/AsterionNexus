@@ -1085,6 +1085,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         run{signal->
                                             val row=withContext(Dispatchers.IO){NexusNativeCreator.retainPublishedKnowledge(
                                                 applicationContext,g,review,dependencies,actual,signal)}
+                                            creatorKey?.let{ownKey->withContext(Dispatchers.IO){
+                                                runCatching{NexusKnowledgeEvolution.rememberSigner(applicationContext,row,ownKey)}
+                                            }}
                                             creatorReceipt=JSONObject(actual.toString()).put("knowledgeFile",JSONObject()
                                                 .put("namespace",row.getString("namespace")).put("revision",row.getString("revision")).put("sha256",row.getString("sha256")))
                                         }

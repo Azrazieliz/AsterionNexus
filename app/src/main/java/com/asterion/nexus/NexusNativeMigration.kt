@@ -200,7 +200,7 @@ internal object NexusNativeMigration {
      * native writer checks expected revision under its own publication lock.
      * No private signing key is copied, persisted in preferences or logged. */
     @Synchronized private fun <T> session(c:Context,file:File,grant:Grant,key:Uri,signal:CancellationSignal,
-                            transfer:JSONObject?=null,intake:JSONObject?=null,block:(NativePackage,JSONObject)->T):T{
+                            transfer:JSONObject?=null,intake:JSONObject?=null,living:JSONObject?=null,block:(NativePackage,JSONObject)->T):T{
         val target=local(c,file)
         NexusNativeWorkingSource.source(c,target,grant.namespace,grant.baseline)
         NexusNativeHost.initialize(c)
@@ -213,6 +213,12 @@ internal object NexusNativeMigration {
             if(transfer!=null){
                 val migration=host.getJSONObject("canonicalMigration")
                 for(field in transfer.keys())migration.put(field,transfer.get(field))
+            }
+            if(living!=null){
+                val operation=living.getString("operation")
+                require(operation in setOf("families","resolve-series","get-character","add-tag","add-series","register-character"))
+                host.put("k07LivingIndex",JSONObject().put("namespace",grant.namespace).put("request",living)
+                    .put("write",operation in setOf("add-tag","add-series","register-character")))
             }
             val options=JSONObject(grant.trust.trust.toString()).put("edit",true).put("compute",true)
                 .put("signingKeyFile",keyPath.path).put("taskRuntime",host)
@@ -262,6 +268,13 @@ internal object NexusNativeMigration {
             JSONObject(runtime.request(q.toString()))
         }
     }
+
+    internal fun living(c:Context,file:File,g:Grant,key:Uri,request:JSONObject,s:CancellationSignal):JSONObject=
+        session(c,file,g,key,s,living=request){runtime,status->
+            require(status.getJSONObject("nativeMigration").getString("mode")=="local-k07")
+            val q=JSONObject().put("method","nativeK07LivingIndex").put("expected",status.getString("revision")).put("request",request)
+            JSONObject(runtime.request(q.toString()))
+        }
 
     private fun reviewed(g:Grant,inputs:NexusK07Review.Inputs)=JSONObject()
         .put("reviewAuthority",requireNotNull(g.reviewAuthority){"A separately enrolled reviewer is required"})

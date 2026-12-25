@@ -141,7 +141,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 TextButton(modifier=Modifier.weight(1f),enabled=!busy&&!importingEvidence,onClick={selectEvidence.launch(arrayOf("application/json","application/octet-stream","text/*"))}){Text("Import source evidence")}
             }
             Row(Modifier.fillMaxWidth()){
-                TextButton(modifier=Modifier.weight(1f),enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeMigrationActivity::class.java))}){Text("K07 migration")}
+                TextButton(modifier=Modifier.weight(1f),enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeMigrationActivity::class.java))}){Text("Identification (K07)")}
                 TextButton(modifier=Modifier.weight(1f),enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeAcquisitionActivity::class.java))}){Text("E09 acquisition")}
             }
             TextButton(enabled=!busy,modifier=Modifier.fillMaxWidth(),onClick={

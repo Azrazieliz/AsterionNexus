@@ -255,9 +255,9 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 dialog.dismiss()
                 if(watchHours!=null){
                     runOwner("Save recurring K07 roster investigation",{signal->
-                        val setup=NexusNativeAcquisitionJobs.saveResearchSetup(this,file,g,uri,pk,hk,deps,calUri,cal,signal)
-                        NexusK07RosterWatch.start(this,setup,objective.reference,objective.locale,watchHours)
-                    }){showForm("Recurring roster investigation scheduled. Results appear in research jobs.")}
+                        signal.throwIfCanceled()
+                        NexusK07RosterWatch.start(this,objective.reference,objective.locale,watchHours)
+                    }){showForm("Independent K07 series watch scheduled. Results appear in Identification.")}
                     return@setOnClickListener
                 }
                 runOwner("Retain and schedule authorized investigation",{signal->

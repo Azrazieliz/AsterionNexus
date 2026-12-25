@@ -370,6 +370,11 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             }){Text("Review K07 authority")}
                         }
                         if(row.optBoolean("workingK07"))return@items
+                        if(!machine&&row.optBoolean("selected")&&!row.optBoolean("selectionUnavailable")){
+                            OutlinedButton(enabled=!busy&&pending==null,onClick={
+                                startActivity(NexusKnowledgeEvolutionActivity.intent(this@NexusExecutableResultsActivity,row))
+                            }){Text("Develop Knowledge")}
+                        }
                         if (!machine && row.optBoolean("visual") && row.has("manifestChunk")) {
                             OutlinedButton(enabled = !busy && pending == null, onClick = {
                                 try {

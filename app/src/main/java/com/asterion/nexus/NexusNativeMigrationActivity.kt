@@ -56,6 +56,16 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var verifiedIntake by remember{mutableStateOf<JSONObject?>(null)}
         var intakeSeries by remember{mutableStateOf("")}
         var intakePreview by remember{mutableStateOf<JSONObject?>(null)}
+        var livingFamilies by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var family by remember{mutableStateOf("")}
+        var familyMenu by remember{mutableStateOf(false)}
+        var newTag by remember{mutableStateOf("")}
+        var tagDefinition by remember{mutableStateOf("")}
+        var tagAliases by remember{mutableStateOf("")}
+        var watchedSeries by remember{mutableStateOf("")}
+        var sourceItem by remember{mutableStateOf("")}
+        var watchHours by remember{mutableStateOf("24")}
+        var watchRows by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         val auditCorrections=remember{mutableStateMapOf<String,Uri>()}
         fun run(action:suspend(CancellationSignal)->Unit){
             if(busy)return
@@ -182,6 +192,74 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text("Done")}
             }
             Text("Staging never transfers authority. Check the signed head before deciding whether to transfer or recover.")
+            Text("Living Identification",style=MaterialTheme.typography.titleMedium)
+            Text("Add new tags directly. Watch series for new Characters and register their identity in K07, even before a K01 exists.")
+            val directWriter=NexusK07LivingIndex.retained(applicationContext)
+            if(directWriter==null)Text("Use the active K07 writer once; no File Creator setup is required.")
+            else Text("Retained writer · "+directWriter.optString("namespace").take(12))
+            TextButton(enabled=!busy&&local!=null&&grant!=null&&key!=null&&grantSource!=null,onClick={run{signal->
+                withContext(Dispatchers.IO){
+                    NexusK07LivingIndex.retain(applicationContext,checkNotNull(local),checkNotNull(grant),checkNotNull(grantSource),checkNotNull(key),signal)
+                }
+                livingFamilies=withContext(Dispatchers.IO){NexusK07LivingIndex.families(applicationContext,signal)}
+                message="K07 living index connected."
+            }}){Text("Use selected K07 writer")}
+            TextButton(enabled=!busy&&directWriter!=null,onClick={run{signal->
+                livingFamilies=withContext(Dispatchers.IO){NexusK07LivingIndex.families(applicationContext,signal)}
+                if(livingFamilies.none{it.optString("canonicalNamespace")==family})family=""
+            }}){Text("Load tag families")}
+            if(livingFamilies.isNotEmpty()){
+                Box{
+                    OutlinedButton(enabled=!busy,onClick={familyMenu=true}){Text(livingFamilies.firstOrNull{it.optString("canonicalNamespace")==family}?.let{
+                        val names=it.optJSONObject("definition")?.optJSONArray("names")
+                        names?.optString(0)?.takeIf{n->n.isNotBlank()}?.let{n->"$n · $family"}?:family
+                    }?:"Choose tag family")}
+                    DropdownMenu(expanded=familyMenu,onDismissRequest={familyMenu=false}){
+                        for(row in livingFamilies){
+                            val code=row.getString("canonicalNamespace")
+                            val title=row.optJSONObject("definition")?.optJSONArray("names")?.optString(0).orEmpty().ifBlank{code}
+                            DropdownMenuItem(text={Text("$title · $code")},onClick={family=code;familyMenu=false})
+                        }
+                    }
+                }
+                OutlinedTextField(newTag,{newTag=it},label={Text("New tag")},singleLine=true)
+                OutlinedTextField(tagDefinition,{tagDefinition=it},label={Text("Definition (optional)")})
+                OutlinedTextField(tagAliases,{tagAliases=it},label={Text("Aliases (optional, comma separated)")})
+                Button(enabled=!busy&&family.isNotBlank()&&newTag.isNotBlank(),onClick={run{signal->
+                    val response=withContext(Dispatchers.IO){NexusK07LivingIndex.addTag(applicationContext,family,newTag,tagDefinition,
+                        tagAliases.split(",").map(String::trim).filter(String::isNotEmpty),signal)}
+                    val receipt=response.optJSONObject("canonicalMaintenance")?:response
+                    message=when(receipt.optString("state")){
+                        "added"->"Tag added · "+receipt.optString("canonicalId")
+                        "existing"->"This tag already exists; no duplicate added."
+                        else->"Tag not changed · "+receipt.optString("state")
+                    }
+                    if(receipt.optString("state")=="added"){newTag="";tagDefinition="";tagAliases=""}
+                }}){Text("Add tag")}
+            }
+            OutlinedTextField(watchedSeries,{watchedSeries=it},label={Text("Series name or SE code")},singleLine=true)
+            OutlinedTextField(watchHours,{watchHours=it.filter(Char::isDigit)},label={Text("Check every (hours)")},singleLine=true)
+            OutlinedTextField(sourceItem,{sourceItem=it},label={Text("Exact Wikidata item (only if ambiguous)")},singleLine=true)
+            Text("Uses public structured Wikidata rosters; missing source coverage is reported, not guessed.",
+                style=MaterialTheme.typography.bodySmall)
+            Button(enabled=!busy&&directWriter!=null&&watchedSeries.isNotBlank()&&(watchHours.toLongOrNull()?:0)>0,onClick={run{signal->
+                withContext(Dispatchers.IO){
+                    signal.throwIfCanceled()
+                    NexusK07RosterWatch.start(applicationContext,watchedSeries,"en",watchHours.toLong(),sourceItem.takeIf{it.isNotBlank()})
+                }
+                watchRows=NexusK07RosterWatch.rows(applicationContext);message="Series watch started. New supported entries are added automatically."
+            }}){Text("Watch series")}
+            LaunchedEffect(Unit){
+                while(true){watchRows=withContext(Dispatchers.IO){NexusK07RosterWatch.rows(applicationContext)};kotlinx.coroutines.delay(2000)}
+            }
+            for(row in watchRows){
+                Text(row.optString("series")+" · "+row.optString("state"),style=MaterialTheme.typography.bodySmall)
+                if(row.optBoolean("enabled"))Row{
+                    TextButton(enabled=!busy&&row.has("writer"),onClick={NexusK07RosterWatch.runNow(applicationContext,row.getString("id"))}){Text("Check now")}
+                    TextButton(enabled=!busy,onClick={NexusK07RosterWatch.stop(applicationContext,row.getString("id"));watchRows=NexusK07RosterWatch.rows(applicationContext)}){Text("Pause")}
+                }
+            }
+            HorizontalDivider()
             Text("Character intake",style=MaterialTheme.typography.titleMedium)
             Text(characterIntake.size.toString()+" independently created K01 files await Identification registration.")
             val automatic=NexusK07IntakeQueue.current(applicationContext)?.optBoolean("enabled")==true

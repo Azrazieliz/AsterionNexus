@@ -3977,6 +3977,17 @@ class KnowledgeProvider:
             if not matching and not (field.get("projectionOnly") is True and projected):
                 fail("unreconciled_native_field", "Editable native knowledge has no complete dependent reconstruction route", field=name)
             field["reconciliation"] = sorted(set([*field.get("reconciliation", ()), "knowledge.reconcile"]))
+        # A file may declare observation-driven update laws alongside its
+        # direct edit fields. The ordinary local runtime invokes these after
+        # creation without a new File Creator. Bind actual native operations,
+        # not host-proposed field names or invented learning closures.
+        for name, declaration in knowledge.get("evolutionOperations", {}).items():
+            operation = declaration.get("operation")
+            if not operation or not assembly.has_operation(operation):
+                fail("unacquired_evolution_law", "Knowledge evolution must name an actual owned native operation", law=name)
+            contract = assembly.operation_contract(operation)
+            if set(contract["inputs"]) != {"observations", "evidence"} or not {"changes", "observedEvidence", "receiverModified"} <= set(contract["outputs"]):
+                fail("incompatible_evolution_law", "Knowledge evolution must return typed field updates bound to the exact observations", law=name)
         knowledge["nativeBindings"] = deepcopy(assembly.native_bindings)
         profile_id = assembly.identity("asterion.profile")
         operations = {name: assembly.operation(name) for name in required}

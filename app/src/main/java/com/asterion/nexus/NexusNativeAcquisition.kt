@@ -307,6 +307,10 @@ internal object NexusNativeAcquisition {
             result.optBoolean("publicationReadbackVerified")&&result.optString("phase")=="complete"){
             try{
                 val row=NexusNativeCreator.retainPublishedKnowledge(c,g,selection.grant,dependencies,result,signal)
+                // The selected target key is the file owner's future local
+                // signing capability. No E09 grant is needed for subsequent
+                // edits or observation-driven learning.
+                runCatching{NexusKnowledgeEvolution.rememberSigner(c,row,selection.targetKey)}
                 result.put("knowledgeFile",JSONObject().put("namespace",row.getString("namespace"))
                     .put("revision",row.getString("revision")).put("sha256",row.getString("sha256")))
                 if(selection.grant.profile=="K01")result.put("identificationRegistrationPending",
