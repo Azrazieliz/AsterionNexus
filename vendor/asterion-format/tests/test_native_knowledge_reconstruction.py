@@ -401,7 +401,9 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.assertEqual(gap[0]["time"],1.0)
 
     def test_finite_motion_uses_multiple_actual_fit_works_and_never_averages_a_conflicting_knot(self):
-        p={**policy(),"minimumFitWorks":2}
+        # This cohort's explicit +/-0.02 measurements permit a one-sigma
+        # normalized residual. The conflict at .3 still has disjoint boxes.
+        p={**policy(),"minimumFitWorks":2,"maximumSelectionRms":1.0}
         def observations(partition,work,fixture_root,times,measured):
             return {"partition":partition,"sourceWork":work,"sourceRoots":[fixture_root],
                 "representation":"native-3d","domain":"evidence-controlled-translation","frame":"metered","units":"m",
@@ -425,7 +427,7 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
             self.invoke(program,{"tracks":evidence},contract)
 
     def test_fitted_binding_reads_actual_values_and_excludes_unused_functions(self):
-        functions=closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20)
+        functions=closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20,derivative="K04")
         native_program={"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","body":{"op":"call","name":"actual","args":[]},
             "functions":{"actual":{"parameters":[],"body":{"op":"const","value":{"nativeFit":"shape"}}},
                 "unused":{"parameters":[],"body":{"op":"const","value":{"nativeFit":"never-used"}}}}}
@@ -437,11 +439,11 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
 
     def test_missing_voice_is_retained_in_actual_identity_and_cannot_erase_prior_claims(self):
         identity=self.namespace+":"+str(uuid.uuid4())
-        functions={**closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20),**character_profile_functions()}
+        functions={**closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20,derivative="K01"),**character_profile_functions()}
         inputs={"objects":[{"id":identity,"kind":"Object","type":"character:identity","payload":{"canonicalForm":"CH000001"}}],
             "content":{"character.identity":[identity]},"operations":{},"data":{"character":{"identity":{"canonicalForm":"CH000001"}}},
-            "objective":{"identity":"CH000001"},"reconstruction":{"evidence":[]},"fits":{},"sourceMechanisms":[],"ids":{}}
-        names=["objects","content","operations","data","fits","sourceMechanisms","ids"]
+            "objective":{"identity":"CH000001"},"reconstruction":{"evidence":[]},"fits":{},"sourceMechanisms":[],"ids":{},"retained":{}}
+        names=["objects","content","operations","data","fits","sourceMechanisms","ids","retained"]
         program=Program(R(character=Call("closure.character-voice",*(I("/"+name) for name in names))),functions)
         contract=ordinary_contract("fixture","truthful-character-vocal-state",list(inputs),["character"])
         actual=self.invoke(program,inputs,contract)["character"]

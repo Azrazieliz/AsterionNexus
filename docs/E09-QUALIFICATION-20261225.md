@@ -493,3 +493,16 @@ forms, nested children, escaped strings, malformed row counts, disconnected
 rows, duplicate keys and derivative mismatches. The actual native decoder
 integration is being compiled; an independently generated Knowledge file
 has not yet been demonstrated.
+
+The broader native Knowledge reconstruction suite exposed a preexisting
+K04 source-compiler bug: optional raw-image resource grants were directly
+indexed while composing unused paint operations, preventing independent
+measurement-only morphometry. Those optional grants are now uniformly
+read from the existing capability-local bound table, with missing grants
+remaining zero and media branches unavailable. No unauthorized source
+access is introduced. Existing regression fixtures were updated for the
+actual explicit profile/retained-voice arguments and an independently
+declared one-sigma tolerance of the specific conflicting-knot exercise;
+production Motion thresholds are unchanged. The entire 31-test native
+Knowledge reconstruction suite now passes. All six regenerated provider
+bundles still match their committed bytes.

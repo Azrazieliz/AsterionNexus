@@ -137,13 +137,13 @@ def style_source_functions(namespace, plan, operations):
     # Standalone originals are sampled from authenticated bounded tiles.
     # Grouping by tile avoids rescanning an original once per selected pixel.
     tile_side=64
-    original_pixels=policy.get("maximumOriginalPixels",policy["maximumNativeSourceBytes"])
-    if type(original_pixels) is not int or original_pixels<=0:
+    original_pixels=policy.get("maximumOriginalPixels",bounds["maximumNativeSourceBytes"])
+    if "maximumOriginalPixels" in policy and (type(original_pixels) is not int or original_pixels<=0):
         fail("unbounded_style_source","Actual original image pixel cap must be positive")
     # Older policies retain their byte-bound numeric ceiling conservatively
     # as a pixel-count cap. Acquired policies can declare a distinct extent.
     tile_plan={"extent":[tile_side,tile_side],"source_conditioning_channels":4,
-        "maximum_source_pixels":original_pixels,"maximum_source_bytes":policy["maximumNativeSourceBytes"]}
+        "maximum_source_pixels":original_pixels,"maximum_source_bytes":bounds["maximumNativeSourceBytes"]}
     coordinate=V("coordinate")
     define("tileOrigin",["coordinate"],Map(C([0,1]),Z("mul",Z("div",At(coordinate,V("item")),C(tile_side)),C(tile_side))))
     info_query={"op":"native.query","request":scoped_request(V("handle"),operation=C("resourceInfo"),id=G(V("handle"),"/object"))}
@@ -153,7 +153,7 @@ def style_source_functions(namespace, plan, operations):
         ("info",G(info_query,"/info"))],
         Require(Both(Q("eq",G(V("info"),"/sha256"),G(V("source"),"/sha256")),
             Q("eq",G(V("info"),"/size"),G(V("source"),"/bytes")),
-            Q("le",G(V("info"),"/size"),C(policy["maximumNativeSourceBytes"])),
+            Q("le",G(V("info"),"/size"),C(bounds["maximumNativeSourceBytes"])),
             Q("in",G(V("wrapper"),"/sourceWork"),G(V("source"),"/groups"))),
             R(handle=V("handle"),sha256=G(V("source"),"/sha256")),"actual-authorized-paired-style-original")))
     index=Z("add",Z("mul",V("channel"),C(tile_side*tile_side)),
@@ -195,7 +195,7 @@ def style_source_functions(namespace, plan, operations):
         ("resource",call("colorResource",V("wrapper"))),
         ("coordinates",pointer(G(V("wrapper"),"/native"),G(V("measurements"),"/samples"))),
         ("coordinates",Require(Both(Q("gt",Len(V("coordinates")),C(0)),
-            Q("le",Len(V("coordinates")),C(policy["maximumColorSamples"])),All(V("coordinates"),valid_coord)),
+            Q("le",Len(V("coordinates")),C(bounds["maximumColorSamples"])),All(V("coordinates"),valid_coord)),
             Unique(V("coordinates")),"bounded-exact-style-source-coordinate-selection")),
         ("encoding",Require(Q("in",G(V("wrapper"),"/colorEncoding"),C(["srgb","linear-srgb","icc","png-color"])),
             G(V("wrapper"),"/colorEncoding"),"actual-style-source-color-transfer")),
@@ -260,7 +260,7 @@ def _extraction(functions, call, define, pointer, bounds, entries):
     locators = Both(*[Both(Q("ne", G(binding, "/" + side + "/sourceRoot", None), C(None)),
         Q("ne", G(binding, "/" + side + "/pointer", None), C(None))) for side in ("neutral", "target", "alignment")],
         Q("ne", G(binding, "/feature", None), C(None)))
-    image_granted = Both(C("image_decode" in entries and bounds["maximumNativeSourceBytes"] > 0 and bounds["maximumColorSamples"] > 0),
+    image_granted = Both(C("image_decode" in entries and bounds["maximumNativeSourceBytes"] > 0 and bounds["maximumColorSamples"] > 0 and original_pixels > 0),
         T(Q("ne", G(V("target"), "/originalMedia/embeddedImage", None), C(None)), C("geometry_decode" in entries), C(True)))
     bind = Require(locators, L([("binding", binding),
         ("neutral", call("record", G(V("binding"), "/neutral"))), ("target", call("record", G(V("binding"), "/target"))),
