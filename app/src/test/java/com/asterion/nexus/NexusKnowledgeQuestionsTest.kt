@@ -1,0 +1,65 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusKnowledgeQuestionsTest {
+    private fun record(id:String,kind:String,data:String)=JSONObject().put("id",id)
+        .put("type",kind).put("payload",JSONObject(data))
+    @Test fun characterQuestionMatchesSynonymsAndKeepsExactEvidence(){
+        val query=NexusKnowledgeQuestionSearch.Collector("What is the character's race?")
+        query.record(record("k01","character", """{"identity":{"species":"Elf","eyeColour":"Green"},"abilities":["Healing","Flight"]}"""))
+        val best=query.facts().first()
+        assertEquals("Elf",best.value);assertEquals("k01",best.source)
+        assertEquals("/payload/identity/species",best.path)
+        assertTrue(query.facts().none{it.value=="Green"})
+    }
+    @Test fun everySpecialityReturnsItsOwnStoredValues(){
+        val examples=listOf(
+            Triple("procedure steps","""{"procedure":{"steps":["Measure","Compare","Revise"]}}""","Measure, Compare, Revise"),
+            Triple("spatial relationships","""{"spatialRelationships":"Character sits behind the table"}""","Character sits behind the table"),
+            Triple("contour rules","""{"contourRules":"Taper on concave corners"}""","Taper on concave corners"),
+            Triple("vocal techniques","""{"vocalTechniques":"Sustained chest resonance"}""","Sustained chest resonance"),
+            Triple("motion duration","""{"duration":4.5,"phase":"recovery"}""","4.5")
+        )
+        for((i,example)in examples.withIndex()){
+            val query=NexusKnowledgeQuestionSearch.Collector(example.first)
+            query.record(record("k0"+(i+2),"profile",example.second))
+            val first=query.facts().first()
+            assertEquals(example.third,first.value)
+            assertEquals("k0"+(i+2),first.source)
+        }
+    }
+    @Test fun absentFactDoesNotInventAnswerOrMatchDifferentField(){
+        val query=NexusKnowledgeQuestionSearch.Collector("What is this character's eye color?")
+        query.record(record("k01","character", """{"species":"Elf","height":175}"""))
+        assertTrue(query.facts().isEmpty())
+    }
+    @Test fun multiTermMatchingRanksRelevantFieldAbovePartial(){
+        val query=NexusKnowledgeQuestionSearch.Collector("hair colour")
+        query.record(record("a","profile", """{"eyeColour":"Green","hairColour":"Blue","hairLength":"Long"}"""))
+        assertEquals("Blue",query.facts().first().value)
+        assertTrue(query.facts().first().score>query.facts().last().score)
+    }
+    @Test fun relationKeepsOriginalSignedRecordAndPointer(){
+        val query=NexusKnowledgeQuestionSearch.Collector("relationship")
+        query.fact("relationship · subject","Alice (id-1)","relation-1","/ports/subject")
+        val fact=query.facts().single()
+        assertEquals("relation-1",fact.source);assertEquals("/ports/subject",fact.path)
+    }
+    @Test fun catalogNamesPreserveExactAliasAndUnicode(){
+        assertEquals("Frieren",NexusKnowledgeQuestionSearch.catalogNames("Who is Frieren?").first())
+        assertEquals("崩壊",NexusKnowledgeQuestionSearch.catalogNames("Find \"崩壊\"").first())
+        assertEquals("Fate/stay night",NexusKnowledgeQuestionSearch.catalogNames("Find Fate/stay night").first())
+        assertEquals("Frieren",NexusKnowledgeQuestionSearch.catalogNames("What is Frieren’s hair colour?").first())
+        assertEquals("Frieren",NexusKnowledgeQuestionSearch.catalogNames("What series is Frieren from?").first())
+    }
+    @Test fun retrievalProjectsActualValuesWithoutRawNumericalArrays(){
+        val query=NexusKnowledgeQuestionSearch.Collector("contour")
+        query.record(record("k04","style","""{"contour":{"weights":[1,2,3,4,5,6,7,8,9],"rule":"Rounded","strength":0.8}}"""))
+        assertTrue(query.facts().any{it.value=="Rounded"})
+        assertTrue(query.facts().any{it.value=="0.8"})
+        assertFalse(query.facts().any{it.path.contains("weights")})
+    }
+}

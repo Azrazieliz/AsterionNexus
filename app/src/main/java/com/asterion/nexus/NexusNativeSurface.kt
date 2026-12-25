@@ -264,6 +264,12 @@ internal class NexusNativeSurface(
         }
         val statusRow=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         statusRow.addView(status,LinearLayout.LayoutParams(0,-2,1f));statusRow.addView(productionAction)
+        privateReview?.takeIf{it.kind in setOf("knowledge","first")&&it.profile.matches(Regex("K0[1-7]"))}?.let{pin->
+            statusRow.addView(Button(this).apply{
+                text="Ask";isAllCaps=false;contentDescription="Ask this exact Knowledge file"
+                setOnClickListener{activity.startActivity(NexusKnowledgeQuestionsActivity.intent(activity,pin))}
+            })
+        }
         root.addView(statusRow,LinearLayout.LayoutParams(-1,-2))
         root.addView(recognitionAction,LinearLayout.LayoutParams(-1,-2))
         root.addView(panel,LinearLayout.LayoutParams(-1,0,1f))

@@ -405,6 +405,9 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                 TextButton(enabled=!busy,onClick={
                                     startActivity(NexusCharacterFactsActivity.intent(this@NexusFirstFilesActivity,row))
                                 }){Text("Inspect identity facts")}
+                                TextButton(enabled=!busy,onClick={
+                                    startActivity(NexusKnowledgeQuestionsActivity.intent(this@NexusFirstFilesActivity,pin))
+                                }){Text("Ask Knowledge")}
                             }
                         }
                     }

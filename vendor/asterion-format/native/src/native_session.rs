@@ -2549,6 +2549,12 @@ impl NativeSession {
         self.resolved.insert(id.clone(),result.clone());
         if result["status"]=="resolved" {
             let operation:operative::conversation::Interpretation=serde_json::from_value(result["operation"].clone())?;
+            // The Knowledge question surface is retrieval only, even when
+            // the file owns an independently capable authoring resolver.
+            if q["questionOnly"]==true && !matches!(&operation,operative::conversation::Interpretation::Query{..}){
+                return Ok(json!({"resolution":id,"record":result,"state":"unresolved",
+                    "reason":"The selected Knowledge has no read-only answer for this request.","revision":self.source.revision()}));
+            }
             if let operative::conversation::Interpretation::Query{query,..}=operation {
                 let typed=if query["operation"]=="canonicalCatalog"{
                     let mut typed=crate::canonical_catalog::query(&self.source.reader,&query,&lease,self.now,budget)?;

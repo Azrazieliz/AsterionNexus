@@ -1331,7 +1331,42 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     }
     let catalog=Catalog::load(&store,&taxonomy["canonicalIndex"])?;
     let mode=operative::field(q,"mode")?;let mut entries=Vec::new();let mut next=Value::Null;let mut count:u64;let mut state="available";
-    if mode=="namespaces"{
+    if mode=="questionLookup"{
+        // Batch point lookups against the existing signed alias indexes. A
+        // human question must not scan the entire living Character roster.
+        let names=q["names"].as_array().ok_or("E_TYPE: question lookup names")?;
+        if names.is_empty()||names.len()>64{return Err("E_LIMIT: question lookup names".into());}
+        let families=q["families"].as_array().map(|rows|rows.iter().map(|row|
+            row.as_str().ok_or("E_TYPE: question family")).collect::<std::result::Result<BTreeSet<_>,_>>()).transpose()?;
+        let mut seen=BTreeSet::new();
+        for(code,n)in &catalog.namespaces{
+            if n.state!="active"||families.as_ref().is_some_and(|set|!set.contains(code.as_str())){continue;}
+            for value in names{
+                let name=value.as_str().ok_or("E_TYPE: question name")?;
+                let normalized=normalize(name)?;
+                let mut ids=catalog.resolve(&store,code,name,"*","*",cancel)?;
+                if n.definition.parse(name).is_ok() && !ids.iter().any(|id|id==name){ids.insert(name.to_owned());}
+                for id in ids{
+                    let reference=Reference{canonical_namespace:code.clone(),canonical_id:id.clone()};
+                    let Some((hash,row))=catalog.entry(&store,&reference)? else{continue};
+                    if id!=name&&!aliases(&row["payload"])?.iter().any(|alias|normalize(&alias.text).is_ok_and(|s|s==normalized)){
+                        return Err("E_INTEGRITY: question alias posting differs from signed semantic record".into());
+                    }
+                    if !seen.insert((code.clone(),id)){continue;}
+                    validate_record(&n.definition,&row,namespace)?;
+                    let object=SemanticId::from_str(operative::field(&row,"id")?)?;
+                    if objects.get(&store,&object.key())?!=Some(hash){return Err("E_INTEGRITY: question catalog object".into());}
+                    lease.select(&object.to_string(),"")?;
+                    let entry=public_entry(hash,&row,&n.definition);
+                    let size=crate::native_program::value_bytes(&entry,memory,0)?;
+                    held.set(held.get().checked_add(size+1024).filter(|v|*v<=memory/2).ok_or("E_RESOURCE_EXHAUSTED: question lookup page")?);
+                    entries.push(entry);
+                }
+            }
+        }
+        count=entries.len()as u64;
+        if entries.is_empty(){state="not-found";}
+    }else if mode=="namespaces"{
         let wanted=q["name"].as_str().map(normalize).transpose()?;
         for(code,n)in &catalog.namespaces{
             let matches=wanted.as_ref().is_none_or(|name|normalize(code).is_ok_and(|v|&v==name)||n.definition.names.iter().any(|s|normalize(s).is_ok_and(|v|&v==name)));

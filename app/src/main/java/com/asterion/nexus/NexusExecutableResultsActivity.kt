@@ -362,6 +362,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         val digest=row.getString("sha256")
                         KnowledgeRevisionLinks(row,enabled=!busy&&pending==null)
                         val machine=row.getString("profile")=="K07"
+                        TextButton(enabled=!busy&&pending==null,onClick={
+                            startActivity(NexusKnowledgeQuestionsActivity.intent(this@NexusExecutableResultsActivity,
+                                if(row.optBoolean("workingK07"))NexusFirstFiles.binding(row) else NexusKnowledgeFiles.binding(row)))
+                        }){Text("Ask Knowledge")}
                         if(machine){
                             Text("Machine-only reference. Selecting it here never transfers or restores writer authority.",
                                 style=MaterialTheme.typography.bodySmall)

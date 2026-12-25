@@ -193,6 +193,16 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             }
             Text("Staging never transfers authority. Check the signed head before deciding whether to transfer or recover.")
             Text("Living Identification",style=MaterialTheme.typography.titleMedium)
+            TextButton(enabled=!busy,onClick={run{signal->
+                val catalogs=withContext(Dispatchers.IO){NexusK07Transfer.catalogs(applicationContext,signal)}
+                val selected=catalogs.singleOrNull{it.optBoolean("workingK07")}?:catalogs.singleOrNull()
+                if(selected!=null)startActivity(NexusKnowledgeQuestionsActivity.intent(this@NexusNativeMigrationActivity,NexusFirstFiles.binding(selected)))
+                else if(catalogs.isEmpty())message="No retained K07 reference is available."
+                else android.app.AlertDialog.Builder(this@NexusNativeMigrationActivity).setTitle("Choose K07 reference")
+                    .setItems(catalogs.map{it.getString("namespace")+" · "+it.getString("revision").take(12)}.toTypedArray()){_,which->
+                        startActivity(NexusKnowledgeQuestionsActivity.intent(this@NexusNativeMigrationActivity,NexusFirstFiles.binding(catalogs[which])))
+                    }.setNegativeButton("Cancel",null).show()
+            }}){Text("Ask K07")}
             Text("Add new tags directly. Watch series for new Characters and register their identity in K07, even before a K01 exists.")
             val directWriter=NexusK07LivingIndex.retained(applicationContext)
             if(directWriter==null)Text("Use the active K07 writer once; no File Creator setup is required.")
