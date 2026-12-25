@@ -7,24 +7,23 @@ use std::sync::atomic::AtomicBool;
 const MAX_TREE_DEPTH:usize=256;
 const MIN_ROW_BYTES:usize=7; // {"a":0} (no separators counted)
 #[derive(Clone,Copy,Debug)] struct Frame { remaining:usize, root:bool }
-#[derive(Clone,Copy,PartialEq,Eq,Debug)] enum Expect { Root, Data, Derivative, Any }
+#[derive(Clone,Copy,PartialEq,Eq,Debug)] enum Expect { Root, Object, Array, Derivative, Any }
 
 #[derive(Clone,Debug)]
 pub(super) struct Frontier {
     depth:usize, quoted:bool, escaped:bool, nodes:bool, closed:bool,
     start:Option<usize>, rows:usize, pending:usize, frames:Vec<Frame>,
-    root_count:usize, data_at:Option<usize>, derivative_at:Option<usize>, blueprint:bool,
+    root_roles:Vec<Expect>,
 }
 impl Frontier {
-    pub(super) fn new(blueprint:bool)->Self{Self{depth:0,quoted:false,escaped:false,nodes:false,closed:false,
-        start:None,rows:0,pending:1,frames:Vec::new(),root_count:0,data_at:None,derivative_at:None,blueprint}}
-    pub(super) fn bytes(&self)->u64{256+(self.frames.capacity() as u64)*std::mem::size_of::<Frame>() as u64*2}
+    pub(super) fn new(_blueprint:bool)->Self{Self{depth:0,quoted:false,escaped:false,nodes:false,closed:false,
+        start:None,rows:0,pending:1,frames:Vec::new(),root_roles:Vec::new()}}
+    pub(super) fn bytes(&self)->u64{256+(self.frames.capacity() as u64)*std::mem::size_of::<Frame>() as u64*2+(self.root_roles.capacity() as u64)*2}
     fn expected(&self)->Expect{
         if self.rows==0{return Expect::Root;}
         if let Some(frame)=self.frames.last().filter(|f|f.root){
-            let next=self.root_count-frame.remaining;
-            if self.blueprint&&self.data_at==Some(next){return Expect::Data;}
-            if self.derivative_at==Some(next){return Expect::Derivative;}
+            let next=self.root_roles.len()-frame.remaining;
+            return self.root_roles[next];
         }
         Expect::Any
     }
@@ -38,7 +37,8 @@ impl Frontier {
         let Some(m)=row.as_object().filter(|x|x.len()==1)else{return false;};
         let (tag,value)=m.iter().next().unwrap();
         let expected=self.expected();
-        if matches!(expected,Expect::Root|Expect::Data)&&tag!="o"{return false;}
+        if matches!(expected,Expect::Root|Expect::Object)&&tag!="o"{return false;}
+        if expected==Expect::Array&&tag!="a"{return false;}
         if expected==Expect::Derivative&&(tag!="s"||value.as_str()!=Some(derivative)){return false;}
         let children=match tag.as_str(){
             "o"=>{
@@ -49,10 +49,16 @@ impl Frontier {
                     if !unique.insert(key){return false;}
                 }
                 if expected==Expect::Root {
-                    self.root_count=keys.len();
-                    self.data_at=keys.iter().position(|k|k.as_str()==Some("data"));
-                    self.derivative_at=keys.iter().position(|k|k.as_str()==Some("derivative"));
-                    if self.data_at.is_none()||self.derivative_at.is_none(){return false;}
+                    if !unique.contains("data")||!unique.contains("derivative"){return false;}
+                    // These are the existing complete-file compiler's
+                    // collection interfaces, not semantic admission rules.
+                    // Extension fields are still preserved without a guessed type.
+                    self.root_roles=keys.iter().map(|key|match key.as_str().unwrap(){
+                        "data"|"content"|"discovery"|"exports"|"operations"=>Expect::Object,
+                        "assertions"|"mechanisms"|"objects"|"relations"|"uncertainty"=>Expect::Array,
+                        "derivative"=>Expect::Derivative,
+                        _=>Expect::Any,
+                    }).collect();
                 }
                 keys.len()
             },
@@ -97,8 +103,8 @@ impl Frontier {
                             else if offset-prefix.len()<derivative.len(){derivative.as_bytes().get(offset-prefix.len())}
                             else{b"\"}".get(offset-prefix.len()-derivative.len())};
                         if expected!=Some(&byte){return Ok(None);}
-                    }else if matches!(next.expected(),Expect::Root|Expect::Data){
-                        let prefix=b"{\"o\":";
+                    }else if matches!(next.expected(),Expect::Root|Expect::Object|Expect::Array){
+                        let prefix=if next.expected()==Expect::Array{b"{\"a\":"}else{b"{\"o\":"};
                         if offset<prefix.len()&&prefix[offset]!=byte{return Ok(None);}
                     }
                 }
@@ -166,6 +172,10 @@ mod tests{
         assert!(walk(r#"{"nodes":[{"o":["data","derivative"]},{"o":[]},{"s":"K03"}],"derivative":"K02"}"#)?.is_none());
         assert!(walk(r#"{"nodes":[{"o":["data","derivative"]},{"o":["x","x"]}"#)?.is_none());
         assert!(walk(r#"{"nodes":[{"o":["data","derivative"]},{"a":0}"#)?.is_none());
+        assert!(walk(r#"{"nodes":[{"o":["data","derivative","assertions"]},{"o":[]},{"s":"K02"},{"i":6}"#)?.is_none());
+        assert!(walk(r#"{"nodes":[{"o":["data","derivative","operations"]},{"o":[]},{"s":"K02"},{"s":"bad"}"#)?.is_none());
+        let extension=r#"{"nodes":[{"o":["data","derivative","operations","assertions","custom"]},{"o":[]},{"s":"K02"},{"o":[]},{"a":0},{"n":1.0}],"derivative":"K02"}"#;
+        assert!(walk(extension)?.unwrap().complete());
         Ok(())
     }
     #[test]fn counts_nested_children_and_handles_escaped_strings()->Result<()>{

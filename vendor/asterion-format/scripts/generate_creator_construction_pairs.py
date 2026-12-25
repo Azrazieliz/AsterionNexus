@@ -26,12 +26,12 @@ def pair(work, title, field, minimum):
     proposal={
         "derivative":"K02","assertions":[],"relations":[],"content":{},
         "objects":[],"mechanisms":[],"operations":{},"exports":{},
-        "data":{"methodology":{"purpose":{"title":title,"text":text},"source":sha,"minimum":minimum,"field":field,
+        "data":{"methodology":{"purpose":{"title":title,"text":{"authoredMethodSource":True}},"source":{"authoredMethodSourceSha256":True},"minimum":minimum,"field":field,
             "authority":{"nativeOwner":True},"controls":{},
             "taxonomy":{"roots":["root"],"nodes":{"root":{"name":title,"children":[],"leaves":["observed-count"]}},
                 "entries":{"observed-count":{"id":"observed-count","name":field,"fragment":{"metric":"count"}}}},
             "invariants":{"minimum":{"scope":"authored-numerical-exercise","authority":{"nativeOwner":True},
-                "evidence":[sha],"predicate":Q("ge",G(I("/native"),"/count"),C(minimum))}},
+                "evidence":[{"authoredMethodSourceSha256":True}],"predicate":Q("ge",G(I("/native"),"/count"),C(minimum))}},
             "writtenPolicy":{"schema":"asterion.written-method-rules/1","rules":[
                 {"id":"minimum","kind":"constraint","span":{"startByte":0,"endByte":len(text.encode())},
                  "condition":{"from":"native","path":"/count","op":"ge","value":minimum}}]}}},

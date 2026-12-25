@@ -198,18 +198,26 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
                 compare("eq",get(source,"/native/perception/modality",None),const("text")),
                 compare("eq",get(source,"/native/authoredWriting/sha256"),get(source,"/root")))}
         actual_document = require(and_(const(derivative=="K02"),compare("eq",length(var("writtenDocuments")),const(1))),
-            bind([("writtenDocument",at(var("writtenDocuments"),const(0)))],
-                 get(at(get(var("writtenDocument"),"/native/observations"),
-                     get(var("writtenDocument"),"/native/authoredWriting/observation")),"/selection/text")),
-            "one-exact-authorized-K02-writing")
-        functions["closure.authored-method-source"] = function([],bind([
+            at(var("writtenDocuments"),const(0)), "one-exact-authorized-K02-writing")
+        functions["closure.authored-method-document"] = function([],bind([
             ("writtenDocuments",documents)],actual_document))
-        bound_value=branch(written_ref,call("closure.authored-method-source"),bound_value)
+        functions["closure.authored-method-source"] = function([],bind([
+            ("writtenDocument",call("closure.authored-method-document"))],
+            get(at(get(var("writtenDocument"),"/native/observations"),
+                get(var("writtenDocument"),"/native/authoredWriting/observation")),"/selection/text")))
+        # Proposals need not regenerate cryptographic identifiers from the
+        # context. Resolve the exact same authenticated source for evidence
+        # and provenance references. Explicit authored values remain intact.
+        written_digest_ref=and_(is_object,compare("eq",keys(value),const(["authoredMethodSourceSha256"])),
+            compare("eq",get(value,"/authoredMethodSourceSha256",None),const(True)))
+        bound_value=branch(written_ref,call("closure.authored-method-source"),
+            branch(written_digest_ref,get(call("closure.authored-method-document"),"/root"),bound_value))
     functions["closure.bind-marker"] = function(["value", "ids"], bound_value)
     marker_rules={key:None for key in ("nativeRef","ownedAsset","nativeResource","nativeFit","nativeFitResource","retainedOriginal")}
     marker_rules["nativeOwner"]=True
     if derivative=="K02":
         marker_rules["authoredMethodSource"]=True
+        marker_rules["authoredMethodSourceSha256"]=True
     functions["closure.bind-value"] = function(["value","ids"], {
         "op":"value.map-markers","value":var("value"),"markers":const(marker_rules),
         "itemName":"marker","body":call("closure.bind-marker",var("marker"),var("ids"))})

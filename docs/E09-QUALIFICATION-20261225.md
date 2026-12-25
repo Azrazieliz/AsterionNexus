@@ -506,3 +506,35 @@ declared one-sigma tolerance of the specific conflicting-knot exercise;
 production Motion thresholds are unchanged. The entire 31-test native
 Knowledge reconstruction suite now passes. All six regenerated provider
 bundles still match their committed bytes.
+
+### Real connected-decoder replay (23:45 UTC)
+
+The connected-frontier native cdylib compiled successfully. The *same*
+previously acquired and independently reopened E09 test revision, on the
+*same* sealed context, now returned one connected typed value after 759
+rounds, rather than zero after 4,323 rounds. It discarded 2,571 impossible
+tree-prefix extensions before ranking; capacity-pruned extensions fell
+from 1,029 to 4. Measured causal, grammar and ranking operations totaled
+150,911,419 instead of 1,697,453,892. Search still marked alternatives
+unevaluated and its returned value was semantically malformed (numeric
+values standing in for required collection fields). This is verified
+structural progress, **not an accepted Knowledge output**.
+
+The frontier now recognizes the existing native compiler's exact root
+collection interfaces (object, array, exact derivative string) during
+generation for legacy and blueprint proposals; extensions retain their
+actual unrestricted scalar/collection form. This avoids spending search on
+the specific invalid candidate class, without creating any content
+criterion or changing independent qualification. Five isolated tests,
+including previously valid teaching data and wrong root types, passed.
+
+K02 proposals can also refer to the exact selected authored document's
+hash and source text by structural markers. The compiler resolves both
+from the same authenticated document selector; source text, evidence
+digest and provenance need not be predicted as duplicate text or
+cryptographic hashes. Nine actual native behavior tests passed,
+including exact source/evidence binding and unchanged rule execution.
+Blueprint targets now occupy 1,484, 1,459 and 1,465 bytes. The ongoing
+earlier signed V2 learning replay retains its exact original lesson
+and has not been silently rewritten. No independent media/Knowledge
+quality claim is made.

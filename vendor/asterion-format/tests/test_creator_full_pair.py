@@ -45,6 +45,11 @@ class NativeFullPairExerciseTests(unittest.TestCase):
                 self.assertIn("creator-native-methodology-validator",roles)
                 binder=Program(R(program=Call("closure.bind-value",I("/program"),I("/ids"))),
                     closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20,derivative="K02"))
+                resolved=self.invoke(binder,{"program":proposal["data"]["methodology"],"ids":{"$profile":self.namespace+":11111111-1111-4111-8111-111111111111"},
+                    "evidence":[observed]},ordinary_contract("fixture","bind-written-source",["program","ids","evidence"],["program"]))["program"]
+                self.assertEqual(resolved["source"],observed["root"])
+                self.assertEqual(resolved["purpose"]["text"],text)
+                self.assertEqual(resolved["invariants"]["minimum"]["evidence"],[observed["root"]])
                 bound={}
                 for name in ("creator-native-written-evaluator","creator-native-methodology-validator"):
                     actual=roles[name]
