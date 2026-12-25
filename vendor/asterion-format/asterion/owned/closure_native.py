@@ -457,6 +457,47 @@ def full_file_program(namespace, plan, operations):
                 compare("eq",get(declaration,"/state"),const("source-constructed")),compare("eq",get(declaration,"/state"),const("trained_candidate")))))
         artwork_publication_setup=[("artwork_head_rows",branch(artwork_publication,model_rows,const([]))),
             ("proposal",branch(artwork_publication,require(unique,enriched,"actual-acquired-artwork-operations-retain-exact-production-wiring"),proposal))]
+    # Install the portable ordinary correction law only when the actual
+    # candidate already provides its own reconciliation and editable fields.
+    # This does not turn a partial study into complete acquired Knowledge.
+    knowledge_evolution_setup=[]
+    if derivative in ("K01","K02","K03","K04","K05","K06"):
+        from ..knowledge_providers import (DOMAIN,confirmed_knowledge_evolution_program,
+            confirmed_knowledge_evolution_contract,confirmed_knowledge_evolution_declaration)
+        evolution_domain=DOMAIN[derivative]
+        evolution_operation="knowledge.evolve.confirmed-corrections"
+        evolution_role="creator-native-knowledge-evolution"
+        evolution_marker="$independent-knowledge-namespace"
+        # The receiver namespace is assigned by the signed construction
+        # objective at runtime, not by the authoring provider.
+        def lift_evolution_program(value):
+            if value==evolution_marker: return var("target_namespace")
+            if isinstance(value,dict): return record(**{k:lift_evolution_program(v) for k,v in value.items()})
+            if isinstance(value,list): return array(*(lift_evolution_program(v) for v in value))
+            return const(value)
+        evolution_program=lift_evolution_program(confirmed_knowledge_evolution_program(evolution_marker))
+        evolution_contract=const(confirmed_knowledge_evolution_contract())
+        evolution_ref=record(nativeRef=const(evolution_role))
+        evolution_data=get(proposal,"/data/"+evolution_domain,{})
+        evolution_laws=get(evolution_data,"/evolutionOperations",{})
+        evolution_complete=and_(
+            compare("in",const("knowledge.reconcile"),keys(get(proposal,"/operations",{}))),
+            compare("in",const("knowledge.reconcile"),keys(get(proposal,"/exports",{}))),
+            compare("gt",length(keys(get(evolution_data,"/editableFields",{}))),const(0)),
+            {"op":"not","value":compare("in",const(evolution_operation),keys(get(proposal,"/operations",{})))})
+        evolution_update=merge(proposal,record(
+            mechanisms=concat(get(proposal,"/mechanisms"),array(record(key=const(evolution_role),
+                kernel=const("native.program"),mode=const("deterministic"),program=evolution_program,contract=evolution_contract))),
+            operations=merge(get(proposal,"/operations"),record(**{evolution_operation:evolution_ref})),
+            exports=merge(get(proposal,"/exports"),record(**{evolution_operation:record(object=evolution_ref,contract=evolution_contract,
+                policy=get(inputs,"/objective/export_policy"),closureRoots=array(record(table=const("mechanisms"),id=evolution_ref)))})),
+            data=merge(get(proposal,"/data"),record(**{evolution_domain:merge(evolution_data,record(evolutionOperations=merge(
+                evolution_laws,record(**{"confirmed-corrections":const(confirmed_knowledge_evolution_declaration())}))))}))))
+        evolution_unique=and_(compare("eq",length(filter_(get(proposal,"/mechanisms"),"row",
+            compare("eq",get(var("row"),"/key"),const(evolution_role)))),const(0)),
+            {"op":"not","value":compare("in",const(evolution_operation),keys(get(proposal,"/exports",{})))})
+        knowledge_evolution_setup=[("proposal",branch(evolution_complete,
+            require(evolution_unique,evolution_update,"reserved-native-knowledge-evolution-role"),proposal))]
     finite_motion_setup=[]
     artist_voice_setup=[]
     observed_fit_setup=[]
@@ -989,6 +1030,7 @@ def full_file_program(namespace, plan, operations):
         *finite_motion_setup,
         *artist_voice_setup,
         *observed_fit_setup,
+        *knowledge_evolution_setup,
         ("fit_uses",map_(get(proposal,"/mechanisms"),"mechanism",record(key=get(var("mechanism"),"/key"),
             fits={"op":"unique","value":branch(compare("eq",get(var("mechanism"),"/kernel"),const("native.program")),
                 branch(compare("eq",keys(get(var("mechanism"),"/program")),const(["nativeInduction"])),const([]),

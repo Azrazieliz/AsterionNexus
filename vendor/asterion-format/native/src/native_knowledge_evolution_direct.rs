@@ -171,3 +171,18 @@ impl NativeSession{
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn every_human_knowledge_profile_has_a_distinct_owned_update_domain()->Result<()>{
+        let all=(1..=6).map(|p|domain(Profile::Knowledge(p))).collect::<Result<BTreeSet<_>>>()?;
+        assert_eq!(all,BTreeSet::from(["character","methodology","theme","style","artist","motion"]));
+        assert!(domain(Profile::Knowledge(7)).is_err());
+        assert_eq!(field_pointer(&json!({"pointer":"/features/hair/value"}),"character")?,"/features/hair/value");
+        for bad in ["/identity/canonicalForm","/nativeReconciliation/rules","/editableFields","/evolutionOperations/new"]{
+            assert!(field_pointer(&json!({"pointer":bad}),"character").is_err());
+        }
+        Ok(())
+    }
+}

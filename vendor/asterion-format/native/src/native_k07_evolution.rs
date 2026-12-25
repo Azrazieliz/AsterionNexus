@@ -160,3 +160,20 @@ impl NativeSession{
         result
     }
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn membership_and_evidence_do_not_equate_namesakes_or_invent_provenance()->Result<()>{
+        let same=json!({"canonicalId":"CH000001","scope":"SE1000","canonicalName":"Same name","character":{"namespace":"independent-K01"}});
+        assert!(belongs(&same,"SE1000"));assert!(!belongs(&same,"SE1001"));
+        assert!(belongs(&json!({"relationships":[{"target":{"canonicalNamespace":"SE","canonicalId":"SE1000"}}]}),"SE1000"));
+        let source=json!({"provider":"wikidata","work":"Q100","character":"Q200","relationship":"P674",
+            "responseSha256":"a".repeat(64),"labelSha256":"b".repeat(64)});
+        assert_eq!(evidence(&source,true)?.len(),4);
+        let mut wrong=source.clone();wrong["relationship"]=json!("P31");
+        assert!(evidence(&wrong,true).is_err());
+        wrong=source;wrong["character"]=json!("Q0");
+        assert!(evidence(&wrong,true).is_err());Ok(())
+    }
+}

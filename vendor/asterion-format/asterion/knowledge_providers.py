@@ -1039,6 +1039,32 @@ def ordinary_contract(domain, operation, input_roles, output_roles, *, nullable=
             "reference_checks": [], "applicability": f"owned-{domain}-{operation}"}
 
 
+def confirmed_knowledge_evolution_program(namespace):
+    """Portable baseline for typed corrections, not a learned domain estimator."""
+    observed = I("/observations")
+    rows = T(Q("eq", G(observed, "/schema"), C("asterion.knowledge-owner-correction/1")),
+        T(Q("eq", G(observed, "/namespace", C(None)), C(namespace)),
+            G(observed, "/corrections", C([])), C([])),
+        T(Q("eq", G(observed, "/schema"), C("nexus.knowledge-production-observation/1")),
+            Filter(G(observed, "/receipt/nativeResult/knowledgeCorrections", C([])),
+                Both(Q("eq", G(V("item"), "/namespace", C(None)), C(namespace)),
+                    Q("eq", G(V("item"), "/revision", C(None)), G(observed, "/knowledgeRevision")),
+                    Q("eq", G(V("item"), "/state", C(None)), C("independently-observed-correction")))), C([])))
+    typed = Map(rows, R(field=G(V("item"), "/field"), expected=G(V("item"), "/expected"),
+        replacement=G(V("item"), "/replacement")))
+    return Program(R(changes=typed, observedEvidence=I("/evidence"), receiverModified=C(False)))
+
+
+def confirmed_knowledge_evolution_contract():
+    return ordinary_contract("knowledge", "confirmed-correction", ["observations", "evidence"],
+        ["changes", "observedEvidence", "receiverModified"])
+
+
+def confirmed_knowledge_evolution_declaration():
+    return {"operation": "knowledge.evolve.confirmed-corrections", "observationRole": "retained-production-receipt",
+        "sourceProfiles": [f"E{i:02}" for i in range(1, 9)], "acceptsHistoricalEvidence": False}
+
+
 def character_voice_contract():
     contract = ordinary_contract("character", "voice", ["performance"], ["vocalState"])
     contract["inputs"]["performance"].update(semantic_id="asterion:voice/performance", native_type="asterion:vocal-performance")
@@ -3995,6 +4021,17 @@ class KnowledgeProvider:
             assembly.native_bindings, specification, operations), ordinary_contract("knowledge", "reconcile", ["before", "candidate", "affected"],
             ["complete", "valid", "candidate", "witnesses", "constructionAuthority", "scope"]), dependencies=[profile_id])
         assembly.data["mandatoryReconciliation"] = sorted(set([*assembly.data.get("mandatoryReconciliation", ()), "knowledge.reconcile"]))
+        # Every complete human-facing Knowledge has a baseline file-owned
+        # correction law, independent of E09. It can act on verified typed
+        # field observations, not infer arbitrary changes from a rating or an
+        # unqualified production. Specialist learning laws may additionally
+        # fit morphology, motion, voice and other measured domain mechanisms.
+        confirmed = "knowledge.evolve.confirmed-corrections"
+        if not assembly.has_operation(confirmed):
+            assembly.program(confirmed, confirmed_knowledge_evolution_program(assembly.namespace),
+                confirmed_knowledge_evolution_contract(), dependencies=[profile_id])
+            knowledge.setdefault("evolutionOperations", {})["confirmed-corrections"] = confirmed_knowledge_evolution_declaration()
+
 
     def construct(self, item, context, budget):
         if item.derivative != self.derivative:

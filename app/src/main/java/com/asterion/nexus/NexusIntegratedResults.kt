@@ -1257,6 +1257,7 @@ internal object NexusIntegratedResults {
                 val target=File(base,id)
                 require(!target.exists()&&directory.renameTo(target));sync(base)
                 NexusResultIndex.published(c){receiptRows(target).map(NexusResultIndex::media)}
+                runCatching{NexusKnowledgeObservationQueue.enqueue(c,id,File(target,"receipt.json").readBytes())}
             }.onFailure{failure->
                 if(failure is android.os.OperationCanceledException)throw failure
             }

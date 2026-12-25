@@ -132,8 +132,16 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                             else->text
                         }
                         val change=JSONObject().put("field",chosen).put("expected",field.get("value")).put("replacement",replacement)
-                        val result=withContext(Dispatchers.IO){NexusKnowledgeEvolution.apply(app,checkNotNull(row),
-                            JSONObject().put("operation","apply").put("changes",JSONArray().put(change)),signal)}
+                        val result=withContext(Dispatchers.IO){
+                            val current=checkNotNull(row)
+                            if(fields?.optJSONObject("evolutionOperations")?.has("confirmed-corrections")==true){
+                                val observation=JSONObject().put("schema","asterion.knowledge-owner-correction/1")
+                                    .put("namespace",current.getString("namespace")).put("corrections",JSONArray().put(change))
+                                NexusKnowledgeEvolution.learn(app,current,"confirmed-corrections",observation,
+                                    NexusCorpusProtocol.digest(observation),signal)
+                            }else NexusKnowledgeEvolution.apply(app,current,
+                                JSONObject().put("operation","apply").put("changes",JSONArray().put(change)),signal)
+                        }
                         require(result.optString("state")=="evolved")
                         chosen="";text="";refresh(signal);status="New reconciled Knowledge revision saved."
                     }}){Text("Apply and evolve")}
