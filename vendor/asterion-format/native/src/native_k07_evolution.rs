@@ -30,6 +30,14 @@ fn belongs(row:&Value,series:&str)->bool{
     row["scope"]==series||row["series_code"]==series||row["series"]==series||
         row["relationships"].as_array().is_some_and(|rows|rows.iter().any(|r|r["target"]["canonicalNamespace"]=="SE"&&r["target"]["canonicalId"]==series))
 }
+// These are typed source pointers in the existing evidence list, not
+// mutable replacements for canonical identity or the linked K01.
+fn roster_source_key(work:&str,character:&str)->String{format!("wikidata-roster:{work}:{character}")}
+fn conflicting_roster_source(row:&Value,work:&str,character:&str)->bool{
+    let key=roster_source_key(work,character);
+    row["evidence"].as_array().is_some_and(|rows|rows.iter().filter_map(Value::as_str)
+        .any(|value|value.starts_with(&format!("wikidata-roster:{work}:"))&&value!=key))
+}
 fn evidence(source:&Value,character:bool)->Result<Vec<String>>{
     if source["provider"]!="wikidata"{return Err("E_SCOPE: admitted structured roster source".into());}
     let work=qid(source,"work")?;
@@ -41,6 +49,7 @@ fn evidence(source:&Value,character:bool)->Result<Vec<String>>{
         result.push(format!("https://www.wikidata.org/wiki/{id}"));
         let label_hash:Digest=operative::field(source,"labelSha256")?.parse()?;
         result.push(format!("sha256:{label_hash}"));
+        result.push(roster_source_key(&work,&id));
     }
     Ok(result)
 }
@@ -133,24 +142,41 @@ impl NativeSession{
                     let rows=candidates.values().collect::<Vec<_>>();
                     let conflict=rows.len()!=1||rows[0]["lifecycle"]=="retired"||{
                         let prior=&rows[0]["sourceRecord"];
-                        prior["provider"]=="wikidata"&&(prior["character"]!=source_id||prior["work"]!=source_work)
+                        (prior["provider"]=="wikidata"&&(prior["character"]!=source_id||prior["work"]!=source_work))
+                            ||conflicting_roster_source(rows[0],&source_work,&source_id)
                     };
                     if conflict{return Ok(json!({"state":"character-review-required","candidates":rows,"published":false}));}
-                    return Ok(json!({"state":"existing","canonicalId":rows[0]["canonicalId"],"published":false}));
-                }
-                let definitions=query(self,json!({"mode":"namespaces","name":"CH"}),b)?;
-                let def=definitions["entries"].as_array().and_then(|rows|rows.iter().find(|r|r["canonicalNamespace"]=="CH"))
-                    .ok_or("E_INCOMPLETE: actual CH definition")?;
-                let mut links=Vec::new();
-                for(role,rule)in def["definition"]["relationships"].as_object().into_iter().flatten(){
-                    if rule["targetKinds"].as_array().is_some_and(|v|v.iter().any(|k|k=="series"))&&rule["minimum"].as_u64().unwrap_or(0)>0&&rule["maximum"].as_u64().unwrap_or(0)>0{
-                        links.push(json!({"role":role,"target":{"canonicalNamespace":"SE","canonicalId":series}}));
+                    let row=rows[0];let key=roster_source_key(&source_work,&source_id);
+                    let old=row["evidence"].as_array().ok_or("E_TYPE: retained Character evidence")?;
+                    if old.iter().any(|e|e==&key){
+                        return Ok(json!({"state":"existing","canonicalId":row["canonicalId"],"published":false}));
                     }
+                    // Record the exact observed series membership on the
+                    // same canonical identity. A subsequent namesake cannot
+                    // claim that entry; the linked K01 stays untouched.
+                    let mut merged=old.clone();
+                    for entry in action["evidence"].as_array().ok_or("E_TYPE: roster evidence")?{
+                        if !merged.contains(entry){merged.push(entry.clone());}
+                    }
+                    action["operation"]=json!("update");action["canonicalNamespace"]=json!("CH");
+                    action["canonicalId"]=row["canonicalId"].clone();
+                    action["expectedEntryDigest"]=row["entryDigest"].clone();
+                    action["changes"]=json!({"evidence":merged});
+                }else{
+                    let definitions=query(self,json!({"mode":"namespaces","name":"CH"}),b)?;
+                    let def=definitions["entries"].as_array().and_then(|rows|rows.iter().find(|r|r["canonicalNamespace"]=="CH"))
+                        .ok_or("E_INCOMPLETE: actual CH definition")?;
+                    let mut links=Vec::new();
+                    for(role,rule)in def["definition"]["relationships"].as_object().into_iter().flatten(){
+                        if rule["targetKinds"].as_array().is_some_and(|v|v.iter().any(|k|k=="series"))&&rule["minimum"].as_u64().unwrap_or(0)>0&&rule["maximum"].as_u64().unwrap_or(0)>0{
+                            links.push(json!({"role":role,"target":{"canonicalNamespace":"SE","canonicalId":series}}));
+                        }
+                    }
+                    action["canonicalNamespace"]=json!("CH");
+                    action["entry"]=json!({"canonicalName":name,"aliases":labels,"scope":series,"series_code":series,"locale":"und",
+                        "attributes":{},"relationships":links,"associationStatus":"unassociated","sourceRecord":source,
+                        "status":"source-observed-roster-membership"});
                 }
-                action["canonicalNamespace"]=json!("CH");
-                action["entry"]=json!({"canonicalName":name,"aliases":labels,"scope":series,"series_code":series,"locale":"und",
-                    "attributes":{},"relationships":links,"associationStatus":"unassociated","sourceRecord":source,
-                    "status":"source-observed-roster-membership"});
             },
             _=>return Err("E_SCOPE: unsupported K07 living index operation".into()),
         }
@@ -170,7 +196,11 @@ mod tests{
         assert!(belongs(&json!({"relationships":[{"target":{"canonicalNamespace":"SE","canonicalId":"SE1000"}}]}),"SE1000"));
         let source=json!({"provider":"wikidata","work":"Q100","character":"Q200","relationship":"P674",
             "responseSha256":"a".repeat(64),"labelSha256":"b".repeat(64)});
-        assert_eq!(evidence(&source,true)?.len(),4);
+        assert_eq!(evidence(&source,true)?.len(),5);
+        let matched=json!({"evidence":[roster_source_key("Q100","Q200")]});
+        assert!(!conflicting_roster_source(&matched,"Q100","Q200"));
+        assert!(conflicting_roster_source(&matched,"Q100","Q201"));
+        assert!(!conflicting_roster_source(&matched,"Q300","Q200"));
         let mut wrong=source.clone();wrong["relationship"]=json!("P31");
         assert!(evidence(&wrong,true).is_err());
         wrong=source;wrong["character"]=json!("Q0");

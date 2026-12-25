@@ -156,7 +156,7 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                                 val receipt=result.optJSONObject("canonicalMaintenance")?:result
                                 val canonicalId=receipt.optString("canonicalId")
                                 when(receipt.optString("state")){
-                                    "added","existing"->{
+                                    "added","existing","update"->{
                                         if(canonicalId.isBlank()){ambiguous++}
                                         else{
                                             ledger.remember(id,work.id,action.getJSONObject("source").getString("character"),canonicalId)

@@ -30,7 +30,7 @@ construction or acquisition of missing mechanisms.
   actual catalog; a missing statement is not proof of no such character.
 
 ## Verification and still-open qualification
-The native library passed cargo check; focused Kotlin parser fixtures passed
+The native library and test targets passed cargo check; focused Kotlin parser fixtures passed
 three cases (identity/alias matching, explicit membership evidence, multilingual
 aliases). The Android source compilation was attempted without packaging;
 the available cloud JRE lacks the Java compiler, so a complete Android compile
