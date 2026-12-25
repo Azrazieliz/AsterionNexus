@@ -13,12 +13,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-@Composable internal fun NexusDirectCharacterScreen(activity:NexusKnowledgeCreationActivity,onBack:()->Unit){
+@Composable internal fun NexusDirectCharacterScreen(activity:NexusKnowledgeCreationActivity,pin:NexusPrivateReviewSource.Binding?,project:String,onBack:()->Unit){
     var name by rememberSaveable{mutableStateOf("")}
     var series by rememberSaveable{mutableStateOf("")}
     var running by remember{mutableStateOf<CancellationSignal?>(null)}
     var matches by remember{mutableStateOf<List<NexusDirectCharacterLookup.Member>>(emptyList())}
     var message by remember{mutableStateOf("")}
+    var selected by remember{mutableStateOf<NexusDirectCharacterLookup.Member?>(null)}
+    selected?.let{member->NexusDirectReferenceCreatorScreen(activity,"K01",pin,project,member){selected=null};return}
     val scope=rememberCoroutineScope()
     val active by rememberUpdatedState(running)
     DisposableEffect(Unit){onDispose{active?.cancel()}}
@@ -51,11 +53,12 @@ import kotlinx.coroutines.*
                 Text(item.name+" · "+item.series,style=MaterialTheme.typography.titleMedium)
                 val saved=item.saved
                 if(saved!=null)Button(onClick={activity.startActivity(NexusKnowledgeFiles.opening(activity,saved))}){Text("Open Character")}
-                else if(item.researchSetup!=null){
-                    Button(onClick={activity.startActivity(NexusNativeResearchActivity.characterReferences(activity,item.researchSetup,item.name,item.series))}){
-                        Text("Continue Character construction")
+                else {
+                    Button(onClick={selected=item}){Text("Create Character")}
+                    if(item.researchSetup!=null)TextButton(onClick={activity.startActivity(NexusNativeResearchActivity.characterReferences(activity,item.researchSetup,item.name,item.series))}){
+                        Text("Continue retained research")
                     }
-                }else Text("Identity found; complete reference construction is not ready. No incomplete file has been published.")
+                }
             }
         }
     }

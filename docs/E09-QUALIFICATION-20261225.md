@@ -102,3 +102,49 @@ Remaining qualification:
   necessary. No APK or device action was performed.
 
 The final concept-route Kotlin/Java source verification passed (7m 3s).
+
+## Direct reference construction continuation after 13356ed4
+
+- The ordinary Creator workspace now exposes independent Character, Art
+  Style and Artist creation from references; the separate measured-study
+  entry points remain available and are not represented as full creation.
+- Character resolution first uses the existing exact signed K07 membership,
+  or an exact public character/series relationship. Retained public
+  membership and label bytes are rehashed before acquiring attributed
+  Wikidata claims. Where available, its identified Commons image and the
+  actual license/file metadata are acquired directly. Owner-selected
+  Library or device originals resolve the gaps when public imagery is
+  unavailable; no name-only unrelated image is accepted as its identity.
+- Selected reference files are staged with exact SHA-256, native chunk
+  digests and complete contiguous source-page extents. Image observations
+  come from actual decoded pixels; audio observations span the complete
+  decoded recording using actual PCM intervals. These are measurements,
+  not claimed semantic recognition or vocal identity.
+- Native portable K01/K04/K05 compilers now lower selected source custody
+  into independently readable native resources and reference-only
+  representations. The compiler cannot acquire or invent the source bytes.
+  Only the host's exact staged originals supply the writer's path/range
+  capabilities; every page and the full source hash are rechecked.
+  Reopening the signed profile checks each actual native resource
+  descriptor against the selected original. The ordinary Artist route
+  requires its existing complete native Artist and voice package rather
+  than substituting an Artist contrast study.
+- Cargo native library source check passed. All six provider bundles
+  regenerate exactly; the actual native predicate fixture is present but
+  requires a built native shared library.
+
+These additions close ordinary input/custody paths; they do not prove
+that the current small acquired Creator can construct a semantically
+complete, high-quality new file. Public structured data is incomplete
+for many fictional characters and the app must use available references.
+An incomplete or unvalidated candidate is never promoted. Actual broad
+constructor learning, full independent outcome evaluation, and K01
+publication into K07 after independent admission remain qualification
+work. No APK was built or installed.
+
+Final source qualification: Android Kotlin and Java source tasks passed
+(6m 32s). Three JVM custody regressions passed against the compiled app
+classes: exact source/resource binding, rejected extent substitution,
+and retained staged roots without manufactured inline original bytes.
+The provider generation regression also passed. No native runtime
+assertion is claimed from those source/JVM tests.

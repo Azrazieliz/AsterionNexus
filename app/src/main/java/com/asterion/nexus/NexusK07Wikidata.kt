@@ -20,9 +20,10 @@ import java.util.Locale
 internal object NexusK07Wikidata {
     private const val API="https://www.wikidata.org/w/api.php"
     private const val QUERY="https://query.wikidata.org/sparql"
+    private const val COMMONS="https://commons.wikimedia.org/w/api.php"
     private val idPattern=Regex("Q[1-9][0-9]{0,19}")
     private val languagePattern=Regex("[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,3}")
-    data class Source(val json:JSONObject,val sha:String)
+    data class Source(val json:JSONObject,val sha:String,val raw:ByteArray?=null)
     data class Work(val id:String,val name:String,val aliases:List<String>,val evidence:JSONObject)
     data class Membership(val id:String,val relation:String,val sha:String)
     data class Member(val id:String,val name:String,val aliases:List<String>,val source:JSONObject)
@@ -37,7 +38,7 @@ internal object NexusK07Wikidata {
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }
     private fun call(c:Context,endpoint:String,parameters:Map<String,String>,signal:CancellationSignal):Source{
-        require(endpoint==API||endpoint==QUERY)
+        require(endpoint==API||endpoint==QUERY||endpoint==COMMONS)
         signal.throwIfCanceled()
         val url=URL(endpoint+"?"+parameters.entries.joinToString("&"){encode(it.key)+"="+encode(it.value)})
         val connection=url.openConnection() as HttpURLConnection
@@ -65,7 +66,7 @@ internal object NexusK07Wikidata {
                 val atomic=AtomicFile(file);val stream=atomic.startWrite()
                 try{stream.write(bytes);atomic.finishWrite(stream)}catch(e:Throwable){atomic.failWrite(stream);throw e}
             }
-            return Source(document,sha)
+            return Source(document,sha,bytes)
         }finally{signal.setOnCancelListener(null);connection.disconnect()}
     }
     private fun api(c:Context,parameters:Map<String,String>,signal:CancellationSignal)=
@@ -160,6 +161,58 @@ internal object NexusK07Wikidata {
                     .put("responseSha256",member.sha).put("labelSha256",result.sha).put("characterRevision",row.optLong("lastrevid")))
             }
         }
+    }
+
+    /** Reopen exact public membership/label receipts and acquire the actual
+     * attributed claims for the selected character, not a generated biography. */
+    fun characterSources(c:Context,member:Member,locale:String,signal:CancellationSignal):List<Source>{
+        require(member.source.getString("character")==checkedId(member.id))
+        val sources=listOf("responseSha256","labelSha256").map{field->
+            signal.throwIfCanceled()
+            val sha=member.source.getString(field);require(NexusCorpusProtocol.sha.matches(sha))
+            val file=File(root(c),sha+".json");require(file.canonicalFile==file&&file.isFile)
+            val bytes=file.readBytes();require(NexusCreatorIntake.hash(bytes)==sha)
+            Source(JSONObject(bytes.toString(Charsets.UTF_8)),sha,bytes)
+        }
+        val membership=membershipPage(sources[0].json,sources[0].sha)
+        require(membership.any{it.id==member.id&&it.relation==member.source.getString("relationship")})
+        val labels=sources[1].json.getJSONObject("entities").getJSONObject(member.id)
+        require(names(labels,locale)?.first==member.name)
+        val claims=api(c,mapOf("action" to "wbgetentities","ids" to checkedId(member.id),
+            "props" to "labels|aliases|descriptions|claims|info","languages" to listOf(lang(locale),"en","ja").distinct().joinToString("|")),signal)
+        require(claims.json.getJSONObject("entities").getJSONObject(member.id).optString("id")==member.id)
+        return sources+claims
+    }
+
+    data class ImageSource(val url:String,val title:String,val mime:String,val size:Long,val metadata:Source)
+    /** A P18 identifies a concrete attributed source; a search result or
+     * unrelated visual similarity never establishes Character identity. Only
+     * actual Commons file metadata is retained with the original. */
+    fun characterImages(c:Context,member:Member,claims:Source,signal:CancellationSignal):List<ImageSource>{
+        val row=claims.json.getJSONObject("entities").getJSONObject(checkedId(member.id))
+        val statements=row.optJSONObject("claims")?.optJSONArray("P18")?:org.json.JSONArray()
+        return (0 until statements.length()).mapNotNull{index->
+            val statement=statements.getJSONObject(index)
+            if(statement.optString("rank")=="deprecated")return@mapNotNull null
+            val filename=statement.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.opt("value") as? String?:return@mapNotNull null
+            val response=call(c,COMMONS,mapOf("action" to "query","titles" to "File:"+filename,
+                "prop" to "imageinfo","iiprop" to "url|size|mime|extmetadata","format" to "json","formatversion" to "2"),signal)
+            val pages=response.json.getJSONObject("query").getJSONArray("pages")
+            if(pages.length()!=1)return@mapNotNull null
+            val page=pages.getJSONObject(0)
+            if(!normalized(page.optString("title")).replace('_',' ').equals(normalized("File:"+filename).replace('_',' ')))return@mapNotNull null
+            val info=page.optJSONArray("imageinfo")?.optJSONObject(0)?:return@mapNotNull null
+            val license=info.optJSONObject("extmetadata")?:return@mapNotNull null
+            val short=license.optJSONObject("LicenseShortName")?.optString("value").orEmpty().lowercase(Locale.ROOT)
+            val link=license.optJSONObject("LicenseUrl")?.optString("value").orEmpty()
+            val free=short=="public domain"||short=="cc0"||short.startsWith("cc by ")||short.startsWith("cc by-sa ")
+            if(!free||short!="public domain"&&!link.startsWith("https://creativecommons.org/")&&!link.startsWith("http://creativecommons.org/"))return@mapNotNull null
+            val url=info.optString("url");val parsed=runCatching{URL(url)}.getOrNull()?:return@mapNotNull null
+            val mime=info.optString("mime");val size=info.optLong("size")
+            if(parsed.protocol!="https"||parsed.host!="upload.wikimedia.org"||parsed.userInfo!=null||
+                !parsed.path.startsWith("/wikipedia/commons/")||!mime.startsWith("image/")||size<=0)return@mapNotNull null
+            ImageSource(url,page.getString("title"),mime,size,response)
+        }.distinctBy{it.url}
     }
 
     fun roster(c:Context,work:Work,locale:String,signal:CancellationSignal,known:(String)->Boolean={false}):Roster{

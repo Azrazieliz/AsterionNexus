@@ -19,7 +19,7 @@ internal object NexusDirectWrittenCreator {
     private val p=NexusCorpusProtocol
     const val OPERATION="construct/file/K02/main"
     data class Source(val name:String,val text:String,val sha:String)
-    private fun contract(profile:String):JSONObject{
+    internal fun contract(profile:String):JSONObject{
         val code=profile.lowercase(java.util.Locale.ROOT)
         val role=JSONObject().put("semantic_id","asterion:$code/native").put("native_type","$code:native")
             .put("schema_revision","asterion.native/1").put("shape",JSONArray()).put("unit",JSONObject.NULL)
@@ -32,7 +32,7 @@ internal object NexusDirectWrittenCreator {
             .put("fidelity",JSONObject()).put("reference_checks",JSONArray()).put("applicability","owned-$code-profile")
     }
     private fun hash(raw:ByteArray)=NexusCreatorIntake.hash(raw)
-    private fun chunkHash(raw:ByteArray):String{
+    internal fun chunkHash(raw:ByteArray):String{
         val domain=p.utf8("chunk/v1/")+byteArrayOf(6,0)
         val preamble=ByteBuffer.allocate(16+domain.size).order(ByteOrder.LITTLE_ENDIAN)
             .putLong(domain.size.toLong()).put(domain).putLong(raw.size.toLong()).array()
@@ -45,9 +45,12 @@ internal object NexusDirectWrittenCreator {
         val n=when(value){is JSONArray->value;is JSONObject->value.getJSONArray("nativeBytes");else->error("Native original bytes absent")}
         return ByteArray(n.length()){i->n.getInt(i).also{require(it in 0..255)}.toByte()}
     }
-    private fun chunkRow(raw:ByteArray)=JSONObject().put("kind",6).put("bytes",JSONArray(raw.map{it.toInt() and 255}))
+    internal fun chunkRow(raw:ByteArray)=JSONObject().put("kind",6).put("bytes",JSONArray(raw.map{it.toInt() and 255}))
         .put("expectedSha256",hash(raw)).put("expectedDigest",chunkHash(raw))
-    internal fun assemble(candidate:JsonObject,source:Source,profile:String="K02"):JsonObject{
+    internal fun assemble(candidate:JsonObject,source:Source,profile:String="K02"):JsonObject=
+        assembleEvidence(candidate,profile,listOf(chunkRow(p.utf8(source.text).also{require(hash(it)==source.sha)})),emptyList())
+
+    internal fun assembleEvidence(candidate:JsonObject,profile:String,inlineEvidence:List<JSONObject>,stagedRoots:List<String>):JsonObject{
         val native=JSONObject(candidate.toString())
         require(native.getBoolean("portableClosure")&&native.getString("derivative")==profile)
         require(native.getJSONArray("assetTransfers").length()==0){"Complete source-dependent Knowledge resources are not yet constructed."}
@@ -59,14 +62,17 @@ internal object NexusDirectWrittenCreator {
             val row=originals.getJSONObject(i);require(row.getInt("kind")==6)
             val raw=bytes(row);val digest=chunkHash(raw)
             require(hash(raw)==row.getString("expectedSha256")&&digest in roots)
+            if(row.has("expectedDigest"))require(row.getString("expectedDigest")==digest)
             chunks.put(chunkRow(raw))
         }
-        val raw=p.utf8(source.text);require(hash(raw)==source.sha)
-        val original=chunkRow(raw);val originalRoot=original.getString("expectedDigest")
-        if(roots.add(originalRoot))chunks.put(original)
         val existing=native.optJSONArray("evidenceRoots")?:JSONArray()
         val evidence=(0 until existing.length()).map(existing::getString).toMutableSet()
-        evidence+=originalRoot
+        for(original in inlineEvidence){
+            val originalRoot=original.getString("expectedDigest")
+            if(roots.add(originalRoot))chunks.put(original)
+            evidence+=originalRoot
+        }
+        for(root in stagedRoots){require(p.sha.matches(root));roots.add(root);evidence.add(root)}
         require(roots.containsAll(evidence))
         require((native.optJSONArray("dependencies")?.length()?:0)==0)
         // Keep the native program's original exact numeric literals.

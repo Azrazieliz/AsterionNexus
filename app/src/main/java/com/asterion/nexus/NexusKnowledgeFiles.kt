@@ -893,7 +893,8 @@ internal object NexusKnowledgeFiles {
                     studyBase:NexusPrivateReviewSource.Binding?=null,
                     signedCreator:NexusSignedCreatorTask.Authority?=null,
                     writtenSource:NexusDirectWrittenCreator.Source?=null,
-                    conceptSource:NexusDirectWrittenCreator.Source?=null):JSONObject{
+                    conceptSource:NexusDirectWrittenCreator.Source?=null,
+                    referenceSources:NexusDirectReferenceCreator.Sources?=null):JSONObject{
         require(studyBase==null||parents!=null)
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         val independent=producer.kind=="knowledge"
@@ -940,6 +941,23 @@ internal object NexusKnowledgeFiles {
             require(candidate.getJSONObject("exports").has(operation)&&
                 actual.getJSONObject("payload").getJSONObject("data").has(if(profile=="K03")"theme" else "motion"))
             require(p.digest(conceptSource.text)==conceptSource.sha)
+        }
+        if(referenceSources!=null){
+            require(profile==referenceSources.profile&&profile in setOf("K01","K04","K05")&&
+                writtenSource==null&&conceptSource==null&&!independent&&parents==null&&route==null&&
+                signedCreator==null&&proposal==null&&artist==null)
+            val exports=candidate.getJSONObject("exports")
+            val payload=actual.getJSONObject("payload")
+            val kind=when(profile){"K01"->"character";"K04"->"style";else->"artist"}
+            require(payload.getJSONObject("data").has(kind))
+            when(profile){
+                "K01"->{
+                    val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity")
+                    require(identity.getString("canonicalForm")==referenceSources.title){"The constructed Character identity differs from the selected identity"}
+                }
+                "K04"->require(listOf("style.apply","style.construct-passes","style.study").all{exports.has(it)})
+                "K05"->require(listOf("artist.compose","artist.develop","artist.articulate","artist.audition","artist.voice").all{exports.has(it)})
+            }
         }
         if(writtenSource!=null){
             require(profile=="K02"&&!independent&&parents==null&&route==null&&signedCreator==null&&proposal==null)
@@ -1000,7 +1018,9 @@ internal object NexusKnowledgeFiles {
                 // The separate host-only Artist capability admits contiguous
                 // exact ranges from the approved WAVs. No path from an E09
                 // response or a prior edition is ever passed to the writer.
-                val supplied=if(artist!=null){
+                val supplied=if(referenceSources!=null){
+                    referenceSources.bind(candidate,maximum,signal)
+                }else if(artist!=null){
                     require(profile=="K05"&&parents!=null&&parents.length()==0&&proposal==null)
                     val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
                     artist.bind(producer,candidate,study,maximum,signal)
@@ -1052,9 +1072,17 @@ internal object NexusKnowledgeFiles {
                             signal.throwIfCanceled()
                             val caps=JSONObject(reopened.request("""{"method":"capabilities"}"""))
                             require(caps.getString("preservedBaselineSha256")==sha)
-                            require(JSONObject(reopened.request("""{"method":"derivativeValidate"}""")).getString("state")=="structurally-admissible")
+                            val structure=JSONObject(reopened.request("""{"method":"derivativeValidate"}"""))
+                            require(structure.getString("state")=="structurally-admissible")
+                            if(referenceSources!=null&&profile=="K05"){
+                                val voice=structure.getJSONObject("vocalAvailability")
+                                require(voice.getBoolean("identityRealizationAvailable")&&voice.getBoolean("constructionComplete")){
+                                    "Artist construction lacks its complete native vocal identity package"
+                                }
+                            }
                             val closure=JSONObject(reopened.request("""{"method":"verifyClosure","semanticTables":true}"""))
                             require(closure.getBoolean("complete"))
+                            referenceSources?.verifyReopened(reopened,candidate,signal)
                             if(parents!=null)NexusVisualKnowledge.checkOperation(reopened,profile)
                             if(writtenSource!=null){
                                 val root=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
@@ -1108,6 +1136,14 @@ internal object NexusKnowledgeFiles {
                     writtenSource?.let{row.put("title",it.name).put("writtenSourceSha256",it.sha)
                         .put("authoredWrittenMethodology",true)}
                     conceptSource?.let{row.put("title",it.name).put("conceptSourceSha256",it.sha).put("conceptAuthored",true)}
+                    referenceSources?.let{source->
+                        row.put("title",source.title).put("referenceConstruction",true)
+                            .put("referenceCount",source.evidence.size)
+                        source.identity?.let{row.put("directReferenceIdentity",it)}
+                        source.series?.let{row.put("directReferenceSeries",it)}
+                        // This is a structurally reopened native candidate,
+                        // not independent Character/Artist quality acceptance.
+                    }
                     if(route!=null){
                         route.mark(row)
                         row.put("resultSha256",p.digest(receipt))

@@ -330,6 +330,50 @@ def _measured_element_export(inputs,contract):
     return record(object=element_mechanism,contract=const(contract),policy=get(inputs,"/objective/export_policy"),closureRoots=roots)
 
 
+def direct_reference_custody_functions():
+    """Lower host-verified original chunks as native readable evidence.
+
+    The writer still must rehash and materialize the complete bytes. These
+    records install reference custody only, not a canonical Character
+    representation, an inferred Artist identity, or a learned style law.
+    """
+    inputs={"op":"input","path":""}
+    source=var("source")
+    descriptor=get(source,"/native/referenceCustody")
+    pages=get(descriptor,"/chunks")
+    digest=get(source,"/sha256")
+    resource={"op":"identity","namespace":get(inputs,"/objective/namespace"),
+        "seed":record(source=digest),"stream":"E09-direct-reference-resource"}
+    reference={"op":"identity","namespace":get(inputs,"/objective/namespace"),
+        "seed":record(source=digest),"stream":"E09-direct-reference-original"}
+    valid=and_(compare("eq",get(descriptor,"/schema"),const("asterion.creator-reference-custody/1")),
+        compare("eq",get(source,"/root"),digest),compare("eq",get(descriptor,"/sha256"),digest),
+        compare("eq",get(descriptor,"/mime"),get(source,"/mime")),
+        compare("eq",get(descriptor,"/size"),get(source,"/bytes")),compare("gt",get(descriptor,"/size"),const(0)),
+        compare("gt",length(pages),const(0)),
+        all_(pages,"page",and_(compare("eq",get(var("page"),"/kind"),const(6)),
+            compare("gt",get(var("page"),"/bytes"),const(0)),compare("eq",length(get(var("page"),"/chunk")),const(64)))),
+        compare("eq",fold(pages,"page",const(0),integer("add",var("acc"),get(var("page"),"/bytes"))),get(descriptor,"/size")))
+    item=bind([("valid",require(valid,const(True),"actual-complete-direct-reference-descriptor")),
+        ("resource",resource),("reference",reference)],record(
+        source=digest,resource=var("resource"),reference=var("reference"),
+        roots=map_(pages,"page",get(var("page"),"/chunk")),
+        records=array(record(id=var("resource"),kind=const("Object"),type=const("native:resource"),
+            payload=record(chunks=pages,size=get(descriptor,"/size"),mime=get(descriptor,"/mime"),sha256=digest)),
+            record(id=var("reference"),kind=const("Object"),type=const("knowledge:representation"),
+                payload=record(resource=var("resource"),mime=get(descriptor,"/mime"),bytes=get(descriptor,"/size"),
+                    sha256=digest,title=get(descriptor,"/title"),evidence=array(digest),
+                    provenance=get(source,"/provenance"),referenceOnly=const(True),claimsCanonicalTruth=const(False))))))
+    rows=filter_(get(inputs,"/evidence"),"source",compare("ne",get(source,"/native/referenceCustody",None),const(None)))
+    return {"closure.direct-references":function([],bind([("rows",rows)],
+        require(compare("eq",length(var("rows")),length({"op":"unique","value":map_(var("rows"),"source",digest)})),
+            map_(var("rows"),"source",item),"distinct-direct-reference-originals"))),
+        "closure.direct-reference-object":function(["sha","role"],bind([
+            ("matches",filter_(call("closure.direct-references"),"item",compare("eq",get(var("item"),"/source"),var("sha"))))],
+            require(and_(compare("eq",length(var("matches")),const(1)),compare("in",var("role"),const(["resource","reference"]))),
+                at(at(var("matches"),const(0)),var("role")),"exact-selected-original-reference")))}
+
+
 def full_file_program(namespace, plan, operations):
     """Return real neutral construction payloads from E09's owned inference."""
     from .closure_acquisition_native import enrollment_terms
@@ -353,6 +397,18 @@ def full_file_program(namespace, plan, operations):
     catalog = plan["construction_asset_catalog"]
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"], derivative=derivative)}
+    direct_references=plan.get("direct_reference_custody") is True
+    if direct_references:
+        if derivative not in ("K01","K04","K05"):
+            raise OwnedFault("invalid_derivative","Direct media reference custody is only enrolled for the actual reference profiles")
+        functions.update(direct_reference_custody_functions())
+        binder=functions["closure.bind-value"]
+        original_binder=binder["body"]
+        value=var("value")
+        for marker,role in (("retainedEvidenceResource","resource"),("retainedEvidenceReference","reference")):
+            original_binder=branch(and_(kind_is(value,"object"),compare("eq",keys(value),const([marker]))),
+                call("closure.direct-reference-object",get(value,"/"+marker),const(role)),original_binder)
+        binder["body"]=original_binder
     if derivative == "K01":
         from ..knowledge_character_metric_surface import METRIC_OBSERVED_PATCH
         from .character_reconstruction_native import (METRIC_FIT, METRIC_OPERATION, STANDALONE_CLOTHING_FIT, metric_reconstruction_contract,
@@ -797,7 +853,8 @@ def full_file_program(namespace, plan, operations):
             availableAssets=available_assets, availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
             observedMechanisms=call("closure.induction-catalog"),
-            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","originalFragment":"retainedOriginal","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
+            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","originalFragment":"retainedOriginal","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile",
+                    **({"selectedOriginalResource":"retainedEvidenceResource","selectedOriginalRepresentation":"retainedEvidenceReference"} if direct_references else {})})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         ]),
@@ -1138,6 +1195,11 @@ def full_file_program(namespace, plan, operations):
                 record(collectionSource=get(inputs,"/objective/collectionSource"))))),
         *study_rows,
         *enrollment_terms(inputs),
+        *([("direct_references",call("closure.direct-references")),
+            ("objects",concat(var("objects"),flat(map_(var("direct_references"),"source",get(var("source"),"/records"))))),
+            ("data",merge(var("data"),record(referenceCustody=map_(var("direct_references"),"source",
+                record(source=get(var("source"),"/source"),resource=get(var("source"),"/resource"),
+                    reference=get(var("source"),"/reference"),independentlyAccepted=const(False))))))] if direct_references else []),
         ("profile_record", record(id=var("profile_id"), kind=const("Object"), type=const("asterion:profile"), payload=record(content=var("content"), data=var("data"), operations=var("operations")))),
         ("objects", concat(var("objects"), array(var("profile_record")))),
         ("mechanism_rows", map_(var("mechanisms"), "item", get(var("item"), "/mechanism"))),
@@ -1220,7 +1282,10 @@ def full_file_program(namespace, plan, operations):
             const(True), "actual-ordinary-typed-image-actions" if standalone else "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
             policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),
-                map_(var("mechanism_rows"), "mechanism", record(table=const("mechanisms"), id=get(var("mechanism"), "/id")))))}))),
+                map_(var("mechanism_rows"), "mechanism", record(table=const("mechanisms"), id=get(var("mechanism"), "/id"))),
+                *([flat(map_(var("direct_references"),"source",array(
+                    record(table=const("objects"),id=get(var("source"),"/resource")),
+                    record(table=const("objects"),id=get(var("source"),"/reference")))))] if direct_references else [])))}))),
         ("records", record(**{name: object_(var("mechanism_rows") if name == "mechanisms" else var(name), "row", get(var("row"), "/id"), var("row")) for name in groups})),
     ]
     constructed = record(portableClosure=const(True), namespace=var("target_namespace"), derivative=const(derivative), records=var("records"), content=var("content"), data=var("data"),
@@ -1230,7 +1295,8 @@ def full_file_program(namespace, plan, operations):
         ownedRoots=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/ownedRoot")),
             flat(map_(var("assets"), "asset", map_(get(var("asset"), "/descriptor/chunks"), "chunk", get(var("chunk"), "/chunk")))),
             map_(var("fit_resources"),"item",get(var("item"),"/ownedRoot")),get(var("retained_voice"),"/closureRoots",[]),
-            map_(local_studies,"study",get(var("study"),"/ownedRoot"))),
+            map_(local_studies,"study",get(var("study"),"/ownedRoot")),
+            *([flat(map_(var("direct_references"),"source",get(var("source"),"/roots")))] if direct_references else [])),
         assetTransfers=var("assets"), uncertainty=concat(get(proposal, "/uncertainty"),var("fit_uncertainty")), evidence=get(inputs, "/evidence"),
         discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed"),
             retainedVocalKnowledge=var("retained_voice"),

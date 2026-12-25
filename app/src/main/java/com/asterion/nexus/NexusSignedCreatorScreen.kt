@@ -34,12 +34,14 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     var written by rememberSaveable{mutableStateOf(false)}
     var character by rememberSaveable{mutableStateOf(false)}
     var concept by rememberSaveable{mutableStateOf<String?>(null)}
+    var referenceType by rememberSaveable{mutableStateOf<String?>(null)}
+    referenceType?.let{type->NexusDirectReferenceCreatorScreen(activity,type,pin,project){referenceType=null};return}
     concept?.let{type->
         NexusDirectConceptCreatorScreen(activity,type,pin,project){concept=null}
         return
     }
     if(character){
-        NexusDirectCharacterScreen(activity){character=false}
+        NexusDirectCharacterScreen(activity,pin,project){character=false}
         return
     }
     if(written){
@@ -161,6 +163,10 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             Text("Start with the meaning and intended artistic circumstances.")
             OutlinedButton(enabled=idle,onClick={concept="K06"}){Text("Create a Motion from a description")}
             Text("Describe a cycle, finite action or dynamic behavior.")
+            OutlinedButton(enabled=idle,onClick={referenceType="K04"}){Text("Create an Art Style")}
+            Text("Learn from original illustrations.")
+            OutlinedButton(enabled=idle,onClick={referenceType="K05"}){Text("Create an Artist")}
+            Text("Learn from recordings and vocal performances.")
             for((type,label,description) in listOf(
                 Triple("K03","Study Theme references","Use related compositions and original references."),
                 Triple("K04","Study Art Style references","Study the artist's visual grammar."),

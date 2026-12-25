@@ -1,0 +1,321 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.provider.OpenableColumns
+import kotlinx.serialization.json.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/** Direct source-to-file authoring. Originals are selected or verified by the
+ * host, measured using actual decoders, and retained byte-for-byte in the
+ * independent file. The native learned constructor must return the full
+ * operative derivative; a reference study is never relabelled as creation. */
+internal object NexusDirectReferenceCreator {
+    private val p=NexusCorpusProtocol
+    private const val PAGE=1 shl 20
+    data class Source(val file:File,val name:String,val sha:String,val mime:String,val bytes:Long,
+                      val observation:JSONObject,val pages:List<JSONObject>,val provenance:String="owner-selected-original")
+    class Sources internal constructor(val title:String,val profile:String,val series:String?,val identity:String?,
+                                      val evidence:List<Source>,val written:List<JSONObject>){
+        val roots get()=evidence.flatMap{source->source.pages.map{it.getString("expectedDigest")}}
+        private fun descriptor(source:Source)=JSONArray(source.pages.map{page->JSONObject()
+            .put("chunk",page.getString("expectedDigest")).put("kind",6).put("bytes",page.getLong("length"))})
+        fun resourceIds(candidate:JSONObject):Map<String,String>{
+            val records=candidate.getJSONObject("records").getJSONObject("objects")
+            val profileId=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            val roster=records.getJSONObject(profileId).getJSONObject("payload").getJSONObject("data").getJSONArray("referenceCustody")
+            require(roster.length()==evidence.size)
+            val actual=linkedMapOf<String,String>()
+            for(i in 0 until roster.length()){
+                val row=roster.getJSONObject(i);val sha=row.getString("source")
+                val source=evidence.single{it.sha==sha};require(!row.getBoolean("independentlyAccepted"))
+                val id=row.getString("resource")
+                val resource=records.getJSONObject(id);require(resource.getString("type")=="native:resource")
+                val payload=resource.getJSONObject("payload")
+                require(payload.getString("sha256")==source.sha&&payload.getLong("size")==source.bytes&&payload.getString("mime")==source.mime&&
+                    p.canonical(payload.getJSONArray("chunks"))==p.canonical(descriptor(source)))
+                val reference=records.getJSONObject(row.getString("reference"))
+                require(reference.getString("type")=="knowledge:representation"&&reference.getJSONObject("payload").getString("resource")==id)
+                require(actual.put(sha,id)==null)
+            }
+            return actual
+        }
+        fun verifyReopened(reader:org.asterion.runtime.NativePackage,candidate:JSONObject,signal:CancellationSignal){
+            for((sha,id) in resourceIds(candidate)){
+                signal.throwIfCanceled()
+                val original=evidence.single{it.sha==sha}
+                val response=JSONObject(reader.request(JSONObject().put("method","nativeQuery").put("operation","resourceInfo").put("id",id).toString()))
+                val info=response.getJSONObject("info")
+                require(info.getString("sha256")==sha&&info.getLong("size")==original.bytes&&
+                    p.canonical(info.getJSONArray("chunks"))==p.canonical(descriptor(original)))
+            }
+        }
+        /** Only private host-created pages can gain paths. Native output may
+         * contain inline bytes, never host paths. Every original is completely
+         * rehashed when the signed writer materializes its pages. */
+        fun bind(candidate:JSONObject,maximum:Long,signal:CancellationSignal):JSONArray{
+            resourceIds(candidate)
+            val declared=candidate.getJSONArray("ownedRoots").let{a->(0 until a.length()).map(a::getString).toSet()}
+            val evidenceRoots=candidate.getJSONArray("evidenceRoots").let{a->(0 until a.length()).map(a::getString).toSet()}
+            require(evidenceRoots.containsAll(roots)&&declared.containsAll(roots))
+            val chunks=candidate.getJSONArray("chunks")
+            val result=JSONArray();val seen=HashSet<String>();var total=0L
+            for(i in 0 until chunks.length()){
+                val row=chunks.getJSONObject(i);require(row.keys().asSequence().toSet()==setOf("kind","bytes","expectedSha256","expectedDigest"))
+                val length=row.getJSONArray("bytes").length().toLong()
+                val digest=row.getString("expectedDigest")
+                require(digest in declared&&p.sha.matches(row.getString("expectedSha256"))&&row.getInt("kind")==6)
+                if(seen.add(digest)){total=Math.addExact(total,length);result.put(row)}
+            }
+            for(source in evidence){
+                signal.throwIfCanceled()
+                require(source.file.canonicalFile==source.file&&source.file.isFile&&source.file.length()==source.bytes)
+                val full=MessageDigest.getInstance("SHA-256")
+                RandomAccessFile(source.file,"r").use{input->
+                    var offset=0L
+                    for(page in source.pages){
+                        signal.throwIfCanceled()
+                        val size=page.getInt("length");require(size in 1..PAGE&&page.getLong("offset")==offset)
+                        val bytes=ByteArray(size);input.readFully(bytes);full.update(bytes)
+                        val digest=NexusDirectWrittenCreator.chunkHash(bytes)
+                        require(digest==page.getString("expectedDigest")&&NexusCreatorIntake.hash(bytes)==page.getString("expectedSha256"))
+                        if(seen.add(digest)){
+                            total=Math.addExact(total,size.toLong());result.put(JSONObject(page.toString()).put("path",source.file.path))
+                        }
+                        offset+=size
+                    }
+                    require(offset==source.bytes&&input.read()==-1&&p.hex(full.digest())==source.sha)
+                }
+            }
+            require(seen==declared&&total<=maximum){"The complete original set exceeds the current signed output allowance"}
+            return result
+        }
+    }
+
+    /** The decoded audio observation spans the complete recording, not its
+     * first seconds. The source stays separate from waveform summaries. */
+    internal fun acoustic(file:File,signal:CancellationSignal):JSONObject=RandomAccessFile(file,"r").use{f->
+        val fmt=NexusPcmEdit.inspect(f)
+        val windows=minOf(24L,fmt.frames).toInt()
+        val counts=LongArray(windows);val powers=DoubleArray(windows);val peaks=DoubleArray(windows)
+        val diffs=DoubleArray(windows);val crossings=LongArray(windows)
+        val samples=Array(windows){JSONArray()}
+        var prior=0.0
+        val buffer=ByteArray(65536);var position=0;var available=0
+        fun nextByte():Int{
+            if(position==available){available=f.read(buffer);position=0;require(available>0)}
+            return buffer[position++].toInt() and 255
+        }
+        fun next():Double{
+            var raw=0L
+            for(i in 0 until fmt.bits/8)raw=raw or (nextByte().toLong() shl (i*8))
+            val sign=1L shl (fmt.bits-1);if(raw>=sign)raw-=sign*2
+            return raw.toDouble()/sign
+        }
+        f.seek(fmt.offset)
+        for(frame in 0 until fmt.frames){
+            if(frame%8192L==0L)signal.throwIfCanceled()
+            var mean=0.0;var energy=0.0
+            repeat(fmt.channels){val v=next();mean+=v;energy+=v*v}
+            mean/=fmt.channels
+            val index=(frame.toDouble()*windows/fmt.frames).toInt().coerceAtMost(windows-1)
+            counts[index]++;powers[index]+=energy/fmt.channels
+            peaks[index]=maxOf(peaks[index],abs(mean))
+            if(frame>0){diffs[index]+=abs(mean-prior);if((mean>=0)!=(prior>=0))crossings[index]++}
+            prior=mean
+            // Preserve a small real contiguous sample per interval; this is
+            // measured context, not a resynthesized or claimed vocal identity.
+            if(samples[index].length()<32)samples[index].put(mean)
+        }
+        JSONObject().put("schema","asterion.creator-acoustic-observation/1")
+            .put("sampleRate",fmt.rate).put("channels",fmt.channels).put("frames",fmt.frames)
+            .put("intervals",JSONArray((0 until windows).map{i->JSONObject().put("frames",counts[i])
+                .put("rms",sqrt(powers[i]/counts[i])).put("peak",peaks[i])
+                .put("meanAbsoluteDifference",diffs[i]/counts[i]).put("zeroCrossings",crossings[i])
+                .put("observedOpeningSamples",samples[i])}))
+    }
+
+    private fun acquire(c:Context,uri:Uri,dir:File,ordinal:Int,profile:String,maximum:Long,signal:CancellationSignal):Source{
+        require(uri.scheme=="content"&&(!uri.authority.isNullOrBlank()))
+        val library=uri.authority==c.packageName+".library"
+        val known=if(library)NexusLibraryProvider.selectedOriginal(c,uri).also{
+            require(NexusLibraryProvider.uriForItem(c,it)==uri)
+        }else null
+        require(library||NexusRetainedRead.has(c,uri)||c.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)==android.content.pm.PackageManager.PERMISSION_GRANTED)
+        val name=known?.displayName?:runCatching{c.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{r->if(r.moveToFirst())r.getString(0)else null}}.getOrNull()?:"Original "+(ordinal+1)
+        val mime=known?.mime?:c.contentResolver.getType(uri).orEmpty()
+        require(mime.startsWith(if(profile=="K05")"audio/" else "image/")){"Select a compatible original"}
+        val stage=File(dir,"source-"+ordinal).canonicalFile;require(stage.parentFile==dir)
+        val pages=ArrayList<JSONObject>()
+        val full=MessageDigest.getInstance("SHA-256")
+        var count=0L
+        NexusVisualKnowledge.studyOriginal(c,uri,signal,true){original,expected->
+            require(original.length() in 1..maximum&&original.length()<=NexusPhoneBudget.spendable(dir))
+            original.inputStream().buffered().use{input->stage.outputStream().use{out->
+                val block=ByteArray(PAGE)
+                while(true){
+                    signal.throwIfCanceled()
+                    var n=0
+                    while(n<block.size){val got=input.read(block,n,block.size-n);if(got<0)break;require(got>0);n+=got}
+                    if(n==0)break
+                    require(n.toLong()<=maximum-count)
+                    val exact=if(n==block.size)block else block.copyOf(n)
+                    out.write(exact);full.update(exact)
+                    pages.add(JSONObject().put("kind",6).put("offset",count).put("length",n)
+                        .put("expectedDigest",NexusDirectWrittenCreator.chunkHash(exact)).put("expectedSha256",NexusCreatorIntake.hash(exact)))
+                    count+=n
+                }
+                out.fd.sync()
+            }}
+            require(count==original.length()&&p.hex(full.digest())==expected)
+            if(known!=null){
+                val now=NexusLibraryProvider.selectedOriginal(c,uri)
+                require(known.registeredSelectionKey()==now.registeredSelectionKey()&&known.sha256==expected&&known.length==count)
+            }
+            val observation=if(profile=="K05"){
+                val decoded=File(dir,"decoded-"+ordinal+".wav")
+                try{NexusAnimationOriginalAudio.convertExistingToWav(stage,decoded,signal,true);acoustic(decoded,signal)}
+                finally{decoded.delete()}
+            }else NexusVisualKnowledge.sample(stage,expected,signal,true,false,null,null,c)
+            return@studyOriginal Source(stage,name,expected,mime,count,observation,pages)
+        }.let{return it}
+    }
+
+    private fun acquirePublic(c:Context,picture:NexusK07Wikidata.ImageSource,dir:File,ordinal:Int,maximum:Long,signal:CancellationSignal):Source{
+        require(picture.size in 1..maximum&&picture.size<=NexusPhoneBudget.spendable(dir))
+        val stage=File(dir,"public-"+ordinal).canonicalFile;require(stage.parentFile==dir)
+        val url=java.net.URL(picture.url)
+        require(url.protocol=="https"&&url.host=="upload.wikimedia.org"&&url.path.startsWith("/wikipedia/commons/")&&url.userInfo==null)
+        val connection=url.openConnection() as java.net.HttpURLConnection
+        connection.instanceFollowRedirects=false;connection.connectTimeout=20000;connection.readTimeout=25000
+        connection.setRequestProperty("User-Agent","AsterionNexus/1.0 (owner-selected Character evidence)")
+        val full=MessageDigest.getInstance("SHA-256");val pages=ArrayList<JSONObject>();var count=0L
+        signal.setOnCancelListener{connection.disconnect()}
+        try{
+            require(connection.responseCode==200&&connection.contentType?.substringBefore(';')==picture.mime)
+            require(connection.contentLengthLong<0||connection.contentLengthLong==picture.size)
+            connection.inputStream.use{input->stage.outputStream().use{out->
+                val block=ByteArray(PAGE)
+                while(count<picture.size){
+                    signal.throwIfCanceled()
+                    val limit=minOf(PAGE.toLong(),picture.size-count).toInt()
+                    var n=0
+                    while(n<limit){val got=input.read(block,n,limit-n);require(got>0);n+=got}
+                    val exact=if(n==block.size)block else block.copyOf(n)
+                    out.write(exact);full.update(exact)
+                    pages.add(JSONObject().put("kind",6).put("offset",count).put("length",n)
+                        .put("expectedDigest",NexusDirectWrittenCreator.chunkHash(exact)).put("expectedSha256",NexusCreatorIntake.hash(exact)))
+                    count+=n
+                }
+                require(input.read()==-1);out.fd.sync()
+            }}
+        }finally{signal.setOnCancelListener(null);connection.disconnect()}
+        val sha=p.hex(full.digest())
+        return Source(stage,picture.title,sha,picture.mime,count,
+            NexusVisualKnowledge.sample(stage,sha,signal,true,false,null,null,c),pages,"wikimedia-commons-attributed-original")
+    }
+
+    fun run(c:Context,profile:String,title:String,brief:String,series:String?,identity:String?,
+            originals:List<Uri>,character:NexusDirectCharacterLookup.Member?,selected:NexusPrivateReviewSource.Binding?,
+            project:String,signal:CancellationSignal):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
+        NexusPhoneBudget.exclusive(c,signal){
+            require(profile in setOf("K01","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()))
+            require(profile!="K01"||!series.isNullOrBlank()&&!identity.isNullOrBlank())
+            val pin=NexusApprovedCreateEdition.open(c,"E09",selected,signal)
+            val resources=NexusIntegratedExecutables.retained(c,pin).admission.resources
+            val maximum=minOf(resources.getLong("read_bytes"),resources.getLong("output_bytes"),NexusPhoneBudget.spendable(c.noBackupFilesDir)/3)
+            NexusPortableStage.open(c.cacheDir.canonicalFile,signal::throwIfCanceled).use{lease->
+                var remaining=maximum
+                val publicEvidence=ArrayList<NexusK07Wikidata.Source>()
+                val refs=originals.distinct().mapIndexed{index,uri->
+                    acquire(c,uri,lease.directory,index,profile,remaining,signal).also{remaining-=it.bytes}
+                }.toMutableList()
+                if(profile=="K01"){
+                    require(character!=null&&character.name==title&&character.series==series&&character.reference==identity)
+                    character.indexed?.let{row->
+                        val raw=p.utf8(p.canonical(row))
+                        publicEvidence.add(NexusK07Wikidata.Source(row,NexusCreatorIntake.hash(raw),raw))
+                    }
+                    val locale=java.util.Locale.getDefault().language
+                    val public=character.publicMember?:try{
+                        val work=NexusK07Wikidata.work(c,setOf(character.series),locale,null,signal)
+                        NexusK07Wikidata.findCharacter(c,work,character.name,locale,signal).singleOrNull()
+                    }catch(stop:android.os.OperationCanceledException){throw stop}
+                    catch(_:Exception){signal.throwIfCanceled();null}
+                    if(public!=null)try{
+                        val claims=NexusK07Wikidata.characterSources(c,public,locale,signal)
+                        publicEvidence.addAll(claims)
+                        for(picture in NexusK07Wikidata.characterImages(c,public,claims.last(),signal)){
+                            if(refs.isNotEmpty())continue // explicit owner references remain the intended visual set
+                            publicEvidence.add(picture.metadata)
+                            refs.add(acquirePublic(c,picture,lease.directory,refs.size,remaining,signal).also{remaining-=it.bytes})
+                        }
+                    }catch(stop:android.os.OperationCanceledException){throw stop}
+                    catch(failure:Exception){signal.throwIfCanceled();if(refs.isEmpty())throw failure}
+                    require(refs.isNotEmpty()){"No attributed public image was found. Add an exact Character reference from the Library or device."}
+                }
+                val uniqueRefs=refs.distinctBy{it.sha}
+                val target=UUID.randomUUID().toString()
+                val seed=p.digest(target+":"+uniqueRefs.joinToString(":"){it.sha})
+                val sourceText=buildString{append(title);series?.let{append("\nSeries: ").append(it)};if(brief.isNotBlank())append("\n").append(brief)}
+                val written=mutableListOf(NexusDirectWrittenCreator.chunkRow(p.utf8(sourceText)))
+                val evidence=JSONArray()
+                fun row(sha:String,bytes:Long,mime:String,kind:String,observed:JSONObject):JSONObject{
+                    val receipt=JSONObject().put("schema","nexus.local-reference-construction/1").put("sourceSha256",sha)
+                        .put("producer",pin.namespace).put("revision",pin.revision).put("target",target).put("purpose",profile)
+                    return JSONObject().put("root",sha).put("sha256",sha).put("bytes",bytes).put("mime",mime)
+                        .put("rightsReceipt",p.hex(NexusExecutableKeys.sign(p.utf8(p.canonical(receipt)))))
+                        .put("groups",JSONArray().put(sha)).put("provenance",JSONObject().put("kind",kind).put("receipt",receipt))
+                        .put("native",observed.put("claimsCanonicalTruth",false))
+                }
+                val author=p.utf8(sourceText)
+                evidence.put(row(NexusCreatorIntake.hash(author),author.size.toLong(),"text/plain","owner-authored-reference-brief",
+                    JSONObject().put("modality","text").put("observations",JSONArray().put(JSONObject().put("selection",JSONObject().put("text",sourceText))))))
+                for(ref in uniqueRefs)evidence.put(row(ref.sha,ref.bytes,ref.mime,ref.provenance,
+                    JSONObject().put("epistemic","inferred-from-observed-source").put("perception",JSONObject()
+                        .put("modality",if(profile=="K05")"audio" else "image").put("mode","verified-original-byte-projection"))
+                        .put("referenceCustody",JSONObject().put("schema","asterion.creator-reference-custody/1")
+                            .put("title",ref.name).put("sha256",ref.sha).put("mime",ref.mime).put("size",ref.bytes)
+                            .put("chunks",JSONArray(ref.pages.map{page->JSONObject().put("chunk",page.getString("expectedDigest"))
+                                .put("kind",6).put("bytes",page.getLong("length"))})))
+                        .put("observations",JSONArray().put(ref.observation))))
+                for(source in publicEvidence.distinctBy{it.sha}){
+                    val raw=checkNotNull(source.raw);require(NexusCreatorIntake.hash(raw)==source.sha)
+                    require(raw.size.toLong()<=remaining);remaining-=raw.size
+                    written.add(NexusDirectWrittenCreator.chunkRow(raw))
+                    evidence.put(row(source.sha,raw.size.toLong(),"application/json",if(source.json.has("taxonomyRevision"))"signed-local-index-observation" else "wikidata-structured-public-evidence",
+                        JSONObject().put("epistemic","attributed-public-source").put("observations",JSONArray().put(source.json))))
+                }
+                val goals=JSONObject().put("referenceConstruction",true).put("referenceRoots",JSONArray(uniqueRefs.map{it.sha}))
+                    .put("selectedIdentity",identity?:title).put("artistVoiceRequired",profile=="K05")
+                if(series!=null)goals.put("series",series)
+                val objective=JSONObject().put("namespace",target).put("identity",title)
+                    .put("profile_contract",NexusDirectWrittenCreator.contract(profile)).put("goals",goals)
+                    .put("export_policy",JSONObject().put("scope","private").put("publication",false)).put("constraints",JSONObject())
+                val inputs=JSONObject().put("evidence",evidence).put("objective",objective).put("seed",seed).put("revision",pin.revision)
+                    .put("deterministic",true).put("mediaAssets",JSONObject()).put("acquiredAssets",JSONObject()).put("acquiredGraphs",JSONObject())
+                    .put("fittedKnowledge",JSONObject()).put("reconstruction",JSONObject()).put("retainedVocalKnowledge",JSONObject())
+                val raw=NexusVisualKnowledge.read(c,pin,signal){it.request(JSONObject().put("method","nativeInvoke")
+                    .put("operation","construct/file/$profile/main").put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())}
+                val output=Json.parseToJsonElement(raw).jsonObject.getValue("result").jsonObject
+                val actual=JSONObject(output.toString())
+                require(actual.getString("state")=="unaccepted-native-closure"&&actual.getString("derivative")==profile&&
+                    actual.getString("sourceRevision")==pin.revision&&!actual.getBoolean("canonicalWrite"))
+                val native=output.getValue("nativeCandidate").jsonObject
+                require(native.getValue("namespace").jsonPrimitive.content==target)
+                val sources=Sources(title,profile,series,identity,uniqueRefs,written)
+                val assembled=NexusDirectWrittenCreator.assembleEvidence(native,profile,written,sources.roots)
+                NexusKnowledgeFiles.materialize(c,pin,assembled,raw,signal,
+                    delivery=NexusIntegratedResults.Delivery(pin,project),referenceSources=sources)
+            }
+        }
+    }
+}

@@ -89,7 +89,7 @@ internal object NexusVisualKnowledge {
         }catch(failure:Throwable){preview?.recycle();throw failure}
     }
 
-    private fun <T> studyOriginal(c:Context,uri:Uri,signal:CancellationSignal,isolated:Boolean,
+    internal fun <T> studyOriginal(c:Context,uri:Uri,signal:CancellationSignal,isolated:Boolean,
                                   use:(File,String)->T):T{
         if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             val home=(if(isolated)NexusRasterSurvey.isolated(c)else c.cacheDir).canonicalFile
@@ -143,7 +143,7 @@ internal object NexusVisualKnowledge {
         val file=NexusRasterSurvey.original(c,digest,signal)
         return sample(file,digest,signal,false,false,null,null,c)
     }
-    private fun sample(tmp:File,digest:String,signal:CancellationSignal,detail:Boolean,review:Boolean,
+    internal fun sample(tmp:File,digest:String,signal:CancellationSignal,detail:Boolean,review:Boolean,
                        sealedPlan:JSONObject?,raster:java.io.OutputStream?,c:Context):JSONObject{
         val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         BitmapFactory.decodeFile(tmp.path,options)
