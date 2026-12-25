@@ -25,16 +25,21 @@ internal object NexusCreatorFullPair {
             .put("receiptSha256",receipt)
     }
 
-    private fun exercise(c:Context,id:String,heldOut:Boolean):JSONObject{
-        val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
+    internal fun exercise(bank:JsonObject,id:String,heldOut:Boolean,learned:Set<String> = emptySet()):JSONObject{
         require(bank.getValue("schema").jsonPrimitive.content=="nexus.creator-construction-pair-exercises/1")
         val train=bank.getValue("construction").jsonArray
         val evaluation=bank.getValue("sealed").jsonArray
-        val rows=if(heldOut)evaluation else train
-        val index=p.digest(id).take(7).toInt(16)%rows.size
-        val row=rows[index].jsonObject
-        val raw=row.getValue("pair").toString();val source=p.digest(raw)
-        val work=p.digest(row.getValue("work").jsonPrimitive.content)
+        require(train.isNotEmpty()&&evaluation.isNotEmpty())
+        fun source(row:JsonElement)=p.digest(row.jsonObject.getValue("pair").toString())
+        fun work(row:JsonElement)=p.digest(row.jsonObject.getValue("work").jsonPrimitive.content)
+        require(train.map(::source).toSet().intersect(evaluation.map(::source).toSet()).isEmpty()&&
+            train.map(::work).toSet().intersect(evaluation.map(::work).toSet()).isEmpty())
+        val roster=if(heldOut)evaluation else train.filterNot{source(it) in learned}.ifEmpty{train}
+        // Spend a new acquisition on an unconsumed independent source
+        // whenever available, rather than repeatedly selecting by job ID.
+        val index=p.digest(id).take(7).toInt(16)%roster.size
+        val row=roster[index].jsonObject
+        val raw=row.getValue("pair").toString();val source=source(row);val work=work(row)
         val receipt=p.digest("independent-native-construction-exercise/1:$source:$work")
         return wrap(raw,source,work,receipt)
     }
@@ -54,6 +59,7 @@ internal object NexusCreatorFullPair {
             if(p.utf8(raw).size>NexusCreatorApproval.MAX_BYTES/3)continue
             return wrap(raw,source,p.digest(row.getString("namespace")),row.getString("observationSha256"))
         }
-        return exercise(c,id,heldOut)
+        val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
+        return exercise(bank,id,heldOut,learned)
     }
 }

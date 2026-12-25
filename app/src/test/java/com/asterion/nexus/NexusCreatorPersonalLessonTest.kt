@@ -116,4 +116,18 @@ class NexusCreatorPersonalLessonTest {
         assertNotNull(NexusCreatorPersonalLesson.Note.REQUEST.problem("x".repeat(91)))
         assertNull(NexusCreatorPersonalLesson.Note.IMAGE.problem("x".repeat(150)))
     }
+    @Test fun fullConstructionExercisePrefersNewWorkWithoutTrainingOnSealedPopulation(){
+        val assets=java.io.File("src/main/assets/asterion").takeIf{it.isDirectory}?:java.io.File("app/src/main/assets/asterion")
+        val bank=kotlinx.serialization.json.Json.parseToJsonElement(java.io.File(assets,"creator-construction-pairs-v1.json").readText()) as kotlinx.serialization.json.JsonObject
+        val first=NexusCreatorFullPair.exercise(bank,"stable-job",false)
+        val firstPin=first.getString("sourceSha256")
+        val second=NexusCreatorFullPair.exercise(bank,"stable-job",false,setOf(firstPin))
+        assertNotEquals(firstPin,second.getString("sourceSha256"))
+        assertNotEquals(first.getString("workSha256"),second.getString("workSha256"))
+        val held=NexusCreatorFullPair.exercise(bank,"stable-job",true,setOf(firstPin,second.getString("sourceSha256")))
+        assertNotEquals(held.getString("sourceSha256"),firstPin)
+        assertNotEquals(held.getString("sourceSha256"),second.getString("sourceSha256"))
+        assertNotEquals(held.getString("workSha256"),first.getString("workSha256"))
+        assertNotEquals(held.getString("workSha256"),second.getString("workSha256"))
+    }
 }

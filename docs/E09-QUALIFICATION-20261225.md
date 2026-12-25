@@ -538,3 +538,19 @@ Blueprint targets now occupy 1,484, 1,459 and 1,465 bytes. The ongoing
 earlier signed V2 learning replay retains its exact original lesson
 and has not been silently rewritten. No independent media/Knowledge
 quality claim is made.
+
+The next actual signed semantic-blueprint acquisition committed its first
+four construction updates at 23:46 UTC. The verified numerical journal's
+stage-0 cursor was 4, every other role cursor was 0, and 50 acquired
+parameter sets moved. This confirms the revised weighted schedule executes
+through actual native optimizer steps. The other slices and sealed
+evaluation are still pending.
+
+Cumulative constructor curriculum selection now validates the full
+independent authored train/heldout work and content partitions, and
+prefers an unused training example when no actual tested output can
+supply a pair. It does not expose the sealed bank to acquisition. When
+all source examples have been consumed, existing iterative practice
+remains possible. Actual tested outputs still take priority. Six JVM
+tests passed, including repeated identical job selection with alternate
+previously unseen source and separate heldout work.
