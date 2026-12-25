@@ -31,6 +31,18 @@ internal object CoreOwnerArtworkEvidence {
             )
         """.trimIndent())
         db.execSQL("""
+            CREATE TABLE IF NOT EXISTS fusion_e08_concept_review (
+                edition TEXT NOT NULL, authority INTEGER NOT NULL,
+                source_sha TEXT NOT NULL, scope TEXT NOT NULL, term TEXT NOT NULL,
+                embedding TEXT NOT NULL, positive INTEGER NOT NULL,
+                proof TEXT NOT NULL, PRIMARY KEY(edition,authority,source_sha,scope,term)
+            )
+        """.trimIndent())
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_concept_epoch (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL
+        )""")
+        db.execSQL("INSERT OR IGNORE INTO fusion_e08_concept_epoch(slot,revision) VALUES(1,0)")
+        db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_owner_analysis_review_receipt (
                 slot INTEGER PRIMARY KEY CHECK(slot=1),
                 pass_owner INTEGER NOT NULL,
@@ -42,6 +54,73 @@ internal object CoreOwnerArtworkEvidence {
                 after_independent_order INTEGER NOT NULL, after_independent_id INTEGER NOT NULL
             )
         """.trimIndent())
+    }
+
+    // One cached immutable snapshot per actual producer, rebuilt only after
+    // an explicit correction or process restart; no scan of Library originals.
+    private data class ConceptBank(val ref:CoreOwnerArtworkAnalysis.Ref,val epoch:Long,val json:String?)
+    @Volatile private var bank:ConceptBank?=null
+    fun conceptExamples(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref):String?{
+        fun epoch()=db.rawQuery("SELECT revision FROM fusion_e08_concept_epoch WHERE slot=1",null).use{
+            check(it.moveToFirst());it.getLong(0)
+        }
+        val version=epoch()
+        bank?.takeIf{it.ref==ref&&it.epoch==version}?.let{return it.json}
+        val rows=JSONArray()
+        db.rawQuery("""SELECT source_sha,scope,term,embedding,positive FROM fusion_e08_concept_review
+            WHERE edition=? AND authority=? ORDER BY source_sha,scope,term""",
+            arrayOf(ref.edition,ref.authority.toString())).use{cursor->
+            while(cursor.moveToNext())rows.put(JSONObject().put("source",cursor.getString(0))
+                .put("scope",cursor.getString(1)).put("term",cursor.getString(2))
+                .put("embedding",JSONArray(cursor.getString(3))).put("positive",cursor.getInt(4)==1))
+        }
+        val value=if(rows.length()==0)null else rows.toString()
+        if(version==epoch())bank=ConceptBank(ref,version,value)
+        return value
+    }
+
+    /** Train only on an explicit owner correction of a currently verified
+     * source. A legacy subject index is not interchangeable with native
+     * masks; until that correction is explicitly region-bound, only a
+     * single unequivocal subject can be joined safely. */
+    fun teachConcept(db:SQLiteDatabase,imageId:Int,sourceRevision:String,
+                           ref:CoreOwnerArtworkAnalysis.Ref,tag:String,include:Boolean,scope:String,subjectIndex:Int?){
+        check(db.inTransaction())
+        if(!tag.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*")))return
+        val row=db.rawQuery("""SELECT proof,evidence FROM fusion_native_recognition_evidence
+            WHERE image_id=? AND source_revision=? AND edition=? AND authority=?""",
+            arrayOf(imageId.toString(),sourceRevision,ref.edition,ref.authority.toString())).use{
+            if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1)) else null
+        }?:return
+        val evidence=row.second
+        val features=evidence.optJSONObject("learnedFeatures")?:return
+        val source=evidence.optJSONObject("original")?.optString("sha256")?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}?:return
+        val (kind,embedding)=if(scope in setOf("illustration","content_rating")&&subjectIndex==null){
+            "image" to features.optJSONArray("image")
+        }else if(subjectIndex==0&&scope=="character_observed"){
+            val subjects=features.optJSONArray("subjects")?:return
+            if(features.optInt("groupCount")!=1||subjects.length()!=1||subjects.getJSONObject(0).optInt("subjectIndex",-1)!=subjectIndex)return
+            "subject" to subjects.getJSONObject(0).optJSONArray("embedding")
+        }else return
+        if(embedding==null||embedding.length()==0)return
+        val data=ContentValues().apply{
+            put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source)
+            put("scope",kind);put("term",tag);put("embedding",embedding.toString())
+            put("positive",if(include)1 else 0);put("proof",row.first)
+        }
+        if(kind=="subject"&&include&&tag.matches(Regex("CH[0-9]+"))){
+            // Exact single-subject identity replacements retract the former
+            // positive teaching decision without touching unrelated tags.
+            db.execSQL("""UPDATE fusion_e08_concept_review SET positive=0,proof=?
+                WHERE edition=? AND authority=? AND source_sha=? AND scope='subject'
+                AND term GLOB 'CH[0-9]*' AND term<>? AND positive=1""",
+                arrayOf(row.first,ref.edition,ref.authority,source,tag))
+        }
+        upsert(db,"fusion_e08_concept_review",data)
+        // The next actual native E08 run fits from the updated retained
+        // supervision. Repeated corrections replace the exact prior event.
+        db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1 WHERE slot=1")
+        bank=null
     }
 
     /** Human review projection only. Never combine one subject's attributes
@@ -70,6 +149,14 @@ internal object CoreOwnerArtworkEvidence {
             for(j in 0 until members.length())rows(label+" · Region "+(j+1),members.getJSONObject(j).optJSONObject("characterization"))
         }
         rows("Illustration",evidence.optJSONObject("scene"))
+        val proposals=evidence.optJSONArray("learnedConceptProposals")
+        for(i in 0 until (proposals?.length()?:0)){
+            val row=proposals!!.getJSONObject(i)
+            val label=if(row.optString("scope")=="image")"Illustration" else "Subject "+(row.optInt("subjectIndex")+1)
+            // Numerical retrieval proposals are explicitly distinct from the
+            // calibrated taxonomy observations above.
+            result.add(label+" · learned suggestion: "+row.getString("term"))
+        }
         return result
     }
 

@@ -3241,7 +3241,7 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
     linked = Both(Q("eq", association, C("associated")), Q("ne", G(V("candidate"), "/character", C(None)), C(None)))
     row = L([
         ("observed", T(Q("in", V("family"), {"op": "keys", "value": I("/observations")}), At(I("/observations"), V("family")), R(status=C("missing-evidence"),family=V("family"),subject=I("/subject"),values=C([])))),
-        ("canonical", T(Both(linked, Q("in", V("family"), {"op": "keys", "value": G(V("candidate"), "/attributes", C({}))})),
+        ("canonical", T(Both(Q("ne", association, C("conflicted")), Q("in", V("family"), {"op": "keys", "value": G(V("candidate"), "/attributes", C({}))})),
                         At(G(V("candidate"), "/attributes"), V("family")), C({"status": "unknown"})))],
         Require(_taxonomy_observation_guard(family_records, terms, V("family"), V("observed"), I("/subject"), live=live),
             R(family=V("family"), observed=V("observed"), canonical=V("canonical"), rangeOverlap=overlap,
@@ -3286,7 +3286,7 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
           unknownKnowledgeDoesNotEliminate=C(True)), "canonical-subject-comparison-scope")
     if live is not None:
         frontier={"op":"native.query","request":R(operation=C("candidatePostings"),revision=C("self"),
-            subject=I("/subject"),observations=I("/observations"),candidates=I("/candidates"))}
+            subject=I("/subject"),observations=I("/observations"),candidates=I("/candidates"),appearanceVariant=C(True))}
         compared=L([("frontier",frontier),("compared",compared)],Merge(V("compared"),R(
             candidates=Filter(G(V("compared"),"/candidates"),Q("in",G(V("item"),"/identity"),G(V("frontier"),"/frontier"))),
             eliminated=G(V("frontier"),"/eliminated"))))

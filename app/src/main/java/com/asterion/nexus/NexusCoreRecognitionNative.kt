@@ -207,6 +207,21 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 .put("spec",task.spec).put("checkpoint",checkpoint).put("object",id).put("original",observed)
                 .put("taxonomy",taxonomy).put("interpretation",state).put("subjects",subjects)
                 .put("scene",scene?:JSONObject.NULL)
+            // The very same signed native E08 graph supplies region-local
+            // embeddings. Retain them only for the exact original/producer.
+            if(state=="grounded-interpretation"){
+                try {
+                    val features=query(native,pin,id,"/payload/observations/features") as JSONObject
+                    val groups=query(native,pin,id,"/payload/subjects") as JSONArray
+                    val learned=NexusE08ConceptEvidence.project(native,pin.revision,features,groups,signal)
+                    evidence.put("learnedFeatures",learned)
+                    original.reviewedConceptExamples?.let{examples->
+                        val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,examples,learned,signal)
+                        evidence.put("learnedConceptProposals",activeConceptProposals(rows,proposals,signal,current))
+                    }
+                }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(failure:Exception){signal.throwIfCanceled();current();evidence.put("conceptLearningHold",failure.javaClass.simpleName)}
+            }
             val route=if(state=="grounded-interpretation")try{
                 route(native,pin,id,subjects,scene as? JSONObject,taxonomy,rows,signal,current)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -224,6 +239,45 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
 
         }
 
+    /** Validate learned term IDs against the *current signed K07*, not
+     * an obsolete Fusion label list. Unknown/retired terms remain retained
+     * training history but never appear as live suggestions. */
+    private fun activeConceptProposals(rows:List<NexusPrivateReviewSource.Binding>,proposals:JSONArray,
+                                       signal:CancellationSignal,current:()->Unit):JSONArray{
+        if(proposals.length()==0)return proposals
+        val catalog=rows.single{it.profile=="K07"}
+        val receipt=if(catalog.kind=="knowledge")knowledge.metadata(c,catalog)else NexusK07Transfer.resolve(c,catalog.namespace,catalog.sha)
+        val file=if(catalog.kind=="knowledge")knowledge.file(c,catalog)
+            else if(receipt.optBoolean("workingK07"))NexusK07Transfer.working(c,receipt,signal)
+            else NexusPrivateReviewSource.file(c,catalog)
+        val admission=NexusNativeTaskOptions.parse(receipt.getJSONObject("opening").toString())
+        val options=p.copy(admission.trust).put("compute",false).put("edit",false).put("revision",catalog.revision)
+        if(receipt.optBoolean("workingK07"))options.put("canonicalRead",JSONObject().put("mode","prefix")
+            .put("sha256",catalog.sha).put("bytes",catalog.bytes))
+        else options.put("preservedBaselineSha256",catalog.sha)
+        NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+        return NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reader->
+            val result=JSONArray();val checked=hashMapOf<String,Boolean>()
+            for(i in 0 until proposals.length()){
+                signal.throwIfCanceled();current()
+                val row=proposals.getJSONObject(i);val term=row.getString("term")
+                val family=Regex("^[A-Za-z]+").find(term)?.value?:continue
+                val active=checked.getOrPut(term){
+                    val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","get")
+                        .put("namespace",catalog.namespace).put("revision",catalog.revision)
+                        .put("canonicalNamespace",family).put("canonicalId",term)
+                    val value=runCatching{JSONObject(reader.request(q.toString()))}.getOrNull()
+                    val entries=value?.optJSONArray("entries")
+                    value!=null&&value.optString("canonicalAuthority")=="pinned-signed-K07"&&value.optString("revision")==catalog.revision&&
+                        entries!=null&&entries.length()==1&&entries.getJSONObject(0).optString("canonicalId")==term&&
+                        entries.getJSONObject(0).optString("lifecycle")=="active"
+                }
+                if(active)result.put(row)
+            }
+            result
+        }
+    }
+
     /** Project only completed, calibrated native identities to the existing
      * verified cloud mover. K07 supplies the names/series and its exact K01
      * link must be the one that actually won the visual graph comparison. */
@@ -233,7 +287,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         if(subjects.length()==0||scene==null)return null
         val sceneRows=scene.optJSONArray("rows")?:return null
         val observations=(0 until sceneRows.length()).map{sceneRows.getJSONObject(it)}
-        if(observations.any{it.getJSONObject("observation").optString("status") !in setOf("accepted","inapplicable")})return null
+        // An occluded detail or an unrelated unresolved illustration tag
+        // does not overturn an independently calibrated Character identity.
+        // Keep the content classification independently observed below.
         val ratings=observations.filter{it.optString("family")=="RT"&&it.getJSONObject("observation").optString("status")=="accepted"}
         if(ratings.size!=1||ratings.single().getJSONObject("observation").optJSONArray("values")?.length()!=1)return null
         val catalog=rows.single{it.profile=="K07"}
@@ -281,7 +337,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         ?:return@use null
                     for(j in 0 until members.length()){
                         val member=members.getJSONObject(j)
-                        if(!member.optBoolean("complete")||!member.optBoolean("classificationComplete")||!member.optBoolean("pageScanComplete")||
+                        if(!member.optBoolean("pageScanComplete")||
                             member.optString("status")!="identified-inferred"||member.optString("identity")!=identity)return@use null
                         val best=member.optJSONObject("rankSummary")?.optJSONObject("best")?:return@use null
                         val compared=best.optJSONObject("character")?:return@use null

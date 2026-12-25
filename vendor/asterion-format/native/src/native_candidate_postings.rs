@@ -384,9 +384,9 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         if !seen.insert(id.clone()){return Err("E_IDENTITY: duplicate candidate in page".into());}
         let size=crate::native_program::value_bytes(&p["attributes"],cap,0)?;
         add_bytes(&mut held,size.checked_mul(2).and_then(|v|v.checked_add(id.len()as u64+1024)).ok_or("E_LIMIT: exact candidate attribute page")?,cap/2)?;
-        // A retained pointer is not a resolved CH → K01 association. Both
-        // indexed and exhaustive routes must preserve unresolved candidates.
-        actual.push((id,if p["associationStatus"]=="associated"&&p["character"].is_object(){
+        // Independently admitted K07 attributes remain searchable without a
+        // K01. A disputed link is not evidence; both paths retain it as unknown.
+        actual.push((id,if p["associationStatus"]!="conflicted"{
             p["attributes"].clone()
         }else{Value::Null}));
     }
@@ -486,7 +486,13 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         }
         // The only enrolled exclusion predicate here is discrete disjointness.
         // An observed interval cannot inherit that exclusion authority.
-        let proof=if queries.is_empty(){proof(&profile,snapshot,q,family,observation,lease,b)?}else{None};
+        // Appearance may deliberately differ from a Character's canonical
+        // form. In ordinary recognition an exact attribute disagreement is
+        // still retained in the audit, but cannot veto an identity by itself.
+        // Strict historical constraint replay remains explicitly available.
+        let proof=if queries.is_empty() && q["appearanceVariant"]!=true{
+            proof(&profile,snapshot,q,family,observation,lease,b)?
+        }else{None};
         if let Some(proof)=&proof{
             for (index,(id,_)) in actual.iter().enumerate(){
                 b.charge(1,0)?;

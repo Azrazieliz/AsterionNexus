@@ -1,0 +1,166 @@
+//! Open vocabulary retrieval over *actual acquired E08 query embeddings*.
+//! The numerical vocabulary is the owner-confirmed canonical IDs, not a
+//! fixed classifier output dimension. A prototype is retrieval evidence,
+//! never an independently calibrated observation or an identity posterior.
+use crate::{owned_inference::Budget, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
+
+fn vector(v: &Value) -> Result<Vec<f64>> {
+    let a = v.as_array().filter(|a| !a.is_empty()).ok_or("E_SHAPE: recognition embedding")?;
+    a.iter().map(|x| x.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "E_NUMERIC: recognition embedding".into())).collect()
+}
+fn normalize(v: &mut [f64]) -> bool {
+    let scale = v.iter().fold(0.0f64, |a,x| a.max(x.abs()));
+    if scale == 0.0 { return false; }
+    let norm = v.iter().map(|x| (x / scale).powi(2)).sum::<f64>().sqrt();
+    if !norm.is_finite() || norm == 0.0 { return false; }
+    for x in v { *x = (*x / scale) / norm; }
+    true
+}
+fn number(v: &Value) -> Result<usize> {
+    Ok(usize::try_from(v.as_u64().ok_or("E_SHAPE: integer feature extent")?)?)
+}
+fn text(v: &Value) -> Result<&str> {
+    v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| "E_TYPE: concept evidence identifier".into())
+}
+fn sha(v: &Value) -> Result<&str> {
+    let s = text(v)?;
+    if s.len()!=64 || !s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+        return Err("E_TYPE: source evidence digest".into());
+    }
+    Ok(s)
+}
+fn scope(v: &Value) -> Result<&str> {
+    let s=text(v)?;
+    if !matches!(s,"subject"|"image"){return Err("E_SCOPE: concept observation scope".into());}
+    Ok(s)
+}
+
+// Query features are [1, learned instance count, embedding channels], as
+// emitted by the existing native E08 perception graph. Never substitute
+// canonical attributes or the RGB statistics for the learned representation.
+pub(super) fn project(features:&Value,indices:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
+    let shape=features["shape"].as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: E08 query features")?;
+    let (n,d)=(number(&shape[1])?,number(&shape[2])?);
+    if number(&shape[0])?!=1 || n==0 || d==0 {return Err("E_SHAPE: one actual E08 feature tensor".into());}
+    let vals=features["values"].as_array().filter(|a|Some(a.len())==n.checked_mul(d)).ok_or("E_SHAPE: complete E08 query features")?;
+    let indices=indices.as_array().filter(|a|!a.is_empty()).ok_or("E_EVIDENCE: exact nonempty observed regions")?;
+    let bytes=(d as u64).checked_mul(16).ok_or("E_LIMIT: feature workspace")?;
+    b.reserve(bytes)?;
+    let mut seen=BTreeSet::new();let mut result=vec![0.0;d];
+    for index in indices{
+        let i=number(index)?;
+        if i>=n||!seen.insert(i){return Err("E_SCOPE: invalid or repeated E08 region".into());}
+        b.charge(d as u64,c)?;
+        let mut row=vals[i*d..(i+1)*d].iter().map(|x|x.as_f64().filter(|n|n.is_finite())
+            .ok_or("E_NUMERIC: actual E08 feature")).collect::<std::result::Result<Vec<_>,_>>()?;
+        if !normalize(&mut row){b.release(bytes);return Ok(None);}
+        for (sum,x) in result.iter_mut().zip(row){*sum+=x;}
+    }
+    let valid=normalize(&mut result);b.release(bytes);
+    Ok(valid.then_some(result))
+}
+
+#[derive(Default)]
+struct Class {
+    positive:Vec<f64>, negative:Vec<f64>, pos:BTreeSet<String>, neg:BTreeSet<String>,
+}
+pub(super) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let edition=sha(&payload["edition"])?;
+    let rows=payload["examples"].as_array().ok_or("E_TYPE: retained reviewed concept examples")?;
+    let mut bank=BTreeMap::<(String,String),Class>::new();
+    let mut dimension=None;
+    // A work/original contributes once per class and scope, even when it
+    // contains several near-identical reviewed regions. Conflicts are kept
+    // apart as unresolved, not admitted as independent contradictory truth.
+    let mut seen=BTreeMap::<(String,String,String),bool>::new();
+    for row in rows{
+        b.charge(1,c)?;
+        let term=text(&row["term"])?;
+        let sc=scope(&row["scope"])?;
+        let source=sha(&row["source"])?;
+        let positive=row["positive"].as_bool().ok_or("E_TYPE: explicit owner observation")?;
+        let key=(sc.to_owned(),term.to_owned(),source.to_owned());
+        if let Some(prior)=seen.get(&key){if *prior!=positive{
+            return Err("E_EVIDENCE: conflicting same-original concept supervision".into());
+        }continue;}
+        seen.insert(key,positive);
+        let mut embedding=vector(&row["embedding"])?;
+        if dimension.is_some_and(|d| d!=embedding.len())||!normalize(&mut embedding){
+            return Err("E_SHAPE: compatible nonzero recognition features".into());
+        }
+        let d=embedding.len();dimension=Some(d);b.charge(d as u64,c)?;
+        let class=bank.entry((sc.to_owned(),term.to_owned())).or_default();
+        let(sum,sources)=if positive{(&mut class.positive,&mut class.pos)}else{(&mut class.negative,&mut class.neg)};
+        if sum.is_empty(){b.reserve((d as u64).checked_mul(8).ok_or("E_LIMIT: concept weights")?)?;sum.resize(d,0.0);}
+        for(s,x)in sum.iter_mut().zip(embedding){*s+=x;}
+        b.reserve((source.len()+256) as u64)?;sources.insert(source.to_owned());
+    }
+    let mut models=Vec::new();
+    for ((sc,term),mut class)in bank{
+        // A meaningful discriminative prototype needs both observations and
+        // counterexamples. Retain one-sided support, but do not infer absence.
+        let positive=if normalize(&mut class.positive){json!(class.positive)}else{Value::Null};
+        let negative=if normalize(&mut class.negative){json!(class.negative)}else{Value::Null};
+        models.push(json!({"scope":sc,"term":term,"positive":positive,"negative":negative,
+            "positiveSources":class.pos,"negativeSources":class.neg}));
+    }
+    Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimension,
+        "concepts":models,"calibrated":false,"canonicalWrite":false}))
+}
+fn similarity(a:&[f64],v:&Value)->Result<Option<f64>>{
+    if v.is_null(){return Ok(None);}
+    let mut v=vector(v)?;if a.len()!=v.len()||!normalize(&mut v){return Err("E_SHAPE: concept prototype extent".into());}
+    Ok(Some(a.iter().zip(v).map(|(x,y)|x*y).sum::<f64>().clamp(-1.0,1.0)))
+}
+pub(super) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let edition=sha(&q["edition"])?;let sc=scope(&q["scope"])?;let source=sha(&q["source"])?;
+    let model=&q["model"];
+    if model["schema"]!="asterion.e08-concept-retrieval/1"||model["edition"]!=edition||model["calibrated"]!=false||
+        model["canonicalWrite"]!=false{return Err("E_STALE: exact E08 feature producer required".into());}
+    let mut x=vector(&q["embedding"])?;
+    if !normalize(&mut x){return Ok(json!([]));}
+    if model["dimensions"]!=json!(x.len()) {return Ok(json!([]));}
+    let mut proposals=Vec::new();
+    for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
+        b.charge(x.len() as u64,c)?;
+        if row["scope"]!=sc{continue;}
+        let sources=|k:&str|row[k].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)));
+        // A familiar exact original does not constitute generalization.
+        if sources("positiveSources")||sources("negativeSources"){continue;}
+        let p=similarity(&x,&row["positive"])?;
+        let n=similarity(&x,&row["negative"])?;
+        if let (Some(p),Some(n))=(p,n){
+            if p>n{proposals.push(json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
+                "margin":p-n,"status":"learned-concept-proposal","calibrated":false}));}
+        }
+    }
+    proposals.sort_by(|a,b|b["margin"].as_f64().unwrap_or(0.0).total_cmp(&a["margin"].as_f64().unwrap_or(0.0)));
+    Ok(json!(proposals))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn new_concept_recognizes_unseen_embedding_and_does_not_cross_scope(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let edition="1".repeat(64);let source="2".repeat(64);
+        let model=fit(&json!({"edition":edition,"examples":[
+            {"term":"SA9999","scope":"subject","source":source,"positive":true,"embedding":[1.,0.,0.]},
+            {"term":"SA9999","scope":"subject","source":"3".repeat(64),"positive":false,"embedding":[0.,1.,0.]}
+        ]}),&mut b,&c).unwrap();
+        let mut q=json!({"model":model,"edition":edition,"scope":"subject","source":"4".repeat(64),"embedding":[0.9,0.1,0.1]});
+        assert_eq!(predict(&q,&mut b,&c).unwrap()[0]["term"],"SA9999");
+        q["embedding"]=json!([0.1,0.9,0.]);assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
+        q["embedding"]=json!([1.,0.,0.]);q["scope"]=json!("image");assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
+        q["scope"]=json!("subject");q["source"]=json!(source);assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
+    }
+    #[test]fn embedding_projection_has_no_cross_subject_feature(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,10000);
+        let f=json!({"shape":[1,2,2],"values":[2.,0.,0.,7.]});
+        assert_eq!(project(&f,&json!([1]),&mut b,&c).unwrap(),Some(vec![0.,1.]));
+        assert!(project(&f,&json!([0,0]),&mut b,&c).is_err());
+    }
+}

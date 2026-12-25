@@ -15,6 +15,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_action_forms.rs"]mod action_forms;
 #[path="native_structural_correction.rs"]mod structural_correction;
 #[path="native_recognition_correction.rs"]mod recognition_correction;
+#[path="native_recognition_concepts.rs"]mod recognition_concepts;
 #[path="native_identification_route.rs"]mod identification_route;
 #[path="native_identification_sequence.rs"]mod identification_sequence;
 #[path="native_animation_interface.rs"]mod animation_interface;
@@ -1573,6 +1574,21 @@ impl NativeSession {
                 }
                 crate::knowledge_appearance::regional_comparison(&q,&mut b)
             }
+            "nativeRecognitionConcepts"=>{
+                if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+                    self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||q["expected"]!=self.source.revision(){
+                    return Err("E_PERMISSION: current signed E08 concept evidence scope required".into());
+                }
+                let mut numerical=crate::owned_inference::Budget::new(b.limits.memory_bytes.min(self.available_memory()?),b.limits.work.saturating_sub(b.work));
+                let result=match q["mode"].as_str(){
+                    Some("project")=>json!({"embedding":recognition_concepts::project(&q["features"],&q["regions"],&mut numerical,&cancel)?}),
+                    Some("fit")=>recognition_concepts::fit(&q,&mut numerical,&cancel)?,
+                    Some("predict")=>recognition_concepts::predict(&q,&mut numerical,&cancel)?,
+                    _=>return Err("E_TYPE: E08 concept evidence operation".into()),
+                };
+                b.charge(numerical.work,0)?;
+                b.output(&result)?;Ok(result)
+            },
             "nativeRasterSurvey"=>self.raster_survey(&q,&mut b),
             "nexusSignedTask"=>self.nexus_signed_task(&q,&mut b),
             "nexusRunSignedGeometry"=>self.run_nexus_signed_geometry(&q,&mut b,cancel.clone()),

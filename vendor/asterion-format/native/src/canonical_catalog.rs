@@ -1301,7 +1301,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
-    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"character-source")){
+    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source")){
         reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
     }
     let objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};let hash=objects.get(&store,&root.key())?.ok_or("E_INTEGRITY: canonical K07 profile")?;
@@ -1395,6 +1395,69 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     cursor=page.next;if cursor.is_none(){break;}
                 }
             },
+            "recognition-shortlist"=>{
+                if code!="CH"{return Err("E_SCOPE: recognition shortlist addresses Character identities".into());}
+                let terms=q["terms"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual active observed terms")?;
+                let limit=q["limit"].as_u64().filter(|n|(1..=MAX_PAGE as u64).contains(n)).ok_or("E_LIMIT: shortlist page")? as usize;
+                // Each *family*, not each synonym or repeated term, contributes
+                // only once. This score is a retrieval priority, not a posterior.
+                let mut families=BTreeMap::<String,BTreeSet<String>>::new();
+                for term in terms{
+                    let term=term.as_str().ok_or("E_TYPE: canonical observation term")?;
+                    let family=recognition_term(taxonomy,term)?;
+                    if !families.entry(family.to_owned()).or_default().insert(term.to_owned()){
+                        return Err("E_TYPE: duplicate observation term".into());
+                    }
+                }
+                let mut counts=BTreeMap::<String,BTreeSet<String>>::new();
+                for(family,terms)in &families{
+                    for term in terms{
+                        let mut start=key(family,term);start.push(0);
+                        let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL: recognition posting range")?=1;
+                        let mut cursor=None;
+                        loop{
+                            if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED".into());}
+                            let page=catalog.incoming.range(&store,&start,Some(&end),cursor.as_ref(),MAX_PAGE,maximum,cancel)?;
+                            for(_,posting)in page.entries{
+                                let posting=raw_json(&store,posting)?;
+                                if posting["role"]!=format!("$attribute:{family}"){continue;}
+                                let reference:Reference=serde_json::from_value(posting["source"].clone())?;
+                                if reference.canonical_namespace!="CH"{return Err("E_INTEGRITY: non-Character shortlist posting".into());}
+                                let(_,row)=catalog.entry(&store,&reference)?.ok_or("E_INTEGRITY: unbound Character shortlist posting")?;
+                                let p=&row["payload"];let attr=&p["attributes"][family];
+                                if !active(&row)||p["associationStatus"]=="conflicted"||attr["status"]!="known"||
+                                    attr["evidence"].as_array().is_none_or(Vec::is_empty){continue;}
+                                if !attr["values"].as_array().is_some_and(|values|values.iter().any(|value|value==term)){
+                                    return Err("E_INTEGRITY: shortlist posting disagrees with signed attributes".into());
+                                }
+                                let id=reference.canonical_id;
+                                if !counts.contains_key(&id){
+                                    held.set(held.get().checked_add((id.len()+256) as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: shortlist identities")?);
+                                }
+                                if counts.entry(id).or_default().insert(family.clone()){
+                                    held.set(held.get().checked_add((family.len()+128) as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: shortlist observation families")?);
+                                }
+                            }
+                            cursor=page.next;if cursor.is_none(){break;}
+                        }
+                    }
+                }
+                let mut ranked=counts.into_iter().map(|(id,matched)|(matched.len(),id)).collect::<Vec<_>>();
+                ranked.sort_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
+                let plan=operative::digest("k07-recognition-shortlist/v1",&json!({"revision":revision,"families":families,"lease":lease.fingerprint()?}))?;
+                let offset=q.get("cursor").filter(|c|!c.is_null()).map(|c|->Result<usize>{
+                    if c["revision"]!=revision||c["query"]!=plan{return Err("E_STALE: shortlist continuation".into());}
+                    let after=operative::field(c,"after")?;
+                    ranked.iter().position(|(_,id)|id==after).map(|p|p+1).ok_or_else(||"E_SCOPE: shortlist continuation left ranked candidates".into())
+                }).transpose()?.unwrap_or(0);
+                let mut last=None;
+                for(_,id)in ranked.iter().skip(offset).take(limit){
+                    let(hash,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id.clone()})?.ok_or("E_INTEGRITY: shortlist winner lost canonical identity")?;
+                    push(hash,row)?;last=Some(id.clone());
+                }
+                count=ranked.len() as u64;
+                if offset.saturating_add(limit)<ranked.len(){next=json!({"revision":revision,"query":plan,"after":last.ok_or("E_INTEGRITY: shortlist cursor")?});}
+            },
             "recognition-postings"=>{
                 if code!="CH"{return Err("E_SCOPE: recognition postings address canonical Character identities".into());}
                 let term=operative::field(q,"term")?;let family=recognition_term(taxonomy,term)?;
@@ -1420,7 +1483,10 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     if identity.canonical_namespace!="CH"{return Err("E_INTEGRITY: recognition posting has a non-Character owner".into());}
                     let(hash,row)=catalog.entry(&store,&identity)?.ok_or("E_INTEGRITY: unbound Character posting")?;
                     let p=&row["payload"];let attribute=&p["attributes"][family];
-                    if !active(&row)||p["associationStatus"]!="associated"||p["character"].is_null()||attribute["status"]!="known"{continue;}
+                    // K07 owns these evidence-backed attributes independently of a K01
+                    // association. A disputed link still cannot supply recognition evidence.
+                    if !active(&row)||p["associationStatus"]=="conflicted"||attribute["status"]!="known"||
+                        attribute["evidence"].as_array().is_none_or(Vec::is_empty){continue;}
                     if !attribute["values"].as_array().is_some_and(|values|values.iter().any(|value|value==term)){
                         return Err("E_INTEGRITY: Character posting disagrees with the signed candidate".into());
                     }
@@ -1456,8 +1522,10 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     drop(store);
     let mut result=json!({"namespace":namespace.to_string(),"revision":revision,"state":state,"entries":entries,"next":next,"complete":next.is_null(),
         "count":count,"canonicalAuthority":"pinned-signed-K07","ownerWrite":false});
-    if mode=="recognition-postings"{
-        result["scope"]=json!("positive-character-support-only");result["count"]=json!(result["entries"].as_array().map_or(0,Vec::len));
+    if mode=="recognition-postings"||mode=="recognition-shortlist"{
+        result["scope"]=json!("positive-character-support-only");
+        if mode=="recognition-postings"{result["count"]=json!(result["entries"].as_array().map_or(0,Vec::len));}
+        else {result["ranking"]=json!("distinct-matching-canonical-families-descending");result["posterior"]=json!(false);result["exclusionAuthority"]=json!(false);}
         result["missingKnowledgeDoesNotEliminate"]=json!(true);result["requiresCharacterGraphComparison"]=json!(true);
     }
     budget.output(&result)?;Ok(result)

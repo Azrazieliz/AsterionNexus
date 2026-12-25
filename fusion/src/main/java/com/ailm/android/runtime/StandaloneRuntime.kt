@@ -1415,9 +1415,13 @@ object StandaloneRuntime {
         var wakeFiling = false
         val changed = automationRuns.inspect {
             database.writableDatabase.transaction(exclusive = false) {
-                if (currentOwnerReviewSource(this, ticket) == null) return@transaction false
-                if (aiWorkflowCoordinator.correctImageTag(ticket.imageId, tag, include, subjectIndex) == null)
-                    return@transaction false
+                val source=currentOwnerReviewSource(this,ticket) ?: return@transaction false
+                val target=aiWorkflowCoordinator.correctImageTag(ticket.imageId,tag,include,subjectIndex)
+                    ?: return@transaction false
+                val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
+                val revision=ReviewProcessing.revision(ticket.imageId,source)
+                if(selected!=null&&revision!=null)CoreOwnerArtworkEvidence.teachConcept(
+                    this,ticket.imageId,revision,selected.ref,tag,include,target.scope,target.subjectIndex)
                 // Keep the new public deferred filing action: the last
                 // required correction can unblock an exact retained decision.
                 if (readyOwnerRoute(ticket.imageId) != null) {
@@ -1503,6 +1507,19 @@ object StandaloneRuntime {
                 if (workflow["accepted"] != true) return@transaction null
                 val decision = ReviewedArtworkRoute.approved(ticket.analysisKey, workflow,
                     resolutionStore.correctedSubjectIdentities(ticket.imageId))
+                // Explicit identity corrections are training evidence, not
+                // merely a file move. The native region join is only made
+                // when the original has one unambiguous resolved subject.
+                val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
+                val revision=ReviewProcessing.revision(ticket.imageId,source)
+                val subjects=workflow["resolved_characters"] as? List<*>
+                if(selected!=null&&revision!=null&&subjects?.size==1){
+                    val subject=subjects.single() as? Map<*,*>
+                    val identity=subject?.get("character_id") as? String
+                    val index=(subject?.get("subject_index") as? Number)?.toInt()
+                    if(identity!=null&&identity.matches(Regex("CH[0-9]+"))&&index==0)
+                        CoreOwnerArtworkEvidence.teachConcept(this,ticket.imageId,revision,selected.ref,identity,true,"character_observed",index)
+                }
                 val prior = JSONObject(row["correction"] as? Map<*, *> ?: emptyMap<Any, Any>())
                 prior.remove("reviewed_route")
                 if (decision != null) prior.put("reviewed_route", decision.encode())
@@ -3910,7 +3927,8 @@ object StandaloneRuntime {
                 } ?: interruptedAutomationResult()
             }
             if (generation != null) updateAutomationStage("Analysing exact original #$imageId with Asterion Analysis",generation)
-            val output = port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime),signal,::current)
+            val concepts=if(port.usesNativeRecognition(ref))CoreOwnerArtworkEvidence.conceptExamples(database.readableDatabase,ref) else null
+            val output = port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime,concepts),signal,::current)
             current()
             // The retained decision was taken on this exact prior observation.
             // A fresh abstention cannot dispatch that decision. Cloud I/O is

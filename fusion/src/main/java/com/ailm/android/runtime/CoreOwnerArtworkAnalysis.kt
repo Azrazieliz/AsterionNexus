@@ -17,7 +17,8 @@ interface CoreOwnerArtworkAnalysis {
         data object Held : Selection
         data class Selected(val ref: Ref) : Selection
     }
-    data class Original(val file: File, val sha: String, val bytes: Long, val mime: String)
+    data class Original(val file: File, val sha: String, val bytes: Long, val mime: String,
+                        val reviewedConceptExamples: String? = null)
     data class Tag(val id: String, val confidence: Double)
     data class KnowledgePin(val namespace:String,val revision:String,val sha:String)
     data class RecognizedSubject(val identity:String,val name:String,val seriesCode:String,val seriesName:String,
