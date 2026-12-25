@@ -47,11 +47,56 @@ def install_native_tests():
         wrong=deepcopy(inputs);wrong["evidence"].append(deepcopy(row))
         with self.assertRaises(Fault):self.invoke(program,wrong,ordinary_contract("fixture","direct-source-custody",list(inputs),["kept","resource"]))
 
+    def test_signed_native_resource_reopens_original(self):
+        from asterion.knowledge_providers import Assembly
+        from asterion.owned.contracts import Budget
+        from asterion.owned.creator import WorkItem
+        from asterion.owned.package import construct_digest
+        from hashlib import sha256
+        from tests.test_native_knowledge_reconstruction import native_fixture_budget
+        import uuid
+        original=b"neutral reference bytes"
+        blobs=[original[:7],original[7:]]
+        sha=sha256(original).hexdigest()
+        pages=[{"chunk":construct_digest(6,part),"kind":6,"bytes":len(part)} for part in blobs]
+        source={"root":sha,"sha256":sha,"mime":"application/octet-stream","bytes":len(original),
+            "provenance":{"kind":"authored-fixture"},
+            "native":{"referenceCustody":{"schema":"asterion.creator-reference-custody/1","sha256":sha,
+                "size":len(original),"mime":"application/octet-stream","title":"Fixture","chunks":pages}}}
+        answer=self.invoke(Program(R(kept=Call("closure.direct-references")),direct_reference_custody_functions()),
+            {"objective":{"namespace":self.namespace},"evidence":[source]},
+            ordinary_contract("fixture","direct-source-custody",["objective","evidence"],["kept"]))["kept"][0]
+        item=WorkItem("authored-reference-readback","K07","original",None,(),self.namespace,"authored-readback",("native-custody-fixture",),
+            {"export_policy":{},"maximum_input_bytes":64<<20},7)
+        assembly=Assembly(item,Budget(1<<30,10_000_000_000,1<<30),self.namespace)
+        profile=assembly.object("asterion.profile","asterion:profile",{"content":{},"data":{"taxonomy":{"families":{},"terms":{},"candidates":{}},
+            "referenceCustody":[{"source":sha,"resource":answer["resource"],"reference":answer["reference"],"independentlyAccepted":False}]},"operations":{}})
+        native=assembly.finish()
+        for row in answer["records"]:native["records"]["objects"][row["id"]]=row
+        for part,page in zip(blobs,pages):
+            native["chunks"].append({"kind":6,"bytes":list(part),"expectedDigest":page["chunk"],"expectedSha256":sha256(part).hexdigest()})
+            native["ownedRoots"].append(page["chunk"])
+        exports={"asterion.profile":{"object":profile,"contract":ordinary_contract("fixture","reference-profile",[],["native"]),
+            "policy":{},"closureRoots":[{"table":"objects","id":identity} for identity in (profile,answer["resource"],answer["reference"])]}}
+        path=self.root/(str(uuid.uuid4())+".asterion")
+        self.library.construct({"construct":True,"edit":True,"budget":native_fixture_budget(),"path":str(path),
+            "namespace":self.namespace,"profile":"K07","signingKeyFile":str(self.key),"trustedKeys":self.trust,
+            "records":native["records"],"chunks":native["chunks"],"exports":exports,"ownedRoots":native["ownedRoots"],
+            "evidenceRoots":[page["chunk"] for page in pages],"validationReceipts":[]})
+        with self.library.open(path,trustedKeys=self.trust,compute=False,budget=native_fixture_budget()) as session:
+            revision=session.request({"method":"capabilities"})["revision"]
+            info=session.request({"method":"nativeQuery","operation":"resourceInfo","id":answer["resource"],"revision":revision})["info"]
+            self.assertEqual(info["sha256"],sha)
+            self.assertEqual(info["chunks"],pages)
+            raw=session.request({"method":"nativeResourceRead","id":answer["resource"],"revision":revision,"start":0,"end":len(original)})
+            self.assertEqual(bytes(raw["bytes"]),original)
+
     # Do not import every unrelated native reconstruction test into this module.
     class NativeDirectReferenceCustody(unittest.TestCase):
         setUp=NativeKnowledgeReconstruction.setUp
         invoke=NativeKnowledgeReconstruction.invoke
         test_exact_custody_and_rejected_mismatches=test_direct_reference_custody
+        test_original_bytes_reopen=test_signed_native_resource_reopens_original
 
     return NativeDirectReferenceCustody
 

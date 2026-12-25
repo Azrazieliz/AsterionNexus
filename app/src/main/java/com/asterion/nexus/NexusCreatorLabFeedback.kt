@@ -6,6 +6,7 @@ import android.util.AtomicFile
 import androidx.work.*
 import org.json.JSONObject
 import org.json.JSONArray
+import kotlinx.serialization.json.*
 import java.io.File
 
 /** The File Creator's future test-driven curriculum. A rated file is a
@@ -18,6 +19,51 @@ internal object NexusCreatorLabFeedback {
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))
     }
     private fun record(c:Context,sha:String)=AtomicFile(File(root(c),"$sha.signed").also{require(p.sha.matches(sha)&&it.canonicalFile==it)})
+    private fun construction(c:Context,sha:String)=AtomicFile(File(root(c),"$sha.construction.signed").also{
+        require(p.sha.matches(sha)&&it.canonicalFile==it)
+    })
+
+    /** Retain the actual typed construction proposal, not just its section
+     * names. It is an output-structure example only: a signed closure does
+     * not establish factual truth or artistic quality. The owner's rating
+     * remains a preference used when choosing examples. */
+    fun retainConstruction(c:Context,row:JSONObject,candidate:JsonObject,s:CancellationSignal){
+        if(candidate["portableClosure"]?.jsonPrimitive?.booleanOrNull!=true)return
+        val proof=candidate["construction"]?.jsonObject?:return
+        val proposal=proof["proposal"]?.jsonObject?:return
+        val exact=proposal.toString()
+        val raw=p.utf8(exact)
+        // The existing signed local lesson container has a real 9 MiB read
+        // limit; this is a structural continuation sample, not the file size.
+        if(raw.size !in 32..4_194_304)return
+        require(candidate.getValue("namespace").jsonPrimitive.content==row.getString("namespace")&&
+            candidate.getValue("derivative").jsonPrimitive.content==row.getString("profile")&&
+            proof.getValue("sourceRevision").jsonPrimitive.content==row.getString("producerRevision")&&
+            proposal.getValue("derivative").jsonPrimitive.content==row.getString("profile"))
+        require(p.sha.matches(row.getString("creationResultSha256")))
+        s.throwIfCanceled()
+        val body=JSONObject().put("schema","nexus.creator-complete-proposal-example/1")
+            .put("namespace",row.getString("namespace")).put("revision",row.getString("revision"))
+            .put("fileSha256",row.getString("sha256")).put("manifestChunk",row.getString("manifestChunk"))
+            .put("profile",row.getString("profile")).put("sourceRevision",row.getString("producerRevision"))
+            .put("creationResultSha256",row.getString("creationResultSha256"))
+            .put("proposalSha256",NexusCreatorIntake.hash(raw)).put("proposal",exact)
+            .put("semanticAssertionTruthVerified",false).put("productionQualityAccepted",false)
+        NexusPhoneReview.save(construction(c,row.getString("sha256")),body)
+    }
+    private fun retainedConstruction(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?{
+        val value=NexusPhoneReview.load(construction(c,pin.sha))?:return null
+        val row=NexusKnowledgeFiles.metadata(c,pin)
+        require(value.getString("schema")=="nexus.creator-complete-proposal-example/1"&&
+            value.getString("fileSha256")==pin.sha&&value.getString("revision")==pin.revision&&
+            value.getString("namespace")==pin.namespace&&value.getString("profile")==pin.profile&&
+            value.getString("manifestChunk")==row.getString("manifestChunk")&&
+            value.getString("creationResultSha256")==row.getString("creationResultSha256")&&
+            value.getString("sourceRevision")==row.getString("producerRevision")&&
+            NexusCreatorIntake.hash(p.utf8(value.getString("proposal")))==value.getString("proposalSha256"))
+        return value
+    }
+
     fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding){
         if(pin.kind!="knowledge"||pin.profile=="K07")return
         val work=OneTimeWorkRequestBuilder<NexusCreatorLabFeedbackWorker>().setInputData(workDataOf("namespace" to pin.namespace,"sha" to pin.sha))
@@ -83,14 +129,15 @@ internal object NexusCreatorLabFeedback {
         }
         s.throwIfCanceled();NexusPhoneReview.save(record(c,pin.sha),measured);return measured
     }
-    fun testedConstructions(c:Context,s:CancellationSignal,maximum:Int):List<JSONObject>{
+    fun testedConstructions(c:Context,s:CancellationSignal,maximum:Int,learned:Set<String> = emptySet()):List<JSONObject>{
         require(maximum>0)
         // Rank exact independent constructions from the current store;
         // unrated verified outputs remain eligible. No owner rating is a
         // target or factual label. A damaged revision does not block others.
         return NexusKnowledgeFiles.entries(c,s).asSequence().filter{it.optString("profile") in setOf("K01","K02","K03","K04","K05","K06")}
             .map{row->val pin=NexusKnowledgeFiles.binding(row);pin to NexusKnowledgeRatings.get(c,pin)}
-            .sortedWith(compareByDescending<Pair<NexusPrivateReviewSource.Binding,Int>>{it.second}.thenBy{it.first.sha})
+            .sortedWith(compareBy<Pair<NexusPrivateReviewSource.Binding,Int>>{it.first.sha in learned}
+                .thenByDescending{it.second}.thenBy{it.first.sha})
             .mapNotNull{(pin,rating)->
                 s.throwIfCanceled()
                 val test=try{verify(c,pin,s)}catch(stop:android.os.OperationCanceledException){throw stop}
@@ -100,6 +147,8 @@ internal object NexusCreatorLabFeedback {
                 test.optJSONObject("testedRuleStructure")?.let{output.put("writtenRules",it)}
                 JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha)
                     .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",rating)
+                    .apply{runCatching{retainedConstruction(c,pin)}.getOrNull()?.let{full->put("fullProposal",full.getString("proposal"))
+                        .put("proposalSha256",full.getString("proposalSha256"))}}
             }.distinctBy{it.getString("namespace")}.take(maximum).toList()
     }
     fun ranked(c:Context,s:CancellationSignal):List<JSONObject>{

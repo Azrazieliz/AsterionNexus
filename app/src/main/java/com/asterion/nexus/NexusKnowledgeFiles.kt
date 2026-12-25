@@ -953,7 +953,7 @@ internal object NexusKnowledgeFiles {
             when(profile){
                 "K01"->{
                     val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity")
-                    require(identity.getString("canonicalForm")==referenceSources.title){"The constructed Character identity differs from the selected identity"}
+                    require(identity.getString("canonicalForm")==referenceSources.identity){"The constructed Character identity differs from the selected identity"}
                 }
                 "K04"->require(listOf("style.apply","style.construct-passes","style.study").all{exports.has(it)})
                 "K05"->require(listOf("artist.compose","artist.develop","artist.articulate","artist.audition","artist.voice").all{exports.has(it)})
@@ -1132,6 +1132,8 @@ internal object NexusKnowledgeFiles {
                             }
                         }
                     }
+                    if(!independent&&candidate.optBoolean("portableClosure"))
+                        row.put("creationResultSha256",p.digest(receipt))
                     signedCreator?.let{row.put("signedCreator",it.task.receipt())}
                     writtenSource?.let{row.put("title",it.name).put("writtenSourceSha256",it.sha)
                         .put("authoredWrittenMethodology",true)}
@@ -1157,8 +1159,9 @@ internal object NexusKnowledgeFiles {
                     }else if(profile=="K01"){
                         val payload=actual.getJSONObject("payload")
                         val name=payload.optJSONObject("data")?.optJSONObject("character")?.optJSONObject("identity")?.optString("canonicalForm")
-                        if(!name.isNullOrBlank())row.put("title",name).put("vocalEvidence",
+                        if(!name.isNullOrBlank())row.put("title",referenceSources?.title?:name).put("vocalEvidence",
                             (payload.optJSONObject("content")?.optJSONArray("character.voice.samples")?.length()?:0)>=2&&deps.length()==0)
+                        if(referenceSources!=null)row.put("canonicalIdentity",name)
                     }
                     if(parents!=null&&!extension){
                         val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
@@ -1213,7 +1216,13 @@ internal object NexusKnowledgeFiles {
                     if(signedCreator==null)retainExact()
                     else signedCreator.commit(c,producer,delivery.project,signal,::retainExact)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
-                    if(!independent&&producer.profile=="E09")runCatching{NexusCreatorLabFeedback.enqueue(c,binding(row))}
+                    if(!independent&&producer.profile=="E09"){
+                        // Teach from the exact complete proposal only after its
+                        // independent file was signed, reopened and retained.
+                        // A failed feedback write cannot undo a verified creation.
+                        runCatching{NexusCreatorLabFeedback.retainConstruction(c,row,literal,signal)}
+                        runCatching{NexusCreatorLabFeedback.enqueue(c,binding(row))}
+                    }
                     row.put("selected",old==null||advanceIndependent)
                     if(advanceIndependent&&profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
                     if(comparison!=null)row.put("comparison",comparison)

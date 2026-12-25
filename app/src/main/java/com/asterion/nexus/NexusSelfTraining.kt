@@ -182,8 +182,9 @@ internal object NexusSelfTraining {
                 else "Full Creator candidate retained; independent exercises did not improve, so no replacement was selected.",s)
             return false
         }
-        val population=row.optJSONObject("population")?:NexusCreatorStructureLab.population(c,s).also{
-            row.put("population",it);record(c,row,"preparing","Retained independent syntax exercises and tested Knowledge outputs.",s)
+        val learned=row.optJSONObject("parent")?.optJSONArray("learned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
+        val population=row.optJSONObject("population")?:NexusCreatorStructureLab.population(c,s,learned).also{
+            row.put("population",it);record(c,row,"preparing","Retained independent syntax exercises and verified full Knowledge proposals when available.",s)
         }
         val training=population.getJSONArray("construction");val evaluation=population.getJSONArray("sealed")
         fun roots(bank:JSONArray,key:String)=(0 until bank.length()).map{bank.getJSONObject(it).getString(key)}
@@ -237,7 +238,8 @@ internal object NexusSelfTraining {
         if(improved){
             val terminal=NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.creatorStructureTerminal(c,id,s)}
             live();NexusPhoneReview.save(accepted(c,profile),JSONObject().put("lab",id).put("job",id)
-                .put("comparison",p.digest(tested)).put("population",binding).put("parentPin",terminal))
+                .put("comparison",p.digest(tested)).put("population",binding).put("parentPin",terminal)
+                .put("learned",JSONArray((learned+(0 until training.length()).mapNotNull{training.getJSONObject(it).optString("fileSha256").takeIf(p.sha::matches)}).sorted())))
         }
         row.put("structureCompleted",true)
         record(c,row,"learning",if(improved)"Structural continuation improved independently. Starting full Creator acquisition."

@@ -22,7 +22,7 @@ internal object NexusDirectReferenceCreator {
     private val p=NexusCorpusProtocol
     private const val PAGE=1 shl 20
     data class Source(val file:File,val name:String,val sha:String,val mime:String,val bytes:Long,
-                      val observation:JSONObject,val pages:List<JSONObject>,val provenance:String="owner-selected-original")
+                      val observation:JSONObject,val pages:List<JSONObject>,val provenance:String="owner-selected-original",val publicProof:JSONObject?=null)
     class Sources internal constructor(val title:String,val profile:String,val series:String?,val identity:String?,
                                       val evidence:List<Source>,val written:List<JSONObject>){
         val roots get()=evidence.flatMap{source->source.pages.map{it.getString("expectedDigest")}}
@@ -191,7 +191,7 @@ internal object NexusDirectReferenceCreator {
 
     private fun acquirePublic(c:Context,picture:NexusK07Wikidata.ImageSource,dir:File,ordinal:Int,maximum:Long,signal:CancellationSignal):Source{
         require(picture.size in 1..maximum&&picture.size<=NexusPhoneBudget.spendable(dir))
-        val stage=File(dir,"public-"+ordinal).canonicalFile;require(stage.parentFile==dir)
+        val stage=File(dir,"public-"+ordinal+"-"+p.digest(picture.url).take(16)).canonicalFile;require(stage.parentFile==dir)
         val url=java.net.URL(picture.url)
         require(url.protocol=="https"&&url.host=="upload.wikimedia.org"&&url.path.startsWith("/wikipedia/commons/")&&url.userInfo==null)
         val connection=url.openConnection() as java.net.HttpURLConnection
@@ -220,7 +220,8 @@ internal object NexusDirectReferenceCreator {
         }finally{signal.setOnCancelListener(null);connection.disconnect()}
         val sha=p.hex(full.digest())
         return Source(stage,picture.title,sha,picture.mime,count,
-            NexusVisualKnowledge.sample(stage,sha,signal,true,false,null,null,c),pages,"wikimedia-commons-attributed-original")
+            NexusVisualKnowledge.sample(stage,sha,signal,true,false,null,null,c),pages,"wikimedia-commons-attributed-original",
+            JSONObject().put("url",picture.url).put("title",picture.title).put("metadataSha256",picture.metadata.sha))
     }
 
     fun run(c:Context,profile:String,title:String,brief:String,series:String?,identity:String?,
@@ -254,9 +255,12 @@ internal object NexusDirectReferenceCreator {
                         val claims=NexusK07Wikidata.characterSources(c,public,locale,signal)
                         publicEvidence.addAll(claims)
                         for(picture in NexusK07Wikidata.characterImages(c,public,claims.last(),signal)){
-                            if(refs.isNotEmpty())continue // explicit owner references remain the intended visual set
-                            publicEvidence.add(picture.metadata)
-                            refs.add(acquirePublic(c,picture,lease.directory,refs.size,remaining,signal).also{remaining-=it.bytes})
+                            if(originals.isNotEmpty())continue // explicit owner references remain the intended visual set
+                            try{
+                                refs.add(acquirePublic(c,picture,lease.directory,refs.size,remaining,signal).also{remaining-=it.bytes})
+                                publicEvidence.add(picture.metadata)
+                            }catch(stop:android.os.OperationCanceledException){throw stop}
+                            catch(_:Exception){signal.throwIfCanceled()}
                         }
                     }catch(stop:android.os.OperationCanceledException){throw stop}
                     catch(failure:Exception){signal.throwIfCanceled();if(refs.isEmpty())throw failure}
@@ -279,14 +283,18 @@ internal object NexusDirectReferenceCreator {
                 val author=p.utf8(sourceText)
                 evidence.put(row(NexusCreatorIntake.hash(author),author.size.toLong(),"text/plain","owner-authored-reference-brief",
                     JSONObject().put("modality","text").put("observations",JSONArray().put(JSONObject().put("selection",JSONObject().put("text",sourceText))))))
-                for(ref in uniqueRefs)evidence.put(row(ref.sha,ref.bytes,ref.mime,ref.provenance,
+                for(ref in uniqueRefs){
+                    val original=row(ref.sha,ref.bytes,ref.mime,ref.provenance,
                     JSONObject().put("epistemic","inferred-from-observed-source").put("perception",JSONObject()
                         .put("modality",if(profile=="K05")"audio" else "image").put("mode","verified-original-byte-projection"))
                         .put("referenceCustody",JSONObject().put("schema","asterion.creator-reference-custody/1")
                             .put("title",ref.name).put("sha256",ref.sha).put("mime",ref.mime).put("size",ref.bytes)
                             .put("chunks",JSONArray(ref.pages.map{page->JSONObject().put("chunk",page.getString("expectedDigest"))
                                 .put("kind",6).put("bytes",page.getLong("length"))})))
-                        .put("observations",JSONArray().put(ref.observation))))
+                        .put("observations",JSONArray().put(ref.observation)))
+                    ref.publicProof?.let{original.getJSONObject("provenance").put("publicSource",it)}
+                    evidence.put(original)
+                }
                 for(source in publicEvidence.distinctBy{it.sha}){
                     val raw=checkNotNull(source.raw);require(NexusCreatorIntake.hash(raw)==source.sha)
                     require(raw.size.toLong()<=remaining);remaining-=raw.size
@@ -297,7 +305,7 @@ internal object NexusDirectReferenceCreator {
                 val goals=JSONObject().put("referenceConstruction",true).put("referenceRoots",JSONArray(uniqueRefs.map{it.sha}))
                     .put("selectedIdentity",identity?:title).put("artistVoiceRequired",profile=="K05")
                 if(series!=null)goals.put("series",series)
-                val objective=JSONObject().put("namespace",target).put("identity",title)
+                val objective=JSONObject().put("namespace",target).put("identity",if(profile=="K01")checkNotNull(identity) else title)
                     .put("profile_contract",NexusDirectWrittenCreator.contract(profile)).put("goals",goals)
                     .put("export_policy",JSONObject().put("scope","private").put("publication",false)).put("constraints",JSONObject())
                 val inputs=JSONObject().put("evidence",evidence).put("objective",objective).put("seed",seed).put("revision",pin.revision)

@@ -148,3 +148,30 @@ classes: exact source/resource binding, rejected extent substitution,
 and retained staged roots without manufactured inline original bytes.
 The provider generation regression also passed. No native runtime
 assertion is claimed from those source/JVM tests.
+
+## Runtime and actual output-learning continuation after f98bfe66
+
+- A real host native shared library was built successfully in 6m 54s,
+  using low-debug, split code generation rather than retrying the
+  memory-killed monolithic native unit-test executable. Both native
+  reference tests ran against that library: exact source custody and
+  rejection of inconsistent or duplicate descriptors; actual signed
+  resource materialization followed by native byte-for-byte reopening.
+  Provider reproducibility also passed.
+- Direct K01 now binds the chosen exact canonical source identifier
+  separately from the display name and retains its exact series
+  selection. Public reference provenance carries the attributed file
+  URL and metadata digest, rather than only a generic acquisition label.
+- For actual independently reopened complete Creator outputs, retain
+  the exact full typed native proposal as an authenticated internal
+  output teaching example; prefer it to section-name summaries during
+  structure continuation. Previously learned exact file revisions are
+  deprioritized in the next population; ratings still order preference
+  without becoming factual truth. Existing signed proof and sealed
+  independent structural exercises are preserved. This does not yet
+  transfer structure-component weights into the full constructor.
+- The five changed Android Kotlin source files were compiled against the
+  actual successfully compiled application and dependency classes with
+  the matching Compose compiler. Six JVM tests passed (three complete
+  proposal/feedback tests and the three source-custody tests). This was a
+  targeted source qualification, not a second APK build.

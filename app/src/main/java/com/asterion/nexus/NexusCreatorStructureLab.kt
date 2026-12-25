@@ -28,16 +28,21 @@ internal object NexusCreatorStructureLab {
         )
         return entries.mapIndexed{i,text->sample("authored-"+(if(sealed)"sealed" else "construction")+"-$i",text,"independent-structural-exercise")}
     }
-    fun population(c:Context,s:CancellationSignal):JSONObject{
+    internal fun testedSample(item:JSONObject):JSONObject?{
+        val full=item.optString("fullProposal").takeIf{it.isNotBlank()}
+        val structure=full?:item.getJSONObject("structure").toString()
+        if(p.utf8(structure).size !in 32..4_194_304)return null
+        if(full!=null)require(NexusCreatorIntake.hash(p.utf8(full))==item.getString("proposalSha256"))
+        return sample(item.getString("namespace"),structure,if(full!=null)"reopened-complete-native-proposal" else "native-tested-output")
+            .put("fileSha256",item.getString("fileSha256")).put("revision",item.getString("revision"))
+            .put("observationSha256",item.getString("observationSha256")).put("ownerRating",item.getInt("ownerRating"))
+    }
+    fun population(c:Context,s:CancellationSignal,learned:Set<String> = emptySet()):JSONObject{
         val training=fixtures(false).toMutableList()
         val sealed=fixtures(true)
-        for(item in NexusCreatorLabFeedback.testedConstructions(c,s,NexusCreatorCurriculum.STEPS-training.size)){
+        for(item in NexusCreatorLabFeedback.testedConstructions(c,s,NexusCreatorCurriculum.STEPS-training.size,learned)){
             s.throwIfCanceled()
-            val structure=item.getJSONObject("structure").toString()
-            if(p.utf8(structure).size !in 32..4_194_304)continue
-            val row=sample(item.getString("namespace"),structure,"native-tested-output")
-                .put("fileSha256",item.getString("fileSha256")).put("revision",item.getString("revision"))
-                .put("observationSha256",item.getString("observationSha256")).put("ownerRating",item.getInt("ownerRating"))
+            val row=testedSample(item)?:continue
             if(training.none{it.getString("sha256")==row.getString("sha256")}&&sealed.none{it.getString("sha256")==row.getString("sha256")})training+=row
         }
         return JSONObject().put("schema","nexus.creator-structure-lab/1").put("construction",JSONArray(training))
