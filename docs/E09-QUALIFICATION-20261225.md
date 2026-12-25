@@ -215,3 +215,10 @@ multimodal evidence; verify complete K01–K06 production and actual
 device memory/work behavior. The output structure-continuation learner
 is not the full Creator's semantic constructor. No owner-library content
 was accessed for the host fixture and no APK/device operation occurred.
+
+Follow-up on that same signed synthetic E09 model: called the actual
+`creator/decode-full/K02` native operation with the new compact
+construction context (2,183 UTF-8 bytes). The decoder still returned
+`E_BUDGET: owned inference work`. The improved context predicate is
+verified, but the learned model did not return a complete candidate.
+Consequently E09 must not be reported as production complete.
