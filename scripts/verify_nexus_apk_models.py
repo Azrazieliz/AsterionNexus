@@ -48,7 +48,9 @@ NEXUS_GRAPHS = {
     RADIOMETRIC_GRAPH: ("Radiometric", RADIOMETRIC_SHA),
     GEOMETRY_GRAPH: ("Geometry", GEOMETRY_SHA),
     ANIMATION_GRAPH: ("Animation", ANIMATION_SHA),
-    RECOGNITION_GRAPH: ("Recognition", RECOGNITION_SHA),
+    RECOGNITION_GRAPH: ("Recognition legacy", RECOGNITION_SHA),
+    "assets/asterion/recognition-graphs-v2.json": ("Wider 2D recognition", "bd84af8ade9bfcc3baf6bf62e6c7ab6940af54928794d890866c352d4279b568"),
+    "assets/asterion/recognition-library-graphs-v1.json": ("Recognition visual encoder", "4c2cea31b07b8d4f67f2ab98e1b503b1f72e4e487dc2e7076e16fb4eedd639b6"),
 }
 
 

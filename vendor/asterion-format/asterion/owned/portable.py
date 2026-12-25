@@ -319,14 +319,21 @@ def perception(builder, image, native, spec):
     positions_=builder.slice(landmarks,[0,0,0,0],[b,spec.instances,spec.landmarks,2])
     visibility=builder.slice(landmarks,[0,0,0,2],[b,spec.instances,spec.landmarks,1])
     landmarks=builder.concatenate((builder.unary("sigmoid",positions_),visibility),3)
-    depth=builder.convolution(pixels,"depth")
-    return {"class_logits": builder.linear(queries, "classification"), "mask_logits": masks,
-            "boxes": builder.unary("sigmoid", builder.linear(queries, "box")),
-            "landmarks":landmarks,
-            "relative_inverse_depth":builder.unary("softplus",builder.slice(depth,[0,0,0,0],[b,1,h,w])),
-            "depth_variance":builder.unary("softplus",builder.slice(depth,[0,1,0,0],[b,1,h,w])),
-            "knownness": builder.reshape(builder.linear(queries, "knownness"), (b, spec.instances)),
-            "variance": builder.unary("softplus", builder.linear(queries, "variance")), "features": queries}
+    depth=builder.convolution(pixels,"depth") if "depth.weight" in builder.descriptors else None
+    result = {"class_logits": builder.linear(queries, "classification"), "mask_logits": masks,
+              "boxes": builder.unary("sigmoid", builder.linear(queries, "box")),
+              "landmarks": landmarks}
+    # Old full-supervision topologies retain the exact historical order.
+    # An observed-only 2D acquisition has neither an unmeasured depth head
+    # nor a fabricated box-uncertainty parameter.
+    if depth is not None:
+        result["relative_inverse_depth"]=builder.unary("softplus",builder.slice(depth,[0,0,0,0],[b,1,h,w]))
+        result["depth_variance"]=builder.unary("softplus",builder.slice(depth,[0,1,0,0],[b,1,h,w]))
+    result["knownness"]=builder.reshape(builder.linear(queries, "knownness"), (b, spec.instances))
+    if "variance.weight" in builder.descriptors:
+        result["variance"]=builder.unary("softplus", builder.linear(queries, "variance"))
+    result["features"]=queries
+    return result
 
 
 def lower(manifest, entry, input_shapes, *, root="", output_extent=None):

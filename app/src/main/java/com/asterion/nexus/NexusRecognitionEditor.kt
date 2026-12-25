@@ -6,7 +6,13 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,7 +35,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.asterion.nexus.NexusRecognitionDrawing.Region
+import com.asterion.nexus.NexusRecognitionWideDrawing.Region
 import com.asterion.nexus.NexusRecognitionDrawing.Tool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +57,7 @@ internal class NexusRecognitionForm : androidx.lifecycle.ViewModel() {
     val drawing = mutableStateOf<Drawing?>(null)
 
     class Drawing(val original: Uri, val source: String, val preview: Bitmap) {
-        val observations = mutableStateOf(NexusRecognitionDrawing.Draft())
+        val observations = mutableStateOf(NexusRecognitionWideDrawing.Draft())
         val page = mutableIntStateOf(0)
         val choosingOutput = mutableStateOf<String?>(null)
     }
@@ -97,65 +103,64 @@ internal class NexusRecognitionForm : androidx.lifecycle.ViewModel() {
 }
 
 @Composable
-private fun RegionGrid(bitmap: Bitmap, region: Region, update: (Region) -> Unit) {
-    var tool by remember { mutableStateOf(Tool.REGION) }
-    Text("The grid shows the entire image stretched to the learner’s 8 × 8 mask coordinates. Mark only what you can see. Untouched cells stay unobserved.")
-    for (pair in Tool.entries.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        pair.forEach { action ->
-            FilterChip(selected = tool == action, onClick = { tool = action }, label = { Text(action.title) })
-        }
+private fun RegionGrid(bitmap:Bitmap,region:Region,update:(Region)->Unit){
+    var tool by remember{mutableStateOf(Tool.REGION)}
+    val latest by rememberUpdatedState(region)
+    val commit by rememberUpdatedState(update)
+    val side=NexusRecognitionWideDrawing.SIDE
+    Text("Paint inside or outside the visible region. Unmarked cells remain unknown. Tap a visible point.")
+    for(pair in Tool.entries.chunked(2))Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        pair.forEach{action->FilterChip(selected=tool==action,onClick={tool=action},label={Text(action.title)})}
     }
-    Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-        Image(bitmap.asImageBitmap(), "Selected original", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-        Column(Modifier.fillMaxSize()) {
-            repeat(8) { y ->
-                Row(Modifier.fillMaxWidth().weight(1f)) {
-                    repeat(8) { x ->
-                        val index = y * 8 + x
-                        val (label, color, symbol) = when {
-                            region.point == index -> Triple("visible point", Color(0x99EBC769), "◆")
-                            region.cells[index] == 1 -> Triple("inside", Color(0x77098770), "+")
-                            region.cells[index] == 0 -> Triple("outside", Color(0x7773264B), "−")
-                            else -> Triple("unobserved", Color.Transparent, "")
-                        }
-                        Box(Modifier.weight(1f).fillMaxHeight().background(color)
-                            .border(.5.dp, Color.White.copy(alpha = .7f))
-                            .semantics { contentDescription = "Row " + (y + 1) + ", column " + (x + 1) + ", " + label }
-                            .clickable(onClickLabel = tool.title) { update(region.mark(index, tool)) },
-                            contentAlignment = Alignment.Center) {
-                            if (symbol.isNotEmpty()) Text(symbol, color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = .5f)))
-                        }
-                    }
-                }
+    Box(Modifier.fillMaxWidth().aspectRatio(1f)){
+        Image(bitmap.asImageBitmap(),"Selected original",Modifier.fillMaxSize(),contentScale=ContentScale.FillBounds)
+        Canvas(Modifier.fillMaxSize().pointerInput(tool){
+            fun cell(at:Offset)=((at.y/size.height*side).toInt().coerceIn(0,side-1))*side+
+                (at.x/size.width*side).toInt().coerceIn(0,side-1)
+            detectTapGestures{at->commit(latest.mark(cell(at),tool))}
+        }.pointerInput(tool){
+            var working:Region?=null
+            var previous:Offset?=null
+            fun cell(at:Offset)=((at.y/size.height*side).toInt().coerceIn(0,side-1))*side+
+                (at.x/size.width*side).toInt().coerceIn(0,side-1)
+            detectDragGestures(onDragStart={at->working=latest.mark(cell(at),tool);previous=at;commit(checkNotNull(working))},
+                onDragEnd={working=null;previous=null},onDragCancel={working=null;previous=null}){change,_->
+                change.consume()
+                val old=previous?:change.position
+                val distance=(change.position-old).getDistance()
+                val steps=maxOf(1,(distance/minOf(size.width,size.height)*side*2).toInt())
+                var value=working?:latest
+                for(i in 1..steps){val at=old+(change.position-old)*(i.toFloat()/steps);value=value.mark(cell(at),tool)}
+                working=value;previous=change.position;commit(value)
+            }
+        }.semantics{contentDescription="Paint visible region on the original"}){
+            val w=size.width/side;val h=size.height/side
+            for(i in region.cells.indices){
+                val color=when{region.point==i->Color(0xCCEBC769);region.cells[i]==1->Color(0x77098770)
+                    region.cells[i]==0->Color(0x7773264B);else->Color.Transparent}
+                if(color!=Color.Transparent)drawRect(color,Offset((i%side)*w,(i/side)*h),Size(w,h))
+            }
+            for(i in 0..side){
+                drawLine(Color.White.copy(alpha=.20f),Offset(i*w,0f),Offset(i*w,size.height),.7f)
+                drawLine(Color.White.copy(alpha=.20f),Offset(0f,i*h),Offset(size.width,i*h),.7f)
             }
         }
     }
-    Text("Inside " + region.cells.count { it == 1 } + " · outside " + region.cells.count { it == 0 } +
-        " · unobserved " + region.cells.count { it == -1 })
-    Text("Grid bounds: " + region.box().takeIf { it.isNotEmpty() }?.joinToString().orEmpty() +
-        (region.point?.let { "\nVisible point: row " + (it / 8 + 1) + ", column " + (it % 8 + 1) } ?: "\nNo visible point yet."))
+    Text("Inside "+region.cells.count{it==1}+" · outside "+region.cells.count{it==0}+" · remaining unknown "+region.cells.count{it==-1})
 }
-
 @Composable
-private fun RegionControls(bitmap: Bitmap, region: Region, update: (Region) -> Unit) {
-    RegionGrid(bitmap, region, update)
-    Text("Mark at least one inside and one outside cell. Mark a visible point inside the region for its position and depth. The extreme marked inside cells set the box edges.")
-    Text("Use the same class numbers across your studies. These are local classes, not identities.")
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (i in 0..3) FilterChip(selected = region.category == i, onClick = { update(region.copy(category = i)) },
-            label = { Text(i.toString()) })
+private fun RegionControls(bitmap:Bitmap,region:Region,update:(Region)->Unit){
+    RegionGrid(bitmap,region,update)
+    Text("Region type")
+    for(group in NexusRecognitionWideDrawing.classes.withIndex().toList().chunked(2))Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        group.forEach{(i,name)->FilterChip(selected=region.category==i,onClick={update(region.copy(category=i))},label={Text(name)})}
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (known in listOf(true, false)) FilterChip(selected = region.known == known,
-            onClick = { update(region.copy(known = known)) }, label = { Text(if (known) "Known" else "Unknown") })
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        for(known in listOf(true,false))FilterChip(selected=region.known==known,onClick={update(region.copy(known=known))},
+            label={Text(if(known)"Known" else "Unknown")})
     }
-    Text("Use recorded values, not guesses. Supply the common variance of your normalized box edges, then relative inverse depth and its variance at the marked cell. A new measurement is needed when a mark changes.")
-    OutlinedTextField(region.variance, { update(region.copy(variance = it.take(32))) }, singleLine = true,
-        label = { Text("Box edge variance") }, enabled = region.box().isNotEmpty())
-    OutlinedTextField(region.depth, { update(region.copy(depth = it.take(32))) }, singleLine = true,
-        label = { Text("Inverse depth") }, enabled = region.point != null)
-    OutlinedTextField(region.depthVariance, { update(region.copy(depthVariance = it.take(32))) }, singleLine = true,
-        label = { Text("Depth variance") }, enabled = region.point != null)
+    Text("Mark a visible point and enough inside/outside pixels to span the region. No depth or variance is assumed.")
+    TextButton(onClick={update(Region())}){Text("Clear this region")}
 }
 
 @Composable
@@ -219,19 +224,19 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
                 Text("Identification · observations", style = MaterialTheme.typography.titleLarge)
                 val frozen = review
                 if (frozen == null && idle) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Region 1", "Region 2", "Answers").forEachIndexed { index, title ->
-                            FilterChip(selected = page == index, onClick = { page = index; problem = "" }, label = { Text(title) })
-                        }
+                    val count=NexusRecognitionWideDrawing.QUERIES
+                    for(group in (0 until count).toList().chunked(4))Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        group.forEach{index->FilterChip(selected=page==index,onClick={page=index;problem=""},label={Text("Region ${index+1}")})}
                     }
-                    if (page < 2) key(page) {
-                        RegionControls(drawing.preview, observations.regions[page]) { next ->
-                            observations = observations.copy(regions = observations.regions.toMutableList().apply { set(page, next) })
+                    TextButton(onClick={page=count}){Text("Record answers")}
+                    if(page<count)key(page){
+                        RegionControls(drawing.preview,observations.regions[page]){next->
+                            observations=observations.copy(regions=observations.regions.toMutableList().apply{set(page,next)})
                         }
-                        Button(onClick = { page++ }) { Text(if (page == 0) "Second region" else "Record answers") }
+                        Button(onClick={page++}){Text(if(page+1==count)"Record answers" else "Next region")}
                     } else {
                         Text("Use your own observations. Enter a direct answer, one conditional answer and a correction of a prior answer.")
-                        NexusRecognitionDrawing.questions.forEachIndexed { i, (name, maximum) ->
+                        NexusRecognitionWideDrawing.questions.forEachIndexed { i, (name, maximum) ->
                             val line = observations.text[i]
                             val bytes = NexusCorpusProtocol.utf8(line).size
                             OutlinedTextField(line, { value ->
@@ -243,7 +248,7 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
                         }
                         Button(onClick = {
                             try {
-                                review = NexusRecognitionDrawing.encode(drawing.source, observations)
+                                review = NexusRecognitionWideDrawing.encode(drawing.source, observations)
                                 problem = ""
                             } catch (failure: IllegalArgumentException) {
                                 problem = failure.message?.takeIf { it.startsWith("Region ") || it.startsWith("Check ") ||
@@ -253,12 +258,11 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
                         }) { Text("Review observations") }
                     }
                 } else if (frozen != null) {
-                    observations.regions.forEachIndexed { i, region ->
-                        Text("Region " + (i + 1) + " · class " + region.category + (if (region.known == true) " · known" else " · unknown"))
-                        Text("Box " + region.box().joinToString() + " · variance " + region.variance)
-                        Text("Inverse depth " + region.depth + " · variance " + region.depthVariance)
-                    }
-                    Text("The inside marks must span each visible box. Only marked cells and one visible point per region are supervised. Saving your observations creates a separate local document. Inspection and learning require separate approval.")
+                    observations.regions.forEachIndexed{i,region->if(region.used){
+                        Text("Region "+(i+1)+" · "+NexusRecognitionWideDrawing.classes[checkNotNull(region.category)]+(if(region.known==true)" · known" else " · unknown"))
+                        Text("Box "+region.box().joinToString())
+                    }}
+                    Text("Only actual marked cells and visible points are supervised. Unused regions remain unobserved. Depth and variance are not inferred.")
                     Button(enabled = idle, onClick = {
                         pending = frozen
                         try { save.launch("Identification-observations.json") }

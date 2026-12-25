@@ -76,8 +76,8 @@ internal class NexusRecognitionForeground private constructor(
 
     override fun prepare(c: Context, signal: CancellationSignal): JSONObject {
         val raw = reopen(c, signal)
-        val graph = ByteArray(NexusRecognitionIntake.TEMPLATE_SIZE)
-        DataInputStream(c.assets.open(NexusRecognitionIntake.ASSET)).use {
+        val graph = ByteArray(if(review.pin.wide)NexusRecognitionIntake.WIDE_SIZE else NexusRecognitionIntake.TEMPLATE_SIZE)
+        DataInputStream(c.assets.open(if(review.pin.wide)NexusRecognitionIntake.WIDE_ASSET else NexusRecognitionIntake.ASSET)).use {
             it.readFully(graph)
             require(it.read() == -1)
         }

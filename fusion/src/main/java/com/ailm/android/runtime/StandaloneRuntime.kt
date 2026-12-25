@@ -1453,6 +1453,53 @@ object StandaloneRuntime {
         return E08LearningSlice(order,id,false,false,false,"Reused previously verified Library observations.")
     }
 
+    /** Initial E08 visual learning uses the same verified catalogue and exact
+     * original reader even when E08 has no acquired semantic edition yet.
+     * The callback cannot acquire filing authority or mutate Library rows. */
+    data class E08RawOriginal(val file:File,val sha:String,val bytes:Long)
+    enum class E08RawDisposition { COMPLETE, CONTINUE, EXCLUDED }
+    fun trainE08RawSlice(afterOrder:Long,afterId:Int,account:String?,signal:android.os.CancellationSignal,
+                         known:(Int,NexusRatingSource)->Boolean,
+                         acquire:(E08RawOriginal,()->Unit)->E08RawDisposition):E08LearningSlice{
+        ensureInitialized()
+        val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
+        if(batch.isEmpty())return E08LearningSlice(afterOrder,afterId,true,false,false,"Current Library visual encoder pass completed.")
+        var order=afterOrder;var id=afterId
+        for(item in batch){
+            signal.throwIfCanceled()
+            val pin=item.original
+            if((pin.account!=null&&pin.account!=account)||known(item.imageId,pin)){order=item.importedOrder;id=item.imageId;continue}
+            // A conflicting catalogue binding is never usable teaching data.
+            if(nexusArtworkCatalogStore().hasSourceConflict(item.imageId)){order=item.importedOrder;id=item.imageId;continue}
+            val record=repository.getImageRecordsByIds(listOf(item.imageId)).singleOrNull()
+                ?:return E08LearningSlice(order,id,false,true,false,"Library entry changed; retrying exact catalogue.")
+            val bytes=pin.bytes?.takeIf{it>0L}
+                ?:return E08LearningSlice(order,id,false,true,false,"Waiting for a verified original extent.")
+            fun current(){
+                signal.throwIfCanceled()
+                if(Thread.currentThread().isInterrupted||!pin.matchesRevision(nexusRatingSource(item.imageId))||
+                    nexusArtworkCatalogStore().hasSourceConflict(item.imageId))throw android.os.OperationCanceledException()
+            }
+            current()
+            if(record.uri!=pin.uri||record.sizeBytes!=bytes)
+                return E08LearningSlice(order,id,false,true,false,"Library original changed; retained cursor.")
+            val staged=stageAiImageSource(item.imageId,pin.uri,record.filename,bytes,exactReview=true)
+            val file=staged.file?:return E08LearningSlice(order,id,false,true,false,"Waiting for the exact Library original.")
+            try{
+                current()
+                val sha=staged.sha256?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}
+                    ?:error("Original digest unavailable.")
+                require(file.length()==bytes&&(pin.sha256==null||pin.sha256==sha)){"The exact original changed."}
+                when(acquire(E08RawOriginal(file,sha,bytes),::current)){
+                    E08RawDisposition.COMPLETE -> {current();return E08LearningSlice(item.importedOrder,item.imageId,false,false,true,"Retained the next visual encoder checkpoint.")}
+                    E08RawDisposition.CONTINUE -> {current();return E08LearningSlice(order,id,false,false,true,"Learning visual features from this exact original…")}
+                    E08RawDisposition.EXCLUDED -> {order=item.importedOrder;id=item.imageId}
+                }
+            }finally{file.delete()}
+        }
+        return E08LearningSlice(order,id,false,false,false,"Skipped previously retained or independently reserved evidence.")
+    }
+
     /** Hold both the approval and the catalogue writer fences until the tag
      * is persisted. Keep receipt-bound decisions out of legacy row-ID-only
      * model feedback; nothing here updates canonical Knowledge. */

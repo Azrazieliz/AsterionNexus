@@ -209,14 +209,14 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 OutlinedButton(onClick = { active?.cancel() }) { Text("Stop at checkpoint") }
             } else if (current == null) {
-                Text("Choose an original picture and mark two regions. These are your observations, not a decision about anyone’s identity.")
+                Text("Choose an original picture and mark one or more visible regions, up to eight. These are observations, not an identity decision.")
                 OutlinedButton(enabled = free, onClick = { pick("image") }) {
                     Text(if (image == null) "Choose a picture" else "Change picture")
                 }
                 image?.let { Text(localVisualFileLabel(it), style = MaterialTheme.typography.bodySmall) }
                 if (image != null && sheet == null) {
                     Button(enabled = free, onClick = ::mark) { Text("Mark observations") }
-                    Text("Bring recorded depth and uncertainty values. Do not guess missing measurements.",
+                    Text("Only mark what is actually observable in this image. The wider 2D study does not require depth or uncertainty values.",
                         style = MaterialTheme.typography.bodySmall)
                 }
                 if (image != null && sheet != null) {

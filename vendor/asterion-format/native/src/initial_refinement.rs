@@ -537,9 +537,11 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     // predecessor. A declaration of preservation alone grants nothing.
     let voice_transfer=raw_voice_component(&source)&&full_voice_target(request);
     let writing_transfer=raw_writing_component(&source)&&full_writing_target(request);
-    let transfer=voice_transfer||writing_transfer;
+    let visual_transfer=visual_pretraining::selected(&source)&&visual_pretraining::target(request);
+    let transfer=voice_transfer||writing_transfer||visual_transfer;
     let (migration,fresh,mut discarded)=if voice_transfer{voice_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
     else if writing_transfer{writing_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
+    else if visual_transfer{visual_pretraining::transfer(&source,request,&acoustic_parent_pin(&source,parent),&proof,&prior.parameters,&checked.parameters)?}
     else{
         let migration=if let Some(growth)=architecture_growth::transition(&source,request,b)?{growth}
             else{compatible_windows(&mut prior,checked,&source,request,b)?};
@@ -566,6 +568,11 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     if voice_transfer{check_voice_transfer_record(&migration,request)?;}
     else if writing_transfer{check_writing_transfer_record(&migration,request)?;}
+    else if visual_transfer{visual_pretraining::check_transfer(&migration,request)?;}
+    else if visual_pretraining::selected(&source)||visual_pretraining::selected(request){
+        visual_pretraining::admit(&source)?;visual_pretraining::admit(request)?;
+        if proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true||request["proposal"]["architecture"]["source"]["visualParent"]!=acoustic_parent_pin(&source,parent){return Err("E_INCOMPATIBLE: exact completed E08 visual component parent".into())}
+    }
     else if raw_voice_component(&source)||raw_voice_component(request){
         if !migration.is_null(){if migration["schema"]==ACOUSTIC_CODEC_WINDOW{check_acoustic_codec_window_record(&migration,request)?;}else{check_acoustic_window_record(&migration,request)?;}}
         admit_voice_component_parent(&source,request,&proof,parent)?;
@@ -593,7 +600,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         Ok(restart)
     })?;
     let absent=!restart.is_empty();
-    if absent&&(raw_voice_component(request)||raw_writing_component(request)||writing_transfer){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
+    if absent&&(raw_voice_component(request)||raw_writing_component(request)||writing_transfer||visual_pretraining::selected(request)||visual_transfer){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
     if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
         return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
     }

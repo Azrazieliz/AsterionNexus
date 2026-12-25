@@ -71,6 +71,8 @@ def _inputs(spec, profile):
 
 def _product(spec, profile):
     source = dict(architecture=spec.record(), parameters=_shapes(spec))
+    if profile.get('supervision') == 'observed-2d-regions/1':
+        source['parameters'] = {k:v for k,v in source['parameters'].items() if not k.startswith(('depth.', 'variance.'))}
     shapes = _inputs(spec, profile)
     c = profile['context_capacity']
     total = shapes['native'][1] + spec.instances
@@ -138,7 +140,8 @@ def _curriculum(spec, profile, source, heads):
                     ('visibility', 'binary_cross_entropy', 'visibility', 'visibility_valid'),
                     ('relative_inverse_depth', 'l1', 'inverse_depth', 'depth_valid'),
                     ('depth_variance', 'mse', 'depth_variance', 'depth_valid')):
-                losses.append(dict(output=name, kind=kind, target=target, validity=valid, weight=1))
+                if name in outputs:
+                    losses.append(dict(output=name, kind=kind, target=target, validity=valid, weight=1))
         else:
             typed = b.apply(heads['native-construction'], labels='labels', fields='fields',
                             adjacency='adjacency', valid='valid')
@@ -219,6 +222,8 @@ def identification_proposal(spec, profile, assets, *, approval_binding, steps, s
                    ownedArchitecture=spec.record(), ownedAssets=deepcopy(assets),
                    acquisitionComponents=components, recognitionProfile=deepcopy(profile),
                    parameterNames={k: k.removeprefix('parameter/') for k in table})
+    if profile.get('supervision') == 'observed-2d-regions/1':
+        lineage['recognitionSupervision'] = profile['supervision']
     arch = GraphArchitecture('E08', programs, table, {k: boundary('E08', k, g) for k, g in programs.items()},
                              lineage, _LIMITS)
     plan = dict(steps=steps, seed=seed, checkpoint_every=checkpoint_every, learning_rate=learning_rate,

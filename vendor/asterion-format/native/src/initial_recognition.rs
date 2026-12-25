@@ -54,6 +54,7 @@ fn pixels(request: &Value, sample: &Value, b: &mut Budget<'_>) -> Result<Value> 
 }
 
 pub(super) fn project(request: &Value, sample: &mut Value, b: &mut Budget<'_>) -> Result<()> {
+    if super::super::visual_pretraining::selected(request){return super::super::visual_pretraining::project(request,sample,b);}
     if !selected(request) {
         return Ok(());
     }
@@ -84,7 +85,7 @@ pub(super) fn project(request: &Value, sample: &mut Value, b: &mut Budget<'_>) -
 }
 
 pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_>) -> Result<()> {
-    if !selected(request) {
+    if !selected(request)&&!super::super::visual_pretraining::selected(request) {
         return Ok(());
     }
     let memory = b.limits.memory_bytes.saturating_sub(raw.len() as u64);

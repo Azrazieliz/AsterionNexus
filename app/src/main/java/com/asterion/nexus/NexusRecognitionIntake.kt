@@ -14,12 +14,15 @@ internal object NexusRecognitionIntake {
     const val ASSET = "asterion/recognition-graphs-v1.json"
     const val TEMPLATE = "fa93624061a58e29ed275ae53c6e625b30ebd54e3a12031348e92ca11caed3f6"
     const val TEMPLATE_SIZE = 225481
+    const val WIDE_ASSET="asterion/recognition-graphs-v2.json"
+    const val WIDE_TEMPLATE="bd84af8ade9bfcc3baf6bf62e6c7ab6940af54928794d890866c352d4279b568"
+    const val WIDE_SIZE=283355
     const val IMAGE_LIMIT = 480 * 1024
-    const val LABEL_LIMIT = 32 * 1024
+    const val LABEL_LIMIT = 128 * 1024
     private val p = NexusCorpusProtocol
     private val roles = listOf("perception", "native-observation", "native-conditioning", "observation-correction")
     data class Pin(val job: String, val binding: String, val original: String, val labels: String, val codec: String,
-                   val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES)
+                   val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES,val wide:Boolean=false)
     private data class Study(val pin: Pin, val fields: List<JSONObject>)
 
     private fun hash(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -94,46 +97,50 @@ internal object NexusRecognitionIntake {
     private fun tokens(text: String, extent: Int) =
         tensor(listOf(1, extent), pad(encode(text, extent), extent), true)
 
-    private fun fields(sheet: JSONObject): List<JSONObject> {
+    private fun fields(sheet: JSONObject,wide:Boolean=false): List<JSONObject> {
+        val q=if(wide)8 else 2;val grid=if(wide)32 else 8;val capacity=if(wide)128 else 32
         val measurements = sheet.getJSONObject(roles[0])
-        val first = JSONObject().put("brief_tokens", tokens(measurements.get("brief") as String, 32))
+        val first = JSONObject().put("brief_tokens", tokens(measurements.get("brief") as String, capacity))
         fun measured(vararg names: String, dims: IntArray) {
             for (name in names) first.put(name, observation(measurements, name, *dims))
         }
-        measured("masks", "mask_valid", dims = intArrayOf(2, 8, 8))
-        measured("knownness", "knownness_valid", "classes", dims = intArrayOf(2))
-        measured("boxes", "boxes_valid", "box_variance", dims = intArrayOf(2, 4))
-        measured("positions", "positions_valid", dims = intArrayOf(2, 2, 2))
-        measured("visibility", "visibility_valid", dims = intArrayOf(2, 2, 1))
-        measured("inverse_depth", "depth_valid", "depth_variance", dims = intArrayOf(1, 8, 8))
+        measured("masks", "mask_valid", dims = intArrayOf(q, grid, grid))
+        measured("knownness", "knownness_valid", "classes", dims = intArrayOf(q))
+        measured("boxes", "boxes_valid", dims = intArrayOf(q, 4))
+        if(!wide)measured("box_variance",dims=intArrayOf(q,4))
+        measured("positions", "positions_valid", dims = intArrayOf(q, 2, 2))
+        measured("visibility", "visibility_valid", dims = intArrayOf(q, 2, 1))
+        if(!wide)measured("inverse_depth", "depth_valid", "depth_variance", dims = intArrayOf(1, 8, 8))
         measurements.exact(first.keys().asSequence().toSet() - "brief_tokens" + "brief")
         val construction = sheet.getJSONObject("construction").exact(setOf("labels", "fields", "valid", "adjacency"))
         val labels = construction.getJSONArray("labels")
-        require(labels.length() == 2)
-        val rows = tensor(listOf(1, 2, 16), (0..1).flatMap { pad(encode(labels.get(it) as String, 16), 16) }, true)
-        val features = observation(construction, "fields", 2, 16)
-        val adjacency = observation(construction, "adjacency", 2, 2)
-        val valid = observation(construction, "valid", 2)
+        require(labels.length() == q)
+        val rows = tensor(listOf(1, q, 16), (0 until q).flatMap { pad(encode(labels.get(it) as String, 16), 16) }, true)
+        val features = observation(construction, "fields", q, 16)
+        val adjacency = observation(construction, "adjacency", q, q)
+        val valid = observation(construction, "valid", q)
         return listOf(first) + roles.drop(1).mapIndexed { i, role ->
             val extra = listOf("", "condition", "prior")[i]
             val entry = sheet.getJSONObject(role).exact(setOf("brief", "response") + listOf(extra).filter { it.isNotEmpty() })
             val brief = entry.get("brief") as String
             val response = entry.get("response") as String
             require(response != brief && (extra.isEmpty() || response != entry.get(extra)))
-            val output = encode(response, 31)
+            val output = encode(response, capacity-1)
             JSONObject().put("labels", rows).put("fields", features).put("adjacency", adjacency).put("valid", valid)
-                .put("brief_tokens", tokens(brief, if (extra.isEmpty()) 32 else 16))
-                .put("tokens", tensor(listOf(1, 32), pad(listOf(1) + output, 32), true))
-                .put("targets", tensor(listOf(1, 32), pad(output + 2, 32, -100), true))
-                .apply { if (extra.isNotEmpty()) put(extra + "_tokens", tokens(entry.get(extra) as String, 16)) }
+                .put("brief_tokens", tokens(brief, if (extra.isEmpty()) capacity else capacity/2))
+                .put("tokens", tensor(listOf(1, capacity), pad(listOf(1) + output, capacity), true))
+                .put("targets", tensor(listOf(1, capacity), pad(output + 2, capacity, -100), true))
+                .apply { if (extra.isNotEmpty()) put(extra + "_tokens", tokens(entry.get(extra) as String, capacity/2)) }
         }
     }
 
     internal fun observations(image: String, raw: ByteArray): List<JSONObject> {
         require(raw.size in 1..LABEL_LIMIT && p.sha.matches(image))
         val sheet = document(raw).exact(setOf("schema", "source", "construction") + roles)
-        require(sheet.get("schema") == "nexus.initial-recognition-observations/1" && sheet.get("source") == image)
-        return fields(sheet)
+        val wide=sheet.get("schema")=="nexus.initial-recognition-observations/2"
+        require((wide||sheet.get("schema")=="nexus.initial-recognition-observations/1")&&sheet.get("source")==image)
+        require(wide||raw.size<=32*1024)
+        return fields(sheet,wide)
     }
 
     private fun study(refs: List<String>, raw: List<ByteArray>, limits: String, maximum:Long): Study {
@@ -146,22 +153,23 @@ internal object NexusRecognitionIntake {
         val image = hash(raw[0])
         val labels = hash(raw[1])
         val observed = observations(image, raw[1])
+        val wide=document(raw[1]).get("schema")=="nexus.initial-recognition-observations/2"
         val binding = p.digest(JSONObject().put("protocol", "nexus.recognition.local-evidence/1").put("profile", "E08")
             .put("source", image).put("annotation", labels).put("references", JSONArray(refs.map { p.digest(it) }))
-            .put("template", TEMPLATE).put("boundaries", limits).put("steps", 16).put("checkpoint", 4)
+            .put("template", if(wide)WIDE_TEMPLATE else TEMPLATE).put("boundaries", limits).put("steps", 16).put("checkpoint", 4)
             .put("maximumStorageBytes", maximum)
             .put("scope", "unsealed-private-construction-and-study-retention"))
         val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
-        return Study(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, image, labels, codec,maximum), observed)
+        return Study(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, image, labels, codec,maximum,wide), observed)
     }
 
     fun inspect(refs: List<String>, raw: List<ByteArray>, limits: String,
                 maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES) = study(refs, raw, limits,maximumStorageBytes).pin
 
     fun request(asset: ByteArray, refs: List<String>, raw: List<ByteArray>, limits: String, approved: Pin): JSONObject {
-        require(asset.size == TEMPLATE_SIZE && hash(asset) == TEMPLATE)
+        require(asset.size == (if(approved.wide)WIDE_SIZE else TEMPLATE_SIZE) && hash(asset) == (if(approved.wide)WIDE_TEMPLATE else TEMPLATE))
         val checked = study(refs, raw, limits,approved.maximumStorageBytes)
         require(checked.pin == approved)
         val template = JSONObject(asset.toString(Charsets.UTF_8))

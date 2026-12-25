@@ -190,14 +190,24 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
     val signal=remember{CancellationSignal()}
     var finished by remember{mutableStateOf(false)}
     var reference by remember{mutableStateOf<CoreOwnerArtworkAnalysis.Ref?>(null)}
+    var visualScope by remember{mutableStateOf<String?>(null)}
     val close by rememberUpdatedState(onClose)
     DisposableEffect(Unit){onDispose{signal.cancel()}}
     LaunchedEffect(Unit){
         try{
             reference=withContext(Dispatchers.IO){NexusE08LibraryTraining.begin(host.applicationContext)}
-            val initial=withContext(Dispatchers.IO){NexusE08DirectEvidence.train(host.applicationContext,signal)}
             val ref=reference
-            if(ref==null)message=initial else{
+            if(ref==null){
+                val key=withContext(Dispatchers.IO){NexusE08VisualTraining.begin(host.applicationContext)}
+                visualScope=key
+                message=NexusE08VisualTraining.status(host.applicationContext,key).message
+                while(NexusE08VisualTraining.status(host.applicationContext,key).running){
+                    delay(1500)
+                    message=NexusE08VisualTraining.status(host.applicationContext,key).message
+                }
+                message+="\nVisual feature acquisition is separate from semantic recognition. The wider observed-region curriculum can inherit this encoder."
+            }else{
+                val initial=withContext(Dispatchers.IO){NexusE08DirectEvidence.train(host.applicationContext,signal)}
                 message=initial+"\n"+NexusE08LibraryTraining.status(host.applicationContext,ref).message
                 while(NexusE08LibraryTraining.status(host.applicationContext,ref).running){
                     delay(1500)
@@ -213,8 +223,10 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("Train Identification")},
         text={Text(message)},confirmButton={
             TextButton(onClick=close){Text(if(finished)"Close" else "Continue in background")}
-        },dismissButton={if(!finished&&reference!=null)TextButton(onClick={
-            reference?.let{NexusE08LibraryTraining.stop(host.applicationContext,it)};close()
+        },dismissButton={if(!finished&&(reference!=null||visualScope!=null))TextButton(onClick={
+            reference?.let{NexusE08LibraryTraining.stop(host.applicationContext,it)}
+            visualScope?.let{NexusE08VisualTraining.stop(host.applicationContext,it)}
+            close()
         }){Text("Pause")} else if(finished)TextButton(onClick={
             host.startActivity(NexusExecutableLearningActivity.training(host,"E08",project.takeIf{it.isNotBlank()},""))
             close()
