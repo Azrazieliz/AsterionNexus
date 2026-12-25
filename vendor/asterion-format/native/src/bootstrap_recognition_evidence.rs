@@ -9,7 +9,7 @@ pub(super) struct Studies {
     pub pages: BTreeMap<String, BTreeSet<String>>,
 }
 
-fn unpack(page: &Value, sha: &str, b: &mut Budget<'_>) -> Result<Vec<u8>> {
+fn unpack_with_limit(page: &Value, sha: &str, maximum:usize, b: &mut Budget<'_>) -> Result<Vec<u8>> {
     exact(page, &["stage", "evidence", "fields", "recognition"])?;
     if object(page, "fields")?.contains_key("image") {
         return Err("E_EVIDENCE: manually supplied E08 pixels".into());
@@ -17,7 +17,7 @@ fn unpack(page: &Value, sha: &str, b: &mut Budget<'_>) -> Result<Vec<u8>> {
     let text = page["recognition"]
         .as_str()
         .ok_or("E_ENCODING: absent E08 original")?;
-    if text.is_empty() || text.len() >= 1 << 20 || text.len() % 2 != 0 || !text.is_ascii() {
+    if text.is_empty() || text.len() >= maximum || text.len() % 2 != 0 || !text.is_ascii() {
         return Err("E_LIMIT: E08 bounded original bytes".into());
     }
     b.charge(text.len() as u64 * 4 + 1, 0)?;
@@ -40,6 +40,9 @@ fn unpack(page: &Value, sha: &str, b: &mut Budget<'_>) -> Result<Vec<u8>> {
     }
     Ok(raw)
 }
+
+#[cfg(test)]
+fn unpack(page:&Value,sha:&str,b:&mut Budget<'_>)->Result<Vec<u8>>{unpack_with_limit(page,sha,1<<20,b)}
 
 pub(super) fn observe(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<Studies> {
     let auth = &request["authority"];
@@ -86,6 +89,8 @@ pub(super) fn observe(request: &Value, work: &Work, b: &mut Budget<'_>) -> Resul
         stages: BTreeMap::new(),
         pages: BTreeMap::new(),
     };
+    let wide=arch["source"]["recognitionProfile"]["id"]=="visual-regions-64-v2";
+    let maximum=if wide{(4<<20)-(256<<10)+1}else{1<<20};
     let mut held = 0u64;
     for row in index {
         let role = slots
@@ -108,14 +113,14 @@ pub(super) fn observe(request: &Value, work: &Work, b: &mut Budget<'_>) -> Resul
         let room = b
             .limits
             .memory_bytes
-            .checked_sub(held + (2 << 20))
+            .checked_sub(held + if wide{8<<20}else{2<<20})
             .ok_or("E_RESOURCE_EXHAUSTED: E08 retained originals")?;
         let raw = b.with_memory_cap(room, |b| {
             let page = parse(&storage::read(work, row, b)?, b)?;
             if page["evidence"] != row["evidence"] || page["stage"] != row["stage"] {
                 return Err("E_EVIDENCE: E08 index substitution".into());
             }
-            unpack(&page, sha, b)
+            unpack_with_limit(&page, sha, maximum, b)
         })?;
         if !evidence.originals.contains_key(sha) {
             held += raw.len() as u64;
@@ -132,7 +137,8 @@ pub(super) fn observe(request: &Value, work: &Work, b: &mut Budget<'_>) -> Resul
             .or_default()
             .insert(nonempty(row, "sampleSha256")?.to_owned());
     }
-    if evidence.stages.len() != 4 || evidence.originals.len() != approved.len() {
+    if evidence.stages.len()!=4||evidence.originals.len()!=approved.len()||
+        wide&&evidence.stages.values().any(|roots|roots.len()!=approved.len()||!approved.keys().all(|sha|roots.contains(sha))) {
         return Err("E_EVIDENCE: E08 missing role or unobserved source".into());
     }
     Ok(evidence)

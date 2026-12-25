@@ -83,8 +83,8 @@ internal object NexusFullAcquisition {
         val stages = plan.getJSONArray("stages")
         val components = source.getJSONArray("acquisitionComponents")
         val samples = request.getJSONArray("samples")
-        require(stages.length() == route.roles.size && components.length() == stages.length() &&
-            samples.length() == stages.length())
+        val perRole=if(route.profile=="E08")originals.size.also{require(it in 1..4)}else 1
+        require(stages.length()==route.roles.size&&components.length()==stages.length()&&samples.length()==stages.length()*perRole)
         val creator = if (route.profile == "E09") {
             val owned = source.getJSONObject("ownedAssets")
             require(originals.size == 13 && owned.getJSONObject("tokenizer").getJSONArray("merges").length() == 0)
@@ -95,11 +95,13 @@ internal object NexusFullAcquisition {
         val observed = mutableSetOf<String>()
         for ((i, role) in route.roles.withIndex()) {
             val stage = stages.getJSONObject(i)
-            val row = samples.getJSONObject(i)
-            require(stage.get("entry") == role && stage.get("corpus") == role &&
-                components.getJSONObject(i).get("component") == role && row.get("stage") == "stage-$i")
+            require(stage.get("entry")==role&&stage.get("corpus")==role&&components.getJSONObject(i).get("component")==role)
             integer(stage,"weight",1)
-            val evidence = row.getJSONArray("evidence").texts()
+            for(j in 0 until perRole){
+            val row=samples.getJSONObject(i*perRole+j)
+            require(row.get("stage")=="stage-$i")
+            val evidence=row.getJSONArray("evidence").texts()
+            if(route.profile=="E08")require(evidence==listOf(originals[j]))
             require(evidence.isNotEmpty() && evidence == evidence.distinct() && originals.containsAll(evidence))
             if (creator != null) {
                 val lesson = creator.get(role) as String
@@ -130,6 +132,7 @@ internal object NexusFullAcquisition {
                 require(!row.has("voice"))
                 if (route.profile == "E06") require(keys(row) == setOf("stage","evidence","fields"))
                 row.getJSONObject("fields")
+            }
             }
         }
         require(observed == originals.toSet())
@@ -201,14 +204,27 @@ internal object NexusFullAcquisition {
                 "The actual full Voice optimizer did not initialize from the selected acoustic foundation."
             }
         }
+        val visualParent=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("visualInitialization")
+        if(visualParent!=null){
+            require(route.profile=="E08")
+            val inherited=row.getJSONObject("refinementBase")
+            require(inherited.getString("requestSha256")==visualParent.getString("requestSha256")&&
+                inherited.getString("checkpointSha256")==visualParent.getString("checkpointSha256")&&
+                inherited.getJSONObject("capacityMigration").getString("schema")=="asterion.e08-masked-visual-transfer/1"){
+                "The full E08 optimizer did not initialize from the selected visual foundation."
+            }
+        }
         matrices.observe(request,row)
         val checked = row.getJSONObject("checkpoint")
         val last = row.getJSONObject("last")
         integer(checked,"step",step)
         integer(last,"step",step)
-        integer(last,"sample",0)
-        val index = (step - 1) % route.roles.size
-        val expected = request.getJSONArray("samples").getJSONObject(index)
+        val index=(step-1)%route.roles.size
+        val perRole=if(route.profile=="E08")request.getJSONObject("authority").getJSONArray("originals").length()else 1
+        val consumed=(step+route.roles.lastIndex-index)/route.roles.size
+        val ordinal=(consumed-1)%perRole
+        integer(last,"sample",ordinal)
+        val expected=request.getJSONArray("samples").getJSONObject(index*perRole+ordinal)
         require(checked.get("sourceRevision") == requestSha && last.get("stage") == expected.get("stage") &&
             last.getJSONArray("evidence").texts() == expected.getJSONArray("evidence").texts() &&
             (last.get("loss") as Number).toDouble().isFinite() && (last.get("gradientNorm") as Number).toDouble().isFinite())

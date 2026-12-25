@@ -136,4 +136,25 @@ class NexusRecognitionIntakeTest {
         assertTrue(runCatching { NexusRecognitionIntake.request(asset, refs, raw(swapped), scope, pin) }.isFailure)
         assertTrue(runCatching { NexusRecognitionIntake.request(asset, refs.reversed(), raw(), scope, pin) }.isFailure)
     }
+    @Test fun widerObservedRegionsLeaveUnmarkedQueriesAndDepthUnsupervised(){
+        val observed=NexusRecognitionWideDrawing.Region().mark(34,NexusRecognitionDrawing.Tool.POINT)
+            .mark(67,NexusRecognitionDrawing.Tool.REGION).mark(800,NexusRecognitionDrawing.Tool.OUTSIDE).copy(category=1,known=true)
+        val text=listOf("Regions","What is visible?","A red block","Where?","left","A block at left","Correct hue?","blue","red")
+        val draft=NexusRecognitionWideDrawing.Draft(regions=listOf(observed)+List(7){NexusRecognitionWideDrawing.Region()},text=text)
+        val encoded=NexusRecognitionWideDrawing.encode(source,draft).toByteArray()
+        val rows=NexusRecognitionIntake.observations(source,encoded)
+        val first=rows.first()
+        assertEquals(listOf(1,8,32,32),(0 until first.getJSONObject("masks").getJSONArray("shape").length()).map{first.getJSONObject("masks").getJSONArray("shape").getInt(it)})
+        assertEquals(-100,first.getJSONObject("classes").getJSONArray("values").getInt(1))
+        assertEquals(0,first.getJSONObject("knownness_valid").getJSONArray("values").getInt(1))
+        assertFalse(first.has("inverse_depth"));assertFalse(first.has("box_variance"))
+        val pair=listOf(image,encoded)
+        val pin=NexusRecognitionIntake.inspect(refs,pair,scope)
+        assertTrue(pin.wide)
+        val asset=File("src/main/assets/"+NexusRecognitionIntake.WIDE_ASSET).readBytes()
+        val request=NexusRecognitionIntake.request(asset,refs,pair,scope,pin)
+        assertEquals("observed-2d-regions/1",request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getString("recognitionSupervision"))
+        NexusFullAcquisition.admit(request,checkNotNull(NexusFullAcquisition.route("E08")),pin.job,false,pin.binding)
+    }
+
 }

@@ -20,9 +20,12 @@ pub(super) fn project(
     b: &mut Budget<'_>,
 ) -> Result<Value> {
     let source = &request["proposal"]["architecture"]["source"];
+    let max_encoded=if request["profile"]=="E08"&&source["recognitionProfile"]["id"]=="visual-regions-64-v2"{
+        (4<<20)-(256<<10)+1
+    }else{1<<20};
     if !matches!(codec, "png" | "jpeg" | "webp")
         || encoded.is_empty()
-        || encoded.len() >= (1 << 20)
+        || encoded.len() >= max_encoded
         || encoded.len() % 2 != 0
     {
         return Err("E_EVIDENCE: missing compressed visual original".into());

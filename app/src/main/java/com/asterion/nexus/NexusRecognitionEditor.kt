@@ -51,6 +51,7 @@ internal class NexusRecognitionForm : androidx.lifecycle.ViewModel() {
     val image = mutableStateOf<Uri?>(null)
     val sheet = mutableStateOf<Uri?>(null)
     val expected = mutableStateOf<Pair<String, String>?>(null)
+    val queued = mutableStateOf<List<Pair<Uri,Uri>>>(emptyList())
     val choosing = mutableStateOf<String?>(null)
     val limits = mutableStateOf("")
     val storageMiB = mutableStateOf((NexusCreatorSpans.LEGACY_BYTES / (1L shl 20)).toString())
@@ -89,6 +90,13 @@ internal class NexusRecognitionForm : androidx.lifecycle.ViewModel() {
             }
             signal.throwIfCanceled()
             return Drawing(uri, sha, bitmap)
+        }
+
+        fun savePrivate(c:Context,drawing:Drawing,text:String,signal:CancellationSignal):Pair<Uri,String>{
+            require(original(c,drawing.original,signal,null)==drawing.source)
+            val saved=NexusPrivateRecognitionObservations.save(c,drawing.source,text,signal)
+            require(original(c,drawing.original,signal,null)==drawing.source)
+            return saved
         }
 
         fun save(c: Context, drawing: Drawing, text: String, uri: Uri, previous: Uri?, signal: CancellationSignal): String {
@@ -184,27 +192,17 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
         onDispose { lifecycle.removeObserver(observer); signal?.cancel() }
     }
     LaunchedEffect(page, review) { scroll.scrollTo(0) }
-    val save = rememberLauncherForActivityResult(remember { NexusNewStudyDocument("application/json") }) { uri ->
-        val text = pending
-        pending = null
-        if (text != null && signal == null) {
-            if (uri == null) problem = "No local destination selected."
-            else {
-                val task = CancellationSignal()
-                signal = task
-                scope.launch {
-                    try {
-                        val digest = withContext(Dispatchers.IO) {
-                            NexusRecognitionForm.save(app, drawing, text, uri, previous, task)
-                        }
-                        task.throwIfCanceled()
-                        if (signal === task) saved(uri, digest)
-                    } catch (cancelled: CancellationException) { task.cancel(); throw cancelled }
-                    catch (_: Exception) {
-                        problem = "The original or saved observations could not be verified. Check the original and choose a new empty local file. A partial file may remain."
-                    } finally { if (signal === task) signal = null }
-                }
-            }
+    fun savePrivate(text:String){
+        if(!idle)return
+        val task=CancellationSignal();signal=task
+        scope.launch{
+            try{
+                val (uri,digest)=withContext(Dispatchers.IO){NexusRecognitionForm.savePrivate(app,drawing,text,task)}
+                task.throwIfCanceled()
+                if(signal===task)saved(uri,digest)
+            }catch(cancelled:CancellationException){task.cancel();throw cancelled}
+            catch(_:Exception){problem="The original or saved observations changed. Check the original and retry."}
+            finally{if(signal===task)signal=null}
         }
     }
     fun close() {
@@ -264,9 +262,7 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
                     }}
                     Text("Only actual marked cells and visible points are supervised. Unused regions remain unobserved. Depth and variance are not inferred.")
                     Button(enabled = idle, onClick = {
-                        pending = frozen
-                        try { save.launch("Identification-observations.json") }
-                        catch (_: Exception) { pending = null; problem = "The document picker is unavailable." }
+                        savePrivate(frozen)
                     }) { Text("Confirm measurements and save") }
                 }
                 if (!idle) LinearProgressIndicator(Modifier.fillMaxWidth())

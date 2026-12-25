@@ -15,46 +15,43 @@ internal class NexusRecognitionForeground private constructor(
     override val job = review.pin.job
     override val binding = review.pin.binding
     override val maximumStorageBytes = review.pin.maximumStorageBytes
-    override fun continuation()=NexusRetainedTrainingIntake.locator(this,listOf(review.image,review.observations),review.limits)
+    override fun continuation()=NexusRetainedTrainingIntake.locator(this,review.documents,review.limits)
 
     class Review internal constructor(
-        val image: Uri, val observations: Uri, val limits: String, val pin: NexusRecognitionIntake.Pin
+        val documents:List<Uri>,val limits:String,val pin:NexusRecognitionIntake.Pin
     ) {
-        internal fun references() = listOf(image.toString(), observations.toString())
+        val image get()=documents[0]
+        val observations get()=documents[1]
+        internal fun references()=documents.map(Uri::toString)
     }
 
     companion object {
-        private fun read(c: Context, image: Uri, observations: Uri, signal: CancellationSignal): List<ByteArray> {
-            require(image != observations)
-            return listOf(image, observations).mapIndexed { i, uri ->
+        private fun read(c:Context,documents:List<Uri>,signal:CancellationSignal):List<ByteArray>{
+            require(documents.size in 2..8&&documents.size%2==0&&documents.distinct().size==documents.size)
+            return documents.mapIndexed{i,uri->
                 signal.throwIfCanceled()
-                require(NexusCreatorWriting.local(c, uri))
-                val limit = if (i == 0) NexusRecognitionIntake.IMAGE_LIMIT else NexusRecognitionIntake.LABEL_LIMIT
-                val source = NexusCreatorEvidence.read(c, uri, signal, motion = false, remaining = limit.toLong(), acquire = true)
-                checkNotNull(source.sample).also {
-                    require(it.size.toLong() == source.evidence.getLong("length") && NexusRetainedRead.has(c, uri))
-                }
+                if(i%2==1&&NexusPrivateRecognitionObservations.owns(c,uri))return@mapIndexed NexusPrivateRecognitionObservations.read(c,uri,signal)
+                require(NexusCreatorWriting.local(c,uri))
+                val limit=if(i%2==0)NexusRecognitionIntake.IMAGE_LIMIT else NexusRecognitionIntake.LABEL_LIMIT
+                val source=NexusCreatorEvidence.read(c,uri,signal,motion=false,remaining=limit.toLong(),acquire=true)
+                checkNotNull(source.sample).also{require(it.size.toLong()==source.evidence.getLong("length")&&NexusRetainedRead.has(c,uri))}
             }
         }
-
-        fun inspect(c: Context, image: Uri, observations: Uri, limits: String, signal: CancellationSignal,
-                    maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES): Review {
-            val files = listOf(image, observations)
-            require(image != observations && files.all { NexusCreatorWriting.local(c, it) })
-            files.forEach { signal.throwIfCanceled(); NexusRetainedRead.retain(c, it) }
-            val raw = read(c, image, observations, signal)
-            val pin = NexusRecognitionIntake.inspect(files.map { it.toString() }, raw, limits,maximumStorageBytes)
+        fun inspect(c:Context,image:Uri,observations:Uri,limits:String,signal:CancellationSignal,
+                    maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES):Review=
+            inspectBatch(c,listOf(image,observations),limits,signal,maximumStorageBytes)
+        fun inspectBatch(c:Context,documents:List<Uri>,limits:String,signal:CancellationSignal,maximumStorageBytes:Long):Review{
+            require(documents.size in 2..8&&documents.size%2==0&&documents.distinct().size==documents.size&&documents.withIndex().all{(i,uri)->NexusCreatorWriting.local(c,uri)||i%2==1&&NexusPrivateRecognitionObservations.owns(c,uri)})
+            documents.forEach{uri->signal.throwIfCanceled();if(!NexusPrivateRecognitionObservations.owns(c,uri))NexusRetainedRead.retain(c,uri)}
+            val raw=read(c,documents,signal)
+            val pin=NexusRecognitionIntake.inspect(documents.map(Uri::toString),raw,limits,maximumStorageBytes)
             NexusCreatorSpans.review(c,"E08",pin.job,maximumStorageBytes,signal)
-            signal.throwIfCanceled()
-            return Review(image, observations, limits, pin)
+            signal.throwIfCanceled();return Review(documents.toList(),limits,pin)
         }
-
         internal fun restore(c:Context,refs:List<Uri>,limits:String,maximum:Long,signal:CancellationSignal):NexusRecognitionForeground{
-            require(refs.size==2)
-            val (image,observations)=refs
-            val raw=read(c,image,observations,signal)
+            val raw=read(c,refs,signal)
             val pin=NexusRecognitionIntake.inspect(refs.map(Uri::toString),raw,limits,NexusCreatorSpans.range(maximum))
-            return approve(Review(image,observations,limits,pin),signal)
+            return approve(Review(refs.toList(),limits,pin),signal)
         }
 
         fun approve(review: Review, signal: CancellationSignal) = NexusRecognitionForeground(review, signal)
@@ -63,7 +60,7 @@ internal class NexusRecognitionForeground private constructor(
     private fun reopen(c: Context, signal: CancellationSignal): List<ByteArray> {
         require(signal === active)
         signal.throwIfCanceled()
-        return read(c, review.image, review.observations, signal)
+        return read(c,review.documents,signal)
     }
 
     override fun recheck(c: Context, signal: CancellationSignal) {
@@ -71,6 +68,9 @@ internal class NexusRecognitionForeground private constructor(
         require(review.pin == NexusRecognitionIntake.inspect(review.references(), raw, review.limits,maximumStorageBytes)) {
             "The original image or its observation sheet changed. Review both again."
         }
+        val roots=review.pin.sources.map{it.original}.toSet()
+        NexusVisualLessonVault.enforceBoundaries(c,roots,emptySet(),signal)
+        NexusCreatorPersonalVault.enforceBoundaries(c,roots,emptySet(),signal)
         signal.throwIfCanceled()
     }
 

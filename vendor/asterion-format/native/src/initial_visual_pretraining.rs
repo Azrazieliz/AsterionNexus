@@ -6,9 +6,6 @@ use std::collections::BTreeSet;
 
 pub(super) const STAGE:&str="recognition.masked-visual";
 pub(super) const TRANSFER:&str="asterion.e08-masked-visual-transfer/1";
-const GRAPH:&str="a9c359beed6a1081efa6adb7bc43ea714f2791fc0cf6d2ed0e5924a0c83e353f";
-const BANK:&str="0b5003e0dd0887dbc5acbf102c83db51833f5cc941e9a9cde30016dd4d19f354";
-const SCHEDULE:&str="b71bfb9bb313a08fa60aae1886b721fe76ec42bd10b656b0f7a74c3d4cc0dd2a";
 fn source(q:&Value)->&Value{&q["proposal"]["architecture"]["source"]}
 pub(super) fn selected(q:&Value)->bool{
     q["profile"]=="E08"&&source(q)["purpose"]=="private-component-study"&&source(q)["task"]==STAGE
@@ -26,10 +23,12 @@ fn crop(v:&Value)->Result<[u64;4]>{
 }
 pub(super) fn admit(q:&Value)->Result<()>{
     let arch=&q["proposal"]["architecture"];
+    let template:Value=serde_json::from_str(include_str!("initial_visual_pretraining.json"))?;
+    let exact_arch=&template["architecture"];
     if !selected(q)||q["schema"]!="asterion.initial-native-acquisition/2"||
-      arch["programs"].as_object().is_none_or(|v|v.len()!=1)||
-      sha(&arch["programs"][STAGE])?!=GRAPH||sha(&arch["parameters"])?!=BANK||
-      sha(&q["proposal"]["acquisition"]["stages"])?!=SCHEDULE{
+      ["programs","parameters","boundaries","limits"].iter().any(|k|arch[*k]!=exact_arch[*k])||
+      source(q)["ownedArchitecture"]!=exact_arch["source"]["ownedArchitecture"]||
+      q["proposal"]["acquisition"]["stages"]!=template["stages"]{
         return Err("E_MODEL: exact shared E08 masked visual operators and objective".into())
     }
     let samples=q["samples"].as_array().ok_or("E_EVIDENCE: E08 source pages")?;
@@ -125,4 +124,40 @@ pub(super) fn check_transfer(record:&Value,q:&Value)->Result<BTreeSet<String>>{
         return Err("E_INTEGRITY: E08 actual transferred visual parameter roster".into())
     }
     Ok(fresh)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn hidden_source_pixels_are_not_supplied_to_the_encoder()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let pixels:Vec<u8>=(0..12288).map(|i|(i%251)as u8).collect();
+        let digest=format!("{:x}",Sha256::digest(&pixels));
+        let original="b".repeat(64);
+        let mut coverage=vec![0u8;1024];
+        for phase in 0..4{
+            let q=json!({"profile":"E08","proposal":{"architecture":{"source":{
+                "purpose":"private-component-study","task":STAGE,"preparation":"verified-original-masked-visual/1",
+                "visualWindows":[{"originalSha256":original,"orientedExtent":[64,64],"rect":[0,0,64,64],"phase":phase,"pixelSha256":digest}]}}}});
+            let sample=json!({"stage":"stage-0","evidence":[original],"fields":{"window":0,"originalRgb":{
+                "shape":[1,3,64,64],"dtype":"f32le","values":pixels}}});
+            let mut denied=sample.clone();
+            denied["fields"]["originalRgb"]["values"][0]=json!(255);
+            assert!(project(&q,&mut denied,&mut b).is_err());
+            let mut projected=sample;
+            project(&q,&mut projected,&mut b)?;
+            let valid=projected["fields"]["valid"]["values"].as_array().unwrap();
+            assert_eq!(valid.iter().filter(|v|v.as_f64()==Some(1.)).count(),5*256);
+            for j in 0..1024{if valid[j].as_f64()==Some(1.){
+                coverage[j]+=1;
+                let at=(j/32*2)*64+j%32*2;
+                for c in 0..3{assert_eq!(projected["fields"]["image"]["values"][c*4096+at].as_f64(),Some(0.));}
+            }}
+        }
+        assert!(coverage.iter().all(|&count|count==1));
+        Ok(())
+    }
 }

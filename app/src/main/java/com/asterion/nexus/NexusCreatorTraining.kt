@@ -510,7 +510,9 @@ internal object NexusCreatorTraining {
         val plan = request.getJSONObject("proposal").getJSONObject("acquisition")
         val stages = plan.getJSONArray("stages")
         val samples = request.getJSONArray("samples")
-        require(stages.length() == 1 && samples.length() == STEPS && step in SLICE..STEPS && step % SLICE == 0)
+        require(stages.length()==1&&
+            (if(request.getString("profile")=="E08")samples.length() in 1..STEPS else samples.length()==STEPS)&&
+            step in SLICE..STEPS&&step%SLICE==0)
         p.integer(stages.getJSONObject(0), "weight", 1, 1)
         p.integer(plan, "steps", STEPS.toLong(), STEPS.toLong())
         val last = result.getJSONObject("last")
@@ -522,8 +524,8 @@ internal object NexusCreatorTraining {
         p.integer(checkpoint, "step", step.toLong(), step.toLong())
         val cursor = p.integer(cursors, stage, 1, STEPS.toLong()).toInt()
         require(cursor == step)
-        val ordinal = cursor - 1
-        val row = samples.getJSONObject(ordinal)
+        val ordinal=(cursor-1)%samples.length()
+        val row=samples.getJSONObject(ordinal)
         val sha = row.getString("sampleSha256")
         require((0 until samples.length()).all { samples.getJSONObject(it).getString("stage") == stage } &&
             p.sha.matches(sha) && row.getJSONArray("evidence").length() == 1 &&

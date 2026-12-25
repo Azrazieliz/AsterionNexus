@@ -38,6 +38,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
     var sheet by draft.sheet
     var choosing by draft.choosing
     var expected by draft.expected
+    var queued by draft.queued
     var drawing by draft.drawing
     var limits by draft.limits
     var storageMiB by draft.storageMiB
@@ -66,7 +67,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
         choosing = null
         if (uri != null && role != null && active == null && review == null) {
             if (uri.scheme != "content" || uri.authority != "com.android.externalstorage.documents" ||
-                uri == (if (role == "image") sheet else image)) {
+                uri == (if (role == "image") sheet else image)||queued.any{it.first==uri||it.second==uri}) {
                 message = "Choose two different files from device storage."
             } else {
                 if (role == "image") {
@@ -103,14 +104,15 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 }
             } catch (cancelled: CancellationException) { signal.cancel(); throw cancelled }
             catch (_: Exception) {
-                message = "Choose an accessible local still image up to 480 KiB and 16,777,216 pixels. You can also use an existing observation sheet."
+                message = "Choose an accessible local still image within the available signed observation-page and decode budget. You can also use an existing observation sheet."
             } finally { signal.cancel(); if (active === signal) active = null }
         }
     }
 
     fun run(approved: NexusRecognitionForeground.Review?) {
-        val original = image ?: return
-        val annotations = sheet ?: return
+        val original=image ?: return
+        val annotations=sheet ?: return
+        val documents=(queued+listOf(original to annotations)).flatMap{listOf(it.first,it.second)}
         val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
         if (!available || approved !== review || active != null || choosing != null || drawing != null ||
             (approved != null && step == 16) ||
@@ -123,10 +125,10 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
             try {
                 if (approved == null) {
                     val checked = withContext(Dispatchers.IO) {
-                        NexusRecognitionForeground.inspect(app, original, annotations, boundary, signal,maximum)
+                        NexusRecognitionForeground.inspectBatch(app,documents,boundary,signal,maximum)
                     }
                     signal.throwIfCanceled()
-                    if (expected != null && expected != (checked.pin.original to checked.pin.labels)) {
+                    if (expected != null && expected != (checked.pin.sources.last().original to checked.pin.sources.last().labels)) {
                         message = "The marked picture or saved sheet changed. Reopen the original and mark it again, or explicitly select the new sheet."
                         return@launch
                     }
@@ -134,7 +136,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                     message = ""
                 } else {
                     val result = withContext(Dispatchers.IO) {
-                        require(approved.image == original && approved.observations == annotations && approved.limits == boundary&&
+                        require(approved.documents==documents&&approved.limits==boundary&&
                             approved.pin.maximumStorageBytes==maximum)
                         NexusCreatorTraining.runFull(app, NexusRecognitionForeground.approve(approved, signal), signal) { label ->
                             scope.launch { if (active === signal && !signal.isCanceled) message = label }
@@ -180,7 +182,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
             if (drawing === editor && image == editor.original) {
                 sheet = document
                 expected = editor.source to digest
-                protect(document)
+                if(!NexusPrivateRecognitionObservations.owns(app,document))protect(document)
                 drawing = null
                 step = 0
                 message = "Saved observations verified. Review the picture, labels and permission before learning."
@@ -209,7 +211,11 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 OutlinedButton(onClick = { active?.cancel() }) { Text("Stop at checkpoint") }
             } else if (current == null) {
-                Text("Choose an original picture and mark one or more visible regions, up to eight. These are observations, not an identity decision.")
+                Text("Choose an original picture and mark one or more visible regions, up to eight. A batch can include four independent examples.")
+                queued.forEachIndexed{i,pair->Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text("Picture ${i+1}: "+localVisualFileLabel(pair.first),Modifier.weight(1f))
+                    TextButton(onClick={queued=queued.filterIndexed{j,_->j!=i}}){Text("Remove")}
+                }}
                 OutlinedButton(enabled = free, onClick = { pick("image") }) {
                     Text(if (image == null) "Choose a picture" else "Change picture")
                 }
@@ -222,15 +228,19 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 if (image != null && sheet != null) {
                     Text(if (expected != null) "Marked observations saved." else "An existing observation sheet is selected.")
                     Button(enabled = free && NexusCreatorSpans.fromMiB(storageMiB) != null, onClick = { run(null) }) {
-                        Text("Review picture and observations")
+                        Text("Review "+(queued.size+1)+" picture"+(if(queued.isEmpty())"" else "s")+" and observations")
                     }
+                    if(queued.size<3)TextButton(enabled=free,onClick={
+                        queued=queued+listOf(checkNotNull(image) to checkNotNull(sheet))
+                        image=null;sheet=null;expected=null;step=0;message="Choose another independent picture."
+                    }){Text("Add another picture")}
                     TextButton(enabled = free, onClick = ::mark) { Text("Mark the picture again") }
                 }
                 TextButton(enabled = free, onClick = { options = !options }) {
                     Text(if (options) "Hide study options" else "Advanced study options")
                 }
                 if (options) {
-                    Text("Local still PNG, JPEG or WebP up to 480 KiB, up to 16.7 million pixels.", style = MaterialTheme.typography.bodySmall)
+                    Text("Local still PNG, JPEG or WebP. The supervised page uses a bounded exact-original grant; ordinary Library feature training does not use this page-sized input.", style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(enabled = free, onClick = { pick("sheet") }) {
                         Text(if (sheet == null) "Use an existing observation sheet" else "Replace observation sheet")
                     }
@@ -239,7 +249,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                     NexusLearningStorageUi(storageMiB, { storageMiB = it }, free)
                 }
             } else {
-                Text("Picture and observations matched", style = MaterialTheme.typography.titleSmall)
+                Text("${current.pin.sources.size} picture(s) and observations matched", style = MaterialTheme.typography.titleSmall)
                 Text(current.limits)
                 Text("Approved private storage: " + NexusCreatorSpans.label(current.pin.maximumStorageBytes))
                 Text("Up to 16 local learning updates. No identity assignment or publishing.")
@@ -247,8 +257,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                     Text(if (evidence) "Hide technical details" else "Show technical details")
                 }
                 if (evidence) SelectionContainer {
-                    Text("Original SHA-256: " + current.pin.original + "\nObservation sheet SHA-256: " + current.pin.labels,
-                        style = MaterialTheme.typography.bodySmall)
+                    Text(current.pin.sources.joinToString("\n\n"){v->"Original SHA-256: "+v.original+"\nObservation SHA-256: "+v.labels},style=MaterialTheme.typography.bodySmall)
                 }
                 if (step < 16) Button(onClick = { run(current) }) {
                     Text(if (step > 0) "Resume Identification" else "Approve and learn Identification")

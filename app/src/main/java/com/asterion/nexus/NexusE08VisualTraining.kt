@@ -80,15 +80,17 @@ internal object NexusE08VisualTraining {
         preferences(c).edit().putBoolean("$key:running",false).putString("$key:message","Paused; signed visual encoder checkpoint retained.").commit()
         WorkManager.getInstance(c).cancelUniqueWork(WORK+key)
     }
+    fun retry(c:Context,key:String){if(status(c,key).running)preferences(c).edit().putString("$key:message",
+        "Waiting for the same verified original, working storage or the native learner. The previous checkpoint is preserved.").commit()}
     fun schedule(c:Context,key:String,again:Boolean){
         val job=OneTimeWorkRequestBuilder<NexusE08VisualTrainingWorker>().setInputData(workDataOf("scope" to key))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
                 .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork(WORK+key,if(again)ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,job)
     }
-    private fun acquire(c:Context,scope:Scope,store:Store,original:StandaloneRuntime.E08RawOriginal,signal:CancellationSignal,
-                        current:()->Unit):StandaloneRuntime.E08RawDisposition{
-        val key=scope.key;val sha=original.sha
+    private fun acquire(c:Context,scope:Scope,store:Store,sha:String,bytes:Long,file:java.io.File?,revision:String,signal:CancellationSignal,
+                        current:()->Unit):StandaloneRuntime.E08RawDisposition?{
+        val key=scope.key
         if(store.seen(key,sha))return StandaloneRuntime.E08RawDisposition.COMPLETE
         fun boundary(){
             current();signal.throwIfCanceled()
@@ -100,14 +102,16 @@ internal object NexusE08VisualTraining {
         catch(_:NexusCreatorLessonSet.Problem){return StandaloneRuntime.E08RawDisposition.EXCLUDED}
         val parent=store.get(key,"head")?.let(::JSONObject)?.let(::wire)
         val identity=JSONObject().put("schema","nexus.e08-visual-library-batch/1").put("scope",key).put("originalSha256",sha)
-            .put("bytes",original.bytes).put("parent",parent?:JSONObject.NULL).put("template",NexusE08VisualSamples.ASSET_SHA)
+            .put("bytes",bytes).put("parent",parent?:JSONObject.NULL).put("template",NexusE08VisualSamples.ASSET_SHA)
         val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
         val old=store.get(key,"active")?.let(::JSONObject)
         // If a catalogue revision displaced a partial job, its journal is
         // preserved but never confused with the new exact source selection.
         val maximum=old?.takeIf{it.optString("job")==id}?.getLong("maximum")
             ?:minOf(NexusCreatorSpans.MAX_BYTES,NexusPhoneBudget.spendable(c.noBackupFilesDir)).also{NexusCreatorSpans.range(it)}
-        store.set(key,"active",JSONObject().put("job",id).put("maximum",maximum).put("binding",binding).toString())
+        if(file==null&&old?.optString("job")!=id)return null
+        store.set(key,"active",JSONObject().put("job",id).put("maximum",maximum).put("binding",binding)
+            .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).toString())
         fun enrollment(q:JSONObject){
             NexusLibraryLearningExecution.checkEnrollment(q,id,"E08",binding,maximum,listOf(sha))
             NexusCreatorTraining.visualTopology(q)
@@ -122,7 +126,8 @@ internal object NexusE08VisualTraining {
                 }
                 if(stored?.progress?.getBoolean("complete")==true)return@draft retain()
                 val request=if(stored==null){
-                    val crops=try{NexusE08VisualSamples.capture(original.file,sha,original.bytes,signal,::boundary)}
+                    if(file==null)return@draft null
+                    val crops=try{NexusE08VisualSamples.capture(file,sha,bytes,signal,::boundary)}
                         catch(_:NexusE08VisualSamples.Unsupported){return@draft StandaloneRuntime.E08RawDisposition.EXCLUDED}
                     val graph=c.assets.open(NexusE08VisualSamples.ASSET).use{it.readBytes()}
                     NexusE08VisualSamples.request(graph,id,binding,sha,crops,maximum,parent)
@@ -140,16 +145,27 @@ internal object NexusE08VisualTraining {
         }
     }
     fun run(c:Context,key:String,signal:CancellationSignal):StandaloneRuntime.E08LearningSlice?{
-        val scope=scope(c);if(scope.key!=key||!status(c,key).running)return null
+        val scope=scope(c)
+        if(scope.key!=key){preferences(c).edit().putBoolean("$key:running",false).putString("$key:message","The connected Library changed. Start Train on the current Library.").commit();return null}
+        if(!status(c,key).running)return null
         val prefs=preferences(c);val order=prefs.getLong("$key:order",-1L);val id=prefs.getInt("$key:image",0)
         val next=Store(c).use{store->
             var revision:String?=null
             StandaloneRuntime.trainE08RawSlice(order,id,scope.account,signal,{image,pin->
                 revision=p.digest("$image:"+pin.toString())
                 store.seenSource(key,checkNotNull(revision))||pin.sha256?.let{store.seen(key,it)}==true
+            },{pin,current->
+                val source=checkNotNull(revision);val active=store.get(key,"active")?.let(::JSONObject)
+                val sha=active?.optString("sha")
+                if(active==null||sha==null||!p.sha.matches(sha)||active.optString("sourceRevision")!=source||
+                    active.optLong("bytes")!=pin.bytes||pin.sha256!=null&&pin.sha256!=sha)null
+                else acquire(c,scope,store,sha,active.getLong("bytes"),null,source,signal,current).also{outcome->
+                    if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,sha)
+                }
             }){original,current->
-                val outcome=acquire(c,scope,store,original,signal,current)
-                if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,checkNotNull(revision),original.sha)
+                val source=checkNotNull(revision)
+                val outcome=checkNotNull(acquire(c,scope,store,original.sha,original.bytes,original.file,source,signal,current))
+                if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,original.sha)
                 outcome
             }
         }
@@ -172,6 +188,6 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             if(!next.complete&&NexusE08VisualTraining.status(applicationContext,key).running)NexusE08VisualTraining.schedule(applicationContext,key,true)
             Result.success()
         }catch(e:InterruptedException){Thread.currentThread().interrupt();Result.retry()}
-        catch(e:Exception){if(isStopped)Result.success()else Result.retry()}
+        catch(e:Exception){if(isStopped)Result.success()else{NexusE08VisualTraining.retry(applicationContext,key);Result.retry()}}
     }
 }

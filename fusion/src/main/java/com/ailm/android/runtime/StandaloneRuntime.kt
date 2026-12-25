@@ -1460,6 +1460,7 @@ object StandaloneRuntime {
     enum class E08RawDisposition { COMPLETE, CONTINUE, EXCLUDED }
     fun trainE08RawSlice(afterOrder:Long,afterId:Int,account:String?,signal:android.os.CancellationSignal,
                          known:(Int,NexusRatingSource)->Boolean,
+                         resume:(NexusRatingSource,()->Unit)->E08RawDisposition?,
                          acquire:(E08RawOriginal,()->Unit)->E08RawDisposition):E08LearningSlice{
         ensureInitialized()
         val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
@@ -1483,6 +1484,19 @@ object StandaloneRuntime {
             current()
             if(record.uri!=pin.uri||record.sizeBytes!=bytes)
                 return E08LearningSlice(order,id,false,true,false,"Library original changed; retained cursor.")
+            // The account-bound catalogue row still names the same remote
+            // object, revision, checksum and grant. A signed native journal
+            // already contains authenticated source crops, so do not fetch
+            // the unchanged full original on every optimizer slice. A fresh
+            // or incomplete enrollment must still copy/verify the original.
+            if(pin.account==account&&pin.account!=null&&pin.path!=null&&pin.remoteId!=null&&!pin.checksum.isNullOrBlank()){
+                when(resume(pin,::current)){
+                    E08RawDisposition.COMPLETE->{current();return E08LearningSlice(item.importedOrder,item.imageId,false,false,true,"Retained the next visual encoder checkpoint.")}
+                    E08RawDisposition.CONTINUE->{current();return E08LearningSlice(order,id,false,false,true,"Continuing from the authenticated visual learning pages…")}
+                    E08RawDisposition.EXCLUDED->{order=item.importedOrder;id=item.imageId;continue}
+                    null->Unit
+                }
+            }
             val staged=stageAiImageSource(item.imageId,pin.uri,record.filename,bytes,exactReview=true)
             val file=staged.file?:return E08LearningSlice(order,id,false,true,false,"Waiting for the exact Library original.")
             try{

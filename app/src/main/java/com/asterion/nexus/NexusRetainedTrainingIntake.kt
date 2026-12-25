@@ -28,8 +28,9 @@ internal object NexusRetainedTrainingIntake {
             signal.throwIfCanceled()
             val raw=values.getString(i)
             val uri=Uri.parse(raw)
-            val permitted=if(row.getString("profile")=="E06")NexusVoiceLibrarySource.permitted(c,uri)else NexusCreatorWriting.local(c,uri)
-            require(uri.toString()==raw&&permitted&&NexusRetainedRead.has(c,uri)){
+            val privateE08=row.getString("profile")=="E08"&&i%2==1&&NexusPrivateRecognitionObservations.owns(c,uri)
+            val permitted=privateE08||if(row.getString("profile")=="E06")NexusVoiceLibrarySource.permitted(c,uri)else NexusCreatorWriting.local(c,uri)
+            require(uri.toString()==raw&&permitted&&(privateE08||NexusRetainedRead.has(c,uri))){
                 "Restore the exact original's authorized read in the app before resuming."
             }
             uri

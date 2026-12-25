@@ -39,9 +39,10 @@ fn pixels(request: &Value, sample: &Value, b: &mut Budget<'_>) -> Result<Value> 
         .and_then(Value::as_str)
         .filter(|v| matches!(*v, "png" | "jpeg" | "webp"))
         .ok_or("E_EVIDENCE: unsupported or unselected recognition original")?;
+    let max_encoded=if source["recognitionProfile"]["id"]=="visual-regions-64-v2"{(4<<20)-(256<<10)+1}else{1<<20};
     let encoded = sample["recognition"]
         .as_str()
-        .filter(|v| !v.is_empty() && v.len() < 1 << 20 && v.len() % 2 == 0)
+        .filter(|v| !v.is_empty() && v.len() < max_encoded && v.len() % 2 == 0)
         .ok_or("E_EVIDENCE: missing compressed recognition original")?;
     super::original::project(
         request,

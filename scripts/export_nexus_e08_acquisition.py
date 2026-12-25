@@ -67,7 +67,11 @@ def main():
         if args.write:path.write_bytes(data)
         assert path.read_bytes()==data, name
         print(name,sha256(data).hexdigest(),len(data))
-    print('raw graph',sha256(canonical(raw['architecture']['programs'][STAGE])).hexdigest())
-    print('raw bank',sha256(canonical(raw['architecture']['parameters'])).hexdigest())
-    print('raw stages',sha256(canonical(raw['stages'])).hexdigest())
+    # Keep the tiny raw topology beside the Files validator. Native compares
+    # parsed graph values to this very template (not Python-vs-Rust float
+    # serialization hashes), so Android cannot substitute a different learner.
+    native=ROOT/'vendor/asterion-format/native/src/initial_visual_pretraining.json'
+    encoded=canonical(raw)+b'\n'
+    if args.write:native.write_bytes(encoded)
+    assert native.read_bytes()==encoded,'Files raw E08 template differs'
 if __name__=='__main__':main()

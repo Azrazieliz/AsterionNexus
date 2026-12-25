@@ -17,13 +17,17 @@ internal object NexusRecognitionIntake {
     const val WIDE_ASSET="asterion/recognition-graphs-v2.json"
     const val WIDE_TEMPLATE="bd84af8ade9bfcc3baf6bf62e6c7ab6940af54928794d890866c352d4279b568"
     const val WIDE_SIZE=283355
-    const val IMAGE_LIMIT = 480 * 1024
+    const val LEGACY_IMAGE_LIMIT=480*1024
+    // Leave room for typed observation fields in the 4 MiB authenticated sample page.
+    const val IMAGE_LIMIT=(NexusJournalWire.SAMPLE-256*1024)/2
     const val LABEL_LIMIT = 128 * 1024
     private val p = NexusCorpusProtocol
     private val roles = listOf("perception", "native-observation", "native-conditioning", "observation-correction")
-    data class Pin(val job: String, val binding: String, val original: String, val labels: String, val codec: String,
-                   val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES,val wide:Boolean=false)
-    private data class Study(val pin: Pin, val fields: List<JSONObject>)
+    data class SourcePin(val original:String,val labels:String,val codec:String)
+    data class Pin(val job:String,val binding:String,val original:String,val labels:String,val codec:String,
+                   val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES,val wide:Boolean=false,
+                   val sources:List<SourcePin> = listOf(SourcePin(original,labels,codec)))
+    private data class Study(val pin:Pin,val fields:List<List<JSONObject>>)
 
     private fun hash(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
     private fun plain(value: String, limit: Int): ByteArray = p.utf8(value).also {
@@ -143,26 +147,37 @@ internal object NexusRecognitionIntake {
         return fields(sheet,wide)
     }
 
-    private fun study(refs: List<String>, raw: List<ByteArray>, limits: String, maximum:Long): Study {
+    private fun study(refs:List<String>,raw:List<ByteArray>,limits:String,maximum:Long):Study{
         NexusCreatorSpans.range(maximum)
-        require(refs.size == 2 && refs.distinct().size == 2 && raw.size == 2)
-        refs.forEach { plain(it, 8192) }
-        plain(limits, 2048)
-        require(limits.trim() == limits && raw[0].size in 1..IMAGE_LIMIT && raw[1].size in 1..LABEL_LIMIT)
-        val codec = codec(raw[0])
-        val image = hash(raw[0])
-        val labels = hash(raw[1])
-        val observed = observations(image, raw[1])
-        val wide=document(raw[1]).get("schema")=="nexus.initial-recognition-observations/2"
-        val binding = p.digest(JSONObject().put("protocol", "nexus.recognition.local-evidence/1").put("profile", "E08")
-            .put("source", image).put("annotation", labels).put("references", JSONArray(refs.map { p.digest(it) }))
-            .put("template", if(wide)WIDE_TEMPLATE else TEMPLATE).put("boundaries", limits).put("steps", 16).put("checkpoint", 4)
-            .put("maximumStorageBytes", maximum)
-            .put("scope", "unsealed-private-construction-and-study-retention"))
-        val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
-        id[6] = ((id[6].toInt() and 15) or 64).toByte()
-        id[8] = ((id[8].toInt() and 63) or 128).toByte()
-        return Study(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, image, labels, codec,maximum,wide), observed)
+        require(refs.size in 2..8&&refs.size%2==0&&refs.distinct().size==refs.size&&raw.size==refs.size)
+        refs.forEach{plain(it,8192)}
+        plain(limits,2048);require(limits.trim()==limits)
+        val fields=ArrayList<List<JSONObject>>()
+        val modes=ArrayList<Boolean>()
+        val sources=raw.chunked(2).map{pair->
+            val (image,annotation)=pair
+            require(image.size in 1..IMAGE_LIMIT&&annotation.size in 1..LABEL_LIMIT)
+            val sha=hash(image);val labels=hash(annotation)
+            fields.add(observations(sha,annotation))
+            val wide=document(annotation).get("schema")=="nexus.initial-recognition-observations/2"
+            require(wide||image.size<=LEGACY_IMAGE_LIMIT)
+            modes.add(wide)
+            SourcePin(sha,labels,codec(image))
+        }
+        require(sources.map{it.original}.distinct().size==sources.size&&sources.map{it.labels}.distinct().size==sources.size)
+        require(modes.distinct().size==1&&(sources.size==1||modes.first())){"Use wider 2D observations for a multiple-picture study."}
+        val wide=modes.first();val first=sources.first()
+        // Preserve the exact historic single-pair binding; an ordered batch
+        // has its own identity and every observation is independently bound.
+        val identity=JSONObject().put("protocol",if(sources.size==1)"nexus.recognition.local-evidence/1" else "nexus.recognition.local-evidence/2")
+            .put("profile","E08").put("source",first.original).put("annotation",first.labels)
+            .put("references",JSONArray(refs.map{p.digest(it)})).put("template",if(wide)WIDE_TEMPLATE else TEMPLATE)
+            .put("boundaries",limits).put("steps",16).put("checkpoint",4).put("maximumStorageBytes",maximum)
+            .put("scope","unsealed-private-construction-and-study-retention")
+        if(sources.size>1)identity.put("sources",JSONArray(sources.map{v->JSONObject().put("original",v.original).put("annotation",v.labels).put("codec",v.codec)}))
+        val binding=p.digest(identity);val id=ByteArray(16){i->binding.substring(i*2,i*2+2).toInt(16).toByte()}
+        id[6]=((id[6].toInt() and 15) or 64).toByte();id[8]=((id[8].toInt() and 63) or 128).toByte()
+        return Study(Pin(ByteBuffer.wrap(id).run{UUID(long,long)}.toString(),binding,first.original,first.labels,first.codec,maximum,wide,sources),fields)
     }
 
     fun inspect(refs: List<String>, raw: List<ByteArray>, limits: String,
@@ -174,8 +189,9 @@ internal object NexusRecognitionIntake {
         require(checked.pin == approved)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
+        val catalog=JSONObject().apply{approved.sources.forEach{put(it.original,it.codec)}}
         val assets = JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray()))
-            .put("initialRecognition", JSONObject().put(approved.original, approved.codec))
+            .put("initialRecognition", catalog)
         architecture.getJSONObject("source").put("approvalBinding", approved.binding).put("ownedAssets", assets)
         val plan = JSONObject().put("steps", 16).put("checkpoint_every", 4)
             .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
@@ -183,16 +199,18 @@ internal object NexusRecognitionIntake {
             .put("device", "cpu").put("stages", template.getJSONArray("stages"))
         // E08's original catalog accepts only exact media. The independent
         // annotation is bound via approvalBinding and all four signed pages.
-        val roots = JSONArray(listOf(approved.original))
+        val roots = JSONArray(approved.sources.map{it.original})
         val authority = JSONObject().put("partition", "construction").put("learningAllowed", true)
             .put("sealedTruth", false).put("originals", roots).put("maximumStorageBytes",approved.maximumStorageBytes)
-        val digits = "0123456789abcdef"
-        val original = buildString(raw[0].size * 2) {
-            for (v in raw[0]) { append(digits[(v.toInt() and 255) ushr 4]); append(digits[v.toInt() and 15]) }
+        val digits="0123456789abcdef"
+        val compressed=approved.sources.indices.map{i->buildString(raw[2*i].size*2){
+            for(v in raw[2*i]){append(digits[(v.toInt() and 255) ushr 4]);append(digits[v.toInt() and 15])}
+        }}
+        val rows=JSONArray()
+        for(role in roles.indices)for(i in approved.sources.indices){
+            rows.put(JSONObject().put("stage","stage-$role").put("evidence",JSONArray().put(approved.sources[i].original))
+                .put("recognition",compressed[i]).put("fields",checked.fields[i][role]))
         }
-        val rows = JSONArray(checked.fields.mapIndexed { i, fields ->
-            JSONObject().put("stage", "stage-$i").put("evidence", roots).put("recognition", original).put("fields", fields)
-        })
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1")
             .put("job", approved.job).put("profile", "E08").put("authority", authority)
             .put("proposal", JSONObject().put("architecture", architecture).put("acquisition", plan)).put("samples", rows)

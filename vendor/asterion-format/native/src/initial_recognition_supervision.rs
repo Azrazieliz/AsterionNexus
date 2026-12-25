@@ -13,6 +13,30 @@ pub(super) fn two_dimensional(source: &Value) -> Result<bool> {
     }
 }
 
+/// Every wider semantic acquisition stage receives the complete ordered
+/// authorized original set. At sixteen scheduled updates there are four
+/// observations per role; longer curricula may admit more sources later.
+pub(super) fn admit_batch(q:&Value)->Result<()>{
+    let source=&q["proposal"]["architecture"]["source"];
+    if q["profile"]!="E08"||source["purpose"]!="initial-owned-acquisition"||source["recognitionProfile"]["id"]!="visual-regions-64-v2"{return Ok(())}
+    if !two_dimensional(source)?{return Err("E_EVIDENCE: wider E08 requires actual 2D supervision semantics".into())}
+    let original=q["authority"]["originals"].as_array().filter(|v|!v.is_empty()&&v.len()<=4).ok_or("E_EVIDENCE: bounded E08 study batch")?;
+    let plan=&q["proposal"]["acquisition"];
+    let samples=q["samples"].as_array().filter(|v|v.len()==4*original.len()).ok_or("E_EVIDENCE: all E08 study roles need observations")?;
+    let stages=plan["stages"].as_array().filter(|v|v.len()==4).ok_or("E_MODEL: four E08 acquired roles")?;
+    if plan["steps"]!=16||plan["checkpoint_every"]!=4{return Err("E_MODEL: exact wider E08 schedule".into())}
+    for (i,role) in ["perception","native-observation","native-conditioning","observation-correction"].iter().enumerate(){
+        if stages[i]["entry"]!=*role||stages[i]["weight"]!=1{return Err("E_MODEL: E08 acquired role order".into())}
+        for (j,pin) in original.iter().enumerate(){
+            let row=&samples[i*original.len()+j];
+            if row["stage"]!=format!("stage-{i}")||row["evidence"]!=serde_json::json!([pin]){
+                return Err("E_EVIDENCE: E08 role/source correspondence changed".into())
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A v2 2D page has no depth/variance targets at all. The four reserved
 /// construction coordinates stay inert placeholders, never measurements.
 /// Ordinary positive-support checks still apply to every included loss.
