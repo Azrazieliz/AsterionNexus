@@ -1,0 +1,204 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import android.util.AtomicFile
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.ailm.android.runtime.CoreOwnerArtworkAnalysis
+import com.ailm.android.runtime.StandaloneRuntime
+import java.io.File
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Ordinary E08 consumes a real image, not a signed Character task. It runs
+ * the same retained native task and current K07/K01 roster as Core. Direct
+ * analysis is read-only and never automatically files or deletes originals. */
+internal object NexusE08DirectEvidence {
+    private val p=NexusCorpusProtocol
+    private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"e08-direct-results").also{
+        require(it.canonicalFile==it.absoluteFile&&(it.isDirectory||it.mkdirs()||it.isDirectory))
+    }
+    fun save(c:Context,name:String,result:CoreOwnerArtworkAnalysis.Result):JSONObject{
+        val raw=checkNotNull(result.nativeRecognition)
+        val evidence=JSONObject(raw)
+        require(p.digest(evidence)==result.receiptSha&&evidence.getJSONObject("original").getString("sha256")==result.sourceSha)
+        val record=JSONObject().put("schema","nexus.e08-direct-receipt/1").put("name",name)
+            .put("receipt",result.receiptSha).put("edition",result.edition).put("source",result.sourceSha)
+            .put("savedAt",System.currentTimeMillis()).put("evidence",evidence)
+        val file=AtomicFile(File(root(c),result.receiptSha+".json"))
+        val out=file.startWrite()
+        try{out.write(p.utf8(record.toString()));file.finishWrite(out)}catch(t:Throwable){file.failWrite(out);throw t}
+        return record
+    }
+    fun recent(c:Context):List<JSONObject> = root(c).listFiles().orEmpty().filter{
+        it.name.matches(Regex("[a-f0-9]{64}\\.json"))&&it.canonicalFile==it.absoluteFile
+    }.sortedByDescending{it.lastModified()}.take(40).mapNotNull{file->
+        runCatching{JSONObject(file.readText()).also{r->
+            require(r.getString("schema")=="nexus.e08-direct-receipt/1"&&r.getString("receipt")+".json"==file.name&&
+                p.digest(r.getJSONObject("evidence"))==r.getString("receipt"))
+        }}.getOrNull()
+    }
+    fun analyze(c:Context,uri:Uri,name:String,signal:CancellationSignal):JSONObject{
+        val engine=NexusCoreRecognitionNative(c)
+        val selected=engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected
+            ?:error("No acquired Identification edition is available. Train or install the current E08.")
+        fun current(){signal.throwIfCanceled();require(engine.selection()==selected){"Identification edition changed."}}
+        val maximum=engine.verify(selected.ref,signal,::current)
+        return NexusIdentificationEvidence.capture(c,uri,c.cacheDir.canonicalFile,maximum,signal){file,row->
+            current()
+            val examples=StandaloneRuntime.reviewedE08ConceptExamples(selected.ref)
+            val result=engine.analyze(selected.ref,CoreOwnerArtworkAnalysis.Original(file,row.getString("sha256"),
+                row.getLong("size"),row.getString("mime"),examples),signal,::current)
+            current();save(c,name,result)
+        }
+    }
+
+    fun train(c:Context,signal:CancellationSignal):String{
+        val engine=NexusCoreRecognitionNative(c)
+        val selected=engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected
+            ?:return "No acquired E08 edition is available. The initial perception curriculum is required first."
+        val examples=StandaloneRuntime.reviewedE08ConceptExamples(selected.ref)
+            ?:return "There are no verified Review corrections for this E08 edition yet. Analyze images and correct their results in Review."
+        fun current(){signal.throwIfCanceled();require(engine.selection()==selected){"Identification edition changed."}}
+        val model=engine.trainReviewed(selected.ref,examples,signal,::current)
+        val rows=model.getJSONArray("concepts")
+        val discriminative=(0 until rows.length()).count{!rows.getJSONObject(it).isNull("positive")&&!rows.getJSONObject(it).isNull("negative")}
+        return "Retained Library Review examples: "+JSONArray(examples).length()+". Learned concepts: "+rows.length()+
+            ". With positive and negative evidence: "+discriminative+". Independent calibration is still separate."
+    }
+
+    fun lines(record:JSONObject):List<String> = buildList{
+        val body=record.getJSONObject("evidence")
+        add(when(body.optString("interpretation")){
+            "grounded-interpretation"->"Subjects separated"
+            "ambiguous-interpretation"->"Multiple plausible readings"
+            else->"Unresolved visual evidence"
+        })
+        val names=body.optJSONArray("filingSubjects")
+        if(names!=null)for(i in 0 until names.length()){
+            val row=names.getJSONObject(i);add(row.getString("name")+" · "+row.getString("series"))
+        }
+        fun tags(label:String,record:JSONObject?){
+            val rows=record?.optJSONArray("rows")?:return
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i);val value=row.getJSONObject("observation")
+                if(value.optString("status")=="accepted"){
+                    val ids=value.getJSONArray("values")
+                    add(label+" · "+row.getString("family")+": "+(0 until ids.length()).joinToString(", "){ids.getString(it)})
+                }
+            }
+        }
+        val subjects=body.optJSONArray("subjects")?:JSONArray()
+        for(i in 0 until subjects.length()){
+            val subject=subjects.getJSONObject(i);val label="Subject "+(i+1)
+            val members=subject.optJSONArray("members")?:continue
+            if(subject.isNull("identity")){
+                val candidates=(0 until members.length()).mapNotNull{j->members.getJSONObject(j)
+                    .optJSONObject("rankSummary")?.optJSONObject("best")?.optString("identity")?.takeIf{it.isNotBlank()}}.distinct()
+                if(candidates.isNotEmpty())add(label+" · possible: "+candidates.joinToString(", "))
+                else add(label+" · unknown identity")
+            }
+            for(j in 0 until members.length())tags(label,members.getJSONObject(j).optJSONObject("characterization"))
+        }
+        tags("Illustration",body.optJSONObject("scene"))
+        val learned=body.optJSONArray("learnedConceptProposals")?:JSONArray()
+        for(i in 0 until learned.length()){
+            val row=learned.getJSONObject(i)
+            val at=if(row.getString("scope")=="image")"Illustration" else "Subject "+(row.optInt("subjectIndex")+1)
+            add(at+" · learned suggestion: "+row.getString("term"))
+        }
+        if(names==null)add("No verified automatic filing decision. Original retained.")
+    }
+}
+
+@Composable
+internal fun NexusE08DirectStudio(host:Activity,project:String,onSigned:()->Unit){
+    val scope=rememberCoroutineScope()
+    var selected by remember{mutableStateOf<Uri?>(null)}
+    var name by remember{mutableStateOf("Selected image")}
+    var signal by remember{mutableStateOf<CancellationSignal?>(null)}
+    var message by remember{mutableStateOf("")}
+    var history by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+    var opened by remember{mutableStateOf<JSONObject?>(null)}
+    var library by remember{mutableStateOf(false)}
+    val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){
+        if(it!=null){selected=it;name="Selected image";message="";opened=null}
+    }
+    LaunchedEffect(Unit){history=withContext(Dispatchers.IO){NexusE08DirectEvidence.recent(host.applicationContext)}}
+    DisposableEffect(Unit){onDispose{signal?.cancel()}}
+    BackHandler(enabled=signal!=null){signal?.cancel()}
+    if(library)NexusVisualLessonLibraryPicker({library=false}){uri,label->
+        selected=uri;name=label;opened=null;message="";library=false
+    }
+    Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        TextButton(onClick={host.finish()}){Text("‹ Back")}
+        Text("Identification",style=MaterialTheme.typography.headlineSmall)
+        Text("Analyze an original with the current Character and Identification Taxonomy knowledge.")
+        OutlinedButton(enabled=signal==null,onClick={library=true}){Text("Choose from Library")}
+        TextButton(enabled=signal==null,onClick={launcher.launch(arrayOf("image/png","image/jpeg","image/webp"))}){Text("Choose device image")}
+        selected?.let{Text(name)}
+        Button(enabled=selected!=null&&signal==null,onClick={
+            val uri=checkNotNull(selected);val label=name;val active=CancellationSignal();signal=active
+            message="Analyzing the exact original…"
+            scope.launch{
+                try{
+                    opened=withContext(Dispatchers.IO){NexusE08DirectEvidence.analyze(host.applicationContext,uri,label,active)}
+                    history=withContext(Dispatchers.IO){NexusE08DirectEvidence.recent(host.applicationContext)}
+                    message="Analysis saved."
+                }catch(e:CancellationException){active.cancel();throw e}
+                catch(_:OperationCanceledException){message="Analysis stopped."}
+                catch(e:Exception){message=e.message?.take(240)?:"Identification is unavailable."}
+                finally{signal=null}
+            }
+        }){Text("Analyze")}
+        if(signal!=null)TextButton(onClick={signal?.cancel()}){Text("Stop")}
+        if(message.isNotBlank())Text(message)
+        opened?.let{result->
+            Text(result.getString("name"),style=MaterialTheme.typography.titleMedium)
+            NexusE08DirectEvidence.lines(result).forEach{Text(it)}
+        }
+        if(history.isNotEmpty()){
+            Text("Saved analyses",style=MaterialTheme.typography.titleMedium)
+            history.forEach{item->TextButton(enabled=signal==null,onClick={opened=item}){Text(item.getString("name"))}}
+        }
+        TextButton(enabled=signal==null,onClick=onSigned){Text("Open existing signed identification task")}
+        TextButton(enabled=signal==null,onClick={host.startActivity(NexusExecutableResultsActivity.intent(host,"E08",project))}){Text("Other saved native evidence")}
+    }}
+}
+
+@Composable
+internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
+    var message by remember{mutableStateOf("Learning from verified Library Review corrections…")}
+    val signal=remember{CancellationSignal()}
+    var finished by remember{mutableStateOf(false)}
+    val close by rememberUpdatedState(onClose)
+    DisposableEffect(Unit){onDispose{signal.cancel()}}
+    LaunchedEffect(Unit){
+        try{message=withContext(Dispatchers.IO){NexusE08DirectEvidence.train(host.applicationContext,signal)}}
+        catch(e:CancellationException){signal.cancel();throw e}
+        catch(_:OperationCanceledException){message="Training stopped."}
+        catch(e:Exception){message=e.message?.take(240)?:"Learning is temporarily unavailable."}
+        finally{finished=true}
+    }
+    AlertDialog(onDismissRequest={signal.cancel();close()},title={Text("Train Identification")},
+        text={Text(message)},confirmButton={
+            if(finished)TextButton(onClick=close){Text("Close")}
+            else TextButton(onClick={signal.cancel();close()}){Text("Stop")}
+        },dismissButton={if(finished)TextButton(onClick={
+            host.startActivity(NexusExecutableLearningActivity.training(host,"E08",project.takeIf{it.isNotBlank()},""))
+            close()
+        }){Text("Full perception training")}})
+}

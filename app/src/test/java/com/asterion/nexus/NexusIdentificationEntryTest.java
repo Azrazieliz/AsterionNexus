@@ -5,11 +5,11 @@ import static org.junit.Assert.*;
 
 public class NexusIdentificationEntryTest {
     @Test public void ordinaryAndStaleSimpleIntentsNeverOpenTheManualEditor(){
-        assertTrue(NexusIdentificationEntry.requiresSignedInput("E08"));
+        assertFalse(NexusIdentificationEntry.requiresSignedInput("E08"));
         assertFalse(NexusIdentificationEntry.requiresSignedInput("E07"));
         assertFalse(NexusIdentificationEntry.requiresSignedInput("E09"));
-        assertSame(NexusIdentificationEntry.SIGNED_TASK,NexusIdentificationEntry.from(true,false));
-        assertSame(NexusIdentificationEntry.SIGNED_TASK,NexusIdentificationEntry.from(true,true));
+        assertSame(NexusIdentificationEntry.DIRECT,NexusIdentificationEntry.from(true,false));
+        assertSame(NexusIdentificationEntry.DIRECT,NexusIdentificationEntry.from(true,true));
     }
 
     @Test public void explicitAdvancedAndReviewedEvidenceRemainSeparate(){

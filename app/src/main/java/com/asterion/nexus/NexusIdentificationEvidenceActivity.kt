@@ -44,7 +44,10 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         if(pin==null&&(!simpleTask||data!=null)){finish();return}
         val route=NexusIdentificationEntry.from(simpleTask,measured)
         setContent{NexusSkin{
+            var signedMode by rememberSaveable { mutableStateOf(false) }
             when(route){
+                NexusIdentificationEntry.DIRECT->if(signedMode)SignedTask(pin,project) else
+                    NexusE08DirectStudio(this@NexusIdentificationEvidenceActivity,project,{signedMode=true})
                 NexusIdentificationEntry.SIGNED_TASK->SignedTask(pin,project)
                 NexusIdentificationEntry.ADVANCED->Evidence(checkNotNull(pin),project,null)
                 NexusIdentificationEntry.REVIEWED->Evidence(checkNotNull(pin),project,permit)

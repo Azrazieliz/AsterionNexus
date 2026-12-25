@@ -1581,7 +1581,9 @@ impl NativeSession {
                 }
                 let mut numerical=crate::owned_inference::Budget::new(b.limits.memory_bytes.min(self.available_memory()?),b.limits.work.saturating_sub(b.work));
                 let result=match q["mode"].as_str(){
-                    Some("project")=>json!({"embedding":recognition_concepts::project(&q["features"],&q["regions"],&mut numerical,&cancel)?}),
+                    Some("project")=>json!({"embedding":if q["measurements"].is_array(){
+                        recognition_concepts::project_measured(&q["features"],&q["regions"],&q["measurements"],&mut numerical,&cancel)?
+                    }else{recognition_concepts::project(&q["features"],&q["regions"],&mut numerical,&cancel)?}}),
                     Some("fit")=>recognition_concepts::fit(&q,&mut numerical,&cancel)?,
                     Some("predict")=>recognition_concepts::predict(&q,&mut numerical,&cancel)?,
                     _=>return Err("E_TYPE: E08 concept evidence operation".into()),

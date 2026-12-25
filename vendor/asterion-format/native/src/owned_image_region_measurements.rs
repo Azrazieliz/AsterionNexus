@@ -15,9 +15,24 @@ struct Region{
     hist:[BTreeMap<u64,u64>;5],
     runs:Vec<[u64;2]>,
     count:u64,
+    gradient:[f64;8],
+    gradient_energy:f64,
+    gradient_samples:u64,
 }
 impl Region{
-    fn new()->Self{Self{hist:std::array::from_fn(|_|BTreeMap::new()),runs:Vec::new(),count:0}}
+    fn new()->Self{Self{hist:std::array::from_fn(|_|BTreeMap::new()),runs:Vec::new(),count:0,
+        gradient:[0.;8],gradient_energy:0.,gradient_samples:0}}
+    fn texture(&mut self,dx:f64,dy:f64){
+        // Orientation modulo pi is invariant to contrast polarity. Only
+        // neighbor differences within this exact region contribute.
+        let magnitude=dx.hypot(dy);
+        self.gradient_samples+=1;self.gradient_energy+=magnitude;
+        if magnitude>0.{
+            let angle=dy.atan2(dx).rem_euclid(std::f64::consts::PI);
+            let bin=((angle/std::f64::consts::PI)*8.).floor() as usize;
+            self.gradient[bin.min(7)]+=magnitude;
+        }
+    }
 }
 fn admit(held:&mut u64,n:u64,cap:u64)->Result<()>{
     *held=held.checked_add(n).filter(|v|*v<=cap).ok_or("E_RESOURCE_EXHAUSTED: exact region statistics and source support")?;
@@ -143,12 +158,27 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let tw=w.min(tile_pixels);
     let th=if tw==w{(tile_pixels/tw).max(1).min(h)}else{1};
     let mut run_cost=0u64;
+    // O(width) rolling luma/region support, not an additional raster.
+    admit(&mut held,w.checked_mul(std::mem::size_of::<(usize,f64)>() as u64).ok_or("E_LIMIT: texture row")?,statistic_cap)?;
+    let mut prior=vec![(UNASSIGNED,0.0);usize::try_from(w)?];
+    let mut left=(UNASSIGNED,0.0);
     let mut accumulate=|x:u64,y:u64,codes:[u16;4],charge:&mut dyn FnMut(u64)->Result<()>|->Result<()>{
         charge(1)?;
         let mx=cell(x,w,u64::from(mw))?;let my=cell(y,h,u64::from(mh))?;
         let owner=owners[my*mw as usize+mx];
-        if owner==UNASSIGNED||source_code(codes[3])<opacity{return Ok(());}
+        let pos=usize::try_from(x)?;
+        if x==0{left=(UNASSIGNED,0.0);}
+        let above=prior[pos];
+        if owner==UNASSIGNED||source_code(codes[3])<opacity{
+            prior[pos]=(UNASSIGNED,0.0);left=(UNASSIGNED,0.0);return Ok(());
+        }
         let row=&mut regions[owner];
+        let luma=0.2126*source_code(codes[0])+0.7152*source_code(codes[1])+0.0722*source_code(codes[2]);
+        if left.0==owner&&above.0==owner{
+            charge(12)?;
+            row.texture(luma-left.1,luma-above.1);
+        }
+        prior[pos]=(owner,luma);left=prior[pos];
         let index=y*w+x;
         if let Some(last)=row.runs.last_mut().filter(|last|last[1]==index){last[1]+=1;}
         else{
@@ -226,6 +256,10 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         let mut statistics=Vec::with_capacity(5);
         for hist in &row.hist{statistics.push(robust(hist,&probabilities,tile_cap,b)?);}
         rows.push(json!({"region":region,"sourcePixelCount":row.count,"sourcePixelRuns":row.runs,
+            "texture":{"schema":"asterion.region-gradient/1","samples":row.gradient_samples,
+                "meanEnergy":if row.gradient_samples>0{Some(row.gradient_energy/row.gradient_samples as f64)}else{None},
+                "orientations":if row.gradient_energy>0.{Some(row.gradient.map(|v|v/row.gradient_energy))}else{None},
+                "source":"same-region-exact-source-pixels"},
             "color":{"space":"actual-decoded-code-values","sampleConvention":"normalized-decoded-rgba8",
             "sourceBitDepth":depth,"quantilePositions":probabilities,"channels":&statistics[..3],"chromaticity":&statistics[3..],
             "status":if row.count>=minimum{"observed-inferred"}else{"insufficient-evidence"}}}));

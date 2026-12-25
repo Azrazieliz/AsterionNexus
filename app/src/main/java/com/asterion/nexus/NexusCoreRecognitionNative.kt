@@ -162,6 +162,11 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     fun verify(ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal,current:()->Unit):Long =
         open(ref,signal,current){_,_,card,_,_->card.maximum}
 
+    fun trainReviewed(ref:CoreOwnerArtworkAnalysis.Ref,examples:String,signal:CancellationSignal,current:()->Unit):JSONObject =
+        open(ref,signal,current){native,pin,_,_,_->
+            NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,examples)
+        }
+
     fun analyze(ref:CoreOwnerArtworkAnalysis.Ref,original:CoreOwnerArtworkAnalysis.Original,
                 signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.Result =
         open(ref,signal,current){native,pin,card,roster,rows->
@@ -213,7 +218,20 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 try {
                     val features=query(native,pin,id,"/payload/observations/features") as JSONObject
                     val groups=query(native,pin,id,"/payload/subjects") as JSONArray
-                    val learned=NexusE08ConceptEvidence.project(native,pin.revision,features,groups,signal)
+                    val measurements=JSONArray()
+                    // Narrow reads return only the actual retained statistics,
+                    // not the potentially large full-resolution pixel-run list.
+                    for(region in 0 until features.getJSONArray("shape").getInt(1)){
+                        val root="/payload/measurements/measurements/$region"
+                        val local=JSONObject()
+                        for(field in listOf("color","shape","texture")){
+                            try{query(native,pin,id,"$root/$field")?.let{local.put(field,it)}}
+                            catch(cancel:android.os.OperationCanceledException){throw cancel}
+                            catch(_:Exception){signal.throwIfCanceled();current()}
+                        }
+                        measurements.put(local)
+                    }
+                    val learned=NexusE08ConceptEvidence.project(native,pin.revision,features,groups,signal,measurements)
                     evidence.put("learnedFeatures",learned)
                     original.reviewedConceptExamples?.let{examples->
                         val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,examples,learned,signal)
@@ -234,7 +252,57 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 JSONObject().put("identity",subject.identity).put("name",subject.name).put("series",subject.seriesName)
                     .put("seriesCode",subject.seriesCode).put("prominence",subject.prominence)
             }))}
-            CoreOwnerArtworkAnalysis.Result(ref.edition,original.sha,p.digest(evidence),emptyList(),null,
+            val observedTags=JSONArray()
+            if(state=="grounded-interpretation"){
+                fun accepted(index:Int?,traversal:JSONObject?){
+                    val all=traversal?.optJSONArray("rows")?:return
+                    for(i in 0 until all.length()){
+                        val row=all.getJSONObject(i);val observation=row.getJSONObject("observation")
+                        if(observation.optString("status")!="accepted"||
+                            observation.optString("visibility")!="visible"||
+                            observation.optString("applicability")!="applicable")continue
+                        val probability=observation.optJSONObject("support")?.optDouble("probability")?:continue
+                        if(!probability.isFinite()||probability !in 0.0..1.0)continue
+                        val values=observation.getJSONArray("values")
+                        for(j in 0 until values.length()){
+                            val term=values.getString(j);val family=row.getString("family")
+                            observedTags.put(JSONObject().put("term",term).put("family",family).put("confidence",probability)
+                                .put("scope",if(index!=null)"character_observed" else if(family=="RT")"content_rating" else "illustration")
+                                .put("subjectIndex",index?:JSONObject.NULL))
+                        }
+                    }
+                }
+                val groups=query(native,pin,id,"/payload/subjects") as JSONArray
+                val slots=JSONArray()
+                for(i in 0 until subjects.length()){
+                    val subject=subjects.getJSONObject(i)
+                    val group=groups.getJSONObject(i)
+                    require(group.getString("identity")==subject.getString("subject"))
+                    val mask=group.getJSONArray("mask")
+                    val prominence=if(mask.length()==0)0.0 else (0 until mask.length()).count{mask.getBoolean(it)}.toDouble()/mask.length()
+                    slots.put(JSONObject().put("subjectIndex",i).put("group",group.getString("identity")).put("prominence",prominence))
+                    val members=subject.getJSONArray("members")
+                    for(j in 0 until members.length())accepted(i,members.getJSONObject(j).optJSONObject("characterization"))
+                }
+                accepted(null,scene as? JSONObject)
+                // K07 traversal already validated exact term membership.
+                // Keep same-subject identity slots and independently classified
+                // illustration tags available to Core's actual Review/search.
+                val names=try{activeConceptProposals(rows,observedTags,signal,current)}
+                    catch(e:android.os.OperationCanceledException){throw e}
+                    catch(_:Exception){signal.throwIfCanceled();current();JSONArray()}
+                val knownNames=(0 until names.length()).map{names.getJSONObject(it)}.associate{
+                    it.getString("term") to it.optString("name",it.getString("term"))
+                }
+                for(i in 0 until observedTags.length()){
+                    val row=observedTags.getJSONObject(i);row.put("name",knownNames[row.getString("term")]?:row.getString("term"))
+                }
+                evidence.put("nativeSubjectSlots",slots)
+            }
+            evidence.put("acceptedTags",observedTags)
+            val tags=(0 until observedTags.length()).map{val row=observedTags.getJSONObject(it)
+                CoreOwnerArtworkAnalysis.Tag(row.getString("term"),row.getDouble("confidence"))}.distinct()
+            CoreOwnerArtworkAnalysis.Result(ref.edition,original.sha,p.digest(evidence),tags,null,
                 state!="grounded-interpretation",evidence.toString(),route)
 
         }
@@ -257,22 +325,23 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         else options.put("preservedBaselineSha256",catalog.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
         return NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reader->
-            val result=JSONArray();val checked=hashMapOf<String,Boolean>()
+            val result=JSONArray();val checked=hashMapOf<String,String?>()
             for(i in 0 until proposals.length()){
                 signal.throwIfCanceled();current()
                 val row=proposals.getJSONObject(i);val term=row.getString("term")
                 val family=Regex("^[A-Za-z]+").find(term)?.value?:continue
-                val active=checked.getOrPut(term){
+                val name=if(checked.containsKey(term))checked[term] else {
                     val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","get")
                         .put("namespace",catalog.namespace).put("revision",catalog.revision)
                         .put("canonicalNamespace",family).put("canonicalId",term)
                     val value=runCatching{JSONObject(reader.request(q.toString()))}.getOrNull()
                     val entries=value?.optJSONArray("entries")
-                    value!=null&&value.optString("canonicalAuthority")=="pinned-signed-K07"&&value.optString("revision")==catalog.revision&&
+                    val active=value!=null&&value.optString("canonicalAuthority")=="pinned-signed-K07"&&value.optString("revision")==catalog.revision&&
                         entries!=null&&entries.length()==1&&entries.getJSONObject(0).optString("canonicalId")==term&&
                         entries.getJSONObject(0).optString("lifecycle")=="active"
+                    (if(active)entries!!.getJSONObject(0).optString("canonicalName",term) else null).also{checked[term]=it}
                 }
-                if(active)result.put(row)
+                if(name!=null)result.put(p.copy(row).put("name",name))
             }
             result
         }

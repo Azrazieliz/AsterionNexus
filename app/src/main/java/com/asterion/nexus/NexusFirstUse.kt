@@ -58,8 +58,7 @@ internal object NexusFirstUse {
         var skipped = 0
         val count = when (profile) {
             "E07" -> return "Choose genres and optional Character, Theme or applicable Methodology Knowledge. Writing can also work independently."
-            "E08" -> NexusSignedIdentification.retained(c,project,signal)
-                .also { skipped = it.unavailable }.rows.size
+            "E08" -> return "Choose an original image. Identification automatically consults the active K07 and available K01 files."
             "E03" -> NexusKnowledgeFiles.entries(c,signal){skipped++}.count{row->
                 NexusArtworkKnowledge.compatible(row)&&row.optString("profile") in NexusGeometryProduction.roles&&
                     row.optString("project").let{it.isBlank()||it==project}
@@ -419,7 +418,7 @@ internal fun NexusFirstUsePanel(
             enabled = free && canOpen,
             modifier = Modifier.fillMaxWidth(),
             onClick = { verify(directTarget, simpleTask = true) }
-         ) { Text(if(profile=="E07")"Open Writing" else "Choose Knowledge") }
+         ) { Text(when(profile){"E07"->"Open Writing";"E08"->"Open Identification";else->"Choose Knowledge"}) }
         if (observed!=null&&!canOpen&&!browseCreator&&active==null)TextButton(onClick={
             activity.startActivity(Intent(activity,NexusExecutablePackActivity::class.java))
         },enabled=free){Text("Open approved executable packs")}

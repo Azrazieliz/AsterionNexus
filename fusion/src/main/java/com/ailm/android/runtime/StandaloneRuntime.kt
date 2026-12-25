@@ -1406,6 +1406,13 @@ object StandaloneRuntime {
         return ownerReviewSource(db, pinned, ticket.analysisKey)
     }
 
+    /** The specialist's normal Train/Analyze entry uses the already saved
+     * exact owner observations from Core, not a second manual corpus. */
+    fun reviewedE08ConceptExamples(ref:CoreOwnerArtworkAnalysis.Ref):String? {
+        ensureInitialized()
+        return CoreOwnerArtworkEvidence.conceptExamples(database.readableDatabase,ref)
+    }
+
     /** Hold both the approval and the catalogue writer fences until the tag
      * is persisted. Keep receipt-bound decisions out of legacy row-ID-only
      * model feedback; nothing here updates canonical Knowledge. */

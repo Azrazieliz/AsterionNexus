@@ -13,11 +13,11 @@ internal object NexusE08ConceptEvidence {
     private fun request(native:NativePackage,revision:String,mode:String,fields:JSONObject):String =
         native.request(fields.put("method","nativeRecognitionConcepts").put("expected",revision).put("mode",mode).toString())
 
-    private fun embedding(native:NativePackage,revision:String,features:JSONObject,regions:JSONArray):JSONArray? =
-        JSONObject(request(native,revision,"project",JSONObject().put("features",features).put("regions",regions)))
-            .optJSONArray("embedding")
+    private fun embedding(native:NativePackage,revision:String,features:JSONObject,regions:JSONArray,measurements:JSONArray?=null):JSONArray? =
+        JSONObject(request(native,revision,"project",JSONObject().put("features",features).put("regions",regions)
+            .also{if(measurements!=null)it.put("measurements",measurements)})).optJSONArray("embedding")
 
-    fun project(native:NativePackage,revision:String,features:JSONObject,groups:JSONArray,signal:CancellationSignal):JSONObject{
+    fun project(native:NativePackage,revision:String,features:JSONObject,groups:JSONArray,signal:CancellationSignal,measurements:JSONArray):JSONObject{
         val subjects=JSONArray()
         val seen=hashSetOf<Int>()
         for(i in 0 until groups.length()){
@@ -25,7 +25,7 @@ internal object NexusE08ConceptEvidence {
             val group=groups.getJSONObject(i)
             val regions=group.getJSONArray("regions")
             for(j in 0 until regions.length())require(seen.add(regions.getInt(j)))
-            val projected=embedding(native,revision,features,regions)?:continue
+            val projected=embedding(native,revision,features,regions,measurements)?:continue
             subjects.put(JSONObject().put("subjectIndex",i).put("subject",group.getString("identity"))
                 .put("regions",regions).put("embedding",projected))
         }

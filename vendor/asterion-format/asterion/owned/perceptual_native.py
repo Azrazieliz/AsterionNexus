@@ -189,6 +189,7 @@ def streamed_measurement_functions(policy, maximum_source_bytes):
                    sourcePixelCount=get(var("streamedRegion"),"/sourcePixelCount"),
                    sourcePixelIndexEncoding=const("sorted-half-open-source-pixel-runs"))
     fields["color"]=get(var("streamedRegion"),"/color")
+    fields["texture"]=get(var("streamedRegion"),"/texture",None)
 
     aggregate=functions["measure.all"]["body"]
     valid=next(row for row in aggregate["bindings"] if row["name"]=="valid")["value"]["condition"]["items"]

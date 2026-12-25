@@ -165,6 +165,69 @@ internal object CoreOwnerArtworkEvidence {
             throw SQLiteException("Could not save an exact Core Analysis observation.")
     }
 
+    /** Materialize the native observations into the existing searchable
+     * Core metadata without unioning subjects or trampling manual decisions.
+     * E08's original structured/native evidence remains authoritative. */
+    private fun projectNative(db:SQLiteDatabase,imageId:Int,evidence:JSONObject){
+        val tags=evidence.optJSONArray("acceptedTags")?:return
+        val slots=evidence.optJSONArray("nativeSubjectSlots")?:JSONArray()
+        // New evidence replaces only the previous E08-derived tags. A
+        // manual content classification always wins over a machine update.
+        db.delete("fusion_image_canonical_tags","image_id=? AND source='e08-native'",arrayOf(imageId.toString()))
+        val manual=db.rawQuery("""SELECT 1 FROM fusion_image_canonical_tags WHERE image_id=? AND source='manual' LIMIT 1""",
+            arrayOf(imageId.toString())).use{it.moveToFirst()}
+        val corrected=db.rawQuery("""SELECT 1 FROM fusion_image_subjects WHERE image_id=? AND status='corrected' LIMIT 1""",
+            arrayOf(imageId.toString())).use{it.moveToFirst()}
+        val groups=Array(slots.length()){JSONObject()}
+        val flat=linkedMapOf<Pair<String,String>,Pair<Double,String>>()
+        for(i in 0 until tags.length()){
+            val row=tags.getJSONObject(i);val id=row.getString("term");val scope=row.getString("scope")
+            val confidence=row.getDouble("confidence")
+            require(confidence.isFinite()&&confidence in 0.0..1.0)
+            if(!row.isNull("subjectIndex")){
+                val index=row.getInt("subjectIndex");require(index in groups.indices&&scope=="character_observed")
+                val obj=groups[index];obj.put(id,maxOf(confidence,obj.optDouble(id,0.0)))
+            }else require(scope in setOf("illustration","content_rating"))
+            val key=id to scope;if(confidence>=(flat[key]?.first?:0.0))flat[key]=confidence to row.optString("name",id)
+        }
+        // Human-resolved subjects or manual tag edits might refer to older
+        // region partitions. Never silently remap them to a new subject.
+        if(!manual&&!corrected&&evidence.has("nativeSubjectSlots")){
+            db.delete("fusion_image_subjects","image_id=?",arrayOf(imageId.toString()))
+            val recognized=evidence.optJSONArray("filingSubjects")
+            val native=evidence.getJSONArray("subjects")
+            for(i in groups.indices){
+                val slot=slots.getJSONObject(i);require(slot.getInt("subjectIndex")==i)
+                val resolution=native.getJSONObject(i)
+                val candidates=JSONArray();val members=resolution.getJSONArray("members")
+                var best=0.0
+                for(j in 0 until members.length()){
+                    val lead=members.getJSONObject(j).optJSONObject("rankSummary")?.optJSONObject("best")?:continue
+                    val probability=lead.optDouble("probability",0.0)
+                    if(probability.isFinite()&&probability in 0.0..1.0)best=maxOf(best,probability)
+                    candidates.put(lead)
+                }
+                val match=recognized?.optJSONObject(i)?.optString("identity")?.takeIf{it.isNotBlank()}
+                db.insertOrThrow("fusion_image_subjects",null,ContentValues().apply{
+                    put("image_id",imageId);put("subject_index",i);put("prominence",slot.getDouble("prominence"))
+                    put("observations_json",groups[i].toString());put("candidates_json",candidates.toString())
+                    if(match!=null&&resolution.optString("identity")==match)put("resolved_character_id",match)
+                    put("resolution_confidence",best);put("status",if(match!=null)"resolved" else "unresolved")
+                    put("updated_at_ms",System.currentTimeMillis())
+                })
+            }
+        }
+        for((key,observed)in flat){
+            val (id,scope)=key;val(confidence,name)=observed
+            db.execSQL("""INSERT OR IGNORE INTO fusion_image_canonical_tags
+                (image_id,tag_id,tag_name,tag_scope,confidence,source,added_at_ms)
+                SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM fusion_image_canonical_tags
+                WHERE image_id=? AND source='manual' AND ((tag_id=? AND tag_scope=?) OR
+                (?='content_rating' AND substr(tag_id,1,2)='RT' AND tag_scope IN ('content_rating','illustration'))))""",
+                arrayOf(imageId,id,name,scope,confidence,"e08-native",System.currentTimeMillis(),imageId,id,scope,scope))
+        }
+    }
+
     fun save(db: SQLiteDatabase, imageId: Int, sourceRevision: String, ref: CoreOwnerArtworkAnalysis.Ref,
              result: CoreOwnerArtworkAnalysis.Result, suggestions: List<String>,
              passOwner: Long?, step: AutomationSourcePolicy.CompletionStep?) {
@@ -186,6 +249,7 @@ internal object CoreOwnerArtworkEvidence {
                 put("image_id",imageId);put("source_revision",sourceRevision);put("edition",ref.edition)
                 put("authority",ref.authority);put("proof",result.receiptSha);put("evidence",raw)
             })
+            projectNative(db,imageId,evidence)
         }
         if (passOwner == null || step == null) return
         require(step.imageId == imageId)

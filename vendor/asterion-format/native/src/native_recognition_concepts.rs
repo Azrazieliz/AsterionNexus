@@ -63,6 +63,53 @@ pub(super) fn project(features:&Value,indices:&Value,b:&mut Budget,c:&AtomicBool
     Ok(valid.then_some(result))
 }
 
+/// Add normalized *measured* region shape, source-code quantiles and
+/// within-region texture to the learned query embedding. Presence flags
+/// distinguish an occluded/unmeasured feature from an observed numeric zero.
+/// The image scope remains a distinct feature space.
+pub(super) fn project_measured(features:&Value,indices:&Value,measurements:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
+    let Some(mut learned)=project(features,indices,b,c)? else{return Ok(None)};
+    let indices=indices.as_array().ok_or("E_SHAPE: observed regions")?;
+    let rows=measurements.as_array().ok_or("E_SHAPE: native region measurements")?;
+    const D:usize=44;
+    let mut features=[0.;D];
+    let mut present=[0u32;D/2];
+    let mut add=|i:usize,v:&Value| {
+        if let Some(n)=v.as_f64().filter(|n|n.is_finite()&&*n>=0.){
+            // Bounded monotone transform also admits normalized boundary
+            // lengths greater than one without giving them arbitrary weight.
+            features[i*2]+=n/(1.+n);present[i]+=1;
+        }
+    };
+    for index in indices{
+        b.charge(D as u64,c)?;
+        let row=rows.get(number(index)?).ok_or("E_SHAPE: current source region measures")?;
+        if row.is_null(){continue;}
+        let shape=&row["shape"];
+        add(0,&shape["area"]);add(1,&shape["boundaryLength"]);
+        add(2,&shape["covariance"][0][0]);add(3,&shape["covariance"][1][1]);
+        if row["color"]["status"]=="observed-inferred"{
+            for j in 0..5{
+                let v=if j<3{&row["color"]["channels"][j]}else{&row["color"]["chromaticity"][j-3]};
+                add(4+j*2,&v["median"]);add(5+j*2,&v["medianAbsoluteDeviation"]);
+            }
+        }
+        let texture=&row["texture"];
+        if texture["schema"]=="asterion.region-gradient/1"&&texture["samples"].as_u64().unwrap_or(0)>0{
+            // The orientation histogram itself is an actual observed signal;
+            // unseen textures stay absent, including a flat region's
+            // undefined orientation distribution.
+            for j in 0..8{add(14+j,&texture["orientations"][j]);}
+        }
+    }
+    for i in 0..D/2{if present[i]>0{features[i*2]/=f64::from(present[i]);features[i*2+1]=1.;}}
+    // Independent block normalization prevents the richer measured feature
+    // dimension from drowning the learned visual representation.
+    let _=normalize(&mut features);
+    learned.extend(features);let _=normalize(&mut learned);Ok(Some(learned))
+}
+
 #[derive(Default)]
 struct Class {
     positive:Vec<f64>, negative:Vec<f64>, pos:BTreeSet<String>, neg:BTreeSet<String>,
@@ -71,7 +118,7 @@ pub(super) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&payload["edition"])?;
     let rows=payload["examples"].as_array().ok_or("E_TYPE: retained reviewed concept examples")?;
     let mut bank=BTreeMap::<(String,String),Class>::new();
-    let mut dimension=None;
+    let mut dimensions=BTreeMap::<String,usize>::new();
     // A work/original contributes once per class and scope, even when it
     // contains several near-identical reviewed regions. Conflicts are kept
     // apart as unresolved, not admitted as independent contradictory truth.
@@ -88,10 +135,10 @@ pub(super) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }continue;}
         seen.insert(key,positive);
         let mut embedding=vector(&row["embedding"])?;
-        if dimension.is_some_and(|d| d!=embedding.len())||!normalize(&mut embedding){
+        if dimensions.get(sc).is_some_and(|d| *d!=embedding.len())||!normalize(&mut embedding){
             return Err("E_SHAPE: compatible nonzero recognition features".into());
         }
-        let d=embedding.len();dimension=Some(d);b.charge(d as u64,c)?;
+        let d=embedding.len();dimensions.insert(sc.to_owned(),d);b.charge(d as u64,c)?;
         let class=bank.entry((sc.to_owned(),term.to_owned())).or_default();
         let(sum,sources)=if positive{(&mut class.positive,&mut class.pos)}else{(&mut class.negative,&mut class.neg)};
         if sum.is_empty(){b.reserve((d as u64).checked_mul(8).ok_or("E_LIMIT: concept weights")?)?;sum.resize(d,0.0);}
@@ -107,7 +154,7 @@ pub(super) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         models.push(json!({"scope":sc,"term":term,"positive":positive,"negative":negative,
             "positiveSources":class.pos,"negativeSources":class.neg}));
     }
-    Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimension,
+    Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
         "concepts":models,"calibrated":false,"canonicalWrite":false}))
 }
 fn similarity(a:&[f64],v:&Value)->Result<Option<f64>>{
@@ -122,7 +169,7 @@ pub(super) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         model["canonicalWrite"]!=false{return Err("E_STALE: exact E08 feature producer required".into());}
     let mut x=vector(&q["embedding"])?;
     if !normalize(&mut x){return Ok(json!([]));}
-    if model["dimensions"]!=json!(x.len()) {return Ok(json!([]));}
+    if model["dimensions"][sc]!=json!(x.len()) {return Ok(json!([]));}
     let mut proposals=Vec::new();
     for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
         b.charge(x.len() as u64,c)?;
