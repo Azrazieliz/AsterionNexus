@@ -52,7 +52,7 @@ internal object NexusVoiceLabDataset {
             val raw=waveform(family,lab);val digest=sha(raw);val file=File(dir,"$digest.wav")
             require(file.canonicalFile==file)
             if(!file.isFile)file.outputStream().use{out->out.write(raw);out.fd.sync()}
-            require(NexusOriginalStore.matches(file,raw.size.toLong(),digest,s::throwIfCanceled))
+            require(NexusOriginalStore.matches(file,raw.size.toLong(),digest){s.throwIfCanceled()})
             val row=checkNotNull(fileRow(file,digest,"acoustic-exercise:"+family,"authored-independent-exercise",50.0))
             require(row.getJSONObject("test").getLong("frames")==RATE.toLong())
             if(family in sealedFamilies)sealed.add(row)else construction.add(row)
@@ -94,7 +94,7 @@ internal object NexusVoiceLabDataset {
                 .appendPath("E06").appendPath(source.getString("id")).appendPath(source.getString("file")).build()
             NexusIntegratedResults.resolve(c,uri).also{require(it.first.sha==sha&&it.first.bytes==bytes)}.second
         }
-        require(file.canonicalFile==file&&NexusOriginalStore.matches(file,bytes,sha,s::throwIfCanceled))
+        require(file.canonicalFile==file&&NexusOriginalStore.matches(file,bytes,sha){s.throwIfCanceled()})
         require(p.same(measure(file,s),row.getJSONObject("test")))
         return file
     }

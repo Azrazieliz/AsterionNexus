@@ -86,8 +86,9 @@ class AsterionApplication:Application() {
                 runCatching{com.asterion.nexus.NexusCreatorJobs.recover(applicationContext)}
                     .onFailure{Log.w("NexusCreator","Creator recovery deferred")}
                 runCatching{com.asterion.nexus.NexusKnowledgeStudyQueue.recover(applicationContext)}
-                runCatching{com.asterion.nexus.NexusSelfTraining.recover(applicationContext)}
                     .onFailure{Log.w("NexusKnowledge","Knowledge learning recovery deferred",it)}
+                runCatching{com.asterion.nexus.NexusSelfTraining.recover(applicationContext)}
+                    .onFailure{Log.w("NexusTraining","Local laboratory recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusK07IntakeQueue.wake(applicationContext)}
                     .onFailure{Log.w("NexusK07","Character registration scheduling deferred",it)}
                 runCatching{com.asterion.nexus.NexusNativeAcquisitionJobs.recover(applicationContext)}
