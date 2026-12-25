@@ -91,6 +91,7 @@ internal object NexusArtworkPartitions {
     }
     private fun build(c:Context,store:NexusCorpusStore,inventory:String,snapshot:String,parent:JSONObject,prior:NexusArtworkTrainingSetup.Prior?,selection:JSONObject,signal:CancellationSignal):Plan{
         val total=parent.getLong("count")
+        val rawWriting=selection.optString("kind")=="writing-curriculum"
         return NexusRegistry(c).corpusReadDatabase().use{registry->
             if(android.os.Build.VERSION.SDK_INT>=35)registry.beginTransactionReadOnly()else registry.beginTransactionNonExclusive()
             try{NexusCorpusEvidence.Reader(c).use{evidence->
@@ -138,7 +139,7 @@ internal object NexusArtworkPartitions {
                             val direction=NexusArtworkTrainingSetup.learnedDirection(asset)
                             val fresh=prior==null||!db.rawQuery("SELECT 1 FROM prior_seen WHERE plan=? AND sha=? AND direction=? LIMIT 1",
                                 arrayOf(prior.digest,asset.getString("originalSha256"),direction)).use{it.moveToFirst()}
-                            db.execSQL("INSERT INTO assets(plan,ordinal,id,node,grouped,fresh,direction) VALUES(?,?,?,?,?,?,?)",arrayOf(id,cursor+i,asset.getString("assetId"),sha,if(grouped)1 else 0,if(fresh)1 else 0,direction))
+                            db.execSQL("INSERT INTO assets(plan,ordinal,id,node,grouped,fresh,direction) VALUES(?,?,?,?,?,?,?)",arrayOf(id,cursor+i,asset.getString("assetId"),sha,if(grouped)1 else if(included&&rawWriting)2 else 0,if(fresh)1 else 0,direction))
                         };cursor+=page.length();if(cursor==total){phase=1;cursor=0};db.execSQL("UPDATE plans SET phase=?,next_ordinal=? WHERE id=?",arrayOf(phase,cursor,id))}
                         if(phase!=0)return@repeat
                     }}else if(phase==1){repeat(4){
@@ -175,19 +176,27 @@ internal object NexusArtworkPartitions {
                         };if(page.isEmpty()){phase=4;cursor=0};db.execSQL("UPDATE plans SET phase=?,next_ordinal=? WHERE id=?",arrayOf(phase,cursor,id))}
                     }}else if(phase==4){
                         val count=db.rawQuery("SELECT COUNT(*) FROM components WHERE plan=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
-                        require(count>=3){"Artwork learning needs three actually independent source-work groups"}
+                        if(!rawWriting)require(count>=3){"Artwork learning needs three actually independent source-work groups"}
                         transaction(db){
                             db.execSQL("UPDATE components SET role=inherited WHERE plan=?",arrayOf(id))
-                            for(role in roles){val exists=db.rawQuery("SELECT 1 FROM components WHERE plan=? AND role=? LIMIT 1",arrayOf(id,role)).use{it.moveToFirst()}
+                            if(rawWriting){
+                                // An ungrouped book can teach language, but it
+                                // cannot establish an independent held-out work.
+                                // Existing development/sealed relationships win.
+                                db.execSQL("UPDATE components SET role='construction' WHERE plan=? AND role IS NULL AND root IN(SELECT root FROM assets WHERE plan=? AND grouped=2)",arrayOf(id,id))
+                            }
+                            val qualifiedCount=if(rawWriting)db.rawQuery("SELECT COUNT(*) FROM components c WHERE c.plan=? AND NOT EXISTS(SELECT 1 FROM assets a WHERE a.plan=c.plan AND a.root=c.root AND a.grouped=2)",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}else count
+                            if(!rawWriting||qualifiedCount>=3L)for(role in roles){val exists=db.rawQuery("SELECT 1 FROM components WHERE plan=? AND role=? LIMIT 1",arrayOf(id,role)).use{it.moveToFirst()}
                                 if(!exists){val next=db.rawQuery("SELECT root FROM components WHERE plan=? AND role IS NULL ORDER BY root LIMIT 1",arrayOf(id)).use{if(it.moveToFirst())it.getString(0) else null}
-                                    require(next!=null){"No fresh independent Artwork group is available for $role"}
-                                    db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,id,next))
+                                    if(!rawWriting)require(next!=null){"No fresh independent Artwork group is available for $role"}
+                                    if(next!=null)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,id,next))
                                 }
                             }
                             // Role assignment is on an actual connected work
                             // component. Existing sealed/development groups
                             // remain independent as new Library items appear.
-                            db.execSQL("UPDATE components SET role=CASE WHEN substr(root,1,1) IN ('0','1') THEN 'development' WHEN substr(root,1,1) IN ('2','3') THEN 'sealed' ELSE 'construction' END WHERE plan=? AND role IS NULL",arrayOf(id))
+                            if(rawWriting)db.execSQL("UPDATE components SET role='construction' WHERE plan=? AND role IS NULL",arrayOf(id))
+                            else db.execSQL("UPDATE components SET role=CASE WHEN substr(root,1,1) IN ('0','1') THEN 'development' WHEN substr(root,1,1) IN ('2','3') THEN 'sealed' ELSE 'construction' END WHERE plan=? AND role IS NULL",arrayOf(id))
                             phase=5;db.execSQL("UPDATE plans SET phase=5 WHERE id=?",arrayOf(id))
                         }
                     }
@@ -482,7 +491,7 @@ internal object NexusArtworkPartitions {
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
-            val plan=build(c,store,inventory,snapshot,parent,null,JSONObject().put("kind","writing-curriculum").put("originalMimes",JSONArray(NexusNativePreparation.writingMimes)),signal)
+            val plan=build(c,store,inventory,snapshot,parent,null,JSONObject().put("kind","writing-curriculum").put("unresolvedWorkPolicy","construction-only; no independent quality claim").put("originalMimes",JSONArray(NexusNativePreparation.writingMimes)),signal)
             if(plan.phase<5)return VoiceBatch(null,emptyList(),false,"Grouping written originals by independent source work…")
             current(c,plan)
             val selected=Database(c).use{helper->val db=helper.writableDatabase;writingHistory(db)
@@ -492,7 +501,7 @@ internal object NexusArtworkPartitions {
                     val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components v ON v.plan=n.plan AND v.root=n.component_root WHERE n.plan=? AND h.role<>v.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()}
                     require(!conflict);db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,v.role FROM nodes n JOIN components v ON v.plan=n.plan AND v.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))
                 }
-                db.rawQuery("SELECT a.ordinal,a.id,n.value FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node JOIN components v ON v.plan=a.plan AND v.root=a.root WHERE a.plan=? AND a.grouped=1 AND v.role='construction' AND n.kind='sha' AND NOT EXISTS(SELECT 1 FROM writing_library_progress h WHERE h.account=? AND h.sha=n.value AND h.complete=1) AND NOT EXISTS(SELECT 1 FROM assets b WHERE b.plan=a.plan AND b.node=a.node AND b.grouped=1 AND b.ordinal<a.ordinal) ORDER BY a.ordinal LIMIT 1",arrayOf(plan.id,account)).use{r->buildList{while(r.moveToNext())add(Triple(r.getLong(0),r.getString(1),r.getString(2)))}}
+                db.rawQuery("SELECT a.ordinal,a.id,n.value FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node JOIN components v ON v.plan=a.plan AND v.root=a.root WHERE a.plan=? AND a.grouped>0 AND v.role='construction' AND n.kind='sha' AND NOT EXISTS(SELECT 1 FROM writing_library_progress h WHERE h.account=? AND h.sha=n.value AND h.complete=1) AND NOT EXISTS(SELECT 1 FROM assets b WHERE b.plan=a.plan AND b.node=a.node AND b.grouped>0 AND b.ordinal<a.ordinal) ORDER BY a.ordinal LIMIT 1",arrayOf(plan.id,account)).use{r->buildList{while(r.moveToNext())add(Triple(r.getLong(0),r.getString(1),r.getString(2)))}}
             }
             val entries=selected.map{(ordinal,id,sha)->
                 signal.throwIfCanceled();val exact=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)

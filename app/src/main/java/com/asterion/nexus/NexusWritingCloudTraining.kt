@@ -14,6 +14,7 @@ import java.io.RandomAccessFile
 internal object NexusWritingCloudTraining {
     private val p=NexusCorpusProtocol
     fun advance(c:Context,scope:NexusCorpusConsent.Scope,signal:CancellationSignal,active:()->Unit):NexusWritingTraining.Status{
+        require(NexusWritingLibrarySamples.STEPS==NexusCreatorCurriculum.STEPS&&NexusWritingLibrarySamples.CHECKPOINT==NexusCreatorCurriculum.CHECKPOINT)
         active();val account=scope.account
         val consent=NexusArtworkTrainingSetup.writingConsent(c,account)?:return NexusWritingTraining.Status("Start Train to authorize private Writing learning.")
         val review=NexusNativePreparation.review(c,scope)
@@ -28,7 +29,7 @@ internal object NexusWritingCloudTraining {
         }
         val batch=NexusArtworkPartitions.writingBatch(c,prior,account,signal)
         if(batch.plan==null)return NexusWritingTraining.Status(batch.message,true)
-        if(batch.exhausted)return NexusWritingTraining.Status("All current grouped construction books and written originals are learned by the native language component. Full planning, revision and literary qualification remain separate.")
+        if(batch.exhausted)return NexusWritingTraining.Status("Current admitted construction books and written originals have retained native language checkpoints. Full planning, revision and literary qualification remain separate.")
         val row=batch.entries.single();val asset=row.getString("assetId");val sha=row.getString("sha256");val extent=row.getLong("bytes");val mime=row.getString("mime")
         val full=prior.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         fun live(){signal.throwIfCanceled();active();require(NexusNativePreparation.review(c,scope)==review&&p.same(checkNotNull(NexusArtworkTrainingSetup.writingConsent(c,account)),consent)){"The approved Writing Library changed."};NexusNativePreparation.requireLiveConnection(c,prior,true)}

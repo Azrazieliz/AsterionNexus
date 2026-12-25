@@ -24,7 +24,6 @@ internal object NexusWritingCreative {
     data class Request(val kind:Kind,val genres:List<String>,val idea:String,val sections:Int,val sources:List<Source>){
         init{
             require(sections>0&&genres.all{it.isNotBlank()&&it==it.trim()}&&genres.map{it.lowercase(java.util.Locale.ROOT)}.distinct().size==genres.size)
-            require(idea.isNotBlank()||sources.isNotEmpty()){"Choose Knowledge or describe the work."}
             require(sources.map{it.namespace}.distinct().size==sources.size)
         }
         fun wire()=JSONObject().put("schema","nexus.writing-creative/1").put("kind",kind.wire).put("genres",JSONArray(genres))

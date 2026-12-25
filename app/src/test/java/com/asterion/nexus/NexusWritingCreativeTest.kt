@@ -11,6 +11,7 @@ class NexusWritingCreativeTest {
         assertEquals(request,NexusWritingCreative.Request.read(request.wire()))
         assertTrue(request.brief().contains("fantasy, comedy, custom genre"))
         assertFalse(request.wire().has("scores"))
+        assertEquals("Genres: fantasy",NexusWritingCreative.Request(NexusWritingCreative.Kind.NOVEL,listOf("fantasy"),"",2,emptyList()).brief().lines().last())
         assertEquals(setOf("light-novel","lyrics","game-script"),NexusWritingCreative.Kind.entries.map{it.wire}.toSet())
     }
     @Test fun outlineIsAnActualLiteralNotAnInventedScore(){

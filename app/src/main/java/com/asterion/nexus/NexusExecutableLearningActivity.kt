@@ -50,6 +50,10 @@ class NexusExecutableLearningActivity : ComponentActivity() {
             ?: run { finish(); return }
         val directTraining=intent.getBooleanExtra(DIRECT_TRAINING,false)
         if(directTraining&&!NexusExecutableTraining.supports(profile)){finish();return}
+        if(directTraining&&profile=="E07"){
+            setContent{NexusSkin{NexusWritingTrainAction(this@NexusExecutableLearningActivity,intent.getStringExtra(TERABOX_ACCOUNT).orEmpty()){finish()}}}
+            return
+        }
         val writing = if (profile == "E07") androidx.lifecycle.ViewModelProvider(this)[NexusWritingDraft::class.java] else null
         // Learn opens the real authoring form, not a second intermediary
         // screen. A continued Activity keeps its existing editor state.

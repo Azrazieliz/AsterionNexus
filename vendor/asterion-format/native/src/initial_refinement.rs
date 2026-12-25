@@ -391,7 +391,7 @@ pub(super) fn raw_writing_component(q:&Value)->bool{
 pub(super) fn admit_writing_component(q:&Value)->Result<()>{
     let arch=&q["proposal"]["architecture"];let source=&arch["source"];let graph=&arch["programs"]["writing.library-continuation"];
     if !raw_writing_component(q)||arch["programs"].as_object().map_or(0,|v|v.len())!=1||
-        format!("{:x}",Sha256::digest(serde_json::to_vec(graph)?))!="a34ea2d1373357e3c9aef2d99c8ec34e7f4404d1bc0aa852284edf9a29964cc5"||
+        format!("{:x}",Sha256::digest(serde_json::to_vec(graph)?))!="40d9baf6679ba91ffbe0e7663abf3a543b05f2b762abd2dfdc0f08542fd91ffa"||
         q["proposal"]["acquisition"]["stages"]!=json!([{"entry":"writing.library-continuation","corpus":"writing.library-continuation","inputs":{"brief_tokens":"brief_tokens","tokens":"tokens"},"objectives":[{"class_axis":2,"ignore_index":-100,"kind":"cross_entropy","output":"logits","target":"targets","weight":1}],"weight":1}]){
         return Err("E_MODEL: exact shared Writing continuation lowering".into());
     }
@@ -467,6 +467,46 @@ pub(super) fn check_voice_transfer_record(record:&Value,request:&Value)->Result<
     Ok(fresh)
 }
 
+pub(super) const WRITING_TRANSFER:&str="asterion.e07-library-language-transfer/1";
+fn full_writing_target(q:&Value)->bool{
+    let source=&q["proposal"]["architecture"]["source"];
+    q["profile"]=="E07"&&source["purpose"]=="initial-owned-acquisition"&&source.get("componentWritingInitialization").is_some()
+}
+fn writing_transfer_name(name:&str)->bool{
+    name.starts_with("parameter/intent.")||name.starts_with("parameter/blocks.0.")||matches!(name,"parameter/logits.weight"|"parameter/norm.weight"|"parameter/tokens.weight")
+}
+fn writing_transfer_plan(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>,old:&owned_graph::Checked,new:&owned_graph::Checked)->Result<(Value,BTreeSet<String>,BTreeSet<String>)>{
+    admit_writing_component(source)?;
+    let pin=acoustic_parent_pin(source,parent);
+    if !full_writing_target(request)||proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true||
+        request["proposal"]["architecture"]["source"]["componentWritingInitialization"]!=pin||
+        source["proposal"]["architecture"]["source"]["ownedArchitecture"]!=request["proposal"]["architecture"]["source"]["ownedArchitecture"]{
+        return Err("E_INCOMPATIBLE: exact observed Writing initialization topology".into());
+    }
+    let old_catalog=old.parameters.as_object().ok_or("E_MODEL: Writing language bank")?;
+    let catalog=new.parameters.as_object().ok_or("E_MODEL: full Writing parameter bank")?;
+    let transferred:BTreeSet<String>=catalog.keys().filter(|n|writing_transfer_name(n)).cloned().collect();
+    if transferred.len()!=50||old_catalog.len()!=transferred.len()||transferred.iter().any(|name|old_catalog.get(name)!=catalog.get(name)){
+        return Err("E_INCOMPATIBLE: exact shared Writing parameter descriptors changed".into());
+    }
+    let fresh:BTreeSet<String>=catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
+    if fresh.is_empty(){return Err("E_MODEL: full Writing must acquire its remaining mechanisms".into());}
+    Ok((json!({"schema":WRITING_TRANSFER,"source":pin,"transferred":transferred,"fresh":fresh,"newLearnedParameters":fresh.len(),"qualityEvaluated":false}),fresh,BTreeSet::new()))
+}
+pub(super) fn check_writing_transfer_record(record:&Value,request:&Value)->Result<BTreeSet<String>>{
+    exact(record,&["schema","source","transferred","fresh","newLearnedParameters","qualityEvaluated"])?;
+    if record["schema"]!=WRITING_TRANSFER||!full_writing_target(request)||record["qualityEvaluated"]!=false||record["source"]!=request["proposal"]["architecture"]["source"]["componentWritingInitialization"]{
+        return Err("E_INTEGRITY: Writing initialization receipt".into());
+    }
+    let catalog=request["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: Writing target catalog")?;
+    let transferred:BTreeSet<String>=catalog.keys().filter(|n|writing_transfer_name(n)).cloned().collect();
+    let fresh:BTreeSet<String>=catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
+    if transferred.len()!=50||fresh.is_empty()||record["transferred"]!=json!(transferred)||record["fresh"]!=json!(fresh)||record["newLearnedParameters"]!=json!(fresh.len()){
+        return Err("E_INTEGRITY: shared Writing language and fresh specialist parameter roster".into());
+    }
+    Ok(fresh)
+}
+
 pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
     key:Digest,target:&Work,continued:Option<&Value>,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let source=parse(parent.request,b)?;
@@ -495,8 +535,11 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
 
     // Reconstruct a neutral expansion independently from the authenticated
     // predecessor. A declaration of preservation alone grants nothing.
-    let transfer=raw_voice_component(&source)&&full_voice_target(request);
-    let (migration,fresh,mut discarded)=if transfer{voice_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
+    let voice_transfer=raw_voice_component(&source)&&full_voice_target(request);
+    let writing_transfer=raw_writing_component(&source)&&full_writing_target(request);
+    let transfer=voice_transfer||writing_transfer;
+    let (migration,fresh,mut discarded)=if voice_transfer{voice_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
+    else if writing_transfer{writing_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
     else{
         let migration=if let Some(growth)=architecture_growth::transition(&source,request,b)?{growth}
             else{compatible_windows(&mut prior,checked,&source,request,b)?};
@@ -521,7 +564,8 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
     }
-    if transfer{check_voice_transfer_record(&migration,request)?;}
+    if voice_transfer{check_voice_transfer_record(&migration,request)?;}
+    else if writing_transfer{check_writing_transfer_record(&migration,request)?;}
     else if raw_voice_component(&source)||raw_voice_component(request){
         if !migration.is_null(){if migration["schema"]==ACOUSTIC_CODEC_WINDOW{check_acoustic_codec_window_record(&migration,request)?;}else{check_acoustic_window_record(&migration,request)?;}}
         admit_voice_component_parent(&source,request,&proof,parent)?;
@@ -549,7 +593,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         Ok(restart)
     })?;
     let absent=!restart.is_empty();
-    if absent&&(raw_voice_component(request)||raw_writing_component(request)){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
+    if absent&&(raw_voice_component(request)||raw_writing_component(request)||writing_transfer){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
     if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
         return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
     }

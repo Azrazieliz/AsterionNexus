@@ -79,7 +79,7 @@ internal fun NexusWritingStudio(host:Activity,pin:NexusPrivateReviewSource.Bindi
                 for(genre in row){val active=NexusWritingCreative.genres(genres).any{it.equals(genre,true)}
                     FilterChip(selected=active,enabled=idle,onClick={val values=NexusWritingCreative.genres(genres);genres=(if(active)values.filterNot{it.equals(genre,true)}else values+genre).joinToString(", ")},label={Text(genre)})}
             }
-            OutlinedTextField(idea,{idea=it},enabled=idle,label={Text("Story, song or scene idea (optional with Knowledge)")},minLines=3,modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(idea,{idea=it},enabled=idle,label={Text("Story, song or scene idea (optional)")},minLines=3,modifier=Modifier.fillMaxWidth())
             OutlinedButton(enabled=idle,onClick={picker=!picker}){Text(if(picker)"Done selecting Knowledge" else "Choose Knowledge (${selected.size})")}
             if(picker)for(row in choices){val active=selected.any{it.optString("namespace")==row.optString("namespace")}
                 FilterChip(selected=active,enabled=idle,onClick={selected=if(active)selected.filterNot{it.optString("namespace")==row.optString("namespace")}else selected+row},label={Text(row.optString("title",row.getString("profile")))})}
@@ -88,7 +88,7 @@ internal fun NexusWritingStudio(host:Activity,pin:NexusPrivateReviewSource.Bindi
                 supportingText={Text("The native writer plans and writes these in order. Sections are not a fixed chapter length.")})
             if(notice.isNotEmpty())Text(notice)
             if(job!=null){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={job?.cancel()}){Text("Pause and keep progress")}}
-            else Button(enabled=idle&&(idea.isNotBlank()||selected.isNotEmpty())&&(sections.toIntOrNull()?:0)>0,onClick={run()},modifier=Modifier.fillMaxWidth()){Text("Create / resume writing")}
+            else Button(enabled=idle&&(sections.toIntOrNull()?:0)>0,onClick={run()},modifier=Modifier.fillMaxWidth()){Text("Create / resume writing")}
             TextButton(enabled=idle,onClick={host.startActivity(NexusExecutableResultsActivity.intent(host,"E07",project))}){Text("Manuscripts and revision editor")}
             TextButton(enabled=idle,onClick={training=true}){Text("Train from Library")}
             TextButton(enabled=idle,onClick=signedTask){Text("Run a saved approved Writing task")}

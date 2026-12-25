@@ -419,7 +419,7 @@ internal fun NexusFirstUsePanel(
             enabled = free && canOpen,
             modifier = Modifier.fillMaxWidth(),
             onClick = { verify(directTarget, simpleTask = true) }
-        ) { Text("Choose Knowledge") }
+         ) { Text(if(profile=="E07")"Open Writing" else "Choose Knowledge") }
         if (observed!=null&&!canOpen&&!browseCreator&&active==null)TextButton(onClick={
             activity.startActivity(Intent(activity,NexusExecutablePackActivity::class.java))
         },enabled=free){Text("Open approved executable packs")}

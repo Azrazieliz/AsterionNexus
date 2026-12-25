@@ -925,6 +925,16 @@ internal object NexusCreatorTraining {
                 require(sha(it.raw)==parent.getString("requestSha256"))
             }.json()
         }
+        // A first complete supervised Writer can inherit the actual shared
+        // Library language bank. The 70 separate specialist slots still need
+        // real narrative/revision/entailment observations.
+        val writingSource=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        if(signed!=null){signed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+            .optJSONObject("componentWritingInitialization")?.let{writingSource.put("componentWritingInitialization",it)}}
+        else if(previousRequest==null&&recovered==null){
+            val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
+            if(scope!=null)NexusArtworkPartitions.writingHead(c,scope.account)?.let{writingSource.put("componentWritingInitialization",it)}
+        }
         NexusWritingWindows.adapt(c,reviewed,signed,previousRequest)
         NexusArchitectureEvolution.adapt(c,"E07",reviewed,signed,previousRequest,signal)
         recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
@@ -970,7 +980,8 @@ internal object NexusCreatorTraining {
             val bytes = storedSlice(pending?.raw,
                 {NexusCreatorSpans.verifyRetained(base,id,maximum,signal);approve()},
                 {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);approve()},
-                {advanceStored(journal,head.approved,previous,parent)})
+                {if(head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentWritingInitialization"))
+                    advanceWritingParent(c,head.request,journal,head.approved,previous,signal,full=true) else advanceStored(journal,head.approved,previous,parent)})
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             NexusGenesisWriting.checkpoint(head.request, NexusJournalWire.decode(bytes, RESULT),
@@ -987,7 +998,7 @@ internal object NexusCreatorTraining {
             // for another slice. Recovery is not a new optimizer dispatch.
             if(pending!=null)break
         }
-        writingReceipt(journal,head.copy(step=step,previous=previous),parent?.checkpointSha,signal)
+        writingReceipt(journal,head.copy(step=step,previous=previous),parent?.checkpointSha?:head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("componentWritingInitialization")?.getString("checkpointSha256"),signal)
         }
     }
 
@@ -1760,12 +1771,12 @@ internal object NexusCreatorTraining {
         return JSONObject().put("topology",writingTopology(request)).put("job",id).put("requestSha256",sha(head.request.raw)).put("checkpointSha256",sha(last.raw))
             .apply{request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("componentWritingParent")?.let{put("parent",it)}}
     }
-    private fun advanceWritingParent(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal):ByteArray{
-        val wanted=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject("componentWritingParent")
+    private fun advanceWritingParent(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal,full:Boolean=false):ByteArray{
+        val wanted=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject(if(full)"componentWritingInitialization" else "componentWritingParent")
         val id=wanted.getString("job");require(id!=approved.getString("job"))
         return NexusCreatorDrafts(c,id).exclusive{
             val actual=writingTerminal(c,id,signal)
-            require(actual.getString("topology")==writingTopology(approved)&&actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256"))
+            require((full||actual.getString("topology")==writingTopology(approved))&&actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256"))
             val parent=Journal(c,id,signal=signal);val source=parent.read(0);val checkpoint=parent.read(STEPS)
             org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,
                 journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(approved),source.raw,source.proof,checkpoint.raw,checkpoint.proof,parent.spans)

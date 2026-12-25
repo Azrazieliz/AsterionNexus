@@ -11,3 +11,8 @@ Start: Nexus `8aa2feaeabf1d0fce6ee5a7a7ecd69786e205628`, vendored Files in its e
 ## Pending proof
 - Source compilation and focused tests, no intermediate APK.
 - Train on the actual owner Library including complete independent work groups. No user Library accessible in this host. Validate held-out novel, lyrics and game dialogue, chapter-scale continuity, causally unaffected passages, distinct character knowledge and actual native writing quality. Current initial topology/decoder windows remain bounded; no claim of novel-length competence or training of unobserved semantic labels.
+
+## Follow-up
+- Raw text can teach even when only one work or unresolved source-work grouping is available; unresolved works are construction-only, never independent evidence, and previously retained development/sealed role links remain protected. Actual grouped work independence is still necessary for qualification.
+- Initial full supervised E07 now consumes the exact 50 shared native language tensors and their optimizer moments from the compatible Library learner. The 70 separate specialist slots remain separately learned, not synthesized from raw prose. Resume retains the exact chosen parent. A genuine previously started full course can resume from ordinary Train, not from mere inspection.
+- Lowered shared graph asset SHA-256 `5df3ab991b71232b100f201f50dd6e6594ee1101bf0fd82c15c2726526b84f0f`; native serde_json graph serialization SHA-256 `40d9baf6679ba91ffbe0e7663abf3a543b05f2b762abd2dfdc0f08542fd91ffa`. The Python canonical graph digest is different because number serialization differs. Native proof uses the native digest, not a guessed external representation.

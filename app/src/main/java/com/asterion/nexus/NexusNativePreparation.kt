@@ -86,7 +86,7 @@ internal object NexusNativePreparation {
     }
     private fun schedule(c:Context,id:String,generation:Long){
         val conditions=Constraints.Builder().setRequiresStorageNotLow(true)
-        if(read(c,id)?.let{it.optBoolean("automaticArtwork")||it.optBoolean("animationOriginalPreparation")||it.optBoolean("soundOriginalPreparation")}==true)conditions.setRequiresBatteryNotLow(true)
+        if(read(c,id)?.let{it.optBoolean("automaticArtwork")||it.optBoolean("animationOriginalPreparation")||it.optBoolean("soundOriginalPreparation")||it.optBoolean("writingOriginalPreparation")}==true)conditions.setRequiresBatteryNotLow(true)
             .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
             .setInputData(workDataOf("id" to id,"generation" to generation))

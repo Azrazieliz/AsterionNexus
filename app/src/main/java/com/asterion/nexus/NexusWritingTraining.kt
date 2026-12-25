@@ -33,12 +33,26 @@ internal object NexusWritingTraining {
     fun advance(c:Context,account:String,epoch:String,signal:CancellationSignal):Status{
         val actual=source(c,account)?:return Status("Reconnect your original Library account.",review=true)
         fun live(){signal.throwIfCanceled();require(current(c,account,epoch))}
-        live();val available=NexusLibraryNativeTraining.available(c,account,signal,"E07")
-        if(available.prepared.size==1&&available.choices.isEmpty()&&available.started.isEmpty()&&available.saved.isEmpty()){
+        live()
+        // A review locator alone did not authorize learning. Resume only a
+        // genuinely started signed full course, never an inspected selection.
+        val retained=try{NexusWritingReviewLocator.load(c,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){null}
+        if(retained!=null){
+            val prior=try{NexusCreatorTraining.fullWritingStatus(c,retained.job,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){null}
+            if(prior!=null&&!prior.getBoolean("complete")){
+                require(prior.getString("approvalBinding")==retained.binding)
+                val selected=try{NexusWritingReviewLocator.restore(c,retained,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){null}
+                if(selected!=null){live();val result=NexusCreatorWriting.run(c,selected,signal){message->record(c,account,epoch,Status(message,true))}
+                    return Status(if(result.getBoolean("complete"))"Retained full Writing learning. Continuing Library language acquisition…" else "Resuming exact retained full Writing learning…",true)}
+            }
+        }
+        val available=NexusLibraryNativeTraining.available(c,account,signal,"E07")
+        val running=available.started.filterNot{run->NexusNativeAcquisitionJobs.read(c,run.id)?.let{it.optString("state")=="boundary"&&it.optJSONObject("receipt")?.optString("phase")=="complete"}==true}
+        if(available.prepared.size==1&&available.choices.isEmpty()&&running.isEmpty()&&available.saved.isEmpty()){
             live();NexusLibraryPreparedTraining.dispatch(c,available.prepared.single(),signal);return Status("Native Writing acquisition queued.",review=true)}
-        if(available.choices.size==1&&available.prepared.isEmpty()&&available.started.isEmpty()&&available.saved.isEmpty()){
+        if(available.choices.size==1&&available.prepared.isEmpty()&&running.isEmpty()&&available.saved.isEmpty()){
             live();NexusNativeAcquisitionJobs.resumeFromCloudLibrary(c,available.choices.single(),signal);return Status("Resumed the exact retained Writing acquisition.",review=true)}
-        if(available.prepared.isNotEmpty()||available.choices.isNotEmpty()||available.started.isNotEmpty()||available.saved.isNotEmpty())return Status("Open the retained full Writing acquisition and its progress.",review=true)
+        if(available.prepared.isNotEmpty()||available.choices.isNotEmpty()||running.isNotEmpty()||available.saved.isNotEmpty())return Status("Open the retained full Writing acquisition and its progress.",review=true)
         available.preparation?.let{NexusLibraryNativeTraining.prepare(c,it);return Status("Preparing the retained Library catalogue…",true)}
         return NexusWritingCloudTraining.advance(c,actual,signal,::live)
     }

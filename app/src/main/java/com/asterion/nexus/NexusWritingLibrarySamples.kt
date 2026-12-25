@@ -13,6 +13,8 @@ internal object NexusWritingLibrarySamples {
     const val ASSET="asterion/writing-library-graphs-v1.json"
     const val ASSET_SHA="5df3ab991b71232b100f201f50dd6e6594ee1101bf0fd82c15c2726526b84f0f"
     const val STAGE="writing.library-continuation"
+    const val STEPS=16
+    const val CHECKPOINT=4
     const val PREFIX=1024
     const val TARGET=256
     data class Window(val start:Long,val offset:Long,val prefix:ByteArray,val target:ByteArray,val end:Boolean){
@@ -41,7 +43,7 @@ internal object NexusWritingLibrarySamples {
         if(cursor==length)return emptyList()
         require(!continuation(get(file,cursor)))
         val result=ArrayList<Window>()
-        repeat(NexusCreatorCurriculum.STEPS){
+        repeat(STEPS){
             check();if(cursor>=length)return@repeat
             var start=maxOf(0L,cursor-(PREFIX-2));while(start<cursor&&continuation(get(file,start)))start++
             var end=minOf(length,cursor+(TARGET-2));while(end>cursor&&end<length&&continuation(get(file,end)))end--
@@ -56,13 +58,13 @@ internal object NexusWritingLibrarySamples {
         return ByteBuffer.wrap(raw).run{UUID(long,long).toString()}
     }
     fun request(asset:ByteArray,job:String,binding:String,sha:String,projection:String,windows:List<Window>,maximum:Long,parent:JSONObject?):JSONObject{
-        require(p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(asset))==ASSET_SHA&&windows.isNotEmpty()&&windows.size<=NexusCreatorCurriculum.STEPS)
+        require(p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(asset))==ASSET_SHA&&windows.isNotEmpty()&&windows.size<=STEPS)
         require(windows.zipWithNext().all{(a,b)->a.next==b.offset}&&p.sha.matches(sha)&&p.sha.matches(projection))
         val template=JSONObject(String(asset,Charsets.UTF_8));val arch=template.getJSONObject("architecture")
         val source=arch.getJSONObject("source").put("approvalBinding",binding).put("literalWindows",JSONArray(windows.map{it.evidence(sha,projection)}))
         parent?.let{source.put("componentWritingParent",it)}
         val samples=JSONArray(windows.map{w->JSONObject().put("stage","stage-0").put("evidence",JSONArray().put(sha)).put("fields",w.fields())})
-        val plan=JSONObject().put("steps",NexusCreatorCurriculum.STEPS).put("checkpoint_every",NexusCreatorCurriculum.CHECKPOINT).put("seed",binding.take(12).toLong(16))
+        val plan=JSONObject().put("steps",STEPS).put("checkpoint_every",CHECKPOINT).put("seed",binding.take(12).toLong(16))
             .put("learning_rate",.001).put("weight_decay",.01).put("gradient_clip",1).put("maximum_sample_bytes",1 shl 20).put("device","cpu").put("stages",template.getJSONArray("stages"))
         return JSONObject().put("schema","asterion.initial-native-acquisition/1").put("job",job).put("profile","E07")
             .put("authority",JSONObject().put("partition","construction").put("learningAllowed",true).put("sealedTruth",false).put("originals",JSONArray().put(sha)).put("maximumStorageBytes",maximum))
