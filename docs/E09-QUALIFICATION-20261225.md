@@ -222,3 +222,107 @@ construction context (2,183 UTF-8 bytes). The decoder still returned
 `E_BUDGET: owned inference work`. The improved context predicate is
 verified, but the learned model did not return a complete candidate.
 Consequently E09 must not be reported as production complete.
+
+## Decoder work attribution and exact structural search continuation
+
+The preceding `E_BUDGET` error established a spent work allowance, not
+its cause. Replayed the actual signed synthetic E09 context encoder by
+itself: it returned 1,782 native token rows of width 4 from the 2,183-byte
+compact context. Then replayed the same signed unguided construction
+decoder with the instrumented native engine. At round 1,691, token depth
+1,692 of capacity 4,346, the actual work ledger was:
+
+- setup: 85,583;
+- causal inference: 230,239,795;
+- grammar: 260,519,380;
+- ranking and prefix copies: 1,927,588,845;
+- candidate validation: 0.
+
+Ranking consumed approximately 79.7% of this spent native work. The
+failure was not evidence that raising the learned model's training
+alone would resolve the problem. In a separately signed synthetic
+fixture that changed only the existing structural-progress policy,
+the previous runtime reached a schema-complete value without exhausting
+work (incomplete alternatives remained). Requiring root index zero
+and twelve nodes still admitted a null root, proving that the generic
+value serialization grammar was too weak for complete-file construction.
+
+Changes:
+- Pre-filter impossible first bytes against the actual closed grammar
+  frontier, and borrow it directly for the first piece step. Full
+  piece, number-ending, UTF-8 and final validation remain checked.
+- Compute the exact candidate beam admission slot before allocating
+  and copying the whole token/prefix arrays. Preserve score ordering,
+  lexicographic tie handling, the existing structural-completion lane,
+  discarded scores and retained allocation accounting. The original
+  checked path remains for guidance that needs the actual grown raw
+  prefix.
+- Enable the existing structural-progress lane for direct E09
+  construction. The ordinary observation transport is unchanged.
+- Express invariants the complete-file compiler already required:
+  root index zero, object root, enough actual typed nodes, its eleven
+  canonical required root entries in teacher order. Additional
+  extension entries and specialist contents remain unconstrained by
+  this transport grammar. The native array prefix grammar and final
+  validation agree; this introduces no content restriction.
+- Track actual completed work by phase and the last reached depth;
+  distinguish a missing structural-progress measurement from zero.
+
+Four focused tests using extracted production grammar/ranking code
+passed: byte eligibility and exact traversal equality, eager/lazy beam
+equality including ties and structural lane, required array prefix
+validation, and budget rollback accounting. The six bundles regenerate
+exactly; observation-transport constraints remain unchanged.
+
+### Actual runtime comparison
+
+A second real native shared-library build completed in 4m 24s. With
+the same signed synthetic model, same unguided policy, same compact
+context and same host budget as the attributed replay, the exact lazy
+ranking reached the full 4,346-token allocation. It returned an honest
+`owned-token-capacity-exhausted` result with no candidate, rather than
+premature `E_BUDGET`. Work was:
+
+| Phase | Before lazy ranking | After lazy ranking |
+| --- | ---: | ---: |
+| Setup | 85,583 | 85,583 |
+| Causal | 230,239,795 | 959,839,422 |
+| Grammar | 260,519,380 | 676,261,704 |
+| Ranking | 1,927,588,845 | 478,844,802 |
+
+Ranking consumed 75.2% less total work despite reaching 2.57 times the
+token depth. This is not a claim that a generated file exists. On a
+separately signed fixture with the structural lane and actual required
+root object/key prefix schema, the native decoder returned one
+grammar-complete 12-node object-root tree, but search completeness
+remained false. Actual phase work: causal 15,202,529, grammar 11,446,635,
+ranking 1,217,204. The full compiler requires a complete connected
+native proposal; a syntax result is not sufficient.
+
+A further real native acquisition used the exact Android
+`nexus.creator.raw.v1` architecture asset (96 context tokens, 256
+training tokens, eight actual source roles) with neutral synthetic
+source observations. All four authenticated learning slices returned,
+and native lowering, signature, first-edition staging, Authorized
+reopening, complete closure and all six exports passed. The fixture's
+signed revision was
+`bfbe08bee2594199d8e5c352ecb4b07e49b21cfdc8d9e39d054f97c5a264`.
+Its actual K02 full constructor now returned
+`E_PREDICATE: decode-frontier-incomplete`, rather than inference-work
+exhaustion. It did not produce a complete file.
+
+The final source additionally rejects malformed typed trees at decoder
+completion using the compiler's existing root/forward-child/unique
+parent/node-ID/unique-object-key invariants. A malformed grammar-complete
+tree must not set the finished candidate score and prune real alternatives.
+Five extracted production grammar/rank tests pass including that guard.
+Five actual native/provider tests pass (custody, original-byte reopening,
+context projection, provider regeneration, legacy observation grammar).
+The final guard and latest embedded key roster have source checks and
+isolated tests; the host engine replay above predates the final guard.
+No APK was built, no device operation, and no user Library was accessed.
+
+The remaining blocker is now trained full-constructor capability and
+evaluation against real complete typed outputs/evidence. The resource
+failure has been removed in the observed replay; this is material
+progress but not independent qualification of E09.

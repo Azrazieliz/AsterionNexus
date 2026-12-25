@@ -89,7 +89,22 @@ impl Grammar {
             },
             "array"=>{
                 let minimum=s["minItems"].as_u64().unwrap_or(0)as usize;let maximum=size(s,"maxItems")?;
-                if minimum>maximum{return Err("E_SCHEMA: array bounds".into());}if maximum==0{return Ok(vec![self.literal(b"[]")]);}
+                if minimum>maximum{return Err("E_SCHEMA: array bounds".into());}
+                if let Some(prefix)=s.get("prefixItems"){
+                    let rows=prefix.as_array().ok_or("E_SCHEMA: bounded array prefix")?;
+                    if rows.len()>minimum{return Err("E_SCHEMA: required array prefix exceeds minimum extent".into());}
+                    if !rows.is_empty(){
+                        let mut sequence=vec![self.literal(b"[")];
+                        for(i,row)in rows.iter().enumerate(){if i!=0{sequence.push(self.literal(b","));}sequence.extend(self.schema(row,depth-1)?);}
+                        if maximum>rows.len(){
+                            let mut continuation=vec![self.literal(b",")];continuation.extend(self.schema(&s["items"],depth-1)?);
+                            let repeated=self.atom(Atom::Repeat{value:continuation,minimum:minimum-rows.len(),maximum:maximum-rows.len()});
+                            sequence.push(repeated);
+                        }
+                        sequence.push(self.literal(b"]"));return Ok(sequence);
+                    }
+                }
+                if maximum==0{return Ok(vec![self.literal(b"[]")]);}
                 let element=self.schema(&s["items"],depth-1)?;let mut continuation=vec![self.literal(b",")];continuation.extend(element.clone());
                 let repeated=self.atom(Atom::Repeat{value:continuation,minimum:minimum.saturating_sub(1),maximum:maximum-1});let mut nonempty=element;nonempty.push(repeated);
                 let middle=if minimum==0{vec![self.atom(Atom::Choice(vec![Vec::new(),nonempty]))]}else{nonempty};
@@ -284,22 +299,85 @@ impl Grammar {
             self.close_after(next,prefix,piece,budget,c)
         })
     }
+    /// A closed frontier can only consume a byte at a literal, byte set or
+    /// UTF-8 text cursor. Reject impossible first bytes before traversing the
+    /// entire frontier for every vocabulary piece. This is a necessary
+    /// condition only: step/close_after still validate the complete piece,
+    /// number endings, UTF-8 extent and every alternative.
+    fn first_bytes(&self,states:&States,budget:&mut Budget,c:&AtomicBool)->Result<[bool;256]>{
+        let mut allowed=[false;256];let mut text_offsets=[false;256];
+        for state in states{
+            budget.charge(1,c)?;
+            let Some(first)=state.first()else{continue};
+            match &self.atoms[first.atom]{
+                Atom::Literal(bytes)=>if let Some(&byte)=bytes.get(first.offset){allowed[byte as usize]=true;},
+                Atom::Bytes(bytes)=>{budget.charge(bytes.len()as u64,c)?;for &byte in bytes{allowed[byte as usize]=true;}},
+                Atom::Text{..}=>{
+                    let offset=first.offset;
+                    if offset>=text_offsets.len(){return Err("E_INVARIANT: UTF-8 cursor offset".into());}
+                    if !text_offsets[offset]{
+                        text_offsets[offset]=true;budget.charge(256,c)?;
+                        for byte in 0..=255u8{if scalar_byte(offset,byte).is_some(){allowed[byte as usize]=true;}}
+                    }
+                },
+                // Epsilon nodes are removed by close_after; an unrecognized
+                // frontier never gains an admission shortcut.
+                _=>return Ok([true;256]),
+            }
+        }
+        Ok(allowed)
+    }
     fn consume(&self,states:&States,prefix:&[u8],bytes:&[u8],budget:&mut Budget,c:&AtomicBool)->Result<States>{
         budget.with_live_scope(|budget|{
-            let mut held=states_memory(states)?;budget.reserve(held)?;
-            let mut state=states.clone();
-            for (i,&byte) in bytes.iter().enumerate(){
+            let Some(&first)=bytes.first()else{budget.reserve(states_memory(states)?)?;return Ok(states.clone());};
+            // step borrows the original closed frontier; cloning it first
+            // repeated an allocation and traversal for every vocabulary piece.
+            let mut state=self.step(states,first,prefix,&bytes[..1],budget,c)?;
+            let mut held=states_memory(&state)?;budget.reserve(held)?;
+            for (i,&byte) in bytes.iter().enumerate().skip(1){
+                if state.is_empty(){break;}
                 let next=self.step(&state,byte,prefix,&bytes[..=i],budget,c)?;
                 state=next;budget.release(held);
                 held=states_memory(&state)?;budget.reserve(held)?;
-                if state.is_empty(){break;}
             }
             Ok(state)
         })
     }
 }
 
+/// Admission of the flat typed tree used by the full-file compiler.
+/// Equivalent to tree.decode's forward child, unique parent and exact
+/// node-identity invariants. A malformed syntax-complete tree must not set
+/// the finished beam score and prematurely suppress a viable alternative.
+fn valid_native_tree(value:&Value)->bool{
+    if value["root"]!=0{return false;}
+    let Some(nodes)=value["nodes"].as_array().filter(|rows|!rows.is_empty())else{return false;};
+    if nodes[0]["kind"]!="object"{return false;}
+    let mut seen=vec![false;nodes.len()];seen[0]=true;
+    for(index,node)in nodes.iter().enumerate(){
+        if node["id"].as_u64()!=Some(index as u64){return false;}
+        let Some(kind)=node["kind"].as_str()else{return false;};
+        let mut child=|value:&Value|{
+            let Some(at)=value.as_u64().and_then(|at|usize::try_from(at).ok())else{return false;};
+            if at<=index||at>=seen.len()||seen[at]{return false;}
+            seen[at]=true;true
+        };
+        if kind=="array"{
+            let Some(items)=node["items"].as_array()else{return false;};
+            if !items.iter().all(&mut child){return false;}
+        }else if kind=="object"{
+            let Some(entries)=node["entries"].as_array()else{return false;};
+            let mut keys=BTreeSet::new();
+            for entry in entries{
+                let Some(key)=entry["key"].as_str()else{return false;};
+                if !keys.insert(key)||!child(&entry["value"]){return false;}
+            }
+        }else if !matches!(kind,"null"|"boolean"|"integer"|"number"|"string"){return false;}
+    }
+    seen.iter().all(|v|*v)
+}
 pub(crate) fn valid(value:&Value,s:&Value)->bool{
+    if s["nativeTree"]==true&&!valid_native_tree(value){return false;}
     if let Some(constant)=s.get("const"){return value==constant;}
     if let Some(values)=s["enum"].as_array(){return values.contains(value);}
     if let Some(values)=s["oneOf"].as_array(){return values.iter().filter(|s|valid(value,s)).count()==1;}
@@ -316,7 +394,12 @@ pub(crate) fn valid(value:&Value,s:&Value)->bool{
             !s.get("additionalProperties").is_some_and(|value|value!=&Value::Bool(false))&&required.iter().all(|key|v.contains_key(*key))
                 &&v.iter().all(|(key,value)|p.get(key).is_some_and(|schema|valid(value,schema)))
         }),
-        Some("array")=>value.as_array().is_some_and(|v|v.len()>=s["minItems"].as_u64().unwrap_or(0)as usize&&v.len()<=s["maxItems"].as_u64().unwrap_or(0)as usize&&v.iter().all(|v|valid(v,&s["items"]))),
+        Some("array")=>value.as_array().is_some_and(|v|{
+            let minimum=s["minItems"].as_u64().unwrap_or(0)as usize;
+            let prefix=match s.get("prefixItems"){Some(rows)=>match rows.as_array(){Some(rows)if rows.len()<=minimum=>rows.as_slice(),_=>return false},None=>&[]};
+            v.len()>=minimum&&v.len()<=s["maxItems"].as_u64().unwrap_or(0)as usize
+                &&v.iter().enumerate().all(|(i,value)|valid(value,prefix.get(i).unwrap_or(&s["items"])))
+        }),
         Some("string")=>value.as_str().is_some_and(|v|v.len()>=s["minLength"].as_u64().unwrap_or(0)as usize&&v.len()<=s["maxLength"].as_u64().unwrap_or(0)as usize
             &&if s["format"]=="canonical-uint64"{v.parse::<u64>().is_ok_and(|number|number.to_string()==v)}else{s.get("format").is_none()}),
         Some("integer")|Some("number")=>{
@@ -355,6 +438,52 @@ fn insert_beam(next:&mut Vec<Beam>,candidate:Beam,maximum:usize,discarded:&mut f
     let old=next.remove(drop_at-usize::from(position<drop_at));
     *discarded=discarded.max(old.score);budget.release(old.held);
     next.insert(position-usize::from(drop_at<position),candidate);
+}
+// Decide the same sorted beam slot before copying a candidate's entire
+// native token/prefix arrays. Score ties still compare exact tokens; the
+// structural lane uses the existing remaining-grammar rule. Only rejected
+// candidates avoid allocation, never an admissible surviving alternative.
+#[derive(Debug,PartialEq,Eq)]
+enum BeamSlot{Reject,Insert(usize),Replace{remove:usize,insert:usize}}
+fn lazy_slot(next:&[Beam],score:f64,prefix:&[usize],token:usize,remaining:usize,maximum:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<BeamSlot>{
+    use std::cmp::Ordering;
+    let mut low=0usize;let mut high=next.len();
+    while low<high{
+        let middle=low+(high-low)/2;let entry=&next[middle];b.charge(1,c)?;
+        let mut order=score.total_cmp(&entry.score);
+        if order==Ordering::Equal{
+            let mut a=entry.tokens.iter().copied();let mut z=prefix.iter().copied().chain(std::iter::once(token));
+            loop{
+                b.charge(1,c)?;
+                match(a.next(),z.next()){
+                    (Some(x),Some(y))=>{order=x.cmp(&y);if order!=Ordering::Equal{break;}},
+                    (None,None)=>break,(None,Some(_))=>{order=Ordering::Less;break},(Some(_),None)=>{order=Ordering::Greater;break},
+                }
+            }
+        }
+        if order!=Ordering::Greater{low=middle+1;}else{high=middle;}
+    }
+    let position=low;
+    if next.len()<maximum{return Ok(BeamSlot::Insert(position));}
+    let mut drop_at=maximum;
+    if maximum>1{
+        let mut best=(remaining,position);
+        for(i,v)in next.iter().enumerate(){b.charge(1,c)?;best=best.min((v.remaining,i+usize::from(i>=position)));}
+        if best.1==maximum{drop_at-=1;}
+    }
+    if position==drop_at{return Ok(BeamSlot::Reject);}
+    Ok(BeamSlot::Replace{remove:drop_at-usize::from(position<drop_at),insert:position-usize::from(drop_at<position)})
+}
+fn apply_slot(next:&mut Vec<Beam>,candidate:Beam,slot:BeamSlot,discarded:&mut f64,b:&mut Budget){
+    match slot{
+        BeamSlot::Reject=>{*discarded=discarded.max(candidate.score);b.release(candidate.held);},
+        BeamSlot::Insert(position)=>next.insert(position,candidate),
+        BeamSlot::Replace{remove,insert}=>{
+            let old=next.remove(remove);*discarded=discarded.max(old.score);b.release(old.held);
+            next.insert(insert,candidate);
+        },
+    }
 }
 struct Finished{score:f64,value:Value,tokens:Vec<usize>}
 fn tensor(value:&Value)->Result<Tensor>{
@@ -532,7 +661,34 @@ pub fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&m
         else{decode_metered(program,inputs,source,budget,cancel)}
     })
 }
+#[derive(Clone,Copy)]
+enum DecodePhase{Setup=0,Causal=1,Grammar=2,Ranking=3,Validation=4}
+struct DecodeWork{
+    counts:[u64;5],phase:DecodePhase,last:u64,round:usize,depth:usize,emitted:usize,minimum:usize,nearest:Option<usize>,capacity:usize,
+}
+impl DecodeWork{
+    fn new(work:u64)->Self{Self{counts:[0;5],phase:DecodePhase::Setup,last:work,round:0,depth:0,emitted:0,minimum:0,nearest:None,capacity:0}}
+    fn switch(&mut self,phase:DecodePhase,work:u64){
+        self.counts[self.phase as usize]=self.counts[self.phase as usize].saturating_add(work.saturating_sub(self.last));
+        self.phase=phase;self.last=work;
+    }
+    fn receipt(&self)->Value{json!({"setup":self.counts[0],"causal":self.counts[1],"grammar":self.counts[2],
+        "ranking":self.counts[3],"validation":self.counts[4],"round":self.round,"tokenDepth":self.depth,"emittedBytes":self.emitted,
+        "minimumContentBytes":self.minimum,"nearestRemainingBytes":self.nearest,"capacity":self.capacity})}
+}
 fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    let mut trace=DecodeWork::new(budget.work);
+    let result=decode_traced(program,inputs,source,budget,cancel,&mut trace);
+    trace.switch(trace.phase,budget.work);
+    let creator=program["creatorWindowPolicy"]=="complete-row-separable/1";
+    match result{
+        Ok(mut result)=>{if creator{result["bounded_search"]["workAttribution"]=trace.receipt();}Ok(result)},
+        Err(failure)if creator&&failure.to_string().starts_with("E_BUDGET: owned inference work")=>
+            Err(format!("E_BUDGET: owned inference work; decode attribution {}",trace.receipt()).into()),
+        Err(failure)=>Err(failure),
+    }
+}
+fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool,trace:&mut DecodeWork)->Result<Value>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: owned decode program".into());}
     let policy=&program["policy"];let beam_width=size(policy,"beam_width")?;let mut max_tokens=size(policy,"max_tokens")?;let max_states=size(policy,"max_grammar_states")?;let maximum_results=size(policy,"max_interpretations")?;
     let margin=policy["plausibility_log_margin"].as_f64().filter(|x|x.is_finite()&&*x>=0.0).ok_or("E_POLICY: plausibility margin")?;
@@ -612,7 +768,9 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     let forward=expanded.as_ref().unwrap_or(forward);
     let prefix=inputs.get("prefix_tokens").map(|v|v.as_array().ok_or("E_TYPE: prefix tokens")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: prefix token")?)?)).collect::<Result<Vec<_>>>()).transpose()?.unwrap_or_else(||vec![bos]);
     if prefix.is_empty()||prefix.len()>capacity{return Err("E_BUDGET: initial token capacity".into());}
+    trace.switch(DecodePhase::Grammar,budget.work);
     let (minimum_bytes,lengths)=grammar.minimum_bytes(budget,cancel)?;
+    trace.minimum=minimum_bytes;trace.nearest=guide.then_some(minimum_bytes);trace.capacity=capacity;
     let maximum_piece=pieces.values().map(Vec::len).max().filter(|n|*n>0).ok_or("E_MODEL: empty owned vocabulary")?;
     let minimum_tokens=minimum_bytes.div_ceil(maximum_piece).checked_add(1).ok_or("E_LIMIT: minimum decode steps")?;
     let available=max_tokens.min(capacity-prefix.len()+1);
@@ -630,14 +788,18 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     beams.push(Beam{remaining:minimum_bytes,score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held,parent:None});
     let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;let mut capacity_exhausted=false;
     drop(prepared);
+    trace.switch(DecodePhase::Causal,budget.work);
     let plan=causal::Plan::prepare(forward,token_input,logits_output,&fixed,capacity,pad,beam_width,source,budget,cancel)?;
     if dynamic&&capacity>trained_capacity&&plan.is_none(){
         return Err("E_BUDGET: expanded Creator window requires budget-admitted causal execution; no truncated result".into());
     }
     let mut pruned=0u64;let mut nearest=minimum_bytes;
     for round in 0..max_tokens{
+        trace.round=round;trace.switch(DecodePhase::Ranking,budget.work);
         let mut expanded=Vec::new();expanded.try_reserve_exact(beam_width)?;
         for beam in beams.drain(..){
+            trace.depth=beam.tokens.len();trace.emitted=beam.raw.len();trace.nearest=guide.then_some(nearest);
+            trace.switch(DecodePhase::Causal,budget.work);
             budget.charge(1,cancel)?;
             if beam.tokens.len()>capacity{incomplete=true;capacity_exhausted=true;budget.release(beam.held);continue;}
             let (logits,parent)=if let Some(plan)=&plan{
@@ -669,10 +831,17 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
             budget.charge((vocabulary as u64).checked_mul(4).ok_or("E_LIMIT: logit normalization work")?,cancel)?;
             let start=if plan.is_some(){0}else{(beam.tokens.len()-1)*vocabulary};let row=&logits.values[start..start+vocabulary];let max=row.iter().copied().fold(f32::NEG_INFINITY,f32::max)as f64;
             let normalizer=libm::log(row.iter().map(|x|libm::exp(*x as f64-max)).sum::<f64>())+max;
+            trace.switch(DecodePhase::Validation,budget.work);
             if beam.states.contains(&Vec::new()){
                 let parsed=(beam.raw.len()as u64).checked_mul(128).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: completed decode projection")?;
                 budget.reserve(parsed)?;budget.charge((beam.raw.len()as u64).div_ceil(8)+1,cancel)?;
                 if let Ok(crate::owned_json::StrictValue(value))=serde_json::from_slice(&beam.raw){
+                    if schema["nativeTree"]==true{
+                        // Linear child visitation and ordered duplicate-key
+                        // comparison have real work; account for the whole
+                        // parsed representation before admitting the tree.
+                        budget.charge((beam.raw.len()as u64).saturating_mul(8).saturating_add(512),cancel)?;
+                    }
                     if valid(&value,schema){
                         let held=crate::native_program::value_bytes(&value,budget.max_bytes,0)?.checked_mul(4)
                             .and_then(|n|n.checked_add((beam.tokens.len()as u64+1)*16+512)).ok_or("E_LIMIT: finished decode retention")?;
@@ -688,17 +857,35 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
                 budget.charge(beam.raw.len()as u64*128+1024,cancel)?;
                 guidance.frontier(&beam.raw)
             }else{(0,0)};
+            trace.switch(DecodePhase::Grammar,budget.work);
+            let first_bytes=grammar.first_bytes(&beam.states,budget,cancel)?;
             for (&token,piece)in pieces.iter().filter(|_|beam.tokens.len()<capacity){
+                trace.switch(DecodePhase::Grammar,budget.work);
+                budget.charge(1,cancel)?;
                 if token>=vocabulary{return Err("E_MODEL: owned tokenizer exceeds output vocabulary".into());}
+                if piece.first().is_some_and(|byte|!first_bytes[*byte as usize]){continue;}
                 let states=grammar.consume(&beam.states,&beam.raw,piece,budget,cancel)?;if states.is_empty(){continue;}
                 let remaining=if guide{grammar.remaining(&states,&lengths,budget,cancel)?}else{0};
                 if guide{
-                    nearest=nearest.min(remaining);
+                    nearest=nearest.min(remaining);trace.nearest=Some(nearest);
                     let slots=(capacity-beam.tokens.len()-1).min(max_tokens.saturating_sub(round+2));
                     if remaining.div_ceil(maximum_piece)>slots||round+1>=max_tokens{
                         pruned+=1;incomplete=true;capacity_exhausted=true;continue
                     }
                 }
+                trace.switch(DecodePhase::Ranking,budget.work);
+                let score=beam.score+row[token]as f64-normalizer;
+                // Guidance that depends on the actual enlarged raw prefix
+                // retains the checked original path. E09's structural
+                // frontier already knows the exact remaining lower bound.
+                let slot=if guide||!guidance.active(){
+                    let transient=states_memory(&states)?;budget.reserve(transient)?;
+                    let selected=lazy_slot(&expanded,score,&beam.tokens,token,remaining,beam_width,budget,cancel);
+                    budget.release(transient);
+                    let selected=selected?;
+                    if selected==BeamSlot::Reject{discarded=discarded.max(score);continue;}
+                    Some(selected)
+                }else{None};
                 let count=beam.raw.len().checked_add(piece.len()).ok_or("E_LIMIT: actual decoded byte extent")?;
                 let held=beam_memory(beam.tokens.len().checked_add(1).ok_or("E_LIMIT: native token count")?,count,&states)?;
                 budget.reserve(held)?;
@@ -711,7 +898,9 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
                     budget.charge(count as u64+96*48,cancel)?;
                     guidance.remaining(&raw,frontier)
                 }else{remaining};
-                insert_beam(&mut expanded,Beam{remaining,score:beam.score+row[token]as f64-normalizer,tokens,states,raw,held,parent:parent.clone()},beam_width,&mut discarded,budget);
+                let candidate=Beam{remaining,score,tokens,states,raw,held,parent:parent.clone()};
+                if let Some(slot)=slot{apply_slot(&mut expanded,candidate,slot,&mut discarded,budget);}
+                else{insert_beam(&mut expanded,candidate,beam_width,&mut discarded,budget);}
             }
             drop(logits);budget.release(output_bytes);budget.release(beam.held);
         }
@@ -721,6 +910,7 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
         }
         beams=expanded;if beams.is_empty(){break;}
     }
+    trace.switch(DecodePhase::Validation,budget.work);
     if !beams.is_empty(){incomplete=true;}
     let best=finished.iter().map(|f|f.score).max_by(f64::total_cmp).unwrap_or(f64::NEG_INFINITY);
     incomplete|=discarded.is_finite()&&discarded>=best-margin;
@@ -751,6 +941,88 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
 #[cfg(test)]
 mod future_frontier_admission{
     use super::*;
+    #[test]fn first_byte_admission_preserves_exact_successors_and_piece_traversal()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        // A fixture with required/optional fields, escapes, multibyte text,
+        // a bounded number and a union. The complete validator still owns
+        // field order, number termination and the UTF-8 byte extent.
+        let schema=json!({"type":"object","properties":{
+            "name":{"type":"string","maxLength":20},
+            "value":{"oneOf":[{"const":"x"},{"type":"integer","minimum":-3,"maximum":20,"maxDigits":2}]},
+            "optional":{"type":"boolean"}},"required":["name","value"],"additionalProperties":false});
+        let grammar=Grammar::new(&schema,4096,true)?;
+        let samples=[br#"{"name":"x","value":5}"#.as_slice(),br#"{"optional":true,"value":-3,"name":"\u0041"}"#.as_slice(),
+            r#"{"value":"x","name":"é😀"}"#.as_bytes()];
+        for sample in samples{
+            let mut budget=Budget::new(64<<20,100_000_000);
+            let mut frontier=grammar.closure(BTreeSet::from([grammar.root.clone()]),&mut budget,&cancel)?;
+            for (index,&byte) in sample.iter().enumerate(){
+                let mask=grammar.first_bytes(&frontier,&mut budget,&cancel)?;
+                for next in 0..=255u8{
+                    let baseline=grammar.step(&frontier,next,&sample[..index],&[next],&mut budget,&cancel)?;
+                    if !baseline.is_empty(){assert!(mask[next as usize],"admitted byte {next} at {index}");}
+                    let actual=grammar.consume(&frontier,&sample[..index],&[next],&mut budget,&cancel)?;
+                    assert_eq!(actual,baseline);
+                }
+                let suffix=&sample[index..(index+4).min(sample.len())];
+                let mut baseline=frontier.clone();
+                for (i,&next) in suffix.iter().enumerate(){baseline=grammar.step(&baseline,next,&sample[..index],&suffix[..=i],&mut budget,&cancel)?;if baseline.is_empty(){break;}}
+                assert_eq!(grammar.consume(&frontier,&sample[..index],suffix,&mut budget,&cancel)?,baseline);
+                frontier=grammar.step(&frontier,byte,&sample[..index],&[byte],&mut budget,&cancel)?;
+                assert!(!frontier.is_empty());
+            }
+            assert!(frontier.contains(&Vec::new()));
+        }
+        Ok(())
+    }
+    #[test]fn lazy_ranking_matches_eager_beams_including_ties_and_structural_lane()->Result<()>{
+        let c=AtomicBool::new(false);
+        for width in [1,2,4,8]{
+            let mut a=Vec::new();let mut z=Vec::new();let mut da=f64::NEG_INFINITY;let mut dz=da;
+            let mut ba=Budget::new(64<<20,10_000_000);let mut bz=Budget::new(64<<20,10_000_000);
+            for i in 0..250usize{
+                let prefix=vec![1,(i*7)%11,(i*3)%13];let token=(i*11)%23;
+                let score=-(((i*17)%19)as f64);let remaining=(i*13)%29;let mut tokens=prefix.clone();tokens.push(token);
+                let beam=Beam{remaining,score,tokens,states:BTreeSet::new(),raw:vec![],held:64,parent:None};
+                ba.reserve(beam.held)?;insert_beam(&mut a,beam.clone(),width,&mut da,&mut ba);
+                let slot=lazy_slot(&z,score,&prefix,token,remaining,width,&mut bz,&c)?;
+                if slot==BeamSlot::Reject{dz=dz.max(score);}else{bz.reserve(beam.held)?;apply_slot(&mut z,beam,slot,&mut dz,&mut bz);}
+                assert_eq!(a.iter().map(|v|(&v.tokens,v.score,v.remaining)).collect::<Vec<_>>(),z.iter().map(|v|(&v.tokens,v.score,v.remaining)).collect::<Vec<_>>());
+                assert_eq!(da,dz);assert_eq!(ba.live_bytes,bz.live_bytes);
+            }
+        }
+        Ok(())
+    }
+    #[test]fn malformed_complete_tree_cannot_enter_the_finished_frontier(){
+        let valid=json!({"root":0,"nodes":[{"id":0,"kind":"object","entries":[{"key":"source","value":1},{"key":"methods","value":2}]},
+            {"id":1,"kind":"string","value":"original"},{"id":2,"kind":"array","items":[3]},{"id":3,"kind":"integer","value":7}]});
+        assert!(valid_native_tree(&valid));
+        let mut duplicate=valid.clone();duplicate["nodes"][0]["entries"][1]["value"]=json!(1);
+        assert!(!valid_native_tree(&duplicate));
+        let mut bad_id=valid.clone();bad_id["nodes"][2]["id"]=json!(3);
+        assert!(!valid_native_tree(&bad_id));
+        let mut back=valid.clone();back["nodes"][2]["items"][0]=json!(0);
+        assert!(!valid_native_tree(&back));
+        let mut duplicate_key=valid.clone();duplicate_key["nodes"][0]["entries"][1]["key"]=json!("source");
+        assert!(!valid_native_tree(&duplicate_key));
+    }
+    #[test]fn required_array_prefix_is_checked_by_traversal_and_validation()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(64<<20,10_000_000);
+        let schema=json!({"type":"array","minItems":2,"maxItems":3,
+            "prefixItems":[{"type":"object","properties":{"id":{"const":0},"kind":{"const":"object"}}}],
+            "items":{"type":"integer","minimum":1,"maximum":9,"maxDigits":1}});
+        let grammar=Grammar::new(&schema,1024,true)?;
+        for (literal,expected) in [(br#"[{"id":0,"kind":"object"},2]"#.as_slice(),true),
+            (br#"[{"kind":"object","id":0},2,9]"#.as_slice(),true),(b"[null,2]".as_slice(),false),
+            (br#"[{"id":0,"kind":"object"}]"#.as_slice(),false),(br#"[{"id":1,"kind":"object"},2]"#.as_slice(),false)]{
+            let initial=grammar.closure(BTreeSet::from([grammar.root.clone()]),&mut budget,&cancel)?;
+            let state=grammar.consume(&initial,&[],literal,&mut budget,&cancel)?;
+            assert_eq!(state.contains(&Vec::new()),expected);
+            let value:Value=serde_json::from_slice(literal)?;
+            assert_eq!(valid(&value,&schema),expected);
+        }
+        Ok(())
+    }
     #[test]fn a_denied_grammar_expansion_restores_temporary_live_bytes_without_refunding_work()->Result<()>{
         let cancel=AtomicBool::new(false);let mut budget=Budget::new(1024,100_000);
         budget.reserve(32)?;

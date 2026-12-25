@@ -182,6 +182,10 @@ fn heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>) ->
             let mut expanded=program.clone();
             expanded["creatorWindowPolicy"]=json!("complete-row-separable/1");
             expanded["policy"]["windowPolicy"]=json!("complete-row-separable/1");
+            // The decoder already reserves a structural-completion beam.
+            // Large typed file trees need the actual grammar lower bound
+            // in that lane; other lanes still compete on learned logits.
+            expanded["policy"]["structural_progress"]=json!(true);
             expanded["policy"].as_object_mut().ok_or("E_MODEL: Creator decode policy")?.remove("revision");
             expanded["policy"]["revision"]=json!(hash(&serde_json::to_vec(&expanded["policy"])?));
             ids["construction-window"]=json!(em.mechanism("creator/construction-window",expanded,"sequence.decode",

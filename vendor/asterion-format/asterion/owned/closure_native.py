@@ -28,13 +28,41 @@ def _projected_record(**fields):
     return {"op": "object", "entries": array(*(array(const(key), value) for key, value in fields.items()))}
 
 
-def file_candidate_schema(derivative, **limits):
+def file_candidate_schema(derivative, *, complete_file=False, **limits):
     """Reuse the lossless value transport; the actual domain stays independent."""
     from ..knowledge_providers import native_candidate_schema
     if derivative not in DERIVATIVES:
         raise OwnedFault("invalid_derivative", "Portable construction targets one of the sixteen established derivatives")
     result = native_candidate_schema("K01", **limits)
     result["properties"]["derivative"] = {"const": derivative}
+    # The complete-file compiler already consumes a root at index zero and
+    # eleven named top-level values (derivative, three record lists,
+    # mechanisms, content, operations, exports, data, uncertainty, discovery).
+    # Expose these necessary structural minima to the search, not arbitrary
+    # limits on content or a promise that twelve nodes form a complete file.
+    if complete_file:
+        maximum_nodes=limits.get("maximum_nodes",65536)
+        maximum_items=limits.get("maximum_items",65536)
+        if maximum_nodes<12 or maximum_items<11:
+            raise OwnedFault("invalid_schema","Complete native file cannot fit the actual typed tree grant")
+        result["nativeTree"] = True
+        result["properties"]["root"] = {"const": 0}
+        result["properties"]["nodes"]["minItems"] = 12
+        # The compiler has always required a connected object proposal. Make
+        # that root shape visible to the grammar before exploring arbitrary
+        # remaining value nodes. No additional domain content is prescribed.
+        keys=("assertions","content","data","derivative","discovery","exports","mechanisms",
+              "objects","operations","relations","uncertainty")
+        child={"type":"integer","minimum":1,"maximum":maximum_nodes-1}
+        # Match the canonical teacher's sorted root entries. The compiler
+        # consumes these eleven keys; extra extension entries may follow
+        # and all specialist objects, data and programs stay unconstrained
+        # by this transport grammar.
+        entries={"type":"array","minItems":len(keys),"maxItems":maximum_items,
+            "prefixItems":[{"type":"object","properties":{"key":{"const":key},"value":child}} for key in keys],
+            "items":{"type":"object","properties":{"key":{"type":"string","maxLength":limits.get("maximum_string_bytes",1<<20)},"value":child}}}
+        result["properties"]["nodes"]["prefixItems"]=[{"type":"object","properties":{
+            "id":{"const":0},"kind":{"const":"object"},"entries":entries}}]
     return result
 
 

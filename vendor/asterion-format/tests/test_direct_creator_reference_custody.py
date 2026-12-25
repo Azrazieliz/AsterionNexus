@@ -5,12 +5,19 @@ from pathlib import Path
 import unittest
 
 from asterion.knowledge_providers import C,I,R,Call,Program,ordinary_contract
-from asterion.owned.closure_native import direct_reference_custody_functions,direct_constructor_context
+from asterion.owned.closure_native import direct_reference_custody_functions,direct_constructor_context,file_candidate_schema
 from asterion.store import Fault
 from scripts.generate_creator_knowledge_providers import build
 
 
 class ReferenceProviderPackaging(unittest.TestCase):
+    def test_observation_transport_is_not_given_complete_file_constraints(self):
+        schema=file_candidate_schema("E09")
+        self.assertEqual(schema["properties"]["root"]["type"],"integer")
+        self.assertEqual(schema["properties"]["nodes"]["minItems"],1)
+        self.assertNotIn("prefixItems",schema["properties"]["nodes"])
+        self.assertNotIn("nativeTree",schema)
+
     def test_exact_provider_generation(self):
         root=Path(__file__).resolve().parents[1]/"native/src"
         for profile in ("K01","K02","K03","K04","K05","K06"):
@@ -21,6 +28,15 @@ class ReferenceProviderPackaging(unittest.TestCase):
                 self.assertEqual("closure.direct-references" in functions,profile in ("K01","K04","K05"))
                 self.assertEqual("closure.direct-reference-object" in functions,profile in ("K01","K04","K05"))
                 self.assertIn("closure.direct-context",functions)
+                self.assertTrue(bundle["value_schema"]["nativeTree"])
+                self.assertEqual(bundle["value_schema"]["properties"]["root"],{"const":0})
+                self.assertEqual(bundle["value_schema"]["properties"]["nodes"]["minItems"],12)
+                first=bundle["value_schema"]["properties"]["nodes"]["prefixItems"][0]["properties"]
+                self.assertEqual(first["kind"],{"const":"object"})
+                self.assertEqual(first["id"],{"const":0})
+                self.assertEqual(first["entries"]["minItems"],11)
+                self.assertEqual([row["properties"]["key"]["const"] for row in first["entries"]["prefixItems"]],
+                    ["assertions","content","data","derivative","discovery","exports","mechanisms","objects","operations","relations","uncertainty"])
 
 
 def install_native_tests():
