@@ -76,7 +76,9 @@ internal object NexusE08DirectEvidence {
         val model=engine.trainReviewed(selected.ref,examples,signal,::current)
         val rows=model.getJSONArray("concepts")
         val discriminative=(0 until rows.length()).count{!rows.getJSONObject(it).isNull("positive")&&!rows.getJSONObject(it).isNull("negative")}
-        return "Retained Library Review examples: "+JSONArray(examples).length()+". Learned concepts: "+rows.length()+
+        val teaching=org.json.JSONTokener(examples).nextValue()
+        val count=if(teaching is JSONObject)teaching.getJSONArray("examples").length() else (teaching as JSONArray).length()
+        return "Retained Library Review examples: "+count+". Learned concepts: "+rows.length()+
             ". With positive and negative evidence: "+discriminative+". Independent calibration is still separate."
     }
 
@@ -87,7 +89,10 @@ internal object NexusE08DirectEvidence {
             "ambiguous-interpretation"->"Multiple plausible readings"
             else->"Unresolved visual evidence"
         })
+        val accepted=body.optJSONArray("acceptedTags")?:JSONArray()
+        val tagNames=(0 until accepted.length()).map{accepted.getJSONObject(it)}.associate{it.getString("term") to it.optString("name",it.getString("term"))}
         val names=body.optJSONArray("filingSubjects")
+        if(body.optBoolean("originalCharacter"))add("Original Character · independently supported no known match")
         if(names!=null)for(i in 0 until names.length()){
             val row=names.getJSONObject(i);add(row.getString("name")+" · "+row.getString("series"))
         }
@@ -97,7 +102,7 @@ internal object NexusE08DirectEvidence {
                 val row=rows.getJSONObject(i);val value=row.getJSONObject("observation")
                 if(value.optString("status")=="accepted"){
                     val ids=value.getJSONArray("values")
-                    add(label+" · "+row.getString("family")+": "+(0 until ids.length()).joinToString(", "){ids.getString(it)})
+                    add(label+" · "+row.getString("family")+": "+(0 until ids.length()).joinToString(", "){tagNames[ids.getString(it)]?:ids.getString(it)})
                 }
             }
         }
@@ -184,20 +189,33 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
     var message by remember{mutableStateOf("Learning from verified Library Review corrections…")}
     val signal=remember{CancellationSignal()}
     var finished by remember{mutableStateOf(false)}
+    var reference by remember{mutableStateOf<CoreOwnerArtworkAnalysis.Ref?>(null)}
     val close by rememberUpdatedState(onClose)
     DisposableEffect(Unit){onDispose{signal.cancel()}}
     LaunchedEffect(Unit){
-        try{message=withContext(Dispatchers.IO){NexusE08DirectEvidence.train(host.applicationContext,signal)}}
+        try{
+            reference=withContext(Dispatchers.IO){NexusE08LibraryTraining.begin(host.applicationContext)}
+            val initial=withContext(Dispatchers.IO){NexusE08DirectEvidence.train(host.applicationContext,signal)}
+            val ref=reference
+            if(ref==null)message=initial else{
+                message=initial+"\n"+NexusE08LibraryTraining.status(host.applicationContext,ref).message
+                while(NexusE08LibraryTraining.status(host.applicationContext,ref).running){
+                    delay(1500)
+                    message=NexusE08LibraryTraining.status(host.applicationContext,ref).message
+                }
+            }
+        }
         catch(e:CancellationException){signal.cancel();throw e}
         catch(_:OperationCanceledException){message="Training stopped."}
         catch(e:Exception){message=e.message?.take(240)?:"Learning is temporarily unavailable."}
         finally{finished=true}
     }
-    AlertDialog(onDismissRequest={signal.cancel();close()},title={Text("Train Identification")},
+    AlertDialog(onDismissRequest=close,title={Text("Train Identification")},
         text={Text(message)},confirmButton={
-            if(finished)TextButton(onClick=close){Text("Close")}
-            else TextButton(onClick={signal.cancel();close()}){Text("Stop")}
-        },dismissButton={if(finished)TextButton(onClick={
+            TextButton(onClick=close){Text(if(finished)"Close" else "Continue in background")}
+        },dismissButton={if(!finished&&reference!=null)TextButton(onClick={
+            reference?.let{NexusE08LibraryTraining.stop(host.applicationContext,it)};close()
+        }){Text("Pause")} else if(finished)TextButton(onClick={
             host.startActivity(NexusExecutableLearningActivity.training(host,"E08",project.takeIf{it.isNotBlank()},""))
             close()
         }){Text("Full perception training")}})

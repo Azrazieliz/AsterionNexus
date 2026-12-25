@@ -8,7 +8,7 @@ import org.json.JSONObject
 /** Reuse the actual learned E08 query features. Model outputs are scoped
  * proposals for Review and cannot replace calibrated character recognition. */
 internal object NexusE08ConceptEvidence {
-    private data class Cached(val edition:String,val examples:String,val model:JSONObject)
+    private data class Cached(val edition:String,val examples:String,val reviewDigest:String,val model:JSONObject)
     @Volatile private var cached:Cached?=null
     private fun request(native:NativePackage,revision:String,mode:String,fields:JSONObject):String =
         native.request(fields.put("method","nativeRecognitionConcepts").put("expected",revision).put("mode",mode).toString())
@@ -39,10 +39,17 @@ internal object NexusE08ConceptEvidence {
      * Durable examples belong to Core's exact review ledger, not the cache. */
     @Synchronized fun fit(native:NativePackage,revision:String,edition:String,examples:String):JSONObject{
         cached?.takeIf{it.edition==edition&&it.examples==examples}?.let{return it.model}
-        val model=JSONObject(request(native,revision,"fit",JSONObject().put("edition",edition)
-            .put("examples",JSONArray(examples))))
+        val data=org.json.JSONTokener(examples).nextValue()
+        val input=if(data is JSONObject)NexusCorpusProtocol.copy(data)
+            else JSONObject().put("examples",data as JSONArray)
+        val digest=input.optString("reviewDigest").takeIf(NexusCorpusProtocol.sha::matches)
+            ?:NexusCorpusProtocol.digest(input.getJSONArray("examples").toString())
+        val previous=cached?.takeIf{it.edition==edition&&it.reviewDigest==digest}
+        val model=if(previous==null)JSONObject(request(native,revision,"fit",input.put("edition",edition)))
+            else JSONObject(request(native,revision,"adaptPopulation",JSONObject().put("edition",edition)
+                .put("model",previous.model).put("population",input.optJSONObject("population")?:JSONObject())))
         require(model.getString("schema")=="asterion.e08-concept-retrieval/1"&&model.getString("edition")==edition)
-        cached=Cached(edition,examples,model)
+        cached=Cached(edition,examples,digest,model)
         return model
     }
 

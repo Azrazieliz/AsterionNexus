@@ -811,6 +811,7 @@ impl NativeSession{
                 let value=json!({"schema":"asterion.automatic-recognition-preparation/1",
                     "namespace":source.namespace(),"revision":source.revision(),
                     "taxonomy":inputs.get("taxonomy"),"characters":inputs.get("characters").and_then(Value::as_array).map(Vec::len),
+                    "reviewedConceptInput":mechanism["payload"]["requestContract"]["inputs"].get("reviewConceptModel").is_some(),
                     "canonicalPublication":false});
                 b.output(&value)?;
                 return Ok(value);
@@ -922,8 +923,15 @@ impl NativeSession{
                     !name.starts_with("identify/task/")||q["action"]!="produce"||host["executionAuthorized"]!=true{
                     return Err("E_PERMISSION: automatic recognition requires the exact trusted authored E08 task".into());
                 }
-                if q["inputs"].as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"nativeInputs"|"seed"))){
+                if q["inputs"].as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"nativeInputs"|"seed"|"reviewConceptModel"))){
                     return Err("E_SCOPE: automatic recognition accepts only imported original evidence and its seed".into());
+                }
+                if let Some(model)=q["inputs"].get("reviewConceptModel").filter(|v|!v.is_null()){
+                    if !contract.inputs.contains_key("reviewConceptModel")||model["schema"]!="asterion.e08-concept-retrieval/1"||
+                        model["producerNamespace"]!=source.namespace()||model["producerRevision"]!=source.revision()||
+                        model["canonicalWrite"]!=false||model["calibrated"]!=false{
+                        return Err("E_SCOPE: reviewed numerical concepts must belong to this exact E08 edition".into());
+                    }
                 }
                 let originals=supplied.get("nativeInputs").and_then(|value|value["source"].as_array()).ok_or("E_INCOMPLETE: automatic recognition original")?;
                 if originals.len()!=1||originals[0]["state"]!="observed_input"||originals[0]["object"]!=originals[0]["resource"]{

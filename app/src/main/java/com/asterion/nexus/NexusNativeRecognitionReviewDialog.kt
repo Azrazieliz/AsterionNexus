@@ -319,9 +319,12 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         job("Revalidating original and native correction certificate…",{
             val now=capture();require(now==original){"Selected source changed"}
             val receipt=review.reviewComparison(now,value,choice,event,reviewedAt)
-            persist(now,event,receipt)
-        }){id->
-            clear();text("Protected owner review saved · local receipt $id\nNo canonical write was made.")
+            val id=persist(now,event,receipt)
+            val taught=try{retainTeaching(now,review.correctionTeaching(now,value,receipt))}catch(_:Exception){false}
+            id to taught
+        }){saved->
+            clear();text("Protected owner review saved · local receipt ${saved.first}\n"+
+                if(saved.second)"Visible attribute correction retained for future recognition learning." else "No canonical write was made.")
             button("Inspect saved reviews"){history(Long.MAX_VALUE)}
             button("Back to correction"){renderComparison(value)}
         }
@@ -399,6 +402,17 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         NexusCorpusInventory.reviewEvidenceChanged(activity.applicationContext,location.kind,location.scope)
         return row
     }
+    private fun retainTeaching(now:NexusNativeRecognitionReview.Original,observations:List<JSONObject>):Boolean{
+        if(observations.isEmpty())return false
+        val pin=NexusIntegratedExecutables.coreRecognitionPin(activity.applicationContext)?:return false
+        if(observations.any{it.getString("namespace")!=pin.namespace||it.getString("revision")!=pin.revision||it.getString("source")!=now.sha256})return false
+        NexusVisualLessonVault.enforceBoundaries(activity.applicationContext,setOf(now.sha256),emptySet(),cancel)
+        NexusCreatorPersonalVault.enforceBoundaries(activity.applicationContext,setOf(now.sha256),emptySet(),cancel)
+        val ref=com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref(
+            NexusCorpusProtocol.digest("core-native-e08:"+pin.sha+":"+pin.revision),1L)
+        com.ailm.android.runtime.StandaloneRuntime.retainNativeE08RegionTeaching(ref,observations)
+        return true
+    }
     private fun save(d:NexusNativeRecognitionReview.Decision,choice:String,candidate:NexusNativeRecognitionReview.Candidate?){
         val event=java.util.UUID.randomUUID().toString()
         // Generate the event identity once; retries of this operation may
@@ -407,9 +421,12 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         job("Rechecking original and exact native checkpoint…",{
             val now=capture();require(now==original){"Selected original or source location changed; reopen review"}
             val receipt=review.review(now,d,choice,candidate,event,reviewedAt)
-            persist(now,event,receipt)
-        }){id->
-            clear();text("Owner review saved · local receipt $id\nNo canonical write or learning grant was issued.")
+            val id=persist(now,event,receipt)
+            val taught=try{retainTeaching(now,review.teaching(now,d,receipt))}catch(_:Exception){false}
+            id to taught
+        }){saved->
+            clear();text("Owner review saved · local receipt ${saved.first}\n"+
+                if(saved.second)"Selected subject retained for future recognition learning. No canonical write." else "No canonical write was made.")
             button("Return to decision"){renderDecision(d)}
             button("View saved reviews"){history(Long.MAX_VALUE)}
         }

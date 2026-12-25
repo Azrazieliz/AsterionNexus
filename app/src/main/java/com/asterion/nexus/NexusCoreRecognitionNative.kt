@@ -28,7 +28,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     private fun ref(pin:NexusPrivateReviewSource.Binding)=
         CoreOwnerArtworkAnalysis.Ref(p.digest("core-native-e08:"+pin.sha+":"+pin.revision),1L)
 
-    private data class Card(val objectId:String,val maximum:Long)
+    private data class Card(val objectId:String,val maximum:Long,val reviewedConceptInput:Boolean=false)
     private fun knowledgePin(pin:NexusPrivateReviewSource.Binding)=
         CoreOwnerArtworkAnalysis.KnowledgePin(pin.namespace,pin.revision,pin.sha)
 
@@ -154,7 +154,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     prepared.getString("revision")==pin.revision&&prepared.getJSONObject("taxonomy").getString("namespace")==selectedTaxonomy.namespace&&
                     prepared.getJSONObject("taxonomy").getString("revision")==selectedTaxonomy.revision)
                 checkLive()
-                block(native,pin,card,rosterDigest,rows).also{checkLive()}
+                block(native,pin,card.copy(reviewedConceptInput=prepared.optBoolean("reviewedConceptInput")),rosterDigest,rows).also{checkLive()}
             } finally { signal.setOnCancelListener(null) }
         }
     }
@@ -171,7 +171,16 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.Result =
         open(ref,signal,current){native,pin,card,roster,rows->
             fun invoke(q:JSONObject):JSONObject {signal.throwIfCanceled();current();return JSONObject(native.request(q.toString()))}
-            val key=p.digest(listOf(pin.sha,pin.revision,roster,original.sha,original.bytes.toString(),original.mime).joinToString("\u0000"))
+            // The new signed E08 task consumes the exact learned numerical
+            // concept state before K07 shortlist traversal. Older editions
+            // remain usable and retain their original request contract.
+            val conceptModel=if(card.reviewedConceptInput)original.reviewedConceptExamples?.let{examples->
+                try{NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,examples)}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();current();null}
+            }else null
+            val key=p.digest((listOf(pin.sha,pin.revision,roster,original.sha,original.bytes.toString(),original.mime)+
+                listOfNotNull(conceptModel?.let(p::digest))).joinToString("\u0000"))
             val submission=JSONObject().put("key",key).put("recipeDigest",key)
             val found=invoke(JSONObject().put("method","derivativeTask").put("operation","lookupSubmission").put("submission",submission))
             val started=if(found.getBoolean("found"))found else {
@@ -182,7 +191,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 require(imported.getString("state")=="observed_input"&&imported.getString("sha256")==original.sha&&imported.getLong("size")==original.bytes)
                 val seed=JSONArray((0 until 32).map{key.substring(it*2,it*2+2).toInt(16)})
                 invoke(taskRequest(pin,card,"start").put("submission",submission).put("submissionPrefixDigest",roster)
-                    .put("inputs",JSONObject().put("seed",seed).put("nativeInputs",JSONObject().put("source",JSONArray().put(imported)))))
+                    .put("inputs",JSONObject().put("seed",seed).put("nativeInputs",JSONObject().put("source",JSONArray().put(imported)))
+                        .also{if(conceptModel!=null)it.put("reviewConceptModel",conceptModel)}))
             }
             require(started.getBoolean("found")&&started.getString("prefixDigest")==roster)
             val task=NexusNativeProductionContinuation.state(started)
@@ -214,10 +224,12 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 .put("scene",scene?:JSONObject.NULL)
             // The very same signed native E08 graph supplies region-local
             // embeddings. Retain them only for the exact original/producer.
-            if(state=="grounded-interpretation"){
+            run {
                 try {
                     val features=query(native,pin,id,"/payload/observations/features") as JSONObject
-                    val groups=query(native,pin,id,"/payload/subjects") as JSONArray
+                    // Unlabeled image population learning does not require
+                    // a unique semantic reading. Subject features do.
+                    val groups=if(state=="grounded-interpretation")query(native,pin,id,"/payload/subjects") as JSONArray else JSONArray()
                     val measurements=JSONArray()
                     // Narrow reads return only the actual retained statistics,
                     // not the potentially large full-resolution pixel-run list.
@@ -232,7 +244,13 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         measurements.put(local)
                     }
                     val learned=NexusE08ConceptEvidence.project(native,pin.revision,features,groups,signal,measurements)
-                    evidence.put("learnedFeatures",learned)
+                    val allowed=try{
+                        NexusVisualLessonVault.enforceBoundaries(c,setOf(original.sha),emptySet(),signal)
+                        NexusCreatorPersonalVault.enforceBoundaries(c,setOf(original.sha),emptySet(),signal)
+                        true
+                    }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();current();false}
+                    evidence.put("learnedFeatures",learned.put("learningAllowed",allowed))
                     original.reviewedConceptExamples?.let{examples->
                         val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,examples,learned,signal)
                         evidence.put("learnedConceptProposals",activeConceptProposals(rows,proposals,signal,current))
@@ -248,7 +266,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 evidence.put("filingHold",failure.javaClass.simpleName)
                 null
             }else null
-            route?.let{evidence.put("filingSubjects",JSONArray(it.subjects.map{subject->
+            route?.let{evidence.put("originalCharacter",it.originalCharacter).put("filingSubjects",JSONArray(it.subjects.map{subject->
                 JSONObject().put("identity",subject.identity).put("name",subject.name).put("series",subject.seriesName)
                     .put("seriesCode",subject.seriesCode).put("prominence",subject.prominence)
             }))}
@@ -367,6 +385,23 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         for(key in listOf("mask_calibration","identity_calibration","knownness_calibration","partition_calibration")){
             val rule=calibrated.optJSONObject(key)?:return null
             if(!rule.optBoolean("independent")||rule.optString("revision").isBlank()||!rule.has("evidence")||rule.isNull("evidence"))return null
+        }
+        // An unknown perceptual domain, missing K01, or ambiguous identity
+        // is not an Original Character decision. Admit this route only when
+        // the existing calibrated open-set result actually ruled out known
+        // identities after the complete catalog comparison.
+        if(subjects.length()==1){
+            val subject=subjects.getJSONObject(0)
+            val members=subject.getJSONArray("members")
+            if(subject.isNull("identity")&&subject.optString("status")=="unknown-under-calibrated-scope"&&members.length()>0&&
+                (0 until members.length()).all{i->
+                    val member=members.getJSONObject(i);val hypothesis=member.optJSONObject("openSetHypothesis")
+                    member.optBoolean("pageScanComplete")&&member.optString("status")=="unknown-under-calibrated-scope"&&
+                        hypothesis!=null&&hypothesis.optString("state")=="supported-no-known-match"&&hypothesis.optBoolean("candidateCoverageComplete")&&
+                        hypothesis.optInt("missingCandidateComparisons",-1)==0
+                }){
+                return CoreOwnerArtworkAnalysis.NativeRoute(knowledgePin(catalog),emptyList(),originalCharacter=true)
+            }
         }
         val recognized=ArrayList<CoreOwnerArtworkAnalysis.RecognizedSubject>()
         val receipt=if(catalog.kind=="knowledge")knowledge.metadata(c,catalog)else NexusK07Transfer.resolve(c,catalog.namespace,catalog.sha)

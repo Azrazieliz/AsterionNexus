@@ -23,7 +23,9 @@ interface CoreOwnerArtworkAnalysis {
     data class KnowledgePin(val namespace:String,val revision:String,val sha:String)
     data class RecognizedSubject(val identity:String,val name:String,val seriesCode:String,val seriesName:String,
                                  val prominence:Double,val knowledge:KnowledgePin)
-    data class NativeRoute(val taxonomy:KnowledgePin,val subjects:List<RecognizedSubject>)
+    data class NativeRoute(val taxonomy:KnowledgePin,val subjects:List<RecognizedSubject>,val originalCharacter:Boolean=false){
+        init{require(if(originalCharacter)subjects.isEmpty() else subjects.isNotEmpty())}
+    }
 
     data class Result(
         val edition: String, val sourceSha: String, val receiptSha: String,

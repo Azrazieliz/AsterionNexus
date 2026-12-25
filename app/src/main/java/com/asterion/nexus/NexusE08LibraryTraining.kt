@@ -1,0 +1,72 @@
+package com.asterion.nexus
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.ailm.android.runtime.CoreOwnerArtworkAnalysis
+import com.ailm.android.runtime.StandaloneRuntime
+
+/** Private app-owned Train worker over the existing Library catalogue.
+ * The native E08 analysis invocation learns population feature statistics
+ * and retains reviewed concept examples; it cannot rename or move images. */
+internal object NexusE08LibraryTraining {
+    private const val PREF="nexus-e08-library-training"
+    private fun db(c:Context)=c.getSharedPreferences(PREF,Context.MODE_PRIVATE)
+    private fun key(ref:CoreOwnerArtworkAnalysis.Ref,field:String)="${ref.edition}:${ref.authority}:$field"
+    private fun name(ref:CoreOwnerArtworkAnalysis.Ref)="nexus-e08-train-${ref.edition}-${ref.authority}"
+    data class Status(val message:String,val running:Boolean)
+    fun status(c:Context,ref:CoreOwnerArtworkAnalysis.Ref):Status{
+        val p=db(c)
+        return Status(p.getString(key(ref,"message"),"Ready to learn from the Library.").orEmpty(),p.getBoolean(key(ref,"running"),false))
+    }
+    fun begin(c:Context):CoreOwnerArtworkAnalysis.Ref?{
+        val selected=NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected?:return null
+        val ref=selected.ref
+        check(db(c).edit().putBoolean(key(ref,"running"),true)
+            .putString(key(ref,"message"),"Learning from the existing Library and retained Review observations…").commit())
+        schedule(c,ref,false);return ref
+    }
+    fun stop(c:Context,ref:CoreOwnerArtworkAnalysis.Ref){
+        db(c).edit().putBoolean(key(ref,"running"),false).putString(key(ref,"message"),"Paused; exact learning cursor retained.").commit()
+        WorkManager.getInstance(c).cancelUniqueWork(name(ref))
+    }
+    fun schedule(c:Context,ref:CoreOwnerArtworkAnalysis.Ref,continuation:Boolean){
+        val job=OneTimeWorkRequestBuilder<NexusE08LibraryTrainingWorker>()
+            .setInputData(workDataOf("edition" to ref.edition,"authority" to ref.authority))
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+                .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+        WorkManager.getInstance(c).enqueueUniqueWork(name(ref),if(continuation)ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,job)
+    }
+    fun run(c:Context,ref:CoreOwnerArtworkAnalysis.Ref):StandaloneRuntime.E08LearningSlice?{
+        val p=db(c);if(!p.getBoolean(key(ref,"running"),false))return null
+        // The current edition and immutable Library source are independently
+        // reopened by Core on every slice.
+        val next=StandaloneRuntime.trainE08LibrarySlice(ref,p.getLong(key(ref,"order"),-1L),p.getInt(key(ref,"image"),0))
+        if(!p.getBoolean(key(ref,"running"),false))return null
+        check(p.edit().putLong(key(ref,"order"),next.order).putInt(key(ref,"image"),next.imageId)
+            .putString(key(ref,"message"),next.message)
+            .putBoolean(key(ref,"running"),!next.complete&&(next.retry||next.order!=p.getLong(key(ref,"order"),-1L)||next.imageId!=p.getInt(key(ref,"image"),0))).commit())
+        return next
+    }
+}
+class NexusE08LibraryTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
+    override fun doWork():Result{
+        val edition=inputData.getString("edition")?:return Result.failure()
+        val ref=runCatching{CoreOwnerArtworkAnalysis.Ref(edition,inputData.getLong("authority",0L))}.getOrNull()?:return Result.failure()
+        return try{
+            val next=NexusE08LibraryTraining.run(applicationContext,ref)?:return Result.success()
+            if(isStopped)return Result.success()
+            if(next.retry)return Result.retry()
+            if(!next.complete&&NexusE08LibraryTraining.status(applicationContext,ref).running)
+                NexusE08LibraryTraining.schedule(applicationContext,ref,true)
+            Result.success()
+        }catch(e:InterruptedException){Thread.currentThread().interrupt();Result.retry()}
+        catch(_:Exception){Result.retry()}
+    }
+}

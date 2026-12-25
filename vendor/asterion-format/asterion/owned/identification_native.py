@@ -159,10 +159,24 @@ def candidate_priority_functions():
             compare("eq",get(observation,"/applicability"),const("applicable")),
             compare("ne",get(observation,"/calibration",None),const(None)),
             compare("eq",length(get(observation,"/values",[])),const(1))]}),const(False)))
+    learned=var("learned")
+    learned_term=get(learned,"/term")
+    # Learned proposals may increase retrieval recall, but only stable active
+    # subject terms of the exact K07 are admitted. They never become observed
+    # attributes, calibrated identification probabilities or exclusions.
+    supported_learned=filter_(get(subject,"/reviewedConceptProposals",[]),"learned",branch(
+        {"op":"and","items":[compare("eq",get(learned,"/status"),const("learned-concept-proposal")),
+            compare("eq",get(learned,"/calibrated"),const(False)),
+            compare("eq",get(learned,"/scope"),const("subject")),
+            compare("in",learned_term,keys(get(definition,"/terms")))]},
+        bind([("learned_term",at(get(definition,"/terms"),learned_term))],
+            {"op":"and","items":[compare("ne",get(var("learned_term"),"/lifecycle","active"),const("retired")),
+                compare("eq",get(at(get(definition,"/families"),get(var("learned_term"),"/family")),"/scope"),const("subject"))]}),
+        const(False)))
     functions["candidate.priority-terms"]=function(["subject","taxonomy_definition"],branch(
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),
-        filter_(map_(supported_family,"candidate_family",safe_term),"priority_term",
-            compare("ne",var("priority_term"),const(None))),const([])))
+        {"op":"unique","value":concat(filter_(map_(supported_family,"candidate_family",safe_term),"priority_term",
+            compare("ne",var("priority_term"),const(None))),map_(supported_learned,"learned",learned_term))},const([])))
     functions["candidate.priority-term"]=function(["subject","taxonomy_definition"],bind([
         ("priority_terms",call("candidate.priority-terms",subject,definition)),
     ],branch(compare("gt",length(var("priority_terms")),const(0)),at(var("priority_terms"),const(0)),const(None))))
@@ -419,6 +433,15 @@ def identification_program(namespace, plan, operations):
     inputs={"op":"input","path":""}
     from .identification_default import acquired_default_taxonomy
     default_taxonomy=acquired_default_taxonomy(plan["default_taxonomy"])
+    learned_subject=merge(var("native_subject"),record(reviewedConceptProposals={"op":"statistics.reviewed-concept-proposals",
+        "value":record(producer=record(namespace=const(namespace),revision=get(inputs,"/revision")),
+            model=var("reviewed_model"),source=get(var("source"),"/sha256"),
+            features=get(var("perception"),"/features"),regions=array(get(var("native_subject"),"/region")),
+            measurements=get(var("measurement"),"/measurements"))}))
+    enriched=merge(var("observed"),record(subjects=map_(get(var("observed"),"/subjects"),"native_subject",learned_subject)))
+    learned_reading=bind([("checked",get(var("reviewed_reading"),"/checked")),
+        ("observed",get(var("checked"),"/value"))],merge(var("reviewed_reading"),
+        record(checked=merge(var("checked"),record(value=enriched)))))
     values=[
         ("sources",get(inputs,"/nativeInputs/source")),
         ("source",require(compare("eq",length(var("sources")),const(1)),at(var("sources"),const(0)),"one-selected-source-evidence")),
@@ -448,7 +471,10 @@ def identification_program(namespace, plan, operations):
         ("relational",relational_observation(plan,var("source"),var("pixels"),var("perception"),threshold_logit)),
         ("measurement",merge(var("region_measurement"),record(relational=var("relational"),
             catalog=merge(get(var("region_measurement"),"/catalog"),get(var("relational"),"/catalog"))))),
-        ("interpretation",call("identify.interpret",var("encoded"),var("perception"),var("measurement"),var("taxonomy"),var("source"),var("masks"))),
+        ("base_interpretation",call("identify.interpret",var("encoded"),var("perception"),var("measurement"),var("taxonomy"),var("source"),var("masks"))),
+        ("reviewed_model",get(inputs,"/reviewConceptModel",None)),
+        ("interpretation",branch(compare("eq",var("reviewed_model"),const(None)),var("base_interpretation"),
+            merge(var("base_interpretation"),record(readings=map_(get(var("base_interpretation"),"/readings"),"reviewed_reading",learned_reading))))),
         ("interpretations",map_(get(var("interpretation"),"/readings"),"reading",bind([
             ("observed",get(var("reading"),"/checked/value")),
             ("partition",call("partition.all",get(var("observed"),"/subjects"),var("masks"),get(var("measurement"),"/measurements"),get(var("perception"),"/features"),var("source"))),

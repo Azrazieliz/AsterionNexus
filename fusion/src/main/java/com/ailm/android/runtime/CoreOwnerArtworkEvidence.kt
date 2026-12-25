@@ -38,10 +38,27 @@ internal object CoreOwnerArtworkEvidence {
                 proof TEXT NOT NULL, PRIMARY KEY(edition,authority,source_sha,scope,term)
             )
         """.trimIndent())
-        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_concept_epoch (
-            slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_region_teaching (
+            edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,
+            aperture TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,embedding TEXT NOT NULL,
+            positive INTEGER NOT NULL,proof TEXT NOT NULL,event TEXT NOT NULL,
+            PRIMARY KEY(edition,authority,source_sha,aperture,scope,term)
         )""")
-        db.execSQL("INSERT OR IGNORE INTO fusion_e08_concept_epoch(slot,revision) VALUES(1,0)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_originals (
+            edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,scope TEXT NOT NULL,
+            PRIMARY KEY(edition,authority,source_sha,scope)
+        )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_moments (
+            edition TEXT NOT NULL,authority INTEGER NOT NULL,scope TEXT NOT NULL,count INTEGER NOT NULL,
+            sums TEXT NOT NULL,squares TEXT NOT NULL,PRIMARY KEY(edition,authority,scope)
+        )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_concept_epoch (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL, review_revision INTEGER NOT NULL DEFAULT 0
+        )""")
+        if(!db.rawQuery("PRAGMA table_info(fusion_e08_concept_epoch)",null).use{r->
+            var found=false;while(r.moveToNext())if(r.getString(1)=="review_revision")found=true;found
+        })db.execSQL("ALTER TABLE fusion_e08_concept_epoch ADD COLUMN review_revision INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("INSERT OR IGNORE INTO fusion_e08_concept_epoch(slot,revision,review_revision) VALUES(1,0,0)")
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_owner_analysis_review_receipt (
                 slot INTEGER PRIMARY KEY CHECK(slot=1),
@@ -60,23 +77,104 @@ internal object CoreOwnerArtworkEvidence {
     // an explicit correction or process restart; no scan of Library originals.
     private data class ConceptBank(val ref:CoreOwnerArtworkAnalysis.Ref,val epoch:Long,val json:String?)
     @Volatile private var bank:ConceptBank?=null
+    private data class ReviewedRows(val ref:CoreOwnerArtworkAnalysis.Ref,val revision:Long,val rows:String,val digest:String)
+    @Volatile private var reviewed:ReviewedRows?=null
     fun conceptExamples(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref):String?{
         fun epoch()=db.rawQuery("SELECT revision FROM fusion_e08_concept_epoch WHERE slot=1",null).use{
             check(it.moveToFirst());it.getLong(0)
         }
         val version=epoch()
         bank?.takeIf{it.ref==ref&&it.epoch==version}?.let{return it.json}
-        val rows=JSONArray()
-        db.rawQuery("""SELECT source_sha,scope,term,embedding,positive FROM fusion_e08_concept_review
-            WHERE edition=? AND authority=? ORDER BY source_sha,scope,term""",
-            arrayOf(ref.edition,ref.authority.toString())).use{cursor->
+        val reviewVersion=db.rawQuery("SELECT review_revision FROM fusion_e08_concept_epoch WHERE slot=1",null).use{
+            check(it.moveToFirst());it.getLong(0)
+        }
+        val learning=reviewed?.takeIf{it.ref==ref&&it.revision==reviewVersion}?:run{
+            val rows=JSONArray()
+            db.rawQuery("""SELECT source_sha,scope,term,embedding,positive,'sole-observation' AS aperture FROM fusion_e08_concept_review
+            WHERE edition=? AND authority=? UNION ALL
+            SELECT source_sha,scope,term,embedding,positive,aperture FROM fusion_e08_region_teaching
+            WHERE edition=? AND authority=? ORDER BY source_sha,scope,term,aperture""",
+            arrayOf(ref.edition,ref.authority.toString(),ref.edition,ref.authority.toString())).use{cursor->
             while(cursor.moveToNext())rows.put(JSONObject().put("source",cursor.getString(0))
                 .put("scope",cursor.getString(1)).put("term",cursor.getString(2))
-                .put("embedding",JSONArray(cursor.getString(3))).put("positive",cursor.getInt(4)==1))
+                .put("embedding",JSONArray(cursor.getString(3))).put("positive",cursor.getInt(4)==1)
+                .put("aperture",cursor.getString(5)))
+            }
+            val raw=rows.toString()
+            ReviewedRows(ref,reviewVersion,raw,java.security.MessageDigest.getInstance("SHA-256")
+                .digest(raw.toByteArray(Charsets.UTF_8)).joinToString(""){b->"%02x".format(b.toInt()and 255)}).also{reviewed=it}
         }
-        val value=if(rows.length()==0)null else rows.toString()
+        val rows=JSONArray(learning.rows)
+        val population=JSONObject()
+        db.rawQuery("""SELECT scope,count,sums,squares FROM fusion_e08_population_moments
+            WHERE edition=? AND authority=?""",arrayOf(ref.edition,ref.authority.toString())).use{cursor->
+            while(cursor.moveToNext())population.put(cursor.getString(0),JSONObject().put("count",cursor.getLong(1))
+                .put("sum",JSONArray(cursor.getString(2))).put("squares",JSONArray(cursor.getString(3))))
+        }
+        val value=if(rows.length()==0&&population.length()==0)null else JSONObject().put("examples",rows).put("reviewDigest",learning.digest).put("population",population).toString()
         if(version==epoch())bank=ConceptBank(ref,version,value)
         return value
+    }
+
+    /** One unlabeled feature contribution per byte-identical original and
+     * scope. This is population adaptation, not pseudo-labeling. Each new
+     * original updates the sufficient statistics in the same transaction. */
+    private fun observePopulation(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,evidence:JSONObject){
+        val learned=evidence.optJSONObject("learnedFeatures")?.takeIf{it.optBoolean("learningAllowed")}?:return
+        val source=evidence.getJSONObject("original").getString("sha256")
+        fun retain(scope:String,vectors:List<JSONArray>){
+            if(vectors.isEmpty())return
+            val d=vectors.first().length();if(d==0||vectors.any{it.length()!=d})return
+            val mean=DoubleArray(d)
+            for(vector in vectors) for(i in 0 until d){
+                val x=vector.getDouble(i);if(!x.isFinite())return;mean[i]+=x/vectors.size
+            }
+            val norm=kotlin.math.sqrt(mean.sumOf{it*it});if(!norm.isFinite()||norm==0.0)return
+            for(i in mean.indices)mean[i]/=norm
+            val previous=db.rawQuery("""SELECT count,sums,squares FROM fusion_e08_population_moments
+                WHERE edition=? AND authority=? AND scope=?""",arrayOf(ref.edition,ref.authority.toString(),scope)).use{
+                if(it.moveToFirst())Triple(it.getLong(0),JSONArray(it.getString(1)),JSONArray(it.getString(2)))else null
+            }
+            if(previous!=null&&(previous.second.length()!=d||previous.third.length()!=d))return
+            val inserted=db.insertWithOnConflict("fusion_e08_population_originals",null,ContentValues().apply{
+                put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source);put("scope",scope)
+            },SQLiteDatabase.CONFLICT_IGNORE)
+            if(inserted<0)return
+            val sums=JSONArray();val squares=JSONArray()
+            for(i in 0 until d){sums.put((previous?.second?.getDouble(i)?:0.0)+mean[i])
+                squares.put((previous?.third?.getDouble(i)?:0.0)+mean[i]*mean[i])}
+            upsert(db,"fusion_e08_population_moments",ContentValues().apply{
+                put("edition",ref.edition);put("authority",ref.authority);put("scope",scope)
+                put("count",(previous?.first?:0L)+1L);put("sums",sums.toString());put("squares",squares.toString())
+            })
+            db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1 WHERE slot=1");bank=null
+        }
+        learned.optJSONArray("image")?.let{retain("image",listOf(it))}
+        val subjects=learned.getJSONArray("subjects")
+        retain("subject",(0 until subjects.length()).mapNotNull{subjects.getJSONObject(it).optJSONArray("embedding")})
+    }
+
+    /** The app invokes this only after exact retained native Review has
+     * verified the actual chosen candidate and immutable source. Distinct
+     * subjects from one original never overwrite each other's teaching. */
+    fun teachNativeRegion(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,row:JSONObject){
+        check(db.inTransaction())
+        require(row.getString("schema")=="nexus.e08-region-review-teaching/1"&&row.get("canonicalWrite")==false)
+        val source=row.getString("source");val aperture=row.getString("aperture");val term=row.getString("term")
+        val proof=row.getString("reviewReceipt");val event=row.getString("event")
+        require(source.matches(Regex("[a-f0-9]{64}"))&&proof.matches(Regex("[a-f0-9]{64}"))&&
+            aperture.isNotBlank()&&term.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*"))&&row.getString("scope")=="subject")
+        val vector=row.getJSONArray("embedding")
+        require(vector.length()>0&&(0 until vector.length()).all{vector.getDouble(it).isFinite()})
+        if(row.getBoolean("positive")&&term.matches(Regex("CH[0-9]+")))db.execSQL("""UPDATE fusion_e08_region_teaching SET positive=0,proof=?
+            WHERE edition=? AND authority=? AND source_sha=? AND aperture=? AND scope='subject' AND term GLOB 'CH[0-9]*' AND term<>? AND positive=1""",
+            arrayOf(proof,ref.edition,ref.authority,source,aperture,term))
+        upsert(db,"fusion_e08_region_teaching",ContentValues().apply{
+            put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source);put("aperture",aperture)
+            put("scope","subject");put("term",term);put("embedding",vector.toString());put("positive",if(row.getBoolean("positive"))1 else 0);put("proof",proof);put("event",event)
+        })
+        db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1")
+        bank=null
     }
 
     /** Train only on an explicit owner correction of a currently verified
@@ -93,7 +191,7 @@ internal object CoreOwnerArtworkEvidence {
             if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1)) else null
         }?:return
         val evidence=row.second
-        val features=evidence.optJSONObject("learnedFeatures")?:return
+        val features=evidence.optJSONObject("learnedFeatures")?.takeIf{it.optBoolean("learningAllowed")}?:return
         val source=evidence.optJSONObject("original")?.optString("sha256")?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}?:return
         val (kind,embedding)=if(scope in setOf("illustration","content_rating")&&subjectIndex==null){
             "image" to features.optJSONArray("image")
@@ -119,7 +217,7 @@ internal object CoreOwnerArtworkEvidence {
         upsert(db,"fusion_e08_concept_review",data)
         // The next actual native E08 run fits from the updated retained
         // supervision. Repeated corrections replace the exact prior event.
-        db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1 WHERE slot=1")
+        db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1")
         bank=null
     }
 
@@ -163,6 +261,15 @@ internal object CoreOwnerArtworkEvidence {
     private fun upsert(db: SQLiteDatabase, table: String, values: ContentValues) {
         if (db.insertWithOnConflict(table,null,values,SQLiteDatabase.CONFLICT_REPLACE) == -1L)
             throw SQLiteException("Could not save an exact Core Analysis observation.")
+    }
+
+    fun alreadyObserved(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String?,sha:String?):Boolean{
+        if(revision!=null&&db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence
+            WHERE image_id=? AND source_revision=? AND edition=? AND authority=? LIMIT 1""",
+            arrayOf(imageId.toString(),revision,ref.edition,ref.authority.toString())).use{it.moveToFirst()})return true
+        return sha!=null&&db.rawQuery("""SELECT 1 FROM fusion_e08_population_originals
+            WHERE edition=? AND authority=? AND source_sha=? AND scope='image' LIMIT 1""",
+            arrayOf(ref.edition,ref.authority.toString(),sha)).use{it.moveToFirst()}
     }
 
     /** Materialize the native observations into the existing searchable
@@ -250,6 +357,7 @@ internal object CoreOwnerArtworkEvidence {
                 put("authority",ref.authority);put("proof",result.receiptSha);put("evidence",raw)
             })
             projectNative(db,imageId,evidence)
+            observePopulation(db,ref,evidence)
         }
         if (passOwner == null || step == null) return
         require(step.imageId == imageId)

@@ -1413,6 +1413,46 @@ object StandaloneRuntime {
         return CoreOwnerArtworkEvidence.conceptExamples(database.readableDatabase,ref)
     }
 
+    fun retainNativeE08RegionTeaching(ref:CoreOwnerArtworkAnalysis.Ref,rows:List<JSONObject>){
+        ensureInitialized()
+        database.writableDatabase.transaction(exclusive=false){
+            for(row in rows)CoreOwnerArtworkEvidence.teachNativeRegion(this,ref,row)
+        }
+    }
+
+    data class E08LearningSlice(val order:Long,val imageId:Int,val complete:Boolean,
+                                val retry:Boolean,val learned:Boolean,val message:String)
+
+    /** Read only the *existing* Library catalogue, with a retained keyset
+     * cursor. A training pass is never an automation filing pass. Exact
+     * repeated originals and already analyzed source revisions are skipped. */
+    fun trainE08LibrarySlice(ref:CoreOwnerArtworkAnalysis.Ref,afterOrder:Long,afterId:Int):E08LearningSlice{
+        ensureInitialized()
+        val port=ownerArtworkAnalysis
+        if(port==null||port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref)||!port.usesNativeRecognition(ref))
+            return E08LearningSlice(afterOrder,afterId,false,false,false,"The selected native E08 edition is no longer available.")
+        val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
+        if(batch.isEmpty())return E08LearningSlice(afterOrder,afterId,true,false,false,"Current Library visual evidence acquired.")
+        var order=afterOrder;var id=afterId
+        for(item in batch){
+            val revision=ReviewProcessing.revision(item.imageId,item.original)
+            if(CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,revision,item.original.sha256)){
+                order=item.importedOrder;id=item.imageId;continue
+            }
+            autonomousImageGate.lockInterruptibly()
+            try{
+                if(port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref))
+                    return E08LearningSlice(order,id,false,false,false,"Identification edition changed.")
+                val outcome=runOwnerArtworkAnalysis(item.imageId,item.original,null,null,ref)
+                if(outcome["ok"]!=true)return E08LearningSlice(order,id,false,
+                    outcome["status"]!=CoreArtworkFallbackPolicy.HOLD,false,
+                    outcome["message"]?.toString()?.take(240)?:"Original unavailable; retry retained.")
+                return E08LearningSlice(item.importedOrder,item.imageId,false,false,true,"Analyzed an exact Library original for native visual learning.")
+            }finally{autonomousImageGate.unlock()}
+        }
+        return E08LearningSlice(order,id,false,false,false,"Reused previously verified Library observations.")
+    }
+
     /** Hold both the approval and the catalogue writer fences until the tag
      * is persisted. Keep receipt-bound decisions out of legacy row-ID-only
      * model feedback; nothing here updates canonical Knowledge. */
@@ -3948,7 +3988,7 @@ object StandaloneRuntime {
             val nativePlan = nativeRoute?.let{ route->
                 AutomationPathPolicy.plan(route.subjects.mapIndexed{index,subject->
                     ResolvedCharacterPathInput(index,subject.prominence,subject.name,subject.seriesCode,subject.seriesName)
-                })
+                },originalCharacter=route.originalCharacter)
             }
             // Persist the native source-bound evidence before cloud mutation,
             // but never advance the image cursor until the mover has verified

@@ -41,7 +41,7 @@ fn scope(v: &Value) -> Result<&str> {
 // Query features are [1, learned instance count, embedding channels], as
 // emitted by the existing native E08 perception graph. Never substitute
 // canonical attributes or the RGB statistics for the learned representation.
-pub(super) fn project(features:&Value,indices:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
+pub(crate) fn project(features:&Value,indices:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
     let shape=features["shape"].as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: E08 query features")?;
     let (n,d)=(number(&shape[1])?,number(&shape[2])?);
     if number(&shape[0])?!=1 || n==0 || d==0 {return Err("E_SHAPE: one actual E08 feature tensor".into());}
@@ -67,7 +67,7 @@ pub(super) fn project(features:&Value,indices:&Value,b:&mut Budget,c:&AtomicBool
 /// within-region texture to the learned query embedding. Presence flags
 /// distinguish an occluded/unmeasured feature from an observed numeric zero.
 /// The image scope remains a distinct feature space.
-pub(super) fn project_measured(features:&Value,indices:&Value,measurements:&Value,
+pub(crate) fn project_measured(features:&Value,indices:&Value,measurements:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
     let Some(mut learned)=project(features,indices,b,c)? else{return Ok(None)};
     let indices=indices.as_array().ok_or("E_SHAPE: observed regions")?;
@@ -110,40 +110,90 @@ pub(super) fn project_measured(features:&Value,indices:&Value,measurements:&Valu
     learned.extend(features);let _=normalize(&mut learned);Ok(Some(learned))
 }
 
+/// Unsupervised distribution learned from distinct original embeddings.
+    /// No label is guessed from a file name or from a previous prediction.
+pub(crate) fn population_model(population:&Value)->Result<Value>{
+    let mut result=serde_json::Map::new();
+    for(sc,stats)in population.as_object().into_iter().flatten(){
+        if !matches!(sc.as_str(),"subject"|"image"){return Err("E_SCOPE: population feature scope".into());}
+        let count=number(&stats["count"])?;
+        if count<2{continue;}
+        let sum=vector(&stats["sum"])?;let squares=vector(&stats["squares"])?;
+        if sum.len()!=squares.len(){return Err("E_SHAPE: population moments".into());}
+        let means=sum.iter().map(|n|n/count as f64).collect::<Vec<_>>();
+        let variances=squares.iter().zip(&means).map(|(s,m)|(s/count as f64-m*m).max(0.0)).collect::<Vec<_>>();
+        let peak=variances.iter().copied().fold(0.,f64::max);
+        if !peak.is_finite()||peak==0.{continue;}
+        // Shrink tiny/degenerate variances toward the observed scale. This
+        // is numeric regularization, not a recognition confidence cutoff.
+        let scales=variances.iter().map(|v|v.max(peak*0.01).sqrt()).collect::<Vec<_>>();
+        result.insert(sc.clone(),json!({"means":means,"scales":scales,"distinctOriginals":count}));
+    }
+    Ok(Value::Object(result))
+}
+fn adapt(x:&mut [f64],model:&Value)->Result<bool>{
+    if !normalize(x){return Ok(false);}
+    if model.is_null(){return Ok(true);}
+    let means=vector(&model["means"])?;let scales=vector(&model["scales"])?;
+    if means.len()!=x.len()||scales.len()!=x.len()||scales.iter().any(|v|*v<=0.){
+        return Err("E_SHAPE: exact learned population feature space".into());
+    }
+    let before=x.to_vec();
+    for((v,m),s)in x.iter_mut().zip(means).zip(scales){*v=(*v-m)/s;}
+    if !normalize(x){x.copy_from_slice(&before);}
+    Ok(true)
+}
+
 #[derive(Default)]
 struct Class {
     positive:Vec<f64>, negative:Vec<f64>, pos:BTreeSet<String>, neg:BTreeSet<String>,
 }
-pub(super) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&payload["edition"])?;
     let rows=payload["examples"].as_array().ok_or("E_TYPE: retained reviewed concept examples")?;
+    let population=population_model(&payload["population"])?;
     let mut bank=BTreeMap::<(String,String),Class>::new();
     let mut dimensions=BTreeMap::<String,usize>::new();
-    // A work/original contributes once per class and scope, even when it
-    // contains several near-identical reviewed regions. Conflicts are kept
-    // apart as unresolved, not admitted as independent contradictory truth.
-    let mut seen=BTreeMap::<(String,String,String),bool>::new();
+    // An original contributes at most once per class and scope even if
+    // several subjects were reviewed. Opposite labels on different subject
+    // apertures are observations, not independent evaluation examples.
+    let mut seen=BTreeMap::<(String,String,String,String),bool>::new();
+    let mut grouped=BTreeMap::<(String,String,String,bool),(Vec<f64>,u64)>::new();
     for row in rows{
         b.charge(1,c)?;
         let term=text(&row["term"])?;
         let sc=scope(&row["scope"])?;
         let source=sha(&row["source"])?;
+        let aperture=row["aperture"].as_str().filter(|v|!v.is_empty()).unwrap_or("sole-observation");
         let positive=row["positive"].as_bool().ok_or("E_TYPE: explicit owner observation")?;
-        let key=(sc.to_owned(),term.to_owned(),source.to_owned());
+        let key=(sc.to_owned(),term.to_owned(),source.to_owned(),aperture.to_owned());
         if let Some(prior)=seen.get(&key){if *prior!=positive{
-            return Err("E_EVIDENCE: conflicting same-original concept supervision".into());
+            return Err("E_EVIDENCE: conflicting exact-aperture concept supervision".into());
         }continue;}
+        b.reserve((sc.len()+term.len()+source.len()+aperture.len()+256) as u64)?;
         seen.insert(key,positive);
         let mut embedding=vector(&row["embedding"])?;
         if dimensions.get(sc).is_some_and(|d| *d!=embedding.len())||!normalize(&mut embedding){
             return Err("E_SHAPE: compatible nonzero recognition features".into());
         }
         let d=embedding.len();dimensions.insert(sc.to_owned(),d);b.charge(d as u64,c)?;
-        let class=bank.entry((sc.to_owned(),term.to_owned())).or_default();
+        // Several distinct apertures of one image can contain opposite
+        // attributes. Keep them separately by class, and pool each exact
+        // original's same-class contributions once before fitting.
+        let group_key=(sc.to_owned(),term.to_owned(),source.to_owned(),positive);
+        if !grouped.contains_key(&group_key){b.reserve((d as u64).checked_mul(8).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: grouped concept features")?)?;}
+        let (sum,count)=grouped.entry(group_key).or_insert_with(||(vec![0.;d],0));
+        for(x,y)in sum.iter_mut().zip(embedding){*x+=y;}
+        *count=count.checked_add(1).ok_or("E_LIMIT: concept group samples")?;
+    }
+    for ((sc,term,source,positive),(mut embedding,_)) in grouped{
+        b.charge(embedding.len()as u64,c)?;
+        if !normalize(&mut embedding){continue;}
+        let class=bank.entry((sc,term)).or_default();
         let(sum,sources)=if positive{(&mut class.positive,&mut class.pos)}else{(&mut class.negative,&mut class.neg)};
-        if sum.is_empty(){b.reserve((d as u64).checked_mul(8).ok_or("E_LIMIT: concept weights")?)?;sum.resize(d,0.0);}
+        if sum.is_empty(){b.reserve((embedding.len() as u64).checked_mul(8).ok_or("E_LIMIT: concept weights")?)?;sum.resize(embedding.len(),0.0);}
         for(s,x)in sum.iter_mut().zip(embedding){*s+=x;}
-        b.reserve((source.len()+256) as u64)?;sources.insert(source.to_owned());
+        b.reserve((source.len()+256) as u64)?;sources.insert(source);
     }
     let mut models=Vec::new();
     for ((sc,term),mut class)in bank{
@@ -155,20 +205,20 @@ pub(super) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             "positiveSources":class.pos,"negativeSources":class.neg}));
     }
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
-        "concepts":models,"calibrated":false,"canonicalWrite":false}))
+        "concepts":models,"population":population,"calibrated":false,"canonicalWrite":false}))
 }
-fn similarity(a:&[f64],v:&Value)->Result<Option<f64>>{
+fn similarity(a:&[f64],v:&Value,population:&Value)->Result<Option<f64>>{
     if v.is_null(){return Ok(None);}
-    let mut v=vector(v)?;if a.len()!=v.len()||!normalize(&mut v){return Err("E_SHAPE: concept prototype extent".into());}
+    let mut v=vector(v)?;if a.len()!=v.len()||!adapt(&mut v,population)?{return Err("E_SHAPE: concept prototype extent".into());}
     Ok(Some(a.iter().zip(v).map(|(x,y)|x*y).sum::<f64>().clamp(-1.0,1.0)))
 }
-pub(super) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&q["edition"])?;let sc=scope(&q["scope"])?;let source=sha(&q["source"])?;
     let model=&q["model"];
     if model["schema"]!="asterion.e08-concept-retrieval/1"||model["edition"]!=edition||model["calibrated"]!=false||
         model["canonicalWrite"]!=false{return Err("E_STALE: exact E08 feature producer required".into());}
     let mut x=vector(&q["embedding"])?;
-    if !normalize(&mut x){return Ok(json!([]));}
+    if !adapt(&mut x,&model["population"][sc])?{return Ok(json!([]));}
     if model["dimensions"][sc]!=json!(x.len()) {return Ok(json!([]));}
     let mut proposals=Vec::new();
     for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
@@ -177,8 +227,8 @@ pub(super) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let sources=|k:&str|row[k].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)));
         // A familiar exact original does not constitute generalization.
         if sources("positiveSources")||sources("negativeSources"){continue;}
-        let p=similarity(&x,&row["positive"])?;
-        let n=similarity(&x,&row["negative"])?;
+        let p=similarity(&x,&row["positive"],&model["population"][sc])?;
+        let n=similarity(&x,&row["negative"],&model["population"][sc])?;
         if let (Some(p),Some(n))=(p,n){
             if p>n{proposals.push(json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
                 "margin":p-n,"status":"learned-concept-proposal","calibrated":false}));}

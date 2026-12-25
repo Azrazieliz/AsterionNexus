@@ -359,7 +359,7 @@ class ExecutableNativeConstructor:
                                 narrativePerspective=None,narrativePerspectives={},writingLocale=None,writingPlanChoice=None,factualSources=None,
                                 documentSource=None,documentSourcePointer="/payload",documentRevisionUnits=[],documentAction="create",outputFormat="txt")
             elif item.derivative=="E08":
-                defaults.update(taxonomy=None,characters=[],pregraphFit=None)
+                defaults.update(taxonomy=None,characters=[],pregraphFit=None,reviewConceptModel=None)
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
                 "export_policy":policy,"input_defaults":defaults,"context_shape":context_shape,"context_width":spec.context_width,
                 "contract":contract(operation,["instruction","seed","revision",*defaults],["artifacts","objects","outputs","construction","state"],nullable=defaults)}

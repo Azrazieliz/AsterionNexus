@@ -324,6 +324,53 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         return state
     }
 
+    /** A selected native subject is pinned by its concrete region, not
+     * a legacy UI array position. Export only the actual acquired numerical
+     * representation for local reviewed-concept learning. */
+    private fun teachingRows(fresh:Decision,original:Original,receipt:JSONObject,terms:List<Pair<String,Boolean>>):List<JSONObject>{
+        if(terms.isEmpty())return emptyList()
+        val region=fresh.subject.offer.getInt("region")
+        val features=pointer(fresh.output.id,"/payload/observations/features") as? JSONObject?:return emptyList()
+        val measurements=JSONArray()
+        for(i in 0 until features.getJSONArray("shape").getInt(1)){
+            val fields=JSONObject()
+            if(i==region)for(field in listOf("color","shape","texture")){
+                runCatching{pointer(fresh.output.id,"/payload/measurements/measurements/$i/$field")}.getOrNull()?.let{fields.put(field,it)}
+            }
+            measurements.put(fields)
+        }
+        val projection=request(JSONObject().put("method","nativeRecognitionConcepts").put("mode","project")
+            .put("expected",revision).put("features",features).put("regions",JSONArray(listOf(region))).put("measurements",measurements))
+        val vector=projection.optJSONArray("embedding")?:return emptyList()
+        return terms.distinct().map{(term,positive)->JSONObject().put("schema","nexus.e08-region-review-teaching/1")
+            .put("namespace",namespace).put("revision",revision).put("source",original.sha256)
+            .put("aperture",fresh.subject.offer.getString("subject")).put("term",term).put("scope","subject")
+            .put("positive",positive).put("embedding",vector).put("reviewReceipt",digest(receipt))
+            .put("event",receipt.getString("event")).put("canonicalWrite",false)}
+    }
+    fun teaching(original:Original,decision:Decision,receipt:JSONObject):List<JSONObject>{
+        if(receipt.getString("choice")!="propose-candidate")return emptyList()
+        val fresh=exactDecision(decision,original)
+        require(receipt.getJSONObject("subject").getString("subject")==fresh.subject.offer.getString("subject"))
+        val term=receipt.getJSONObject("candidate").getString("identity")
+        if(!term.matches(Regex("CH[0-9]+")))return emptyList()
+        return teachingRows(fresh,original,receipt,listOf(term to true))
+    }
+    fun correctionTeaching(original:Original,comparison:Comparison,receipt:JSONObject):List<JSONObject>{
+        if(receipt.getString("choice")!="propose-protected-correction"||comparison.scope.kind!="attribute")return emptyList()
+        val actual=compare(original,comparison.baseline,comparison.scope,comparison.alternative,comparison.reading)
+        require(digest(actual.proof)==receipt.getJSONObject("protectedCorrection").getString("certificateDigest"))
+        val before=actual.proof.getJSONObject("before")
+        val after=actual.proof.getJSONObject("after")
+        fun visible(row:JSONObject)=row.optString("status")=="accepted"&&row.optString("visibility")=="visible"&&row.optString("applicability")=="applicable"
+        // A newly hidden, unobserved, or uncertain attribute is not a
+        // counterexample. Learn only an explicit visible correction.
+        if(!visible(after))return emptyList()
+        fun terms(row:JSONObject)=row.optJSONArray("values")?.let{a->(0 until a.length()).map{a.getString(it)}.toSet()}.orEmpty()
+        val new=terms(after);val old=if(visible(before))terms(before) else emptySet()
+        return teachingRows(actual.baseline,original,receipt,new.map{it to true}+(old-new).map{it to false})
+    }
+
     /** Reacquire the exact historical checkpoint and native observation before
      * persisting. The caller separately re-proves the selected original. */
     fun review(original:Original,decision:Decision,choice:String,candidate:Candidate?,event:String=UUID.randomUUID().toString(),reviewedAt:Long=System.currentTimeMillis()):JSONObject{

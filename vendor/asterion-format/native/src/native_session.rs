@@ -15,7 +15,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_action_forms.rs"]mod action_forms;
 #[path="native_structural_correction.rs"]mod structural_correction;
 #[path="native_recognition_correction.rs"]mod recognition_correction;
-#[path="native_recognition_concepts.rs"]mod recognition_concepts;
+#[path="native_recognition_concepts.rs"]pub(crate) mod recognition_concepts;
 #[path="native_identification_route.rs"]mod identification_route;
 #[path="native_identification_sequence.rs"]mod identification_sequence;
 #[path="native_animation_interface.rs"]mod animation_interface;
@@ -1584,7 +1584,20 @@ impl NativeSession {
                     Some("project")=>json!({"embedding":if q["measurements"].is_array(){
                         recognition_concepts::project_measured(&q["features"],&q["regions"],&q["measurements"],&mut numerical,&cancel)?
                     }else{recognition_concepts::project(&q["features"],&q["regions"],&mut numerical,&cancel)?}}),
-                    Some("fit")=>recognition_concepts::fit(&q,&mut numerical,&cancel)?,
+                    Some("fit")=>{
+                        let mut model=recognition_concepts::fit(&q,&mut numerical,&cancel)?;
+                        model["producerNamespace"]=json!(self.source.namespace());
+                        model["producerRevision"]=json!(self.source.revision());model
+                    },
+                    Some("adaptPopulation")=>{
+                        let mut model=q["model"].clone();
+                        if model["schema"]!="asterion.e08-concept-retrieval/1"||model["edition"]!=q["edition"]||
+                            model["producerNamespace"]!=self.source.namespace()||model["producerRevision"]!=self.source.revision()||
+                            model["canonicalWrite"]!=false||model["calibrated"]!=false{
+                            return Err("E_STALE: same reviewed E08 feature model required".into());
+                        }
+                        model["population"]=recognition_concepts::population_model(&q["population"])?;model
+                    },
                     Some("predict")=>recognition_concepts::predict(&q,&mut numerical,&cancel)?,
                     _=>return Err("E_TYPE: E08 concept evidence operation".into()),
                 };

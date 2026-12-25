@@ -97,7 +97,7 @@ fn compare_subject(a:&Value,z:&Value,scope:&Scope<'_>,b:&mut Budget<'_>,w:&mut W
     }
     for (key,value) in old{
         b.charge(1,0)?;
-        if scope.kind=="region"&&matches!(key.as_str(),"nodes"|"relations"|"observations"|"knownness"){
+        if scope.kind=="region"&&matches!(key.as_str(),"nodes"|"relations"|"observations"|"knownness"|"reviewedConceptProposals"){
             selected_value(value,&new[key],b,w)?;
         }else if scope.kind=="attribute"&&key=="observations"{
             let family=scope.family.ok_or("E_TYPE: actual observation family")?;
