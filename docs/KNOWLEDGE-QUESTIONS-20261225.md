@@ -40,3 +40,12 @@ Qualification:
   native runtime, K07 actual roster lookup latency and the actual interface
   on the user's device remain unverified. No LLM-like interpretation or
   arbitrary unseen semantic inference is claimed.
+
+Follow-up count scope regression: a whole-family count is now offered only when
+the entire question names that one family without a narrower qualifier. A
+series, attribute, lifecycle, or association-specific count must not substitute
+the entire catalog total. For an unsupported scoped count, Ask reports that a
+complete count is unavailable and labels any exact matching catalog entries
+as related evidence. Eight retrieval tests now pass, including the scoped
+count regression; both modified Kotlin sources recompiled against the verified
+preceding classes. No native change or package build was required.

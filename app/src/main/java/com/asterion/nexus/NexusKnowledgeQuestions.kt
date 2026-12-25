@@ -167,17 +167,24 @@ internal object NexusKnowledgeQuestions {
             labels.any{label->val t=NexusKnowledgeQuestionSearch.tokens(label)
                 t.isNotEmpty()&&t.all{word->wanted.any{it==word||it==word+"s"||word==it+"s"}}}
         }
-        val countQuestion=Regex("(?i)\\b(how many|count|number of|combien)\\b").containsMatchIn(text)
-        if(countQuestion&&matchedFamilies.isNotEmpty()){
-            val facts=matchedFamilies.map{row->
+        val countQuestion=NexusKnowledgeQuestionSearch.countQuestion(text)
+        val wholeFamilies=if(countQuestion)definitions.filter{row->
+            val names=row.optJSONObject("definition")?.optJSONArray("names")?:JSONArray()
+            val labels=(0 until names.length()).map{names.optString(it)}+row.optString("canonicalNamespace")
+            NexusKnowledgeQuestionSearch.unqualifiedCount(text,labels)
+        }else emptyList()
+        if(wholeFamilies.size==1){
+            val facts=wholeFamilies.map{row->
                 val names=row.optJSONObject("definition")?.optJSONArray("names")
                 val label=names?.optString(0)?.takeIf{it.isNotBlank()}?:row.getString("canonicalNamespace")
                 NexusKnowledgeQuestionSearch.Fact(label,row.getLong("count").toString(),row.getString("canonicalNamespace"),"/count")
             }
-            return Answer("Stored catalog counts",facts,true,"Counts refer to this exact catalog, not the entire internet.")
+            return Answer("Stored catalog counts",facts,true,"This is the retained family record count in the selected catalog, not a filtered or worldwide count.")
         }
         val names=NexusKnowledgeQuestionSearch.catalogNames(text)
         val codes=matchedFamilies.map{it.getString("canonicalNamespace")}
+        val countQualifier=NexusKnowledgeQuestionSearch.catalogCountQualifier(text)
+        val countNote=if(countQuestion)"A complete count for that requested scope could not be established from the index. Related entries are not a count." else ""
         // Field names can identify an attribute family without implying that
         // the subject itself is a tag rather than a Character.
         val subjectQuery=NexusKnowledgeQuestionSearch.catalogSubject(text)!=null
@@ -196,14 +203,14 @@ internal object NexusKnowledgeQuestions {
             add(call("questionLookup"){q->q.put("names",JSONArray(names))
                 if(lookupCodes.isNotEmpty())q.put("families",JSONArray(lookupCodes.filter{it!="SE"}))})
         }catch(e:Exception){s.throwIfCanceled();complete=false}
-        if(codes.isEmpty()||"SE" in codes){
+        if(codes.isEmpty()||"SE" in codes||countQualifier!=null){
             for(name in names){
                 try{add(call("resolve"){q->q.put("canonicalNamespace","SE").put("name",name)})}
                 catch(e:Exception){s.throwIfCanceled();complete=false}
             }
         }
-        if(found.isEmpty())return Answer("No exact catalog match",emptyList(),complete,
-            "Try a character, series or tag name (including aliases), or ask for a family count.")
+        if(found.isEmpty())return Answer(if(countQuestion)"Count unavailable" else "No exact catalog match",emptyList(),complete,
+            if(countQuestion)countNote else "Try a character, series or tag name (including aliases), or ask for a family count.")
         val facts=mutableListOf<NexusKnowledgeQuestionSearch.Fact>()
         val fieldIds=linkedSetOf<String>()
         for(row in found.values){
@@ -247,7 +254,7 @@ internal object NexusKnowledgeQuestions {
             local.record(JSONObject().put("id",source).put("type",label).put("payload",row),"catalog")
             facts.addAll(local.facts().filter{it.path!="/payload/canonicalId"&&it.path!="/payload/canonicalName"})
         }
-        return Answer(if(found.size>1)"Matching catalog entries" else "Catalog entry",facts,complete,
-            "Entries and associations come from the selected signed K07 revision.")
+        return Answer(if(countQuestion)"Count unavailable · related catalog evidence" else if(found.size>1)"Matching catalog entries" else "Catalog entry",
+            facts,complete,if(countQuestion)countNote else "Entries and associations come from the selected signed K07 revision.")
     }
 }

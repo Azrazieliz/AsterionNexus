@@ -55,6 +55,20 @@ class NexusKnowledgeQuestionsTest {
         assertEquals("Frieren",NexusKnowledgeQuestionSearch.catalogNames("What is Frieren’s hair colour?").first())
         assertEquals("Frieren",NexusKnowledgeQuestionSearch.catalogNames("What series is Frieren from?").first())
     }
+    @Test fun onlyWholeFamilyQuestionsCanUseUnfilteredCatalogCounts(){
+        val labels=listOf("Character","CH")
+        listOf("How many characters?","How many characters are there?","Count characters in K07",
+            "What is the number of characters in this catalog?").forEach{
+            assertTrue(it,NexusKnowledgeQuestionSearch.unqualifiedCount(it,labels))
+        }
+        listOf("How many characters are in Fate/stay night?","How many elf characters?",
+            "How many characters with white hair?","Count retired characters",
+            "How many characters are not associated with a K01?").forEach{
+            assertFalse(it,NexusKnowledgeQuestionSearch.unqualifiedCount(it,labels))
+        }
+        assertEquals("Fate/stay night",NexusKnowledgeQuestionSearch.catalogCountQualifier("How many characters are in Fate/stay night?"))
+        assertTrue("Fate/stay night" in NexusKnowledgeQuestionSearch.catalogNames("How many characters are in Fate/stay night?"))
+    }
     @Test fun retrievalProjectsActualValuesWithoutRawNumericalArrays(){
         val query=NexusKnowledgeQuestionSearch.Collector("contour")
         query.record(record("k04","style","""{"contour":{"weights":[1,2,3,4,5,6,7,8,9],"rule":"Rounded","strength":0.8}}"""))

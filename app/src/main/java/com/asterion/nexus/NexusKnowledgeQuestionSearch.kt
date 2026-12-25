@@ -130,6 +130,30 @@ internal object NexusKnowledgeQuestionSearch {
     }
     /** Preserve the original spacing and language for the signed catalog's
      * exact alias index; removing conversational words is only a lookup aid. */
+    /** Counts are not ordinary term matches: the entire request must name
+     * the catalog family, otherwise its total is not the requested answer. */
+    fun countQuestion(question:String)=Regex("(?i)\\b(how many|count|number of|combien)\\b").containsMatchIn(question)
+    fun unqualifiedCount(question:String,familyLabels:List<String>):Boolean{
+        val clean=question.trim().trimEnd('?', '.', '!', ' ')
+        val body=clean.replace(Regex("(?i)^(how many|count(?: the)?|(?:what is )?(?:the )?number of|combien (?:de|d['’]))\\s+"),"")
+        if(body==clean)return false
+        // Only explicit, whole-catalog wording is removable, never arbitrary
+        // prepositional clauses, negations, or descriptive attributes.
+        val family=body.replace(Regex("(?i)\\s+(?:are there|are recorded|are stored|exist|does (?:this|the) catalog contain)$"),"")
+            .replace(Regex("(?i)\\s+(?:in (?:this|the) catalog|in K07|in this file)$"),"")
+            .replace(Regex("(?i)\\s+(?:are there|are recorded|are stored|exist)$"),"")
+        val actual=tokens(family)
+        return actual.isNotEmpty()&&familyLabels.any{label->
+            val expected=tokens(label)
+            expected.size==actual.size&&expected.zip(actual).all{(a,b)->a==b||a+"s"==b||b+"s"==a}
+        }
+    }
+    fun catalogCountQualifier(question:String):String?{
+        if(!countQuestion(question))return null
+        val clean=question.trim().trimEnd('?', '.', '!', ' ')
+        return Regex("(?i)\\b(?:in|from|for|belonging to)\\s+(.+)$").find(clean)?.groupValues?.get(1)?.trim()
+            ?.takeUnless{it.equals("this catalog",true)||it.equals("the catalog",true)||it.equals("K07",true)||it.equals("this file",true)}
+    }
     fun catalogSubject(question:String):String?{
         val clean=question.trimEnd('?', '.', '!', ' ')
         val withoutLead=clean.replace(Regex("(?i)^(what|which|who|where) (is|are|was) (the )?"),"")
@@ -142,6 +166,6 @@ internal object NexusKnowledgeQuestionSearch {
         val trimmed=clean.replace(Regex("(?i)^(who|what|which|where) (is|are|was) (the )?"),"")
             .replace(Regex("(?i)^(tell me about|show me|look up|find|define|search for|what do you know about)\\s+"),"")
             .replace(Regex("(?i)^(character|series|tag|species|franchise)\\s+"),"")
-        return (quoted+listOfNotNull(catalogSubject(question))+listOf(trimmed,clean)).map{it.trim().trimEnd('?')}.filter{it.isNotBlank()}.distinct()
+        return (quoted+listOfNotNull(catalogSubject(question),catalogCountQualifier(question))+listOf(trimmed,clean)).map{it.trim().trimEnd('?')}.filter{it.isNotBlank()}.distinct()
     }
 }
