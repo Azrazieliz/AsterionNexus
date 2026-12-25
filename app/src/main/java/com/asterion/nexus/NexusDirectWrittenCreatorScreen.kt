@@ -64,3 +64,48 @@ import org.json.JSONObject
         }
     }
 }
+
+/** Text-first creation is independent of visual-reference development. The
+ * native complete-file constructor must actually return a valid derivative;
+ * a concept is not silently relabelled as a measured visual study. */
+@Composable internal fun NexusDirectConceptCreatorScreen(activity:NexusKnowledgeCreationActivity,profile:String,
+    pin:NexusPrivateReviewSource.Binding?,project:String,onBack:()->Unit){
+    require(profile=="K03"||profile=="K06")
+    val type=if(profile=="K03")"Theme" else "Motion"
+    var title by rememberSaveable{mutableStateOf("")}
+    var brief by rememberSaveable{mutableStateOf("")}
+    var running by remember{mutableStateOf<CancellationSignal?>(null)}
+    var status by remember{mutableStateOf("")}
+    var saved by remember{mutableStateOf<JSONObject?>(null)}
+    val scope=rememberCoroutineScope()
+    val active by rememberUpdatedState(running)
+    DisposableEffect(Unit){onDispose{active?.cancel()}}
+    BackHandler{if(running!=null)running?.cancel()else onBack()}
+    Surface(Modifier.fillMaxSize()){
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={if(running!=null)running?.cancel()else onBack()}){Text("‹  Back")}
+            Text("Create a $type",style=MaterialTheme.typography.headlineSmall)
+            OutlinedTextField(title,{title=it},label={Text("$type name")},enabled=running==null,modifier=Modifier.fillMaxWidth(),singleLine=true)
+            OutlinedTextField(brief,{brief=it},label={Text(if(profile=="K03")"Concept and artistic circumstances" else "Describe movement and timing")},
+                enabled=running==null,modifier=Modifier.fillMaxWidth(),minLines=4)
+            Button(enabled=title.isNotBlank()&&brief.isNotBlank()&&running==null,onClick={
+                val requestedTitle=title;val requestedBrief=brief;val signal=CancellationSignal()
+                running=signal;status="Constructing $type Knowledge…";saved=null
+                scope.launch{
+                    try{
+                        saved=withContext(Dispatchers.IO){NexusDirectWrittenCreator.concept(activity.applicationContext,profile,requestedTitle,requestedBrief,pin,project,signal)}
+                        status="$type Knowledge saved."
+                    }catch(stop:CancellationException){signal.cancel();throw stop}
+                    catch(_:OperationCanceledException){status="Stopped. The concept remains unchanged."}
+                    catch(e:NexusApprovedCreateEdition.Unavailable){status=e.message.orEmpty()}
+                    catch(_:Exception){status="Creator could not construct a complete $type from this concept. No incomplete Knowledge was saved."}
+                    finally{if(running===signal)running=null}
+                }
+            }){Text("Create")}
+            if(running!=null){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Stop")}}
+            if(status.isNotBlank())Text(status)
+            saved?.let{row->TextButton(enabled=running==null,onClick={activity.startActivity(NexusKnowledgeFiles.opening(activity,row))}){Text("Open $type")}}
+        }
+    }
+}

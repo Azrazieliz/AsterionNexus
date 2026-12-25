@@ -65,3 +65,40 @@ the same direct owner-input integration and real-world qualification.
   written-rule tests passed. Android source verification is being performed
   sequentially after moving development tools off the memory-backed volume.
   No APK or device action has been performed.
+
+## Continuation after 1d6637c
+
+- The exact 1d6637c native library source and full Android Kotlin/Java source
+  compilation passed. The full native unit-test target was killed by the
+  host during code generation twice, before assertions could run.
+- A focused isolated harness including the exact production
+  `owned_creator_windows.rs` and original primitive shape checker passed
+  all three relocation tests. The harness does not link the full runtime;
+  this is evidence for shape relocation, not acquired inference.
+- Theme and Motion have independent concept-only entry points accepting
+  a title and plain-language description. They retain the exact authored
+  description as evidence, invoke their own native portable constructor,
+  and require reopened profile-specific operation exports. Reference
+  study entry points are labeled as studies rather than full construction.
+  K02 continues to accept an authored document without image references.
+
+Remaining qualification:
+- K01: reopen of existing signed Character and exact index discovery are
+  integrated. New identity acquisition needs a complete direct research
+  and multimodal construction path without preexisting research openings.
+- K02: native written-rule evaluation and JVM trial tests are available;
+  real end-to-end file authoring and methodology-derived output remain
+  to be demonstrated on the native runtime.
+- K03/K06: concept authoring and study are distinct; actual generated
+  output quality and native operation results need runtime verification.
+- K04/K05: study routes do not by themselves constitute complete, independent
+  Art Style or Artist creation. Complete portable construction from reference
+  resources and quality validation remain outstanding.
+- K07 remains independently evolving; E09 is not a dependency for routine
+  Knowledge or Executable evolution.
+- Local analytic curriculum and compiler structure tests cannot establish
+  semantic competence, broad learned construction or production quality.
+  Diverse real source evidence and independent output qualification remain
+  necessary. No APK or device action was performed.
+
+The final concept-route Kotlin/Java source verification passed (7m 3s).

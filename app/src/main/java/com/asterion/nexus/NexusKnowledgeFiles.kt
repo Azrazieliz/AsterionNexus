@@ -892,7 +892,8 @@ internal object NexusKnowledgeFiles {
                     proposal:ProposalSpan?=null,artist:NexusArtistOriginals?=null,
                     studyBase:NexusPrivateReviewSource.Binding?=null,
                     signedCreator:NexusSignedCreatorTask.Authority?=null,
-                    writtenSource:NexusDirectWrittenCreator.Source?=null):JSONObject{
+                    writtenSource:NexusDirectWrittenCreator.Source?=null,
+                    conceptSource:NexusDirectWrittenCreator.Source?=null):JSONObject{
         require(studyBase==null||parents!=null)
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         val independent=producer.kind=="knowledge"
@@ -932,6 +933,13 @@ internal object NexusKnowledgeFiles {
             records.getJSONObject("objects").getJSONObject(profileId).also{
                 require(it.getString("type")=="asterion:profile"&&it.getJSONObject("payload").getJSONObject("operations").length()>0)
             }
+        }
+        if(conceptSource!=null){
+            require(profile in setOf("K03","K06")&&writtenSource==null&&!independent&&parents==null&&route==null&&signedCreator==null&&proposal==null)
+            val operation=if(profile=="K03")"theme.construct" else "motion.evaluate"
+            require(candidate.getJSONObject("exports").has(operation)&&
+                actual.getJSONObject("payload").getJSONObject("data").has(if(profile=="K03")"theme" else "motion"))
+            require(p.digest(conceptSource.text)==conceptSource.sha)
         }
         if(writtenSource!=null){
             require(profile=="K02"&&!independent&&parents==null&&route==null&&signedCreator==null&&proposal==null)
@@ -1099,6 +1107,7 @@ internal object NexusKnowledgeFiles {
                     signedCreator?.let{row.put("signedCreator",it.task.receipt())}
                     writtenSource?.let{row.put("title",it.name).put("writtenSourceSha256",it.sha)
                         .put("authoredWrittenMethodology",true)}
+                    conceptSource?.let{row.put("title",it.name).put("conceptSourceSha256",it.sha).put("conceptAuthored",true)}
                     if(route!=null){
                         route.mark(row)
                         row.put("resultSha256",p.digest(receipt))

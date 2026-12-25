@@ -33,6 +33,11 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     val owner=LocalLifecycleOwner.current.lifecycle
     var written by rememberSaveable{mutableStateOf(false)}
     var character by rememberSaveable{mutableStateOf(false)}
+    var concept by rememberSaveable{mutableStateOf<String?>(null)}
+    concept?.let{type->
+        NexusDirectConceptCreatorScreen(activity,type,pin,project){concept=null}
+        return
+    }
     if(character){
         NexusDirectCharacterScreen(activity){character=false}
         return
@@ -152,11 +157,15 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             TextButton(enabled=idle,onClick={activity.startActivity(NexusKnowledgeCreationActivity.references(activity,"K02",project))}){
                 Text("Study comparative references")
             }
+            OutlinedButton(enabled=idle,onClick={concept="K03"}){Text("Create a Theme from a concept")}
+            Text("Start with the meaning and intended artistic circumstances.")
+            OutlinedButton(enabled=idle,onClick={concept="K06"}){Text("Create a Motion from a description")}
+            Text("Describe a cycle, finite action or dynamic behavior.")
             for((type,label,description) in listOf(
-                Triple("K03","Create a Theme","Use related compositions and original references."),
-                Triple("K04","Create an Art Style","Study the artist's visual grammar."),
-                Triple("K05","Create an Artist","Study the artist's sound and vocal performance."),
-                Triple("K06","Create a Motion","Study a cycle, action or movement."))){
+                Triple("K03","Study Theme references","Use related compositions and original references."),
+                Triple("K04","Study Art Style references","Study the artist's visual grammar."),
+                Triple("K05","Study Artist recordings","Study the artist's sound and vocal performance."),
+                Triple("K06","Study Motion references","Study a cycle, action or movement."))){
                 OutlinedButton(enabled=idle,onClick={if(foreground())activity.startActivity(NexusKnowledgeCreationActivity.references(activity,type,project))}){
                     Text(label)
                 }
