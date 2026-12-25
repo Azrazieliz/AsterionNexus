@@ -76,7 +76,7 @@ impl NativeSession{
                     if !strings(&field["effects"])?.is_subset(&BTreeSet::from(["candidate.write".into()])){continue;}
                     if let Some(value)=knowledge.pointer(&pointer){
                         choices.insert(id.clone(),json!({"label":field["label"].as_str().unwrap_or(id),"schema":field["schema"],"value":value,
-                            "pointer":pointer,"unit":field["unit"],"effects":field["effects"]}));
+                            "pointer":pointer,"unit":field["unit"],"effects":field["effects"],"measurementLearning":field["measurementLearning"]}));
                     }
                 }
             }
@@ -96,6 +96,9 @@ impl NativeSession{
                 return Err("E_UNAVAILABLE: declared file-owned learning operation is absent".into());
             }
             let input=request.get("observations").ok_or("E_EVIDENCE: actual new observation input")?;
+            if name=="measured-domain"&&(input["knowledgeNamespace"]!=namespace||input["knowledgeRevision"]!=expected){
+                return Err("E_STALE: measured batch must bind the exact current Knowledge revision".into());
+            }
             if input["schema"]=="nexus.knowledge-production-observation/1"{
                 let producer=operative::field(input,"sourceProfile")?;
                 if !declaration["sourceProfiles"].as_array().is_some_and(|rows|rows.iter().any(|r|r==producer))||

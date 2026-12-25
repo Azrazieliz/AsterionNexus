@@ -24,6 +24,13 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         private const val TYPE="nexus.knowledge-type"
         private const val REVIEW="nexus.knowledge-study-review"
         private const val STUDIES="nexus.explicit-creator-studies"
+        private const val DEVELOP="nexus.independent-knowledge-study"
+        internal fun develop(c:Context,row:org.json.JSONObject):Intent{
+            val pin=NexusKnowledgeFiles.binding(row)
+            require(pin.profile in setOf("K01","K02","K03","K04","K05","K06")&&(row.optBoolean("visual")||pin.profile=="K01"))
+            return intent(c,pin.profile).setData(NexusPrivateReviewSource.uri(c,pin))
+                .putExtra(DEVELOP,true).putExtra("project",row.optString("project"))
+        }
         internal fun studies(c:Context,project:String?=null)=Intent(c,NexusKnowledgeCreationActivity::class.java)
             .putExtra(STUDIES,true).putExtra("project",project)
         internal fun ordinary(c:Context,project:String?=null)=Intent(c,NexusKnowledgeCreationActivity::class.java)
@@ -55,6 +62,12 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             setContent { NexusSkin {
                 NexusKnowledgeStudyReview(pin, manifest, intent.getStringExtra("project")) { finish() }
             } }
+            return
+        }
+        if(intent.getBooleanExtra(DEVELOP,false)){
+            val pin=runCatching{NexusPrivateReviewSource.parse(this,checkNotNull(intent.data))}.getOrNull()
+            if(pin==null||pin.kind!="knowledge"||pin.profile!=requested||pin.profile=="K07"||intent.hasExtra(NexusMeasuredProduction.EXTRA)){finish();return}
+            setContent{NexusSkin{NexusVisualStudyScreen(this@NexusKnowledgeCreationActivity,pin.profile,pin,null){finish()}}}
             return
         }
         val selected = intent.data

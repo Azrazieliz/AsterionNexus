@@ -1,0 +1,238 @@
+//! Evidence-driven parameter updates for complete independently owned
+//! Knowledge files. The signed editable field declares its measurement
+//! role, unit and estimator; the native operation calculates a successor
+//! from new source measurements rather than accepting a proposed value.
+//! The field carries its own accumulated observations and its operative
+//! estimate. The existing reconciliation and whole-file validator decide
+//! whether the resulting candidate may become a signed revision.
+use crate::{operative::{self,Budget},Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+
+pub(crate) fn roles(profile:&str)->&'static [&'static str]{
+    match profile{
+        "K01"=>&["character-proportion","character-appearance","character-attribute"],
+        "K02"=>&["methodology-outcome"],
+        "K03"=>&["theme-relation","theme-relationship-distribution"],
+        "K04"=>&["style-contour","style-morphometry","style-material"],
+        "K05"=>&["artist-acoustics","artist-vocal-acoustics","artist-performance-event"],
+        "K06"=>&["motion-phase","motion-trajectory","motion-period"],
+        _=>&[]
+    }
+}
+fn estimator(kind:&str)->&'static str{
+    match kind{
+        "methodology-outcome"=>"outcome",
+        "theme-relation"|"theme-relationship-distribution"|"character-attribute"|"artist-performance-event"=>"distribution",
+        "motion-phase"=>"circular",
+        _=>"robust-location"
+    }
+}
+fn hash(v:&Value)->Result<&str>{
+    let s=v.as_str().ok_or("E_EVIDENCE: exact source digest")?;
+    let _:crate::neutral::Digest=s.parse()?;Ok(s)
+}
+fn number(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_NUMERIC: finite measured value".into())}
+fn vector(v:&Value)->Result<Vec<f64>>{
+    if v.is_number(){return Ok(vec![number(v)?])}
+    v.as_array().filter(|a|!a.is_empty()).ok_or("E_TYPE: actual measured vector")?.iter().map(number).collect()
+}
+fn median(mut values:Vec<f64>)->Result<f64>{
+    if values.is_empty(){return Err("E_EVIDENCE: no independent measured values".into())}
+    values.sort_by(f64::total_cmp);
+    let mid=values.len()/2;
+    let value=if values.len()%2==0{values[mid-1]/2.+values[mid]/2.}else{values[mid]};
+    if !value.is_finite(){return Err("E_NUMERIC: measured median".into())}Ok(value)
+}
+fn work_groups<'a>(rows:&'a [Value])->Result<BTreeMap<&'a str,Vec<&'a Value>>>{
+    let mut groups=BTreeMap::new();
+    for row in rows{
+        let work=operative::field(row,"work")?;
+        if work.trim().is_empty(){return Err("E_EVIDENCE: source work identity".into());}
+        groups.entry(work).or_insert_with(Vec::new).push(row);
+    }
+    Ok(groups)
+}
+fn fit(kind:&str,rows:&[Value],budget:&mut Budget<'_>)->Result<Value>{
+    let groups=work_groups(rows)?;
+    if groups.is_empty(){return Err("E_EVIDENCE: new measured source required".into())}
+    budget.charge(rows.len()as u64*16+groups.len()as u64*8,0)?;
+    match estimator(kind){
+        "distribution"=>{
+            // Equal weight per independent source work; many samples of
+            // one scene or performance cannot dominate the relationship.
+            let mut probabilities=BTreeMap::<String,f64>::new();
+            for (_,group) in &groups{
+                for row in group{
+                    budget.branch()?;
+                    let key=match &row["value"]{Value::String(s) if !s.is_empty()=>s.clone(),
+                        Value::Bool(v)=>v.to_string(),_=>return Err("E_TYPE: measured relational or categorical observation".into())};
+                    *probabilities.entry(key).or_default()+=1./group.len()as f64/groups.len()as f64;
+                }
+            }
+            Ok(json!(probabilities))
+        },
+        "circular"=>{
+            // Phase is a turn, not a linear number. A measurement at the
+            // cycle seam is close to either side of the seam.
+            let mut sum=[0.;2];
+            for group in groups.values(){
+                for row in group{
+                    budget.branch()?;
+                    let phase=number(&row["value"])?;
+                    if !(0. ..=1.).contains(&phase){return Err("E_RANGE: phase in turns".into())}
+                    let angle=phase*std::f64::consts::TAU;
+                    sum[0]+=libm::cos(angle)/group.len()as f64/groups.len()as f64;
+                    sum[1]+=libm::sin(angle)/group.len()as f64/groups.len()as f64;
+                }
+            }
+            let resultant=libm::hypot(sum[0],sum[1]);
+            let phase=if resultant<=1e-12{Value::Null}else{json!((libm::atan2(sum[1],sum[0])/std::f64::consts::TAU).rem_euclid(1.))};
+            Ok(json!({"phaseTurns":phase,"resultant":resultant.min(1.)}))
+        },
+        "outcome"=>{
+            // Select a real previously tried parameterization, never
+            // generate a favourable unmeasured objective value.
+            let mut candidates=BTreeMap::<String,(Value,BTreeMap<String,Vec<f64>>)>::new();
+            for row in rows{
+                budget.branch()?;
+                let parameter=row.get("value").ok_or("E_TYPE: actual tested Methodology setting")?;
+                let loss=number(&row["loss"])?;
+                let key=operative::digest("knowledge-methodology-parameter/1",parameter)?;
+                let (_,works)=candidates.entry(key).or_insert_with(||(parameter.clone(),BTreeMap::new()));
+                works.entry(operative::field(row,"work")?.to_owned()).or_default().push(loss);
+            }
+            let mut comparable:Option<BTreeSet<String>>=None;
+            for (_,works) in candidates.values(){
+                let set=works.keys().cloned().collect::<BTreeSet<_>>();
+                comparable=Some(match comparable{None=>set,Some(old)=>old.intersection(&set).cloned().collect()});
+            }
+            let comparable=comparable.unwrap_or_default();
+            if comparable.is_empty(){return Ok(json!({"state":"no-comparable-outcomes"}))}
+            let mut trials=Vec::new();
+            for (key,(parameter,works)) in candidates{
+                let errors=comparable.iter().map(|work|median(works[work].clone())).collect::<Result<Vec<_>>>()?;
+                let loss=median(errors)?;
+                trials.push((key,parameter,loss,comparable.len()));
+            }
+            // Compare only parameterizations evaluated on the same
+            // source works; unmatched evidence remains in the field.
+            trials.sort_by(|a,z|a.2.total_cmp(&z.2).then_with(||a.0.cmp(&z.0)));
+            let best=&trials[0];
+            Ok(json!({"parameter":best.1,"measuredLoss":best.2,"sourceWorks":best.3,
+                "alternatives":trials.iter().map(|(_,x,loss,n)|json!({"parameter":x,"loss":loss,"sourceWorks":n})).collect::<Vec<_>>() }))
+        },
+        _=>{
+            // Per-work medians, then a population median per coordinate;
+            // this preserves units, reduces duplicate-view bias, and works
+            // on vectors (landmarks, contour normals, acoustic and motion
+            // features) instead of a single undifferentiated global score.
+            let width=vector(&rows[0]["value"])?.len();
+            let mut per=vec![Vec::<f64>::new();width];
+            for group in groups.values(){
+                let mut sample=vec![Vec::<f64>::new();width];
+                for row in group{
+                    let v=vector(&row["value"])?;
+                    if v.len()!=width{return Err("E_SHAPE: consistent measured coordinates".into())}
+                    budget.charge(width as u64*4,0)?;
+                    for(i,x)in v.into_iter().enumerate(){sample[i].push(x);}
+                }
+                for(i,values)in sample.into_iter().enumerate(){per[i].push(median(values)?);}
+            }
+            let estimate=per.into_iter().map(median).collect::<Result<Vec<_>>>()?;
+            Ok(if rows[0]["value"].is_number(){json!(estimate[0])}else{json!(estimate)})
+        }
+    }
+}
+
+/// A measured field has an explicit signed measurementLearning descriptor
+/// and an ordinary editable object containing estimate and measurements.
+/// Its complete historical source rows are retained inside the same field.
+pub(crate) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    if roles(profile).is_empty(){return Err("E_SCOPE: measured Knowledge domain".into())}
+    let sources=evidence.as_array().ok_or("E_EVIDENCE: retained observation references")?;
+    let allowed=sources.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
+    let production=input["schema"]=="nexus.knowledge-production-observation/1";
+    let rows=if production{input["receipt"]["nativeResult"].get("knowledgeMeasurements")}
+        else if input["schema"]=="asterion.knowledge-measured-batch/1"{input.get("measurements")}
+        else{None};
+    let Some(rows)=rows else{return Ok(json!([]))};
+    let rows=rows.as_array().ok_or("E_TYPE: measured Knowledge batch")?;
+    let namespace=operative::field(input,"knowledgeNamespace")?;
+    let revision=operative::field(input,"knowledgeRevision")?;
+    let receipt=if production{Some(hash(&input["receiptSha256"])?)}else{None};
+    if receipt.is_some_and(|sha|!allowed.contains(sha)){return Err("E_EVIDENCE: actual retained production receipt".into())}
+    let owner_fields=knowledge["editableFields"].as_object().ok_or("E_SCOPE: signed measurable Knowledge fields")?;
+    let mut changes=Vec::new();
+    for (field,definition) in owner_fields{
+        let Some(rule)=definition.get("measurementLearning")else{continue};
+        if definition["authority"]!=namespace{continue}
+        let kind=operative::field(rule,"kind")?;
+        let units=operative::field(rule,"units")?;
+        if !roles(profile).contains(&kind){return Err("E_SCOPE: declared measurement kind belongs to another Knowledge domain".into())}
+        if kind=="motion-phase"&&units!="turn"{return Err("E_TYPE: motion phase declaration must use turns".into())}
+        let value=knowledge.pointer(operative::field(definition,"pointer")?).ok_or("E_REFERENT: measured field")?;
+        let history=value["measurements"].as_array().ok_or("E_TYPE: retained measured field history")?;
+        if !value.is_object()||value.get("estimate").is_none(){return Err("E_TYPE: actual learned field state".into())}
+        let mut combined=history.clone();
+        let mut observed=BTreeMap::new();
+        for row in history{
+            let id=operative::field(row,"id")?.to_owned();
+            if observed.insert(id,row.clone()).is_some(){return Err("E_INTEGRITY: duplicate source observation in retained state".into())}
+        }
+        let mut any=false;
+        for row in rows.iter().filter(|row|row["namespace"]==namespace&&row["revision"]==revision&&row["field"]==field.as_str()){
+            // A file-owned acquisition declares the measurement role, units
+            // and its own target. An arbitrary executable score is not a
+            // measurement of this field.
+            budget.branch()?;
+            if row["kind"]!=kind||row["units"]!=units||row["state"]!="independently-measured" {continue}
+            let digest=hash(&row["sourceSha256"])?;
+            if production{
+                let verified=input["receipt"]["files"].as_array().is_some_and(|files|files.iter().any(|f|f["sha256"]==digest));
+                if !verified{continue}
+            }else if !allowed.contains(digest){continue}
+            let id=operative::digest("knowledge-observed-measurement/1",&json!([namespace,field,kind,units,digest,row["work"],row.get("sample").unwrap_or(&Value::Null)]))?;
+            let mut sample=json!({"id":id,"work":operative::field(row,"work")?,"sourceSha256":digest,"value":row["value"]});
+            if kind=="methodology-outcome"{sample["loss"]=json!(number(&row["loss"])?);}
+            if let Some(old)=observed.get(&id){
+                if old!=&sample{return Err("E_CONFLICT: duplicate measurement identity contains different observations".into())}
+                continue
+            }
+            observed.insert(id,sample.clone());combined.push(sample);any=true;
+        }
+        if any{
+            let estimate=fit(kind,&combined,budget)?;
+            let mut successor=value.clone();
+            if estimate["state"]!="no-comparable-outcomes"{successor["estimate"]=estimate;}
+            successor["measurements"]=Value::Array(combined);
+            let held=crate::native_program::value_bytes(&successor,budget.limits.memory_bytes,0)?;
+            budget.charge(held.div_ceil(32)+1,0)?;
+            changes.push(json!({"field":field,"expected":value,"replacement":successor}));
+        }
+    }
+    Ok(json!(changes))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]fn robust_weight_is_per_work_and_phase_wraps(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let rows=vec![json!({"work":"a","value":[2.,4.]}),json!({"work":"a","value":[2.,4.]}),
+            json!({"work":"a","value":[2.,4.]}),json!({"work":"b","value":[6.,8.]})];
+        assert_eq!(fit("character-proportion",&rows,&mut b).unwrap(),json!([4.,6.]));
+        let rows=vec![json!({"work":"a","value":0.99}),json!({"work":"b","value":0.01})];
+        let result=fit("motion-phase",&rows,&mut b).unwrap();
+        let phase=result["phaseTurns"].as_f64().unwrap();
+        assert!(phase<0.015||phase>0.985);
+    }
+    #[test]fn relation_support_and_measured_procedure_outcomes(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let rows=vec![json!({"work":"a","value":true}),json!({"work":"a","value":true}),json!({"work":"b","value":false})];
+        assert_eq!(fit("theme-relation",&rows,&mut b).unwrap(),json!({"true":0.5,"false":0.5}));
+        let rows=vec![json!({"work":"a","value":[1],"loss":0.4}),json!({"work":"a","value":[2],"loss":0.2})];
+        assert_eq!(fit("methodology-outcome",&rows,&mut b).unwrap()["parameter"],json!([2]));
+    }
+}

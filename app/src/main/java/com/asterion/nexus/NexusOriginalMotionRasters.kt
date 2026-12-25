@@ -122,7 +122,9 @@ internal class NexusOriginalMotionRasters private constructor(
         fun open(c:Context,creator:NexusPrivateReviewSource.Binding,admission:NexusNativeTaskOptions.Admission,
                  signal:CancellationSignal):NexusOriginalMotionRasters{
             val ceiling=NexusNativeTaskOptions.positiveInteger(admission.resources,"read_bytes")
-            val parent=checkNotNull(NexusIntegratedExecutables.file(c,creator).parentFile)
+            val parent=checkNotNull((if(creator.kind=="knowledge"){
+                require(creator.profile=="K06");NexusKnowledgeFiles.file(c,creator)
+            }else NexusIntegratedExecutables.file(c,creator)).parentFile)
             val root=File(parent,"held-original-motion")
             require(root.canonicalFile==root&&(root.isDirectory||root.mkdir()||root.isDirectory))
             val lease=NexusPortableStage.open(root,signal::throwIfCanceled)

@@ -207,11 +207,43 @@ internal object NexusKnowledgeFiles {
         .apply{admission.accelerationQualifications?.let{put("accelerationQualifications",it)}}
     private fun evolutionAdmission(row:JSONObject)=NexusNativeTaskOptions.parse(
         (row.optJSONObject("evolutionOpening")?:row.getJSONObject("opening")).toString())
+    internal fun studyEvolutionAdmission(c:Context,pin:NexusPrivateReviewSource.Binding)=evolutionAdmission(metadata(c,pin))
+    private fun localSignerMatches(c:Context,namespace:String,admission:NexusNativeTaskOptions.Admission):Boolean{
+        val local=NexusExecutableKeys.retainedPublicKey(c)?:return false
+        val keys=admission.trust.optJSONObject("trustedKeys")?.optJSONArray(namespace)?:return false
+        return (0 until keys.length()).any{keys.optString(it)==local}
+    }
+    internal fun canEvolveLocally(c:Context,row:JSONObject):Boolean=
+        runCatching{localSignerMatches(c,row.getString("namespace"),evolutionAdmission(row))||
+            NexusKnowledgeEvolution.key(c,row.getString("namespace"))!=null}.getOrDefault(false)
+    private fun <T> withOwnerSigner(c:Context,row:JSONObject,key:android.net.Uri?,signal:CancellationSignal,use:(File)->T):T{
+        val admission=evolutionAdmission(row)
+        if(localSignerMatches(c,row.getString("namespace"),admission))return NexusExecutableKeys.withSigner(c,use)
+        val document=checkNotNull(key?:NexusKnowledgeEvolution.key(c,row.getString("namespace"))){"Connect this Knowledge owner's existing signing document once"}
+        require(NexusRetainedRead.has(c,document)){"Renew access to this Knowledge owner's signing document"}
+        return NexusNativeMigration.pinned(c,document,signal,32){file->require(file.length()==32L);use(file)}
+    }
     /** Direct file-owned evolution uses an independent copy of the exact
      * selected revision. Original bytes and their previous locators are
      * never edited or overwritten. The native file itself reconciles and
      * validates the proposed domain change before publication. */
     internal fun current(c:Context,namespace:String):JSONObject?=selected(c,folder(c,namespace))
+    internal fun studyBatchResult(c:Context,namespace:String,id:String):JSONObject?{
+        require(p.sha.matches(id))
+        val dir=folder(c,namespace)
+        java.nio.file.Files.newDirectoryStream(dir.toPath(),"*.json").use{paths->
+            for(path in paths){
+                val file=path.toFile();if(!p.sha.matches(file.nameWithoutExtension)||file.canonicalFile!=file)continue
+                val row=read(file)
+                if(row.optJSONObject("directStudyEvolution")?.optString("intakeBatch")==id){
+                    val pin=binding(row);require(pin.namespace==namespace&&pin.sha==file.nameWithoutExtension)
+                    val exact=metadata(c,pin);extent(c,pin)
+                    return exact
+                }
+            }
+        }
+        return null
+    }
     fun directEvolution(c:Context,selectedRow:JSONObject,request:JSONObject,key:android.net.Uri?,signal:CancellationSignal):JSONObject{
         val pin=binding(selectedRow)
         require(pin.profile in setOf("K01","K02","K03","K04","K05","K06"))
@@ -257,7 +289,7 @@ internal object NexusKnowledgeFiles {
                     }
                     return invoke(source,null)
                 }
-                require(key!=null&&NexusRetainedRead.has(c,key)){"Retain this Knowledge owner's signing document once"}
+                require(canEvolveLocally(c,actual)||key!=null&&NexusRetainedRead.has(c,key)){"Retain this Knowledge owner's signing document once"}
                 require(stage.canonicalFile==stage)
                 // Interrupted, never-published work is not a new selected
                 // revision. Recover by replaying the same immutable parent.
@@ -272,9 +304,7 @@ internal object NexusKnowledgeFiles {
                         require(count==pin.bytes&&p.hex(digest.digest())==pin.sha)
                         output.fd.sync()
                     }}
-                    val response=NexusNativeMigration.pinned(c,key,signal,32){keyFile->
-                        require(keyFile.length()==32L);invoke(stage,keyFile)
-                    }
+                    val response=withOwnerSigner(c,actual,key,signal){keyFile->invoke(stage,keyFile)}
                     if(response.optString("state")=="no-change"&&!response.optBoolean("published"))return response
                     require(response.optBoolean("published")&&response.optBoolean("independentKnowledgeEvolution"))
                     val revision=response.getString("revision");require(p.sha.matches(revision)&&revision!=pin.revision)
@@ -862,10 +892,18 @@ internal object NexusKnowledgeFiles {
                     signedCreator:NexusSignedCreatorTask.Authority?=null):JSONObject{
         require(studyBase==null||parents!=null)
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
-        require(producer.kind=="integrated"&&producer.profile=="E09")
+        val independent=producer.kind=="knowledge"
+        require(independent||producer.kind=="integrated"&&producer.profile=="E09")
         val candidate=JSONObject(literal.toString())
         val namespace=candidate.getString("namespace");val profile=candidate.getString("derivative")
-        require(p.uuid.matches(namespace)&&namespace!=producer.namespace&&profile.matches(Regex("K0[1-6]")))
+        require(p.uuid.matches(namespace)&&profile.matches(Regex("K0[1-6]")))
+        if(independent){
+            require(namespace==producer.namespace&&profile==producer.profile&&studyBase==producer&&parents!=null&&
+                signedCreator==null&&proposal==null&&delivery.reviewedStudy==null&&candidate.optString("expectedRevision")==producer.revision&&
+                candidate.getJSONObject("comparison").getJSONObject("independentEvolution").getString("parent")==producer.revision)
+        }else require(namespace!=producer.namespace)
+        val advanceIndependent=independent&&candidate.getJSONObject("comparison").getJSONObject("independentEvolution")
+            .optBoolean("selectedByMeasuredComparison")
         val route=delivery.reviewedStudy
         if(signedCreator!=null){
             val exact=signedCreator.task
@@ -908,15 +946,17 @@ internal object NexusKnowledgeFiles {
                 "The selected Knowledge file changed during the study. Refresh and review it before retrying."
             }
             NexusPhoneBudget.ready(c,signal)
-            val creator=NexusIntegratedExecutables.retained(c,producer).admission
-            val remaining=delivery.remaining(c,producer)
+            val creator=if(independent)evolutionAdmission(checkNotNull(old))else NexusIntegratedExecutables.retained(c,producer).admission
+            val remaining=if(independent)minOf(NexusCreatorSpans.STORAGE_LIMIT,NexusNativeTaskOptions.positiveInteger(creator.resources,"output_bytes"))
+                else delivery.remaining(c,producer)
             // The native writer stages and hard-links one private inode.
             // Existing editions are already reflected in usable space. Leave
             // room for the immutable metadata and atomic selection update.
             val maximum=minOf(remaining,NexusPhoneBudget.spendable(directory)-(4L shl 20))
             require(maximum>0){"Not enough approved output or free space for this Knowledge revision"}
             val budget=NexusNativeTaskOptions.sessionBudget(creator).put("output_bytes",remaining)
-            val trust=JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(NexusExecutableKeys.publicKey(c))))
+            val trust=if(independent)p.copy(creator.trust)
+                else JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(NexusExecutableKeys.publicKey(c))))
             val stage=File(directory,"candidate-"+java.util.UUID.randomUUID()+".asterion")
             try{
                 val permitted=setOf("records","exports","chunks","ownedRoots","evidenceRoots","dependencies")
@@ -929,7 +969,7 @@ internal object NexusKnowledgeFiles {
                         .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt)))
                     route?.mark(discovery)
                     signedCreator?.let{discovery.put("signedCreator",it.task.receipt())}
-                    put("discovery",discovery)
+                    if(!independent)put("discovery",discovery)
                 }
                 if(extension){
                     require(old!=null&&old.has("title"))
@@ -969,7 +1009,7 @@ internal object NexusKnowledgeFiles {
                 for(field in permitted)base[field]=literal.getValue(field)
                 if(supplied!=null)base["chunks"]=Json.parseToJsonElement(supplied.toString())
                 NexusResidentBudget.requireOpening(c,request)
-                return NexusExecutableKeys.withSigner(c){signer->
+                val writeSigned:(File)->JSONObject={signer->
                     val frame=Json.parseToJsonElement(JSONObject().put("signingKeyFile",signer.path).toString()).jsonObject
                     val result=NexusFirstFiles.constructIntegrated(JsonObject(base+frame).toString(),signal)
                     require(result.getString("profile")==profile&&result.getString("namespace")==namespace&&
@@ -1004,13 +1044,33 @@ internal object NexusKnowledgeFiles {
                             report.getString("signedManifestChunk").also{require(p.sha.matches(it)&&it==result.getString("manifestChunk"))}
                         }finally{signal.setOnCancelListener(null)}
                     }
-                    val row=JSONObject().put("schema","nexus.operational-knowledge/1").put("namespace",namespace).put("profile",profile)
+                    val row=(if(independent)p.copy(checkNotNull(old))else JSONObject())
+                        .put("schema","nexus.operational-knowledge/1").put("namespace",namespace).put("profile",profile)
                         .put("revision",result.getString("revision")).put("sha256",sha).put("bytes",bytes)
                         .put("opening",opening)
                         .put("producer",producer.namespace).put("producerRevision",producer.revision)
                         .put("project",delivery.project.orEmpty())
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
                     row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
+                        .put("evolutionOpening",fullEvolutionOpening(creator).put("trustedKeys",trust.getJSONObject("trustedKeys")))
+                    if(independent){
+                        val sourceRow=checkNotNull(old)
+                        sourceRow.optString("producer").takeIf{it.isNotBlank()}?.let{row.put("producer",it)}
+                        sourceRow.optString("producerRevision").takeIf{it.isNotBlank()}?.let{row.put("producerRevision",it)}
+                        if(sourceRow.has("producerSha256"))row.put("producerSha256",sourceRow.getString("producerSha256"))
+                        row.put("directStudyEvolution",JSONObject().put("parent",producer.revision).put("evidenceResultSha256",p.digest(receipt))
+                            .put("scope","measured-domain-refit").put("selectedByMeasuredComparison",advanceIndependent)
+                            .put("intakeBatch",candidate.getJSONObject("comparison").getJSONObject("independentEvolution").opt("intakeBatch")))
+                        row.remove("creatorReviewDigest");row.remove("canonicalAssociation")
+                        if(profile=="K01"){
+                            val registration=sourceRow.optJSONObject("identificationRegistration")?.let{p.copy(it)}
+                            if(registration!=null){
+                                registration.put("state","pending-k07-association").put("revision",result.getString("revision"))
+                                    .put("manifestChunk",manifest).put("sha256",sha)
+                                row.put("identificationRegistration",registration).put("collectionIndependentlyAdmitted",false)
+                            }
+                        }
+                    }
                     signedCreator?.let{row.put("signedCreator",it.task.receipt())}
                     if(route!=null){
                         route.mark(row)
@@ -1068,23 +1128,26 @@ internal object NexusKnowledgeFiles {
                     signal.throwIfCanceled()
                     require(NexusPhoneBudget.spendable(directory)>=(4L shl 20)){"Free space for the retained Knowledge receipts"}
                     if(route!=null)route.check(c)
-                    else if(parents!=null&&signedCreator==null)NexusIntegratedExecutables.creatorStudyPin(c,producer)
-                    delivery.charge(c,producer,bytes)
+                    else if(!independent&&parents!=null&&signedCreator==null)NexusIntegratedExecutables.creatorStudyPin(c,producer)
+                    if(!independent)delivery.charge(c,producer,bytes)
                     // The native preserved reader checked the SHA, signed
                     // manifest, exact namespace, closure and file extent. Do
                     // not expose a new file under its stable name before that.
                     fun retainExact(){
                         if(checked==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
                         save(File(directory,sha+".json"),row)
-                        if(old==null)save(head,row)
+                        if(old==null||advanceIndependent)save(head,row)
                     }
                     if(signedCreator==null)retainExact()
                     else signedCreator.commit(c,producer,delivery.project,signal,::retainExact)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
-                    row.put("selected",old==null)
+                    row.put("selected",old==null||advanceIndependent)
+                    if(advanceIndependent&&profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
                     if(comparison!=null)row.put("comparison",comparison)
                     row
                 }
+                return if(independent)withOwnerSigner(c,checkNotNull(old),null,signal,writeSigned)
+                    else NexusExecutableKeys.withSigner(c,writeSigned)
             }finally{stage.delete()}
         }}
     }

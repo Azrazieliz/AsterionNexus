@@ -47,6 +47,47 @@ fn project(raw:&[u8],h:usize,w:usize)->Result<Value>{
     Ok(json!({"shape":[1,4,h,w],"values":values}))
 }
 
+// Local measured descriptor for repeated Knowledge studies. The signed
+// owner's purpose and canonical identity stay fixed. No synthetic text
+// embedding or asserted semantic affinity is substituted for E09.
+fn local_raster_feature(raw:&[u8])->Vec<f64>{
+    let mut descriptor=vec![0.;16*6];
+    for y in 0..SIDE{for x in 0..SIDE{
+        let at=|x:usize,y:usize|&raw[4*(y*SIDE+x)..4*(y*SIDE+x)+4];
+        let p=at(x,y);let r=at((x+1).min(SIDE-1),y);let d=at(x,(y+1).min(SIDE-1));
+        let base=6*((y*4/SIDE)*4+x*4/SIDE);let alpha=p[3]as f64/255.;
+        for c in 0..3{descriptor[base+c]+=alpha*p[c]as f64/255.;}
+        descriptor[base+3]+=alpha*(0..3).map(|i|(p[i]as f64-r[i]as f64).abs()).sum::<f64>()/765.;
+        descriptor[base+4]+=alpha*(0..3).map(|i|(p[i]as f64-d[i]as f64).abs()).sum::<f64>()/765.;
+        descriptor[base+5]+=alpha;
+    }}
+    let norm=descriptor.iter().map(|x|x*x).sum::<f64>().sqrt();
+    if norm>0.{for x in &mut descriptor{*x/=norm;}}
+    descriptor
+}
+fn owned_study_control_count(profile:&str)->usize{
+    match profile{"K02"|"K05"=>2,"K03"|"K04"=>1,_=>0}
+}
+// Earlier comparison rows are never silently moved into the training set.
+// New data is inserted before the exact retained comparison suffix.
+fn same_measured_value(a:&Value,z:&Value)->bool{
+    match (a,z){
+        (Value::Number(a),Value::Number(z))=>{
+            if a.is_i64()&&z.is_i64(){a.as_i64()==z.as_i64()}
+            else if a.is_u64()&&z.is_u64(){a.as_u64()==z.as_u64()}
+            else{a.as_f64()==z.as_f64()}
+        },
+        (Value::Array(a),Value::Array(z))=>a.len()==z.len()&&a.iter().zip(z).all(|(a,z)|same_measured_value(a,z)),
+        (Value::Object(a),Value::Object(z))=>a.len()==z.len()&&a.iter().all(|(k,a)|z.get(k).is_some_and(|z|same_measured_value(a,z))),
+        _=>a==z
+    }
+}
+fn preserves_owned_roster(profile:&str,prior:&[Value],next:&[Value])->bool{
+    let held=owned_study_control_count(profile);
+    prior.len()>=held&&next.len()>=prior.len()&&
+        prior[..prior.len()-held].iter().zip(next).all(|(a,z)|same_measured_value(a,z))&&
+        (held==0||prior[prior.len()-held..].iter().zip(&next[next.len()-held..]).all(|(a,z)|same_measured_value(a,z)))
+}
 fn signature(pixels:&[Rgb],profile:&str,k:usize)->Vec<Rgb>{
     if profile=="K04"{
         let mut q=vec![[0.;3];k];
@@ -197,7 +238,8 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         let id=em.object(&format!("study/{}",row.root),"native:representation",json!({
             "title":brief,"resource":resource,"sourceSha256":row.root,"projectionSha256":hash(&row.raw),
             "legend":{"sampleDomain":"sRGB","quantileStep":0.25,"extent":[SIDE,SIDE]},
-            "palette":palette,"briefAffinity":row.alignment,"construction":{"method":"whole-frame-projection"}
+            "palette":palette,"briefAffinity":if report["independentEvolution"].is_object(){Value::Null}else{json!(row.alignment)},
+            "construction":{"method":"whole-frame-projection"}
         }),b)?;
         examples.push(id);
     }
@@ -226,6 +268,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
                 "verification":study,"mechanism":mechanism}),b)?;
             let links=rows.windows(2).enumerate().map(|(i,w)|Ok(json!({"from":examples[i],"to":examples[i+1],
                 "featureCosine":similarity(&w[0].feature,&w[1].feature)?,
+                "featureBasis":if report["independentEvolution"].is_object(){"measured-raster-descriptor"}else{"acquired-observer-feature"},
                 "spatialDifference":distance(&signature(&w[0].pixels,profile,4),&signature(&w[1].pixels,profile,4))})))
                 .collect::<Result<Vec<_>>>()?;
             let relations=em.object("relations","native:representation",json!({"title":"Reference variation","edges":links}),b)?;
@@ -388,14 +431,72 @@ fn artist_content(em:&mut Emitter<'_>,input:&[Value],brief:&str,report:&Value,me
 impl NativeSession{
     pub(in crate::native_session) fn visual_study(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
-        if manifest.profile!=Some(Profile::Executable(9))||q["expected"]!=self.source.revision()||!self.compute||self.output_only{
-            return Err("E_PERMISSION: current signed E09 required".into())
-        }
+        let independent=q["independentStudy"]==true;
         let profile=nonempty(q,"derivative")?;
         if !matches!(profile,"K01"|"K02"|"K03"|"K04"|"K05"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
         let brief=nonempty(q,"instruction")?.trim();
         let target=nonempty(q,"target")?.parse::<NamespaceId>()?;
-        if target==manifest.namespace{return Err("E_IDENTITY: separate Knowledge authority required".into())}
+        let expected_profile=Profile::Knowledge(profile[1..].parse::<u8>()?);
+        if q["expected"]!=self.source.revision()||!self.compute||self.output_only||
+            (independent&&(manifest.profile!=Some(expected_profile)||target!=manifest.namespace||
+                self.source.reader.authority()!=AuthorityState::Authorized||self.source.reader.preserved_sha256().is_none()||self.edit))||
+            (!independent&&(manifest.profile!=Some(Profile::Executable(9))||target==manifest.namespace)){
+            return Err("E_PERMISSION: current signed Creator or exact read-only Knowledge evolution authority required".into())
+        }
+        let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed profile")?.object.to_string();
+        let root=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: signed receiver profile")?;
+        let mut previous_study=Value::Null;
+        if independent{
+            if let Some(batch)=q.get("intakeBatch").filter(|v|!v.is_null()){
+                let _:Digest=batch.as_str().ok_or("E_TYPE: exact intake batch digest")?.parse()?;
+            }
+            if q["predecessor"]["namespace"]!=target.to_string()||q["predecessor"]["revision"]!=self.source.revision()||
+                q["predecessor"]["profile"]!=profile{
+                return Err("E_STALE: exact Knowledge predecessor required".into());
+            }
+            if profile=="K01"{
+                let identity=&root["payload"]["data"]["character"]["identity"]["canonicalForm"];
+                if !identity.is_string()||q["identity"]!=*identity{return Err("E_IDENTITY: retained Character identity required".into())}
+                if manifest.exports.contains_key("character.observations"){
+                    previous_study=self.invoke_metered(&json!({"operation":"character.observations","inputs":{}}),b,cancel.clone())?["result"]["observations"].clone();
+                }
+            }else{
+                previous_study=root["payload"]["data"]["visualStudy"].clone();
+                // A fully constructed file may also carry a study. Its
+                // richer native mechanisms cannot be replaced by a small
+                // measured study export. Its own signed evolution law is
+                // the authority for those mechanisms.
+                if manifest.exports.contains_key("knowledge.reconcile"){
+                    return Err("E_SCOPE: complete Knowledge uses its own acquired reconciliation and specialist learning law".into())
+                }
+                if previous_study.is_null(){return Err("E_UNAVAILABLE: this edition does not own the measured study mechanism".into())}
+            }
+            if !previous_study.is_null(){
+                if brief!=previous_study["instruction"].as_str().unwrap_or("")||!same_measured_value(&q["parents"],&previous_study["parents"]){
+                    return Err("E_CONFLICT: preserve the retained purpose and dependencies during ordinary measured evolution".into())
+                }
+                let old=previous_study["originals"].as_array().ok_or("E_INTEGRITY: previous study originals")?;
+                let next=q["originals"].as_array().ok_or("E_TYPE: successor observations")?;
+                // Artist streaming upgrades legacy inline rows; the existing
+                // native writer verifies that exact byte-preserving upgrade.
+                if profile!="K05"&&!preserves_owned_roster(profile,old,next){return Err("E_CONFLICT: earlier teaching and held-out examples changed".into())}
+                for key in ["surveys","meshes","written"]{
+                    if previous_study[key].as_array().is_some_and(|rows|q[key].as_array().is_none_or(|v|v.len()<rows.len()||!rows.iter().zip(v).all(|(a,z)|same_measured_value(a,z)))){
+                        return Err("E_CONFLICT: retained measured evidence changed".into())
+                    }
+                }
+                let condition=match profile{"K01"=>"character.appearance","K05"=>"artist.condition","K06"=>"motion.condition",_=>"visual.condition"};
+                if profile!="K01"{
+                    let actual=self.invoke_metered(&json!({"operation":condition,"inputs":{"strength":1}}),b,cancel.clone())?;
+                    let actual=actual["result"]["condition"].as_object().ok_or("E_INTEGRITY: retained study law")?;
+                    for key in ["model","structure","proportions","relations"]{
+                        if !same_measured_value(actual.get(key).unwrap_or(&Value::Null),q["predecessor"].get(key).unwrap_or(&Value::Null)){
+                            return Err("E_CONFLICT: successor must learn from the actual retained law".into())
+                        }
+                    }
+                }
+            }
+        }
         let recordings=if profile=="K05"{
             self.artist_originals.as_ref().map(|grant|crate::knowledge_audio::stream::Roster::open(grant,q,b)).transpose()?
         }else{None};
@@ -433,16 +534,17 @@ impl NativeSession{
             Ok(selected.as_str())
         };
         let artist=profile=="K05";
-        let feature=head(if artist{"audio-source-features"}else{"image-source-features"})?;
-        let context=head("context")?;
-        let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Creator profile")?.object.to_string();
-        let root=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: E09 root")?;
-        let production=nonempty(&json!({"id":root["payload"]["content"]["executable.production"][0]}),"id")?.to_owned();
-        let form=self.source.record("objects",&production,b)?.ok_or("E_INCOMPLETE: E09 production")?;
-        let size=&form["payload"]["observationWindows"][if artist{"audio"}else{"image"}]["source_extent"];
+        let feature=if independent{"owned.local-raster-or-acoustic-measurement/1"}else{head(if artist{"audio-source-features"}else{"image-source-features"})?};
+        let context=if independent{"retained-purpose-no-new-semantic-inference"}else{head("context")?};
+        let form=if independent{Value::Null}else{
+            let production=nonempty(&json!({"id":root["payload"]["content"]["executable.production"][0]}),"id")?.to_owned();
+            self.source.record("objects",&production,b)?.ok_or("E_INCOMPLETE: E09 production")?
+        };
+        let local_size=if artist{json!([2,4096])}else{json!([4,SIDE,SIDE])};
+        let size=if independent{&local_size}else{&form["payload"]["observationWindows"][if artist{"audio"}else{"image"}]["source_extent"]};
         let dim=|i:usize|size[i].as_u64().filter(|v|*v<=SIDE as u64).ok_or("E_CAPACITY: image observation shape");
         let (h,w)=if artist{(0,0)}else{(dim(1)? as usize,dim(2)? as usize)};
-        if !artist&&size[0]!=4{return Err("E_TYPE: RGBA E09 required".into())}
+        if !artist&&size[0]!=4{return Err("E_TYPE: RGBA observation required".into())}
         let workspace=if profile=="K06"{
             // Each interval needs 16 forward searches plus at least two
             // inverse searches before it can supply any evidence. This is a
@@ -467,13 +569,14 @@ impl NativeSession{
         let _held=self.reserve_external(workspace)?;
         // A byte-complete tokenizer can only shorten the byte sequence
         // through merges. Reserve both boundary tokens for every window.
-        let limit=form["payload"]["contextCapacity"].as_u64().filter(|n|(7..=65536).contains(n))
-            .ok_or("E_CAPACITY: E09 context window")? as usize-2;
+        let limit=if independent{4096}else{form["payload"]["contextCapacity"].as_u64().filter(|n|(7..=65536).contains(n))
+            .ok_or("E_CAPACITY: E09 context window")? as usize-2};
         if brief.is_empty()||brief.len()>16384{return Err("E_LIMIT: missing or excessive Knowledge purpose".into())}
         let purpose=format!("{profile}:{brief}");
         let mut tail=purpose.as_str();
         let mut intent=Vec::<f64>::new();
         let mut coverage=Vec::new();
+        if !independent{
         while !tail.is_empty(){
             b.check()?;
             let mut end=limit.min(tail.len());
@@ -495,6 +598,7 @@ impl NativeSession{
         let norm=libm::sqrt(intent.iter().map(|x|x*x).sum::<f64>());
         if !norm.is_finite()||norm<=1e-12{return Err("E_INCONCLUSIVE: no coherent instruction direction".into())}
         for v in &mut intent{*v/=norm;}
+        }
         // A paired procedure can learn the residual correction after composing
         // earlier signed studies. Embed the actual operators so exports remain
         // self-contained. The host resolves their source pins independently.
@@ -542,8 +646,10 @@ impl NativeSession{
                     bands.push(crate::knowledge_audio::measure(&clip.samples,clip.rate,b)?);
                     (0..width*channels).map(|i|clip.samples[(i%width)*clip.samples.len()/width]).collect::<Vec<_>>()
                 };
-                let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":{"shape":[1,channels,width],"values":projection}}}),b,cancel.clone())?;
-                affinity.push(similarity(&intent,&mean_feature(&observed["result"]["outputs"]["context"],None,b)?)?);
+                if !independent{
+                    let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":{"shape":[1,channels,width],"values":projection}}}),b,cancel.clone())?;
+                    affinity.push(similarity(&intent,&mean_feature(&observed["result"]["outputs"]["context"],None,b)?)?);
+                }
                 continue
             }
             b.charge((N*128) as u64,0)?;
@@ -554,9 +660,12 @@ impl NativeSession{
                 return Err("E_CONFLICT: repeated original or identical visual observation".into())
             }
             if !original_motion&&raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: colour fitting requires opaque originals".into())}
-            let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),b,cancel.clone())?;
-            let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,b)?;
-            let alignment=similarity(&intent,&embedding)?;
+            let (embedding,alignment)=if independent{(local_raster_feature(&raw),0.)}else{
+                let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),b,cancel.clone())?;
+                let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,b)?;
+                let alignment=similarity(&intent,&embedding)?;
+                (embedding,alignment)
+            };
             // Motion consumes the exact byte projection directly. RGB
             // floating-point colour-fit samples are not used in this role.
             let pixels=if profile=="K06"{Vec::new()}else if profile=="K02"&&!parents.is_empty()&&rows.len()%2==0{
@@ -616,7 +725,26 @@ impl NativeSession{
             }else{crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?};
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
-        let (model,mut report)=fit(profile,&rows,b)?;
+        let (mut model,mut report)=fit(profile,&rows,b)?;
+        if independent&&!q["predecessor"].is_null(){
+            let prior:Transfer=serde_json::from_value(q["predecessor"]["model"].clone())?;
+            prior.validate()?;
+            let score=|candidate:&Transfer|->Rgb{
+                if profile=="K02"{
+                    let source=&rows[rows.len()-2].pixels;
+                    distance(&source.iter().map(|p|candidate.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect::<Vec<_>>(),&rows[rows.len()-1].pixels)
+                }else{
+                    let target=signature(&rows[rows.len()-1].pixels,profile,if profile=="K04"{33}else{8});
+                    distance(&(0..target.len()).map(|i|candidate.predict([0.;3],((i%8)as f64+0.5)/8.,
+                        ((i/8)as f64+0.5)/8.,[i as f64/32.;3])).collect::<Vec<_>>(),&target)
+                }
+            };
+            let old=score(&prior);let next=score(&model);
+            let retain=(0..3).any(|c|next[c]>old[c]+1./255.);
+            if retain{model=prior;}
+            report["previousColourLawComparison"]=json!({"priorChannelMAE":old,"candidateChannelMAE":next,
+                "retainedPrior":retain,"comparisonUnchanged":true});
+        }
         // Legacy projections can participate in a revision at their actual
         // resolution. Never upsample them and claim additional evidence.
         let side=if input.iter().all(|v|v.get("detailRgba").is_some()){64}else{SIDE};
@@ -772,6 +900,19 @@ impl NativeSession{
             rule["fields"]["proportions"]=json!({"op":"const","value":law});
         }
         report["contextWindows"]=json!(coverage);
+        if independent{
+            if report.get("briefAffinity").is_some(){report["briefAffinity"]=Value::Null;}
+            let no_regression=if profile=="K02"{
+                let a=report["previousComposedChannelMAE"].as_array();
+                let z=report["composedChannelMAE"].as_array();
+                a.zip(z).is_none_or(|(a,z)|a.iter().zip(z).all(|(a,z)|z.as_f64().zip(a.as_f64())
+                    .is_some_and(|(z,a)|z<=a+1./255.)))
+            }else{true};
+            report["independentEvolution"]=json!({"domain":profile,"parent":self.source.revision(),
+                "scope":"measured-domain-refit","purposeAffinity":"not-remeasured",
+                "priorSemanticObservationsRetainedInParent":true,"independentlyAccepted":false,
+                "selectedByMeasuredComparison":no_regression,"intakeBatch":q["intakeBatch"]});
+        }
         let mut relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
         if !relations.is_null()&&!matches!(profile,"K01"|"K02"|"K03"){
             return Err("E_TYPE: unsupported written study role".into())
@@ -779,7 +920,9 @@ impl NativeSession{
         // Never feed a reserved comparison image to the construction search.
         // Study raw projections, before any inherited visual transfer.
         let train=match profile{"K02"=>rows.len()-2,"K03"|"K04"=>rows.len()-1,_=>rows.len()};
-        let mut links=Vec::new();
+        let mut links=if independent{
+            previous_study["evaluation"]["relations"]["grounding"]["contextCandidates"].as_array().cloned().unwrap_or_default()
+        }else{Vec::new()};
         let mut survey=written_context::Survey::default();
         let spatial=if !artist&&profile!="K06"{
             let images=rows[..train].iter().map(|row|row.raw.chunks_exact(4).map(|p|
@@ -787,7 +930,7 @@ impl NativeSession{
             // Directly compare observed writing against the same E09 space
             // as these projections. Exclude authored directives and record
             // the runner-up. A positive margin conveys no identity authority.
-            for document in q["written"].as_array().into_iter().flatten(){
+            for document in q["written"].as_array().into_iter().flatten().filter(|_|!independent){
                 let link=survey.compare(document,&rows[..train],limit,b,|part,b|{
                     let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":part}}),b,cancel.clone())?;
                     let tokens=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: written observation tokens")?;
@@ -813,6 +956,12 @@ impl NativeSession{
         if profile=="K03"&&!spatial.is_null(){
             report["sceneRelations"]=spatial.clone();
             report["sceneRelations"]["comparisonSource"]=json!(rows[train].root);
+        }
+        if independent&&relations["grounding"].is_object(){
+            relations["grounding"]["newTextImageAffinityMeasured"]=json!(false);
+            if let Some(old)=previous_study["evaluation"]["relations"]["grounding"].get("contextCoverage"){
+                relations["grounding"]["contextCoverage"]=old.clone();
+            }
         }
         if !relations.is_null(){
             report["relations"]=relations.clone();
@@ -850,7 +999,7 @@ impl NativeSession{
         let evidence=if character{
             let mut data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
                 "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
-                "parents":[],"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+                "parents":[],"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false,"independentStudy":independent});
             if let Some(surveys)=q.get("surveys"){data["surveys"]=surveys.clone();}
         if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
         if let Some(written)=q["written"].as_array(){data["written"]=json!(written);}
@@ -871,7 +1020,7 @@ impl NativeSession{
         data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if original_motion{crate::knowledge_media::MOTION_RASTER_TRANSPORT}
             else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
-             "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+             "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false,"independentStudy":independent});
         if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
         if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
         if let Some(written)=q["written"].as_array(){
@@ -907,5 +1056,27 @@ impl NativeSession{
         chunks.extend(tracks.into_iter().flatten());
         result["chunks"]=Value::Array(chunks);
         b.output(&result)?;Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod independent_study_tests{
+    use super::*;
+    #[test]fn keeps_exact_comparison_work_out_of_new_training(){
+        let old=vec![json!({"sha":"a"}),json!({"sha":"b"}),json!({"sha":"held"})];
+        assert!(preserves_owned_roster("K04",&old,&[old[0].clone(),old[1].clone(),json!({"sha":"new"}),old[2].clone()]));
+        assert!(!preserves_owned_roster("K04",&old,&[old[0].clone(),old[1].clone(),old[2].clone(),json!({"sha":"new"})]));
+        let paired=vec![json!(1),json!(2),json!(3),json!(4),json!(5),json!(6)];
+        assert!(preserves_owned_roster("K02",&paired,&[json!(1),json!(2),json!(3),json!(4),json!(7),json!(8),json!(5),json!(6)]));
+        assert!(!preserves_owned_roster("K02",&paired,&[json!(1),json!(2),json!(3),json!(4),json!(5),json!(6),json!(7),json!(8)]));
+    }
+    #[test]fn measured_local_descriptor_supports_visual_diversity_without_text_inference(){
+        let mut a=vec![255u8;4*N];let mut z=a.clone();
+        for (i,p) in a.chunks_exact_mut(4).enumerate(){p[1]=0;p[2]=0;if i%2==0{p[0]=0;}}
+        for p in z.chunks_exact_mut(4){p[0]=0;p[1]=255;p[2]=0;}
+        let a=local_raster_feature(&a);let z=local_raster_feature(&z);
+        assert_eq!(a.len(),96);assert!((a.iter().map(|x|x*x).sum::<f64>()-1.).abs()<1e-10);
+        assert!(a.iter().zip(&z).map(|(x,y)|x*y).sum::<f64>()<0.9);
+        assert!(same_measured_value(&json!({"value":1}),&json!({"value":1.0})));
     }
 }

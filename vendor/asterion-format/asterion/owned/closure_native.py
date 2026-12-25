@@ -498,6 +498,34 @@ def full_file_program(namespace, plan, operations):
             {"op":"not","value":compare("in",const(evolution_operation),keys(get(proposal,"/exports",{})))})
         knowledge_evolution_setup=[("proposal",branch(evolution_complete,
             require(evolution_unique,evolution_update,"reserved-native-knowledge-evolution-role"),proposal))]
+        # Complete Knowledge also carries its own actual domain measurement
+        # estimator. The program resolves the selected profile locally;
+        # measurementLearning fields are declared by the real constructor
+        # and stay bound to the existing native reconciliation.
+        from ..knowledge_providers import (measured_knowledge_evolution_program,
+            measured_knowledge_evolution_contract,measured_knowledge_evolution_declaration)
+        measured_operation="knowledge.evolve.measured-domain"
+        measured_role="creator-native-knowledge-measured-evolution"
+        measured_ref=record(nativeRef=const(measured_role))
+        measured_contract=const(measured_knowledge_evolution_contract())
+        measured_program=const(measured_knowledge_evolution_program(derivative,{"nativeRef":"$profile"}))
+        measured_update=merge(proposal,record(
+            mechanisms=concat(get(proposal,"/mechanisms"),array(record(key=const(measured_role),
+                kernel=const("native.program"),mode=const("deterministic"),program=measured_program,contract=measured_contract))),
+            operations=merge(get(proposal,"/operations"),record(**{measured_operation:measured_ref})),
+            exports=merge(get(proposal,"/exports"),record(**{measured_operation:record(object=measured_ref,contract=measured_contract,
+                policy=get(inputs,"/objective/export_policy"),closureRoots=array(record(table=const("mechanisms"),id=measured_ref),
+                    record(table=const("objects"),id=record(nativeRef=const("$profile")))))})),
+            data=merge(get(proposal,"/data"),record(**{evolution_domain:merge(evolution_data,record(evolutionOperations=merge(
+                evolution_laws,record(**{"measured-domain":const(measured_knowledge_evolution_declaration(derivative))}))))}))))
+        measured_complete=and_(compare("in",const("knowledge.reconcile"),keys(get(proposal,"/exports",{}))),
+            compare("gt",length(keys(get(evolution_data,"/editableFields",{}))),const(0)),
+            {"op":"not","value":compare("in",const(measured_operation),keys(get(proposal,"/operations",{})))})
+        measured_unique=and_(compare("eq",length(filter_(get(proposal,"/mechanisms"),"row",
+            compare("eq",get(var("row"),"/key"),const(measured_role)))),const(0)),
+            {"op":"not","value":compare("in",const(measured_operation),keys(get(proposal,"/exports",{})))})
+        knowledge_evolution_setup.append(("proposal",branch(measured_complete,
+            require(measured_unique,measured_update,"reserved-native-measured-Knowledge-evolution-role"),proposal)))
     finite_motion_setup=[]
     artist_voice_setup=[]
     observed_fit_setup=[]

@@ -21,7 +21,8 @@ internal class NexusArtistOriginals private constructor(
 ){
     fun originals()=JSONArray(rows.toString())
     fun opening(pin:NexusPrivateReviewSource.Binding):JSONObject{
-        require(pin==producer&&pin.kind=="integrated"&&pin.profile=="E09")
+        require(pin==producer&&(pin.kind=="integrated"&&pin.profile=="E09"||
+            pin.kind=="knowledge"&&pin.profile=="K05"&&pin.namespace==target))
         return JSONObject().put("schema","asterion.artist-originals/1").put("expected",pin.revision)
             .put("target",target).put("directory",directory.path).put("originals",originals())
     }
@@ -234,10 +235,11 @@ internal class NexusArtistOriginals private constructor(
         fun <T> withSources(c:Context,producer:NexusPrivateReviewSource.Binding,target:String,artist:String,
             prior:JSONObject?,record:JSONObject?,uris:List<Uri>,signal:CancellationSignal,
             progress:(String)->Unit,use:(NexusArtistOriginals)->T):T{
-            require(producer.kind=="integrated"&&producer.profile=="E09"&&p.uuid.matches(target))
+            require((producer.kind=="integrated"&&producer.profile=="E09"||
+                producer.kind=="knowledge"&&producer.profile=="K05"&&producer.namespace==target)&&p.uuid.matches(target))
             require(artist.isNotBlank()&&artist.length<=256&&uris.isNotEmpty()&&uris.size%2==0)
             require((prior==null)==(record==null)&&uris.toSet().size==uris.size)
-            val grant=NexusIntegratedExecutables.retained(c,producer).admission.resources
+            val grant=NexusVisualKnowledge.studyAdmission(c,producer).resources
             val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-artist-v1")
             require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdir()||dir.isDirectory))
             val lock=File(dir,"LOCK")

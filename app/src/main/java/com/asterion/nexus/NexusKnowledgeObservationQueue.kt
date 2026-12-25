@@ -52,7 +52,7 @@ internal object NexusKnowledgeObservationQueue {
     fun enqueue(c:Context,id:String,bytes:ByteArray){
         require(p.uuid.matches(id))
         val row=JSONObject(bytes.toString(Charsets.UTF_8))
-        if(references(row).none{NexusKnowledgeEvolution.key(c,it.namespace)!=null})return
+        if(references(row).none{ref->NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}==true})return
         val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
         val work=OneTimeWorkRequestBuilder<NexusKnowledgeObservationWorker>().setInputData(workDataOf("id" to id,"sha" to digest))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()).build()
@@ -81,8 +81,8 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
             NexusKnowledgeObservationQueue.Ledger(c).use{ledger->
                 for(ref in NexusKnowledgeObservationQueue.references(receipt)){
                     signal.throwIfCanceled()
-                    if(NexusKnowledgeEvolution.key(c,ref.namespace)==null)continue
                     try{
+                        if(NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}!=true)continue
                         val used=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)
                         val usedPin=NexusKnowledgeFiles.binding(used)
                         require(usedPin.profile==ref.profile&&usedPin.revision==ref.revision)
@@ -101,7 +101,7 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                             }
                             if(current.getString("revision")!=ref.revision&&!declaration.optBoolean("acceptsHistoricalEvidence"))continue
                             val observation=JSONObject().put("schema","nexus.knowledge-production-observation/1")
-                                .put("sourceProfile",producer).put("knowledgeRevision",ref.revision).put("knowledgeSha256",ref.sha)
+                                .put("sourceProfile",producer).put("knowledgeNamespace",ref.namespace).put("knowledgeRevision",ref.revision).put("knowledgeSha256",ref.sha)
                                 .put("receiptSha256",sha).put("receipt",receipt).put("qualityAccepted",false)
                             NexusKnowledgeEvolution.learn(c,current,law,observation,sha,signal)
                             ledger.remember(ref.namespace,law,sha)

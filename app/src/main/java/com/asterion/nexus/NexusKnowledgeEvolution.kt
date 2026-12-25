@@ -19,7 +19,7 @@ internal object NexusKnowledgeEvolution {
         JSONObject().put("operation","describe"),null,s)
     fun apply(c:Context,row:JSONObject,request:JSONObject,s:CancellationSignal)=
         NexusKnowledgeFiles.directEvolution(c,row,request,
-            checkNotNull(key(c,row.getString("namespace"))){"Connect this Knowledge owner's signing document"},s)
+            key(c,row.getString("namespace")),s)
     fun learn(c:Context,row:JSONObject,law:String,observation:JSONObject,evidence:String,s:CancellationSignal)=
         apply(c,row,JSONObject().put("operation","learn").put("law",law).put("observations",observation)
             .put("evidence",org.json.JSONArray().put(evidence)),s)

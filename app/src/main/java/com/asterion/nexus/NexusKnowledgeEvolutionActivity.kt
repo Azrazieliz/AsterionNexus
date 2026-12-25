@@ -43,7 +43,7 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
         var text by remember{mutableStateOf("")}
         var status by remember{mutableStateOf("")}
         var busy by remember{mutableStateOf(false)}
-        var signerAvailable by remember{mutableStateOf(NexusKnowledgeEvolution.key(app,pin.namespace)!=null)}
+        var signerAvailable by remember{mutableStateOf(false)}
         var menu by remember{mutableStateOf(false)}
         fun execute(block:suspend(CancellationSignal)->Unit){
             if(busy)return
@@ -62,6 +62,7 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                 current to NexusKnowledgeEvolution.describe(app,current,signal)
             }
             row=result.first;fields=result.second
+            signerAvailable=NexusKnowledgeFiles.canEvolveLocally(app,result.first)
             val choices=result.second.getJSONObject("fields")
             if(!choices.has(chosen)){chosen="";text=""}
         }
@@ -82,6 +83,11 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
             Text("Changes run the selected file's own reconstruction and validation operations. Earlier revisions remain available.")
             if(!signerAvailable)OutlinedButton(enabled=!busy&&row!=null,onClick={key.launch(arrayOf("*/*"))}){Text("Connect this file's signing document once")}
             else Text("Local evolution enabled",style=MaterialTheme.typography.bodySmall)
+            row?.takeIf{it.optBoolean("visual")||pin.profile=="K01"}?.let{selected->
+                OutlinedButton(enabled=!busy&&signerAvailable,onClick={startActivity(NexusKnowledgeCreationActivity.develop(this@NexusKnowledgeEvolutionActivity,selected))}){
+                    Text("Learn from new source evidence")
+                }
+            }
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(status.isNotBlank())Text(status)
             val choices=fields?.optJSONObject("fields")

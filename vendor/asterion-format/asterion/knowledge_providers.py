@@ -1065,6 +1065,47 @@ def confirmed_knowledge_evolution_declaration():
         "sourceProfiles": [f"E{i:02}" for i in range(1, 9)], "acceptsHistoricalEvidence": False}
 
 
+# Typed domain measurement contract. An authored/learned field owns its
+# actual unit, observation kind, accumulated sources and operative estimate.
+# This is a separate numerical law, not another host-supplied correction.
+MEASURED_EVOLUTION_ROLES = {
+    "K01": ["character-proportion", "character-appearance", "character-attribute"],
+    "K02": ["methodology-outcome"],
+    "K03": ["theme-relation", "theme-relationship-distribution"],
+    "K04": ["style-contour", "style-morphometry", "style-material"],
+    "K05": ["artist-acoustics", "artist-vocal-acoustics", "artist-performance-event"],
+    "K06": ["motion-phase", "motion-trajectory", "motion-period"],
+}
+
+
+def measured_knowledge_evolution_program(derivative, profile_object):
+    domain = DOMAIN[derivative]
+    query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"),
+        id=C(profile_object), revision=C("self"), pointer=C("/payload/data/" + domain))}
+    return Program(L([("read", query), ("knowledge", G(At(Require(Both(
+        Q("eq", G(V("read"), "/complete"), C(True)), Q("eq", Len(G(V("read"), "/records")), C(1))),
+        G(V("read"), "/records"), "exact-own-measurement-target"), C(0)), "/value"))],
+        R(changes={"op": "knowledge.fit-domain", "profile": C(derivative), "knowledge": V("knowledge"),
+            "observations": I("/observations"), "evidence": I("/evidence")},
+            observedEvidence=I("/evidence"), receiverModified=C(False))))
+
+
+def measured_knowledge_evolution_contract():
+    return ordinary_contract("knowledge", "domain-measurement-refit", ["observations", "evidence"],
+        ["changes", "observedEvidence", "receiverModified"])
+
+
+def measured_knowledge_evolution_declaration(derivative):
+    producers = {"K01": ["E01", "E02", "E03", "E06", "E08"], "K02": ["E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08"],
+        "K03": ["E01", "E02", "E03", "E04"], "K04": ["E01", "E02", "E03", "E04"],
+        "K05": ["E05", "E06"], "K06": ["E03", "E04"]}[derivative]
+    return {"operation": "knowledge.evolve.measured-domain", "observationRole": "retained-production-receipt",
+        "sourceProfiles": producers, "acceptsHistoricalEvidence": False,
+        "measurementKinds": MEASURED_EVOLUTION_ROLES[derivative],
+        "fieldDeclaration": {"measurementLearning": {"kind": "one measured domain kind", "units": "actual unit"},
+            "value": {"estimate": "operative native estimate", "measurements": "exact independently measured source rows"}}}
+
+
 def character_voice_contract():
     contract = ordinary_contract("character", "voice", ["performance"], ["vocalState"])
     contract["inputs"]["performance"].update(semantic_id="asterion:voice/performance", native_type="asterion:vocal-performance")
@@ -4031,6 +4072,11 @@ class KnowledgeProvider:
             assembly.program(confirmed, confirmed_knowledge_evolution_program(assembly.namespace),
                 confirmed_knowledge_evolution_contract(), dependencies=[profile_id])
             knowledge.setdefault("evolutionOperations", {})["confirmed-corrections"] = confirmed_knowledge_evolution_declaration()
+        measured = "knowledge.evolve.measured-domain"
+        if not assembly.has_operation(measured):
+            assembly.program(measured, measured_knowledge_evolution_program(self.derivative, profile_id),
+                measured_knowledge_evolution_contract(), dependencies=[profile_id])
+            knowledge.setdefault("evolutionOperations", {})["measured-domain"] = measured_knowledge_evolution_declaration(self.derivative)
 
 
     def construct(self, item, context, budget):

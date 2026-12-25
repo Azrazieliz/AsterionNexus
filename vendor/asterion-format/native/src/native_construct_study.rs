@@ -47,6 +47,11 @@ pub(super) fn originals(profile:Profile,prev:&Value,next:&Value,before:&[Value],
         }
     }
     if profile!=Profile::Knowledge(5)||prev["schema"]!="asterion.artist-contrast/1"{
+        if next["independentStudy"]==true&&matches!(profile,Profile::Knowledge(2..=4)){
+            let held=if profile==Profile::Knowledge(2){2}else{1};
+            return Ok(before.len()>=held&&after.len()>=before.len()&&
+                after.starts_with(&before[..before.len()-held])&&after.ends_with(&before[before.len()-held..]))
+        }
         return Ok(after.starts_with(before))
     }
     if prev["schema"]!=next["schema"]||before.len()<6||before.len()%2!=0||after.len()<before.len()||after.len()%2!=0{

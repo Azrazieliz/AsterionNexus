@@ -26,6 +26,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
     val c=activity.applicationContext
     val studies=NexusVisualKnowledge
     val restricted=permit!=null
+    val independent=producer.kind=="knowledge"
     val simpleTask=!restricted&&activity.intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
     var studyDetails by remember { mutableStateOf(false) }
     val showStudyDetails=!simpleTask||studyDetails
@@ -58,21 +59,49 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
     val reuse = links.mapNotNull { heads[it] }
     var result by remember{mutableStateOf<JSONObject?>(null)}
     var message by remember{mutableStateOf("")}
+    var queuedStudy by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<String?>(null)}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
-    val enabled=active==null&&picking==null
+    val enabled=active==null&&picking==null&&queuedStudy==null
     DisposableEffect(Unit){onDispose{active?.cancel()}}
     var catalogIssue by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
     var loaded by remember { mutableStateOf(restricted) }
+    LaunchedEffect(producer){
+        if(independent&&queuedStudy==null)queuedStudy=withContext(Dispatchers.IO){
+            NexusKnowledgeStudyQueue.active(c,producer.namespace)
+        }
+    }
+    LaunchedEffect(queuedStudy){
+        val id=queuedStudy?:return@LaunchedEffect
+        while(true){
+            val state=withContext(Dispatchers.IO){NexusKnowledgeStudyQueue.read(c,id)}?:break
+            message=state.optString("detail")
+            if(state.optString("state") in setOf("complete","comparison-retained","failed")){
+                if(state.optString("state")!="failed"){
+                    base=null;reload++
+                }
+                queuedStudy=null;break
+            }
+            delay(1000)
+        }
+    }
     LaunchedEffect(result, reload){
         if (restricted) return@LaunchedEffect
         try {
             val (items, omitted) = withContext(Dispatchers.IO) {
                 var incomplete = false
-                val saved = studies.list(c, unavailable = { incomplete = true })
+                val saved=if(independent)listOf(checkNotNull(NexusKnowledgeFiles.current(c,producer.namespace)))
+                    else studies.list(c, unavailable = { incomplete = true })
                 saved to incomplete
             }
             available = items
+            if(independent&&base==null&&items.size==1){
+                val row=items.single()
+                require(row.getString("profile")==type)
+                base=NexusStudyChoice.from(row);brief=row.optString("title")
+                artist=row.optString("artist")
+                fps=row.optInt("clockHz").takeIf{it>0}?.toString().orEmpty()
+            }
             catalogIssue = if (omitted) "Some retained revisions are unavailable. Check Results before continuing." else ""
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
@@ -159,11 +188,13 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
             else "Use opaque images you have permission to learn from. Originals stay on this phone.")
             if(type=="K03"||type=="K04")Text("Use six or more distinct, complete views to compare how colour changes with light. Two views stay separate for that comparison on later revisions.")
             if(restricted)Text("Reviewed File Creator · new Composition only. This edition was compared through a fixed Illustration edition, not other consumers. New work is not independently qualified.")
+            else if(independent)Text("This selected Knowledge file learns directly from its new evidence and retains its previous revision.")
             else if(showStudyDetails)TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             if (interrupted && active == null) {
                 Text("The last attempt was not confirmed. Check Results before repeating it. Nothing resumes automatically.")
                 OutlinedButton(enabled = enabled, onClick = {
-                    activity.startActivity(NexusExecutableResultsActivity.intent(activity, "E09", activity.intent.getStringExtra("project")))
+                    activity.startActivity(if(independent)NexusExecutableResultsActivity.knowledgeHistory(activity,activity.intent.getStringExtra("project"))
+                        else NexusExecutableResultsActivity.intent(activity,"E09",activity.intent.getStringExtra("project")))
                 }) { Text("Check retained results") }
             }
             if (result == null) lastStudy?.let { exact ->
@@ -211,11 +242,12 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                             brief = ""
                             fps = ""
                             artist = ""
+                            if(independent)reload++
                         }
                     }) { Text(if (staleBase) "Clear revision and dependency choices" else "Clear dependency choices") }
                 }
             }
-            for(row in available.filter{it.getString("profile")==type}){
+            for(row in available.filter{!independent&&it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
                     result=null
                     message=""
@@ -229,7 +261,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                     links=emptyList()
                 }){Text((if(prior===row)"Adding to " else "Improve ")+studies.label(row))}
             }
-            if(base==null&&type in setOf("K02","K04"))for(row in available.filter{
+            if(!independent&&base==null&&type in setOf("K02","K04"))for(row in available.filter{
                 it.getString("profile")=="K03"||(type=="K02"&&it.getString("profile")=="K04")
             }){
                 Row{
@@ -363,7 +395,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                 val inputProblem = NexusKnowledgeIntake.problem(type, brief, prior, uris.size, documents.size,
                     shapes.size, reuse.size, artist, fps.toIntOrNull() ?: 0)
                 if (inputProblem != null) Text(inputProblem, style = MaterialTheme.typography.bodySmall)
-                Button(enabled = enabled && currentChoices && !openingAreas && !checkRegions && inputProblem == null && (!restricted || type == "K03" && prior == null), onClick = {
+                Button(enabled = enabled && (!independent||prior!=null) && currentChoices && !openingAreas && !checkRegions && inputProblem == null && (!restricted || type == "K03" && prior == null), onClick = {
                     if (active != null || picking != null || openingAreas || checkRegions || !currentChoices ||
                         base != prior?.let { NexusStudyChoice.from(it) } ||
                         links != reuse.map { NexusStudyChoice.from(it) }) return@Button
@@ -387,8 +419,22 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                     interrupted=true
                     scope.launch{
                         try{
+                            if(independent&&previous!=null){
+                                val queued=withContext(Dispatchers.IO){
+                                    val persistent=(originals+writing+meshes).distinct().all{uri->
+                                        runCatching{NexusRetainedRead.retain(c,uri)}.isSuccess
+                                    }
+                                    if(persistent)NexusKnowledgeStudyQueue.enqueue(c,previous,purpose,originals,writing,meshes,clock,credit,project,signal)
+                                    else null
+                                }
+                                if(queued!=null){
+                                    queuedStudy=queued;uris=emptyList();documents=emptyList();shapes=emptyList();interrupted=false
+                                    message="New evidence retained. Learning can continue after this screen closes."
+                                    return@launch
+                                }
+                            }
                             val row=withContext(Dispatchers.IO){
-                                val route=NexusMeasuredProduction.current(c,producer,permit)
+                                val route=if(independent)null else NexusMeasuredProduction.current(c,producer,permit)
                                 studies.create(c,type,purpose,originals,previous,chosen,signal,clock,credit,writing,meshes,
                                     producer=producer,project=project,reviewed=route,motion=regions){step->
                                     scope.launch(Dispatchers.Main){if(active===signal&&!signal.isCanceled)message=step}
@@ -413,7 +459,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                         catch(problem:Exception){message=if(signal.isCanceled)"Cancelled" else problem.message?:"Construction incomplete"}
                         finally{active=null}
                     }
-                }){Text(if(simpleTask&&base==null)"Create Knowledge" else if(base==null)"Construct Knowledge" else "Construct next revision")}
+                }){Text(if(independent)"Learn from new evidence" else if(simpleTask&&base==null)"Create Knowledge" else if(base==null)"Construct Knowledge" else "Construct next revision")}
             }else{
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 TextButton(onClick={active?.cancel()}){Text("Cancel")}

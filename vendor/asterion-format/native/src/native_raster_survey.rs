@@ -11,8 +11,8 @@ fn index(q:&Value,key:&str,max:usize)->Result<usize>{
 impl NativeSession{
     pub(super) fn raster_survey(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||q["expected"]!=self.source.revision()||
-            !matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(8|9))){
-            return Err("E_PERMISSION: current signed E08 or E09 required".into())
+            !matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(8|9)|Profile::Knowledge(1..=4))){
+            return Err("E_PERMISSION: current signed visual Knowledge or analysis/creation receiver required".into())
         }
         let root=operative::field(q,"sha256")?;
         let _:Digest=root.parse()?;
