@@ -111,9 +111,9 @@ fn observe_signal(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std
                       pair:Option<(&Value,std::fs::File)>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
     let payload=&result["objects"][1]["payload"];
     let actual=target["signal"]=="exported-pcm/1";
-    let (shape,out,clip)=if actual{let (shape,out,clip,_)=delivered(result,rate,pair.is_some(),false,b,c)?;(shape,out,clip)}else{
+    let (shape,out,clip,channels)=if actual{delivered(result,rate,pair.is_some(),voice,b,c)?}else{
         let (shape,out)=tensor(&payload["audio"],3,observation_capacity(b,160)?)?;
-        (shape,out,0.)
+        let channels=shape[1];(shape,out,0.,channels)
     };
     let contrast=if let Some((annotations,foil))=pair{
         if !actual||!voice{return Err("E_SCOPE: vocal contrast needs real delivered PCM".into())}
@@ -128,6 +128,7 @@ fn observe_signal(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std
         }
         Ok(block)
     })?;
+    if voice&&actual&&channels==1{errors["actualChannels"]=json!(channels);}
     if let Some([miss,distance,ratio])=contrast{
         errors["contrastMiss"]=json!(miss);
         errors["contrastDistance"]=json!(distance);

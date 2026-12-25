@@ -403,6 +403,7 @@ pub(super) fn sequence(session:&NativeSession,q:&Value,mut wanted:File,mut other
         let mut break_index=0usize;
         let mut mismatches=0usize;
         let mut saturated=0usize;
+        let mut channel_count=0usize;
         for i in 0..2{
             b.check()?;
             let range=if i==0{0..split}else{split..truth.len()};
@@ -414,11 +415,12 @@ pub(super) fn sequence(session:&NativeSession,q:&Value,mut wanted:File,mut other
             let result=session.voice_phrase(&request,b,flag.clone())?;
             let n=index(&result["timeline"],"end")?;
             let actual_language=operative::field(&result,"language")?;
-            if result["revision"]!=q["expected"]||result["sampleRate"]!=rate||result["channels"]!=2||
-                n<128||n>samples||actual_language.trim().is_empty()||(i==1&&actual_language!=first_language){
-                return Err("E_SCOPE: complete same-language stereo phrases required".into())
+            let channels=index(&result,"channels")?;
+            if result["revision"]!=q["expected"]||result["sampleRate"]!=rate||!matches!(channels,1|2)||
+                n<128||n>samples||actual_language.trim().is_empty()||(i==1&&(actual_language!=first_language||channels!=channel_count)){
+                return Err("E_SCOPE: complete same-language phrases at the exact signed channel layout required".into())
             }
-            if i==0{first_language=actual_language.to_owned();finish=n;}
+            if i==0{first_language=actual_language.to_owned();finish=n;channel_count=channels;}
             let offset=if i==0{0}else{finish+gap};
             let spoken=array(&result["timeline"]["segments"],capacity)?;
             let reference=&truth[range];
@@ -430,25 +432,29 @@ pub(super) fn sequence(session:&NativeSession,q:&Value,mut wanted:File,mut other
                     "end":offset+index(segment,"end")?}));
             }
             if i==0{break_index=segments.len();}
-            let pcm=array(&result["pcm24"],2*n)?;
-            if pcm.len()!=2*n{return Err("E_INCOMPLETE: stereo Voice samples".into())}
+            let pcm=array(&result["pcm24"],channels*n)?;
+            if pcm.len()!=channels*n{return Err("E_INCOMPLETE: actual Voice samples".into())}
             b.charge((n+if i==1{gap}else{0})as u64*128,0)?;
-            codes.resize(2*offset,0);
+            codes.resize(channels*offset,0);
             for code in pcm{
                 let value=code.as_i64().filter(|v|(-8388608..8388608).contains(v)).ok_or("E_RANGE: signed Voice sample")?;
                 codes.push(value as i32);
             }
             saturated+=index(&result,"saturated")?;
         }
-        let frames=codes.len()/2;
+        if channel_count==0{return Err("E_INCOMPLETE: actual Voice channel layout".into())}
+        let frames=codes.len()/channel_count;
         let mut out=vec![0f64;frames*2];
         let mut digest=Sha256::new();
-        digest.update(controls::header(frames,rate as u32,2)?);
+        digest.update(controls::header(frames,rate as u32,channel_count)?);
         for (i,word) in codes.into_iter().enumerate(){
             if i%1024==0{b.charge(1024*32,0)?;}
             controls::append(&mut digest,word);
-            out[(i%2)*frames+i/2]=f64::from(word)/8388608.;
+            out[(i%channel_count)*frames+i/channel_count]=f64::from(word)/8388608.;
         }
+        // Observe actual mono delivery against the common comparison vector
+        // without ever emitting or hashing a manufactured stereo artifact.
+        if channel_count==1{let (first,second)=out.split_at_mut(frames);second.copy_from_slice(first);}
         let cut=index(plan,"positiveEnd")?;
         verify_silence(&mut wanted,cut,gap,b)?;
         verify_silence(&mut other,index(plan,"negativeEnd")?,gap,b)?;
@@ -456,7 +462,8 @@ pub(super) fn sequence(session:&NativeSession,q:&Value,mut wanted:File,mut other
         let [miss,distance,ratio]=measure(&out,frames,rate,target,&mut wanted,pair,other,Some((finish,gap)),b)?;
         let payload=json!({"timeline":{"end":frames,"segments":segments},"notes":notes});
         let mut errors=phone_pcm::phrases(&payload,target,rate,wanted,b,&out,
-            saturated as f64/((frames-gap)*2)as f64,break_index,finish,finish+gap)?;
+            saturated as f64/((frames-gap)*channel_count)as f64,break_index,finish,finish+gap)?;
+        if channel_count==1{errors["actualChannels"]=json!(channel_count);}
         errors["phoneSequenceErrors"]=json!(mismatches);
         errors["contrastMiss"]=json!(miss);
         errors["contrastDistance"]=json!(distance);

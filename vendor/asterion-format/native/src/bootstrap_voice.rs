@@ -195,6 +195,40 @@ fn heads(
     Ok(refs)
 }
 
+/// Recover the actual names of observed register classes. The compact and
+/// legacy performance labels use identical numeric class IDs; note names
+/// come only from the same signed articulation/score alignment. Do not invent
+/// names for the remaining classifier output slots.
+fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut docs=BTreeMap::new();
+    for raw in object(&src["ownedAssets"]["initialVoice"],"observations")?.values(){
+        let text=raw.as_str().ok_or("E_TYPE: exact Voice observation")?;
+        // Avoid parsing the large unrelated flow-coordinate record again.
+        if !["phonology","singing-score","singing-alignment","performance"].iter().any(|role|text.contains(&format!("\"component\":\"{role}\""))){continue}
+        let row=parse(text.as_bytes(),b)?;
+        if matches!(row["component"].as_str(),Some("phonology"|"singing-score"|"singing-alignment"|"performance")){
+            let role=nonempty(&row,"component")?.to_owned();if docs.insert(role,row).is_some(){return Err("E_INTEGRITY: duplicate Voice role".into())}
+        }
+    }
+    let read=|role:&str|docs.get(role).ok_or("E_EVIDENCE: missing selected Voice role");
+    let units=read("phonology")?["value"]["units"].as_array().ok_or("E_EVIDENCE: owned phones")?;
+    let notes=read("singing-score")?["value"]["notes"].as_array().ok_or("E_EVIDENCE: owned score")?;
+    let segments=read("singing-alignment")?["value"]["segments"].as_array().ok_or("E_EVIDENCE: observed sung alignment")?;
+    let performance=&read("performance")?["observations"];
+    let mut mapped=BTreeMap::<u64,BTreeSet<String>>::new();
+    let maximum=dimension(&src["ownedArchitecture"]["region_classes"])?;
+    for row in segments{
+        b.branch()?;let i=usize::try_from(row["phone_index"].as_u64().ok_or("E_EVIDENCE: phone index")?)?;
+        let Some(unit)=units.get(i)else{continue};
+        if performance["phones"][i]!=unit["phone"]{continue}
+        let Some(class)=performance["register"][i].as_u64().filter(|n|*n<maximum)else{continue};
+        let Some(note)=notes.iter().find(|note|note["id"]==row["note_id"])else{continue};
+        let Some(label)=note["register"].as_str().filter(|s|!s.trim().is_empty())else{continue};
+        mapped.entry(class).or_default().insert(label.to_owned());
+    }
+    Ok(json!(mapped.into_iter().filter_map(|(id,labels)|if labels.len()==1{Some(json!([id,labels.into_iter().next().unwrap()]))}else{None}).collect::<Vec<_>>()))
+}
+
 fn window(
     em: &mut Emitter<'_>,
     arch: &Value,
@@ -230,12 +264,33 @@ fn window(
     refs["rate"] = json!(rate);
     refs["hop"] = json!(dimension(&assets["acoustic_hop_samples"])?);
     refs["latent"] = arch["programs"]["waveform-flow"]["inputs"]["state"]["shape"].clone();
+    let register_map=b.with_memory_cap(b.limits.memory_bytes,|b|identity_registers(src,b))?;
+    let mut cooperation=Value::Null;
+    if register_map.as_array().is_some_and(|rows|!rows.is_empty()){
+        // Reuse the original Files Character/Artist native callback renderer.
+        // This is a separate actual signed vocal realization, not a timbre
+        // transfer or a receiver-specific guessed identity.
+        let mut identity=parse(include_bytes!("bootstrap_voice_identity.json"),b)?;
+        em.templates["signal.program"]=identity["signal.program"].take();
+        templates["window"]=identity["window"].take();
+        templates["productionContract"]=identity["productionContract"].take();
+        cooperation=identity["voiceCooperation"].take();
+        refs["registerMap"]=register_map;
+        refs["registerCount"]=spec["region_classes"].clone();
+        let name=format!("owned/{}/identity-waveguide",nonempty(profile,"id")?);
+        let mut wave=contract("e06",&name,&["sampleRate","samples","delaysSamples","frames","noise","state","nasalBranch"],
+            &["signal","sampleRate","clock","state","measurement"]);
+        wave["preconditions"].as_array_mut().ok_or("E_MODEL: physical vocal source contract")?.retain(|row|!matches!(row["value"]["path"].as_str(),Some("/state"|"/nasalBranch")));
+        refs["waveguide"]=json!(em.mechanism(&name,json!({"schema":"asterion.signal/1","operation":"waveguide","numericPolicy":"strict-reference-v1","solveTolerance":1e-12}),
+            "signal.program",wave,true,b)?);
+    }
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
     // The exact acquired production prefix also owns a deterministic
     // planning operation. It stops before random latent initialization,
     // the flow, decoder, PCM preparation and WAV encoding.
     let mut plan=program.clone();
+    if let Some(functions)=plan["functions"].as_object_mut(){functions.retain(|name,_|!name.starts_with("voice.character")&&name!="voice.bound-performance");}
     let bindings=plan["body"]["value"]["bindings"].as_array_mut().ok_or("E_MODEL: Voice planning bindings")?;
     let end=bindings.iter().position(|row|row["name"]=="timeline").ok_or("E_MODEL: Voice planning clock")?;
     bindings.truncate(end+1);
@@ -278,6 +333,7 @@ fn window(
     ] {
         closure.push(json!({"table":"mechanisms","id":refs[k]}));
     }
+    if !cooperation.is_null(){closure.push(json!({"table":"mechanisms","id":refs["waveguide"]}));}
     let mut observed_contract=contract("e06","observe/blind-voice-window",&["media","validFrames"],
         &["complete","candidates","sampleRate","validFrames","claimsIndependentAcceptance"]);
     observed_contract["outputs"]["candidates"]["semantic_id"]=json!("asterion:speech/acoustically-observed-window-hypotheses");
@@ -287,14 +343,20 @@ fn window(
     let roots=em.exports["observe/blind-voice-window"]["closureRoots"].as_array_mut().ok_or("E_MODEL: acquired Voice observation dependencies")?;
     for k in ["speech-context","speech-transcription"]{roots.push(json!({"table":"mechanisms","id":refs[k]}));}
     let vocal_events=events::recover(src,b)?;
-    let production=em.object("production","owned:production-interface",json!({
+    let mut production_card=json!({
         "title":"Voice","actions":{"produce":{"operation":"produce/voice","mode":"creative"}},
         "actionLabels":{"produce":"Render a vocal phrase"},"inputSlots":[],
         "parameterControls":[{"id":"instruction","label":"Words to voice","type":"text"}],
         "defaults":{"phones":[],"notes":[]},"phoneInventory":inventory,"phoneCapacity":cap,"vocalEvents":vocal_events,
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
-        "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."}),b)?;
+        "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    if !cooperation.is_null(){
+        production_card["cooperationSlots"]=json!([cooperation]);production_card["defaults"]["voiceIdentity"]=Value::Null;
+        production_card["inputDefaults"]=json!({"phones":[],"notes":[],"voiceIdentity":null,"visualKnowledge":[]});
+        production_card["description"]=json!("Direct Voice or the actual acquired Character/Artist vocal realization on the learned performance clock. Identity and expressive quality remain subject to independent listening.");
+    }
+    let production=em.object("production","owned:production-interface",production_card,b)?;
     em.object("catalog","owned:request-catalog",json!({
         "namespace":namespace,"records":{"objects":[{"id":production,"label":"Voice"}],
             "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,

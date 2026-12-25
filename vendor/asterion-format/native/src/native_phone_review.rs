@@ -44,9 +44,12 @@ fn edition_vector(q:&Value,side:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,
     if q.get("edition").is_none(){return Ok(BTreeMap::new())}
     let binding=&q["edition"][side];
     let pins:BTreeMap<String,String>=serde_json::from_value(binding["dependencies"].clone())?;
-    let resolver=pins.get("E07").ok_or("E_INCOMPLETE: embedded E07 checkpoint")?;
+    let profile=operative::field(q,"profile")?;
+    let resolver=match pins.get("E07"){Some(pin)=>pin.as_str(),None if profile=="E06"=>"",_=>return Err("E_INCOMPLETE: embedded E07 checkpoint".into())};
     let session=open(q,side,b)?;
-    session.phone_edition(operative::field(q,"profile")?,resolver,b)?;
+    // An empty resolver is allowed only for a physically reopened signed
+    // direct Voice edition with no interpreter export.
+    session.phone_edition(profile,resolver,b)?;
     let rules=binding["operators"].as_array().ok_or("E_INCOMPLETE: exact approved Knowledge")?;
     if q["profile"]=="E09"{
         if !rules.is_empty(){return Err("E_SCOPE: composition does not consume external study parents".into())}
@@ -111,8 +114,20 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     let sensor=modalities::instrument(operative::field(q,"profile")?,q.get("edition").is_some())?;
     let dependencies_before=edition_vector(q,"baseline",b)?;
     let dependencies_after=edition_vector(q,"candidate",b)?;
+    if sensor.profile=="E06"&&sensor.whole&&dependencies_before.contains_key("E07")!=dependencies_after.contains_key("E07"){
+        return Err("E_SCOPE: compare like-for-like direct Voice or interpreted editions".into())
+    }
     if sensor.whole&&rows.iter().any(|r|r["case"]["utterance"].as_str().is_none_or(|s|s.trim().is_empty())){
         return Err("E_SCOPE: an independent language request is required for every production case".into())
+    }
+    if sensor.whole&&sensor.profile=="E06"&&!dependencies_before.contains_key("E07"){
+        let mut controls=BTreeSet::new();
+        for row in rows{
+            let mut input=row["case"].clone();input.as_object_mut().ok_or("E_TYPE: direct vocal input")?.remove("utterance");
+            // Varying an unused language-request string must not turn a
+            // repeated direct studio control into an independent family.
+            if !controls.insert(operative::digest("phone-direct-voice-input/1",&input)?){return Err("E_EVIDENCE: duplicate direct vocal production controls".into())}
+        }
     }
 
     let spatial=sensor.whole&&sensor.profile=="E08"&&modalities::spatial_extension(rows);
@@ -386,21 +401,31 @@ fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut
         }
         let mut probe=modalities::probe(q,row,a,side,false,b)?;
         let mut interpreted=None;
+        let mut input_field="resolvedInput";
         if q.get("edition").is_some(){
             let binding=&q["edition"][dependencies(index,width(q))];
             if let Some(utterance)=row["case"]["utterance"].as_str(){
                 // Drop the resolver session before opening the producer.
                 // The exact approved case is compared outside both sessions.
-                let resolved={
-                    let interpreter=open(q,dependencies(index,width(q)),b)?;
-                    interpreter.phone_interpret(utterance,operative::field(q,"profile")?,
-                        operative::field(&binding["dependencies"],"E07")?,b,flag.clone())?
-                };
                 let mut expected=row["case"].clone();
                 expected.as_object_mut().ok_or("E_TYPE: expected instruction")?.remove("utterance");
-                if resolved!=expected{return Err("E_INTERPRETATION: output differs from approved input".into())}
-                interpreted=Some(operative::digest("phone-interpreted-input",&resolved)?);
-                probe["case"]=resolved;
+                if q["profile"]=="E06"&&binding["dependencies"].get("E07").is_none(){
+                    // The direct studio explicitly receives the reviewed
+                    // public controls, never the independent phoneme target.
+                    // Reopen the exact signed direct path on the crossed arm.
+                    let producer=open(q,side,b)?;producer.phone_edition("E06","",b)?;drop(producer);
+                    interpreted=Some(operative::digest("phone-direct-voice-input/1",&expected)?);
+                    input_field="directInput";probe["case"]=expected;
+                }else{
+                    let resolved={
+                        let interpreter=open(q,dependencies(index,width(q)),b)?;
+                        interpreter.phone_interpret(utterance,operative::field(q,"profile")?,
+                            operative::field(&binding["dependencies"],"E07")?,b,flag.clone())?
+                    };
+                    if resolved!=expected{return Err("E_INTERPRETATION: output differs from approved input".into())}
+                    interpreted=Some(operative::digest("phone-interpreted-input",&resolved)?);
+                    probe["case"]=resolved;
+                }
             }else if q["edition"]["baseline"]["dependencies"]["E07"]!=q["edition"]["candidate"]["dependencies"]["E07"]{
                 return Err("E_SCOPE: no crossed interpreter input".into())
             }
@@ -415,14 +440,14 @@ fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut
         b.with_memory_cap(cap,|b|{
             if q["profile"]=="E09"&&q.get("edition").is_some(){
                 let mut value=creator::observe(q,side,&probe["case"],row,a,id,index,b,flag,retained)?;
-                if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+                if let Some(digest)=interpreted{value[input_field]=json!(digest);}
                 return Ok(value)
             }
             let mut session=open(q,side,b)?;
             if q.get("edition").is_some()&&q["profile"]=="E08"{
                 let path=modalities::identification_original(a,&probe["original"],b)?;
                 let mut value=session.phone_identification(&probe,&path,b,flag)?;
-                if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+                if let Some(digest)=interpreted{value[input_field]=json!(digest);}
                 return Ok(value)
             }
             let mut canvas=None;
@@ -444,7 +469,7 @@ fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut
                 session.phone_directed_export(&probe,reference.ok_or("E_EVIDENCE: private animation reference")?,
                     modalities::scratch(a,id,index,3)?,b,flag)?
             }else{session.phone_observe(&probe,reference,canvas,b,flag)?};
-            if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+            if let Some(digest)=interpreted{value[input_field]=json!(digest);}
             Ok(value)
         })
     })();
@@ -512,9 +537,12 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
     if sensor.whole&&row["case"].get("utterance").is_some(){
         let mut expected=row["case"].clone();
         expected.as_object_mut().ok_or("E_TYPE: expected production arguments")?.remove("utterance");
-        let digest=operative::digest("phone-interpreted-input",&expected)?;
-        if observation["resolvedInput"]!=digest{return Err("E_INTEGRITY: missing matched interpretation".into())}
-        value.output_digests.insert("asterion.request.resolve".into(),digest);
+        let direct=contract.profile=="E06"&&!contract.dependencies_before.contains_key("E07")&&!contract.dependencies_after.contains_key("E07");
+        let (domain,field,role)=if direct{("phone-direct-voice-input/1","directInput","asterion.voice.direct-input")}
+            else{("phone-interpreted-input","resolvedInput","asterion.request.resolve")};
+        let digest=operative::digest(domain,&expected)?;
+        if observation[field]!=digest{return Err("E_INTEGRITY: missing matched production input".into())}
+        value.output_digests.insert(role.into(),digest);
     }
     if sensor.whole&&sensor.profile=="E09"{
         creator::verify(a,&allocation.id,index,observation,row,&record["dependencies"],b)?;

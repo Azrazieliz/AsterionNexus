@@ -797,6 +797,7 @@ impl Emitter<'_> {
         let _: operative::contracts::Contract = serde_json::from_value(contract.clone())?;
         let kind = match kernel {
             "native.program" => "owned:native-program",
+            "signal.program" => "owned:signal-program",
             "sequence.decode" => "owned:sequence-program",
             "tensor.program" | "tensor.acquire" | "tensor.flow" | "sequence.encode"
             | "media.encode" | "media.decode" => "owned:tensor-program",

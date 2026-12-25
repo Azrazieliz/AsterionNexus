@@ -175,6 +175,17 @@ internal object NexusIntegratedLearning {
      * Other paired Executables retain their existing Writing prerequisite;
      * general Voice interpretation still uses a real E07 if retained. */
     internal fun requiresWriting(profile:String)=profile !in setOf("E06","E07")
+    /** A direct E06 lineage stays direct after E07 becomes available. Preserve
+     * the existing interpreted route only for an actual paired predecessor. */
+    internal fun retainsWriting(profile:String,voice:JSONObject?):Boolean=when(profile){
+        "E07"->false
+        "E06"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directVoiceOnly")
+        else->true
+    }
+    internal fun writingFor(c:Context,profile:String):JSONObject?{
+        val prior=if(profile=="E06")NexusIntegratedExecutables.operationalJournal(c,"E06")else null
+        return if(retainsWriting(profile,prior))NexusIntegratedExecutables.operationalJournal(c,"E07")else null
+    }
 
     fun reconcile(c: Context, profile: String, signal: CancellationSignal,
                   allowance:NexusPhoneBudget.Edition?=null,
@@ -208,7 +219,7 @@ internal object NexusIntegratedLearning {
                     NexusImprovementCampaign.preparation(c,profile,learned,signal,allowCampaignBudget)else null
                 val limits=allowance?:proposed?.limits?:NexusPhoneBudget.Edition(MAX_SOURCE,MAX_CANDIDATE)
                 val basis=measured?:proposed?.basis
-                val resolver=if(profile=="E07")null else NexusIntegratedExecutables.operationalJournal(c,"E07")
+                val resolver=writingFor(c,profile)
                 basis?.checkSource(profile,digest,resolver?.getString("checkpointSha256"))
                 if(basis!=null)basis.checkParent(NexusIntegratedExecutables.preparationHead(c,profile)?.sha)
                 if(requiresWriting(profile)&&resolver==null){
@@ -336,7 +347,7 @@ internal object NexusIntegratedLearning {
                             history.put("directVoiceOnly",true)
                         }
                         if(basis!=null&&writing!=null)basis.checkSource(profile,digest,
-                            NexusIntegratedExecutables.operationalJournal(c,"E07")?.getString("checkpointSha256"))
+                            writingFor(c,profile)?.getString("checkpointSha256"))
                         val retained=NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha,image,history,prepared)
                         // The durable identity now owns the exact verified inode.
                         candidate.delete()

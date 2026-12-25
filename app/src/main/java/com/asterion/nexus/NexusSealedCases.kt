@@ -103,16 +103,26 @@ internal object NexusSealedCases {
         return digest
     }
 
+    /** Exact mono-to-dual comparison projection only; it is not an output
+     * recording and retains the original mono source digest independently. */
+    internal fun monoComparison(block:ByteArray,count:Int):ByteArray{
+        require(count in 2..block.size&&count%2==0)
+        return ByteArray(count*2).also{comparison->
+            for(i in 0 until count step 2){comparison[2*i]=block[i];comparison[2*i+1]=block[i+1];comparison[2*i+2]=block[i];comparison[2*i+3]=block[i+1]}
+        }
+    }
     // Parse RIFF in a single pass. The immutable data page holds only the
-    // stereo samples. Hash both the complete source and the actual sample
-    // stream so a change of container metadata cannot create independence.
+    // comparison samples. Voice mono originals are observed as two equal
+    // comparison channels, not a stereo recording. Hash the entire original
+    // and derived exact sample stream; container changes cannot create independence.
     private fun wave(c: Context, uri: Uri, rate: Int, signal: CancellationSignal,
-                     pause:LongRange?=null): Pair<String, JSONObject> {
+                     pause:LongRange?=null,allowMono:Boolean=false): Pair<String, JSONObject> {
         val dir = mediaDirectory(c)
         val tmp = File.createTempFile("sealed-", ".pending", dir)
         val source = MessageDigest.getInstance("SHA-256")
         val pcm = MessageDigest.getInstance("SHA-256")
         var frames = 0L
+        var channels=2
         try {
             FileOutputStream(tmp).use { out ->
                 val raw = requireNotNull(c.contentResolver.openInputStream(uri))
@@ -135,25 +145,31 @@ internal object NexusSealedCases {
                         left -= padded + 8
                         var remaining = size
                         if (key == "fmt ") {
-                            require(!format && size >= 16 && u16() == 1 && u16() == 2 && u32() == rate.toLong() &&
-                                u32() == 4L * rate && u16() == 4 && u16() == 16) { "Use stereo PCM16 WAV at $rate Hz" }
+                            require(!format && size >= 16 && u16() == 1)
+                            channels=u16()
+                            require((channels==2||allowMono&&channels==1)&&u32()==rate.toLong()&&
+                                u32()==2L*channels*rate&&u16()==2*channels&&u16()==16){"Use PCM16 WAV at the signed $rate Hz clock"}
                             format = true
                             remaining -= 16
                         }
                         if (key == "data") {
-                            require(format && frames == 0L && size >= 512 && size % 4 == 0L)
-                            require(NexusPhoneBudget.spendable(dir) >= size) { "Insufficient private space for sealed PCM" }
-                            frames = size / 4
+                            val stride=2L*channels
+                            require(format&&frames==0L&&size>=128*stride&&size%stride==0L)
+                            require(NexusPhoneBudget.spendable(dir)>=size*(2/channels)){"Insufficient private space for sealed PCM"}
+                            frames=size/stride
                         }
                         while (remaining > 0) {
                             signal.throwIfCanceled()
                             val n = minOf(block.size.toLong(), remaining).toInt()
                             input.readFully(block, 0, n)
                             if (key == "data") {
-                                if (remaining % (4*MIB) < block.size) require(NexusPhoneBudget.spendable(dir) >= remaining)
-                                NexusVoiceReview.checkPause(pause,size-remaining,block,n)
-                                pcm.update(block, 0, n)
-                                out.write(block, 0, n)
+                                if (remaining % (4*MIB) < block.size) require(NexusPhoneBudget.spendable(dir) >= remaining*(2/channels))
+                                val range=if(channels==1)pause?.let{it.first/2..it.last/2}else pause
+                                NexusVoiceReview.checkPause(range,size-remaining,block,n)
+                                if(channels==2){pcm.update(block,0,n);out.write(block,0,n)}else{
+                                    val comparison=monoComparison(block,n)
+                                    pcm.update(comparison);out.write(comparison)
+                                }
                             }
                             remaining -= n
                         }
@@ -173,6 +189,7 @@ internal object NexusSealedCases {
             require(hash(target, 4L * frames, signal) == digest)
             return p.hex(source.digest()) to JSONObject().put("shape", JSONArray(listOf(1L, 2L, frames)))
                 .put("sampleRate", rate).put("pcm", digest).put("signal","exported-pcm/1")
+                .apply{if(channels==1)put("originalChannels",1)}
         } finally { tmp.delete() }
     }
 
@@ -548,11 +565,11 @@ internal object NexusSealedCases {
                 } else {
                     val rate=if(profile=="E05")16000 else if(whole)checkNotNull(vocalRate).also{require(it in 8000..48000)}else 8000
                     val plan=if(profile=="E06"&&whole)row.getJSONObject("contrast").optJSONObject("phrasePlan")else null
-                    val (digest, samples) = wave(c,uri,rate,signal,NexusVoiceReview.pauseBytes(plan,"positive",rate))
+                    val (digest, samples) = wave(c,uri,rate,signal,NexusVoiceReview.pauseBytes(plan,"positive",rate),allowMono=profile=="E06"&&whole)
                     if(profile=="E06"&&whole){
                         val pair=row.getJSONObject("contrast")
                         val rival=checkNotNull(before)
-                        val (key,other)=wave(c,filesByName.getValue(rival),rate,signal,NexusVoiceReview.pauseBytes(plan,"negative",rate))
+                        val (key,other)=wave(c,filesByName.getValue(rival),rate,signal,NexusVoiceReview.pauseBytes(plan,"negative",rate),allowMono=true)
                         same(rival,key)
                         require(originalHashes.add(key)&&other.getString("pcm")!=samples.getString("pcm")){"Use distinct vocal recordings"}
                         NexusVoiceReview.checkSpan(pair,"positive",samples)

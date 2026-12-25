@@ -50,8 +50,10 @@ fn result(q:&Value,a:&Authority,allocation:&Allocation,contract:&Contract,row:&V
     }else{None};
     let observed=observe(q,a,&allocation.id,slot,row,side,b,flag,previous.as_ref())?;
     let revision=if side=="baseline"{&contract.baseline}else{&contract.candidate};
+    let direct=contract.profile=="E06"&&!contract.dependencies_before.contains_key("E07")&&!contract.dependencies_after.contains_key("E07");
+    let (field,role)=if direct{("directInput","asterion.voice.direct-input")}else{("resolvedInput","asterion.request.resolve")};
     if observed["revision"]!=revision.as_str()||observed["canonicalWrite"]!=false||observed["qualityAccepted"]!=false||
-        observed["resolvedInput"]!=baseline.output_digests.get("asterion.request.resolve").ok_or("E_INCOMPLETE: historical request")?.as_str(){
+        observed[field]!=baseline.output_digests.get(role).ok_or("E_INCOMPLETE: historical production input")?.as_str(){
         return Err("E_INTEGRITY: different revision, interpretation or side effects".into())
     }
     modalities::check_export(row,&observed)?;

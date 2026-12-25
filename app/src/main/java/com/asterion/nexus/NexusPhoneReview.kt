@@ -127,7 +127,11 @@ internal object NexusPhoneReview {
             insert(journal.getJSONArray("acquiredRoots"))
             val earlier=prior.getJSONArray("acquiredRoots")
             require(excluded.isNotEmpty()&&earlier.strings().all{it in excluded})
-            if(pin.profile!="E07"){
+            val direct=NexusJointActivation.directVoice(pin.profile,journal)
+            if(pin.profile=="E06")require(direct==NexusJointActivation.directVoice(pin.profile,prior)){
+                "Direct Voice and interpreted Voice require separate like-for-like evaluation."
+            }
+            if(pin.profile!="E07"&&!direct){
                 val resolver=journal.getString("resolverCheckpoint")
                 require(p.sha.matches(resolver)&&p.sha.matches(prior.getString("resolverCheckpoint"))&&
                     (resolver==prior.getString("resolverCheckpoint")||edition&&NexusJointActivation.changesAllowed(pin.profile))){

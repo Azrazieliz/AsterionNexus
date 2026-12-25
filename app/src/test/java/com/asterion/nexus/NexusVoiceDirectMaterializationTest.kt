@@ -15,4 +15,20 @@ class NexusVoiceDirectMaterializationTest{
         basis.checkSource("E06","checkpoint",null)
         assertThrows(IllegalArgumentException::class.java){basis.checkSource("E06","checkpoint","different")}
     }
+    @org.junit.Test fun directVoiceRemainsIndependentOfLaterWriting(){
+        val direct=org.json.JSONObject().put("directVoiceOnly",true)
+        val paired=org.json.JSONObject().put("resolverCheckpoint","a".repeat(64))
+        assertFalse(NexusIntegratedLearning.retainsWriting("E06",null))
+        assertFalse(NexusIntegratedLearning.retainsWriting("E06",direct))
+        assertTrue(NexusIntegratedLearning.retainsWriting("E06",paired))
+        assertTrue(NexusJointActivation.directVoice("E06",direct))
+        assertFalse(NexusJointActivation.directVoice("E06",paired))
+        assertFalse(NexusJointActivation.directVoice("E05",direct))
+        assertFalse(NexusJointActivation.directVoice("E06",direct.put("resolverCheckpoint","a".repeat(64))))
+    }
+    @Test fun monoComparisonIsAnExactSampleProjection(){
+        val input=byteArrayOf(1,2,3,4,99)
+        assertArrayEquals(byteArrayOf(1,2,1,2,3,4,3,4),NexusSealedCases.monoComparison(input,4))
+        assertThrows(IllegalArgumentException::class.java){NexusSealedCases.monoComparison(input,5)}
+    }
 }

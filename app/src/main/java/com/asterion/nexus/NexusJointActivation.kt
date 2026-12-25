@@ -28,7 +28,9 @@ internal object NexusJointActivation {
         if(selection?.optString("schema")!=CHANGED)return
         require(changesAllowed(profile))
         val roles=old.keys().asSequence().toSet()+next.keys().asSequence().toSet()
-        require(old.has("E07")&&next.has("E07"))
+        require(old.has("E07")==next.has("E07")&&(old.has("E07")||profile=="E06")){
+            "Compare two editions sharing the same direct Voice or interpreted operation."
+        }
         for(role in roles)if(role!="E07"){
             val absent=p.digest("asterion.knowledge.absent/1/"+role)
             for(vector in listOf(old,next)){
@@ -115,13 +117,17 @@ internal object NexusJointActivation {
         return vector
     }
 
+    /** Direct Voice owns its pronunciation and timing. A historical paired
+     * edition still needs the exact separately acquired Writing checkpoint. */
+    internal fun directVoice(profile:String,journal:JSONObject?):Boolean=profile=="E06"&&journal?.optBoolean("directVoiceOnly")==true&&
+        !journal.has("resolverCheckpoint")
     private fun expected(c:Context,profile:String,owner:JSONObject,pins:JSONObject?,signal:CancellationSignal):JSONObject{
         val vector=if(pins==null)JSONObject() else open(c,profile,pins,signal)
         if(profile=="E07"){
             // This interpreter is part of Writing itself; the preserved
             // signed package hash, not an external dependency, pins it.
             vector.put("E07",owner.getString("sha256").also{require(p.sha.matches(it))})
-        }else{
+        }else if(!directVoice(profile,store.learningEvidence(owner))){
             val checkpoint=store.learningEvidence(owner)?.optString("resolverCheckpoint").orEmpty()
             // Earlier image rows recorded only the signed resolver model
             // revision. It is an exact pin, not a license to use today's E07.
@@ -146,6 +152,7 @@ internal object NexusJointActivation {
         val selection=pair(spec)
         val left=expected(c,profile,old,selection?.getJSONObject("before"),signal)
         val right=expected(c,profile,next,selection?.getJSONObject("after"),signal)
+        if(profile=="E06")require(left.has("E07")==right.has("E07")){"Direct Voice and interpreted Voice require separate like-for-like evaluation."}
         if(creator){
             require(selection==null)
             val controls=NexusCreatorReview.control(c,spec,signal)
@@ -220,6 +227,7 @@ internal object NexusJointActivation {
         }
         val before=old.getJSONObject("dependencies")
         val after=next.getJSONObject("dependencies")
+        if(profile=="E06")require(before.has("E07")==after.has("E07")){"Direct Voice and interpreted Voice require separate like-for-like evaluation."}
         matched(profile,selection,before,after)
         if(p.same(before,after))require(p.same(old,next)){"Same pins produced different Knowledge operators"}
         return JSONObject().put("baseline",old).put("candidate",next).put("suite",p.digest(spec))
