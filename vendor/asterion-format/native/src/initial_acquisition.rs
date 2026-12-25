@@ -335,6 +335,7 @@ fn check_fields(row: &Value, maximum: u64, b: &mut Budget<'_>) -> Result<()> {
 // The application may narrow this policy in its signed proposal, never widen
 // it. This entry is a bounded component curriculum, not a bulk model import.
 fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
+    if refinement::raw_writing_component(request){refinement::admit_writing_component(request)?;}
     let limits = architecture_growth::limits(request,b);
     let mut enrollment = json!({"derivatives":[request["profile"]],"architectureLimits":limits,
         "policy":{"maximumStepsPerCall":64,"optimizer":{"kind":"adamw","beta1":0.9,

@@ -1,0 +1,56 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Owner-selected creative dimensions. Genre is not a quality grade or a
+ * methodology score. These inputs are retained with the actual manuscript. */
+internal object NexusWritingCreative {
+    enum class Kind(val wire:String,val title:String,val defaultSections:Int,val direction:String){
+        NOVEL("light-novel","Light novel",8,"Write literary prose with a coherent narrative, distinct character voices and scene development."),
+        LYRICS("lyrics","Lyrics",1,"Write original song lyrics with expressive language and coherent verse/chorus structure where appropriate; output words only."),
+        GAME("game-script","Game script / dialogue",4,"Write an actionable game scene script, with distinct speakers, dialogue, scene direction and narrative consequences.");
+        companion object { fun read(wire:String)=entries.single{it.wire==wire} }
+    }
+    val suggestedGenres=listOf("Fantasy","Adventure","Romance","Mystery","Comedy","Drama","Horror","Science fiction","Action","Slice of life","Tragedy","Thriller")
+    private val fields=listOf("profile","namespace","revision","sha256","bytes","manifestChunk")
+    fun source(row:JSONObject)=JSONObject().also{pin->fields.forEach{pin.put(it,row.get(it))};require(pin.getString("profile") in setOf("K01","K02","K03"))}
+    data class Source(val profile:String,val namespace:String,val revision:String,val sha:String,val bytes:Long,val manifest:String){
+        init{require(profile in setOf("K01","K02","K03")&&NexusCorpusProtocol.uuid.matches(namespace)&&
+            listOf(revision,sha,manifest).all{NexusCorpusProtocol.sha.matches(it)}&&bytes>0L)}
+        fun wire()=JSONObject().put("profile",profile).put("namespace",namespace).put("revision",revision).put("sha256",sha).put("bytes",bytes).put("manifestChunk",manifest)
+        companion object{fun read(row:JSONObject)=Source(row.getString("profile"),row.getString("namespace"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"),row.getString("manifestChunk"))}
+    }
+    data class Request(val kind:Kind,val genres:List<String>,val idea:String,val sections:Int,val sources:List<Source>){
+        init{
+            require(sections>0&&genres.all{it.isNotBlank()&&it==it.trim()}&&genres.map{it.lowercase(java.util.Locale.ROOT)}.distinct().size==genres.size)
+            require(idea.isNotBlank()||sources.isNotEmpty()){"Choose Knowledge or describe the work."}
+            require(sources.map{it.namespace}.distinct().size==sources.size)
+        }
+        fun wire()=JSONObject().put("schema","nexus.writing-creative/1").put("kind",kind.wire).put("genres",JSONArray(genres))
+            .put("idea",idea).put("sections",sections).put("sources",JSONArray(sources.map{it.wire()}))
+        fun brief()=buildString{
+            append(kind.direction)
+            if(genres.isNotEmpty())append("\nGenres: ").append(genres.joinToString(", "))
+            if(idea.isNotBlank())append("\nCreative intent: ").append(idea)
+        }
+        fun opening()=brief()+"\nBegin the actual work."
+        fun outlineBrief()=brief()+"\nPlan the work, with $sections ordered writing sections; output a concise direction for the opening section, not the finished prose or lyrics."
+        fun outlineDirection(number:Int)= "Plan section $number of $sections. Develop the preceding plan, retain established details, and give the next distinct section's direction only."+(if(number==sections)" Bring the planned work to an appropriate conclusion." else "")
+        companion object{fun read(row:JSONObject):Request{
+            require(row.getString("schema")=="nexus.writing-creative/1")
+            val genres=row.getJSONArray("genres");val sources=row.getJSONArray("sources")
+            return Request(Kind.read(row.getString("kind")),List(genres.length()){genres.getString(it)},row.getString("idea"),row.getInt("sections"),List(sources.length()){Source.read(sources.getJSONObject(it))})
+        }}
+    }
+    data class Outline(val literal:String,val operation:String,val captured:String,val digest:String,val complete:Boolean){
+        init{require(literal.isNotBlank()&&NexusCorpusProtocol.digest(literal)==digest&&listOf(operation,captured,digest).all{NexusCorpusProtocol.sha.matches(it)})}
+        fun wire()=JSONObject().put("literal",literal).put("operationDigest",operation).put("capturedSha256",captured).put("literalSha256",digest).put("complete",complete)
+        companion object{fun read(row:JSONObject)=Outline(row.getString("literal"),row.getString("operationDigest"),row.getString("capturedSha256"),row.getString("literalSha256"),row.getBoolean("complete"))}
+    }
+    fun genres(raw:String)=raw.split(',','\n').map(String::trim).filter(String::isNotEmpty).distinctBy{it.lowercase(java.util.Locale.ROOT)}
+    fun productionBrief(request:Request,outline:List<Outline>):String {
+        require(outline.size==request.sections||request.sections==1&&outline.isEmpty())
+        return request.opening()+(outline.firstOrNull()?.let{"\nOpening plan: ${it.literal}"}?:"")
+    }
+}

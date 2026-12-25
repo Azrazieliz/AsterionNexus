@@ -382,6 +382,43 @@ fn admit_voice_component_parent(source:&Value,request:&Value,proof:&Value,parent
     }
     admit_raw_voice_proof(source,proof)
 }
+// The raw Writing route uses the exact shared intent/sequence lowering,
+// never treats an unlabelled manuscript as a complete semantic lesson.
+pub(super) fn raw_writing_component(q:&Value)->bool{
+    let source=&q["proposal"]["architecture"]["source"];
+    q["profile"]=="E07"&&source["purpose"]=="private-component-study"&&source["task"]=="writing.library-continuation"&&source["preparation"]=="verified-original-ordered-utf8-continuation/1"
+}
+pub(super) fn admit_writing_component(q:&Value)->Result<()>{
+    let arch=&q["proposal"]["architecture"];let source=&arch["source"];let graph=&arch["programs"]["writing.library-continuation"];
+    if !raw_writing_component(q)||arch["programs"].as_object().map_or(0,|v|v.len())!=1||
+        format!("{:x}",Sha256::digest(serde_json::to_vec(graph)?))!="a34ea2d1373357e3c9aef2d99c8ec34e7f4404d1bc0aa852284edf9a29964cc5"||
+        q["proposal"]["acquisition"]["stages"]!=json!([{"entry":"writing.library-continuation","corpus":"writing.library-continuation","inputs":{"brief_tokens":"brief_tokens","tokens":"tokens"},"objectives":[{"class_axis":2,"ignore_index":-100,"kind":"cross_entropy","output":"logits","target":"targets","weight":1}],"weight":1}]){
+        return Err("E_MODEL: exact shared Writing continuation lowering".into());
+    }
+    let roots=q["authority"]["originals"].as_array().filter(|v|v.len()==1).ok_or("E_EVIDENCE: exact written work")?;
+    let samples=q["samples"].as_array().ok_or("E_EVIDENCE: actual written observations")?;
+    let windows=source["literalWindows"].as_array().filter(|v|!v.is_empty()&&v.len()==samples.len()).ok_or("E_EVIDENCE: ordered source spans")?;
+    let mut previous=None;
+    for (row,sample) in windows.iter().zip(samples){
+        let prefix=row["prefixStart"].as_u64().ok_or("E_EVIDENCE: prefix start")?;
+        let start=row["targetStart"].as_u64().ok_or("E_EVIDENCE: target start")?;
+        let end=row["targetEnd"].as_u64().ok_or("E_EVIDENCE: target end")?;
+        if row["originalSha256"]!=roots[0]||sample["evidence"]!=json!(roots)||prefix>=start||start>=end||start-prefix>1022||end-start>254||previous.is_some_and(|p|p!=start)||
+            ["projectionSha256","prefixSha256","targetSha256"].iter().any(|k|row[k].as_str().is_none_or(|v|v.len()!=64||!v.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))){
+            return Err("E_EVIDENCE: written source span changed or unordered".into());
+        }
+        previous=Some(end);
+    }
+    Ok(())
+}
+fn admit_writing_parent(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>)->Result<()>{
+    admit_writing_component(source)?;admit_writing_component(request)?;
+    if proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true||
+        request["proposal"]["architecture"]["source"]["componentWritingParent"]!=acoustic_parent_pin(source,parent){
+        return Err("E_INCOMPATIBLE: exact completed Writing component parent required".into());
+    }
+    Ok(())
+}
 pub(super) const VOICE_TRANSFER:&str="asterion.e06-acoustic-bootstrap-transfer/1";
 fn transfer_name(name:&str)->bool{
     name.starts_with("parameter/waveform.codec.")||matches!(name,"parameter/alignment_features.0.weight"|"parameter/alignment_features.0.bias"|"parameter/transcription_context.weight"|"parameter/transcription_context.bias")
@@ -488,6 +525,8 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     else if raw_voice_component(&source)||raw_voice_component(request){
         if !migration.is_null(){if migration["schema"]==ACOUSTIC_CODEC_WINDOW{check_acoustic_codec_window_record(&migration,request)?;}else{check_acoustic_window_record(&migration,request)?;}}
         admit_voice_component_parent(&source,request,&proof,parent)?;
+    }else if raw_writing_component(&source)||raw_writing_component(request){
+        admit_writing_parent(&source,request,&proof,parent)?;
     }else{
         bootstrap_component_admission::admit(&source,&proof,b)?;
     }
@@ -510,7 +549,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         Ok(restart)
     })?;
     let absent=!restart.is_empty();
-    if absent&&raw_voice_component(request){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
+    if absent&&(raw_voice_component(request)||raw_writing_component(request)){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
     if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
         return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
     }

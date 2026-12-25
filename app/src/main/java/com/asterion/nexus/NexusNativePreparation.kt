@@ -203,8 +203,14 @@ internal object NexusNativePreparation {
         review.observation?.takeIf{it.capture!=null&&it.mediaTypes.any{m->m.startsWith("audio/")||m in soundMimes}}?:return null
         return start(c,review,soundMimes,automaticSound=true)
     }
-    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false,automaticGeometry:Boolean=false,automaticAnimation:Boolean=false,automaticSound:Boolean=false):String{
+    internal val writingMimes=listOf("text/plain","text/markdown","application/epub+zip")
+    @Synchronized fun startWriting(c:Context,review:SourceReview):String?{
+        review.observation?.takeIf{it.capture!=null&&it.mediaTypes.any{m->m.startsWith("text/")||m in writingMimes||m=="application/*"}}?:return null
+        return start(c,review,writingMimes,automaticWriting=true)
+    }
+    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false,automaticGeometry:Boolean=false,automaticAnimation:Boolean=false,automaticSound:Boolean=false,automaticWriting:Boolean=false):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)
+        require(!automaticWriting||!automaticArtwork&&!automaticGeometry&&!automaticAnimation&&!automaticSound&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null&&mimes==writingMimes)
         if(automaticArtwork)require(NexusArtworkLearning.anyEnabled(c)&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null)
         require(!automaticSound||!automaticArtwork&&!automaticGeometry&&!automaticAnimation&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null&&mimes==soundMimes)
         require(!automaticAnimation||!automaticArtwork&&!automaticGeometry&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null&&mimes==animationMimes)
@@ -232,12 +238,13 @@ internal object NexusNativePreparation {
             }
             if(automaticAnimation&&!it.optBoolean("animationOriginalPreparation")){it.put("animationOriginalPreparation",true);write(c,it)}
             if(automaticSound&&!it.optBoolean("soundOriginalPreparation")){it.put("soundOriginalPreparation",true);write(c,it)}
+            if(automaticWriting&&!it.optBoolean("writingOriginalPreparation")){it.put("writingOriginalPreparation",true);write(c,it)}
             if(it.getString("state")!="prepared"&&!automaticArtwork)resume(c,id)
             return id
         }
         if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.key&&
             (!automaticArtwork||it.optInt("artworkRecipeRevision")==ARTWORK_RECIPE_REVISION)&&
-            (!(automaticGeometry||automaticAnimation||automaticSound)||it.getJSONArray("mimes").toString()==encoded)}){
+            (!(automaticGeometry||automaticAnimation||automaticSound||automaticWriting)||it.getJSONArray("mimes").toString()==encoded)}){
             "The retained inventory already has a native selection; recover that exact selection instead of repeating discovery"
         }
         requireReviewActive()
@@ -250,6 +257,7 @@ internal object NexusNativePreparation {
         if(automaticGeometry)job.put("geometryOriginalPreparation",true)
         if(automaticAnimation)job.put("animationOriginalPreparation",true)
         if(automaticSound)job.put("soundOriginalPreparation",true)
+        if(automaticWriting)job.put("writingOriginalPreparation",true)
         if(previous!=null){
             job.put("reviewedInventoryId",previous.id)
             previous.capture?.let{job.put("reviewedCatalogue",it.json())}

@@ -57,7 +57,7 @@ internal object NexusFirstUse {
     fun inputSummary(c: Context, profile: String, project: String, signal: CancellationSignal): String {
         var skipped = 0
         val count = when (profile) {
-            "E07" -> NexusSignedWritingTask.retained(c,project,signal) { skipped++ }.size
+            "E07" -> return "Choose genres and optional Character, Theme or applicable Methodology Knowledge. Writing can also work independently."
             "E08" -> NexusSignedIdentification.retained(c,project,signal)
                 .also { skipped = it.unavailable }.rows.size
             "E03" -> NexusKnowledgeFiles.entries(c,signal){skipped++}.count{row->
@@ -117,7 +117,7 @@ internal object NexusFirstUse {
         "E04"->"Choose an animation study"
         "E05"->"Learn Sound from recordings"
         "E06"->"Learn Voice from recordings"
-        "E07"->"Write or choose learning examples"
+        "E07"->"Train Writing from Library"
         "E08"->"Choose an image and mark observations"
         "E09"->"Learn File Creator"
         else->"Learn from approved originals"
@@ -131,7 +131,7 @@ internal object NexusFirstUse {
         "E04" -> Guide("Choose Knowledge, an authored plan or original illustrations. E04 constructs the moving sequence.", "Create animation")
         "E05" -> Guide("Train directly from audio originals in your Nexus Library. Open saved Sound editions for creation.", "Compose sound")
         "E06" -> Guide("Start with a signed Voice sheet and its matching speech and singing recordings.", "Produce a voice performance")
-        "E07" -> Guide("Four local text files for language, narrative, continuity and revision.", "Write or edit a passage")
+        "E07" -> Guide("Choose genres, optional Knowledge and a creative idea.", "Write light novels, lyrics or game scripts")
         "E08" -> Guide("Choose a picture and mark the observations you want to teach.", "Inspect an image")
         "E09" -> Guide("Choose a Knowledge type to see what it uses. Motion is one type, not a setup step for the others.", "Create Knowledge")
         else -> error("Unknown integrated intelligence")

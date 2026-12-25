@@ -26,9 +26,10 @@ internal object NexusWritingSequence {
         }
     }
     data class Plan(val brief:String,val directions:List<String>,val section:Int?,val correction:String,val through:Int?=null,
-                    val parent:Parent?=null,val earlier:List<Int> = emptyList()){
+                    val parent:Parent?=null,val earlier:List<Int> = emptyList(),
+                    val creative:NexusWritingCreative.Request?=null,val outline:List<NexusWritingCreative.Outline> = emptyList()){
         fun body(allowSingle:Boolean=false):JSONObject{
-            require(brief.isNotBlank()&&(allowSingle||directions.isNotEmpty())&&directions.none{it.isBlank()}){"Add a brief and at least one continuation"}
+            require(brief.isNotBlank()&&(allowSingle||creative!=null||directions.isNotEmpty())&&directions.none{it.isBlank()}){"Add a brief and at least one continuation"}
             require(if(section==null)correction.isBlank() else section in 1..directions.size+1&&correction.isNotBlank()){
                 "Provide a valid section number and its correction together"
             }
@@ -38,17 +39,24 @@ internal object NexusWritingSequence {
             require(earlier==earlier.distinct().sorted()&&earlier.all{it in 2 until directions.size}){
                 "Choose distinct middle-section numbers before the final two sections."
             }
+            creative?.let{request->
+                require(request.sections==directions.size+1&&brief==NexusWritingCreative.productionBrief(request,outline)&&
+                    directions==outline.drop(1).map{it.literal})
+            }?:require(outline.isEmpty())
             return JSONObject().put("brief",brief).put("directions",JSONArray(directions))
                 .put("section",section).put("correction",correction)
                 .apply{if(through!=null)put("carryThrough",through);if(parent!=null)put("parentResult",parent.json())
-                    if(earlier.isNotEmpty())put("earlierContinuity",JSONArray(earlier))}
+                    if(earlier.isNotEmpty())put("earlierContinuity",JSONArray(earlier))
+                    creative?.let{put("creative",it.wire());put("outline",JSONArray(outline.map{row->row.wire()}))}}
         }
     }
     /** The caller already verified the retained parent and its selected
      * passage. Form controls cannot redirect this exact edit or propagate it. */
     class ExactPassage(val parent:Parent,private val previous:Plan,val section:Int){
         init{require(section in 1..previous.directions.size+1)}
-        fun revision(correction:String)=previous.copy(section=section,correction=correction,through=null,parent=parent)
+        fun revision(correction:String,carry:Boolean=false)=previous.copy(section=section,correction=correction,
+            through=if(carry&&previous.creative!=null&&section<previous.directions.size+1)previous.directions.size+1 else null,parent=parent)
+        val canCarry get()=previous.creative!=null&&section<previous.directions.size+1
         fun approvedRevision(correction:String)=revision(correction).copy(earlier=emptyList())
     }
     private fun location(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):File{
@@ -99,7 +107,9 @@ internal object NexusWritingSequence {
             if(latest.has("section"))latest.getInt("section")else null,latest.getString("correction"),
             if(latest.has("carryThrough"))latest.getInt("carryThrough")else null,
             latest.optJSONObject("parentResult")?.let{Parent.read(it)},
-            latest.optJSONArray("earlierContinuity")?.let{rows->List(rows.length()){rows.get(it) as Int}}?:emptyList())
+            latest.optJSONArray("earlierContinuity")?.let{rows->List(rows.length()){rows.get(it) as Int}}?:emptyList(),
+            latest.optJSONObject("creative")?.let{NexusWritingCreative.Request.read(it)},
+            latest.optJSONArray("outline")?.let{rows->List(rows.length()){NexusWritingCreative.Outline.read(rows.getJSONObject(it))}}?:emptyList())
             .also{it.body(allowSingle=latest.optJSONObject("signedTask")?.get("schema")=="nexus.retained-signed-task/1")}
     }
     /** Downstream readers must consume the effective literal, not treat
@@ -168,14 +178,14 @@ internal object NexusWritingSequence {
 
     private fun openParent(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,ref:Parent,plan:Plan,
                            closure:JSONArray,signal:CancellationSignal,signed:Boolean=false):Prior{
-        require((signed||project.isNotBlank())&&plan.section!=null)
+        require((signed||project.isNotBlank()||plan.creative!=null)&&plan.section!=null)
         val (file,saved,native,planIndex)=retainedParent(c,pin,project,ref)
         require(p.canonical(native.getJSONArray("knowledge"))==p.canonical(closure)){
             "Use the original general edition and its exact approved Knowledge."
         }
         val index=planIndex.getJSONArray("sections")
         val before=this.plan(c,pin,project,planIndex.getString("plan"))
-        require(before.brief==plan.brief&&before.directions==plan.directions&&index.length()==plan.directions.size+1){
+        require(before.brief==plan.brief&&before.directions==plan.directions&&before.creative==plan.creative&&before.outline==plan.outline&&index.length()==plan.directions.size+1){
             "Keep the earlier brief and ordered sections when revising an exact retained document."
         }
         NexusIntegratedResults.verify(file,saved,signal)
@@ -258,8 +268,11 @@ internal object NexusWritingSequence {
             }
         }
         val base=location(c,pin,project)
-        val selected=store.productionKnowledge(c,pin)
-        val knowledge=if(selected!=null&&selected.length()>0)NexusJointActivation.production(c,pin,selected,signal) else JSONArray()
+        val selected=if(plan.creative==null)store.productionKnowledge(c,pin) else null
+        val knowledge=if(plan.creative!=null){
+            require(route==null)
+            NexusVisualKnowledge.production(c,"E07",NexusWritingCreativePlanning.rows(c,plan.creative,project,plan.parent==null),signal)
+        }else if(selected!=null&&selected.length()>0)NexusJointActivation.production(c,pin,selected,signal) else JSONArray()
         val closure=JSONArray()
         for(i in 0 until knowledge.length()){
             val source=knowledge.getJSONObject(i)
@@ -287,7 +300,8 @@ internal object NexusWritingSequence {
             signal.throwIfCanceled()
             route?.check(c)
             signed?.check?.invoke()
-            require(p.same(store.productionKnowledge(c,pin)?:JSONObject(),selected?:JSONObject())){
+            if(plan.creative!=null)NexusWritingCreativePlanning.rows(c,plan.creative,project,plan.parent==null)
+            else require(p.same(store.productionKnowledge(c,pin)?:JSONObject(),selected?:JSONObject())){
                 "The signed writing dependencies changed. Reopen the workspace."
             }
         }
@@ -299,13 +313,18 @@ internal object NexusWritingSequence {
         require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
         fun assemblyFile(digest:String)=AtomicFile(File(base,"$digest.assembly"))
         fun savedMessage(result:JSONObject)="Saved "+result.getJSONArray("sections").length()+" sections in Writing results."+
-            if(result.getBoolean("complete"))" The wording still needs your review." else " This draft came from an incomplete search."
+            if(result.optInt("unresolvedContinuity",0)>0)" ${result.getInt("unresolvedContinuity")} downstream passages need continuity review; their original wording was retained."
+            else if(result.getBoolean("complete"))" The wording still needs your review." else " This draft came from an incomplete search."
         val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
             .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
             .put("qualityAccepted",false).put("canonicalWrite",false)
-            .apply{if(provenance!=null)put("signedTask",provenance)}
+            .apply{if(provenance!=null)put("signedTask",provenance);plan.creative?.let{put("creative",it.wire());put("outline",JSONArray(plan.outline.map{row->row.wire()}))}}
         fun saved(result:JSONObject){
             if(signed!=null)signed.saved(NexusIntegratedResults.savedSignedWriting(c,pin,result,signal))
+            else if(plan.creative!=null){
+                val resultId=java.util.UUID.nameUUIDFromBytes(p.utf8("E07/"+pin.sha+"/"+result.getString("plan"))).toString()
+                NexusWritingLibrary.enqueue(c,resultId)
+            }
         }
         route?.mark(receipt)
         plan.parent?.let{receipt.put("parentResult",it.sha)}
@@ -472,14 +491,30 @@ internal object NexusWritingSequence {
                         progress("Rechecking continuity in section $number of ${original.length()}")
                         val before=original.getJSONObject(number-1)
                         val direction=NexusWritingConsequences.direction(plan.correction,plan.directions[number-2])
-                        val changed=render("revise-context",number-1,direction,literal(opening),literal(previous),
+                        // Compare the actual old and revised premises against
+                        // the identical downstream statement via E07's acquired
+                        // entailment head. If its context is too small or it
+                        // cannot establish a relationship, retain exact bytes.
+                        val impact=if(plan.creative==null)null else {
+                            fun predict(premise:String,preceding:String):NexusWritingImpact.Prediction?{
+                                current()
+                                return try{
+                                    val q=JSONObject().put("method","nativeRoutedEntailment").put("expected",pin.revision)
+                                        .put("case",JSONObject().put("brief",premise).put("argument",preceding).put("statement",literal(before)))
+                                    NexusWritingImpact.Prediction.fromNative(JSONObject(native.request(q.toString())),pin.revision)
+                                }catch(e:Exception){signal.throwIfCanceled();if(e.message.orEmpty().contains("E_CAPACITY")||e.message.orEmpty().contains("E_BUDGET"))null else throw e}
+                            }
+                            NexusWritingImpact.evidence(predict(literal(draft),literal(original.getJSONObject(number-2))),predict(literal(revision),literal(previous)))
+                        }
+                        val changed=if(impact!=null&&impact.getString("decision")!="affected")before else render("revise-context",number-1,direction,literal(opening),literal(previous),
                             literal(before),literal(revision),
                             earlier(number-1){effective[it]?:original.getJSONObject(it-1)})
                         effective[number]=changed
                         changes.put(JSONObject().put("section",number).put("result",changed)
                             .put("originalSha256",before.getString("literalSha256"))
                             .put("changeSha256",revision.getString("literalSha256"))
-                            .put("priorEffectiveSha256",previous.getString("literalSha256")))
+                            .put("priorEffectiveSha256",previous.getString("literalSha256"))
+                            .apply{if(impact!=null)put("impact",impact)})
                         previous=changed
                     }
                     receipt.put("propagatedSections",changes)
@@ -490,7 +525,9 @@ internal object NexusWritingSequence {
         current()
         receipt.put("sections",original)
         val effective=effectiveSections(receipt)
-        val complete=effective.all{it.getBoolean("complete")}
+        val unresolved=receipt.optJSONArray("propagatedSections")?.let{rows->(0 until rows.length()).count{rows.getJSONObject(it).optJSONObject("impact")?.optString("decision")=="unresolved"}}?:0
+        if(plan.creative!=null&&plan.through!=null)receipt.put("unresolvedContinuity",unresolved)
+        val complete=effective.all{it.getBoolean("complete")}&&plan.outline.all{it.complete}&&unresolved==0
         receipt.put("complete",complete)
         val message=savedMessage(receipt)
         val assemblyKey=NexusWritingRetainedCapture.basis(receipt)

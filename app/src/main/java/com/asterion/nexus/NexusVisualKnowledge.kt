@@ -377,7 +377,7 @@ internal object NexusVisualKnowledge {
     // Walk exact revisions, never the latest head. Reopen sequentially to
     // avoid retaining nested readers or sharing cancellation listeners.
     fun resolve(c:Context,selected:List<JSONObject>,signal:CancellationSignal,wires:MutableMap<String,String>?=null,
-                motionStack:Boolean=false):JSONArray{
+                motionStack:Boolean=false,writingStack:Boolean=false):JSONArray{
         val motions=sortedMapOf<String,JSONObject>()
         val path=mutableSetOf<String>()
         val seen=mutableMapOf<String,JSONObject>()
@@ -414,11 +414,12 @@ internal object NexusVisualKnowledge {
                 // role. They retain independent hashes in the output closure.
                 require(path.isEmpty()&&parents.length()==0){"Motion must be an independent screen study"}
                 motions[pin.namespace]=current.rule
-            }else require(byRole.put(pin.profile,current.rule)==null){"Choose one revision per visual role, including embedded dependencies"}
+            }else if(!writingStack)require(byRole.put(pin.profile,current.rule)==null){"Choose one revision per visual role, including embedded dependencies"}
             seen[pin.namespace]=current.rule
             return current.rule
         }
         selected.forEach{visit(it)}
+        if(writingStack)return JSONArray(seen.values.toList())
         return JSONArray(roles.keys.flatMap{role->
             if(motionStack&&role=="K06")motions.values.toList() else listOfNotNull(byRole[role])
         })
@@ -651,7 +652,7 @@ internal object NexusVisualKnowledge {
         if(consumer=="E08")return comparison(c,selected,signal)
         if(consumer=="E07"){
             val wires=mutableMapOf<String,String>()
-            val all=resolve(c,selected,signal,wires)
+            val all=resolve(c,selected,signal,wires,writingStack=true)
             val rules=JSONArray()
             for(i in 0 until all.length()){
                 val row=all.getJSONObject(i)

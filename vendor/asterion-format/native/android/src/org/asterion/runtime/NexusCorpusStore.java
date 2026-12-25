@@ -167,6 +167,8 @@ public final class NexusCorpusStore implements Closeable {
         if("geometry-curriculum".equals(kind)||"geometry-role".equals(kind))return true;
         if("sound-curriculum".equals(kind)){String mime=asset.optString("mime",asset.optString("originalMime",""));
             return mime.startsWith("audio/")||mime.equals("application/ogg")||mime.equals("application/x-flac");}
+        if("writing-curriculum".equals(kind)){String mime=asset.optString("mime",asset.optString("originalMime",""));
+            return mime.equals("text/plain")||mime.equals("text/markdown")||mime.equals("application/epub+zip");}
         if("animation-curriculum".equals(kind)){String mime=asset.optString("mime",asset.optString("originalMime",""));
             return mime.startsWith("video/")||mime.equals("image/gif")||mime.equals("image/apng");}
         JSONObject metadata=asset.optJSONObject("metadata");

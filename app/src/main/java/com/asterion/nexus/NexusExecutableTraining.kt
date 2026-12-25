@@ -36,6 +36,10 @@ internal object NexusExecutableTraining {
 @Composable
 internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:String="",project:String="",onClose:()->Unit){
     if(!NexusExecutableTraining.supports(profile))return
+    if(profile=="E07"){
+        NexusWritingTrainAction(host,account,onClose)
+        return
+    }
     if(profile=="E06"){
         NexusVoiceTrainAction(host,account,onClose)
         return

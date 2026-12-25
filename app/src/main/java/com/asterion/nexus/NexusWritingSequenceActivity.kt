@@ -22,7 +22,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         private const val SECTION="nexus.local.writing.section"
 
         internal fun revise(c:Context,item:NexusIntegratedResults.Saved,section:Int,signal:CancellationSignal):Intent{
-            val project=checkNotNull(item.project)
+            val project=item.project.orEmpty()
             val pin=NexusControlAssetWork.general(c,"E07")
             checkRevision(c,item,pin,section,signal)
             return Intent(c,NexusWritingSequenceActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
@@ -33,7 +33,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         private fun checkRevision(c:Context,item:NexusIntegratedResults.Saved,pin:NexusPrivateReviewSource.Binding,
                                   section:Int,signal:CancellationSignal):String{
             require(pin.sha==item.producer&&pin.revision==item.revision&&pin.namespace==item.namespace)
-            val selected=NexusCreativeMedia.examine(c,item,checkNotNull(item.project),signal).detail.getJSONObject("writing")
+            val selected=NexusCreativeMedia.examine(c,item,item.project.orEmpty(),signal).detail.getJSONObject("writing")
             require(section in 1..selected.getJSONArray("sections").length())
             return selected.getString("plan")
         }
@@ -48,9 +48,10 @@ class NexusWritingSequenceActivity:ComponentActivity(){
             finish();return
         }
         setContent{NexusSkin{
-            if(ordinary)NexusSignedWritingView(this@NexusWritingSequenceActivity,pin,project){
-                startActivity(Intent(this@NexusWritingSequenceActivity,NexusWritingSequenceActivity::class.java)
-                    .setData(NexusPrivateReviewSource.uri(this@NexusWritingSequenceActivity,pin)).putExtra("project",project))
+            if(ordinary){
+                var signed by remember{mutableStateOf(false)}
+                if(signed)NexusSignedWritingView(this@NexusWritingSequenceActivity,pin,project){signed=false}
+                else NexusWritingStudio(this@NexusWritingSequenceActivity,pin,project){signed=true}
             }else ComposeDocument(pin,project)
         }}
     }
@@ -68,6 +69,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         var earlier by remember{mutableStateOf("")}
         var parent by remember{mutableStateOf<NexusWritingSequence.Parent?>(null)}
         var exactPassage by remember{mutableStateOf<NexusWritingSequence.ExactPassage?>(null)}
+        var propagateCreative by remember{mutableStateOf(false)}
         val selectedSection=exactPassage?.section
         var allowCarry by remember{mutableStateOf(false)}
         var allowRecall by remember{mutableStateOf(false)}
@@ -126,7 +128,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                     val digest=runInterruptible(Dispatchers.IO){
                         val stub=NexusIntegratedResults.Saved(ref.id,"E07","","text/plain",ref.file,ref.bytes,ref.sha,0L)
                         val item=NexusIntegratedResults.resolve(applicationContext,NexusIntegratedResults.uri(applicationContext,stub)).first
-                        require(NexusWritingSequence.Parent.from(item)==ref&&item.project==project&&item.producer==pin.sha)
+                        require(NexusWritingSequence.Parent.from(item)==ref&&item.project.orEmpty()==project&&item.producer==pin.sha)
                         require(NexusControlAssetWork.general(applicationContext,"E07")==pin)
                         checkRevision(applicationContext,item,pin,target,checking)
                     }
@@ -183,11 +185,14 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 if(showDetails) {
                     HorizontalDivider()
                     Text("Revise a section",style=MaterialTheme.typography.titleMedium)
-                    Text(if(selectedSection!=null)"Only section $selectedSection will change in the new draft. All other passages stay byte-for-byte."
+                    Text(if(selectedSection!=null)if(propagateCreative)"Revise section $selectedSection and check later passages against the change. Unresolved passages remain intact." else "Only section $selectedSection will change in the new draft. All other passages stay byte-for-byte."
                         else "The whole chosen section must fit. Other sections stay byte-for-byte unless you select a later revision. Clear the revision fields to save the first draft.")
                     OutlinedTextField(revise,{if(it.all(Char::isDigit)){revise=it;if(it.isBlank()){through="";carryToEnd=false}}},
                         enabled=idle&&!recall&&selectedSection==null,label={Text("Section number")},singleLine=true)
                     OutlinedTextField(correction,{correction=it},enabled=idle&&!recall,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
+                    if(exactPassage?.canCarry==true){
+                        Row{Checkbox(checked=propagateCreative,onCheckedChange={propagateCreative=it},enabled=idle);Text("Check downstream consequences; preserve unaffected passages.")}
+                    }
                     if(permit==null&&selectedSection==null){
                         OutlinedTextField(through,{if(it.all(Char::isDigit))through=it},enabled=idle&&revise.isNotBlank(),
                             label={Text("Carry into later sections through (optional)")},singleLine=true)
@@ -201,9 +206,9 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
-                else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank()&&(permit!=null||validEarlier)&&(!recall||continuations>=3)&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
+                else Button(enabled=idle&&brief.isNotBlank()&&(sections.isNotBlank()||exactPassage!=null)&&(permit!=null||validEarlier)&&(!recall||continuations>=3)&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
                     val signal=CancellationSignal()
-                    val plan=exactPassage?.revision(correction.trim())?:
+                    val plan=exactPassage?.revision(correction.trim(),propagateCreative)?:
                         NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
                             if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim(),
                             if(permit!=null&&allowCarry&&carryToEnd)sections.lineSequence().count{it.isNotBlank()}+1

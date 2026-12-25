@@ -116,6 +116,7 @@ class AsterionApplication:Application() {
                 runCatching{com.asterion.nexus.NexusIntegratedResults.recover(applicationContext)}
                     .onFailure{Log.w("NexusExecutables","Generated content recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusSoundLibrary.recover(applicationContext)}
+                runCatching{com.asterion.nexus.NexusWritingLibrary.recover(applicationContext)}
                     .onFailure{Log.w("NexusExecutables","Sound Library delivery recovery deferred",it)}
                 for(profile in com.asterion.nexus.NexusIntegratedExecutables.profiles){
                     runCatching{com.asterion.nexus.NexusIntegratedExecutables.reconcile(applicationContext,profile,

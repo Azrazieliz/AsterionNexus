@@ -1,0 +1,90 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.asterion.runtime.NexusCorpusClient
+import org.asterion.runtime.NexusCorpusStore
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+
+/** Same original catalogue and work-group separation as the other Executables.
+ * All actual sequential target windows are learned cumulatively; resuming an
+ * existing work never substitutes another book or resets the optimizer. */
+internal object NexusWritingCloudTraining {
+    private val p=NexusCorpusProtocol
+    fun advance(c:Context,scope:NexusCorpusConsent.Scope,signal:CancellationSignal,active:()->Unit):NexusWritingTraining.Status{
+        active();val account=scope.account
+        val consent=NexusArtworkTrainingSetup.writingConsent(c,account)?:return NexusWritingTraining.Status("Start Train to authorize private Writing learning.")
+        val review=NexusNativePreparation.review(c,scope)
+        val observed=review.observation?:return NexusWritingTraining.Status("Waiting for the retained Library catalogue…",true)
+        val prior=NexusNativePreparation.records(c).firstOrNull{row->row.optBoolean("writingOriginalPreparation")&&!row.has("artworkPartitionRole")&&
+            row.optString("collection")==scope.id&&row.optString("inventoryKey")==observed.key&&row.optString("state") in setOf("queued","running","prepared","paused","blocked")}
+        if(prior==null){val id=NexusNativePreparation.startWriting(c,review);return NexusWritingTraining.Status(if(id==null)"No written originals in the retained catalogue." else "Verifying Library books and text originals…",id!=null)}
+        if(prior.getString("state")!="prepared")return when(prior.getString("state")){
+            "blocked"->NexusWritingTraining.Status(prior.optString("error","Written original preparation blocked."))
+            "paused"->NexusWritingTraining.Status("Library preparation paused. Resume Train.")
+            else->NexusWritingTraining.Status("Verifying Library books and text originals…",true)
+        }
+        val batch=NexusArtworkPartitions.writingBatch(c,prior,account,signal)
+        if(batch.plan==null)return NexusWritingTraining.Status(batch.message,true)
+        if(batch.exhausted)return NexusWritingTraining.Status("All current grouped construction books and written originals are learned by the native language component. Full planning, revision and literary qualification remain separate.")
+        val row=batch.entries.single();val asset=row.getString("assetId");val sha=row.getString("sha256");val extent=row.getLong("bytes");val mime=row.getString("mime")
+        val full=prior.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
+        fun live(){signal.throwIfCanceled();active();require(NexusNativePreparation.review(c,scope)==review&&p.same(checkNotNull(NexusArtworkTrainingSetup.writingConsent(c,account)),consent)){"The approved Writing Library changed."};NexusNativePreparation.requireLiveConnection(c,prior,true)}
+        fun boundary(){
+            live();NexusVisualLessonVault.enforceBoundaries(c,setOf(sha),emptySet(),signal);NexusCreatorPersonalVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
+            NexusCorpusClient.embedded(c).use{client->val actual=client.inventoryMetadata(inventory,asset,row.getString("sourceRevision"),false)
+                require(actual.getString("assetId")==asset&&actual.getString("sourceRevision")==row.getString("sourceRevision")&&actual.getLong("originalBytes")==extent)}
+            live()
+        }
+        return NexusIntegratedExecutables.learningLease(c,"E07"){
+            NexusPhoneBudget.exclusive(c,signal){
+                boundary()
+                val projection=NexusWritingOriginal.prepare(c,sha,extent,mime,signal){file->
+                    NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+                        store.requireObservedAdmission(client,inventory,snapshot)
+                        val verified=store.reconcileObservedOriginal(inventory,asset,snapshot)
+                        require(verified.getJSONObject("verification").getString("originalSha256")==sha&&verified.getJSONObject("observed").getString("sourceRevision")==row.getString("sourceRevision"))
+                        client.inventoryOriginal(inventory,asset,row.getString("sourceRevision"),signal).use{original->
+                            var received=0L;val block=ByteArray(131072)
+                            file.outputStream().use{out->while(true){signal.throwIfCanceled();live();val n=original.readNext(block,0,block.size)
+                                if(n<0)break;require(n>0&&n<=extent-received);out.write(block,0,n);received+=n};out.flush();out.fd.sync()}
+                            require(received==extent)
+                        }
+                    }}
+                }
+                val cursor=NexusArtworkPartitions.writingCursor(c,account,sha)
+                require(cursor==null||cursor.projection==projection.sha&&!cursor.complete)
+                val from=cursor?.offset?:0L
+                val windows=RandomAccessFile(projection.file,"r").use{NexusWritingLibrarySamples.windows(it,from,signal::throwIfCanceled)}
+                require(windows.isNotEmpty()){"The written source has no complete adjacent text window."}
+                val next=windows.last().next;val complete=windows.last().end
+                val identity=JSONObject().put("schema","nexus.e07-library-batch/1").put("account",account).put("approval",p.digest(consent))
+                    .put("inventory",inventory).put("snapshot",snapshot).put("partition",batch.plan).put("original",row).put("projection",projection.sha).put("from",from).put("next",next)
+                val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
+                val prefs=c.getSharedPreferences("nexus-writing-exact-batches",Context.MODE_PRIVATE)
+                val maximum=prefs.getLong(id,0).takeIf{it>0}?:minOf(NexusCreatorSpans.MAX_BYTES,NexusPhoneBudget.spendable(c.noBackupFilesDir)).also{NexusCreatorSpans.range(it);check(prefs.edit().putLong(id,it).commit())}
+                fun enrollment(q:JSONObject){NexusLibraryLearningExecution.checkEnrollment(q,id,"E07",binding,maximum,listOf(sha));NexusCreatorTraining.writingTopology(q)}
+                NexusCreatorDrafts(c,id).exclusive draft@{
+                    val stored=NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)
+                    fun retain(){boundary();NexusArtworkPartitions.writingComplete(c,account,sha,projection.sha,from,next,complete,NexusCreatorTraining.writingTerminal(c,id,signal));if(complete)NexusWritingOriginal.release(c,sha);prefs.edit().remove(id).commit()}
+                    if(stored?.progress?.getBoolean("complete")==true){retain();return@draft NexusWritingTraining.Status("Recovered exact native Writing checkpoint; continuing…",true)}
+                    NexusLessonCustody.enroll(c,signal){
+                        boundary();NexusNativeHost.initialize(c)
+                        fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum)
+                        if(stored==null){
+                            val graph=c.assets.open(NexusWritingLibrarySamples.ASSET).use{it.readBytes()}
+                            val request=NexusWritingLibrarySamples.request(graph,id,binding,sha,projection.sha,windows,maximum,NexusArtworkPartitions.writingHead(c,account))
+                            NexusCreatorTraining.advanceLibraryComponent(c,request,signal,::boundary,::reserve){}
+                        }else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,signal,::boundary,::reserve,::enrollment){}
+                        val after=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)?.progress)
+                        require(after.getInt("step")== (stored?.cursor?.step?:0)+NexusCreatorCurriculum.CHECKPOINT)
+                        if(after.getBoolean("complete"))retain()
+                        NexusWritingTraining.Status("Native ${if(after.optBoolean("cumulative"))"cumulative " else ""}Writing language learning · ${after.getInt("step")}/${after.getInt("steps")} · ${if(after.getBoolean("complete"))next else from}/${projection.bytes} source text bytes.",true)
+                    }
+                }
+            }
+        }
+    }
+}

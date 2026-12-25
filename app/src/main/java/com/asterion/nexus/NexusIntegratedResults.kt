@@ -968,7 +968,8 @@ internal object NexusIntegratedResults {
             .put("nativeResult",record).put("qualityAccepted",false).put("knowledgeFile",false)
         val bytes=p.utf8(receipt.toString())
         require(bytes.size<=8*1024*1024)
-        publish(c,dir,id,bytes){if(pin.profile in setOf("E05","E06"))NexusSoundLibrary.markPending(c,receipt)}
+        publish(c,dir,id,bytes){if(pin.profile in setOf("E05","E06"))NexusSoundLibrary.markPending(c,receipt)
+            if(pin.profile=="E07")NexusWritingLibrary.markPending(c,receipt)}
     }
 
     private fun retainOrderedStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,record:JSONObject,
@@ -1231,6 +1232,7 @@ internal object NexusIntegratedResults {
                 sync(directory)
                 beforePublish();signal?.throwIfCanceled()
                 if(row.optString("profile") in setOf("E05","E06"))NexusSoundLibrary.markPending(c,row)
+                if(row.optString("profile")=="E07")NexusWritingLibrary.markPending(c,row)
                 val target=File(base,id)
                 require(!target.exists()&&directory.renameTo(target));sync(base)
                 NexusResultIndex.published(c){receiptRows(target).map(NexusResultIndex::media)}

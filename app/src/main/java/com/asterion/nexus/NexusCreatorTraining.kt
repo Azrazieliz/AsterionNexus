@@ -569,9 +569,9 @@ internal object NexusCreatorTraining {
             checkpoint.getJSONObject("parameters").keys().asSequence().toSet() == names)
         val tensor = result.getJSONObject("tensorSha256")
         require(tensor.keys().asSequence().toSet() == names && names.all { p.sha.matches(tensor.getString(it)) })
-        val componentParent=architecture.getJSONObject("source").optJSONObject("componentAcousticParent")
+        val componentParent=architecture.getJSONObject("source").optJSONObject("componentAcousticParent")?:architecture.getJSONObject("source").optJSONObject("componentWritingParent")
         if(componentParent!=null){
-            acousticTopology(request)
+            if(profile=="E07")writingTopology(request) else acousticTopology(request)
             val inherited=result.getJSONObject("refinementBase")
             require(inherited.getString("requestSha256")==componentParent.getString("requestSha256")&&
                 inherited.getString("checkpointSha256")==componentParent.getString("checkpointSha256")){
@@ -1747,12 +1747,36 @@ internal object NexusCreatorTraining {
         }
     }
 
+    internal fun writingTopology(request:JSONObject):String{
+        val plan=request.getJSONObject("proposal");val arch=plan.getJSONObject("architecture");val source=arch.getJSONObject("source")
+        require(request.getString("profile")=="E07"&&source.getString("task")==NexusWritingLibrarySamples.STAGE&&source.getString("preparation")=="verified-original-ordered-utf8-continuation/1")
+        return p.digest(JSONObject().put("parameters",arch.getJSONObject("parameters")).put("programs",arch.getJSONObject("programs"))
+            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed")}))
+    }
+    internal fun writingTerminal(c:Context,id:String,signal:CancellationSignal):JSONObject{
+        val journal=Journal(c,id,signal=signal);require(journal.head()==STEPS)
+        val head=open(journal,STEPS,id);val request=head.request.json();val last=checkNotNull(head.previous)
+        val summary=checkNotNull(head.summary);require(summary.getBoolean("complete")&&!summary.getBoolean("historical"))
+        return JSONObject().put("topology",writingTopology(request)).put("job",id).put("requestSha256",sha(head.request.raw)).put("checkpointSha256",sha(last.raw))
+            .apply{request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("componentWritingParent")?.let{put("parent",it)}}
+    }
+    private fun advanceWritingParent(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal):ByteArray{
+        val wanted=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject("componentWritingParent")
+        val id=wanted.getString("job");require(id!=approved.getString("job"))
+        return NexusCreatorDrafts(c,id).exclusive{
+            val actual=writingTerminal(c,id,signal)
+            require(actual.getString("topology")==writingTopology(approved)&&actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256"))
+            val parent=Journal(c,id,signal=signal);val source=parent.read(0);val checkpoint=parent.read(STEPS)
+            org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,
+                journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(approved),source.raw,source.proof,checkpoint.raw,checkpoint.proof,parent.spans)
+        }
+    }
     /** At most one authenticated native slice. No legacy in-memory fallback. */
     internal fun advanceLibraryComponent(c: Context, request: JSONObject, signal: CancellationSignal,
                                          stillApproved: () -> Unit, beforeNewSlice:()->Unit,
                                          progress: (String) -> Unit): JSONObject {
         check(availableLibraryComponent())
-        require(request.getString("profile") in setOf("E01", "E02", "E06"))
+        require(request.getString("profile") in setOf("E01", "E02", "E06", "E07"))
         return runComponent(c,request,signal,stillApproved,progress,oneStoredSlice=true,beforeNewSlice=beforeNewSlice)
     }
 
@@ -1771,7 +1795,7 @@ internal object NexusCreatorTraining {
         val signed=journal.read(0)
         previous.requireResume(previous.job,step,sha(signed.raw),step?.takeIf{it>0}?.let{sha(journal.read(it).raw)})
         val request=signed.json()
-        require(request.getString("profile") in setOf("E01","E02","E06"))
+        require(request.getString("profile") in setOf("E01","E02","E06","E07"))
         checkEnrollment(request)
         return runComponent(c,request,signal,stillApproved,progress,oneStoredSlice=true,
             beforeNewSlice=beforeNewSlice,retained=previous)
@@ -1882,7 +1906,9 @@ internal object NexusCreatorTraining {
             val pending = journal.staged(next)
             progress(if(oneStoredSlice&&pending!=null)"Private component study · step ${next}/${STEPS} · confirming saved checkpoint"
                 else "Private component study · step ${step}/${STEPS}")
-            fun runNative():ByteArray=if(approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentAcousticParent")){
+            fun runNative():ByteArray=if(approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentWritingParent")){
+                require(stored&&oneStoredSlice);advanceWritingParent(c,approved,journal,head.request,previous,signal)
+            }else if(approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentAcousticParent")){
                 require(stored&&oneStoredSlice)
                 advanceAcousticParent(c,approved,journal,head.request,previous,signal)
             }else if(stored)
