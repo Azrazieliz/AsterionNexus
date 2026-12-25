@@ -1,7 +1,8 @@
 package com.asterion.nexus
 
-import android.graphics.Bitmap
-import android.graphics.Color
+import java.io.DataOutputStream
+import java.util.zip.CRC32
+import java.util.zip.DeflaterOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -94,13 +95,27 @@ internal object NexusGeometryLabModels {
         val binds=ArrayList<Double>()
         for(j in 0..3){for(k in 0..15)binds.add(when(k){0,5,10,15->1.0;13->1.0-j*2.0/3;else->0.0})}
         val ib=accessor(floats(binds),4,"MAT4",5126)
-        val image=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888)
+        // A self-contained, deterministic lossless texture, independent of
+        // Android bitmap implementations and suitable for local test readback.
         val png=ByteArrayOutputStream()
-        try{
-            for(y in 0..63){check();for(x in 0..63){val grid=(x/8+y/8)%2;image.setPixel(x,y,
-                Color.rgb((70+grid*90+families.indexOf(family)*9).coerceAtMost(255),70+y*2,100+x*2))}}
-            check(image.compress(Bitmap.CompressFormat.PNG,100,png))
-        }finally{image.recycle()}
+        val out=DataOutputStream(png)
+        out.write(byteArrayOf(137.toByte(),80,78,71,13,10,26,10))
+        fun chunk(name:String,bytes:ByteArray){
+            val kind=name.toByteArray(Charsets.US_ASCII)
+            val crc=CRC32().apply{update(kind);update(bytes)}
+            out.writeInt(bytes.size);out.write(kind);out.write(bytes);out.writeInt(crc.value.toInt())
+        }
+        val header=ByteBuffer.allocate(13).putInt(64).putInt(64).put(8).put(2).put(0).put(0).put(0).array()
+        chunk("IHDR",header)
+        val compressed=ByteArrayOutputStream()
+        DeflaterOutputStream(compressed).use{pixels->
+            for(y in 0..63){check();pixels.write(0);for(x in 0..63){
+                val grid=(x/8+y/8)%2
+                pixels.write((70+grid*90+families.indexOf(family)*9).coerceAtMost(255))
+                pixels.write(70+y*2);pixels.write(100+x*2)
+            }}
+        }
+        chunk("IDAT",compressed.toByteArray());chunk("IEND",byteArrayOf())
         val im=view(png.toByteArray())
         while(binary.size()%4!=0)binary.write(0)
         val data=binary.toByteArray()
