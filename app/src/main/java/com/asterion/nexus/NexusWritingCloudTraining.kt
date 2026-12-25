@@ -28,7 +28,7 @@ internal object NexusWritingCloudTraining {
             else->NexusWritingTraining.Status("Verifying Library books and text originals…",true)
         }
         val batch=NexusArtworkPartitions.writingBatch(c,prior,account,signal)
-        if(batch.plan==null)return NexusWritingTraining.Status(batch.message,true)
+        if(batch.plan==null)return NexusWritingTraining.Status(batch.message,true,progressed=true)
         if(batch.exhausted)return NexusWritingTraining.Status("Current admitted construction books and written originals have retained native language checkpoints. Full planning, revision and literary qualification remain separate.")
         val row=batch.entries.single();val asset=row.getString("assetId");val sha=row.getString("sha256");val extent=row.getLong("bytes");val mime=row.getString("mime")
         val full=prior.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
@@ -49,7 +49,7 @@ internal object NexusWritingCloudTraining {
                         require(verified.getJSONObject("verification").getString("originalSha256")==sha&&verified.getJSONObject("observed").getString("sourceRevision")==row.getString("sourceRevision"))
                         client.inventoryOriginal(inventory,asset,row.getString("sourceRevision"),signal).use{original->
                             var received=0L;val block=ByteArray(131072)
-                            file.outputStream().use{out->while(true){signal.throwIfCanceled();live();val n=original.readNext(block,0,block.size)
+                            file.outputStream().use{out->while(true){signal.throwIfCanceled();if(received%(8L shl 20)==0L)live();val n=original.readNext(block,0,block.size)
                                 if(n<0)break;require(n>0&&n<=extent-received);out.write(block,0,n);received+=n};out.flush();out.fd.sync()}
                             require(received==extent)
                         }
@@ -70,7 +70,7 @@ internal object NexusWritingCloudTraining {
                 NexusCreatorDrafts(c,id).exclusive draft@{
                     val stored=NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)
                     fun retain(){boundary();NexusArtworkPartitions.writingComplete(c,account,sha,projection.sha,from,next,complete,NexusCreatorTraining.writingTerminal(c,id,signal));if(complete)NexusWritingOriginal.release(c,sha);prefs.edit().remove(id).commit()}
-                    if(stored?.progress?.getBoolean("complete")==true){retain();return@draft NexusWritingTraining.Status("Recovered exact native Writing checkpoint; continuing…",true)}
+                    if(stored?.progress?.getBoolean("complete")==true){retain();return@draft NexusWritingTraining.Status("Recovered exact native Writing checkpoint; continuing…",true,progressed=true)}
                     NexusLessonCustody.enroll(c,signal){
                         boundary();NexusNativeHost.initialize(c)
                         fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum)
@@ -82,7 +82,7 @@ internal object NexusWritingCloudTraining {
                         val after=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)?.progress)
                         require(after.getInt("step")== (stored?.cursor?.step?:0)+NexusCreatorCurriculum.CHECKPOINT)
                         if(after.getBoolean("complete"))retain()
-                        NexusWritingTraining.Status("Native ${if(after.optBoolean("cumulative"))"cumulative " else ""}Writing language learning · ${after.getInt("step")}/${after.getInt("steps")} · ${if(after.getBoolean("complete"))next else from}/${projection.bytes} source text bytes.",true)
+                        NexusWritingTraining.Status("Native ${if(after.optBoolean("cumulative"))"cumulative " else ""}Writing language learning · ${after.getInt("step")}/${after.getInt("steps")} · ${if(after.getBoolean("complete"))next else from}/${projection.bytes} source text bytes.",true,progressed=true)
                     }
                 }
             }

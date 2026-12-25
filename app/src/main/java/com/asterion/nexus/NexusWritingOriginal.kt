@@ -22,12 +22,28 @@ import java.util.zip.ZipFile
 internal object NexusWritingOriginal {
     private val p=NexusCorpusProtocol
     data class Projection(val file:File,val sha:String,val bytes:Long)
+    private data class Stamp(val device:Long,val inode:Long,val length:Long,val modified:Long,val changed:Long,val mNs:Long,val cNs:Long)
+    private val checked=java.util.concurrent.ConcurrentHashMap<String,Pair<String,Stamp>>()
+    private fun stamp(file:File):Stamp{
+        require(file.canonicalFile==file&&file.isFile)
+        val s=android.system.Os.lstat(file.path);require(s.st_nlink.toLong()==1L)
+        return Stamp(s.st_dev,s.st_ino,s.st_size,s.st_mtime,s.st_ctime,s.st_mtim.tv_nsec,s.st_ctim.tv_nsec)
+    }
+    private fun verify(projection:Projection,signal:CancellationSignal){
+        signal.throwIfCanceled();val before=stamp(projection.file);require(before.length==projection.bytes)
+        val key=projection.file.path
+        if(checked[key]!=(projection.sha to before)){
+            require(NexusOriginalStore.matches(projection.file,projection.bytes,projection.sha){signal.throwIfCanceled()}&&stamp(projection.file)==before)
+            checked[key]=projection.sha to before
+        }
+        signal.throwIfCanceled()
+    }
     private fun folder(c:Context,sha:String)=File(c.noBackupFilesDir.canonicalFile,"nexus-writing-originals/$sha").also{require(p.sha.matches(sha)&&it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     fun retained(c:Context,sha:String,extent:Long,mime:String,signal:CancellationSignal):Projection?{
         val base=folder(c,sha);val index=NexusPhoneReview.load(AtomicFile(File(base,"projection.json")))?:return null
         require(index.getString("originalSha256")==sha&&index.getLong("originalBytes")==extent&&index.getString("mime")==mime)
         val projection=Projection(File(base,"ordered.txt"),index.getString("sha256"),index.getLong("bytes"))
-        require(NexusOriginalStore.matches(projection.file,projection.bytes,projection.sha){signal.throwIfCanceled()})
+        verify(projection,signal)
         return projection
     }
     fun prepare(c:Context,sha:String,extent:Long,mime:String,signal:CancellationSignal,receive:(File)->Unit):Projection{
@@ -71,5 +87,5 @@ internal object NexusWritingOriginal {
             return checkNotNull(retained(c,sha,extent,mime,signal))
         }finally{original.delete();scratch.delete()}
     }
-    fun release(c:Context,sha:String){folder(c,sha).deleteRecursively()}
+    fun release(c:Context,sha:String){val root=folder(c,sha);checked.remove(File(root,"ordered.txt").path);root.deleteRecursively()}
 }
