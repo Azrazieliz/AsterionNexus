@@ -254,8 +254,26 @@ def resolver_contract():
     return public, native
 
 
-def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, native=INITIAL_NATIVE):
+LABORATORY_PUBLIC = {b"evaluateLaboratory": b"(" + INITIAL_DIR + b"[B[B)[B"}
+LABORATORY_NATIVE = {b"laboratoryEvaluate0": b"([B[B[B[BJ[B)[B"}
+
+def laboratory_required():
+    # The current vendored source includes the signed independent evaluator.
+    # Historical external pairs remain valid only for their pinned old ABI.
+    return FILES_COMMIT == FILES_TREE
+
+def initial_contract():
+    public, native = INITIAL_PUBLIC.copy(), INITIAL_NATIVE.copy()
+    if laboratory_required():
+        public.update(LABORATORY_PUBLIC)
+        native.update(LABORATORY_NATIVE)
+    return public, native
+
+
+def verify_initial_class(data, owner_name=INITIAL_CLASS, public=None, native=None):
     """Read the Java 8 method table, not references or string constants."""
+    if public is None and native is None:
+        public, native = initial_contract()
     source = io.BytesIO(data)
 
     def take(n):
@@ -307,7 +325,7 @@ def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, 
     methods = {}
     for _ in range(u2()):
         flags, name, descriptor = u2(), strings.get(u2()), strings.get(u2())
-        if (name in expected or flags & 0x100 or (owner_name == INITIAL_CLASS and name == projection_marker) or
+        if (name in expected or name in LABORATORY_PUBLIC or flags & 0x100 or (owner_name == INITIAL_CLASS and name == projection_marker) or
                 (owner_name == RESOLVER_CLASS and (name in RESOLVER_LOWER or name in RESOLVER_VERIFY
                                                     or name in RESOLVER_CREATOR))):
             require(name not in methods, "Ambiguous InitialAcquisition method")
@@ -368,7 +386,7 @@ def verify_initial_exports(source, size, machine):
             "Runtime ELF symbols are not the loader's mapped tables")
     table = read_at(symbols[4], symbols[5], 16 << 20)
     strings = read_at(names[4], names[5], 16 << 20)
-    expected = {INITIAL_JNI + name for name in INITIAL_NATIVE}
+    expected = {INITIAL_JNI + name for name in initial_contract()[1]}
     expected.update(RESOLVER_JNI + name for name in resolver_contract()[1])
     found = set()
     for start, info, other, index, address, length in struct.iter_unpack("<IBBHQQ", table):

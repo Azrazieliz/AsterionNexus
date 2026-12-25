@@ -13,7 +13,7 @@ import admit_asterion_runtime as a
 import verify_nexus_apk_models as apk_guard
 
 
-def initial_class(resolver=False, *, paired=None, verified=None, creator=None):
+def initial_class(resolver=False, *, paired=None, verified=None, creator=None, laboratory=None):
     """Java 8 fixture for method-table admission. No real implementation."""
     if paired is None:
         paired = a.paired_lowering_required()
@@ -56,6 +56,9 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None):
         b"genesis0": b"([B[B[B[BJ[BJJ[BLjava/io/OutputStream;[[B)[B",
         b"checked": b"([B[BILjava/security/PublicKey;)[B",
     }
+    if not resolver and (a.laboratory_required() if laboratory is None else laboratory):
+        methods[b"evaluateLaboratory"] = b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B)[B"
+        methods[b"laboratoryEvaluate0"] = b"([B[B[B[BJ[B)[B"
     if not resolver and (creator if creator is not None else a.creator_required()):
         methods[b"initialImageProjectionSchema"] = b"()Ljava/lang/String;"
     if resolver:
@@ -102,7 +105,11 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None):
 EXPORTS = ("expand0", "advance0", "stored0", "refined0", "recovered0", "sequence0", "genesis0")
 
 
-def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, load=5,
+def current_exports():
+    return EXPORTS + (("laboratoryEvaluate0",) if a.laboratory_required() else ())
+
+
+def tiny_store(machine=183, *, exports=None, info=0x12, other=0, section=1, load=5,
                resolver_exports=None):
     """ELF dynamic metadata only. Contains no executable instructions."""
     data = bytearray(4096)
@@ -111,6 +118,8 @@ def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, l
     struct.pack_into("<IIQQQQQQ", data, 64, 1, load, 0, 0, 0, len(data), len(data), 4096)
     struct.pack_into("<IIQQQQQQ", data, 120, 2, 4, 320, 320, 320, 80, 80, 8)
     strings = bytearray(b"\0")
+    if exports is None:
+        exports = current_exports()
     if resolver_exports is None:
         resolver_exports = tuple(name.decode() for name in a.resolver_contract()[1])
     symbols = ["InitialAcquisition_" + name for name in exports]
@@ -200,6 +209,18 @@ class NativeHandoffTests(unittest.TestCase):
                 z.writestr(extra, data)
         return receipt
 
+    def test_laboratory_requires_exact_public_descriptor_and_native_export(self):
+        if not a.laboratory_required():
+            self.skipTest("historical external source")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for bad in (initial_class(laboratory=False),
+                        initial_class().replace(b"evaluateLaboratory", b"evaluateLaboratorX")):
+                with self.assertRaisesRegex(ValueError, "method descriptors"):
+                    a.verify_aar(root, self.make(root, initial=bad), "phone")
+            with self.assertRaisesRegex(ValueError, "JNI"):
+                a.verify_aar(root, self.make(root, store=tiny_store(exports=EXPORTS)), "phone")
+
     def test_exact_recorded_components(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -273,10 +294,15 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertEqual(len({pin for _, pin in graphs.values()}), len(graphs))
         sources = {name: apk_guard.APP / name.removeprefix("assets/") for name in graphs}
         for name, (title, pin) in graphs.items():
-            intake = (apk_guard.ROOT / "app/src/main/java/com/asterion/nexus" /
-                      f"Nexus{title}Intake.kt").read_text(encoding="utf-8")
-            self.assertIn('const val TEMPLATE = "' + pin + '"', intake)
-            self.assertIn('const val ASSET = "' + name.removeprefix("assets/") + '"', intake)
+            location = {
+                "Voice Library 48 kHz": "NexusVoiceIntake.kt",
+                "Recognition legacy": "NexusRecognitionIntake.kt",
+                "Wider 2D recognition": "NexusRecognitionIntake.kt",
+                "Recognition visual encoder": "NexusE08VisualSamples.kt",
+            }.get(title, f"Nexus{title}Intake.kt")
+            intake = (apk_guard.ROOT / "app/src/main/java/com/asterion/nexus" / location).read_text(encoding="utf-8")
+            self.assertIn('"' + pin + '"', intake)
+            self.assertIn('"' + name.removeprefix("assets/") + '"', intake)
             self.assertEqual(a.sha(sources[name]), pin)
         upstream = {a.RECEIPT_ASSET: (1, "0"*64)}
 
@@ -328,9 +354,9 @@ class NativeHandoffTests(unittest.TestCase):
                     a.verify_aar(Path(d), receipt, "phone")
 
     def test_rehashed_store_must_export_every_real_function(self):
-        for name in EXPORTS:
+        for name in current_exports():
             # A matching stray byte string and a fresh SHA cannot replace a definition.
-            data = tiny_store(exports=[x for x in EXPORTS if x != name])
+            data = tiny_store(exports=[x for x in current_exports() if x != name])
             data += b"Java_org_asterion_runtime_InitialAcquisition_" + name.encode() + b"\0"
             with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
                 receipt = self.make(Path(d), store=data)
@@ -341,8 +367,8 @@ class NativeHandoffTests(unittest.TestCase):
         detached = bytearray(tiny_store())
         struct.pack_into("<Q", detached, 344, 768)  # DT_SYMTAB no longer points at .dynsym
         for i, bad in enumerate((tiny_store(info=0x11), tiny_store(info=2), tiny_store(other=2),
-                                 tiny_store(section=0), tiny_store(load=4), tiny_store(exports=EXPORTS+("stored0",)),
-                                 tiny_store(exports=EXPORTS+("other",)), detached, tiny_store()[:3050])):
+                                 tiny_store(section=0), tiny_store(load=4), tiny_store(exports=current_exports()+("stored0",)),
+                                 tiny_store(exports=current_exports()+("other",)), detached, tiny_store()[:3050])):
             with self.subTest(case=i), self.assertRaises(ValueError):
                 a.verify_initial_exports(io.BytesIO(bad), len(bad), 183)
 
@@ -369,8 +395,8 @@ class NativeHandoffTests(unittest.TestCase):
 
     def test_exact_inspection_only_pin_is_not_a_downgrade_for_other_sources(self):
         old_commit, old_tree = a.INSPECTION_ONLY_PAIR
-        old = dict(initial=initial_class(paired=False, creator=False), resolver=initial_class(True, paired=False, creator=False),
-                   store=tiny_store(resolver_exports=()))
+        old = dict(initial=initial_class(paired=False, creator=False, laboratory=False), resolver=initial_class(True, paired=False, creator=False),
+                   store=tiny_store(exports=EXPORTS, resolver_exports=()))
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             with self.select_test_pin(old_commit, old_tree):
