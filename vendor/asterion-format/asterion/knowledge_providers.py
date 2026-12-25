@@ -1102,7 +1102,8 @@ def measured_knowledge_evolution_declaration(derivative):
     return {"operation": "knowledge.evolve.measured-domain", "observationRole": "retained-production-receipt",
         "sourceProfiles": producers, "acceptsHistoricalEvidence": False,
         "measurementKinds": MEASURED_EVOLUTION_ROLES[derivative],
-        "fieldDeclaration": {"measurementLearning": {"kind": "one measured domain kind", "units": "actual unit"},
+        "fieldDeclaration": {"measurementLearning": {"kind": "one measured domain kind", "units": "actual unit",
+            "reportPointer": "exact actual native specialist report observation; optional lossPointer for methodology outcome"},
             "value": {"estimate": "operative native estimate", "measurements": "exact independently measured source rows"}}}
 
 

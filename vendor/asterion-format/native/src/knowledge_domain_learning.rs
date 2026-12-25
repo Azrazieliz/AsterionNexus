@@ -145,6 +145,51 @@ fn fit(kind:&str,rows:&[Value],budget:&mut Budget<'_>)->Result<Value>{
     }
 }
 
+/// Extract an actual measured field input from the domain's native
+/// visual/acoustic/motion/procedure report. The field owner names the
+/// exact report pointer and unit. No host guess, label-to-number mapping,
+/// generated replacement value or E09 invocation is involved.
+pub(crate) fn report_measurements(profile:&str,namespace:&str,revision:&str,
+    knowledge:&Value,report:&Value,teaching:&[String],roots:&[String],intake_batch:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    let roots=roots.iter().map(|root|{let _:crate::neutral::Digest=root.parse()?;Ok(root.clone())})
+        .collect::<Result<BTreeSet<String>>>()?;
+    if roots.is_empty(){return Err("E_EVIDENCE: actual measured source work".into())}
+    let teaching=teaching.iter().cloned().collect::<BTreeSet<_>>();
+    if teaching.is_empty()||!teaching.is_subset(&roots){return Err("E_EVIDENCE: exact teaching source work".into())}
+    let work=operative::digest("knowledge-study-source-work/1",&json!(teaching))?;
+    let digest=operative::digest("knowledge-study-measurement-sources/1",&json!(roots))?;
+    let fields=knowledge["editableFields"].as_object().ok_or("E_SCOPE: actual signed measured field catalog")?;
+    let mut measurements=Vec::new();
+    for(field,definition)in fields{
+        budget.branch()?;
+        let Some(rule)=definition.get("measurementLearning")else{continue};
+        if definition["authority"]!=namespace{continue}
+        let Some(pointer)=rule["reportPointer"].as_str().filter(|p|p.starts_with('/')&&p.len()<=4096)else{continue};
+        let kind=operative::field(rule,"kind")?;
+        if !roles(profile).contains(&kind){return Err("E_SCOPE: native report measurement belongs to a different Knowledge domain".into())}
+        let units=operative::field(rule,"units")?;
+        let Some(value)=report.pointer(pointer).filter(|v|!v.is_null())else{continue};
+        match estimator(kind){
+            "distribution"=>if !(value.is_boolean()||value.as_str().is_some_and(|s|!s.is_empty())){continue},
+            "circular"=>if units!="turn"||value.as_f64().is_none_or(|v|!(0. ..=1.).contains(&v)){continue},
+            "robust-location"=>if vector(value).is_err(){continue},
+            "outcome"=>{},
+            _=>unreachable!(),
+        }
+        let mut measured=json!({"namespace":namespace,"revision":revision,"field":field,
+            "kind":kind,"units":units,"state":"independently-measured","sourceSha256":digest,
+            "work":work,"sourceRoots":roots,"sample":pointer,"value":value});
+        if kind=="methodology-outcome"{
+            let Some(loss)=rule["lossPointer"].as_str().and_then(|p|report.pointer(p)).and_then(Value::as_f64).filter(|v|v.is_finite())else{continue};
+            measured["loss"]=json!(loss);
+        }
+        measurements.push(measured);
+    }
+    let evidence=roots.iter().cloned().chain(std::iter::once(digest)).collect::<BTreeSet<_>>();
+    Ok(json!({"schema":"asterion.knowledge-measured-batch/1","knowledgeNamespace":namespace,
+        "knowledgeRevision":revision,"measurements":measurements,"evidence":evidence,"intakeBatch":intake_batch,
+        "sourceMeasurement":"actual-native-specialist-report","qualityAccepted":false}))
+}
 /// A measured field has an explicit signed measurementLearning descriptor
 /// and an ordinary editable object containing estimate and measurements.
 /// Its complete historical source rows are retained inside the same field.
@@ -193,7 +238,14 @@ pub(crate) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
                 if !verified{continue}
             }else if !allowed.contains(digest){continue}
             let id=operative::digest("knowledge-observed-measurement/1",&json!([namespace,field,kind,units,digest,row["work"],row.get("sample").unwrap_or(&Value::Null)]))?;
-            let mut sample=json!({"id":id,"work":operative::field(row,"work")?,"sourceSha256":digest,"value":row["value"]});
+            let original_roots=if let Some(source_roots)=row["sourceRoots"].as_array(){
+                let set=source_roots.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
+                if !production&&!set.is_subset(&allowed){continue}
+                if set.is_empty(){continue}
+                set.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            }else{vec![digest.to_owned()]};
+            let mut sample=json!({"id":id,"work":operative::field(row,"work")?,"sourceSha256":digest,
+                "sourceRoots":original_roots,"value":row["value"]});
             if kind=="methodology-outcome"{sample["loss"]=json!(number(&row["loss"])?);}
             if let Some(old)=observed.get(&id){
                 if old!=&sample{return Err("E_CONFLICT: duplicate measurement identity contains different observations".into())}
@@ -227,6 +279,25 @@ mod tests{
         let result=fit("motion-phase",&rows,&mut b).unwrap();
         let phase=result["phaseTurns"].as_f64().unwrap();
         assert!(phase<0.015||phase>0.985);
+    }
+    #[test]fn exact_source_measurements_accumulate_and_replay_idempotently(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let mut knowledge=json!({"editableFields":{"width":{"authority":"owner","pointer":"/contour",
+            "measurementLearning":{"kind":"style-contour","units":"px","reportPointer":"/width"}}},
+            "contour":{"estimate":2.,"measurements":[]}});
+        let a="a".repeat(64);let held="b".repeat(64);
+        let packet=report_measurements("K04","owner","r1",&knowledge,&json!({"width":4.}),&[a.clone()],&[a,held],&Value::Null,&mut b).unwrap();
+        let delta=changes("K04",&knowledge,&packet,&packet["evidence"],&mut b).unwrap();
+        assert_eq!(delta[0]["replacement"]["estimate"],4.);
+        knowledge["contour"]=delta[0]["replacement"].clone();
+        assert_eq!(changes("K04",&knowledge,&packet,&packet["evidence"],&mut b).unwrap(),json!([]));
+        let z="c".repeat(64);let held="d".repeat(64);
+        let next=report_measurements("K04","owner","r2",&knowledge,&json!({"width":8.}),&[z.clone()],&[z,held],&Value::Null,&mut b).unwrap();
+        let delta=changes("K04",&knowledge,&next,&next["evidence"],&mut b).unwrap();
+        assert_eq!(delta[0]["replacement"]["estimate"],6.);
+        assert_eq!(delta[0]["replacement"]["measurements"].as_array().unwrap().len(),2);
+        let fake=changes("K04",&knowledge,&next,&json!(["f".repeat(64)]),&mut b).unwrap();
+        assert_eq!(fake,json!([]));
     }
     #[test]fn relation_support_and_measured_procedure_outcomes(){
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);

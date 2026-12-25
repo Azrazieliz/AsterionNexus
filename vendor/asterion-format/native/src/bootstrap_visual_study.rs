@@ -432,6 +432,8 @@ impl NativeSession{
     pub(in crate::native_session) fn visual_study(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
         let independent=q["independentStudy"]==true;
+        let measurement_only=q["measurementOnly"]==true;
+        if measurement_only&&!independent{return Err("E_SCOPE: measured-only updates belong to the selected Knowledge file".into())}
         let profile=nonempty(q,"derivative")?;
         if !matches!(profile,"K01"|"K02"|"K03"|"K04"|"K05"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
         let brief=nonempty(q,"instruction")?.trim();
@@ -457,10 +459,10 @@ impl NativeSession{
             if profile=="K01"{
                 let identity=&root["payload"]["data"]["character"]["identity"]["canonicalForm"];
                 if !identity.is_string()||q["identity"]!=*identity{return Err("E_IDENTITY: retained Character identity required".into())}
-                if manifest.exports.contains_key("character.observations"){
+                if !measurement_only&&manifest.exports.contains_key("character.observations"){
                     previous_study=self.invoke_metered(&json!({"operation":"character.observations","inputs":{}}),b,cancel.clone())?["result"]["observations"].clone();
                 }
-            }else{
+            }else if !measurement_only{
                 previous_study=root["payload"]["data"]["visualStudy"].clone();
                 // A fully constructed file may also carry a study. Its
                 // richer native mechanisms cannot be replaced by a small
@@ -497,6 +499,18 @@ impl NativeSession{
                 }
             }
         }
+        let measured_domain=match profile{"K01"=>"character","K02"=>"methodology","K03"=>"theme","K04"=>"style","K05"=>"artist","K06"=>"motion",_=>unreachable!()};
+        if measurement_only&&!manifest.exports.contains_key("knowledge.evolve.measured-domain"){
+            return Err("E_UNAVAILABLE: this edition does not own its specialist measurement update law".into())
+        }
+        // Measuring a complete file does not run the smaller study
+        // replacement or use its predecessor as a prior fit.
+        let mut measurement_request;
+        let q=if measurement_only&&profile!="K01"{
+            measurement_request=q.clone();
+            measurement_request["predecessor"]=Value::Null;
+            &measurement_request
+        }else{q};
         let recordings=if profile=="K05"{
             self.artist_originals.as_ref().map(|grant|crate::knowledge_audio::stream::Roster::open(grant,q,b)).transpose()?
         }else{None};
@@ -966,6 +980,43 @@ impl NativeSession{
         if !relations.is_null(){
             report["relations"]=relations.clone();
             rule["fields"]["relations"]=json!({"op":"const","value":relations});
+        }
+        if measurement_only{
+            // The held comparison and canonical anchor are witnesses, not
+            // additional training works. The group digest covers all actual
+            // teaching originals, including full-resolution survey sources.
+            let excluded=owned_study_control_count(profile);
+            let start=usize::from(profile=="K01");
+            let end=input.len().checked_sub(excluded).ok_or("E_EVIDENCE: source work extent")?;
+            let mut teaching=input[start..end].iter().map(|row|operative::field(row,"sha256").map(str::to_owned)).collect::<Result<Vec<_>>>()?;
+            let mut roots=input.iter().map(|row|operative::field(row,"sha256").map(str::to_owned)).collect::<Result<Vec<_>>>()?;
+            if let Some(bank)=q["surveys"].as_array(){
+                let held=report["survey"]["illumination"]["controls"].as_array();
+                for (i,item) in bank.iter().enumerate(){
+                    let root=operative::field(item,"sha256")?;
+                    roots.push(root.to_owned());
+                    if !held.is_some_and(|controls|controls.iter().any(|v|v==root))&&
+                        report["survey"]["selectionIndex"].as_u64()!=Some(i as u64)&&!input[end..].iter().any(|v|v["sha256"]==root){
+                        teaching.push(root.to_owned());
+                    }
+                }
+            }
+            if let Some(meshes)=q["meshes"].as_array(){
+                for (i,row) in meshes.iter().enumerate(){
+                    let root=operative::field(row,"sha256")?.to_owned();roots.push(root.clone());
+                    let selector=report["proportions"]["selectorOrdinal"].as_u64();
+                    if selector!=Some((i/2+1)as u64){teaching.push(root);}
+                }
+            }
+            if let Some(written)=q["written"].as_array(){
+                for row in written{
+                    let root=operative::field(row,"sha256")?.to_owned();roots.push(root.clone());teaching.push(root);
+                }
+            }
+            let packet=crate::native_program::knowledge_domain_learning::report_measurements(profile,
+                self.source.namespace(),self.source.revision(),&root["payload"]["data"][measured_domain],
+                &report,&teaching,&roots,&q["intakeBatch"],b)?;
+            b.output(&packet)?;return Ok(packet);
         }
         let mut bytes=Vec::new();
         let mut sink=|block:&[u8]|->Result<()>{bytes.extend_from_slice(block);Ok(())};

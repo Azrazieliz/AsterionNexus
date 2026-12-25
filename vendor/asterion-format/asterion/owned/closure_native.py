@@ -377,6 +377,13 @@ def full_file_program(namespace, plan, operations):
     decoder_task = object_({"op":"filter","value":{"op":"entries","value":inputs},"itemName":"entry",
         "body":compare("ne",at(var("entry"),const(0)),const("inductionCheckpoints"))},
         "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
+    if derivative in ("K01","K02","K03","K04","K05","K06"):
+        from ..knowledge_providers import measured_knowledge_evolution_declaration
+        # The learned constructor sees the actual portable mechanism contract:
+        # only an acquired operative field can declare a matching source
+        # measurement and keep its accumulated observations.
+        decoder_task=merge(decoder_task,record(knowledgeEvolutionContract=const(
+            measured_knowledge_evolution_declaration(derivative))))
     proposal = var("proposal")
     artwork_publication_setup=[]
     artwork_publication=None

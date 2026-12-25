@@ -40,3 +40,24 @@ or arbitrary autonomous abstractions. Existing full files with no compatible
 law require actual initial acquisition; the raw-study route must not overwrite
 their richer signed closures. Real owner Library, multi-revision signed
 cold-reopen and production quality qualification remain required.
+
+## Complete editions and exact intake
+The measured-only path now opens a complete signed K01–K06 edition with its
+actual domain measurement law. Its declared report pointer selects the real
+native measured result (and, for a Methodology outcome, the actual measured
+loss). Native code produces an exact source-bound observation packet and feeds
+it into the file's own operative reconciliation. It never replaces a rich
+full-file profile with the smaller study profile or asks for manually authored
+JSON. The complete file's construction context now exposes the available
+domain roles and state contract. Unenrolled fields have no invented fit.
+
+The background intake now seals the exact selected bytes before submitting the
+job, rather than retaining a mutable URI. Cold startup reconciles committed
+batch records with unique WorkManager jobs. Completed jobs release their
+private temporary copies only; the Library original and signed Knowledge
+remain. A pure Kotlin same-path A-to-B source-pin regression passed. In
+addition, three focused native domain fitter tests passed in a source-extracted
+host harness: source grouping/circular phase, measured relation/procedure
+outcomes, and source-bound cumulative fitting/idempotent replay. Native library
+checks passed on the actual source. The tests do not establish device runtime,
+future source attribution, or high-level autonomous specialist quality.

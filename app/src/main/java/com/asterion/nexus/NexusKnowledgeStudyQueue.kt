@@ -11,7 +11,6 @@ import android.util.AtomicFile
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -20,12 +19,15 @@ import androidx.work.workDataOf
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /** Exact owner-selected evidence arrives in a file's durable ordinary
- * learning inbox. No File Creator, external inference or artificial source
- * labels are used. The native learner hashes actual bytes at observation;
+ * learning inbox. Intake seals the exact selected bytes, not a mutable
+ * provider URI. The native learner reopens that immutable private source;
  * a replay after publication rejoins the same signed revision. */
 internal object NexusKnowledgeStudyQueue{
     private val p=NexusCorpusProtocol
@@ -35,7 +37,111 @@ internal object NexusKnowledgeStudyQueue{
     private fun path(c:Context,id:String):File{
         require(p.sha.matches(id));return File(root(c),"$id.json").also{require(it.canonicalFile==it)}
     }
-    private fun name(namespace:String)="nexus-independent-study:$namespace"
+    private fun name(id:String)="nexus-independent-study:$id"
+    private fun lock(c:Context,id:String):File{
+        require(p.sha.matches(id));return File(root(c),"capture-$id.lock").also{require(it.canonicalFile==it)}
+    }
+    private fun ids(c:Context):Set<String>{
+        val result=linkedSetOf<String>()
+        java.nio.file.Files.newDirectoryStream(root(c).toPath()).use{paths->
+            for(path in paths){
+                val name=path.fileName.toString()
+                val id=when{ name.endsWith(".json.bak")->name.removeSuffix(".json.bak")
+                    name.endsWith(".json")->name.removeSuffix(".json")
+                    else->null }
+                if(id!=null&&p.sha.matches(id))result.add(id)
+            }
+        }
+        return result
+    }
+    private fun sourceDir(c:Context,id:String,create:Boolean=false):File{
+        require(p.sha.matches(id))
+        return File(root(c),"source-$id").also{require(it.canonicalFile==it&&(!create||it.isDirectory||it.mkdir()))}
+    }
+    private fun sourcePath(c:Context,id:String,sha:String):File{
+        require(p.sha.matches(sha));return File(sourceDir(c,id),"$sha.source").also{require(it.canonicalFile==it)}
+    }
+    internal fun source(c:Context,id:String,row:JSONObject,signal:CancellationSignal):Uri{
+        val file=sourcePath(c,id,row.getString("sha256"))
+        return Uri.fromFile(NexusKnowledgeSourcePin.verify(file,row.getString("sha256"),row.getLong("bytes"),signal::throwIfCanceled))
+    }
+    private fun capture(c:Context,id:String,uri:Uri,remaining:Long,signal:CancellationSignal):JSONObject{
+        val dir=sourceDir(c,id,true)
+        val ceiling=minOf(remaining,NexusPhoneBudget.spendable(dir))
+        require(ceiling>0){"Storage or source extent exhausted while retaining Knowledge evidence"}
+        val stage=File.createTempFile("source-",".pending",dir)
+        try{
+            val sha=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+                require(stage.delete());NexusCloudOriginals.stage(c,uri,stage,ceiling){signal.isCanceled}
+            }else{
+                val digest=MessageDigest.getInstance("SHA-256")
+                FileOutputStream(stage).use{out->
+                    checkNotNull(c.contentResolver.openAssetFileDescriptor(uri,"r",signal)).use{fd->
+                        val expected=fd.length;require(expected<=ceiling)
+                        fd.createInputStream().use{input->
+                            val block=ByteArray(128*1024);var bytes=0L
+                            while(true){
+                                signal.throwIfCanceled();val n=input.read(block);if(n<0)break
+                                require(n>0&&n.toLong()<=ceiling-bytes)
+                                digest.update(block,0,n);out.write(block,0,n);bytes+=n
+                            }
+                            require(bytes>0&&(expected<0||expected==bytes))
+                        }
+                    }
+                    out.fd.sync()
+                }
+                p.hex(digest.digest())
+            }
+            signal.throwIfCanceled()
+            require(stage.isFile&&stage.length() in 1..ceiling&&p.sha.matches(sha))
+            val file=sourcePath(c,id,sha)
+            if(!file.exists())require(stage.renameTo(file)&&file.setReadOnly()){"Could not seal exact source evidence"}
+            NexusKnowledgeSourcePin.verify(file,sha,file.length(),signal::throwIfCanceled)
+            val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
+            try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+            return JSONObject().put("sha256",sha).put("bytes",file.length())
+        }finally{stage.delete()}
+    }
+    private fun dispatch(c:Context,id:String){
+        val constraints=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()
+        val request=OneTimeWorkRequestBuilder<NexusKnowledgeStudyWorker>().setInputData(workDataOf("id" to id))
+            .setConstraints(constraints).build()
+        WorkManager.getInstance(c).enqueueUniqueWork(name(id),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
+    }
+    fun recover(c:Context){
+        // Scheduling the same id again is idempotent when its WorkManager
+        // job is still queued/running. This closes the crash window between
+        // durable source admission and scheduler submission.
+        val known=ids(c)
+        for(id in known){
+            val row=runCatching{read(c,id)}.getOrNull()?:continue
+            if(row.optString("state") in setOf("queued","running","retrying"))runCatching{dispatch(c,id)}
+            else if(row.optString("state") in setOf("complete","comparison-retained"))release(c,id)
+        }
+        // Interrupted source capture never authorizes learning. Reclaim
+        // only an orphaned private batch with no durable admission, and
+        // never race a live capture.
+        java.nio.file.Files.newDirectoryStream(root(c).toPath(),"source-*").use{paths->
+            for(entry in paths){
+                val id=entry.fileName.toString().removePrefix("source-")
+                if(!p.sha.matches(id)||id in known)continue
+                runCatching{RandomAccessFile(lock(c,id),"rw").use{file->
+                    file.channel.tryLock()?.use{if(!path(c,id).exists()&&!File(path(c,id).path+".bak").exists())release(c,id)}
+                }}
+            }
+        }
+    }
+    fun release(c:Context,id:String){
+        val dir=sourceDir(c,id)
+        if(!dir.isDirectory)return
+        // Only this batch's disposable, verified private evidence copies.
+        // Never remove the original provider item or a signed Knowledge.
+        dir.listFiles()?.forEach{file->
+            if(file.canonicalFile==file&&file.isFile&&(p.sha.matches(file.name.removeSuffix(".source"))||file.name.endsWith(".pending")))
+                file.delete()
+        }
+        dir.delete()
+    }
     private const val schema="nexus.independent-study-batch/1"
     @Synchronized fun read(c:Context,id:String):JSONObject?{
         val file=path(c,id);if(!file.exists()&&!File(file.path+".bak").exists())return null
@@ -54,17 +160,13 @@ internal object NexusKnowledgeStudyQueue{
     }
     fun active(c:Context,namespace:String):String?{
         var newest:JSONObject?=null
-        java.nio.file.Files.newDirectoryStream(root(c).toPath(),"*.json").use{paths->
-            for(path in paths){
-                val id=path.fileName.toString().removeSuffix(".json")
-                if(!p.sha.matches(id))continue
-                val row=runCatching{read(c,id)}.getOrNull()?:continue
-                if(row.optString("namespace")==namespace&&row.optString("state") in setOf("queued","running","retrying")&&
-                    row.optLong("updated",row.optLong("created"))>=(newest?.optLong("updated",newest?.optLong("created")?:0)?:0)){
-                    newest=row
-                }
-            }
+        for(id in ids(c)){
+            val row=runCatching{read(c,id)}.getOrNull()?:continue
+            val previousTime=newest?.let{it.optLong("updated",it.optLong("created"))}?:0L
+            if(row.optString("namespace")==namespace&&row.optString("state") in setOf("queued","running","retrying")&&
+                row.optLong("updated",row.optLong("created"))>=previousTime)newest=row
         }
+        newest?.takeIf{it.optString("state")=="queued"}?.let{runCatching{dispatch(c,it.getString("id"))}}
         return newest?.getString("id")
     }
     fun enqueue(c:Context,row:JSONObject,purpose:String,originals:List<Uri>,documents:List<Uri>,shapes:List<Uri>,
@@ -73,21 +175,32 @@ internal object NexusKnowledgeStudyQueue{
         require(pin.kind=="knowledge"&&NexusKnowledgeFiles.canEvolveLocally(c,row))
         NexusKnowledgeIntake.problem(pin.profile,purpose,row,originals.size,documents.size,shapes.size,0,artist,fps)
             ?.let{throw IllegalArgumentException(it)}
-        (originals+documents+shapes).distinct().forEach{signal.throwIfCanceled();NexusRetainedRead.retain(c,it)}
         val id=p.digest(UUID.randomUUID().toString()+":"+pin.namespace)
-        fun uris(items:List<Uri>)=JSONArray(items.map(Uri::toString))
-        val batch=JSONObject().put("schema",schema).put("id",id).put("namespace",pin.namespace).put("profile",pin.profile)
-            .put("parent",pin.revision).put("parentSha",pin.sha).put("purpose",purpose).put("originals",uris(originals))
-            .put("documents",uris(documents)).put("shapes",uris(shapes)).put("fps",fps).put("artist",artist)
-            .put("project",project.orEmpty()).put("state","queued").put("detail","New evidence retained").put("created",System.currentTimeMillis())
-        save(c,id,batch)
-        val constraints=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
-        if((originals+documents+shapes).any{it.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY})
-            constraints.setRequiredNetworkType(NetworkType.CONNECTED)
-        val request=OneTimeWorkRequestBuilder<NexusKnowledgeStudyWorker>().setInputData(workDataOf("id" to id))
-            .setConstraints(constraints.build()).build()
-        WorkManager.getInstance(c).enqueueUniqueWork(name(pin.namespace),ExistingWorkPolicy.APPEND_OR_REPLACE,request)
-            .result.get(30,TimeUnit.SECONDS)
+        val admission=NexusKnowledgeFiles.studyEvolutionAdmission(c,pin)
+        var remaining=NexusNativeTaskOptions.positiveInteger(admission.resources,"read_bytes")
+        val sealed=linkedMapOf<Uri,JSONObject>()
+        fun exact(items:List<Uri>):JSONArray=JSONArray(items.map{uri->
+            signal.throwIfCanceled()
+            sealed[uri]?:capture(c,id,uri,remaining,signal).also{source->
+                remaining=Math.subtractExact(remaining,source.getLong("bytes"));sealed[uri]=source
+            }
+        })
+        RandomAccessFile(lock(c,id),"rw").use{lockFile->checkNotNull(lockFile.channel.tryLock()).use{
+        try{
+            val batch=JSONObject().put("schema",schema).put("id",id).put("namespace",pin.namespace).put("profile",pin.profile)
+                .put("parent",pin.revision).put("parentSha",pin.sha).put("purpose",purpose).put("originals",exact(originals))
+                .put("documents",exact(documents)).put("shapes",exact(shapes)).put("fps",fps).put("artist",artist)
+                .put("project",project.orEmpty()).put("state","queued").put("detail","Exact new source bytes retained")
+                .put("created",System.currentTimeMillis())
+            save(c,id,batch)
+        }catch(e:Throwable){
+            if(!path(c,id).exists())release(c,id)
+            throw e
+        }
+        }}
+        // Keep the committed batch even when WorkManager has not yet
+        // accepted it. Startup recovery will submit this exact same batch.
+        runCatching{dispatch(c,id)}
         return id
     }
     @Synchronized fun state(c:Context,id:String,status:String,detail:String,revision:String?=null){
@@ -124,6 +237,7 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     val selected=NexusKnowledgeFiles.current(c,namespace)?.optString("sha256")==already.getString("sha256")
                     NexusKnowledgeStudyQueue.state(c,id,if(selected)"complete" else "comparison-retained",
                         "Recovered the exact signed result",already.getString("revision"))
+                    NexusKnowledgeStudyQueue.release(c,id)
                     return@exclusive
                 }
                 val prior=NexusKnowledgeFiles.resolve(c,namespace,q.getString("parentSha"))
@@ -132,9 +246,7 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 require(head.getString("profile")==profile)
                 fun refs(key:String):List<Uri>{
                     val rows=q.getJSONArray(key)
-                    return (0 until rows.length()).map{Uri.parse(rows.getString(it)).also{uri->
-                        require(NexusRetainedRead.has(c,uri)){"The selected evidence document is no longer available"}
-                    }}
+                    return (0 until rows.length()).map{NexusKnowledgeStudyQueue.source(c,id,rows.getJSONObject(it),signal)}
                 }
                 val originals=refs("originals");val documents=refs("documents");val shapes=refs("shapes")
                 NexusKnowledgeStudyQueue.state(c,id,"running","Reopening the current Knowledge")
@@ -142,15 +254,18 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     q.getInt("fps"),q.getString("artist"),documents,shapes,NexusKnowledgeFiles.binding(head),q.optString("project"),
                     intakeBatch=id){step->NexusKnowledgeStudyQueue.state(c,id,"running",step)}
                 NexusKnowledgeStudyQueue.state(c,id,if(next.optBoolean("selected"))"complete" else "comparison-retained",
-                    if(next.optBoolean("selected"))"New Knowledge revision selected" else "Comparison retained; previous revision remains selected",
+                    if(next.optBoolean("measurementNoChange"))"No supported new measurement; the current Knowledge is unchanged"
+                    else if(next.optBoolean("selected"))"New Knowledge revision selected" else "Comparison retained; previous revision remains selected",
                     next.getString("revision"))
+                NexusKnowledgeStudyQueue.release(c,id)
                 NexusPhoneBudget.changed(profile)
             }
             Result.success()
         }catch(e:Exception){
             val message=e.message?:"Knowledge learning did not finish"
-            NexusKnowledgeStudyQueue.state(c,id,if(runAttemptCount<3)"retrying" else "failed",message)
-            if(runAttemptCount<3)Result.retry() else Result.success()
+            val waiting=message.startsWith("Another learning or preparation job")
+            NexusKnowledgeStudyQueue.state(c,id,if(waiting||runAttemptCount<3)"retrying" else "failed",message)
+            if(waiting||runAttemptCount<3)Result.retry() else Result.success()
         }
     }
 }

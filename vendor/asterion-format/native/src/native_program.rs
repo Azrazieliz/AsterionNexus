@@ -7,7 +7,7 @@ use serde_json::{json,Value};
 use std::{borrow::Cow,collections::{BTreeMap,BTreeSet}};
 use unicode_normalization::UnicodeNormalization;
 use sha2::{Digest,Sha256};
-#[path="knowledge_domain_learning.rs"]mod knowledge_domain_learning;
+#[path="knowledge_domain_learning.rs"]pub(crate) mod knowledge_domain_learning;
 #[path="native_assignment.rs"]pub(crate) mod assignment;
 #[path="native_affine.rs"]mod affine;
 #[path="native_surface_fit.rs"]mod surface_fit;

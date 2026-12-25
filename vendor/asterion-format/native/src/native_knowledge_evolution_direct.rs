@@ -111,7 +111,7 @@ impl NativeSession{
             if evidence.is_empty(){return Err("E_EVIDENCE: exact observation references required".into());}
             let reply=self.invoke_metered(&json!({"operation":operation,"inputs":{"observations":input,"evidence":evidence}}),b,cancel.clone())?;
             if reply["namespace"]!=namespace||reply["revision"]!=expected||reply["result"]["receiverModified"]!=false||
-                reply["result"]["observedEvidence"]!=request["evidence"]{
+                strings(&reply["result"]["observedEvidence"])?!=strings(&request["evidence"])?{
                 return Err("E_EVIDENCE: file-owned learning result is not bound to current observations".into());
             }
             (reply["result"]["changes"].clone(),reply["result"].clone())

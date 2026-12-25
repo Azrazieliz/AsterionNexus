@@ -66,7 +66,8 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
             val choices=result.second.getJSONObject("fields")
             if(!choices.has(chosen)){chosen="";text=""}
         }
-        LaunchedEffect(pin){execute{signal->refresh(signal)}}
+        val evolutionVersion=NexusPhoneBudget.version(pin.profile)
+        LaunchedEffect(pin,evolutionVersion){execute{signal->refresh(signal)}}
         val key=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null&&row!=null)execute{signal->
                 withContext(Dispatchers.IO){signal.throwIfCanceled();NexusKnowledgeEvolution.rememberSigner(app,checkNotNull(row),uri)}
@@ -83,7 +84,11 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
             Text("Changes run the selected file's own reconstruction and validation operations. Earlier revisions remain available.")
             if(!signerAvailable)OutlinedButton(enabled=!busy&&row!=null,onClick={key.launch(arrayOf("*/*"))}){Text("Connect this file's signing document once")}
             else Text("Local evolution enabled",style=MaterialTheme.typography.bodySmall)
-            row?.takeIf{it.optBoolean("visual")||pin.profile=="K01"}?.let{selected->
+            val measurable=fields?.optJSONObject("fields")?.let{catalog->
+                catalog.keys().asSequence().any{id->catalog.getJSONObject(id).optJSONObject("measurementLearning")
+                    ?.optString("reportPointer")?.startsWith("/") == true}
+            }==true
+            row?.takeIf{it.optBoolean("visual")||pin.profile=="K01"||measurable}?.let{selected->
                 OutlinedButton(enabled=!busy&&signerAvailable,onClick={startActivity(NexusKnowledgeCreationActivity.develop(this@NexusKnowledgeEvolutionActivity,selected))}){
                     Text("Learn from new source evidence")
                 }

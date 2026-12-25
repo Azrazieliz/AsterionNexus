@@ -27,7 +27,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         private const val DEVELOP="nexus.independent-knowledge-study"
         internal fun develop(c:Context,row:org.json.JSONObject):Intent{
             val pin=NexusKnowledgeFiles.binding(row)
-            require(pin.profile in setOf("K01","K02","K03","K04","K05","K06")&&(row.optBoolean("visual")||pin.profile=="K01"))
+            require(pin.profile in setOf("K01","K02","K03","K04","K05","K06"))
             return intent(c,pin.profile).setData(NexusPrivateReviewSource.uri(c,pin))
                 .putExtra(DEVELOP,true).putExtra("project",row.optString("project"))
         }

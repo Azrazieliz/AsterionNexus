@@ -235,7 +235,8 @@ internal object NexusKnowledgeFiles {
             for(path in paths){
                 val file=path.toFile();if(!p.sha.matches(file.nameWithoutExtension)||file.canonicalFile!=file)continue
                 val row=read(file)
-                if(row.optJSONObject("directStudyEvolution")?.optString("intakeBatch")==id){
+                if(row.optJSONObject("directStudyEvolution")?.optString("intakeBatch")==id||
+                    row.optJSONObject("directEvolution")?.optString("intakeBatch")==id){
                     val pin=binding(row);require(pin.namespace==namespace&&pin.sha==file.nameWithoutExtension)
                     val exact=metadata(c,pin);extent(c,pin)
                     return exact
@@ -352,7 +353,8 @@ internal object NexusKnowledgeFiles {
                         .put("qualityAccepted",false).put("previousRevision",pin.revision).put("previousSha",pin.sha)
                         .put("created",System.currentTimeMillis()).put("directEvolution",JSONObject().put("parent",pin.revision)
                             .put("patchId",response.getString("patchId")).put("learnedFromOwnedObservation",response.optBoolean("learnedFromOwnedObservation"))
-                            .apply{if(operation=="learn"){put("law",request.getString("law"));put("evidence",request.getJSONArray("evidence"))}})
+                            .apply{if(operation=="learn"){put("law",request.getString("law"));put("evidence",request.getJSONArray("evidence"))
+                                request.optString("intakeBatch").takeIf{p.sha.matches(it)}?.let{put("intakeBatch",it)}}})
                     // The newly signed edition must not inherit the previous
                     // edition's empirical acceptance as if the edit were an
                     // independent production-quality witness.

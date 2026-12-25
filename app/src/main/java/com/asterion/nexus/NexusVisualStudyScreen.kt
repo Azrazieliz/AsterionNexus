@@ -99,7 +99,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                 val row=items.single()
                 require(row.getString("profile")==type)
                 base=NexusStudyChoice.from(row);brief=row.optString("title")
-                artist=row.optString("artist")
+                artist=row.optString("artist").ifBlank{if(type=="K05")row.optString("title")else ""}
                 fps=row.optInt("clockHz").takeIf{it>0}?.toString().orEmpty()
             }
             catalogIssue = if (omitted) "Some retained revisions are unavailable. Check Results before continuing." else ""
@@ -179,10 +179,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                 Text(if(studyDetails)"Hide study options" else "Study options")
             }
             if(type=="K05")OutlinedTextField(value=artist,onValueChange={artist=it.take(256)},
-                label={Text("Artist credited by the supplied source")},enabled=enabled&&base==null)
+                label={Text("Artist credited by the supplied source")},enabled=enabled&&(base==null||independent&&prior?.optBoolean("visual")!=true))
             else if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
                 label={Text(if(simpleTask)"Recorded frames per second" else "Source frames per second (1–240)")},
-                enabled=enabled&&base==null)
+                enabled=enabled&&(base==null||independent&&prior?.optInt("clockHz",0)==0))
             else if(type!="K01")Text(if(showStudyDetails)
                 "Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and keeps up to 16 whole views for its smaller visual heads. The regional study compares against the last distinct work or pair."
             else "Use opaque images you have permission to learn from. Originals stay on this phone.")
@@ -421,17 +421,11 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                         try{
                             if(independent&&previous!=null){
                                 val queued=withContext(Dispatchers.IO){
-                                    val persistent=(originals+writing+meshes).distinct().all{uri->
-                                        runCatching{NexusRetainedRead.retain(c,uri)}.isSuccess
-                                    }
-                                    if(persistent)NexusKnowledgeStudyQueue.enqueue(c,previous,purpose,originals,writing,meshes,clock,credit,project,signal)
-                                    else null
+                                    NexusKnowledgeStudyQueue.enqueue(c,previous,purpose,originals,writing,meshes,clock,credit,project,signal)
                                 }
-                                if(queued!=null){
-                                    queuedStudy=queued;uris=emptyList();documents=emptyList();shapes=emptyList();interrupted=false
-                                    message="New evidence retained. Learning can continue after this screen closes."
-                                    return@launch
-                                }
+                                queuedStudy=queued;uris=emptyList();documents=emptyList();shapes=emptyList();interrupted=false
+                                message="Exact source evidence retained. Learning can continue after this screen closes."
+                                return@launch
                             }
                             val row=withContext(Dispatchers.IO){
                                 val route=if(independent)null else NexusMeasuredProduction.current(c,producer,permit)
