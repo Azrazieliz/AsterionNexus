@@ -419,6 +419,31 @@ fn admit_writing_parent(source:&Value,request:&Value,proof:&Value,parent:&Parent
     }
     Ok(())
 }
+// E09's independently tested structural component can continue the exact
+// same graph and Adam state without transferring any Writing or Voice model.
+fn raw_creator_structure(q:&Value)->bool{
+    let arch=&q["proposal"]["architecture"];let source=&arch["source"];
+    q["profile"]=="E09"&&source["purpose"]=="private-component-study"&&
+        source["task"]=="creator.structure-continuation"&&source["creatorStructureLab"]=="independent-structure-lab/1"&&
+        arch["programs"].as_object().is_some_and(|p|p.len()==1&&p.contains_key("creator.structure-continuation"))&&
+        source["ownedArchitecture"]["profile"]=="E09"&&source["sequenceRoot"]=="program"
+}
+fn admit_creator_structure_parent(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>)->Result<()>{
+    if !raw_creator_structure(source)||!raw_creator_structure(request)||
+        proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true||
+        request["proposal"]["architecture"]["source"]["componentCreatorParent"]!=acoustic_parent_pin(source,parent){
+        return Err("E_INCOMPATIBLE: exact completed E09 structure component parent required".into());
+    }
+    let old=&source["proposal"];let new=&request["proposal"];
+    if old["architecture"]["programs"]!=new["architecture"]["programs"]||
+        old["architecture"]["parameters"]!=new["architecture"]["parameters"]||
+        old["architecture"]["boundaries"]!=new["architecture"]["boundaries"]||
+        old["acquisition"]["stages"]!=new["acquisition"]["stages"]{
+        return Err("E_INCOMPATIBLE: E09 structure component topology changed".into());
+    }
+    Ok(())
+}
+
 pub(super) const VOICE_TRANSFER:&str="asterion.e06-acoustic-bootstrap-transfer/1";
 fn transfer_name(name:&str)->bool{
     name.starts_with("parameter/waveform.codec.")||matches!(name,"parameter/alignment_features.0.weight"|"parameter/alignment_features.0.bias"|"parameter/transcription_context.weight"|"parameter/transcription_context.bias")
@@ -578,6 +603,8 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         admit_voice_component_parent(&source,request,&proof,parent)?;
     }else if raw_writing_component(&source)||raw_writing_component(request){
         admit_writing_parent(&source,request,&proof,parent)?;
+    }else if raw_creator_structure(&source)||raw_creator_structure(request){
+        admit_creator_structure_parent(&source,request,&proof,parent)?;
     }else{
         bootstrap_component_admission::admit(&source,&proof,b)?;
     }
@@ -600,7 +627,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         Ok(restart)
     })?;
     let absent=!restart.is_empty();
-    if absent&&(raw_voice_component(request)||raw_writing_component(request)||writing_transfer||visual_pretraining::selected(request)||visual_transfer){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
+    if absent&&(raw_voice_component(request)||raw_writing_component(request)||raw_creator_structure(request)||writing_transfer||visual_pretraining::selected(request)||visual_transfer){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
     if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
         return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
     }

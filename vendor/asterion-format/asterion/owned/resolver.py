@@ -11,7 +11,6 @@ from fractions import Fraction
 import json
 from hashlib import sha256
 import unicodedata
-import torch
 
 from .contracts import OwnedFault, canonical, digest
 from .resolver_native import object_schema
@@ -232,6 +231,7 @@ class RequestResolver:
         budget.charge(work=len(tokens), reserve=len(tokens) * self.bundle.model.spec.context_width * 4)
         before = self.bundle.parameter_digest()
         try:
+            import torch
             torch.use_deterministic_algorithms(True)
             with torch.inference_mode():
                 native = self.bundle.model.intent(torch.tensor([tokens], dtype=torch.long))
@@ -275,6 +275,7 @@ def infer_knowledge(bundle, context, request, schema, tokenizer, policy, *, nati
                 "evidence": request["evidence"], "objective": request["objective"], "seed": request["seed"],
                 "model_catalog": request.get("model_catalog")}
     tokens = tokenizer.encode(canonical(evidence).decode("utf-8"), bos=True, eos=True)
+    import torch
     with torch.inference_mode():
         encoded = bundle.model.intent(torch.tensor([tokens], dtype=torch.long))
         proposals = decode_values(bundle.model.program, tokenizer, encoded, schema, policy, context.budget)

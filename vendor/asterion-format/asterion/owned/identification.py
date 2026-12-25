@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import math
-import torch
 
 from .contracts import OwnedFault, digest
 from .resources import handle_from_record
@@ -409,6 +408,7 @@ def identify(model, tokenizer, observed, native, *, context, request, assets, so
     repair=assets["observation_repair_limits"]
     if profile is None or type(repair.get("maximum_attempts")) is not int or repair["maximum_attempts"]<=0:
         raise OwnedFault("unavailable_resource","Actual complete measurement/correction conditioning profile is absent")
+    import torch  # Only the numerical runtime needs this development dependency.
     if native_mask is None:
         native_mask=torch.ones((native.shape[0],1,1,native.shape[1]),device=native.device,dtype=torch.bool)
     traces=[];errors=[];readings=[];history=set();decoder_complete=False

@@ -25,6 +25,9 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         private const val REVIEW="nexus.knowledge-study-review"
         private const val STUDIES="nexus.explicit-creator-studies"
         private const val DEVELOP="nexus.independent-knowledge-study"
+        private const val ORDINARY_REFERENCE="nexus.ordinary-reference-study"
+        internal fun references(c:Context,type:String,project:String)=intent(c,type)
+            .putExtra(ORDINARY_REFERENCE,true).putExtra(STUDIES,true).putExtra("project",project)
         internal fun develop(c:Context,row:org.json.JSONObject):Intent{
             val pin=NexusKnowledgeFiles.binding(row)
             require(pin.profile in setOf("K01","K02","K03","K04","K05","K06"))
@@ -82,6 +85,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         }.getOrElse { finish(); return }
         val project = intent.getStringExtra("project")
         val studies=intent.getBooleanExtra(STUDIES,false)
+        val ordinaryReference=intent.getBooleanExtra(ORDINARY_REFERENCE,false)
         val simpleTask=!measured&&(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)||
             (requested==null&&!studies))
         if(simpleTask){
@@ -144,7 +148,10 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                                 Text(NexusCreatorStudyRoute.inputs(type), style = MaterialTheme.typography.bodyMedium)
                                 if(type=="K06")Text("Use digital frames and their timing.",
                                     style = MaterialTheme.typography.bodySmall)
-                                NexusFirstUsePanel("E09", project, idle = true, inLearning = false) { verified ->
+                                if(ordinaryReference){
+                                    Text("No complete learned Creator edition is ready for this study.")
+                                    OutlinedButton(onClick={reload++}){Text("Check again")}
+                                }else NexusFirstUsePanel("E09", project, idle = true, inLearning = false) { verified ->
                                     chosen = NexusPrivateReviewSource.uri(applicationContext, verified.binding)
                                     checking = true
                                     reload++

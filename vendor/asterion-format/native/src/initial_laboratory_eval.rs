@@ -73,7 +73,7 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     let request=parse(request_raw,&mut b)?;
     let grant=Grant{root,maximum,verify:true};
     authorize(&request,Some(&grant),&mut b)?;
-    if !matches!(request["profile"].as_str(),Some("E03"|"E06"))||request["proposal"]["architecture"]["source"]["purpose"]!="private-component-study"{
+    if !matches!(request["profile"].as_str(),Some("E03"|"E06"|"E09"))||request["proposal"]["architecture"]["source"]["purpose"]!="private-component-study"{
         return Err("E_SCOPE: laboratory component observation".into());
     }
     let holdout=parse(holdout_raw,&mut b)?;

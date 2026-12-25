@@ -16,15 +16,15 @@ import androidx.compose.runtime.setValue
  * pack. Creator issuance and its special acquisition path are not a Train tab. */
 internal object NexusExecutableTraining {
     fun supports(profile:String):Boolean=when(profile){
-        "E07"->true // Its separate signed runFullWriting path.
+        "E07","E09"->true // Independent local learning routes.
         "E01","E02","E03","E04","E05","E06","E08"->NexusFullAcquisition.route(profile)!=null
         else->false
     }
 
-    internal fun useCloudIntake(profile:String,account:String)=profile in setOf("E03","E04","E05")||account.isNotBlank()&&profile !in setOf("E01","E02")
+    internal fun useCloudIntake(profile:String,account:String)=profile in setOf("E03","E04","E05")||account.isNotBlank()&&profile !in setOf("E01","E02","E09")
 
     fun matches(profile:String?,derivative:String):Boolean=
-        profile==null||supports(profile)&&profile==derivative
+        profile==null||profile!="E09"&&supports(profile)&&profile==derivative
 
     fun title(profile:String?):String=
         if(profile==null)"Train from TeraBox"
@@ -44,7 +44,7 @@ internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:
         NexusWritingTrainAction(host,account,onClose)
         return
     }
-    if(profile=="E06"){
+    if(profile=="E06"||profile=="E09"){
         NexusSelfTrainingAction(host,profile,account,onClose)
         return
     }

@@ -299,7 +299,7 @@ pub(super) fn paired<'a>(
     resolver_pin["job"] = resolver.registry["job"].clone();
     resolver_pin["tokenizerRevision"] = json!(res_pin);
     resolver_pin["scopeSha256"] = json!(scope_sha256);
-    let profile=em.object("asterion.profile","asterion:profile",json!({
+    let mut profile_data=json!({
         "content":{"executable.production":[em.id("production")],"executable.mechanisms":studies,"executable.evolution":[evolution]},
         "operations":em.ops,"data":{"domain":domain,"ownedModelState":"trained_candidate","acquisitionSteps":registry["step"],
             "ownedArchitecture":registry["manifest"]["architecture"],
@@ -309,7 +309,19 @@ pub(super) fn paired<'a>(
             "nativeAcquisitionOperations":{"asterion.acquire.parameters":{"mechanism":learn,
                 "program":em.id("program/asterion.acquire.parameters"),"source":"authenticated-operational-episodes",
                 "graphs":graph_names,"parameters":parameter_names,"canonicalWrite":false,"independentReleaseRequired":true}}
-        }}),b)?;
+        }});
+    if domain=="E09" {
+        let mut providers=json!({});
+        for k in ["K01","K02","K03","K04","K05","K06"] {
+            let op=format!("construct/file/{k}/main");
+            if em.exports.get(&op).is_none() {
+                return Err("E_INTEGRITY: Creator Knowledge constructor absent".into());
+            }
+            providers[k]=json!([op]);
+        }
+        profile_data["data"]["portableProviderOperations"]=providers;
+    }
+    let profile=em.object("asterion.profile","asterion:profile",profile_data,b)?;
     roots.push(json!({"table":"objects","id":profile}));
     em.exports["asterion.profile"] = json!({"object":profile,"contract":em.templates["profileContract"],
         "policy":{"scope":"private","publication":false},"closureRoots":roots});

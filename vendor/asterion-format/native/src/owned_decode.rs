@@ -331,6 +331,7 @@ pub(crate) fn valid(value:&Value,s:&Value)->bool{
 }
 
 #[path="owned_causal.rs"] mod causal;
+#[path="owned_creator_windows.rs"] mod creator_windows;
 #[derive(Clone)]
 struct Beam{remaining:usize,score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64,parent:Option<std::rc::Rc<causal::Prefix>>}
 fn beam_memory(tokens:usize,raw:usize,states:&States)->Result<u64>{
@@ -506,8 +507,13 @@ fn encode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     }
     let encoder_input=binding["token_input"].as_str().ok_or("E_MODEL: context token binding")?;
     let encoder_shape=encoder["inputs"][encoder_input]["shape"].as_array().filter(|s|s.len()==2&&s[0]==1).ok_or("E_MODEL: context encoder shape")?;
-    let capacity=usize::try_from(encoder_shape[1].as_u64().ok_or("E_MODEL: context capacity")?)?;
+    let trained=usize::try_from(encoder_shape[1].as_u64().ok_or("E_MODEL: context capacity")?)?;
+    let dynamic=program["creatorWindowPolicy"]=="complete-row-separable/1";
+    let capacity=if dynamic{trained.max(tokens.len())}else{trained};
     if tokens.len()>capacity{return Err("E_BUDGET: complete context exceeds owned admitted capacity".into());}
+    let expanded=if capacity!=trained{Some(creator_windows::resize(encoder,
+        &BTreeMap::from([(encoder_input.to_owned(),vec![1,capacity])]),encoder_input,budget,cancel)?)}else{None};
+    let encoder=expanded.as_ref().unwrap_or(encoder);
     budget.reserve((capacity as u64).checked_mul(96).ok_or("E_LIMIT: native encoder input and mask workspace")?)?;
     let pad=size(tokenizer,"pad")?;let mut values=vec![pad as f32;capacity];for(index,&token)in tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: token index precision".into());}values[index]=token as f32;}
     let arguments=BTreeMap::from([(encoder_input.into(),Tensor::new(vec![1,capacity],values)?)]);
@@ -528,7 +534,7 @@ pub fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&m
 }
 fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: owned decode program".into());}
-    let policy=&program["policy"];let beam_width=size(policy,"beam_width")?;let max_tokens=size(policy,"max_tokens")?;let max_states=size(policy,"max_grammar_states")?;let maximum_results=size(policy,"max_interpretations")?;
+    let policy=&program["policy"];let beam_width=size(policy,"beam_width")?;let mut max_tokens=size(policy,"max_tokens")?;let max_states=size(policy,"max_grammar_states")?;let maximum_results=size(policy,"max_interpretations")?;
     let margin=policy["plausibility_log_margin"].as_f64().filter(|x|x.is_finite()&&*x>=0.0).ok_or("E_POLICY: plausibility margin")?;
     if beam_width==0||max_tokens==0||max_states==0||maximum_results==0{return Err("E_POLICY: decode limits".into());}
     let tokenizer=&program["tokenizer"];
@@ -548,7 +554,8 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     let grammar=Grammar::new(schema,max_states,guide)?;
     let forward=&program["forward"];let token_input=program["token_input"].as_str().ok_or("E_MODEL: decoder token input")?;let logits_output=program["logits_output"].as_str().ok_or("E_MODEL: decoder logits output")?;
     let shape=forward["inputs"][token_input]["shape"].as_array().ok_or("E_MODEL: token input shape")?;
-    if shape.len()!=2||shape[0]!=1{return Err("E_MODEL: deterministic decode token shape".into());}let capacity=usize::try_from(shape[1].as_u64().ok_or("E_MODEL: token capacity")?)?;
+    if shape.len()!=2||shape[0]!=1{return Err("E_MODEL: deterministic decode token shape".into());}let mut capacity=usize::try_from(shape[1].as_u64().ok_or("E_MODEL: token capacity")?)?;
+    let trained_capacity=capacity;
     let input_bytes=crate::native_program::value_bytes(inputs,budget.max_bytes,0)?;
     budget.reserve(input_bytes.checked_mul(4).ok_or("E_LIMIT: retained context projection")?)?;
     budget.charge(input_bytes.div_ceil(16)+1,cancel)?;
@@ -591,6 +598,18 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
         fixed_bytes=fixed_bytes.checked_add(bytes).ok_or("E_LIMIT: aggregate fixed decoder tensors")?;
         fixed.insert(forward_name.clone(),tensor(input)?);
     }
+    let dynamic=program["creatorWindowPolicy"]=="complete-row-separable/1"&&policy["windowPolicy"]=="complete-row-separable/1";
+    let expanded=if dynamic{
+        let native=fixed.get("native").ok_or("E_MODEL: Creator native context")?;
+        let mask=fixed.get("native_mask").ok_or("E_MODEL: Creator context mask")?;
+        if native.shape.len()!=3||mask.shape!=[1,1,1,native.shape[1]]{return Err("E_MODEL: complete Creator native context".into());}
+        capacity=creator_windows::search_capacity(forward,token_input,native.shape[1],trained_capacity,beam_width,budget)?;
+        max_tokens=capacity;
+        let changes=BTreeMap::from([(token_input.to_owned(),vec![1,capacity]),
+            ("native".to_owned(),native.shape.clone()),("native_mask".to_owned(),mask.shape.clone())]);
+        Some(creator_windows::resize(forward,&changes,token_input,budget,cancel)?)
+    }else{None};
+    let forward=expanded.as_ref().unwrap_or(forward);
     let prefix=inputs.get("prefix_tokens").map(|v|v.as_array().ok_or("E_TYPE: prefix tokens")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: prefix token")?)?)).collect::<Result<Vec<_>>>()).transpose()?.unwrap_or_else(||vec![bos]);
     if prefix.is_empty()||prefix.len()>capacity{return Err("E_BUDGET: initial token capacity".into());}
     let (minimum_bytes,lengths)=grammar.minimum_bytes(budget,cancel)?;
@@ -612,6 +631,9 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;let mut capacity_exhausted=false;
     drop(prepared);
     let plan=causal::Plan::prepare(forward,token_input,logits_output,&fixed,capacity,pad,beam_width,source,budget,cancel)?;
+    if dynamic&&capacity>trained_capacity&&plan.is_none(){
+        return Err("E_BUDGET: expanded Creator window requires budget-admitted causal execution; no truncated result".into());
+    }
     let mut pruned=0u64;let mut nearest=minimum_bytes;
     for round in 0..max_tokens{
         let mut expanded=Vec::new();expanded.try_reserve_exact(beam_width)?;

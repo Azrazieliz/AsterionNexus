@@ -196,7 +196,7 @@ internal fun NexusExecutableEntry(
     var creating by androidx.compose.runtime.saveable.rememberSaveable(mode.id,project){mutableStateOf(false)}
     var training by remember(mode.id,project,cloudAccount){mutableStateOf(false)}
     var chooseMode by remember(mode.id){mutableStateOf(false)}
-    val canTrain=profile!="E09"&&NexusExecutableTraining.supports(profile)
+    val canTrain=NexusExecutableTraining.supports(profile)
     if(training&&canTrain)NexusExecutableTrainingChoice(activity,profile,cloudAccount,project=project){training=false}
     androidx.activity.compose.BackHandler(enabled=creating||fromRoster){
         if(creating)creating=false else onBack()

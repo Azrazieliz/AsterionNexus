@@ -26,7 +26,7 @@ internal object NexusCreatorLabFeedback {
     fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject{
         val row=NexusKnowledgeFiles.metadata(c,pin)
         val existing=NexusPhoneReview.load(record(c,pin.sha))
-        if(existing!=null){
+        if(existing!=null&&existing.optString("schema")=="nexus.creator-laboratory-observation/2"){
             require(existing.getString("revision")==pin.revision&&existing.getString("namespace")==pin.namespace)
             return existing
         }
@@ -44,10 +44,36 @@ internal object NexusCreatorLabFeedback {
             query.remove("manifestChunk")
             val objects=JSONObject(native.request(query.put("operation","get").put("kind","objects").put("id",root).toString()))
             require(objects.getJSONArray("records").length()==1&&objects.getJSONArray("records").getJSONObject(0).getString("id")==root)
-            JSONObject().put("schema","nexus.creator-laboratory-observation/1").put("namespace",pin.namespace).put("revision",pin.revision)
+            val observation=JSONObject().put("schema","nexus.creator-laboratory-observation/2").put("namespace",pin.namespace).put("revision",pin.revision)
                 .put("sha256",pin.sha).put("profile",pin.profile).put("manifestChunk",row.getString("manifestChunk"))
                 .put("nativeClosureVerified",true).put("profileObject",root).put("manifestDigest",p.digest(manifest))
                 .put("semanticAssertionTruthVerified",false).put("productionQualityAccepted",false)
+            val actual=objects.getJSONArray("records").getJSONObject(0).getJSONObject("payload")
+            val derivative=JSONObject(native.request("{\"method\":\"derivativeValidate\"}"))
+            require(derivative.getString("state")=="structurally-admissible")
+            observation.put("testedNativeStructure",JSONObject().put("profile",pin.profile)
+                .put("operations",JSONArray(actual.getJSONObject("operations").keys().asSequence().sorted().toList()))
+                .put("contentRoles",JSONArray(actual.getJSONObject("content").keys().asSequence().sorted().toList())))
+            if(pin.profile=="K02"){
+                val policy=objects.getJSONArray("records").getJSONObject(0).getJSONObject("payload")
+                    .optJSONObject("data")?.optJSONObject("methodology")?.optJSONObject("writtenPolicy")
+                val tests=if(policy!=null&&manifest.getJSONObject("exports").has("methodology.evaluate-written")){
+                    val plan=NexusWrittenMethodologyTrials.plan(policy)
+                    NexusWrittenMethodologyTrials.evaluate(plan,{input->
+                        val response=JSONObject(native.request(JSONObject().put("method","nativeInvoke")
+                            .put("operation","methodology.evaluate-written").put("inputs",input).toString()))
+                        response.getJSONObject("result")
+                    },s::throwIfCanceled)
+                }else JSONObject().put("state","no-owned-written-evaluator")
+                observation.put("writtenTrials",tests)
+                if(policy!=null&&tests.optInt("total")>0&&tests.optInt("matched")==tests.optInt("total")){
+                    // This is a verified structural teaching sample, not the
+                    // author document or a claim that the authored rule is true.
+                    observation.put("testedRuleStructure",JSONObject().put("schema",policy.getString("schema"))
+                        .put("rules",policy.getJSONArray("rules")))
+                }
+            }
+            observation
         }
         row.optString("producerSha256").takeIf(p.sha::matches)?.let{sha->
             val producer=runCatching{NexusIntegratedExecutables.retainedBinding(c,"E09",sha)}.getOrNull()
@@ -55,6 +81,25 @@ internal object NexusCreatorLabFeedback {
                 measured.put("creatorSha256",sha).put("creatorRevision",producer.revision).put("creatorNamespace",producer.namespace)
         }
         s.throwIfCanceled();NexusPhoneReview.save(record(c,pin.sha),measured);return measured
+    }
+    fun testedConstructions(c:Context,s:CancellationSignal,maximum:Int):List<JSONObject>{
+        require(maximum>0)
+        // Rank exact independent constructions from the current store;
+        // unrated verified outputs remain eligible. No owner rating is a
+        // target or factual label. A damaged revision does not block others.
+        return NexusKnowledgeFiles.entries(c,s).asSequence().filter{it.optString("profile") in setOf("K01","K02","K03","K04","K05","K06")}
+            .map{row->val pin=NexusKnowledgeFiles.binding(row);pin to NexusKnowledgeRatings.get(c,pin)}
+            .sortedWith(compareByDescending<Pair<NexusPrivateReviewSource.Binding,Int>>{it.second}.thenBy{it.first.sha})
+            .mapNotNull{(pin,rating)->
+                s.throwIfCanceled()
+                val test=try{verify(c,pin,s)}catch(stop:android.os.OperationCanceledException){throw stop}
+                    catch(_:Exception){s.throwIfCanceled();return@mapNotNull null}
+                val structure=test.optJSONObject("testedNativeStructure")?:return@mapNotNull null
+                val output=JSONObject().put("native",structure)
+                test.optJSONObject("testedRuleStructure")?.let{output.put("writtenRules",it)}
+                JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha)
+                    .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",rating)
+            }.distinctBy{it.getString("namespace")}.take(maximum).toList()
     }
     fun ranked(c:Context,s:CancellationSignal):List<JSONObject>{
         // Scores are read from the same authoritative rating store each time;
@@ -76,7 +121,6 @@ class NexusCreatorLabFeedbackWorker(c:Context,p:WorkerParameters):Worker(c,p){
         return try{
             val row=NexusKnowledgeFiles.resolve(applicationContext,namespace,sha)
             val pin=NexusKnowledgeFiles.binding(row)
-            if(NexusKnowledgeRatings.get(applicationContext,pin)<0)return Result.success()
             NexusCreatorLabFeedback.verify(applicationContext,pin,signal)
             Result.success()
         }catch(_:android.os.OperationCanceledException){Result.retry()}

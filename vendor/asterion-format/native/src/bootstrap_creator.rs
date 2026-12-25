@@ -170,9 +170,27 @@ fn heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>) ->
             let boundary = contract("e09", &op, &inputs, &outputs);
             (graph, "tensor.program", boundary)
         };
+        if key == "context" {
+            let mut record = program.clone();
+            record["context_encode"]["input"] = json!("captured_context");
+            record["context_encode"]["textOnly"] = json!(false);
+            record["creatorWindowPolicy"] = json!("complete-row-separable/1");
+            ids["context-record"] = json!(em.mechanism("creator/context-record", record, "sequence.encode",
+                contract("e09", "creator/context-record", &["captured_context"], &["context","mask","tokenCount"]), true, b)?);
+        }
+        if key=="native-construction"{
+            let mut expanded=program.clone();
+            expanded["creatorWindowPolicy"]=json!("complete-row-separable/1");
+            expanded["policy"]["windowPolicy"]=json!("complete-row-separable/1");
+            expanded["policy"].as_object_mut().ok_or("E_MODEL: Creator decode policy")?.remove("revision");
+            expanded["policy"]["revision"]=json!(hash(&serde_json::to_vec(&expanded["policy"])?));
+            ids["construction-window"]=json!(em.mechanism("creator/construction-window",expanded,"sequence.decode",
+                contract("e09","creator/construction-window",&["context_tensor","context_mask","value_schema"],
+                    &["complete","values","decode_policy","bounded_search"]),true,b)?);
+        }
         ids[key] = json!(em.mechanism(&op, program, kernel, boundary, true, b)?);
     }
-    if em.primary.len() != 13 {
+    if em.primary.len() != 15 {
         return Err("E_MODEL: missing Creator heads".into());
     }
     Ok(ids)
@@ -267,6 +285,62 @@ fn production(
                 "required":["instruction","derivative"],"additionalProperties":false},"referents":[production]}}}),b)
 }
 
+// These are the existing portable complete-file compiler programs. They
+// contain no model weights or predetermined Knowledge; the decoder is the
+// actual acquired construction head. An undersized head returns its existing
+// explicit capacity error rather than shortening the evidence or inventing a file.
+fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, b: &mut Budget<'_>) -> Result<()> {
+    use std::io::Read;
+    let compilers: [(&str, &[u8]);6] = [
+        ("K01",include_bytes!("creator_provider_k01.json.gz")),
+        ("K02",include_bytes!("creator_provider_k02.json.gz")),
+        ("K03",include_bytes!("creator_provider_k03.json.gz")),
+        ("K04",include_bytes!("creator_provider_k04.json.gz")),
+        ("K05",include_bytes!("creator_provider_k05.json.gz")),
+        ("K06",include_bytes!("creator_provider_k06.json.gz")),
+    ];
+    let constant = |value:Value| json!({"op":"const","value":value});
+    let invocation = |operation:&str, inputs:Value| json!({"op":"get","path":"/result",
+        "value":{"op":"native.invoke","request":{"op":"record","fields":{
+            "namespace":constant(ids["owner"].clone()),"revision":constant(json!("self")),
+            "operation":constant(ids[operation].clone()),"inputs":{"op":"record","fields":inputs}}}}});
+    for (profile, compressed) in compilers {
+        let limit=b.limits.memory_bytes/8;
+        let mut bytes=Vec::new();
+        flate2::read::GzDecoder::new(compressed).take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64>limit {return Err("E_RESOURCE: native Knowledge compiler workspace".into());}
+        let mut source=parse(&bytes,b)?;
+        if source["profile"]!=profile {return Err("E_INTEGRITY: Knowledge compiler profile".into());}
+        let schema=source["value_schema"].take();
+        let name=format!("creator/decode-full/{profile}");
+        let decoder=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":{
+            "op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({
+                "captured_context":{"op":"input","path":"/captured_context"}}))}],
+            "body":invocation("construction-window",json!({
+                "context_tensor":{"op":"get","path":"/context","value":{"op":"var","name":"encoded"}},
+                "context_mask":{"op":"get","path":"/mask","value":{"op":"var","name":"encoded"}},
+                "value_schema":constant(schema)}))}});
+        let decoder_id=em.mechanism(&name,decoder,"native.program",
+            contract("e09",&name,&["captured_context"],&["complete","values","decode_policy","bounded_search"]),true,b)?;
+        let roots=em.exports[&name]["closureRoots"].as_array_mut().ok_or("E_MODEL: Creator decoder roots")?;
+        for key in ["context-record","construction-window"] {
+            roots.push(json!({"table":"mechanisms","id":nonempty(ids,key)?}));
+        }
+        let name=format!("construct/file/{profile}/main");
+        let mut program=source["compiler"].take();
+        symbolically_bind(&mut program,&json!({"owner":ids["owner"],"direct-construction-decoder":decoder_id}))?;
+        let boundary=contract("e09",&name,&["evidence","objective","seed"],&["nativeCandidate"]);
+        let mid=em.mechanism(&name,program,"native.program",boundary,true,b)?;
+        em.records["mechanisms"][&mid]["payload"]["mode"]=json!("creative");
+        let roots=em.exports[&name]["closureRoots"].as_array_mut().ok_or("E_MODEL: Creator compiler roots")?;
+        roots.push(json!({"table":"mechanisms","id":decoder_id}));
+        for key in ["context-record","construction-window"] {
+            roots.push(json!({"table":"mechanisms","id":nonempty(ids,key)?}));
+        }
+    }
+    Ok(())
+}
+
 fn retain(
     em: &mut Emitter<'_>,
     originals: Vec<evidence::Original>,
@@ -358,6 +432,7 @@ pub(super) fn compile(
     let mut ids = heads(&mut em, arch, &lex, b)?;
     ids["owner"] = json!(namespace);
     let catalog = production(&mut em, arch, namespace, &ids, &mut templates, b)?;
+    knowledge_compilers(&mut em, &ids, b)?;
     let (studies, roots) = retain(&mut em, observed, &ids, b)?;
     finish::paired(
         em,

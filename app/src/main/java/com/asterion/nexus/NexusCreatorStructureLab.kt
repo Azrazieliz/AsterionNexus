@@ -1,0 +1,56 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Study typed structural continuations from actual tested K02 output and
+ * independently authored syntax exercises. Not a substitute for complete
+ * Creator construction, multimodal interpretation or domain knowledge. */
+internal object NexusCreatorStructureLab {
+    private val p=NexusCorpusProtocol
+    private fun sample(work:String,text:String,source:String):JSONObject=
+        JSONObject().put("work",work).put("sha256",NexusCreatorIntake.hash(p.utf8(text))).put("text",text).put("source",source)
+    private fun fixtures(sealed:Boolean):List<JSONObject>{
+        // Different authored record families, not perturbed copies of the
+        // same exercise. All are structure-only examples, never canon.
+        val entries=if(sealed)listOf(
+            """{"nodes":[{"id":"a","kind":"parameter","unit":"mm"},{"id":"b","kind":"operator","inputs":["a"]}],"output":"b"}""",
+            """{"roles":{"scene":{"dependsOn":["subject","environment"]},"subject":{"version":3}},"status":"unreviewed"}""",
+            """{"procedure":{"before":"draft","after":"inspect","trace":["draft","inspect"]},"kind":"constraint"}""",
+            """{"observations":[{"component":"edge","state":"unknown"},{"component":"surface","state":"measured"}]}"""
+        )else listOf(
+            """{"taxonomy":{"root":{"name":"Study","children":["measure","compare"]},"measure":{"unit":"s"}}}""",
+            """{"rules":[{"id":"r1","kind":"preference","condition":{"from":"case","path":"/width","op":"ge","value":2}}]}""",
+            """{"representations":{"outline":{"resource":"sample-a"},"detail":{"resource":"sample-b"}},"links":["outline","detail"]}""",
+            """{"revision":{"parent":"previous","changes":[{"operation":"replace","path":"/label","value":"example"}]}}"""
+        )
+        return entries.mapIndexed{i,text->sample("authored-"+(if(sealed)"sealed" else "construction")+"-$i",text,"independent-structural-exercise")}
+    }
+    fun population(c:Context,s:CancellationSignal):JSONObject{
+        val training=fixtures(false).toMutableList()
+        val sealed=fixtures(true)
+        for(item in NexusCreatorLabFeedback.testedConstructions(c,s,NexusCreatorCurriculum.STEPS-training.size)){
+            s.throwIfCanceled()
+            val structure=item.getJSONObject("structure").toString()
+            if(p.utf8(structure).size !in 32..4_194_304)continue
+            val row=sample(item.getString("namespace"),structure,"native-tested-output")
+                .put("fileSha256",item.getString("fileSha256")).put("revision",item.getString("revision"))
+                .put("observationSha256",item.getString("observationSha256")).put("ownerRating",item.getInt("ownerRating"))
+            if(training.none{it.getString("sha256")==row.getString("sha256")}&&sealed.none{it.getString("sha256")==row.getString("sha256")})training+=row
+        }
+        return JSONObject().put("schema","nexus.creator-structure-lab/1").put("construction",JSONArray(training))
+            .put("sealed",JSONArray(sealed))
+    }
+    fun course(bank:JSONArray,id:String,binding:String,s:CancellationSignal):JSONObject{
+        val course=NexusCreatorCurriculum(id,"E09",binding,bank.length())
+        for(i in 0 until bank.length()){
+            s.throwIfCanceled();val row=bank.getJSONObject(i);val bytes=p.utf8(row.getString("text"));val hash=row.getString("sha256")
+            require(NexusCreatorIntake.hash(bytes)==hash)
+            course.add(hash){count,emit->NexusCreatorExamples.text(bytes,true,count,emit)}
+        }
+        return course.request().also{it.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+            .put("creatorStructureLab","independent-structure-lab/1")}
+    }
+}

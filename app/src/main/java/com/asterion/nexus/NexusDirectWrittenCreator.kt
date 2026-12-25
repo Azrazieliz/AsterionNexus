@@ -1,0 +1,129 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlinx.serialization.json.*
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Ordinary local authoring: the user's selection and Create action supply
+ * the complete UTF-8 original. No external plan, trust document, hand-made
+ * source roster or prescribed authoring syntax is requested. The acquired
+ * E09 must actually construct an independent executable Methodology. */
+internal object NexusDirectWrittenCreator {
+    private val p=NexusCorpusProtocol
+    const val OPERATION="construct/file/K02/main"
+    data class Source(val name:String,val text:String,val sha:String)
+    private fun contract():JSONObject{
+        val role=JSONObject().put("semantic_id","asterion:k02/native").put("native_type","k02:native")
+            .put("schema_revision","asterion.native/1").put("shape",JSONArray()).put("unit",JSONObject.NULL)
+            .put("frame",JSONObject.NULL).put("orientation",JSONObject.NULL)
+            .put("range",JSONObject().put("lower",JSONObject.NULL).put("upper",JSONObject.NULL))
+            .put("statuses",JSONArray(listOf("known","unknown","conflicted","inapplicable")))
+        return JSONObject().put("id","asterion.k02.profile/1").put("version",1).put("owner_revision","self")
+            .put("inputs",JSONObject()).put("outputs",JSONObject().put("native",role)).put("effects",JSONArray())
+            .put("preconditions",JSONArray()).put("postconditions",JSONArray()).put("numeric_policy","strict-reference-v1")
+            .put("fidelity",JSONObject()).put("reference_checks",JSONArray()).put("applicability","owned-k02-profile")
+    }
+    private fun hash(raw:ByteArray)=NexusCreatorIntake.hash(raw)
+    private fun chunkHash(raw:ByteArray):String{
+        val domain=p.utf8("chunk/v1/")+byteArrayOf(6,0)
+        val preamble=ByteBuffer.allocate(16+domain.size).order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(domain.size.toLong()).put(domain).putLong(raw.size.toLong()).array()
+        val h=MessageDigest.getInstance("SHA-256")
+        h.update(p.utf8("ASTERION\u0000SHA256\u0000"));h.update(preamble);h.update(raw)
+        return p.hex(h.digest())
+    }
+    private fun bytes(row:JSONObject):ByteArray{
+        val value=row.get("bytes")
+        val n=when(value){is JSONArray->value;is JSONObject->value.getJSONArray("nativeBytes");else->error("Native original bytes absent")}
+        return ByteArray(n.length()){i->n.getInt(i).also{require(it in 0..255)}.toByte()}
+    }
+    private fun chunkRow(raw:ByteArray)=JSONObject().put("kind",6).put("bytes",JSONArray(raw.map{it.toInt() and 255}))
+        .put("expectedSha256",hash(raw)).put("expectedDigest",chunkHash(raw))
+    internal fun assemble(candidate:JsonObject,source:Source):JsonObject{
+        val native=JSONObject(candidate.toString())
+        require(native.getBoolean("portableClosure")&&native.getString("derivative")=="K02")
+        require(native.getJSONArray("assetTransfers").length()==0){"Complete source-dependent Knowledge resources are not yet constructed."}
+        val declared=native.getJSONArray("ownedRoots")
+        val roots=(0 until declared.length()).map(declared::getString).toMutableSet()
+        val chunks=JSONArray()
+        val originals=native.getJSONArray("chunks")
+        for(i in 0 until originals.length()){
+            val row=originals.getJSONObject(i);require(row.getInt("kind")==6)
+            val raw=bytes(row);val digest=chunkHash(raw)
+            require(hash(raw)==row.getString("expectedSha256")&&digest in roots)
+            chunks.put(chunkRow(raw))
+        }
+        val raw=p.utf8(source.text);require(hash(raw)==source.sha)
+        val original=chunkRow(raw);val originalRoot=original.getString("expectedDigest")
+        if(roots.add(originalRoot))chunks.put(original)
+        val existing=native.optJSONArray("evidenceRoots")?:JSONArray()
+        val evidence=(0 until existing.length()).map(existing::getString).toMutableSet()
+        evidence+=originalRoot
+        require(roots.containsAll(evidence))
+        require((native.optJSONArray("dependencies")?.length()?:0)==0)
+        // Keep the native program's original exact numeric literals.
+        return JsonObject(candidate.toMutableMap().apply{
+            put("chunks",Json.parseToJsonElement(chunks.toString()))
+            put("ownedRoots",Json.parseToJsonElement(JSONArray(roots.toList()).toString()))
+            put("evidenceRoots",Json.parseToJsonElement(JSONArray(evidence.toList()).toString()))
+            put("dependencies",JsonArray(emptyList()))
+        })
+    }
+    fun run(c:Context,uri:Uri,selected:NexusPrivateReviewSource.Binding?,project:String,signal:CancellationSignal):JSONObject=
+        NexusIntegratedExecutables.learningLease(c,"E09"){
+            NexusPhoneBudget.exclusive(c,signal){
+                val pin=NexusApprovedCreateEdition.open(c,"E09",selected,signal)
+                val edition=NexusIntegratedExecutables.retained(c,pin)
+                val selection=NexusWrittenMethodologySource.select(c,uri,signal)
+                val exact=NexusWrittenStudyAllowance.open(c,edition.admission,JSONArray(),JSONArray(),signal).append(c,uri,signal)
+                val source=Source(selection.name,exact.getString("text"),exact.getString("sha256"))
+                require(source.sha==selection.sha256&&p.utf8(source.text).size.toLong()==selection.bytes){"The selected document changed."}
+                val mime=if(c.contentResolver.getType(uri)=="text/markdown"||selection.name.endsWith(".md",true))"text/markdown" else "text/plain"
+                val namespace=UUID.randomUUID().toString()
+                val seed=p.digest(namespace+":"+source.sha)
+                val approval=JSONObject().put("schema","nexus.local-written-authoring/1").put("sourceSha256",source.sha)
+                    .put("producer",pin.namespace).put("revision",pin.revision).put("target",namespace)
+                    .put("purpose","private-knowledge-construction")
+                val signature=p.hex(NexusExecutableKeys.sign(p.utf8(p.canonical(approval))))
+                val native=JSONObject().put("authoredWriting",JSONObject().put("schema","asterion.authored-methodology-source/1")
+                    .put("observation",0).put("sha256",source.sha).put("bytes",selection.bytes).put("mime",mime)
+                    .put("encoding","UTF-8").put("offsetUnit","original-byte"))
+                    .put("observations",JSONArray().put(JSONObject().put("selection",JSONObject().put("text",source.text)
+                        .put("start",0).put("end",source.text.codePointCount(0,source.text.length)).put("units","Unicode scalar positions"))))
+                    .put("epistemic","inferred-from-observed-source")
+                    .put("perception",JSONObject().put("modality","text").put("mode","verified-original-byte-projection"))
+                    .put("claimsCanonicalTruth",false)
+                val evidence=JSONObject().put("root",source.sha).put("sha256",source.sha).put("mime",mime).put("bytes",selection.bytes)
+                    .put("rightsReceipt",signature).put("groups",JSONArray().put(source.sha))
+                    .put("provenance",JSONObject().put("kind","user-selected-local-document").put("receipt",approval)).put("native",native)
+                val objective=JSONObject().put("namespace",namespace).put("identity",source.name).put("profile_contract",contract())
+                    .put("export_policy",JSONObject().put("scope","private").put("publication",false))
+                    .put("goals",JSONObject().put("writtenMethodology",true).put("authoredDocumentSha256",source.sha))
+                    .put("constraints",JSONObject())
+                val inputs=JSONObject().put("evidence",JSONArray().put(evidence)).put("objective",objective)
+                    .put("seed",seed).put("revision",pin.revision).put("deterministic",true)
+                    .put("mediaAssets",JSONObject()).put("acquiredAssets",JSONObject()).put("acquiredGraphs",JSONObject())
+                    .put("fittedKnowledge",JSONObject()).put("reconstruction",JSONObject()).put("retainedVocalKnowledge",JSONObject())
+                val result=NexusVisualKnowledge.read(c,pin,signal){reader->
+                    reader.request(JSONObject().put("method","nativeInvoke").put("operation",OPERATION)
+                        .put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())
+                }
+                val output=Json.parseToJsonElement(result).jsonObject.getValue("result").jsonObject
+                val out=JSONObject(output.toString())
+                require(out.getString("state")=="unaccepted-native-closure"&&out.getString("sourceRevision")==pin.revision&&
+                    !out.getBoolean("canonicalWrite")&&out.getString("derivative")=="K02")
+                val actual=output.getValue("nativeCandidate").jsonObject
+                require(actual.getValue("namespace").jsonPrimitive.content==namespace)
+                val assembled=assemble(actual,source)
+                NexusKnowledgeFiles.materialize(c,pin,assembled,result,signal,
+                    delivery=NexusIntegratedResults.Delivery(pin,project),writtenSource=source)
+            }
+        }
+}

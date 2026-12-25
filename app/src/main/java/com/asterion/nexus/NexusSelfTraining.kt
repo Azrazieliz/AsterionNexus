@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
  * never become an optimizer's teaching bank. No network requirement. */
 internal object NexusSelfTraining {
     private val p=NexusCorpusProtocol
-    private val profiles=setOf("E03","E06")
+    private val profiles=setOf("E03","E06","E09")
     private val active=setOf("queued","preparing","learning","testing")
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-self-training").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
@@ -79,7 +79,7 @@ internal object NexusSelfTraining {
         val row=status(c,profile)?:return false
         if(row.getString("id")!=id||row.getString("phase") !in active)return false
         current(c,row,s)
-        return if(profile=="E03")geometry(c,row,s)else voice(c,row,s)
+        return when(profile){"E03"->geometry(c,row,s);"E09"->creator(c,row,s);else->voice(c,row,s)}
     }
     private fun geometry(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E03";val id=row.getString("id")
@@ -131,6 +131,69 @@ internal object NexusSelfTraining {
         }
         record(c,row,"complete",if(valid)"Native candidate trained and structurally tested on held-out geometry. Artistic quality remains unverified."
             else "Native candidate retained. Independent structural test did not pass; previous usable state kept.",s)
+        return false
+    }
+    private fun creator(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
+        val profile="E09";val id=row.getString("id")
+        val population=row.optJSONObject("population")?:NexusCreatorStructureLab.population(c,s).also{
+            row.put("population",it);record(c,row,"preparing","Retained independent syntax exercises and tested Knowledge outputs.",s)
+        }
+        val training=population.getJSONArray("construction");val evaluation=population.getJSONArray("sealed")
+        fun roots(bank:JSONArray,key:String)=(0 until bank.length()).map{bank.getJSONObject(it).getString(key)}
+        val train=roots(training,"sha256");val hold=roots(evaluation,"sha256")
+        require(train.toSet().intersect(hold.toSet()).isEmpty()&&roots(training,"work").toSet().intersect(roots(evaluation,"work").toSet()).isEmpty())
+        val binding=p.digest(population)
+        val maximum=row.optLong("maximum").takeIf{it>0}?:minOf(NexusCreatorSpans.MAX_BYTES,NexusPhoneBudget.spendable(c.noBackupFilesDir)).also{
+            NexusCreatorSpans.range(it);row.put("maximum",it);record(c,row,"learning","Prepared exact structural study.",s)
+        }
+        fun live(){current(c,row,s)}
+        val completed=NexusIntegratedExecutables.learningLease(c,profile){
+            NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,id).exclusive draft@{
+                fun enrollment(q:JSONObject)=NexusLibraryLearningExecution.checkEnrollment(q,id,profile,binding,maximum,train)
+                val stored=NexusCreatorTraining.committedLibraryComponent(c,id,s,::enrollment)
+                if(stored?.progress?.optBoolean("complete")==true)return@draft true
+                val request=if(stored==null)NexusCreatorStructureLab.course(training,id,binding,s).also{
+                    it.getJSONObject("authority").put("maximumStorageBytes",maximum)
+                    row.optJSONObject("parent")?.optJSONObject("parentPin")?.let{old->
+                        it.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                            .put("componentCreatorParent",JSONObject().put("job",old.getString("job"))
+                                .put("requestSha256",old.getString("requestSha256")).put("checkpointSha256",old.getString("checkpointSha256")))
+                    }
+                }else null
+                NexusLessonCustody.enroll(c,s){
+                    live()
+                    NexusVisualLessonVault.enforceBoundaries(c,train.toSet(),hold.toSet(),s)
+                    NexusCreatorPersonalVault.enforceBoundaries(c,train.toSet(),hold.toSet(),s)
+                    NexusNativeHost.initialize(c)
+                    fun reserve()=NexusPhoneBudget.beforeSlice(c,s,id,maximum)
+                    if(stored==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),s,::live,::reserve){}
+                    else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,s,::live,::reserve,::enrollment){}
+                }
+                val next=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,id,s,::enrollment)?.progress)
+                record(c,row,"learning","Native structure updates: "+next.getInt("step")+"/"+next.getInt("steps"),s)
+                next.getBoolean("complete")
+            }}
+        }
+        if(!completed)return true
+        record(c,row,"testing","Testing independently authored structural records.",s)
+        val q=NexusCreatorStructureLab.course(evaluation,UUID.nameUUIDFromBytes(p.utf8("$id/holdout")).toString(),binding,s)
+        val sealed=JSONObject().put("schema","asterion.local-laboratory-holdout/1").put("profile",profile)
+            .put("authority",JSONObject().put("partition","sealed").put("learningAllowed",false).put("sealedTruth",true).put("originals",JSONArray(hold)))
+            .put("samples",q.getJSONArray("samples"))
+        val tested=NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.evaluateLaboratory(c,id,sealed,s)}}
+        val previous=row.optJSONObject("parent")?.optString("job")?.takeIf{it.isNotBlank()}
+        val parentTest=previous?.let{old->NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,old).exclusive{
+            NexusCreatorTraining.evaluateLaboratory(c,old,sealed,s)
+        }}}
+        val improved=beneficial(parentTest?.getJSONArray("after")?:tested.getJSONArray("before"),tested.getJSONArray("after"))
+        row.put("comparison",tested).put("componentImproved",improved)
+        if(improved){
+            val terminal=NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.creatorStructureTerminal(c,id,s)}
+            live();NexusPhoneReview.save(accepted(c,profile),JSONObject().put("lab",id).put("job",id)
+                .put("comparison",p.digest(tested)).put("population",binding).put("parentPin",terminal))
+        }
+        record(c,row,"complete",if(improved)"Structural continuation improved independently. Full Knowledge construction is not qualified by this component."
+            else "No independent structure improvement. Previous tested component retained.",s)
         return false
     }
     private fun voice(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
@@ -257,10 +320,11 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     }
     if(library){if(profile=="E03")NexusGeometryTrainAction(host,account,onClose)
         else NexusVoiceTrainAction(host,account,onClose)
-    }else AlertDialog(onDismissRequest=onClose,title={Text(if(profile=="E03")"Train Geometry" else "Train Voice")},
+    }else AlertDialog(onDismissRequest=onClose,title={Text(when(profile){"E03"->"Train Geometry";"E09"->"Train File Creator";else->"Train Voice"})},
         text={Text(error.ifBlank{status?.optString("message")?:"Starting local independent laboratory…"})},
         confirmButton={TextButton(onClick=onClose){Text(if(status?.optString("phase") in setOf("complete","blocked","paused"))"Close" else "Continue in background")}},
         dismissButton={
-            TextButton(onClick={scope.launch{withContext(Dispatchers.IO){NexusSelfTraining.pause(host.applicationContext,profile)};library=true}}){Text("Use Library instead")}
+            if(profile=="E09")TextButton(onClick={scope.launch{withContext(Dispatchers.IO){NexusSelfTraining.pause(host.applicationContext,profile)};onClose()}}){Text("Pause")}
+            else TextButton(onClick={scope.launch{withContext(Dispatchers.IO){NexusSelfTraining.pause(host.applicationContext,profile)};library=true}}){Text("Use Library instead")}
         })
 }

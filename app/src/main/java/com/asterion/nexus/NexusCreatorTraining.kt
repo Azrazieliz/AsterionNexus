@@ -571,9 +571,9 @@ internal object NexusCreatorTraining {
             checkpoint.getJSONObject("parameters").keys().asSequence().toSet() == names)
         val tensor = result.getJSONObject("tensorSha256")
         require(tensor.keys().asSequence().toSet() == names && names.all { p.sha.matches(tensor.getString(it)) })
-        val componentParent=architecture.getJSONObject("source").optJSONObject("componentAcousticParent")?:architecture.getJSONObject("source").optJSONObject("componentWritingParent")?:architecture.getJSONObject("source").optJSONObject("visualParent")
+        val componentParent=architecture.getJSONObject("source").optJSONObject("componentAcousticParent")?:architecture.getJSONObject("source").optJSONObject("componentWritingParent")?:architecture.getJSONObject("source").optJSONObject("visualParent")?:architecture.getJSONObject("source").optJSONObject("componentCreatorParent")
         if(componentParent!=null){
-            when(profile){"E07"->writingTopology(request);"E08"->visualTopology(request);else->acousticTopology(request)}
+            when(profile){"E07"->writingTopology(request);"E08"->visualTopology(request);"E09"->creatorStructureTopology(request);else->acousticTopology(request)}
             val inherited=result.getJSONObject("refinementBase")
             require(inherited.getString("requestSha256")==componentParent.getString("requestSha256")&&
                 inherited.getString("checkpointSha256")==componentParent.getString("checkpointSha256")){
@@ -1789,6 +1789,33 @@ internal object NexusCreatorTraining {
         }
     }
 
+    internal fun creatorStructureTopology(request:JSONObject):String{
+        val plan=request.getJSONObject("proposal");val arch=plan.getJSONObject("architecture");val source=arch.getJSONObject("source")
+        require(request.getString("profile")=="E09"&&source.getString("task")=="creator.structure-continuation"&&
+            source.getString("creatorStructureLab")=="independent-structure-lab/1")
+        return p.digest(JSONObject().put("parameters",arch.getJSONObject("parameters")).put("programs",arch.getJSONObject("programs"))
+            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed")}))
+    }
+    internal fun creatorStructureTerminal(c:Context,id:String,signal:CancellationSignal):JSONObject{
+        val journal=Journal(c,id,signal=signal);require(journal.head()==STEPS)
+        val head=open(journal,STEPS,id);val request=head.request.json();val last=checkNotNull(head.previous)
+        val summary=checkNotNull(head.summary);require(summary.getBoolean("complete")&&!summary.getBoolean("historical"))
+        return JSONObject().put("topology",creatorStructureTopology(request)).put("job",id)
+            .put("requestSha256",sha(head.request.raw)).put("checkpointSha256",sha(last.raw))
+    }
+    private fun advanceCreatorStructureParent(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal):ByteArray{
+        val wanted=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject("componentCreatorParent")
+        val id=wanted.getString("job");require(id!=approved.getString("job"))
+        return NexusCreatorDrafts(c,id).exclusive{
+            val actual=creatorStructureTerminal(c,id,signal)
+            require(actual.getString("topology")==creatorStructureTopology(approved)&&
+                actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256"))
+            val parent=Journal(c,id,signal=signal);val source=parent.read(0);val checkpoint=parent.read(STEPS)
+            org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,
+                journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(approved),source.raw,source.proof,checkpoint.raw,checkpoint.proof,parent.spans)
+        }
+    }
+
     internal fun writingTopology(request:JSONObject):String{
         val plan=request.getJSONObject("proposal");val arch=plan.getJSONObject("architecture");val source=arch.getJSONObject("source")
         require(request.getString("profile")=="E07"&&source.getString("task")==NexusWritingLibrarySamples.STAGE&&source.getString("preparation")=="verified-original-ordered-utf8-continuation/1")
@@ -1980,6 +2007,8 @@ internal object NexusCreatorTraining {
                 else "Private component study · step ${step}/${STEPS}")
             fun runNative():ByteArray=if(approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("visualParent")){
                 require(stored&&oneStoredSlice);advanceVisualParent(c,approved,journal,head.request,previous,signal)
+            }else if(approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentCreatorParent")){
+                require(stored&&oneStoredSlice);advanceCreatorStructureParent(c,approved,journal,head.request,previous,signal)
             }else if(approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentWritingParent")){
                 require(stored&&oneStoredSlice);advanceWritingParent(c,approved,journal,head.request,previous,signal)
             }else if(approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentAcousticParent")){

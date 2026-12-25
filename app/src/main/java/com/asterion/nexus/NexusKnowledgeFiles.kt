@@ -891,7 +891,8 @@ internal object NexusKnowledgeFiles {
                     delivery:NexusIntegratedResults.Delivery=NexusIntegratedResults.Delivery(producer),
                     proposal:ProposalSpan?=null,artist:NexusArtistOriginals?=null,
                     studyBase:NexusPrivateReviewSource.Binding?=null,
-                    signedCreator:NexusSignedCreatorTask.Authority?=null):JSONObject{
+                    signedCreator:NexusSignedCreatorTask.Authority?=null,
+                    writtenSource:NexusDirectWrittenCreator.Source?=null):JSONObject{
         require(studyBase==null||parents!=null)
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         val independent=producer.kind=="knowledge"
@@ -931,6 +932,14 @@ internal object NexusKnowledgeFiles {
             records.getJSONObject("objects").getJSONObject(profileId).also{
                 require(it.getString("type")=="asterion:profile"&&it.getJSONObject("payload").getJSONObject("operations").length()>0)
             }
+        }
+        if(writtenSource!=null){
+            require(profile=="K02"&&!independent&&parents==null&&route==null&&signedCreator==null&&proposal==null)
+            val policy=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("methodology").getJSONObject("writtenPolicy")
+            require(policy.getString("source")==writtenSource.text&&p.digest(writtenSource.text)==writtenSource.sha)
+            val exports=candidate.getJSONObject("exports")
+            require(setOf("methodology.construct","methodology.validate","methodology.evaluate-written","methodology.produce-task").all{exports.has(it)})
+            require(policy.getJSONArray("rules").length()>0)
         }
         val directory=folder(c,namespace)
         RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->(handle.channel.tryLock()?:error("Knowledge revision already in progress")).use{
@@ -1025,7 +1034,7 @@ internal object NexusKnowledgeFiles {
                     val opening=knowledgeOpening(creator,trust,bytes)
                     val admission=NexusNativeTaskOptions.parse(opening.toString())
                     val options=p.copy(admission.trust).put("revision",result.getString("revision"))
-                        .put("preservedBaselineSha256",sha).put("compute",parents!=null).put("edit",false)
+                        .put("preservedBaselineSha256",sha).put("compute",parents!=null||writtenSource!=null).put("edit",false)
                     NexusNativeTaskOptions.applyOpeningGrant(options,admission)
                     NexusResidentBudget.requireOpening(c,options)
                     signal.throwIfCanceled()
@@ -1039,6 +1048,20 @@ internal object NexusKnowledgeFiles {
                             val closure=JSONObject(reopened.request("""{"method":"verifyClosure","semanticTables":true}"""))
                             require(closure.getBoolean("complete"))
                             if(parents!=null)NexusVisualKnowledge.checkOperation(reopened,profile)
+                            if(writtenSource!=null){
+                                val root=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                                val response=JSONObject(reopened.request(JSONObject().put("method","nativeQuery").put("operation","get")
+                                    .put("kind","objects").put("id",root).toString()))
+                                val records=response.getJSONArray("records")
+                                require(records.length()==1&&records.getJSONObject(0).getString("id")==root)
+                                val policy=records.getJSONObject(0).getJSONObject("payload").getJSONObject("data")
+                                    .getJSONObject("methodology").getJSONObject("writtenPolicy")
+                                require(policy.getString("source")==writtenSource.text)
+                                val actual=JSONObject(reopened.request(JSONObject().put("method","nativeInvoke").put("operation","methodology.evaluate-written")
+                                    .put("inputs",JSONObject().put("native",JSONObject()).put("context",JSONObject())).toString())).getJSONObject("result")
+                                require(actual.getString("schema")=="asterion.written-method-evaluation/1"&&
+                                    actual.getJSONArray("trace").length()==policy.getJSONArray("rules").length())
+                            }
                             val report=closure.getJSONObject("report")
                             require(report.getString("namespace")==namespace&&report.getString("profile")==profile&&
                                 report.getString("revision")==result.getString("revision")&&report.getLong("ignoredTailBytes")==0L&&
@@ -1074,6 +1097,8 @@ internal object NexusKnowledgeFiles {
                         }
                     }
                     signedCreator?.let{row.put("signedCreator",it.task.receipt())}
+                    writtenSource?.let{row.put("title",it.name).put("writtenSourceSha256",it.sha)
+                        .put("authoredWrittenMethodology",true)}
                     if(route!=null){
                         route.mark(row)
                         row.put("resultSha256",p.digest(receipt))
@@ -1143,6 +1168,7 @@ internal object NexusKnowledgeFiles {
                     if(signedCreator==null)retainExact()
                     else signedCreator.commit(c,producer,delivery.project,signal,::retainExact)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
+                    if(!independent&&producer.profile=="E09")runCatching{NexusCreatorLabFeedback.enqueue(c,binding(row))}
                     row.put("selected",old==null||advanceIndependent)
                     if(advanceIndependent&&profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
                     if(comparison!=null)row.put("comparison",comparison)
