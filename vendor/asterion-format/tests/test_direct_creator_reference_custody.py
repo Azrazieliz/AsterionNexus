@@ -30,11 +30,11 @@ class ReferenceProviderPackaging(unittest.TestCase):
                 self.assertIn("closure.direct-context",functions)
                 self.assertTrue(bundle["value_schema"]["compactNativeTree"])
                 self.assertNotIn("root",bundle["value_schema"]["properties"])
-                self.assertEqual(bundle["value_schema"]["properties"]["nodes"]["minItems"],12)
+                self.assertTrue(bundle["value_schema"]["semanticBlueprintTree"])
+                self.assertEqual(bundle["value_schema"]["properties"]["nodes"]["minItems"],3)
                 first=bundle["value_schema"]["properties"]["nodes"]["prefixItems"][0]["properties"]["o"]
-                self.assertEqual(first["minItems"],11)
-                self.assertEqual([row["const"] for row in first["prefixItems"]],
-                    ["assertions","content","data","derivative","discovery","exports","mechanisms","objects","operations","relations","uncertainty"])
+                self.assertEqual(first["minItems"],2)
+                self.assertEqual([row["const"] for row in first["prefixItems"]],["data","derivative"])
                 bindings=bundle["compiler"]["body"]["bindings"]
                 capture=next(row for row in bindings if row["name"]=="captured_context")
                 self.assertIn("task",capture["value"]["fields"])

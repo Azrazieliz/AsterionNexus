@@ -192,7 +192,7 @@ internal object NexusCreatorPersonalLesson {
                 require((pair.getValue("schema") as kotlinx.serialization.json.JsonPrimitive).content=="asterion.creator-construction-pair/1")
                 // Preserve exact scalar type (including integral-valued f64)
                 // and Unicode. Native code performs its own canonical encode.
-                val lesson=JSONObject().put("schema","asterion.creator-full-construction-lesson/1").put("role",role)
+                val lesson=JSONObject().put("schema","asterion.creator-full-construction-lesson/2").put("role",role)
                     .put("brief",pair.getValue("context").toString()).put("answer",pair.getValue("tree").toString())
                 literals[role]=literal(lesson)
                 continue

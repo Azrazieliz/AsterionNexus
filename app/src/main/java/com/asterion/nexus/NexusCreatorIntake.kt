@@ -125,7 +125,7 @@ internal object NexusCreatorIntake {
             val answer = lesson.get("answer") as String
             val target = NexusCreatorApproval.document(answer)
             require(target.length() > 0)
-            if(i==0 && lesson.getString("schema")=="asterion.creator-full-construction-lesson/1"){
+            if(i==0 && (lesson.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2"))){
                 // Only raw signed context and exact typed answer are retained.
                 // Files independently serializes and tokenizes the full pair.
                 val type=target.getString("derivative")
@@ -195,10 +195,18 @@ internal object NexusCreatorIntake {
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
         architecture.getJSONObject("source").put("ownedAssets", bank.assets).put("approvalBinding", approved.binding)
+        val stages=template.getJSONArray("stages")
+        val blueprint=NexusCreatorApproval.document(approval.lessons.getValue("native-construction"))
+            .getString("schema")=="asterion.creator-full-construction-lesson/2"
+        // A full semantic Blueprint job spends the available study updates
+        // on its construction head after reserving one actual update for
+        // each of the seven other independently owned roles. Earlier signed
+        // lessons retain the exact historical equal-weight schedule.
+        if(blueprint)stages.getJSONObject(0).put("weight",16-(roles.size-1))
         val plan = JSONObject().put("steps", 16).put("checkpoint_every", 4)
             .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
             .put("weight_decay", 0.01).put("gradient_clip", 1.0).put("maximum_sample_bytes", 1 shl 20)
-            .put("device", "cpu").put("stages", template.getJSONArray("stages"))
+            .put("device", "cpu").put("stages", stages)
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1").put("profile", "E09")
             .put("job", approved.job).put("samples", bank.pages)
             .put("authority", JSONObject().put("partition", "construction").put("learningAllowed", true)

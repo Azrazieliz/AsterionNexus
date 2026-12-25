@@ -92,11 +92,13 @@ internal object NexusFullAcquisition {
                 require(keys(it) == route.roles.toSet())
             }
         } else null
+        val blueprint=creator?.let{it.getString("native-construction")}
+            ?.let{NexusCreatorApproval.document(it).getString("schema")=="asterion.creator-full-construction-lesson/2"}==true
         val observed = mutableSetOf<String>()
         for ((i, role) in route.roles.withIndex()) {
             val stage = stages.getJSONObject(i)
             require(stage.get("entry")==role&&stage.get("corpus")==role&&components.getJSONObject(i).get("component")==role)
-            integer(stage,"weight",1)
+            integer(stage,"weight",if(blueprint&&i==0)route.steps-(route.roles.size-1) else 1)
             for(j in 0 until perRole){
             val row=samples.getJSONObject(i*perRole+j)
             require(row.get("stage")=="stage-$i")
@@ -108,7 +110,7 @@ internal object NexusFullAcquisition {
                 require(evidence.size == (if (i in 2..6) 2 else 1) &&
                     evidence[if (i == 6) 1 else 0] == p.digest(lesson))
                 val original = NexusCreatorApproval.document(lesson)
-                val fullPair=role=="native-construction"&&original.get("schema")=="asterion.creator-full-construction-lesson/1"
+                val fullPair=role=="native-construction"&&(original.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2"))
                 require(original.get("role") == role && (fullPair||original.get("schema") == "asterion.creator-lesson/1"))
                 if(fullPair&&!stored)require(row.getJSONObject("fields").length()==0)
                 when (i) {
@@ -182,6 +184,22 @@ internal object NexusFullAcquisition {
 
     /** Every port has one ordered observation. A global optimizer step or a
      * graph-node traversal counter cannot substitute for its local ordinal. */
+    internal data class Schedule(val index:Int,val counts:List<Int>)
+    internal fun schedule(weights:List<Int>,step:Int):Schedule{
+        require(weights.isNotEmpty()&&weights.all{it>0}&&step>0)
+        val total=weights.fold(0,Math::addExact)
+        val position=(step-1)%total
+        var start=0
+        var selected=-1
+        val counts=weights.mapIndexed{i,weight->
+            if(position in start until start+weight)selected=i
+            val consumed=(step/total)*weight+(step%total-start).coerceIn(0,weight)
+            start+=weight
+            consumed
+        }
+        check(selected>=0);return Schedule(selected,counts)
+    }
+
     fun checkpoint(route: Route, request: JSONObject, row: JSONObject, step: Int,
                    requestSha: String, signer: String, previous: String?,
                    matrices: NexusMatrixDeviceCheck.Ledger = NexusMatrixDeviceCheck.Ledger()) {
@@ -221,9 +239,13 @@ internal object NexusFullAcquisition {
         val last = row.getJSONObject("last")
         integer(checked,"step",step)
         integer(last,"step",step)
-        val index=(step-1)%route.roles.size
+        val declared=request.getJSONObject("proposal").optJSONObject("acquisition")?.getJSONArray("stages")
+        val weights=if(declared==null)List(route.roles.size){1} // historical synthetic cursor fixtures
+            else List(route.roles.size){declared.getJSONObject(it).getInt("weight")}
+        val schedule=schedule(weights,step)
+        val index=schedule.index
         val perRole=if(route.profile=="E08")request.getJSONObject("authority").getJSONArray("originals").length()else 1
-        val consumed=(step+route.roles.lastIndex-index)/route.roles.size
+        val consumed=schedule.counts[index]
         val ordinal=(consumed-1)%perRole
         integer(last,"sample",ordinal)
         val expected=request.getJSONArray("samples").getJSONObject(index*perRole+ordinal)
@@ -232,7 +254,7 @@ internal object NexusFullAcquisition {
             (last.get("loss") as Number).toDouble().isFinite() && (last.get("gradientNorm") as Number).toDouble().isFinite())
         val cursors = checked.getJSONObject("cursors")
         require(cursors.length() == route.roles.size)
-        for (i in route.roles.indices) integer(cursors,"stage-$i",(step + route.roles.lastIndex - i) / route.roles.size)
+        for (i in route.roles.indices) integer(cursors,"stage-$i",schedule.counts[i])
         val names = keys(request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("parameters"))
         val moved = row.getJSONArray("movedParameters").texts()
         val changed = row.getJSONArray("changedParameters").texts()

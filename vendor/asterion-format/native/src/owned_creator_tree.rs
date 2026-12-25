@@ -8,6 +8,18 @@ use std::collections::BTreeSet;
 const ROOT_KEYS:[&str;11]=["assertions","content","data","derivative","discovery","exports","mechanisms",
     "objects","operations","relations","uncertainty"];
 const DEPTH:usize=256;
+const BLUEPRINT_KEYS:[&str;2]=["data","derivative"];
+/// Only empty structural collections are mechanically implied. An absent
+/// substantive feature, executable law, relationship or author source
+/// is never supplied by this transport.
+fn structural_default(key:&str)->Option<Value>{
+    match key{
+        "assertions"|"mechanisms"|"objects"|"relations"|"uncertainty"=>Some(json!([])),
+        "content"|"discovery"|"exports"|"operations"=>Some(json!({})),
+        _=>None,
+    }
+}
+
 
 fn legacy_value(rows:&[Value],at:usize,visited:&mut BTreeSet<usize>,depth:usize)->Result<Value>{
     if depth>DEPTH||!visited.insert(at){return Err("E_TREE: repeated or excessively deep Creator node".into());}
@@ -38,17 +50,22 @@ fn legacy_value(rows:&[Value],at:usize,visited:&mut BTreeSet<usize>,depth:usize)
     })
 }
 
-fn compact_node(value:&Value,rows:&mut Vec<Value>,root:bool,depth:usize)->Result<()>{
+fn compact_node(value:&Value,rows:&mut Vec<Value>,root:Option<bool>,depth:usize)->Result<()>{
     if depth>DEPTH{return Err("E_TREE: Creator depth".into());}
     match value{
         Value::Object(map)=>{
-            let keys=if root{
+            let keys=if let Some(blueprint)=root{
                 if ROOT_KEYS.iter().any(|key|!map.contains_key(*key)){return Err("E_TREE: required complete Creator root".into());}
-                ROOT_KEYS.iter().copied().chain(map.keys().map(String::as_str).filter(|k|!ROOT_KEYS.contains(k))).collect::<Vec<_>>()
+                if blueprint{
+                    if !map["data"].is_object(){return Err("E_TREE: actual semantic Blueprint data".into());}
+                    BLUEPRINT_KEYS.iter().copied().chain(map.keys().map(String::as_str).filter(|key|
+                        !BLUEPRINT_KEYS.contains(key)&&structural_default(key).is_none_or(|empty|map[*key]!=empty)))
+                        .collect::<Vec<_>>()
+                }else{ROOT_KEYS.iter().copied().chain(map.keys().map(String::as_str).filter(|k|!ROOT_KEYS.contains(k))).collect::<Vec<_>>()}
             }else{map.keys().map(String::as_str).collect::<Vec<_>>()};
-            rows.push(json!({"o":keys}));for key in keys{compact_node(&map[key],rows,false,depth+1)?;}
+            rows.push(json!({"o":keys}));for key in keys{compact_node(&map[key],rows,None,depth+1)?;}
         },
-        Value::Array(values)=>{rows.push(json!({"a":values.len()}));for v in values{compact_node(v,rows,false,depth+1)?;}},
+        Value::Array(values)=>{rows.push(json!({"a":values.len()}));for v in values{compact_node(v,rows,None,depth+1)?;}},
         Value::Null=>rows.push(json!({"z":null})),
         Value::Bool(v)=>rows.push(json!({"b":v})),
         Value::Number(v)=>if v.is_f64(){rows.push(json!({"n":v}));}else{rows.push(json!({"i":v}));},
@@ -56,12 +73,14 @@ fn compact_node(value:&Value,rows:&mut Vec<Value>,root:bool,depth:usize)->Result
     }Ok(())
 }
 
-pub(crate) fn compact(tree:&Value)->Result<Value>{
+pub(crate) fn compact(tree:&Value)->Result<Value>{compact_format(tree,false)}
+pub(crate) fn compact_blueprint(tree:&Value)->Result<Value>{compact_format(tree,true)}
+fn compact_format(tree:&Value,blueprint:bool)->Result<Value>{
     if tree["root"]!=0{return Err("E_TREE: native root".into());}
     let rows=tree["nodes"].as_array().filter(|v|!v.is_empty()).ok_or("E_TREE: native rows")?;
     let mut visited=BTreeSet::new();let value=legacy_value(rows,0,&mut visited,0)?;
     if visited.len()!=rows.len()||!value.is_object()||value["derivative"]!=tree["derivative"]{return Err("E_TREE: exact connected Creator root".into());}
-    let mut output=Vec::with_capacity(rows.len());compact_node(&value,&mut output,true,0)?;
+    let mut output=Vec::with_capacity(rows.len());compact_node(&value,&mut output,Some(blueprint),0)?;
     Ok(json!({"derivative":tree["derivative"],"nodes":output}))
 }
 
@@ -109,11 +128,24 @@ fn typed_node(value:&Value,rows:&mut Vec<Value>,depth:usize)->Result<usize>{
     };rows[id]=row;Ok(id)
 }
 
-pub(crate) fn expand(value:&Value)->Result<Value>{
+pub(crate) fn expand(value:&Value)->Result<Value>{expand_format(value,false)}
+pub(crate) fn expand_blueprint(value:&Value)->Result<Value>{expand_format(value,true)}
+fn expand_format(value:&Value,blueprint:bool)->Result<Value>{
     let rows=value["nodes"].as_array().filter(|a|!a.is_empty()).ok_or("E_TREE: compact node list")?;
-    let mut cursor=0;let root=read_compact(rows,&mut cursor,0)?;
-    if cursor!=rows.len()||!root.is_object()||root["derivative"]!=value["derivative"]||
-        ROOT_KEYS.iter().any(|key|root.get(*key).is_none()){
+    let mut cursor=0;let mut root=read_compact(rows,&mut cursor,0)?;
+    if cursor!=rows.len()||!root.is_object()||root["derivative"]!=value["derivative"]{
+        return Err("E_TREE: exact connected compact Creator root".into());
+    }
+    if blueprint {
+        if !root["data"].is_object(){return Err("E_TREE: actual semantic Blueprint data".into());}
+        let map=root.as_object_mut().unwrap();
+        for key in ROOT_KEYS{
+            if !map.contains_key(key){
+                map.insert(key.into(),structural_default(key).ok_or("E_TREE: missing substantive Blueprint field")?);
+            }
+        }
+    }
+    if ROOT_KEYS.iter().any(|key|root.get(*key).is_none()){
         return Err("E_TREE: exact complete compact Creator root".into());
     }
     let mut typed=Vec::with_capacity(rows.len());typed_node(&root,&mut typed,0)?;
@@ -132,6 +164,20 @@ pub(crate) fn expand(value:&Value)->Result<Value>{
         let mut bad=wire.clone();bad["nodes"][0]["o"][1]=bad["nodes"][0]["o"][0].clone();
         assert!(expand(&bad).is_err());
         let mut bad=wire;bad["nodes"].as_array_mut().unwrap().pop();assert!(expand(&bad).is_err());
+        Ok(())
+    }
+    #[test]fn blueprint_reconstructs_empty_structure_but_never_invents_knowledge()->Result<()>{
+        let value=json!({"aardvark":"extension","assertions":[],"content":{},"data":{"fact":"actual"},"derivative":"K02",
+            "discovery":{},"exports":{},"mechanisms":[],"objects":[],"operations":{},"relations":[],"uncertainty":[]});
+        let mut nodes=vec![];typed_node(&value,&mut nodes,0)?;
+        let original=json!({"derivative":"K02","root":0,"nodes":nodes});
+        let wire=compact_blueprint(&original)?;
+        assert_eq!(wire["nodes"][0]["o"],json!(["data","derivative","aardvark"]));
+        assert_eq!(expand_blueprint(&wire)?,original);
+        assert!(expand(&wire).is_err());
+        assert!(serde_json::to_vec(&wire)?.len()<serde_json::to_vec(&compact(&original)?)?.len());
+        let mut bad=wire;bad["nodes"][1]=json!({"z":null});
+        assert!(expand_blueprint(&bad).is_err());
         Ok(())
     }
 }

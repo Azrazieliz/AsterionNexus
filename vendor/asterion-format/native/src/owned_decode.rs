@@ -844,7 +844,8 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
                         budget.charge((beam.raw.len()as u64).saturating_mul(8).saturating_add(512),cancel)?;
                     }
                     let admitted=if valid(&value,schema) {
-                        if schema["compactNativeTree"]==true{creator_tree::expand(&value).ok()}else{Some(value)}
+                        if schema["semanticBlueprintTree"]==true{creator_tree::expand_blueprint(&value).ok()}
+                        else if schema["compactNativeTree"]==true{creator_tree::expand(&value).ok()}else{Some(value)}
                     }else{None};
                     if let Some(value)=admitted{
                         let held=crate::native_program::value_bytes(&value,budget.max_bytes,0)?.checked_mul(4)
@@ -1049,16 +1050,18 @@ mod compact_creator_contract_tests{
         let wire=json!({"derivative":"K02","nodes":[{"o":["assertions","content","data","derivative","discovery","exports","mechanisms","objects","operations","relations","uncertainty"]},
             {"a":0},{"o":[]},{"o":["f","i"]},{"n":1.0},{"i":1},{"s":"K02"},{"o":[]},{"o":[]},{"a":0},{"a":0},{"o":[]},{"a":0},{"a":1},{"s":"é"}]});
         let schema=&bundle["value_schema"];
+        let tree=creator_tree::expand(&wire)?;
+        let wire=if schema["semanticBlueprintTree"]==true{creator_tree::compact_blueprint(&tree)?}else{wire};
         let g=Grammar::new(schema,4096,true)?;
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,100_000_000);
         let bytes=serde_json::to_vec(&wire)?;
         let initial=g.closure(BTreeSet::from([g.root.clone()]),&mut b,&c)?;
         assert!(g.consume(&initial,&[],&bytes,&mut b,&c)?.contains(&Vec::new()));
         assert!(valid(&wire,schema));
-        let tree=creator_tree::expand(&wire)?;
-        assert_eq!(creator_tree::compact(&tree)?,wire);
+        let rebuilt=if schema["semanticBlueprintTree"]==true{creator_tree::expand_blueprint(&wire)?}else{creator_tree::expand(&wire)?};
+        assert_eq!(rebuilt,tree);
         let mut broken=wire;broken["nodes"].as_array_mut().unwrap().pop();
-        assert!(creator_tree::expand(&broken).is_err());
+        assert!(if schema["semanticBlueprintTree"]==true{creator_tree::expand_blueprint(&broken).is_err()}else{creator_tree::expand(&broken).is_err()});
         Ok(())
     }
 }

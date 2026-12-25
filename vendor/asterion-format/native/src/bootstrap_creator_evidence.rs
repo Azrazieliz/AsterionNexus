@@ -170,7 +170,8 @@ fn construction(brief: &str, tree: &Value, complete: bool, b: &mut Budget<'_>) -
 /// a latent, a shortened context, or a manufactured optimizer target.
 pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'_>) -> Result<Value> {
     exact(lesson, &["schema","role","brief","answer"])?;
-    if lesson["schema"]!="asterion.creator-full-construction-lesson/1" || lesson["role"]!="native-construction" {
+    let blueprint=lesson["schema"]=="asterion.creator-full-construction-lesson/2";
+    if (!blueprint&&lesson["schema"]!="asterion.creator-full-construction-lesson/1") || lesson["role"]!="native-construction" {
         return Err("E_EVIDENCE: exact full Creator pair required".into());
     }
     let source=&request["proposal"]["architecture"]["source"];
@@ -184,8 +185,10 @@ pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'
     }
     construction("",&target,true,b)?;
     let brief=serde_json::to_string(&context)?;
-    let compact=crate::owned_decode::creator_tree::compact(&target)?;
-    let expanded=crate::owned_decode::creator_tree::expand(&compact)?;
+    let compact=if blueprint{crate::owned_decode::creator_tree::compact_blueprint(&target)?}
+        else{crate::owned_decode::creator_tree::compact(&target)?};
+    let expanded=if blueprint{crate::owned_decode::creator_tree::expand_blueprint(&compact)?}
+        else{crate::owned_decode::creator_tree::expand(&compact)?};
     if expanded!=target{return Err("E_INTEGRITY: Creator compact teaching tree is not lossless".into());}
     let answer=serde_json::to_string(&compact)?;
     let maximum=dimension(&request["proposal"]["acquisition"]["maximum_sample_bytes"])?;
@@ -367,7 +370,7 @@ pub(super) fn page(
         exact(page, &["stage", "fields", "evidence"])?;
     }
     exact(&lesson, &expected)?;
-    if lesson["schema"]=="asterion.creator-full-construction-lesson/1" && role=="native-construction" {
+    if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2")) && role=="native-construction" {
         exact(fields,&[])?;
         // Validate the actual raw pair before it can enter any optimizer.
         full_pair_fields(request,&lesson,b)?;

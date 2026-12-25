@@ -72,7 +72,7 @@ pub(super) fn project_full_pair(request:&Value,role:&str,page:&mut Value,b:&mut 
     if role!="native-construction" {return Ok(());}
     let Some(raw)=request["proposal"]["architecture"]["source"]["ownedAssets"]["initialCreator"]["lessons"][role].as_str() else{return Ok(());};
     let lesson=parse(raw.as_bytes(),b)?;
-    if lesson["schema"]=="asterion.creator-full-construction-lesson/1" {
+    if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2")) {
         page["fields"]=evidence::full_pair_fields(request,&lesson,b)?;
     }
     Ok(())
@@ -303,7 +303,13 @@ fn production(
 // contain no model weights or predetermined Knowledge; the decoder is the
 // actual acquired construction head. An undersized head returns its existing
 // explicit capacity error rather than shortening the evidence or inventing a file.
-fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, b: &mut Budget<'_>) -> Result<()> {
+fn semantic_blueprint_training(request:&Value,b:&mut Budget<'_>)->Result<bool>{
+    let Some(raw)=request["proposal"]["architecture"]["source"]["ownedAssets"]["initialCreator"]["lessons"]["native-construction"].as_str()
+        else{return Ok(false);};
+    let lesson=parse(raw.as_bytes(),b)?;
+    Ok(lesson["schema"]=="asterion.creator-full-construction-lesson/2")
+}
+fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, b: &mut Budget<'_>) -> Result<()> {
     use std::io::Read;
     let compilers: [(&str, &[u8]);6] = [
         ("K01",include_bytes!("creator_provider_k01.json.gz")),
@@ -325,7 +331,17 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, b: &mut Budget<'_>) ->
         if bytes.len() as u64>limit {return Err("E_RESOURCE: native Knowledge compiler workspace".into());}
         let mut source=parse(&bytes,b)?;
         if source["profile"]!=profile {return Err("E_INTEGRITY: Knowledge compiler profile".into());}
-        let schema=source["value_schema"].take();
+        let mut schema=source["value_schema"].take();
+        // A retained revision keeps the exact wire taught to its head.
+        // Old personal/full-pair journals must not silently switch grammars.
+        if !blueprint {
+            schema.as_object_mut().ok_or("E_TYPE: Creator decoder schema")?.remove("semanticBlueprintTree");
+            let keys=["assertions","content","data","derivative","discovery","exports","mechanisms","objects","operations","relations","uncertainty"];
+            schema["properties"]["nodes"]["minItems"]=json!(12);
+            let root=&mut schema["properties"]["nodes"]["prefixItems"][0]["properties"]["o"];
+            root["minItems"]=json!(keys.len());
+            root["prefixItems"]=json!(keys.iter().map(|key|json!({"const":key})).collect::<Vec<_>>());
+        }
         let name=format!("creator/decode-full/{profile}");
         let decoder=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":{
             "op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({
@@ -446,7 +462,7 @@ pub(super) fn compile(
     let mut ids = heads(&mut em, arch, &lex, b)?;
     ids["owner"] = json!(namespace);
     let catalog = production(&mut em, arch, namespace, &ids, &mut templates, b)?;
-    knowledge_compilers(&mut em, &ids, b)?;
+    knowledge_compilers(&mut em, &ids, semantic_blueprint_training(target.request,b)?,b)?;
     let (studies, roots) = retain(&mut em, observed, &ids, b)?;
     finish::paired(
         em,
@@ -485,7 +501,7 @@ pub(super) fn compile_direct(
     let mut ids=heads(&mut em,arch,&lex,b)?;
     ids["owner"]=json!(namespace);
     let catalog=production(&mut em,arch,namespace,&ids,&mut templates,b)?;
-    knowledge_compilers(&mut em,&ids,b)?;
+    knowledge_compilers(&mut em,&ids,semantic_blueprint_training(target.request,b)?,b)?;
     let (studies,roots)=retain(&mut em,observed,&ids,b)?;
     finish::direct_creator(em,epoch,&catalog,&pin,studies,roots,&assets["initialCreator"]["declaredBoundaries"],b,c)
 }

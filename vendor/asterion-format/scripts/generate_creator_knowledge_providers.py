@@ -22,7 +22,7 @@ def build(profile):
     }, {"decoder": "@direct-construction-decoder"})
     # The acquired decoder proposes a typed connected record tree. Nothing
     # here prepopulates its answers or claims that the decoder has learned.
-    schema = compact_file_candidate_schema(profile)
+    schema = compact_file_candidate_schema(profile,blueprint=True)
     return {"profile": profile, "compiler": program, "value_schema": schema}
 
 if __name__ == "__main__":

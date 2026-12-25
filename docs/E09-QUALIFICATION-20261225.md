@@ -408,3 +408,60 @@ file was demonstrated in this run. The signed-probe replay is being rerun with
 the corrected evaluator; the source compile/transport/optimizer evidence
 does not qualify end-product creation. Authored seed files remain numerical
 exercises, not accepted Knowledge.
+
+### Independent sealed replay and production failure (23:22 UTC)
+
+The corrected native evaluation ran from the second complete signed
+eight-role acquisition, with all four slices and all sixteen numerical
+updates. All eight sealed losses improved. Construction loss fell from
+5.9962432867 to 5.8124578486 (-3.065%); their aggregate fell by 4.055%.
+The independent sealed example was not consumed by the optimizer, no
+canonical write was made, and qualification remained false.
+
+The actual learned E09 candidate was emitted, signed with the synthetic
+host fixture identity, independently reopened as Authorized, and its
+native semantic closure verified. It exported the six operative
+`construct/file/K01..K06/main` programs. The independently reopened test
+revision was `19c254f82bc3711ae9edae7e94fbe0f21c6fcffa09217c5e0df178d587ec38a1`.
+Invoking the actual K02 constructor on a new neutral written document
+failed with `E_PREDICATE: decode-frontier-incomplete`. Directly inspecting
+the learned decoding operation on the distinct sealed context recorded
+zero completed values, all 4,324 available graph tokens exhausted, 1,029
+capacity-pruned extensions and a nominal grammar suffix of zero bytes.
+This establishes a structural/search failure, not production quality.
+
+### Semantic construction compiler (23:38 UTC)
+
+The prior authored transport duplicated the compiler's implementation in
+the learning target. Standard K02 written-rule evaluation, invariant
+validation, calibrated-control execution and four relevant Knowledge
+views are now lowered from actual authored semantic data, preserving
+explicit authored operations, source bindings and views. Standard native
+evaluation invokes the existing checked rule and control algorithms.
+No additional content criteria, fabricated mechanisms, laboratory
+results, or universally imposed score axes are introduced. A semantic
+source marker is resolved against the exact selected authored document.
+
+The generic native marker traversal substitutes only compiler-declared
+exact marker objects, invoking the original binding function including
+all resource, fit, original and direct custody checks. It no longer
+expands a recursive VM branch stack for every unrelated static AST node.
+A replaced fragment is not interpreted again. This addresses an observed
+native-program-depth failure during real binding, without increasing the
+existing depth grant.
+
+The versioned semantic blueprint omits only exact empty structural
+collections and restores them losslessly. New signed lessons use nine
+construction exposures and one for each of the other seven roles within
+the existing sixteen-step curriculum. Legacy signed lessons and provider
+wire schemas remain compatible. The independently authored exercises are
+1,548, 1,515 and 1,521 blueprint bytes, respectively; the previous compact
+transport of the same semantic data was 1,710, 1,677 and 1,683 bytes.
+Earlier full targets contained 4,777, 4,744 and 4,750 compact bytes. These
+are still numerical teaching cases, not actual independently accepted
+K02 Knowledge files.
+
+Five native compiler behavior checks passed before the batched generic
+relocation change, and the changed Android source and five focused JVM
+tests passed. The full current native library is being compiled; actual
+generic binding and independent end-to-end creation are not yet qualified.

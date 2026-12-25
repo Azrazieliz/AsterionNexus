@@ -274,7 +274,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|"statistics.row-correlation"|"statistics.row-path"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"numeric.repeat"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"knowledge.fit-domain"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.extentMask"|"image.textureCondition"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.reviewed-concept-proposals"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.diagnose-proposal"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-events"|"geometry.prepare-acquisition-views"|"geometry.prepare-acquisition-surface"|"geometry.prepare-acquisition-texture"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"knowledge.fit-domain"|"knowledge.evaluate-written"|"knowledge.evaluate-control"|"value.map-markers"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.extentMask"|"image.textureCondition"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.reviewed-concept-proposals"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.diagnose-proposal"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-events"|"geometry.prepare-acquisition-views"|"geometry.prepare-acquisition-surface"|"geometry.prepare-acquisition-texture"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
                     "image.recognition-relations"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -460,6 +460,27 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
             "map"|"filter"|"fold"|"group"=>self.eval_collection(op,e,scope,depth),
             "concat"|"merge"|"sort"|"unique"=>self.eval_ordered(op,e,scope,depth),
             "arithmetic"=>self.eval_arithmetic(op,e,scope,depth),
+            "value.map-markers"=>{
+                let value=self.read_operand(&e["value"],scope,depth+1)?;
+                let markers=self.read_operand(&e["markers"],scope,depth+1)?;
+                let rules=markers.as_object().ok_or("E_TYPE: marker rules")?;
+                let item=name(e,"itemName")?;
+                self.map_markers(&value,rules,item,&e["body"],scope,depth+1,0)
+            },
+            "knowledge.evaluate-control"=>{
+                let control=self.read_operand(&e["control"],scope,depth+1)?;
+                let score=self.read_operand(&e["score"],scope,depth+1)?;
+                self.account_memory_work()?;
+                crate::knowledge_native::evaluate_methodology_control(&control,&score)
+            },
+            "knowledge.evaluate-written"=>{
+                let policy=self.read_operand(&e["policy"],scope,depth+1)?;
+                let case=self.read_operand(&e["case"],scope,depth+1)?;
+                let native=self.read_operand(&e["native"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let limit=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: written Methodology workspace")?;
+                self.budget.with_memory_cap(limit,|b|crate::knowledge_native::evaluate_written_policy(&policy,&case,&native,b))
+            },
             "knowledge.fit-domain"=>{
                 let profile=self.eval(&e["profile"],scope,depth+1)?;
                 let knowledge=self.read_operand(&e["knowledge"],scope,depth+1)?;
@@ -511,6 +532,47 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
             "match"|"rewrite"|"patch"=>self.eval_rules(op,e,scope,depth),
             "native.query"|"native.invoke"=>self.eval_nested(op,e,scope,depth),
             _=>return Err("E_UNSUPPORTED: file-owned native program instruction".into()),
+        }
+    }
+    /// One structural pass: invoke file-owned relocation only on exact marker
+    /// leaves. The callbacks retain their original reference/custody checks.
+    /// Returned fragments are not recursively reinterpreted as new markers.
+    fn map_markers(&mut self,value:&Value,rules:&serde_json::Map<String,Value>,
+        item:&str,body:&Value,scope:&Scope<'_>,vm_depth:u32,tree_depth:u32)->Result<Value>{
+        self.budget.charge(1,0)?;
+        if tree_depth>128||tree_depth>self.budget.limits.depth{
+            return Err("E_RESOURCE_EXHAUSTED: marker tree nesting".into());
+        }
+        match value{
+            Value::Object(entries)=>{
+                if entries.len()==1 {
+                    let (key,payload)=entries.iter().next().unwrap();
+                    if rules.get(key).is_some_and(|rule|rule.is_null()||rule==payload){
+                        let before=self.memory.live;let trace_before=self.trace_bytes;
+                        let mut child=self.memory.scope(Some(scope))?;
+                        self.memory.slot(item)?;
+                        child.insert_borrowed(item.into(),value);
+                        let result=self.eval(body,&child,vm_depth)?;
+                        self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: marker trace")?;
+                        self.memory.retain(value_bytes(&result,self.memory.limit,0)?)?;
+                        return Ok(result);
+                    }
+                }
+                self.memory.reserve(MAP_BASE+VALUE_BYTES)?;
+                let mut out=serde_json::Map::new();
+                for (key,value) in entries {
+                    self.memory.slot(key)?;
+                    out.insert(key.clone(),self.map_markers(value,rules,item,body,scope,vm_depth,tree_depth+1)?);
+                }
+                Ok(Value::Object(out))
+            }
+            Value::Array(values)=>{
+                self.memory.reserve((values.len() as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: marker array")?+VALUE_BYTES)?;
+                let mut out=Vec::new();out.try_reserve_exact(values.len())?;
+                for value in values{out.push(self.map_markers(value,rules,item,body,scope,vm_depth,tree_depth+1)?);}
+                Ok(Value::Array(out))
+            }
+            _=>self.memory.copy(value),
         }
     }
     #[inline(never)]

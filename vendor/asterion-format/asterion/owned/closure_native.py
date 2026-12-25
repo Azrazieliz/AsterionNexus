@@ -66,21 +66,22 @@ def file_candidate_schema(derivative, *, complete_file=False, **limits):
     return result
 
 
-def compact_file_candidate_schema(derivative, *, maximum_nodes=65536, maximum_items=65536, maximum_string_bytes=1<<20):
+def compact_file_candidate_schema(derivative, *, maximum_nodes=65536, maximum_items=65536, maximum_string_bytes=1<<20, blueprint=False):
     """Preorder wire with type-specific values and implicit child identities."""
     legacy=file_candidate_schema(derivative,complete_file=True,maximum_nodes=maximum_nodes,
         maximum_items=maximum_items,maximum_string_bytes=maximum_string_bytes)
     string={"type":"string","maxLength":maximum_string_bytes}
     obj=lambda key,field: {"type":"object","properties":{key:field}}
     root_keys=legacy["properties"]["nodes"]["prefixItems"][0]["properties"]["entries"]["prefixItems"]
-    keys=[row["properties"]["key"] for row in root_keys]
+    keys=([{"const":"data"},{"const":"derivative"}] if blueprint else [row["properties"]["key"] for row in root_keys])
     root=obj("o",{"type":"array","minItems":len(keys),"maxItems":maximum_items,"prefixItems":keys,"items":string})
     object_keys={"type":"array","maxItems":maximum_items,"items":string}
     types=[obj("o",object_keys),obj("a",{"type":"integer","minimum":0,"maximum":maximum_items}),
            obj("s",string),obj("i",{"type":"integer"}),obj("n",{"type":"number"}),
            obj("b",{"type":"boolean"}),obj("z",{"type":"null"})]
-    return {"type":"object","compactNativeTree":True,"properties":{"derivative":{"const":derivative},
-        "nodes":{"type":"array","minItems":12,"maxItems":maximum_nodes,"prefixItems":[root],"items":{"oneOf":types}}}}
+    return {"type":"object","compactNativeTree":True,**({"semanticBlueprintTree":True} if blueprint else {}),
+        "properties":{"derivative":{"const":derivative},
+        "nodes":{"type":"array","minItems":3 if blueprint else 12,"maxItems":maximum_nodes,"prefixItems":[root],"items":{"oneOf":types}}}}
 
 
 def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivative):
@@ -204,7 +205,14 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
         functions["closure.authored-method-source"] = function([],bind([
             ("writtenDocuments",documents)],actual_document))
         bound_value=branch(written_ref,call("closure.authored-method-source"),bound_value)
-    functions["closure.bind-value"] = function(["value", "ids"], bound_value)
+    functions["closure.bind-marker"] = function(["value", "ids"], bound_value)
+    marker_rules={key:None for key in ("nativeRef","ownedAsset","nativeResource","nativeFit","nativeFitResource","retainedOriginal")}
+    marker_rules["nativeOwner"]=True
+    if derivative=="K02":
+        marker_rules["authoredMethodSource"]=True
+    functions["closure.bind-value"] = function(["value","ids"], {
+        "op":"value.map-markers","value":var("value"),"markers":const(marker_rules),
+        "itemName":"marker","body":call("closure.bind-marker",var("marker"),var("ids"))})
     functions["closure.fits"] = function(["value"], branch(fitted_ref, array(get(value,"/nativeFit")),
         branch(is_array, flat(map_(value,"child",call("closure.fits",var("child")))),
         branch(is_object,flat(map_({"op":"entries","value":value},"pair",call("closure.fits",at(var("pair"),const(1))))),const([])))))
@@ -440,6 +448,168 @@ def direct_reference_custody_functions():
                 at(at(var("matches"),const(0)),var("role")),"exact-selected-original-reference")))}
 
 
+def written_methodology_lowering():
+    """Lower the real semantic policy once, not thousands of learned AST bytes.
+
+    The learned proposal owns its actual rules, evidence spans, and other
+    Methodology knowledge. The compiler owns the general written-rule
+    evaluator, which uses the very same native implementation as Rewrite.
+    Existing authored operations and explicit source bindings are preserved.
+    """
+    from ..knowledge_providers import ordinary_contract
+    inputs={"op":"input","path":""}
+    proposal=var("proposal")
+    method=get(proposal,"/data/methodology",{})
+    policy=get(method,"/writtenPolicy",None)
+    operation="methodology.evaluate-written"
+    role="creator-native-written-evaluator"
+    reference=record(nativeRef=const(role))
+    contract=const(ordinary_contract("methodology","evaluate-written",["native","context"],
+        ["schema","constraintsSatisfied","trace"]))
+    # The existing closure.bind-value resolves this marker against the
+    # exact retained source observation; no model-provided document copy
+    # is needed. A conflicting explicit source is NOT silently rewritten.
+    source_needed=and_(kind_is(policy,"object"),
+        compare("eq",get(inputs,"/objective/goals/writtenMethodology",False),const(True)),
+        compare("eq",get(policy,"/source",None),const(None)))
+    source_update=merge(proposal,record(data=merge(get(proposal,"/data"),record(methodology=merge(method,
+        record(writtenPolicy=merge(policy,record(source=record(authoredMethodSource=const(True))))))))))
+    executable=record(schema=const("asterion.program/1"),numericPolicy=const("strict-reference-v1"),functions=const({}),
+        body=record(op=const("knowledge.evaluate-written"),policy=record(op=const("const"),value=policy),
+            native=const({"op":"input","path":"/native"}),case=const({"op":"input","path":"/context"})))
+    mechanism=record(key=const(role),kernel=const("native.program"),mode=const("deterministic"),program=executable,contract=contract)
+    update=merge(proposal,record(mechanisms=concat(get(proposal,"/mechanisms"),array(mechanism)),
+        operations=merge(get(proposal,"/operations"),record(**{operation:reference})),
+        exports=merge(get(proposal,"/exports"),record(**{operation:record(object=reference,contract=contract,
+            policy=get(inputs,"/objective/export_policy"),closureRoots=array(
+                record(table=const("mechanisms"),id=reference),record(table=const("objects"),id=record(nativeRef=const("$profile")))))}))))
+    absent=and_(kind_is(policy,"object"),compare("gt",length(get(policy,"/rules",[])),const(0)),
+        {"op":"not","value":compare("in",const(operation),keys(get(proposal,"/operations",{})))},
+        {"op":"not","value":compare("in",const(operation),keys(get(proposal,"/exports",{})))})
+    evaluator_unique=compare("eq",length(filter_(get(proposal,"/mechanisms"),"row",compare("eq",get(var("row"),"/key"),const(role)))),const(0))
+    # Standard invariant validation is also code lowering. The actual
+    # invariant AST, scope, authority and optional predicate functions are
+    # still authored/learned domain knowledge. They become static native
+    # program expressions once, rather than a dynamic eval or synthesized
+    # boolean flag. Match compile_methodology_validation's existing ABI.
+    invariant_source=get(method,"/invariants",{})
+    entries=branch(kind_is(invariant_source,"object"),
+        map_(keys(invariant_source),"identity",record(id=var("identity"),value=at(invariant_source,var("identity")))),
+        map_(invariant_source,"entry",record(id=get(var("entry"),"/id"),value=var("entry"))))
+    entries={"op":"sort","value":entries,"key":get(var("item"),"/id")}
+    inv=var("invariant")
+    inv_value=get(inv,"/value")
+    ast_const=lambda value:record(op=const("const"),value=value)
+    ast_record=lambda **fields:record(op=const("record"),fields=record(**fields))
+    rows=map_(entries,"invariant",ast_record(id=ast_const(get(inv,"/id")),valid=get(inv_value,"/predicate"),
+        scope=ast_const(get(inv_value,"/scope")),authority=ast_const(get(inv_value,"/authority")),
+        evidence=ast_const(get(inv_value,"/evidence",[]))))
+    checked=and_(compare("gt",length(entries),const(0)),
+        compare("eq",length(entries),length({"op":"unique","value":map_(entries,"invariant",get(inv,"/id"))})),
+        all_(entries,"invariant",and_(kind_is(get(inv,"/id"),"string"),
+            kind_is(get(inv_value,"/predicate",None),"object"),
+            kind_is(get(inv_value,"/predicate/op",None),"string"))))
+    predicate_value=record(op=const("array"),items=rows)
+    written_present=kind_is(policy,"object")
+    written_value=get(executable,"/body")
+    validators=concat(array(record(name=const("predicates"),value=predicate_value)),
+        branch(written_present,array(record(name=const("writtenEvaluation"),value=written_value)),const([])))
+    # These are program AST literals; comparison is evaluated by the new
+    # signed Methodology at invocation, never during the compiler's bind.
+    all_valid={"op":"compare","operator":"eq","args":[{"op":"length","value":{"op":"filter",
+        "value":{"op":"var","name":"predicates"},"itemName":"item","body":{"op":"compare","operator":"eq",
+            "args":[{"op":"get","value":{"op":"var","name":"item"},"path":"/valid"},{"op":"const","value":True}]}}},
+        {"op":"length","value":{"op":"var","name":"predicates"}}]}
+    output_fields=record(valid=branch(written_present,const({"op":"and","items":[all_valid,
+        {"op":"get","value":{"op":"var","name":"writtenEvaluation"},"path":"/constraintsSatisfied"}]}),const(all_valid)),
+        predicates=const({"op":"var","name":"predicates"}),authority=ast_const(get(method,"/authority")),
+        independentArtisticEvaluation=ast_const(const("required")))
+    output_fields=merge(output_fields,branch(written_present,
+        const({"writtenEvaluation":{"op":"var","name":"writtenEvaluation"}}),const({})))
+    validation_program=record(schema=const("asterion.program/1"),numericPolicy=const("strict-reference-v1"),
+        functions=get(method,"/predicateFunctions",{}),body=record(op=const("let"),bindings=validators,
+            body=record(op=const("record"),fields=output_fields)))
+    validation_role="creator-native-methodology-validator";validation_operation="methodology.validate"
+    validation_ref=record(nativeRef=const(validation_role))
+    validation_outputs=["valid","predicates","authority","independentArtisticEvaluation"]
+    validation_contract=branch(written_present,const(ordinary_contract("methodology","validate",["native","context"],
+        validation_outputs+["writtenEvaluation"])),const(ordinary_contract("methodology","validate",["native","context"],validation_outputs)))
+    validate_update=merge(proposal,record(mechanisms=concat(get(proposal,"/mechanisms"),array(record(
+        key=const(validation_role),kernel=const("native.program"),mode=const("deterministic"),program=validation_program,contract=validation_contract))),
+        operations=merge(get(proposal,"/operations"),record(**{validation_operation:validation_ref})),
+        exports=merge(get(proposal,"/exports"),record(**{validation_operation:record(object=validation_ref,contract=validation_contract,
+            policy=get(inputs,"/objective/export_policy"),closureRoots=array(record(table=const("mechanisms"),id=validation_ref),
+                record(table=const("objects"),id=record(nativeRef=const("$profile")))))}))))
+    validator_absent=and_(compare("gt",length(invariant_source),const(0)),
+        {"op":"not","value":compare("in",const(validation_operation),keys(get(proposal,"/operations",{})))},
+        {"op":"not","value":compare("in",const(validation_operation),keys(get(proposal,"/exports",{})))})
+    validator_unique=compare("eq",length(filter_(get(proposal,"/mechanisms"),"row",
+        compare("eq",get(var("row"),"/key"),const(validation_role)))),const(0))
+    controls=get(method,"/controls",{})
+    control_names=branch(kind_is(controls,"object"),controls,
+        object_(controls,"control",get(var("control"),"/id"),var("control")))
+    control_contract=const(ordinary_contract("methodology","controls",["control","score"],
+        ["value","input","units","calibrationOrigin","historicalCalibrationRecovered"]))
+    control_role="creator-native-methodology-controls";control_operation="methodology.controls"
+    control_ref=record(nativeRef=const(control_role))
+    control_program=record(schema=const("asterion.program/1"),numericPolicy=const("strict-reference-v1"),functions=const({}),
+        body=record(op=const("knowledge.evaluate-control"),control=record(op=const("at"),
+            value=ast_const(control_names),key=const({"op":"input","path":"/control"})),score=const({"op":"input","path":"/score"})))
+    control_update=merge(proposal,record(mechanisms=concat(get(proposal,"/mechanisms"),array(record(
+        key=const(control_role),kernel=const("native.program"),mode=const("deterministic"),program=control_program,contract=control_contract))),
+        operations=merge(get(proposal,"/operations"),record(**{control_operation:control_ref})),
+        exports=merge(get(proposal,"/exports"),record(**{control_operation:record(object=control_ref,contract=control_contract,
+            policy=get(inputs,"/objective/export_policy"),closureRoots=array(record(table=const("mechanisms"),id=control_ref),
+                record(table=const("objects"),id=record(nativeRef=const("$profile")))))}))))
+    control_absent=and_(compare("gt",length(controls),const(0)),
+        {"op":"not","value":compare("in",const(control_operation),keys(get(proposal,"/operations",{})))},
+        {"op":"not","value":compare("in",const(control_operation),keys(get(proposal,"/exports",{})))})
+    control_unique=and_(compare("eq",length(controls),length(keys(control_names))),
+        compare("eq",length(filter_(get(proposal,"/mechanisms"),"row",
+        compare("eq",get(var("row"),"/key"),const(control_role)))),const(0)))
+    # Standard views are materialized from actual semantic data, so a
+    # learner need not duplicate the methodology into presentation records.
+    # An authored existing view always wins; no placeholders are generated.
+    def view(role,key,kind,payload,available):
+        ref=record(nativeRef=const(key))
+        actual=record(key=const(key),type=const(kind),payload=payload)
+        collision_free=compare("eq",length(filter_(get(proposal,"/objects",[]),"object",
+            compare("eq",get(var("object"),"/key"),const(key)))),const(0))
+        missing={"op":"not","value":compare("in",const(role),keys(get(proposal,"/content",{})))}
+        add=merge(proposal,record(objects=concat(get(proposal,"/objects",[]),array(actual)),
+            content=merge(get(proposal,"/content",{}),record(**{role:array(ref)}))))
+        return ("proposal",branch(and_(available,missing),require(collision_free,add,"actual-methodology-view-identity"),proposal))
+    purpose=get(method,"/purpose",None)
+    validator=get(proposal,"/operations/methodology.validate",None)
+    written=get(proposal,"/operations/methodology.evaluate-written",None)
+    rule_payload=record(title=const("Authored construction and evaluation"),
+        writtenPolicy=policy,invariants=get(method,"/invariants",{}),
+        mechanism=branch(compare("ne",validator,const(None)),validator,written))
+    taxonomy=get(method,"/taxonomy",None)
+    control_action=get(proposal,"/operations/methodology.controls",None)
+    select_action=get(proposal,"/operations/methodology.select",None)
+    views=[
+        view("methodology.purpose","creator-native-methodology-purpose","methodology:purpose",purpose,
+            and_(kind_is(purpose,"object"),compare("gt",length(purpose),const(0)))),
+        view("methodology.rules","creator-native-methodology-rules","methodology:production",rule_payload,
+            or_(compare("ne",validator,const(None)),compare("ne",written,const(None)))),
+        view("methodology.controls","creator-native-methodology-control-view","methodology:controls",
+            record(controls=controls,actions=branch(compare("ne",control_action,const(None)),
+                const({"Apply controls":"methodology.controls"}),const({}))),
+            or_(kind_is(get(method,"/controls",None),"object"),kind_is(get(method,"/controls",None),"array"))),
+        view("methodology.taxonomy","creator-native-methodology-taxonomy","methodology:taxonomy",
+            merge(taxonomy,record(actions=merge(branch(compare("ne",select_action,const(None)),
+                const({"Resolve selection":"methodology.select"}),const({})),get(taxonomy,"/actions",{})))),
+            and_(kind_is(taxonomy,"object"),compare("gt",length(taxonomy),const(0)))),
+    ]
+    return [("proposal",branch(source_needed,source_update,proposal)),
+        ("proposal",branch(absent,require(evaluator_unique,update,"exact-native-written-evaluator-role-not-shadowed"),proposal)),
+        ("proposal",branch(validator_absent,require(and_(checked,validator_unique),validate_update,
+            "actual-native-invariants-and-validator-role"),proposal)),
+        ("proposal",branch(control_absent,require(control_unique,control_update,"actual-authored-methodology-control-roster"),proposal)),
+        *views]
+
+
 def full_file_program(namespace, plan, operations):
     """Return real neutral construction payloads from E09's owned inference."""
     from .closure_acquisition_native import enrollment_terms
@@ -468,7 +638,9 @@ def full_file_program(namespace, plan, operations):
         if derivative not in ("K01","K04","K05"):
             raise OwnedFault("invalid_derivative","Direct media reference custody is only enrolled for the actual reference profiles")
         functions.update(direct_reference_custody_functions())
-        binder=functions["closure.bind-value"]
+        binder=functions["closure.bind-marker"]
+        marker_rules=functions["closure.bind-value"]["body"]["markers"]["value"]
+        marker_rules.update({"retainedEvidenceResource":None,"retainedEvidenceReference":None})
         original_binder=binder["body"]
         value=var("value")
         for marker,role in (("retainedEvidenceResource","resource"),("retainedEvidenceReference","reference")):
@@ -1189,6 +1361,7 @@ def full_file_program(namespace, plan, operations):
             all_(get(var("fit"),"/sourceScope/sourceRoots"),"root",compare("in",var("root"),flat(map_(get(inputs,"/evidence"),"source",
                 concat(array(get(var("source"),"/root")),get(var("source"),"/provenance/sources",[]))))))))),
             const(True),"actual-sourced-native-fit-envelopes")),
+        *(written_methodology_lowering() if derivative=="K02" and plan.get("direct_context_projection") and not standalone else []),
         *finite_motion_setup,
         *artist_voice_setup,
         *observed_fit_setup,

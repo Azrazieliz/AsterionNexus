@@ -11,6 +11,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[path="native_graph_tests.rs"]mod graph_tests;
 #[path="native_written_method_rules.rs"]mod written_rules;
 
+/// Compile-time owned written-policy evaluator: the authored policy is
+/// native program data, not a byte sequence the Creator must regenerate
+/// separately for every standard operation. The same six exact rule
+/// schemas and byte-anchored evidence semantics as Methodology rewrite.
+pub(crate) fn evaluate_written_policy(policy:&Value,case:&Value,native:&Value,b:&mut crate::operative::Budget<'_>)->Result<Value>{
+    written_rules::evaluate(policy,case,native,|cost|b.charge(cost,0))
+}
+
 pub(crate) fn check_written_policy(policy:&Value,b:&mut crate::operative::Budget<'_>)->Result<()>{
     // Validate the representation, not a fictional/default production case.
     written_rules::evaluate(policy,&Value::Null,&Value::Null,|cost|b.charge(cost,0)).map(|_|())
@@ -293,6 +301,36 @@ pub fn control_value(control:&Value,s:f64)->Result<Value>{
     };
     Ok(json!({"input":s,"value":value,"units":control["units"],"calibrationOrigin":origin,
         "historicalCalibrationRecovered":origin=="source-pinned"}))
+}
+/// Exact ordinary Methodology control ABI. "X" deliberately remains an
+/// unconstrained authored property, never a hidden score or numeric zero.
+pub(crate) fn evaluate_methodology_control(control:&Value,score:&Value)->Result<Value>{
+    // The historical compiler establishes the calibration even when the
+    // requested property is autonomous.
+    if !control.is_object()||control.get("calibration").is_some_and(|v|!v.is_object())||
+        control["calibration"].get("kind").is_some_and(|v|!v.is_string())||
+        control["calibration"]["kind"]=="source-polynomial"&&
+            control["calibration"]["sourceRevision"].as_str().is_none_or(str::is_empty){
+        return Err("E_TYPE: actual Methodology control calibration".into());
+    }
+    for anchor in [-100.,-50.,0.,50.,100.]{
+        if control_value(control,anchor)?["value"].as_f64().is_none_or(|v|!v.is_finite()){
+            return Err("E_NUMERIC: finite Methodology calibration".into());
+        }
+    }
+    if score=="X"{return Ok(json!({"value":"X","input":"X","units":control["units"],
+        "calibrationOrigin":"autonomous-native-construction","historicalCalibrationRecovered":false}));}
+    let s=number(score)?;
+    let mut result=control_value(control,s)?;
+    let output=result["value"].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: finite Methodology control output")?;
+    if result["calibrationOrigin"]=="checkpoint19-symmetric-default"{
+        let inverse=if output<0.0{-10.0}else{10.0}*libm::sqrt(output.abs());
+        if (s-inverse).abs()>1e-10{return Err("E_PREDICATE: signed-parabolic-inverse-score".into());}
+    }
+    // Preserve the actual numeric input kind, as the existing static
+    // program does; only the mapping uses the numerical scalar.
+    result["input"]=score.clone();
+    Ok(result)
 }
 struct Random(u64);
 impl Random{

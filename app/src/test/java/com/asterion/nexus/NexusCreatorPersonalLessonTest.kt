@@ -85,11 +85,14 @@ class NexusCreatorPersonalLessonTest {
         val page=request.getJSONArray("samples").getJSONObject(0)
         assertEquals(0,page.getJSONObject("fields").length())
         val raw=JSONObject(approval.lessons.getValue("native-construction"))
-        assertEquals("asterion.creator-full-construction-lesson/1",raw.getString("schema"))
+        assertEquals("asterion.creator-full-construction-lesson/2",raw.getString("schema"))
         val parsed=kotlinx.serialization.json.Json.parseToJsonElement(original) as kotlinx.serialization.json.JsonObject
         assertEquals(parsed.getValue("context"),kotlinx.serialization.json.Json.parseToJsonElement(raw.getString("brief")))
         assertEquals(parsed.getValue("tree"),kotlinx.serialization.json.Json.parseToJsonElement(raw.getString("answer")))
         assertEquals(8,request.getJSONArray("samples").length())
+        assertEquals(9,request.getJSONObject("proposal").getJSONObject("acquisition").getJSONArray("stages").getJSONObject(0).getInt("weight"))
+        assertEquals(listOf(9,1,1,1,0,0,0,0),NexusFullAcquisition.schedule(listOf(9,1,1,1,1,1,1,1),12).counts)
+        assertEquals(listOf(9,1,1,1,1,1,1,1),NexusFullAcquisition.schedule(listOf(9,1,1,1,1,1,1,1),16).counts)
         NexusFullAcquisition.admit(request,checkNotNull(NexusFullAcquisition.route("E09")),pin.job,false,pin.binding)
     }
 
