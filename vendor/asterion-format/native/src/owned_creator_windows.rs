@@ -11,7 +11,7 @@ fn put_shape(v:&mut Value,shape:&[usize]){*v=json!(shape);}
 
 /// Recompute every typed edge from the original proven operations. Only the
 /// concrete sequence axes may change; any unsupported shape fails explicitly.
-pub(super) fn resize(graph:&Value,changes:&BTreeMap<String,Vec<usize>>,token:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn resize(graph:&Value,changes:&BTreeMap<String,Vec<usize>>,token:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let bytes=crate::native_program::value_bytes(graph,b.max_bytes,0)?;
     b.reserve(bytes.checked_mul(4).ok_or("E_LIMIT: resized sequence graph")?)?;
     b.charge(bytes.div_ceil(8)+1,c)?;
@@ -39,6 +39,7 @@ pub(super) fn resize(graph:&Value,changes:&BTreeMap<String,Vec<usize>>,token:&st
     let to=*next.get(token).and_then(|v|v.get(1)).ok_or("E_MODEL: sequence token width")?;
     if from==0||to==0{return Err("E_MODEL: empty sequence".into());}
     let rows=result["nodes"].as_array_mut().ok_or("E_MODEL: Creator typed operations")?;
+    let mut previous_embedding:Option<(Vec<usize>,Vec<usize>)>=None;
     for row in rows{
         b.charge(1,c)?;
         let id=row["id"].as_str().ok_or("E_MODEL: operation identity")?.to_owned();
@@ -56,11 +57,19 @@ pub(super) fn resize(graph:&Value,changes:&BTreeMap<String,Vec<usize>>,token:&st
         let original_shape=owned_inference::primitive_shape_only(&op,&original,&row["attrs"])?;
         if original_shape!=shape{return Err("E_INTEGRITY: original Creator graph shape".into());}
         let mut attrs=row["attrs"].clone();
-        if op=="position_grid"&&from!=to{
-            if attrs["spatial"]!=json!([from])||shape.len()!=3||shape[..2]!=[1,from]{
+        if op=="position_grid"{
+            // The joined training graph contains TWO position grids, one
+            // for the structured context and one for the answer prefix.
+            // Their preceding embedding identifies the actual sequence
+            // even when both original extents happen to be equal.
+            let (origin,replacement)=previous_embedding.as_ref()
+                .filter(|(old,_)|*old==shape)
+                .map(|(old,new)|(old[1],new[1]))
+                .unwrap_or((from,to));
+            if attrs["spatial"]!=json!([origin])||shape.len()!=3||shape[..2]!=[1,origin]{
                 return Err("E_MODEL: not a sinusoidal sequence position grid".into());
             }
-            attrs["spatial"]=json!([to]);attrs["shape"]=json!([1,to,shape[2]]);
+            attrs["spatial"]=json!([replacement]);attrs["shape"]=json!([1,replacement,shape[2]]);
         }else if op=="reshape"&&original!=resized{
             if original.len()!=1||original[0].len()!=2||resized[0].len()!=2||
                 original[0][0]!=1||resized[0][0]!=1||shape.iter().filter(|n|**n!=1).count()!=1||
@@ -72,6 +81,7 @@ pub(super) fn resize(graph:&Value,changes:&BTreeMap<String,Vec<usize>>,token:&st
             relocated[axis]=resized[0][1];attrs["shape"]=json!(relocated);
         }
         let new_shape=owned_inference::primitive_shape_only(&op,&resized,&attrs)?;
+        previous_embedding=if op=="embedding" {Some((shape.clone(),new_shape.clone()))} else {None};
         if old.insert(id.clone(),shape).is_some()||next.insert(id,new_shape.clone()).is_some(){
             return Err("E_MODEL: duplicate typed Creator node".into());
         }
@@ -80,6 +90,26 @@ pub(super) fn resize(graph:&Value,changes:&BTreeMap<String,Vec<usize>>,token:&st
     // Output bindings and every authenticated parameter descriptor remain
     // byte-identical. Nothing has been learned or qualified by this change.
     Ok(result)
+}
+
+/// Only E09's two-input native-construction teaching graph has these
+/// exact ports and a single token loss. The authenticated pair projection
+/// has already established the full context and shifted answer. Reflow
+/// ephemeral activations without changing any parameter or Adam identity.
+pub(crate) fn training_graph(graph:&Value,stage:&Value,sample:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if stage["graph"]!="native-construction" || graph["inputs"].as_object().is_none_or(|o|
+        o.len()!=2||!o.contains_key("brief_tokens")||!o.contains_key("tokens")) {return Ok(None);}
+    let mut extents=BTreeMap::new();
+    for(name,target)in [("brief_tokens","brief_tokens"),("tokens","tokens")] {
+        let shape=dims(&sample["fields"][target]["shape"])?;
+        if shape.len()!=2||shape[0]!=1||shape[1]<2{return Err("E_MODEL: complete Creator training sequence extent".into());}
+        if dims(&graph["inputs"][name]["shape"])?!=shape {extents.insert(name.to_owned(),shape);}
+    }
+    if sample["fields"]["targets"]["shape"]!=sample["fields"]["tokens"]["shape"]{
+        return Err("E_EVIDENCE: exact shifted Creator target extent".into());
+    }
+    if extents.is_empty(){return Ok(None);}
+    Ok(Some(resize(graph,&extents,"tokens",b,c)?))
 }
 
 /// Compute a search allocation from the actual remaining native work and
@@ -151,6 +181,34 @@ mod tests{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
         let new=resize(&source,&BTreeMap::from([("tokens".into(),vec![1,9])]),"tokens",&mut b,&cancel)?;
         assert_eq!(new["nodes"][1]["attrs"]["shape"],json!([1,1,1,9]));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod joined_training_tests{
+    use super::*;
+    #[test]fn equal_old_axes_are_relocated_by_their_own_embedding()->Result<()>{
+        let d=json!({"shape":[1,3]});let g=json!({"inputs":{"tokens":d,"brief_tokens":d},
+            "parameters":{"intent":{"shape":[16,4]},"decoder":{"shape":[16,4]},"output":{"shape":[16,4]}},
+            "nodes":[
+                {"id":"e","op":"embedding","inputs":["brief_tokens","intent"],"shape":[1,3,4],"attrs":{}},
+                {"id":"p","op":"position_grid","inputs":[],"shape":[1,3,4],"attrs":{"shape":[1,3,4],"spatial":[3]}},
+                {"id":"c","op":"add","inputs":["e","p"],"shape":[1,3,4],"attrs":{}},
+                {"id":"q","op":"embedding","inputs":["tokens","decoder"],"shape":[1,3,4],"attrs":{}},
+                {"id":"t","op":"position_grid","inputs":[],"shape":[1,3,4],"attrs":{"shape":[1,3,4],"spatial":[3]}},
+                {"id":"s","op":"add","inputs":["q","t"],"shape":[1,3,4],"attrs":{}},
+                {"id":"a","op":"attention","inputs":["s","c","c"],"shape":[1,3,4],"attrs":{"heads":1,"causal":false}},
+                {"id":"logits","op":"linear","inputs":["a","output"],"shape":[1,3,16],"attrs":{}}
+            ],"outputs":{"logits":"logits"}});
+        let sample=json!({"fields":{"tokens":{"shape":[1,19]},"targets":{"shape":[1,19]},"brief_tokens":{"shape":[1,11]}}});
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let r=training_graph(&g,&json!({"graph":"native-construction"}),&sample,&mut b,&cancel)?.unwrap();
+        assert_eq!(r["nodes"][1]["shape"],json!([1,11,4]));
+        assert_eq!(r["nodes"][4]["shape"],json!([1,19,4]));
+        assert_eq!(r["nodes"][7]["shape"],json!([1,19,16]));
+        assert_eq!(r["parameters"],g["parameters"]);
+        assert_eq!(r["outputs"],g["outputs"]);
         Ok(())
     }
 }

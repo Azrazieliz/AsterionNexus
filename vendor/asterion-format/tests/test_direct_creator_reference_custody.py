@@ -28,15 +28,18 @@ class ReferenceProviderPackaging(unittest.TestCase):
                 self.assertEqual("closure.direct-references" in functions,profile in ("K01","K04","K05"))
                 self.assertEqual("closure.direct-reference-object" in functions,profile in ("K01","K04","K05"))
                 self.assertIn("closure.direct-context",functions)
-                self.assertTrue(bundle["value_schema"]["nativeTree"])
-                self.assertEqual(bundle["value_schema"]["properties"]["root"],{"const":0})
+                self.assertTrue(bundle["value_schema"]["compactNativeTree"])
+                self.assertNotIn("root",bundle["value_schema"]["properties"])
                 self.assertEqual(bundle["value_schema"]["properties"]["nodes"]["minItems"],12)
-                first=bundle["value_schema"]["properties"]["nodes"]["prefixItems"][0]["properties"]
-                self.assertEqual(first["kind"],{"const":"object"})
-                self.assertEqual(first["id"],{"const":0})
-                self.assertEqual(first["entries"]["minItems"],11)
-                self.assertEqual([row["properties"]["key"]["const"] for row in first["entries"]["prefixItems"]],
+                first=bundle["value_schema"]["properties"]["nodes"]["prefixItems"][0]["properties"]["o"]
+                self.assertEqual(first["minItems"],11)
+                self.assertEqual([row["const"] for row in first["prefixItems"]],
                     ["assertions","content","data","derivative","discovery","exports","mechanisms","objects","operations","relations","uncertainty"])
+                bindings=bundle["compiler"]["body"]["bindings"]
+                capture=next(row for row in bindings if row["name"]=="captured_context")
+                self.assertIn("task",capture["value"]["fields"])
+                decode=next(row for row in bindings if row["name"]=="decoded")
+                self.assertIn('"name": "captured_context"',str(json.dumps(decode)))
 
 
 def install_native_tests():

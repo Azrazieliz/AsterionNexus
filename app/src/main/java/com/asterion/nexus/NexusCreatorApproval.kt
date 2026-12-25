@@ -97,9 +97,10 @@ internal class NexusCreatorApproval private constructor(
             lessons.exact(roles.toSet())
             val observations = roles.associateWith { role ->
                 val raw = lessons.get(role) as String
-                require(p.utf8(raw).size in 1..65536 && p.digest(raw) == hashes.getValue(role))
                 val lesson = document(raw)
-                require(lesson.get("schema") == "asterion.creator-lesson/1" && lesson.get("role") == role)
+                val full=role=="native-construction"&&lesson.get("schema")=="asterion.creator-full-construction-lesson/1"
+                require(p.utf8(raw).size in 1..(if(full)MAX_BYTES else 65536) && p.digest(raw) == hashes.getValue(role))
+                require((full||lesson.get("schema") == "asterion.creator-lesson/1") && lesson.get("role") == role)
                 if (role == "source-text") require(p.digest(lesson.get("brief") as String) == hashes.getValue("text"))
                 if (role == "source-geometry") require(p.digest(lesson.get("source") as String) == hashes.getValue("geometry"))
                 raw

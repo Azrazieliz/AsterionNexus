@@ -66,7 +66,7 @@ fn tokens(lex: &Value, raw: &str, capacity: u64, b: &mut Budget<'_>) -> Result<V
 // derivative tag alone. Require the exact preorder emitted by the owned
 // encode_native_candidate teacher. This checks structure, not semantics,
 // adjudication, qualification or a right to publish a Knowledge file.
-fn construction(brief: &str, tree: &Value, b: &mut Budget<'_>) -> Result<()> {
+fn construction(brief: &str, tree: &Value, complete: bool, b: &mut Budget<'_>) -> Result<()> {
     exact(tree, &["derivative", "root", "nodes"])?;
     let derivative = nonempty(tree, "derivative")?;
     let rest = brief
@@ -74,10 +74,10 @@ fn construction(brief: &str, tree: &Value, b: &mut Budget<'_>) -> Result<()> {
         .and_then(|v| v.strip_prefix(':'));
     let nodes = tree["nodes"]
         .as_array()
-        .filter(|v| (3..=1024).contains(&v.len()))
+        .filter(|v| if complete { (12..=65_536).contains(&v.len()) } else { (3..=1024).contains(&v.len()) })
         .ok_or("E_EVIDENCE: bounded Creator construction tree")?;
     if tree["root"].as_u64() != Some(0)
-        || rest.is_none_or(|v| v.trim().is_empty())
+        || (!complete && rest.is_none_or(|v| v.trim().is_empty()))
         || !matches!(
             derivative,
             "K01" | "K02" | "K03" | "K04" | "K05" | "K06" | "K07"
@@ -108,6 +108,12 @@ fn construction(brief: &str, tree: &Value, b: &mut Budget<'_>) -> Result<()> {
                         v.len() + stack.len() <= nodes.len() - i - 1 && (i != 0 || v.len() >= 2)
                     })
                     .ok_or("E_EVIDENCE: impossible Creator child count")?;
+                if i == 0 && complete {
+                    let keys=rows.iter().filter_map(|row|row["key"].as_str()).collect::<BTreeSet<_>>();
+                    for key in ["assertions","content","data","derivative","discovery","exports","mechanisms","objects","operations","relations","uncertainty"] {
+                        if !keys.contains(key) { return Err("E_EVIDENCE: missing complete Creator root field".into()); }
+                    }
+                }
                 let mut next = None;
                 for child in rows.iter().rev() {
                     let reference = if name == "entries" {
@@ -158,6 +164,45 @@ fn construction(brief: &str, tree: &Value, b: &mut Budget<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The full constructor uses exactly the JSON representation encoded in
+/// creator/context-record, not the legacy short-text motion lesson. A
+/// signed source pair is projected here; the host never supplies tokens,
+/// a latent, a shortened context, or a manufactured optimizer target.
+pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'_>) -> Result<Value> {
+    exact(lesson, &["schema","role","brief","answer"])?;
+    if lesson["schema"]!="asterion.creator-full-construction-lesson/1" || lesson["role"]!="native-construction" {
+        return Err("E_EVIDENCE: exact full Creator pair required".into());
+    }
+    let source=&request["proposal"]["architecture"]["source"];
+    let context=parse(nonempty(lesson,"brief")?.as_bytes(),b)?;
+    let target=parse(nonempty(lesson,"answer")?.as_bytes(),b)?;
+    exact(&context,&["availableAssets","availableResources","fittedKnowledge","fittedResources","nativeKernels","observedMechanisms",
+        "retainedVocalKnowledge","semanticReferences","task"])?;
+    if context["task"]["objective"]["identity"].is_null() || !context["task"]["evidence"].is_array() ||
+        !context["semanticReferences"].is_object() || !context["nativeKernels"].is_array() {
+        return Err("E_EVIDENCE: actual complete constructor context".into());
+    }
+    construction("",&target,true,b)?;
+    let brief=serde_json::to_string(&context)?;
+    let compact=crate::owned_decode::creator_tree::compact(&target)?;
+    let expanded=crate::owned_decode::creator_tree::expand(&compact)?;
+    if expanded!=target{return Err("E_INTEGRITY: Creator compact teaching tree is not lossless".into());}
+    let answer=serde_json::to_string(&compact)?;
+    let maximum=dimension(&request["proposal"]["acquisition"]["maximum_sample_bytes"])?;
+    let lex=tokenizer(&source["ownedAssets"],dimension(&source["ownedArchitecture"]["vocabulary"])?,b)?.0;
+    let ctx=tokens(&lex,&brief,u64::try_from(brief.len())?.checked_add(2).ok_or("E_LIMIT: pair context")?,b)?;
+    let labels=tokens(&lex,&answer,u64::try_from(answer.len())?.checked_add(2).ok_or("E_LIMIT: pair target")?,b)?;
+    let count=labels.len().checked_sub(1).ok_or("E_EVIDENCE: complete target EOS")?;
+    let extent=ctx.len().checked_add(count.checked_mul(2).ok_or("E_LIMIT: pair extent")?)
+        .and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: pair extent")?;
+    if extent as u64>maximum { return Err("E_RESOURCE: complete Constructor pair exceeds signed numerical sample grant".into()); }
+    Ok(json!({
+        "brief_tokens":{"dtype":"int32","shape":[1,ctx.len()],"values":ctx},
+        "tokens":{"dtype":"int32","shape":[1,count],"values":&labels[..count]},
+        "targets":{"dtype":"f32le","shape":[1,count],"values":&labels[1..]}
+    }))
+}
+
 fn projected(
     fields: &Value,
     role: &str,
@@ -184,7 +229,7 @@ fn projected(
         return Err("E_EVIDENCE: nonempty Creator structured target required".into());
     }
     if role == "native-construction" {
-        construction(brief, &structured, b)?;
+        construction(brief, &structured, false, b)?;
     }
     let ctx = tokens(&lex, brief, n, b)?;
     if role != "source-text" {
@@ -286,7 +331,10 @@ pub(super) fn page(
     let source = &arch["source"];
     let policy = &source["ownedAssets"]["initialCreator"];
     let lesson = nonempty(&policy["lessons"], role)?;
-    if lesson.len() > 65536 {
+    // Full construction pairs are sized by the admitted journal and
+    // numerical grant. Keep the historical short-lesson envelope intact.
+    let pair=role=="native-construction" && lesson.len() as u64 <= b.limits.memory_bytes/8;
+    if lesson.len() > 65536 && !pair {
         return Err("E_LIMIT: Creator lesson".into());
     }
     b.charge(lesson.len() as u64 * 8 + 1, 0)?;
@@ -318,12 +366,18 @@ pub(super) fn page(
     } else {
         exact(page, &["stage", "fields", "evidence"])?;
     }
-    exact(fields, &keys)?;
     exact(&lesson, &expected)?;
-    if lesson["schema"] != "asterion.creator-lesson/1" || lesson["role"] != role {
-        return Err("E_EVIDENCE: unrelated Creator observation".into());
+    if lesson["schema"]=="asterion.creator-full-construction-lesson/1" && role=="native-construction" {
+        exact(fields,&[])?;
+        // Validate the actual raw pair before it can enter any optimizer.
+        full_pair_fields(request,&lesson,b)?;
+    } else {
+        exact(fields, &keys)?;
+        if lesson["schema"] != "asterion.creator-lesson/1" || lesson["role"] != role || lesson.to_string().len()>65_536 {
+            return Err("E_EVIDENCE: unrelated Creator observation".into());
+        }
+        projected(fields, role, &lesson, source, b)?;
     }
-    projected(fields, role, &lesson, source, b)?;
     match role {
         "source-image" | "source-video" | "source-audio" => {
             let shape = &inputs["media"]["shape"];
@@ -473,4 +527,33 @@ pub(super) fn read(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<V
         return Err("E_EVIDENCE: require distinct and exact Creator sources".into());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod pair_tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]fn signed_complete_pair_projects_actual_structured_context_and_compact_teacher()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let wire=json!({"derivative":"K02","nodes":[{"o":["assertions","content","data","derivative","discovery","exports","mechanisms","objects","operations","relations","uncertainty"]},
+            {"a":0},{"o":[]},{"o":["field"]},{"s":"é"},{"s":"K02"},{"o":[]},{"o":[]},{"a":0},{"a":0},{"o":[]},{"a":0},{"a":0}]});
+        let tree=crate::owned_decode::creator_tree::expand(&wire)?;
+        let context=json!({"availableAssets":{},"availableResources":{},"fittedKnowledge":{},"fittedResources":{},"nativeKernels":[],
+            "observedMechanisms":[],"retainedVocalKnowledge":{},"semanticReferences":{},"task":{"objective":{"identity":"é"},"evidence":[]}});
+        let lesson=json!({"schema":"asterion.creator-full-construction-lesson/1","role":"native-construction",
+            "brief":serde_json::to_string(&context)?,"answer":serde_json::to_string(&tree)?});
+        let req=json!({"proposal":{"architecture":{"source":{"ownedArchitecture":{"vocabulary":264},"ownedAssets":{"tokenizer":{"merges":[]}}}},
+            "acquisition":{"maximum_sample_bytes":1<<20}}});
+        let fields=full_pair_fields(&req,&lesson,&mut b)?;
+        let token=|value:&Value|value.as_i64().unwrap();
+        let decode=|values:&Value|values.as_array().unwrap().iter().filter_map(|v|{
+            let n=token(v);(8..264).contains(&n).then(||(n-8)as u8)
+        }).collect::<Vec<_>>();
+        assert_eq!(decode(&fields["brief_tokens"]["values"]),serde_json::to_vec(&context)?);
+        assert_eq!(decode(&fields["tokens"]["values"]),serde_json::to_vec(&wire)?);
+        assert_eq!(fields["targets"]["values"].as_array().unwrap().last().unwrap(),2);
+        let mut wrong=lesson;wrong["brief"]=json!("{}");assert!(full_pair_fields(&req,&wrong,&mut b).is_err());
+        Ok(())
+    }
 }

@@ -171,6 +171,10 @@ pub(super) fn check_creator_page(
 ) -> Result<()> {
     creator::validate(request, role, page, b)
 }
+pub(super) fn project_creator_full_pair(request:&Value,role:&str,page:&mut Value,b:&mut Budget<'_>)->Result<()> {
+    creator::project_full_pair(request,role,page,b)
+}
+
 
 /// Pure structural proof through the same cuts used by private publication.
 /// No samples, learned values, package authority or numerical execution enter

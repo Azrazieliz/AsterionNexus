@@ -709,6 +709,8 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
             let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).map(Arc::as_ref).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
                 else{&samples[rows[usize::try_from(ordinal)?]]};
+            let resized=crate::owned_decode::creator_windows::training_graph(graph,stage,sample,b,c)?;
+            let graph=resized.as_ref().unwrap_or(graph);
             let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"]&&
                 !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]));
             let none=BTreeSet::new();

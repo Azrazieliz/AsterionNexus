@@ -42,6 +42,8 @@ fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],
         let graph=checked.graphs.get(operative::field(stage,"graph")?).ok_or("E_MODEL: held-out graph")?;
         let before=numeric.live_bytes;
         let result=(||->Result<f64>{
+            let relocated=crate::owned_decode::creator_windows::training_graph(graph,stage,row,&mut numeric,c)?;
+            let graph=relocated.as_ref().unwrap_or(graph);
             let mut input=BTreeMap::new();
             for(name,path)in stage["inputs"].as_object().ok_or("E_MODEL: held-out input binding")?{
                 let pointer=path.as_str().ok_or("E_TYPE: held-out input pointer")?;

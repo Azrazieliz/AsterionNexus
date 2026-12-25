@@ -414,7 +414,8 @@ pub(crate) fn valid(value:&Value,s:&Value)->bool{
 }
 
 #[path="owned_causal.rs"] mod causal;
-#[path="owned_creator_windows.rs"] mod creator_windows;
+#[path="owned_creator_windows.rs"] pub(crate) mod creator_windows;
+#[path="owned_creator_tree.rs"] pub(crate) mod creator_tree;
 #[derive(Clone)]
 struct Beam{remaining:usize,score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64,parent:Option<std::rc::Rc<causal::Prefix>>}
 fn beam_memory(tokens:usize,raw:usize,states:&States)->Result<u64>{
@@ -836,13 +837,16 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
                 let parsed=(beam.raw.len()as u64).checked_mul(128).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: completed decode projection")?;
                 budget.reserve(parsed)?;budget.charge((beam.raw.len()as u64).div_ceil(8)+1,cancel)?;
                 if let Ok(crate::owned_json::StrictValue(value))=serde_json::from_slice(&beam.raw){
-                    if schema["nativeTree"]==true{
+                    if schema["nativeTree"]==true||schema["compactNativeTree"]==true{
                         // Linear child visitation and ordered duplicate-key
                         // comparison have real work; account for the whole
                         // parsed representation before admitting the tree.
                         budget.charge((beam.raw.len()as u64).saturating_mul(8).saturating_add(512),cancel)?;
                     }
-                    if valid(&value,schema){
+                    let admitted=if valid(&value,schema) {
+                        if schema["compactNativeTree"]==true{creator_tree::expand(&value).ok()}else{Some(value)}
+                    }else{None};
+                    if let Some(value)=admitted{
                         let held=crate::native_program::value_bytes(&value,budget.max_bytes,0)?.checked_mul(4)
                             .and_then(|n|n.checked_add((beam.tokens.len()as u64+1)*16+512)).ok_or("E_LIMIT: finished decode retention")?;
                         budget.reserve(held)?;
@@ -1030,6 +1034,31 @@ mod future_frontier_admission{
             root:vec![Cursor{atom:0,offset:0}],max_states:20};
         assert!(grammar.closure(BTreeSet::from([grammar.root.clone()]),&mut budget,&cancel).is_err());
         assert_eq!(budget.live_bytes,32);assert!(budget.work>0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compact_creator_contract_tests{
+    use super::*;
+    use std::io::Read;
+    #[test]fn complete_file_compact_provider_admits_typed_preorder()->Result<()>{
+        let mut raw=Vec::new();
+        flate2::read::GzDecoder::new(include_bytes!("creator_provider_k02.json.gz").as_slice()).read_to_end(&mut raw)?;
+        let bundle:Value=serde_json::from_slice(&raw)?;
+        let wire=json!({"derivative":"K02","nodes":[{"o":["assertions","content","data","derivative","discovery","exports","mechanisms","objects","operations","relations","uncertainty"]},
+            {"a":0},{"o":[]},{"o":["f","i"]},{"n":1.0},{"i":1},{"s":"K02"},{"o":[]},{"o":[]},{"a":0},{"a":0},{"o":[]},{"a":0},{"a":1},{"s":"é"}]});
+        let schema=&bundle["value_schema"];
+        let g=Grammar::new(schema,4096,true)?;
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,100_000_000);
+        let bytes=serde_json::to_vec(&wire)?;
+        let initial=g.closure(BTreeSet::from([g.root.clone()]),&mut b,&c)?;
+        assert!(g.consume(&initial,&[],&bytes,&mut b,&c)?.contains(&Vec::new()));
+        assert!(valid(&wire,schema));
+        let tree=creator_tree::expand(&wire)?;
+        assert_eq!(creator_tree::compact(&tree)?,wire);
+        let mut broken=wire;broken["nodes"].as_array_mut().unwrap().pop();
+        assert!(creator_tree::expand(&broken).is_err());
         Ok(())
     }
 }

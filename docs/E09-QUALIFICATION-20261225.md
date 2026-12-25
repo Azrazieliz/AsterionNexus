@@ -326,3 +326,55 @@ The remaining blocker is now trained full-constructor capability and
 evaluation against real complete typed outputs/evidence. The resource
 failure has been removed in the observed replay; this is material
 progress but not independent qualification of E09.
+
+## Full-constructor paired acquisition and compact transport (23:02 UTC)
+
+The old numerical E09 genesis taught a 96-token text context and 256-token
+construction answer; the production compiler receives a structured context
+and must decode a whole proposal. The separately acquired structural
+continuation component did not update the actual program decoder.
+
+* The six direct K01–K06 compilers now capture the exact pre-lowering
+  construction input and typed answer. After a successful independently
+  retained file, Nexus can enroll that authenticated pair, not a list of
+  headings or the augmented proposal after specialist lowering.
+* The local full-creator curriculum uses the actual eight-role acquisition
+  journal. The raw constructor pair is bound by the existing signed lesson,
+  sample index and exact source digest; it contributes no host token tensor.
+  Files independently recreates the actual serialization, tokenization and
+  shifted target. The two sequence axes of the selected training graph are
+  relocated to their complete actual lengths; the trained parameter catalog,
+  parameter identifiers, output bindings and inherited Adam state do not
+  change. All other roles and the legacy personal lesson format are retained.
+* Complete direct file decoding uses a compact typed preorder stream. The
+  node identities and child references are deterministically reconstructed
+  from the connected tree, not learned redundant integer predictions. A
+  malformed compact tree cannot become a completed decode. The compiler
+  still receives the identical full typed tree and its existing specialist,
+  native closure and independent acceptance checks remain unchanged. The
+  ordinary legacy observation and production schemas are unchanged.
+* The bundled exercises contain independently authored numerical writing
+  predicates and complete **transport** roots, not independently accepted
+  full K02 Knowledge files. The sealed chapter example is not optimizer
+  material. These serve as initial paired exercises before a real successful
+  Knowledge output exists, and the actual retained-output path takes priority.
+  No quality claim is made from the authored exercises.
+
+Measured with the exact production tree transport, shape propagation and the
+actual Android graph source:
+| Authored exercise | Legacy target bytes | Compact bytes | Complete context tokens | Complete target tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Dialogue | 13,466 | 4,777 | 1,775 | 4,778 |
+| Verse | 13,433 | 4,744 | 1,764 | 4,745 |
+| Chapter (sealed) | 13,439 | 4,750 | 1,766 | 4,751 |
+
+Native cargo check --lib succeeded. Six isolated exact-source window/tree tests
+passed, including the actual graph on all three pairs; a separate exact
+grammar replay accepted all three compact targets and reconstructed each
+typed tree. The changed Android source and its eleven-file dependency closure
+compiled against the existing application classes, Android 36 and actual
+dependencies. Five JVM tests passed, including signing and reopening the
+complete eight-role intake with an empty host-token field for the new pair.
+The generated six provider bundles matched the source. These are source,
+transport and enrollment checks, **not** evidence of trained creation quality.
+The full native optimizer replay and actual construction remain outstanding.

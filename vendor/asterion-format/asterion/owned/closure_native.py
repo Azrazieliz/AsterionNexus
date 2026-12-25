@@ -66,6 +66,23 @@ def file_candidate_schema(derivative, *, complete_file=False, **limits):
     return result
 
 
+def compact_file_candidate_schema(derivative, *, maximum_nodes=65536, maximum_items=65536, maximum_string_bytes=1<<20):
+    """Preorder wire with type-specific values and implicit child identities."""
+    legacy=file_candidate_schema(derivative,complete_file=True,maximum_nodes=maximum_nodes,
+        maximum_items=maximum_items,maximum_string_bytes=maximum_string_bytes)
+    string={"type":"string","maxLength":maximum_string_bytes}
+    obj=lambda key,field: {"type":"object","properties":{key:field}}
+    root_keys=legacy["properties"]["nodes"]["prefixItems"][0]["properties"]["entries"]["prefixItems"]
+    keys=[row["properties"]["key"] for row in root_keys]
+    root=obj("o",{"type":"array","minItems":len(keys),"maxItems":maximum_items,"prefixItems":keys,"items":string})
+    object_keys={"type":"array","maxItems":maximum_items,"items":string}
+    types=[obj("o",object_keys),obj("a",{"type":"integer","minimum":0,"maximum":maximum_items}),
+           obj("s",string),obj("i",{"type":"integer"}),obj("n",{"type":"number"}),
+           obj("b",{"type":"boolean"}),obj("z",{"type":"null"})]
+    return {"type":"object","compactNativeTree":True,"properties":{"derivative":{"const":derivative},
+        "nodes":{"type":"array","minItems":12,"maxItems":maximum_nodes,"prefixItems":[root],"items":{"oneOf":types}}}}
+
+
 def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivative):
     """Compile actual identities/programs/bytes; all source assets are owned pins."""
     from .package import native_dispatch_relocation
@@ -901,12 +918,13 @@ def full_file_program(namespace, plan, operations):
                 **({"soundSequence":plan["sound_sequence"],"ownedArchitecture":plan["sound_architecture"]} if standalone_sound else {})},
             "uncertainty":["Actual learned Sound quality requires independent listening and review" if standalone_sound else "Actual learned animation quality requires independent review" if standalone_animation else "Actual learned geometry quality requires independent review" if standalone_geometry else "Actual learned image quality requires independent review"],"discovery":{("standaloneSoundTraining" if standalone_sound else "standaloneAnimationTraining" if standalone_animation else "standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True}
         }))] if standalone else [
-        ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=decoder_task,
+        ("captured_context", record(task=decoder_task,
             availableAssets=available_assets, availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
             observedMechanisms=call("closure.induction-catalog"),
             nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","originalFragment":"retainedOriginal","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile",
-                    **({"selectedOriginalResource":"retainedEvidenceResource","selectedOriginalRepresentation":"retainedEvidenceReference"} if direct_references else {})})))), "/result")),
+                    **({"selectedOriginalResource":"retainedEvidenceResource","selectedOriginalRepresentation":"retainedEvidenceReference"} if direct_references else {})}))),
+        ("decoded", get(native_invocation(namespace, decoder, record(captured_context=var("captured_context"))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         ]),
@@ -1351,6 +1369,9 @@ def full_file_program(namespace, plan, operations):
             *([flat(map_(var("direct_references"),"source",get(var("source"),"/roots")))] if direct_references else [])),
         assetTransfers=var("assets"), uncertainty=concat(get(proposal, "/uncertainty"),var("fit_uncertainty")), evidence=get(inputs, "/evidence"),
         discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed"),
+            **({"trainingPair":record(schema=const("asterion.creator-construction-pair/1"),
+                context=var("captured_context"), tree=get(var("choice"),"/value"))}
+                if plan.get("direct_context_projection") and not standalone else {}),
             retainedVocalKnowledge=var("retained_voice"),
             inducedMechanisms=map_({"op":"filter","value":var("mechanisms"),"itemName":"item",
                 "body":compare("eq",get(var("item"),"/program/payload/induction/schema",None),const("asterion.induced-mechanism/1"))},

@@ -125,6 +125,16 @@ internal object NexusCreatorIntake {
             val answer = lesson.get("answer") as String
             val target = NexusCreatorApproval.document(answer)
             require(target.length() > 0)
+            if(i==0 && lesson.getString("schema")=="asterion.creator-full-construction-lesson/1"){
+                // Only raw signed context and exact typed answer are retained.
+                // Files independently serializes and tokenizes the full pair.
+                val type=target.getString("derivative")
+                require(type.matches(Regex("K0[1-7]"))&&target.getInt("root")==0&&target.getJSONArray("nodes").length()>=12)
+                derivative=type
+                pages.put(JSONObject().put("stage","stage-0").put("fields",JSONObject())
+                    .put("evidence",JSONArray().put(approval.roots.getValue(role))))
+                continue
+            }
             val context = listOf(1) + tokens(brief) + 2
             val ids = tokens(answer)
             require(context.size <= CONTEXT && ids.size < CAPACITY)

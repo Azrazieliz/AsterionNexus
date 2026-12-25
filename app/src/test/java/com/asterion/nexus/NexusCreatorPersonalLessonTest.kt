@@ -65,6 +65,34 @@ class NexusCreatorPersonalLessonTest {
         assertTrue(runCatching { NexusCreatorApproval.read(other.envelope(keys.public.encoded,proof),owner,r.start) }.isFailure)
     }
 
+    @Test fun fullConstructorPairEntersTheActualSignedEightRoleRequestWithoutHostTokens() {
+        val assets=listOf(java.io.File("src/main/assets/asterion"),java.io.File("app/src/main/assets/asterion")).first{it.isDirectory}
+        val bank=kotlinx.serialization.json.Json.parseToJsonElement(java.io.File(assets,"creator-construction-pairs-v1.json").readText())
+            as kotlinx.serialization.json.JsonObject
+        val rows=bank.getValue("construction") as kotlinx.serialization.json.JsonArray
+        val original=(rows.first() as kotlinx.serialization.json.JsonObject).getValue("pair").toString()
+        val pair=NexusCreatorFullPair.wrap(original,p.digest(original),p.digest("author-work"),p.digest("author-receipt"))
+        val keys=KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val owner=NexusCreatorIntake.hash(keys.public.encoded)
+        val lesson=personal.prepare(r,frames,audio,owner,analyticLaboratory=true,fullPair=pair)
+        val proof=Signature.getInstance("SHA256withECDSA").run{initSign(keys.private);update(p.utf8(lesson.signed));sign()}
+        val approval=NexusCreatorApproval.read(lesson.envelope(keys.public.encoded,proof),owner,r.start)
+        assertTrue(p.digest(original) in approval.teachingLineage)
+        assertTrue(p.digest("author-work") in approval.teachingLineage)
+        val pin=NexusCreatorIntake.inspect(lesson.media,approval)
+        assertEquals("K02",pin.derivative)
+        val request=NexusCreatorIntake.request(java.io.File(assets,"creator-graphs-v1.json").readBytes(),lesson.media,approval,pin)
+        val page=request.getJSONArray("samples").getJSONObject(0)
+        assertEquals(0,page.getJSONObject("fields").length())
+        val raw=JSONObject(approval.lessons.getValue("native-construction"))
+        assertEquals("asterion.creator-full-construction-lesson/1",raw.getString("schema"))
+        val parsed=kotlinx.serialization.json.Json.parseToJsonElement(original) as kotlinx.serialization.json.JsonObject
+        assertEquals(parsed.getValue("context"),kotlinx.serialization.json.Json.parseToJsonElement(raw.getString("brief")))
+        assertEquals(parsed.getValue("tree"),kotlinx.serialization.json.Json.parseToJsonElement(raw.getString("answer")))
+        assertEquals(8,request.getJSONArray("samples").length())
+        NexusFullAcquisition.admit(request,checkNotNull(NexusFullAcquisition.route("E09")),pin.job,false,pin.binding)
+    }
+
     @Test fun rejectsReusedReserveSilentFramesAndMisleadingPointShapes() {
         assertTrue(runCatching { r.copy(reserved=r.roots.first()) }.isFailure)
         assertTrue(runCatching { r.copy(points=List(4){Point(2,2)}) }.isFailure)

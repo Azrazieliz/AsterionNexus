@@ -136,15 +136,17 @@ internal object NexusSelfTraining {
     private fun creator(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E09";val id=row.getString("id")
         if(row.optBoolean("structureCompleted")){
+            val fullSeen=row.optJSONObject("parent")?.optJSONArray("fullPairLearned")?.let{a->
+                (0 until a.length()).map(a::getString).toSet()}.orEmpty()
             val frozen=row.optJSONObject("fullCreatorPopulation")?:NexusLocalCreatorGenesis.freeze(id,
-                System.currentTimeMillis(),row.getLong("maximum"),s).also{
-                row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing all eight Creator roles from measured local exercises.",s)
+                System.currentTimeMillis(),row.getLong("maximum"),s,fullPair=NexusCreatorFullPair.select(c,id,false,s,fullSeen)).also{
+                row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing eight Creator roles, including the complete captured-context constructor pair.",s)
             }
             // Freeze an independent work before the optimizer sees the new
             // construction exercises. Holdout bytes never enter prepare().
             val held=row.optJSONObject("fullCreatorHoldout")?:NexusLocalCreatorGenesis.freeze(
                 UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString(),
-                System.currentTimeMillis(),row.getLong("maximum"),s,heldOut=true).also{
+                System.currentTimeMillis(),row.getLong("maximum"),s,heldOut=true,fullPair=NexusCreatorFullPair.select(c,id,true,s)).also{
                     row.put("fullCreatorHoldout",it)
                     NexusIntegratedExecutables.acquisition(c,profile)?.let{prior->row.put("fullCreatorParent",prior)}
                     record(c,row,"preparing","Independent full Creator holdout retained.",s)
@@ -175,6 +177,16 @@ internal object NexusSelfTraining {
             if(improved){
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"learned","Full Creator analytic holdout improved.",result)
                 NexusIntegratedLearning.completed(c,profile,s)
+                // Advance the full-pair curriculum only when the independently
+                // tested candidate actually replaces the prior learned state.
+                val pair=frozen.optJSONObject("fullPair")
+                if(pair!=null){
+                    val state=NexusPhoneReview.load(accepted(c,profile))?:JSONObject().put("lab",id)
+                    val old=state.optJSONArray("fullPairLearned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
+                    state.put("fullPairLearned",JSONArray((old+fullSeen+pair.getString("sourceSha256")).sorted()))
+                        .put("fullPairComparison",p.digest(tested)).put("fullPairJob",intake.job)
+                    NexusPhoneReview.save(accepted(c,profile),state)
+                }
             }else{
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"failed","Independent Creator comparison did not improve; previous usable edition retained.",result)
             }
@@ -239,7 +251,8 @@ internal object NexusSelfTraining {
             val terminal=NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.creatorStructureTerminal(c,id,s)}
             live();NexusPhoneReview.save(accepted(c,profile),JSONObject().put("lab",id).put("job",id)
                 .put("comparison",p.digest(tested)).put("population",binding).put("parentPin",terminal)
-                .put("learned",JSONArray((learned+(0 until training.length()).mapNotNull{training.getJSONObject(it).optString("fileSha256").takeIf(p.sha::matches)}).sorted())))
+                .put("learned",JSONArray((learned+(0 until training.length()).mapNotNull{training.getJSONObject(it).optString("fileSha256").takeIf(p.sha::matches)}).sorted()))
+                .apply{row.optJSONObject("parent")?.optJSONArray("fullPairLearned")?.let{put("fullPairLearned",it)}})
         }
         row.put("structureCompleted",true)
         record(c,row,"learning",if(improved)"Structural continuation improved independently. Starting full Creator acquisition."

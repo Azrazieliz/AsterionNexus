@@ -68,6 +68,16 @@ fn dimension(x: &Value) -> Result<u64> {
 // Witness input is never taken from an acquisition, student or learned output.
 #[path = "bootstrap_creator_evidence.rs"]
 mod evidence;
+pub(super) fn project_full_pair(request:&Value,role:&str,page:&mut Value,b:&mut Budget<'_>)->Result<()> {
+    if role!="native-construction" {return Ok(());}
+    let Some(raw)=request["proposal"]["architecture"]["source"]["ownedAssets"]["initialCreator"]["lessons"][role].as_str() else{return Ok(());};
+    let lesson=parse(raw.as_bytes(),b)?;
+    if lesson["schema"]=="asterion.creator-full-construction-lesson/1" {
+        page["fields"]=evidence::full_pair_fields(request,&lesson,b)?;
+    }
+    Ok(())
+}
+
 
 pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
     if request["proposal"]["architecture"]["source"]["ownedAssets"]

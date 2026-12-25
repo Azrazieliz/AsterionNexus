@@ -49,6 +49,18 @@ internal object NexusCreatorLabFeedback {
             .put("creationResultSha256",row.getString("creationResultSha256"))
             .put("proposalSha256",NexusCreatorIntake.hash(raw)).put("proposal",exact)
             .put("semanticAssertionTruthVerified",false).put("productionQualityAccepted",false)
+        // A post-lowering proposal can contain automatically installed
+        // mechanisms. Teach the exact PRE-lowering tree and the exact
+        // context sent to the decoder, never its augmented output.
+        proof["trainingPair"]?.jsonObject?.let{pair->
+            if(pair["schema"]?.jsonPrimitive?.content=="asterion.creator-construction-pair/1"&&
+                pair["tree"]?.jsonObject?.get("derivative")?.jsonPrimitive?.content==row.getString("profile")&&
+                pair["context"] is JsonObject){
+                val rawPair=pair.toString()
+                if(p.utf8(rawPair).size+p.utf8(body.toString()).size<=4_194_304)
+                    body.put("trainingPair",rawPair).put("trainingPairSha256",p.digest(rawPair))
+            }
+        }
         NexusPhoneReview.save(construction(c,row.getString("sha256")),body)
     }
     private fun retainedConstruction(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?{
@@ -148,7 +160,11 @@ internal object NexusCreatorLabFeedback {
                 JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha)
                     .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",rating)
                     .apply{runCatching{retainedConstruction(c,pin)}.getOrNull()?.let{full->put("fullProposal",full.getString("proposal"))
-                        .put("proposalSha256",full.getString("proposalSha256"))}}
+                        .put("proposalSha256",full.getString("proposalSha256"))
+                        full.optString("trainingPair").takeIf{it.isNotBlank()}?.let{pair->
+                            require(p.digest(pair)==full.getString("trainingPairSha256"))
+                            put("trainingPair",pair).put("trainingPairSha256",full.getString("trainingPairSha256"))
+                        }}}
             }.distinctBy{it.getString("namespace")}.take(maximum).toList()
     }
     fun ranked(c:Context,s:CancellationSignal):List<JSONObject>{

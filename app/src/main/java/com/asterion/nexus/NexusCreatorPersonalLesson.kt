@@ -159,7 +159,9 @@ internal object NexusCreatorPersonalLesson {
             .put("ownerSpkiHex",p.hex(publicKey)).put("signatureDerHex",p.hex(proof))))
     }
 
-    internal fun prepare(r:Recipe, frames:List<IntArray>, audio:ByteArray, owner:String, analyticLaboratory:Boolean=false):Prepared {
+    internal fun prepare(r:Recipe, frames:List<IntArray>, audio:ByteArray, owner:String, analyticLaboratory:Boolean=false,
+                         fullPair:JSONObject?=null):Prepared {
+        require(fullPair==null||analyticLaboratory)
         require(frames.size==4 && audio.size==NexusCreatorIntake.bytes(1))
         require(p.sha.matches(owner))
         val roots=r.roots
@@ -185,6 +187,16 @@ internal object NexusCreatorPersonalLesson {
             JSONObject().put("reference",r.basis.name).put("operator","sub").put("frames",r.points.size)
                 .put("fps",r.fps).put("space","screen-pixels").put("mark",r.marker))
         for((i,role) in NexusCreatorIntake.roles.withIndex()){
+            if(i==0&&fullPair!=null){
+                val pair=Json.parseToJsonElement(fullPair.getString("pair")).let{it as kotlinx.serialization.json.JsonObject}
+                require((pair.getValue("schema") as kotlinx.serialization.json.JsonPrimitive).content=="asterion.creator-construction-pair/1")
+                // Preserve exact scalar type (including integral-valued f64)
+                // and Unicode. Native code performs its own canonical encode.
+                val lesson=JSONObject().put("schema","asterion.creator-full-construction-lesson/1").put("role",role)
+                    .put("brief",pair.getValue("context").toString()).put("answer",pair.getValue("tree").toString())
+                literals[role]=literal(lesson)
+                continue
+            }
             val answer=literal(answers[i])
             if (p.utf8(answer).size>=256) throw NexusCreatorLessonSet.Problem("Shorten the description for "+role+".")
             val lesson=JSONObject().put("schema","asterion.creator-lesson/1").put("role",role)
@@ -216,7 +228,14 @@ internal object NexusCreatorPersonalLesson {
                 4->roots.take(4)+sourceHashes[2]
                 else->roots.take(4)+sourceHashes[3]
             }
-            observe(role,p.digest(literals.getValue(role)),lineage)
+            if(i==0&&fullPair!=null){
+                val pairRoot=fullPair.getString("sourceSha256");val pairWork=fullPair.getString("workSha256")
+                require(p.sha.matches(pairRoot)&&p.sha.matches(pairWork))
+                val digest=p.digest(literals.getValue(role))
+                selection.put(JSONObject().put("role",role).put("sha256",digest).put("source",pairRoot)
+                    .put("identity",pairRoot).put("work",pairWork).put("lineage",JSONArray().put(pairRoot))
+                    .put("rightsReceipt",fullPair.getString("receiptSha256")))
+            }else observe(role,p.digest(literals.getValue(role)),lineage)
         }
         observe("image",sourceHashes[0],listOf(roots.first()))
         observe("audio",sourceHashes[1],listOf(roots.last()))

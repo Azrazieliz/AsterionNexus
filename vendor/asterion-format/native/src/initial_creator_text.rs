@@ -21,6 +21,7 @@ pub(super) fn project(
             .is_some()
     {
         bootstrap_lower::check_creator_page(request, role, sample, b)?;
+        bootstrap_lower::project_creator_full_pair(request,role,sample,b)?;
     }
     if !selected(request) || role != "source-text" {
         return Ok(());

@@ -108,7 +108,9 @@ internal object NexusFullAcquisition {
                 require(evidence.size == (if (i in 2..6) 2 else 1) &&
                     evidence[if (i == 6) 1 else 0] == p.digest(lesson))
                 val original = NexusCreatorApproval.document(lesson)
-                require(original.get("role") == role && original.get("schema") == "asterion.creator-lesson/1")
+                val fullPair=role=="native-construction"&&original.get("schema")=="asterion.creator-full-construction-lesson/1"
+                require(original.get("role") == role && (fullPair||original.get("schema") == "asterion.creator-lesson/1"))
+                if(fullPair&&!stored)require(row.getJSONObject("fields").length()==0)
                 when (i) {
                     in 2..4 -> require(original.getJSONObject("source").get("sha256") == evidence.last())
                     5 -> require(p.digest(original.get("source") as String) == evidence.last())

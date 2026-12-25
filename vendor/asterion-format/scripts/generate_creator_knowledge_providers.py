@@ -7,7 +7,7 @@ advanced Creator, only packaged with the ordinary learned edition.
 import gzip
 import json
 from pathlib import Path
-from asterion.owned.closure_native import full_file_program, file_candidate_schema
+from asterion.owned.closure_native import full_file_program, compact_file_candidate_schema
 
 PROFILES = tuple(f"K{i:02}" for i in range(1, 7))
 
@@ -22,7 +22,7 @@ def build(profile):
     }, {"decoder": "@direct-construction-decoder"})
     # The acquired decoder proposes a typed connected record tree. Nothing
     # here prepopulates its answers or claims that the decoder has learned.
-    schema = file_candidate_schema(profile, complete_file=True)
+    schema = compact_file_candidate_schema(profile)
     return {"profile": profile, "compiler": program, "value_schema": schema}
 
 if __name__ == "__main__":
