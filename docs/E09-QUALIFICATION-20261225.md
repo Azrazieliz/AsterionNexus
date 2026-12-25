@@ -465,3 +465,31 @@ Five native compiler behavior checks passed before the batched generic
 relocation change, and the changed Android source and five focused JVM
 tests passed. The full current native library is being compiled; actual
 generic binding and independent end-to-end creation are not yet qualified.
+
+The batched semantic compiler native cdylib subsequently compiled successfully.
+All fourteen focused native tests passed, including real authored rule
+lowering and bound execution on all three paired examples, deep marker
+relocation, original direct-reference custody and unchanged authored laws.
+The corresponding Android intake source compiled, and five JVM tests passed.
+A new signed host acquisition was started from the actual new intake.
+
+### Connected tree decoding (23:40 UTC)
+
+The previous grammar checked individual flat JSON nodes but only attempted
+connected-tree expansion at the very end. A syntactically completed array
+could contain unfilled child slots, disconnected rows, duplicate keys,
+a non-object semantic root or the wrong derivative; that was observable
+in the real zero-candidate exhaustion above. The decoder now carries a
+native incremental preorder frontier per live beam, including the number
+of unfilled child slots, the actual ancestor stack, and exact root child
+identities. It rejects impossible extensions before ranking, combines the
+true remaining child-row lower bound with the existing JSON grammar's
+lower bound, and refuses premature or excess row delimiters. It does not
+replace decoded semantic data or change independent file qualification.
+
+Five isolated exact-source tests passed, including incremental replay of
+all three authored examples in both legacy compact and semantic blueprint
+forms, nested children, escaped strings, malformed row counts, disconnected
+rows, duplicate keys and derivative mismatches. The actual native decoder
+integration is being compiled; an independently generated Knowledge file
+has not yet been demonstrated.

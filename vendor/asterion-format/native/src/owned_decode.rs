@@ -416,8 +416,9 @@ pub(crate) fn valid(value:&Value,s:&Value)->bool{
 #[path="owned_causal.rs"] mod causal;
 #[path="owned_creator_windows.rs"] pub(crate) mod creator_windows;
 #[path="owned_creator_tree.rs"] pub(crate) mod creator_tree;
+#[path="owned_creator_frontier.rs"] mod creator_frontier;
 #[derive(Clone)]
-struct Beam{remaining:usize,score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64,parent:Option<std::rc::Rc<causal::Prefix>>}
+struct Beam{remaining:usize,score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64,parent:Option<std::rc::Rc<causal::Prefix>>,tree:Option<creator_frontier::Frontier>}
 fn beam_memory(tokens:usize,raw:usize,states:&States)->Result<u64>{
     let arrays=(tokens as u64).checked_mul(std::mem::size_of::<usize>()as u64)
         .and_then(|n|n.checked_add(raw as u64)).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: beam token/prefix arrays")?;
@@ -704,6 +705,9 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
     // catalog. This affects admissible structure, never linguistic logits or
     // authority: the caller's owned compiler still grounds every decoded value.
     let schema=if let Some(port)=program["schema_input"].as_str(){inputs.get(port).ok_or("E_CONTEXT: owned native value schema missing")?}else{&program["schema"]};
+    let tree_derivative=if schema["compactNativeTree"]==true{
+        Some(schema["properties"]["derivative"]["const"].as_str().ok_or("E_SCHEMA: compact Creator derivative")?)
+    }else{None};
     let schema_extent=crate::native_program::value_bytes(schema,budget.max_bytes,0)?;
     budget.reserve(schema_extent.checked_mul(24).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: decoded grammar compilation workspace")?)?;
     budget.charge(schema_extent.div_ceil(4)+1,cancel)?;
@@ -784,9 +788,10 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
     let initial=grammar.closure(BTreeSet::from([grammar.root.clone()]),budget,cancel)?;
     let slots=(beam_width as u64).checked_mul(2*std::mem::size_of::<Beam>()as u64).ok_or("E_LIMIT: simultaneous beam frontiers")?;
     budget.reserve(slots)?;
-    let held=beam_memory(prefix.capacity(),0,&initial)?;budget.reserve(held)?;
+    let initial_tree=tree_derivative.map(|_|creator_frontier::Frontier::new(schema["semanticBlueprintTree"]==true));
+    let held=beam_memory(prefix.capacity(),0,&initial)?.checked_add(initial_tree.as_ref().map_or(0,|t|t.bytes())).ok_or("E_LIMIT: initial Creator tree frontier")?;budget.reserve(held)?;
     let mut beams=Vec::new();beams.try_reserve_exact(beam_width)?;
-    beams.push(Beam{remaining:minimum_bytes,score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held,parent:None});
+    beams.push(Beam{remaining:minimum_bytes,score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held,parent:None,tree:initial_tree});
     let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;let mut capacity_exhausted=false;
     drop(prepared);
     trace.switch(DecodePhase::Causal,budget.work);
@@ -794,7 +799,7 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
     if dynamic&&capacity>trained_capacity&&plan.is_none(){
         return Err("E_BUDGET: expanded Creator window requires budget-admitted causal execution; no truncated result".into());
     }
-    let mut pruned=0u64;let mut nearest=minimum_bytes;
+    let mut pruned=0u64;let mut tree_pruned=0u64;let mut nearest=minimum_bytes;
     for round in 0..max_tokens{
         trace.round=round;trace.switch(DecodePhase::Ranking,budget.work);
         let mut expanded=Vec::new();expanded.try_reserve_exact(beam_width)?;
@@ -833,7 +838,7 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
             let start=if plan.is_some(){0}else{(beam.tokens.len()-1)*vocabulary};let row=&logits.values[start..start+vocabulary];let max=row.iter().copied().fold(f32::NEG_INFINITY,f32::max)as f64;
             let normalizer=libm::log(row.iter().map(|x|libm::exp(*x as f64-max)).sum::<f64>())+max;
             trace.switch(DecodePhase::Validation,budget.work);
-            if beam.states.contains(&Vec::new()){
+            if beam.states.contains(&Vec::new())&&beam.tree.as_ref().is_none_or(|t|t.complete()){
                 let parsed=(beam.raw.len()as u64).checked_mul(128).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: completed decode projection")?;
                 budget.reserve(parsed)?;budget.charge((beam.raw.len()as u64).div_ceil(8)+1,cancel)?;
                 if let Ok(crate::owned_json::StrictValue(value))=serde_json::from_slice(&beam.raw){
@@ -870,12 +875,17 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
                 if token>=vocabulary{return Err("E_MODEL: owned tokenizer exceeds output vocabulary".into());}
                 if piece.first().is_some_and(|byte|!first_bytes[*byte as usize]){continue;}
                 let states=grammar.consume(&beam.states,&beam.raw,piece,budget,cancel)?;if states.is_empty(){continue;}
-                let remaining=if guide{grammar.remaining(&states,&lengths,budget,cancel)?}else{0};
+                let tree=if let (Some(frontier),Some(derivative))=(&beam.tree,tree_derivative){
+                    let Some(next)=frontier.extend(&beam.raw,piece,derivative,budget,cancel)?else{tree_pruned+=1;continue;};
+                    Some(next)
+                }else{None};
+                let tree_bytes=tree.as_ref().map_or(0,|t|t.bytes());budget.reserve(tree_bytes)?;
+                let remaining=if guide{grammar.remaining(&states,&lengths,budget,cancel)?.max(tree.as_ref().map_or(0,|t|t.remaining()))}else{0};
                 if guide{
                     nearest=nearest.min(remaining);trace.nearest=Some(nearest);
                     let slots=(capacity-beam.tokens.len()-1).min(max_tokens.saturating_sub(round+2));
                     if remaining.div_ceil(maximum_piece)>slots||round+1>=max_tokens{
-                        pruned+=1;incomplete=true;capacity_exhausted=true;continue
+                        budget.release(tree_bytes);pruned+=1;incomplete=true;capacity_exhausted=true;continue
                     }
                 }
                 trace.switch(DecodePhase::Ranking,budget.work);
@@ -888,12 +898,13 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
                     let selected=lazy_slot(&expanded,score,&beam.tokens,token,remaining,beam_width,budget,cancel);
                     budget.release(transient);
                     let selected=selected?;
-                    if selected==BeamSlot::Reject{discarded=discarded.max(score);continue;}
+                    if selected==BeamSlot::Reject{budget.release(tree_bytes);discarded=discarded.max(score);continue;}
                     Some(selected)
                 }else{None};
                 let count=beam.raw.len().checked_add(piece.len()).ok_or("E_LIMIT: actual decoded byte extent")?;
-                let held=beam_memory(beam.tokens.len().checked_add(1).ok_or("E_LIMIT: native token count")?,count,&states)?;
-                budget.reserve(held)?;
+                let held=beam_memory(beam.tokens.len().checked_add(1).ok_or("E_LIMIT: native token count")?,count,&states)?
+                    .checked_add(tree_bytes).ok_or("E_LIMIT: Creator tree beam")?;
+                budget.reserve(held-tree_bytes)?;
                 budget.charge((count as u64).checked_add(beam.tokens.len()as u64+1).and_then(|n|n.checked_add(expanded.len()as u64))
                     .ok_or("E_LIMIT: beam copy and insertion work")?,cancel)?;
                 let mut tokens=Vec::new();tokens.try_reserve_exact(beam.tokens.len()+1)?;
@@ -903,7 +914,7 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
                     budget.charge(count as u64+96*48,cancel)?;
                     guidance.remaining(&raw,frontier)
                 }else{remaining};
-                let candidate=Beam{remaining,score,tokens,states,raw,held,parent:parent.clone()};
+                let candidate=Beam{remaining,score,tokens,states,raw,held,parent:parent.clone(),tree};
                 if let Some(slot)=slot{apply_slot(&mut expanded,candidate,slot,&mut discarded,budget);}
                 else{insert_beam(&mut expanded,candidate,beam_width,&mut discarded,budget);}
             }
@@ -938,7 +949,7 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
     Ok(json!({"complete":!incomplete,"values":unique,
         "decode_policy":policy["revision"],"bounded_search":{"beam":beam_width,"tokens":max_tokens,"truncated":incomplete,
             "reason":reason,"graphTokenCapacity":capacity,"minimumContentBytes":minimum_bytes,"capacityExhausted":capacity_exhausted,
-            "structuralProgress":guide,"capacityPruned":pruned,"nearestRemainingBytes":if guide{Some(nearest)}else{None},
+            "structuralProgress":guide,"capacityPruned":pruned,"invalidTreePrefixesPruned":tree_pruned,"nearestRemainingBytes":if guide{Some(nearest)}else{None},
             "distinctCompletedValues":distinct}}))
 }
 
@@ -988,7 +999,7 @@ mod future_frontier_admission{
             for i in 0..250usize{
                 let prefix=vec![1,(i*7)%11,(i*3)%13];let token=(i*11)%23;
                 let score=-(((i*17)%19)as f64);let remaining=(i*13)%29;let mut tokens=prefix.clone();tokens.push(token);
-                let beam=Beam{remaining,score,tokens,states:BTreeSet::new(),raw:vec![],held:64,parent:None};
+                let beam=Beam{remaining,score,tokens,states:BTreeSet::new(),raw:vec![],held:64,parent:None,tree:None};
                 ba.reserve(beam.held)?;insert_beam(&mut a,beam.clone(),width,&mut da,&mut ba);
                 let slot=lazy_slot(&z,score,&prefix,token,remaining,width,&mut bz,&c)?;
                 if slot==BeamSlot::Reject{dz=dz.max(score);}else{bz.reserve(beam.held)?;apply_slot(&mut z,beam,slot,&mut dz,&mut bz);}
@@ -1058,6 +1069,19 @@ mod compact_creator_contract_tests{
         let initial=g.closure(BTreeSet::from([g.root.clone()]),&mut b,&c)?;
         assert!(g.consume(&initial,&[],&bytes,&mut b,&c)?.contains(&Vec::new()));
         assert!(valid(&wire,schema));
+        // Real grammar and incremental connectedness must accept the same
+        // typed proposal for arbitrary tokenizer piece boundaries.
+        for stride in [1,3,11,bytes.len()] {
+            let mut f=creator_frontier::Frontier::new(schema["semanticBlueprintTree"]==true);
+            let mut cursor=0;
+            while cursor<bytes.len(){
+                let end=(cursor+stride).min(bytes.len());
+                f=f.extend(&bytes[..cursor],&bytes[cursor..end],"K02",&mut b,&c)?
+                    .ok_or("E_TREE: actual compact teacher frontier rejected")?;
+                cursor=end;
+            }
+            assert!(f.complete());
+        }
         let rebuilt=if schema["semanticBlueprintTree"]==true{creator_tree::expand_blueprint(&wire)?}else{creator_tree::expand(&wire)?};
         assert_eq!(rebuilt,tree);
         let mut broken=wire;broken["nodes"].as_array_mut().unwrap().pop();
