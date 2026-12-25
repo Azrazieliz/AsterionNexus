@@ -490,7 +490,8 @@ internal object NexusKnowledgeFiles {
                                 val eras=member("/payload/data/artist/eras") as JSONObject
                                 observed.put("title",identity.optString("title").ifBlank{
                                     identity.optString("name").ifBlank{grant.request.getString("identity")}})
-                                    .put("artistEraCount",eras.length()).put("artistVoiceAvailable",exports.has("artist.voice"))
+                                    .put("artistEraCount",eras.length()).put("artistVoiceAvailable",exports.has("artist.voice")&&
+                                        structure.getJSONObject("vocalAvailability").getBoolean("identityRealizationAvailable"))
                                     .put("artistVocalAvailability",structure.getJSONObject("vocalAvailability"))
                                     .put("artistIncompleteCapabilities",structure.getJSONArray("incompleteCapabilities"))
                             }else if(derivative=="K06"){
