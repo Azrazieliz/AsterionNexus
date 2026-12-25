@@ -17,6 +17,11 @@ internal object NexusArtworkKnowledge {
         "K02"->row.optBoolean("visual")
         else->false
     }&&!row.optBoolean("workingK07")
+    // Geometry and Animation consume typed Methodology construction data,
+    // not only the older raster correction studies. An independently imported
+    // K02 remains a valid choice without E09 or an authoring provider.
+    fun compatibleGeometry(row:JSONObject)=compatible(row)||
+        row.optString("profile")=="K02"&&!row.optBoolean("workingK07")
     private fun pin(row:JSONObject)=JSONObject().also{j->
         for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))j.put(key,row.get(key))
     }
@@ -131,7 +136,7 @@ internal object NexusArtworkKnowledge {
         require(profile in setOf("E01","E02","E03","E04"))
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
-        val sources=selected.filter{profile!="E04"||it.optString("profile")!="K06"}.map{source(c,it,signal,allowMethodology=profile=="E04")}
+        val sources=selected.filter{profile!="E04"||it.optString("profile")!="K06"}.map{source(c,it,signal,allowMethodology=profile in setOf("E03","E04"))}
         val evidence=JSONArray(sources.map{it.pin})
         val characters=JSONArray(sources.filter{it.pin.getString("profile")=="K01"}.map{character(c,it,signal)})
         val context=JSONObject()

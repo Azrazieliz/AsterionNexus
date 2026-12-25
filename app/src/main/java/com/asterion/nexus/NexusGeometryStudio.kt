@@ -83,7 +83,7 @@ internal object NexusGeometryProduction {
     internal fun selected(c:Context,rows:List<JSONObject>,project:String?):List<JSONObject>{
         require(rows.isNotEmpty()&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
         val exact=rows.map{row->
-            require(row.getString("profile") in roles&&NexusArtworkKnowledge.compatible(row))
+            require(row.getString("profile") in roles&&NexusArtworkKnowledge.compatibleGeometry(row))
             val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
             val actual=NexusKnowledgeFiles.metadata(c,pin)
             require(actual.optString("project").let{it.isBlank()||it==project.orEmpty()})
@@ -206,7 +206,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     }
     LaunchedEffect(read){
         knowledge=try{withContext(Dispatchers.IO){
-            NexusKnowledgeFiles.entries(app,read).filter{NexusArtworkKnowledge.compatible(it)&&
+            NexusKnowledgeFiles.entries(app,read).filter{NexusArtworkKnowledge.compatibleGeometry(it)&&
                 it.optString("profile") in labels&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}}
                 .sortedBy{it.optString("title").lowercase(java.util.Locale.ROOT)}
         }}catch(cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}

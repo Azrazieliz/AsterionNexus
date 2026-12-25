@@ -548,7 +548,25 @@ pub(crate) fn audit(pixels:&[Rgb],w:usize,h:usize,row:&Value,b:&mut Budget<'_>)-
 
 /// Compare regions across original projections without assigning body-part
 /// names. Require reciprocal assignments and keep directional disagreements.
-pub(crate) fn spatial_observations(images:&[Vec<Rgb>],b:&mut Budget<'_>)->Result<Value>{
+/// Re-evaluate the *fixed teaching* relations in an independent composition.
+/// A different or unobserved region never turns into a negative vote merely
+/// because the correspondence could not be established.
+fn relation_state(g:&Graph,a:usize,z:usize,relation:&str)->Result<&'static str>{
+    let (x,y)=(&g.regions[a],&g.regions[z]);
+    if x.area<=0.||y.area<=0.{return Ok("unobserved")}
+    let sign=|d:f64,t:f64|if d < -t {"supported"}else if d > t {"opposed"}else{"inconclusive"};
+    let luma=|p:Rgb|0.2126*p[0]+0.7152*p[1]+0.0722*p[2];
+    Ok(match relation{
+        "left"|"above"=>{let axis=usize::from(relation=="above");sign(x.centroid[axis]-y.centroid[axis],
+            libm::sqrt(x.variance[axis]+y.variance[axis]).max(1./32.))},
+        "touching"=>if g.contacts.contains(&[a.min(z),a.max(z)]){"supported"}else{"opposed"},
+        "darker"=>sign(luma(x.color)-luma(y.color),2./255.),
+        "smaller"=>if y.area>1.25*x.area{"supported"}else if x.area>1.25*y.area{"opposed"}else{"inconclusive"},
+        _=>return Err("E_TYPE: unknown projected scene relation".into()),
+    })
+}
+
+pub(crate) fn spatial_observations(images:&[Vec<Rgb>],check:Option<&[Rgb]>,b:&mut Budget<'_>)->Result<Value>{
     let mut graphs=Vec::new();
     for image in images{graphs.push(graph(image,32,32,b)?.0);}
     let Some(base)=graphs.first()else{return Ok(Value::Null)};
@@ -591,5 +609,55 @@ pub(crate) fn spatial_observations(images:&[Vec<Rgb>],b:&mut Budget<'_>)->Result
                 "opposingExamples":if r==4{Vec::<usize>::new()}else{votes[if r<4{r^1}else{5+((r-5)^1)}].clone()}}));
         }
     }}
-    Ok(json!({"regions":base.regions,"correspondence":maps,"patterns":relations}))
+    let independent=if let Some(pixels)=check{
+        let (g,_)=graph(pixels,32,32,b)?;
+        let mut matched=align(base,&g,b)?;let reverse=align(&g,base,b)?;
+        for (i,pair)in matched.iter_mut().enumerate(){if pair.is_some_and(|j|reverse[j]!=Some(i)){*pair=None;}}
+        let mut results=Vec::new();
+        for row in &relations{
+            b.branch()?;
+            let a=row["from"].as_u64().ok_or("E_TYPE: relation source")? as usize;
+            let z=row["to"].as_u64().ok_or("E_TYPE: relation target")? as usize;
+            let relation=row["relation"].as_str().ok_or("E_TYPE: relation")?;
+            let state=match(matched[a],matched[z]){
+                (Some(a),Some(z))=>relation_state(&g,a,z,relation)?,_=>"unobserved",
+            };
+            results.push(json!({"from":a,"to":z,"relation":relation,"state":state}));
+        }
+        let count=|state:&str|results.iter().filter(|r|r["state"]==state).count();
+        json!({"correspondence":matched,"supported":count("supported"),"opposed":count("opposed"),
+            "inconclusive":count("inconclusive"),"unobserved":count("unobserved"),
+            "relations":results,"teachingPatternUnchanged":true,
+            "scope":"reciprocal image-region hypotheses; not semantic identities or causal facts"})
+    }else{Value::Null};
+    Ok(json!({"regions":base.regions,"correspondence":maps,"patterns":relations,"independentComparison":independent}))
+}
+
+#[cfg(test)]
+mod scene_relation_tests{
+    use super::*;
+    use crate::operative::Limits;
+    use std::sync::atomic::AtomicBool;
+    fn scene(invert:bool)->Vec<Rgb>{
+        (0..32*32).map(|i|{
+            let x=i%32;let y=i/32;
+            let first=x>=3&&x<10&&y>=10&&y<18;
+            let second=x>=21&&x<28&&y>=10&&y<18;
+            if first {if invert{[0.8,0.1,0.1]}else{[0.05,0.1,0.85]}}
+            else if second{if invert{[0.05,0.1,0.85]}else{[0.8,0.1,0.1]}}else{[0.45;3]}
+        }).collect()
+    }
+    #[test]
+    fn comparison_keeps_the_teaching_graph_and_real_independent_votes()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:1_000_000_000,..Limits::default()},&cancel);
+        let teaching=vec![scene(false),scene(false)];
+        let without=spatial_observations(&teaching,None,&mut b)?;
+        let with=spatial_observations(&teaching,Some(&scene(true)),&mut b)?;
+        assert_eq!(without["patterns"],with["patterns"]);
+        assert_eq!(without["correspondence"],with["correspondence"]);
+        assert_eq!(with["independentComparison"]["relations"].as_array().unwrap().len(),without["patterns"].as_array().unwrap().len());
+        assert!(with["independentComparison"]["relations"].as_array().unwrap().iter().any(|r|r["state"]=="opposed"));
+        Ok(())
+    }
 }

@@ -4,6 +4,7 @@
 use crate::{operative::Budget,visual_transfer::Rgb,Result};
 use serde_json::{json,Value};
 
+#[path="visual_contour.rs"] mod contour;
 const LEVELS:usize=3;
 const BINS:usize=16;
 const D:usize=7;
@@ -17,6 +18,8 @@ pub(crate) struct Structure {
     pub(crate) field:Option<crate::visual_field::Field>,
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     couplings:Vec<Coupling>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    contour:Option<contour::ContourGrammar>,
     // RMS detail conditioned on scale and spatial cell (theme), or on
     // illumination, orientation and polarity (style).
     energy:Vec<f64>,
@@ -27,7 +30,7 @@ pub(crate) struct Structure {
 }
 impl Structure{
     pub(crate) fn check(&self,role:&str)->Result<()>{
-        if self.field.as_ref().is_some_and(|f|!f.check(role))||self.role!=role || !matches!(role,"K02"|"K03"|"K04") ||
+        if self.contour.as_ref().is_some_and(|law|role!="K04"||!law.check())||self.field.as_ref().is_some_and(|f|!f.check(role))||self.role!=role || !matches!(role,"K02"|"K03"|"K04") ||
             self.energy.len()!=LEVELS*BINS||self.dispersion.len()!=LEVELS*BINS||
             self.support.len()!=LEVELS*BINS||self.support.iter().any(|&v|v>16)||
             self.energy.iter().chain(&self.dispersion).any(|x|!(0.0..=1.0).contains(x))||
@@ -217,7 +220,7 @@ pub(crate) fn paired(before:&[Vec<Rgb>],after:&[Vec<Rgb>],baseline:&[Vec<Rgb>],s
             }
             regression=std::array::from_fn(|c|std::array::from_fn(|r|a[r][D+c].clamp(-8.,8.)));
         }
-        let m=Structure{field:None,couplings:Vec::new(),role:"K02".into(),regression,energy:vec![0.;48],dispersion:vec![0.;48],support:vec![0;48],
+        let m=Structure{field:None,couplings:Vec::new(),contour:None,role:"K02".into(),regression,energy:vec![0.;48],dispersion:vec![0.;48],support:vec![0;48],
             mix:if penalty==0.{0.}else{1.}};
         b.charge((side*side*600)as u64,0)?;
         let mut errors=[0.;3];
@@ -247,7 +250,7 @@ pub(crate) fn observe(role:&str,images:&[Vec<Rgb>],side:usize,b:&mut Budget<'_>)
         signatures.push(signature(image,side,side,role));
     }
     let check=signatures.pop().ok_or("E_INCOMPLETE: visual comparison")?;
-    let mut m=Structure{field:None,couplings:Vec::new(),role:role.to_owned(),energy:Vec::new(),dispersion:Vec::new(),support:Vec::new(),
+    let mut m=Structure{field:None,couplings:Vec::new(),contour:None,role:role.to_owned(),energy:Vec::new(),dispersion:Vec::new(),support:Vec::new(),
         regression:[[0.;D];3],mix:1.};
     let mut unstable=Vec::new();let mut missing=Vec::new();
     for (i,observed) in check.iter().enumerate(){
@@ -265,7 +268,10 @@ pub(crate) fn observe(role:&str,images:&[Vec<Rgb>],side:usize,b:&mut Budget<'_>)
     }
     let active=m.support.iter().filter(|&&v|v>0).count();
     let dependence=hierarchy(&mut m,images,side,b)?;
-    let report=json!({"scaleComparison":dependence,"method":if role=="K03"{"spatial hierarchy"}else{"oriented shading and edge grammar"},
+    let contour_comparison=if role=="K04"{
+        let (law,report)=contour::fit(images,side,b)?;m.contour=law;report
+    }else{Value::Null};
+    let report=json!({"scaleComparison":dependence,"contourComparison":contour_comparison,"method":if role=="K03"{"spatial hierarchy"}else{"oriented shading and edge grammar"},
         "supported":active,"unobserved":missing,"contradictions":unstable,"cellsPerScale":16,
         "detailRms":m.energy,"medianAbsoluteDeviation":m.dispersion,"independentQuality":"unevaluated"});
     Ok((m,report))
@@ -329,7 +335,11 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,models:&[(S
         for v in out{*v=v.clamp(0.,1.);}
     }
     let fields=models.iter().filter_map(|(m,g)|m.field.as_ref().map(|f|(m.role.as_str(),f,*g))).collect::<Vec<_>>();
-    crate::visual_field::render(source,target,w,h,&fields,b)
+    crate::visual_field::render(source,target,w,h,&fields,b)?;
+    for (m,gain) in models{
+        if let Some(grammar)=&m.contour{contour::render(grammar,source,target,w,h,*gain,b)?;}
+    }
+    Ok(())
 }
 
 // A missing observation cannot disprove a formerly supported band.
@@ -351,6 +361,7 @@ pub(crate) fn reconcile(next:&mut Structure,prior:&Value,report:&mut Value)->Res
             }else{disabled.push(i);}
         }else if old.support[i]==0&&next.support[i]>=2{added.push(i);}
     }
+    if next.role=="K04"{contour::reconcile(&mut next.contour,&old.contour,&mut report["contourComparison"]);}
     report["detailRms"]=json!(next.energy);
     report["medianAbsoluteDeviation"]=json!(next.dispersion);
     report["carried"]=json!(retained);

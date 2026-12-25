@@ -60,7 +60,7 @@ internal object NexusFirstUse {
             "E07" -> return "Choose genres and optional Character, Theme or applicable Methodology Knowledge. Writing can also work independently."
             "E08" -> return "Choose an original image. Identification automatically consults the active K07 and available K01 files."
             "E03" -> NexusKnowledgeFiles.entries(c,signal){skipped++}.count{row->
-                NexusArtworkKnowledge.compatible(row)&&row.optString("profile") in NexusGeometryProduction.roles&&
+                NexusArtworkKnowledge.compatibleGeometry(row)&&row.optString("profile") in NexusGeometryProduction.roles&&
                     row.optString("project").let{it.isBlank()||it==project}
             }
             else -> NexusSignedCarrierStage.choices(c,project,inputProfiles(profile),signal)

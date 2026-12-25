@@ -228,10 +228,42 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
                 "featureCosine":similarity(&w[0].feature,&w[1].feature)?,
                 "spatialDifference":distance(&signature(&w[0].pixels,profile,4),&signature(&w[1].pixels,profile,4))})))
                 .collect::<Result<Vec<_>>>()?;
-            let relations=em.object("relations","native:representation",json!({"title":"Observed scene relationships","edges":links}),b)?;
-            let version=em.object("version","native:representation",json!({"title":brief,"version":"observed","system":system}),b)?;
-            (json!({"theme.identity":[identity],"theme.representations":examples,"theme.systems":[system],
-                "theme.relations":[relations],"theme.versions":[version],"theme.variation":[study]}),
+            let relations=em.object("relations","native:representation",json!({"title":"Reference variation","edges":links}),b)?;
+            let mut relation_cards=vec![relations];
+            let mut systems=vec![system.clone()];
+            // Retain actual region graph and opposing observations as their
+            // own interactive evidence, rather than only reference cosine
+            // similarity. The named source projection remains inspectable.
+            if let Some(patterns)=report["sceneRelations"]["patterns"].as_array(){
+                let comparison=&report["sceneRelations"]["independentComparison"];
+                let geometry=em.object("spatial-relationships","native:representation",json!({
+                    "title":"Observed arrangement and contrast","requirements":["corresponding measured regions"],
+                    "dependencies":examples[..examples.len()-1],"variation":report["sceneRelations"]["correspondence"],
+                    "interaction":"image-plane location, area, contact and relative luminance",
+                    "verification":comparison,"regions":report["sceneRelations"]["regions"],
+                    "mechanism":mechanism,"scope":"measured region hypotheses, not semantic subject labels"}),b)?;
+                systems.push(geometry);
+                for (i,pattern) in patterns.iter().enumerate(){
+                    b.branch()?;
+                    let source_ids=|key:&str|->Result<Vec<String>>{
+                        pattern[key].as_array().ok_or("E_TYPE: scene relation evidence")?.iter().map(|v|{
+                            let j=v.as_u64().ok_or("E_TYPE: scene relation source")? as usize;
+                            examples.get(j).filter(|_|j+1<examples.len()).cloned().ok_or_else(||"E_EVIDENCE: reserved comparison used for teaching".into())
+                        }).collect()
+                    };
+                    let relation=em.object(&format!("relation/{i}"),"native:representation",json!({
+                        "title":format!("Region {} · {} · region {}",pattern["from"],pattern["relation"].as_str().unwrap_or("relation"),pattern["to"]),
+                        "relation":pattern["relation"],"participants":[pattern["from"],pattern["to"]],
+                        "support":source_ids("examples")?,"opposition":source_ids("opposingExamples")?,
+                        "comparisonSource":examples.last(),"independentComparison":comparison["relations"][i],
+                        "scope":"measured image regions; semantic correspondence unqualified"}),b)?;
+                    relation_cards.push(relation);
+                }
+            }
+            let version=em.object("version","native:representation",json!({"title":brief,"version":"observed","systems":systems,
+                "relations":relation_cards,"independentQuality":"unevaluated"}),b)?;
+            (json!({"theme.identity":[identity],"theme.representations":examples,"theme.systems":systems,
+                "theme.relations":relation_cards,"theme.versions":[version],"theme.variation":[study]}),
                 json!({"theme":{"shared":{"rules":{"composition":{"id":"composition","obligation":"preferred",
                     "mechanism":mechanism,"dependencies":[],"conditions":[]}}},"versions":{"observed":{
                     "delta":{"refinements":{},"overrides":{},"additions":{}}}}}}))
@@ -241,7 +273,15 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
                 "mechanism":mechanism,"examples":examples,"preserves":["alpha"],"crossScale":report["structure"]["scaleComparison"]}),b)?;
             let variation=em.object("variation","native:representation",json!({"title":"Tonal variation",
                 "domain":"sRGB","comparison":study,"channelRanges":rows.iter().map(|r|signature(&r.pixels,profile,5)).collect::<Vec<_>>()}),b)?;
-            (json!({"style.identity":[identity],"style.illustrations":examples,"style.grammar":[grammar],
+            let mut grammar_cards=vec![grammar];
+            if report["structure"]["contourComparison"].is_object(){
+                grammar_cards.push(em.object("contour-grammar","native:representation",json!({
+                    "title":"Contour transition grammar","mechanism":mechanism,
+                    "measurements":report["structure"]["contourComparison"],
+                    "teachingSources":examples[..examples.len()-1],"comparisonSource":examples.last(),
+                    "scope":"Observed edge-normal transitions; executable native style residual, not semantic line identity"}),b)?);
+            }
+            (json!({"style.identity":[identity],"style.illustrations":examples,"style.grammar":grammar_cards,
                 "style.studies":[study],"style.variation":[variation]}),json!({}))
         },
         _=>return Err("E_TYPE: visual Knowledge profile".into())
@@ -755,7 +795,9 @@ impl NativeSession{
                 })?;
                 if let Some(link)=link{links.push(link);}
             }
-            crate::knowledge_appearance::spatial_observations(&images,b)?
+            let check=if profile=="K03"{Some(rows[train].raw.chunks_exact(4).map(|p|
+                std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>())}else{None};
+            crate::knowledge_appearance::spatial_observations(&images,check.as_deref(),b)?
         }else{Value::Null};
         crate::knowledge_grounding::attach(&mut relations,q,profile,&spatial,&bands,&report,&links,b)?;
         if q["written"].as_array().is_some_and(|rows|!rows.is_empty())&&relations["grounding"].is_object(){
@@ -767,6 +809,10 @@ impl NativeSession{
                 rule["fields"]["regional"]=json!({"op":"const","value":model});
                 report["survey"]=assessment;
             }
+        }
+        if profile=="K03"&&!spatial.is_null(){
+            report["sceneRelations"]=spatial.clone();
+            report["sceneRelations"]["comparisonSource"]=json!(rows[train].root);
         }
         if !relations.is_null(){
             report["relations"]=relations.clone();
