@@ -304,6 +304,47 @@ internal object NexusK07Transfer {
     /** Classify discovered names against the CURRENT signed catalog, not the
      * E09 investigation's historical evidence review revision. A namesake in
      * another series never suppresses a new local roster entry. */
+    /** Exact name+series resolution against the current signed index. A
+     * namesake from another work is never returned as a matching Character.
+     * This is a read, not canonical admission or K01 creation. */
+    fun characterLookup(c:Context,name:String,series:String,s:CancellationSignal):List<JSONObject> = exclusive(c){
+        require(name.isNotBlank()&&series.isNotBlank())
+        val saved=checkNotNull(read(c));require(saved.optString("phase")=="local-k07")
+        val file=retainedFile(c,saved,s);val prior=saved.getJSONObject("catalog")
+        val fresh=if(file.length()!=prior.getLong("bytes"))NexusK07Catalog.latest(c,file,saved,prior,s) else prior
+        val namespace=fresh.getString("namespace");val revision=fresh.getString("revision")
+        val admission=NexusNativeTaskOptions.parse(fresh.getJSONObject("opening").toString())
+        val opts=p.copy(admission.trust).put("compute",false).put("edit",false).put("revision",revision)
+            .put("canonicalRead",JSONObject().put("mode","prefix").put("sha256",fresh.getString("sha256")).put("bytes",fresh.getLong("bytes")))
+        NexusNativeTaskOptions.applyOpeningGrant(opts,admission);NexusNativeHost.initialize(c)
+        NexusResidentBudget.requireOpening(c,opts)
+        org.asterion.runtime.NativePackage.openEmbedded(file,opts.toString(),NexusNativeHost.workspaceLibrary(c)).use{reader->
+            s.setOnCancelListener(reader::cancel)
+            try{
+                fun query(code:String,label:String):List<JSONObject>{
+                    s.throwIfCanceled()
+                    val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","resolve")
+                        .put("canonicalNamespace",code).put("namespace",namespace).put("revision",revision)
+                        .put("name",label).put("scope","*").put("locale","*")
+                    val res=JSONObject(reader.request(q.toString()))
+                    require(res.getBoolean("complete")&&res.getString("revision")==revision&&res.getString("namespace")==namespace)
+                    val entries=res.getJSONArray("entries")
+                    return (0 until entries.length()).map(entries::getJSONObject).filter{it.optString("lifecycle")!="retired"}
+                }
+                val works=query("SE",series).associateBy{it.getString("canonicalId")}
+                if(works.isEmpty())return@use emptyList()
+                query("CH",name).flatMap{entry->
+                    val relations=entry.optJSONArray("relationships")?:org.json.JSONArray()
+                    val codes=(listOf(entry.optString("scope"),entry.optString("series_code"),entry.optString("series"))+
+                        (0 until relations.length()).mapNotNull{relations.getJSONObject(it).optJSONObject("target")?.takeIf{it.optString("canonicalNamespace")=="SE"}?.optString("canonicalId")})
+                        .filter{it in works}.distinct()
+                    codes.map{code->JSONObject().put("series",works.getValue(code)).put("character",entry)
+                        .put("taxonomyNamespace",namespace).put("taxonomyRevision",revision)}
+                }.distinctBy{it.getJSONObject("character").getString("canonicalId")+":"+it.getJSONObject("series").getString("canonicalId")}
+            }finally{s.setOnCancelListener(null)}
+        }
+    }
+
     fun rosterDelta(c:Context,namespace:String,series:String,report:JSONObject,s:CancellationSignal):JSONObject=exclusive(c){
         val saved=checkNotNull(read(c));require(saved.optString("phase")=="local-k07"&&saved.getJSONObject("owner").getString("namespace")==namespace)
         val file=retainedFile(c,saved,s);val prior=saved.getJSONObject("catalog")

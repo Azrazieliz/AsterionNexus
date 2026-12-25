@@ -1,0 +1,62 @@
+package com.asterion.nexus
+
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+
+@Composable internal fun NexusDirectCharacterScreen(activity:NexusKnowledgeCreationActivity,onBack:()->Unit){
+    var name by rememberSaveable{mutableStateOf("")}
+    var series by rememberSaveable{mutableStateOf("")}
+    var running by remember{mutableStateOf<CancellationSignal?>(null)}
+    var matches by remember{mutableStateOf<List<NexusDirectCharacterLookup.Member>>(emptyList())}
+    var message by remember{mutableStateOf("")}
+    val scope=rememberCoroutineScope()
+    val active by rememberUpdatedState(running)
+    DisposableEffect(Unit){onDispose{active?.cancel()}}
+    BackHandler{if(running!=null)running?.cancel()else onBack()}
+    Surface(Modifier.fillMaxSize()){
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={if(running!=null)running?.cancel()else onBack()}){Text("‹  Back")}
+            Text("Create a Character",style=MaterialTheme.typography.headlineSmall)
+            OutlinedTextField(name,{name=it;matches=emptyList()},label={Text("Character name")},enabled=running==null,modifier=Modifier.fillMaxWidth(),singleLine=true)
+            OutlinedTextField(series,{series=it;matches=emptyList()},label={Text("Series")},enabled=running==null,modifier=Modifier.fillMaxWidth(),singleLine=true)
+            Button(enabled=running==null&&name.isNotBlank()&&series.isNotBlank(),onClick={
+                val requestedName=name.trim();val work=series.trim();val signal=CancellationSignal()
+                running=signal;matches=emptyList();message="Checking the living index and original identity…"
+                scope.launch{
+                    try{
+                        val result=withContext(Dispatchers.IO){NexusDirectCharacterLookup.find(activity.applicationContext,requestedName,work,signal)}
+                        matches=result.matches
+                        message=if(matches.isEmpty())"No verified match in the selected series." else "Verified identity matches"
+                    }catch(stop:CancellationException){signal.cancel();throw stop}
+                    catch(_:OperationCanceledException){message="Search stopped."}
+                    catch(e:NexusK07Wikidata.Ambiguous){message="More than one source matches that series. Enter its exact title."}
+                    catch(_:Exception){message="The current index or public source could not be reached. Retry without changing any Knowledge."}
+                    finally{if(running===signal)running=null}
+                }
+            }){Text("Find Character")}
+            if(running!=null){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Stop")}}
+            if(message.isNotBlank())Text(message)
+            matches.forEach{item->
+                Text(item.name+" · "+item.series,style=MaterialTheme.typography.titleMedium)
+                val saved=item.saved
+                if(saved!=null)Button(onClick={activity.startActivity(NexusKnowledgeFiles.opening(activity,saved))}){Text("Open Character")}
+                else if(item.researchSetup!=null){
+                    Button(onClick={activity.startActivity(NexusNativeResearchActivity.characterReferences(activity,item.researchSetup,item.name,item.series))}){
+                        Text("Continue Character construction")
+                    }
+                }else Text("Identity found; complete reference construction is not ready. No incomplete file has been published.")
+            }
+        }
+    }
+}

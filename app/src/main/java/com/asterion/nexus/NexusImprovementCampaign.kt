@@ -378,10 +378,16 @@ internal object NexusImprovementCampaign {
     /** Called under the original learning lease, after explicit source approval
      * and before signing. An old journal cannot take a new campaign's grant. */
     fun claim(c:Context,q:JSONObject,signed:JSONObject?,signal:CancellationSignal,creatorStart:JSONObject?=null,
-              creator:NexusCreatorForeground?=null,backgroundCampaign:String?=null):JSONObject?{
+              creator:NexusCreatorForeground?=null,backgroundCampaign:String?=null,localCreator:NexusLocalCreatorGenesis?=null):JSONObject?{
         val profile=q.getString("profile")
         return transaction(c,profile){f,row->
             signal.throwIfCanceled()
+            if(localCreator!=null){
+                require(profile=="E09"&&creator==null&&creatorStart==null&&backgroundCampaign==null&&
+                    localCreator.job==q.getString("job")&&current(row)==null){"Finish the active Creator campaign before new local learning."}
+                localCreator.recheck(c,signal)
+                return@transaction null
+            }
             if(profile=="E09"){
                 val intake=checkNotNull(creator)
                 require(intake.personal==null && intake.job==q.getString("job"))

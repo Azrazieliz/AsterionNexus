@@ -33,6 +33,10 @@ mod recognition;
 #[path = "initial_creator_text.rs"]
 mod creator_text;
 
+pub(super) fn project_held_creator(request:&Value,role:&str,row:&mut Value,b:&mut Budget<'_>)->Result<()>{
+    creator_text::project(request,role,row,b)
+}
+
 pub(super) const DOMAIN: &str = "asterion.initial-native-acquisition/2";
 pub(super) const RECEIPT: &str = "asterion.initial-native-progress/2";
 #[path = "initial_voice.rs"]

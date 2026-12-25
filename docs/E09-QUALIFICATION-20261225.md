@@ -42,3 +42,26 @@ tests is still needed. The legacy acquired Creator has very narrow learned
 weights; dynamic context is not equivalent to training those weights. Ordinary
 first Character research and complete multi-modal standalone creation still need
 the same direct owner-input integration and real-world qualification.
+
+## Continuation after 888660cf
+
+- Added independently source-bound direct Creator lowering. A new operational
+  E09 edition needs no E07 journal or embedded request interpreter. Historical
+  paired qualification remains intact; direct lowering claims no D23 witness.
+- Train now generates the actual eight-role local curriculum from independently
+  authored analytic frames, audio test signal, coordinates and exact written
+  observations. An independently generated work is frozen before training,
+  signed separately as sealed, and its actual raw source pages are reverified
+  and evaluated through all eight learned graphs. Only a numerical improvement
+  can select the newly learned journal; this is not semantic or production
+  acceptance. Full native direct construction quality remains unverified.
+- Direct Character lookup uses the signed current K07 index and exact name/series
+  membership; public Wikidata fallback uses point membership statements, not an
+  inferred identity. Existing K01 files reopen directly. An already authorized
+  research opening can be continued without importing a new plan. Full
+  automatic visual/reference construction for a new identity remains incomplete.
+- Native source compilation of the continuation passed. The full native unit
+  test target exceeded host memory during code generation; the three JVM
+  written-rule tests passed. Android source verification is being performed
+  sequentially after moving development tools off the memory-backed volume.
+  No APK or device action has been performed.

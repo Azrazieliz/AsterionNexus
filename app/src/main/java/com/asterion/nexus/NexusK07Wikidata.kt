@@ -131,6 +131,37 @@ internal object NexusK07Wikidata {
             Membership(id,relation,sha)
         }
     }
+    /** Point discovery: verify the exact character label and a membership
+     * statement, without walking a potentially enormous series roster. */
+    fun findCharacter(c:Context,work:Work,name:String,locale:String,signal:CancellationSignal):List<Member>{
+        val hits=linkedSetOf<String>()
+        for(language in listOf(lang(locale),"en").distinct()){
+            val result=api(c,mapOf("action" to "wbsearchentities","search" to name,"language" to language,
+                "uselang" to language,"type" to "item","limit" to "50"),signal)
+            exactSearch(result.json,setOf(name)).forEach{hits.add(checkedId(it.first))}
+        }
+        if(hits.isEmpty())return emptyList()
+        val actual=linkedMapOf<String,Membership>()
+        for(batch in hits.chunked(50)){
+            val ids=batch.joinToString(" "){ "wd:"+checkedId(it) }
+            val workId=checkedId(work.id)
+            val sparql="SELECT DISTINCT ?character ?claim WHERE { VALUES ?character { $ids } { wd:$workId wdt:P674 ?character . BIND(\"P674\" AS ?claim) } UNION { ?character wdt:P1441 wd:$workId . BIND(\"P1441\" AS ?claim) } }"
+            val reply=call(c,QUERY,mapOf("query" to sparql,"format" to "json"),signal)
+            membershipPage(reply.json,reply.sha).filter{it.id in hits}.forEach{actual.putIfAbsent(it.id,it)}
+        }
+        return actual.keys.chunked(50).flatMap{batch->
+            val result=entity(c,batch,locale,signal);val records=result.json.getJSONObject("entities")
+            batch.mapNotNull{id->
+                val row=records.optJSONObject(id)?.takeIf{it.optString("id")==id}?:return@mapNotNull null
+                val named=names(row,locale)?:return@mapNotNull null
+                val member=actual.getValue(id)
+                Member(id,named.first,named.second,JSONObject().put("provider","wikidata").put("work",work.id)
+                    .put("workLabel",work.name).put("character",id).put("relationship",member.relation)
+                    .put("responseSha256",member.sha).put("labelSha256",result.sha).put("characterRevision",row.optLong("lastrevid")))
+            }
+        }
+    }
+
     fun roster(c:Context,work:Work,locale:String,signal:CancellationSignal,known:(String)->Boolean={false}):Roster{
         val id=checkedId(work.id)
         val actual=linkedMapOf<String,Membership>()

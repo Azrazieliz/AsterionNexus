@@ -73,8 +73,10 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     let request=parse(request_raw,&mut b)?;
     let grant=Grant{root,maximum,verify:true};
     authorize(&request,Some(&grant),&mut b)?;
-    if !matches!(request["profile"].as_str(),Some("E03"|"E06"|"E09"))||request["proposal"]["architecture"]["source"]["purpose"]!="private-component-study"{
-        return Err("E_SCOPE: laboratory component observation".into());
+    let full_creator=request["profile"]=="E09"&&request["proposal"]["architecture"]["source"]["purpose"]=="initial-owned-acquisition";
+    if !full_creator&&(!matches!(request["profile"].as_str(),Some("E03"|"E06"|"E09"))||
+        request["proposal"]["architecture"]["source"]["purpose"]!="private-component-study"){
+        return Err("E_SCOPE: laboratory component or full Creator observation".into());
     }
     let holdout=parse(holdout_raw,&mut b)?;
     if holdout["schema"]!="asterion.local-laboratory-holdout/1"||holdout["profile"]!=request["profile"]||
@@ -94,7 +96,36 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
             return Err("E_EVIDENCE: holdout overlaps cumulative parameter evidence".into());
         }
     }
-    let rows=holdout["samples"].as_array().filter(|r|!r.is_empty()&&r.len()<=4096).ok_or("E_EVIDENCE: held-out samples")?;
+    let raw_rows=holdout["samples"].as_array().filter(|r|!r.is_empty()&&r.len()<=4096).ok_or("E_EVIDENCE: held-out samples")?;
+    // The full Creator's independently signed held-out request supplies
+    // raw originals and lesson structure, never optimizer access. Reuse
+    // the actual native source verification and tokenizer for every role.
+    let projected=if full_creator{
+        let independent=&holdout["sourceRequest"];
+        let arch=&request["proposal"]["architecture"];
+        let held_arch=&independent["proposal"]["architecture"];
+        if independent["profile"]!="E09"||independent["authority"]["partition"]!="sealed"||
+            independent["authority"]["learningAllowed"]!=false||independent["authority"]["sealedTruth"]!=true||
+            roots(&independent["authority"]["originals"])?!=held||
+            held_arch["programs"]!=arch["programs"]||held_arch["parameters"]!=arch["parameters"]||
+            held_arch["source"]["creatorProfile"]!=arch["source"]["creatorProfile"]||
+            independent["proposal"]["acquisition"]["stages"]!=request["proposal"]["acquisition"]["stages"]||
+            held_arch["source"]["ownedAssets"].get("initialCreator").is_none(){
+            return Err("E_EVIDENCE: independent full Creator exercise profile and originals".into());
+        }
+        let stages=independent["proposal"]["acquisition"]["stages"].as_array().ok_or("E_MODEL: held Creator roles")?;
+        if raw_rows.len()!=stages.len(){return Err("E_EVIDENCE: every held-out Creator role required".into());}
+        let mut projected=raw_rows.clone();
+        let size=value_bytes(&holdout["samples"],b.limits.memory_bytes,0)?;
+        b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(size).ok_or("E_RESOURCE: held Creator sample residency")?;
+        for (i,row) in projected.iter_mut().enumerate(){
+            if row["stage"]!=format!("stage-{i}"){return Err("E_EVIDENCE: independent Creator role order".into());}
+            let role=operative::field(&stages[i],"entry")?;
+            storage::project_held_creator(independent,role,row,&mut b)?;
+        }
+        Some(projected)
+    }else{None};
+    let rows=projected.as_deref().unwrap_or(raw_rows);
     let mut observed=BTreeSet::new();
     for row in rows{
         exact(row,&["stage","fields","evidence"])?;

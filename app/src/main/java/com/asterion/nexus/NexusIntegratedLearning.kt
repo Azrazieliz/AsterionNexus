@@ -174,16 +174,17 @@ internal object NexusIntegratedLearning {
     /** Direct Voice owns the acquired pronunciation and timing producer.
      * Other paired Executables retain their existing Writing prerequisite;
      * general Voice interpretation still uses a real E07 if retained. */
-    internal fun requiresWriting(profile:String)=profile !in setOf("E06","E07")
+    internal fun requiresWriting(profile:String)=profile !in setOf("E06","E07","E09")
     /** A direct E06 lineage stays direct after E07 becomes available. Preserve
      * the existing interpreted route only for an actual paired predecessor. */
     internal fun retainsWriting(profile:String,voice:JSONObject?):Boolean=when(profile){
         "E07"->false
         "E06"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directVoiceOnly")
+        "E09"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directCreatorOnly")
         else->true
     }
     internal fun writingFor(c:Context,profile:String):JSONObject?{
-        val prior=if(profile=="E06")NexusIntegratedExecutables.operationalJournal(c,"E06")else null
+        val prior=if(profile in setOf("E06","E09"))NexusIntegratedExecutables.operationalJournal(c,profile)else null
         return if(retainsWriting(profile,prior))NexusIntegratedExecutables.operationalJournal(c,"E07")else null
     }
 
@@ -345,6 +346,9 @@ internal object NexusIntegratedLearning {
                         else if(profile=="E06"){
                             require(literal["discovery"]?.jsonObject?.get("directVoiceOnly")==JsonPrimitive(true))
                             history.put("directVoiceOnly",true)
+                        }else if(profile=="E09"){
+                            require(literal["discovery"]?.jsonObject?.get("directCreatorOnly")==JsonPrimitive(true))
+                            history.put("directCreatorOnly",true)
                         }
                         if(basis!=null&&writing!=null)basis.checkSource(profile,digest,
                             writingFor(c,profile)?.getString("checkpointSha256"))

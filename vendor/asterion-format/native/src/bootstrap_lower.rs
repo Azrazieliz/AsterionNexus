@@ -954,6 +954,10 @@ pub(super) fn compile(
         if seed.is_some(){return Err("E_PERMISSION: Voice direct lowering does not accept a Creator seed".into())}
         return voice::compile_direct(Acquired{request,proof,registry,work},namespace,epoch,maximum,sink,b,c)
     }
+    if request["profile"]=="E09"{
+        if seed.is_some(){return Err("E_PERMISSION: direct Creator lowering does not claim the historical D23 witness".into())}
+        return creator::compile_direct(Acquired{request,proof,registry,work},namespace,epoch,maximum,sink,b,c);
+    }
     let (contexts, tokens, vocabulary) = selectors(request)?;
     if seed.is_some() {
         return Err("E_PERMISSION: pre-Creator evidence belongs only to E09".into());

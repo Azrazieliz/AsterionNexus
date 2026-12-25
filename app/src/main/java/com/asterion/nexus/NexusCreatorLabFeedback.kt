@@ -5,6 +5,7 @@ import android.os.CancellationSignal
 import android.util.AtomicFile
 import androidx.work.*
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 
 /** The File Creator's future test-driven curriculum. A rated file is a

@@ -33,6 +33,11 @@ class NexusNativeResearchActivity:ComponentActivity(){
         private const val EXTRA_SETUP="nexus.research.retained-setup"
         private const val EXTRA_COLLECTION="nexus.research.collection-parent"
         private const val CHARACTER_REFERENCES="nexus.research.character-references"
+        private const val CHARACTER_NAME="nexus.research.initial-character"
+        private const val CHARACTER_SERIES="nexus.research.initial-series"
+        fun characterReferences(c:Context,setup:String,name:String,series:String):Intent=
+            characterReferences(c).putExtra(EXTRA_SETUP,setup).putExtra(CHARACTER_NAME,name).putExtra(CHARACTER_SERIES,series)
+
         /** A landing hint only. It never contains an authority, URI, job or command. */
         fun characterReferences(c:Context):Intent=
             Intent(c,NexusNativeResearchActivity::class.java).putExtra(CHARACTER_REFERENCES,true)
@@ -97,9 +102,9 @@ class NexusNativeResearchActivity:ComponentActivity(){
         pendingCollectionParent=savedInstanceState?.getString(EXTRA_COLLECTION)?.let{ConstructionRequest.restore(it)}
         showForm()
         val id=savedInstanceState?.getString(EXTRA_JOB)?:intent.getStringExtra(EXTRA_JOB)
-        val setup=savedInstanceState?.getString(EXTRA_SETUP)
+        val setup=savedInstanceState?.getString(EXTRA_SETUP)?:intent.getStringExtra(EXTRA_SETUP)
         if(id!=null)restoreJob(id)
-        else if(setup!=null)restoreSetup(setup)
+        else if(setup!=null)restoreSetup(setup,enterCharacter=isCharacterEntry)
         else chooseSetup(automatic=true)
     }
     override fun onSaveInstanceState(outState:Bundle){
@@ -210,9 +215,9 @@ class NexusNativeResearchActivity:ComponentActivity(){
         group.addView(add);group.addView(update);group.addView(subject)
         group.check(if(isCharacterEntry)subject.id else add.id)
         if(!isCharacterEntry)body.addView(group)
-        val reference=EditText(this).apply{hint=if(isCharacterEntry)"Character name" else "Series title";isSingleLine=true}
+        val reference=EditText(this).apply{hint=if(isCharacterEntry)"Character name" else "Series title";isSingleLine=true;setText(intent.getStringExtra(CHARACTER_NAME).orEmpty())}
         val series=EditText(this).apply{
-            hint="Series title";isSingleLine=true
+            hint="Series title";isSingleLine=true;setText(intent.getStringExtra(CHARACTER_SERIES).orEmpty())
             visibility=if(isCharacterEntry)android.view.View.VISIBLE else android.view.View.GONE
         }
         val watch=android.widget.CheckBox(this).apply{text="Watch this series for new Characters";visibility=android.view.View.GONE}

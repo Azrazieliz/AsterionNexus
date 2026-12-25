@@ -448,3 +448,30 @@ pub(super) fn compile(
         c,
     )
 }
+
+// Direct operational Knowledge construction needs no separate language
+// executable. Keep the historical D23 paired qualification route intact;
+// this lowers only the independently reopened, exact E09 acquisition.
+pub(super) fn compile_direct(
+    target: Acquired<'_>,namespace:&str,epoch:u64,maximum:u64,
+    sink:&mut dyn FnMut(&[u8])->Result<()>,b:&mut Budget<'_>,c:&AtomicBool,
+)->Result<Vec<u8>>{
+    if maximum==0||target.registry["profile"]!="E09"||target.request["profile"]!="E09"{
+        return Err("E_PERMISSION: direct acquired E09 journal required".into());
+    }
+    let arch=&target.request["proposal"]["architecture"];
+    let source=&arch["source"];let assets=&source["ownedAssets"];
+    let observed=evidence::read(target.request,target.work,b)?;
+    let (lex,pin)=tokenizer(assets,dimension(&source["ownedArchitecture"]["vocabulary"])?,b)?;
+    let mut em=new_emitter(namespace.parse()?,target.registry,maximum,sink,b)?;
+    em.creator_operational=true;
+    let mut templates=parse(include_bytes!("bootstrap_creator.json"),b)?;
+    for key in ["sequence.encode","profileContract"]{em.templates[key]=templates[key].take();}
+    em.acquired(target.request,target.proof,target.work,None,b)?;
+    let mut ids=heads(&mut em,arch,&lex,b)?;
+    ids["owner"]=json!(namespace);
+    let catalog=production(&mut em,arch,namespace,&ids,&mut templates,b)?;
+    knowledge_compilers(&mut em,&ids,b)?;
+    let (studies,roots)=retain(&mut em,observed,&ids,b)?;
+    finish::direct_creator(em,epoch,&catalog,&pin,studies,roots,&assets["initialCreator"]["declaredBoundaries"],b,c)
+}

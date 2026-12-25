@@ -159,7 +159,7 @@ internal object NexusCreatorPersonalLesson {
             .put("ownerSpkiHex",p.hex(publicKey)).put("signatureDerHex",p.hex(proof))))
     }
 
-    internal fun prepare(r:Recipe, frames:List<IntArray>, audio:ByteArray, owner:String):Prepared {
+    internal fun prepare(r:Recipe, frames:List<IntArray>, audio:ByteArray, owner:String, analyticLaboratory:Boolean=false):Prepared {
         require(frames.size==4 && audio.size==NexusCreatorIntake.bytes(1))
         require(p.sha.matches(owner))
         val roots=r.roots
@@ -167,7 +167,9 @@ internal object NexusCreatorPersonalLesson {
         val scene=r.geometry()
         val work=p.digest(JSONObject().put("frames",JSONArray(roots.take(4))).put("clock",r.fps))
         val identity=p.digest(JSONObject().put("work",work).put("mark",r.marker))
-        val receipt=p.digest(r.wire().put("owner",owner))
+        val receipt=if(analyticLaboratory)p.digest(JSONObject().put("kind","asterion-developed-analytic-motion-exercise")
+            .put("work",work).put("identity",identity).put("originals",JSONArray(roots)).put("reserved",r.reserved).put("owner",owner))
+            else p.digest(r.wire().put("owner",owner))
         val literals=linkedMapOf<String,String>()
         val topics=listOf("K06:"+r.instruction,"Measure "+r.marker+" in pixels",
             "First frame: "+r.marker,"Sound for "+r.marker,"Motion of "+r.marker,
@@ -227,7 +229,7 @@ internal object NexusCreatorPersonalLesson {
             .put("ownerSpkiPin",owner).put("scope","unsealed-private-creator-construction-and-study-retention")
             .put("template",NexusCreatorIntake.TEMPLATE).put("selection",selection).put("lessons",JSONObject(literals))
             .put("heldOut",JSONArray().put(held)).put("notBeforeUtcMs",r.start).put("expiresAtUtcMs",r.end)
-            .put("boundaries",LIMITS).put("steps",16).put("checkpoint",4).put("maximumStorageBytes",r.maximum)
+            .put("boundaries",if(analyticLaboratory)"Independently authored analytic motion warm-up; exact generated raster, signal and coordinate observations. No general Creator quality established." else LIMITS).put("steps",16).put("checkpoint",4).put("maximumStorageBytes",r.maximum)
         return Prepared(literal(request),media)
     }
 }

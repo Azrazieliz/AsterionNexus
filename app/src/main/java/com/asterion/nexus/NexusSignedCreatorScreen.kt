@@ -32,6 +32,11 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     val app=activity.applicationContext
     val owner=LocalLifecycleOwner.current.lifecycle
     var written by rememberSaveable{mutableStateOf(false)}
+    var character by rememberSaveable{mutableStateOf(false)}
+    if(character){
+        NexusDirectCharacterScreen(activity){character=false}
+        return
+    }
     if(written){
         NexusDirectWrittenCreatorScreen(activity,pin,project){written=false}
         return
@@ -140,9 +145,7 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             verticalArrangement=Arrangement.spacedBy(10.dp)){
             TextButton(onClick={activity.finish()}){Text("‹  Back")}
             Text("Create Knowledge",style=MaterialTheme.typography.headlineSmall)
-            OutlinedButton(enabled=idle,onClick={
-                if(idle&&foreground())activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
-            }){Text("Create a Character")}
+            OutlinedButton(enabled=idle,onClick={character=true}){Text("Create a Character")}
             Text("Start with a Character name and series, without an existing Knowledge file.")
             OutlinedButton(enabled=idle,onClick={written=true}){Text("Create a Methodology")}
             Text("Select a complete written Methodology, or use reference comparisons.")

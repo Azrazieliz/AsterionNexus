@@ -1150,11 +1150,14 @@ internal object NexusCreatorTraining {
                 val result=NexusPhoneBudget.exclusive(c,signal){
                     advanceFull(c,intake,signal,backgroundCampaign,backgroundRequest,progress)
                 }
+                val complete=result.getBoolean("complete")
+                val localCreator=intake is NexusLocalCreatorGenesis
                 NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
-                    if(result.getBoolean("complete"))"learned" else "paused",
-                    if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
+                    if(complete&&!localCreator)"learned" else "paused",
+                    if(complete&&localCreator)"Full Creator checkpoint retained for independent local observation"
+                    else if(complete)"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
                 NexusImprovementCampaign.checkpointProgress(c,intake.profile,result,signal)
-                if(result.getBoolean("complete")&&backgroundCampaign==null)
+                if(result.getBoolean("complete")&&backgroundCampaign==null&&intake !is NexusLocalCreatorGenesis)
                     NexusIntegratedLearning.completed(c,intake.profile,signal)
                 result
             } catch(failure:Throwable) {
@@ -1288,7 +1291,8 @@ internal object NexusCreatorTraining {
                 NexusImprovementCampaign.admitPersonalCreator(c,personal,reviewed,signal,
                     checkNotNull(checkNotNull(creator).purpose as? NexusCreatorAdvance.Private))
                 null
-            }else NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal,creatorStart,creator,backgroundCampaign)
+            }else NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal,creatorStart,creator,backgroundCampaign,
+                intake as? NexusLocalCreatorGenesis)
             if(creatorStart==null)NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
             else require(campaign!=null&&campaign.length()==0&&focus==null)
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)
@@ -1750,6 +1754,22 @@ internal object NexusCreatorTraining {
     /** Same learned acoustic component only. Topology excludes the owner
      * recording roster, but includes every graph, parameter and objective.
      * This is not a full Voice genesis/refinement certificate. */
+    internal fun evaluateFullCreatorLaboratory(c:Context,id:String,holdout:JSONObject,signal:CancellationSignal):JSONObject{
+        val route=checkNotNull(NexusFullAcquisition.route("E09"))
+        val journal=Journal(c,id,full=route,signal=signal)
+        require(journal.head()==route.steps)
+        val head=fullHead(journal,route,id,signal);val last=checkNotNull(head.previous)
+        val raw=NexusSymbolicRequest.value(holdout);val signed=sign(raw);signal.throwIfCanceled()
+        val reply=org.asterion.runtime.InitialAcquisition.evaluateLaboratory(head.approved.raw,head.approved.proof,last.raw,last.proof,
+            journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(head.request),signed.raw,signed.proof)
+        signal.throwIfCanceled()
+        return JSONObject(reply.toString(Charsets.UTF_8)).also{
+            require(it.getString("schema")=="asterion.local-laboratory-comparison/1"&&it.getString("requestSha256")==sha(head.approved.raw)&&
+                it.getString("checkpointSha256")==sha(last.raw)&&it.getString("holdoutSha256")==sha(raw)&&
+                !it.getBoolean("heldoutConsumedByOptimizer")&&!it.getBoolean("canonicalWrite"))
+        }
+    }
+
     internal fun acousticTopology(request:JSONObject):String{
         require(request.getString("profile")=="E06")
         val plan=request.getJSONObject("proposal");val arch=plan.getJSONObject("architecture");val source=arch.getJSONObject("source")

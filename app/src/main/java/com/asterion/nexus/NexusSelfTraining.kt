@@ -135,6 +135,53 @@ internal object NexusSelfTraining {
     }
     private fun creator(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E09";val id=row.getString("id")
+        if(row.optBoolean("structureCompleted")){
+            val frozen=row.optJSONObject("fullCreatorPopulation")?:NexusLocalCreatorGenesis.freeze(id,
+                System.currentTimeMillis(),row.getLong("maximum"),s).also{
+                row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing all eight Creator roles from measured local exercises.",s)
+            }
+            // Freeze an independent work before the optimizer sees the new
+            // construction exercises. Holdout bytes never enter prepare().
+            val held=row.optJSONObject("fullCreatorHoldout")?:NexusLocalCreatorGenesis.freeze(
+                UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString(),
+                System.currentTimeMillis(),row.getLong("maximum"),s,heldOut=true).also{
+                    row.put("fullCreatorHoldout",it)
+                    NexusIntegratedExecutables.acquisition(c,profile)?.let{prior->row.put("fullCreatorParent",prior)}
+                    record(c,row,"preparing","Independent full Creator holdout retained.",s)
+                }
+            val intake=NexusLocalCreatorGenesis.restore(frozen,s)
+            val previous=row.optJSONObject("fullCreatorParent")
+            val result=row.optJSONObject("fullCreatorLearning")?.takeIf{it.optBoolean("complete")}?:NexusCreatorTraining.runFull(c,intake,s){message->
+                record(c,row,"learning","Full Creator: "+message,s)
+            }
+            row.put("fullCreatorLearning",result)
+            if(!result.getBoolean("complete")){
+                record(c,row,"learning","Retained full Creator checkpoint "+result.getInt("step")+"/"+result.getInt("steps"),s)
+                return true
+            }
+            record(c,row,"testing","Testing all eight Creator roles against separate measured exercises.",s)
+            val observation=NexusLocalCreatorGenesis.restore(held,s).heldout(c,s)
+            val tested=NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,intake.job).exclusive{
+                NexusCreatorTraining.evaluateFullCreatorLaboratory(c,intake.job,observation,s)
+            }}
+            val before=previous?.takeIf{it.optString("job")!=intake.job}?.let{old->
+                NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,old.getString("job")).exclusive{
+                    NexusCreatorTraining.evaluateFullCreatorLaboratory(c,old.getString("job"),observation,s)
+                }}.getJSONArray("after")
+            }?:tested.getJSONArray("before")
+            val improved=beneficial(before,tested.getJSONArray("after"))
+            row.put("fullCreatorComparison",tested).put("fullCreatorImproved",improved)
+            current(c,row,s)
+            if(improved){
+                NexusIntegratedExecutables.learning(c,profile,intake.job,"learned","Full Creator analytic holdout improved.",result)
+                NexusIntegratedLearning.completed(c,profile,s)
+            }else{
+                NexusIntegratedExecutables.learning(c,profile,intake.job,"failed","Independent Creator comparison did not improve; previous usable edition retained.",result)
+            }
+            record(c,row,"complete",if(improved)"Native full Creator improved on separate measured exercises. Actual Knowledge quality still needs qualification."
+                else "Full Creator candidate retained; independent exercises did not improve, so no replacement was selected.",s)
+            return false
+        }
         val population=row.optJSONObject("population")?:NexusCreatorStructureLab.population(c,s).also{
             row.put("population",it);record(c,row,"preparing","Retained independent syntax exercises and tested Knowledge outputs.",s)
         }
@@ -192,9 +239,10 @@ internal object NexusSelfTraining {
             live();NexusPhoneReview.save(accepted(c,profile),JSONObject().put("lab",id).put("job",id)
                 .put("comparison",p.digest(tested)).put("population",binding).put("parentPin",terminal))
         }
-        record(c,row,"complete",if(improved)"Structural continuation improved independently. Full Knowledge construction is not qualified by this component."
-            else "No independent structure improvement. Previous tested component retained.",s)
-        return false
+        row.put("structureCompleted",true)
+        record(c,row,"learning",if(improved)"Structural continuation improved independently. Starting full Creator acquisition."
+            else "Previous tested structure component retained. Starting full Creator acquisition.",s)
+        return true
     }
     private fun voice(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E06";val id=row.getString("id");val dir=directory(c,id)
