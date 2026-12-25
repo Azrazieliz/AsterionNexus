@@ -378,3 +378,33 @@ complete eight-role intake with an empty host-token field for the new pair.
 The generated six provider bundles matched the source. These are source,
 transport and enrollment checks, **not** evidence of trained creation quality.
 The full native optimizer replay and actual construction remain outstanding.
+
+### Actual signed app-topology full-pair acquisition (23:11 UTC)
+
+The host replay used the actual Android intake code to generate distinct
+analytical train and sealed populations, sign the existing local lesson
+envelope, and stage all eight exact private pages. The Java/JNI native
+optimizer completed all four slices / sixteen updates under explicit test
+host grants (1 GiB process memory, 512 MiB private storage). The production
+constructor stage cursor reached 2; 50 of the 168 acquired parameter sets
+include the actual full-pair lesson digest. In particular,
+parameter/program.logits.weight and parameter/program.tokens.weight each
+reached Adam step 6 with the full pair in their evidence lineage, and
+parameter/intent.tokens.weight reached Adam step 16 with the full pair.
+The separate observation logits head did not incorrectly claim that pair.
+
+The separate sealed evaluation initially failed before returning any losses:
+E_INCOMPATIBLE: exact integer conversion requires an actual integer source
+representation. The laboratory path had applied an integer-only conversion
+to float32 cross-entropy labels, unlike the real optimizer. Both types now
+follow the same checked conversion semantics. The isolated regression uses
+the original production scalar parser and both exact dtype representations.
+The two independently authored operative writing exercises and the sealed
+exercise passed the native rule tests on opposing actual inputs. Fourteen
+other native provider and written-rule regression tests also passed.
+
+No heldout improvement or complete independently admissible E09-generated
+file was demonstrated in this run. The signed-probe replay is being rerun with
+the corrected evaluator; the source compile/transport/optimizer evidence
+does not qualify end-product creation. Authored seed files remain numerical
+exercises, not accepted Knowledge.

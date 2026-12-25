@@ -34,6 +34,17 @@ impl ParameterSource for Parameters<'_>{
         Tensor::new(shape,bytes.chunks_exact(4).map(|w|f32::from_le_bytes(w.try_into().unwrap())).collect())
     }
 }
+fn objective_target(data:&Value,objective:&Value)->Result<Tensor>{
+    // Match the native optimizer's exact target conversion: already-f32
+    // cross-entropy labels are numerical observations, not an integer
+    // wire representation. Request conversion only for real integer words.
+    let conversion=if matches!(objective["kind"].as_str(),Some("cross_entropy"|"ctc"))&&
+        !matches!(data["dtype"].as_str(),None|Some("float32"|"f32"|"<f4"|"f32le")){
+        json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],
+            "rounding":"exact","purpose":"lossless-integer-index"}})
+    }else{Value::Null};
+    tensor_for(data,&conversion)
+}
 fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],memory:u64,work:u64,c:&AtomicBool)->Result<Vec<f64>>{
     let mut numeric=Numeric::new(memory,work);let mut losses=Vec::new();
     for row in rows{
@@ -55,8 +66,7 @@ fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],
             for objective in stage["objectives"].as_array().ok_or("E_MODEL: held-out objectives")?{
                 let prediction=outputs.get(operative::field(objective,"output")?).ok_or("E_MODEL: held-out output")?;
                 let data=row["fields"].pointer(operative::field(objective,"target")?).ok_or("E_EVIDENCE: held-out target absent")?;
-                let conversion=if matches!(objective["kind"].as_str(),Some("cross_entropy"|"ctc")){json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],"rounding":"exact","purpose":"lossless-integer-index"}})}else{Value::Null};
-                let target=tensor_for(data,&conversion)?;
+                let target=objective_target(data,objective)?;
                 let valid=objective["validity"].as_str().map(|p|->Result<Tensor>{
                     tensor_for(row["fields"].pointer(p).ok_or("E_EVIDENCE: held-out validity absent")?,&Value::Null)
                 }).transpose()?;
@@ -168,4 +178,20 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_laboratoryEv
         #[cfg(not(target_os="android"))]let _=env.throw_new("java/io/IOException",message);
         std::ptr::null_mut()
     }}
+}
+
+#[cfg(test)]
+mod target_tests{
+    use super::*;
+    #[test]fn heldout_targets_follow_the_same_wire_conversion_as_the_optimizer()->Result<()>{
+        let objective=json!({"kind":"cross_entropy"});
+        let float=json!({"dtype":"f32le","shape":[1,3],"values":[8,2,-100]});
+        let integer=json!({"dtype":"int32","shape":[1,3],"values":[8,2,-100]});
+        let a=objective_target(&float,&objective)?;
+        let b=objective_target(&integer,&objective)?;
+        assert_eq!(a.shape,b.shape);
+        assert_eq!(a.values,b.values);
+        assert_eq!(a.values,vec![8.,2.,-100.]);
+        Ok(())
+    }
 }

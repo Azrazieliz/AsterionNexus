@@ -12,7 +12,7 @@ import json
 from asterion.knowledge_providers import encode_native_candidate, ordinary_contract, Program, R, I, C, Q
 from asterion.owned.contracts import Budget
 from asterion.owned.closure_native import KERNELS
-from generate_creator_knowledge_providers import build
+from scripts.generate_creator_knowledge_providers import build
 
 def canonical(x):
     return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(",",":"))
