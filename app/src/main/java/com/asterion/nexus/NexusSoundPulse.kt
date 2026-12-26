@@ -24,7 +24,7 @@ internal class NexusSoundPulse(
     private val minimum=(rate+24)/25
     private val guaranteed=window-prefix-minOf(prefix/4,(window-prefix-2)/2)
     init {
-        require(rate in 8000..192000&&bpm in 30..300&&beats in 1..16&&bars in 2..128&&channels>0)
+        require(rate in 8000..192000&&bpm in 30..300&&beats in 1..16&&bars>=2&&channels>0)
         require(prefix>=2&&prefix<=window/2&&guaranteed>=minimum){
             "Choose a Sound edition with at least 40 ms of new audio per continuation."
         }
@@ -33,20 +33,23 @@ internal class NexusSoundPulse(
     data class Span(val bar:Int,val count:Int,val reference:Int?)
     private fun at(i:Int)=(i.toLong()*beats*60*rate+bpm/2)/bpm
     fun span(position:Int,section:Int,reprise:Boolean):Span {
-        require(section in 0 until 128&&position.toLong() in at(section*bars) until at((section+1)*bars))
+        require(section>=0)
+        val sectionStart=Math.multiplyExact(section,bars)
+        val sectionEnd=Math.addExact(sectionStart,bars)
+        require(position.toLong() in at(sectionStart) until at(sectionEnd))
         // Locate the actual rounded bar, not a repeatedly added rounded
         // duration. Consecutive bars may differ by one PCM frame.
-        var lo=section*bars
-        var hi=lo+bars
+        var lo=sectionStart
+        var hi=sectionEnd
         while(hi-lo>1){
-            val mid=(lo+hi)/2
+            val mid=lo+(hi-lo)/2
             if(at(mid)<=position)lo=mid else hi=mid
         }
         val count=minOf(at(lo+1)-position,guaranteed.toLong()).toInt()
         if(lo%bars==0||reprise||count<minimum)return Span(lo,count,null)
         val start=at(lo-1)+(position-at(lo))
         if(start+count>at(lo))return Span(lo,count,null)
-        require(start>=at(section*bars)&&start+count<=position)
+        require(start>=at(sectionStart)&&start+count<=position)
         return Span(lo,count,Math.toIntExact(start))
     }
 

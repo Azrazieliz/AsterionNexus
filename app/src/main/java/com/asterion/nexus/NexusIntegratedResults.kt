@@ -73,14 +73,17 @@ internal object NexusIntegratedResults {
         var knowledgeBytes=0L
             private set
         private var ceiling=Long.MAX_VALUE
-        fun remaining(c:Context,pin:NexusPrivateReviewSource.Binding):Long{
+        fun remaining(c:Context,pin:NexusPrivateReviewSource.Binding,durableReferences:Boolean=false):Long{
             require(pin==owner&&pin.kind=="integrated")
-            ceiling=minOf(ceiling,grant(c,pin))
+            require(!durableReferences||pin.profile=="E09"&&reviewedStudy==null&&signedIdentification==null)
+            val limit=if(durableReferences)minOf(NexusCreatorSpans.STORAGE_LIMIT,
+                NexusIntegratedExecutables.retained(c,pin).admission.maximumStoreBytes) else grant(c,pin)
+            ceiling=minOf(ceiling,limit)
             require(knowledgeBytes<=ceiling)
             return ceiling-knowledgeBytes
         }
-        fun charge(c:Context,pin:NexusPrivateReviewSource.Binding,bytes:Long){
-            require(pin.profile=="E09"&&bytes in 1..remaining(c,pin))
+        fun charge(c:Context,pin:NexusPrivateReviewSource.Binding,bytes:Long,durableReferences:Boolean=false){
+            require(pin.profile=="E09"&&bytes in 1..remaining(c,pin,durableReferences))
             knowledgeBytes+=bytes
         }
     }

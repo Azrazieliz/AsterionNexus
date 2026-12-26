@@ -230,8 +230,12 @@ internal object NexusDirectReferenceCreator {
             require(profile in setOf("K01","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()))
             require(profile!="K01"||!series.isNullOrBlank()&&!identity.isNullOrBlank())
             val pin=NexusApprovedCreateEdition.open(c,"E09",selected,signal)
-            val resources=NexusIntegratedExecutables.retained(c,pin).admission.resources
-            val maximum=minOf(resources.getLong("read_bytes"),resources.getLong("output_bytes"),NexusPhoneBudget.spendable(c.noBackupFilesDir)/3)
+            val admission=NexusIntegratedExecutables.retained(c,pin).admission
+            // Original resource pages are durable file bytes, not a single
+            // numerical JSON result. Keep both staging and signed candidate
+            // within the existing owner storage/read grants and physical disk.
+            val maximum=minOf(admission.resources.getLong("read_bytes"),admission.maximumStoreBytes,
+                NexusPhoneBudget.spendable(c.noBackupFilesDir)/2,NexusPhoneBudget.spendable(c.cacheDir))
             NexusPortableStage.open(c.cacheDir.canonicalFile,signal::throwIfCanceled).use{lease->
                 var remaining=maximum
                 val publicEvidence=ArrayList<NexusK07Wikidata.Source>()

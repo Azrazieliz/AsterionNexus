@@ -7,12 +7,19 @@ use super::*;
 pub(crate) const POLICY:&str="asterion.sound-arranged-pcm/1";
 
 pub(crate) fn ends(bpm:usize,beats:usize,bars:usize,count:usize,rate:u32)->Result<Vec<usize>>{
-    if !(30..=300).contains(&bpm)||!(1..=16).contains(&beats)||!(1..=128).contains(&bars)||!(1..=128).contains(&count)||rate==0{
+    if !(30..=300).contains(&bpm)||!(1..=16).contains(&beats)||bars==0||count==0||rate==0{
         return Err("E_TYPE: arrangement clock and section count".into())
     }
-    (1..=count).map(|i|{
-        Ok(usize::try_from((i as u64*bars as u64*beats as u64*60*u64::from(rate)+bpm as u64/2)/bpm as u64)?)
-    }).collect()
+    let frame=|i:usize|->Result<usize>{
+        let ticks=(i as u64).checked_mul(bars as u64).and_then(|n|n.checked_mul(beats as u64))
+            .and_then(|n|n.checked_mul(60*u64::from(rate))).and_then(|n|n.checked_add(bpm as u64/2))
+            .ok_or("E_LIMIT: arrangement sample clock")?/bpm as u64;
+        Ok(usize::try_from(ticks)?)
+    };
+    if frame(count)?>u32::MAX as usize{return Err("E_LIMIT: WAV sample clock".into())}
+    let mut result=Vec::new();result.try_reserve_exact(count)?;
+    for i in 1..=count{result.push(frame(i)?);}
+    Ok(result)
 }
 pub(crate) fn header(frames:usize,rate:u32,channels:usize)->Result<Vec<u8>>{
     let stride=u16::try_from(channels.checked_mul(3).ok_or("E_LIMIT: PCM stride")?)?;
@@ -28,18 +35,27 @@ pub(crate) fn header(frames:usize,rate:u32,channels:usize)->Result<Vec<u8>>{
 /// Absolute sample-clock timeline for effects, recorded ambience and other
 /// timed sound. Cumulative rounding avoids a fractional-frame drift.
 pub(crate) fn duration_ends(micros:u64,count:usize,rate:u32)->Result<Vec<usize>>{
-    if micros==0||!(1..=128).contains(&count)||rate==0{return Err("E_TYPE: duration and section count".into())}
-    let mut previous=0usize;
-    (1..=count).map(|i|{
-        let frame=usize::try_from(micros.checked_mul(i as u64).and_then(|n|n.checked_mul(u64::from(rate)))
-            .and_then(|n|n.checked_add(500_000)).ok_or("E_LIMIT: duration sample clock")?/1_000_000)?;
-        if frame<=previous{return Err("E_CLOCK: empty timed section".into())}
-        previous=frame;Ok(frame)
-    }).collect()
+    if micros==0||count==0||rate==0{return Err("E_TYPE: duration and section count".into())}
+    let frame=|i:usize|->Result<usize>{
+        Ok(usize::try_from(micros.checked_mul(i as u64).and_then(|n|n.checked_mul(u64::from(rate)))
+            .and_then(|n|n.checked_add(500_000)).ok_or("E_LIMIT: duration sample clock")?/1_000_000)?)
+    };
+    let last=frame(count)?;
+    if last>u32::MAX as usize||last<count{return Err("E_LIMIT: WAV sample clock".into())}
+    let mut previous=0usize;let mut result=Vec::new();result.try_reserve_exact(count)?;
+    for i in 1..=count{
+        let now=frame(i)?;
+        if now<=previous{return Err("E_CLOCK: empty timed section".into())}
+        previous=now;result.push(now);
+    }
+    Ok(result)
 }
 pub(super) fn grid(q:&Value,layout:&Layout,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     b.charge(16384,0)?;
     let count=dimension(&q["sections"])?;
+    let held=(count as u64).checked_mul(64).ok_or("E_LIMIT: Sound clock allocation")?;
+    if held>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Sound section clock".into())}
+    b.charge(held,0)?;
     let ends=if let Some(value)=q.get("durationUsPerSection"){
         if ["bpm","beats","bars"].iter().any(|key|q.get(*key).is_some()){
             return Err("E_TYPE: choose either elapsed time or musical clock".into())
@@ -80,8 +96,8 @@ pub(super) fn receipt(q:&Value,result:&mut Value,channels:usize,b:&mut Budget<'_
     Ok(())
 }
 pub(super) fn choose(session:&NativeSession,q:&Value,layout:&Layout,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-    let previous=q["previous"].as_array().filter(|v|v.len()<128).ok_or("E_TYPE: previous Sound sections")?;
-    let options=q["options"].as_array().filter(|v|(1..=4).contains(&v.len())).ok_or("E_TYPE: Sound alternatives")?;
+    let previous=q["previous"].as_array().ok_or("E_TYPE: previous Sound sections")?;
+    let options=q["options"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: Sound alternatives")?;
     let phrase=|v:&Value|->Result<String>{
         let s=v.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=layout.score-2&&s.len()<layout.form)
             .ok_or("E_CAPACITY: complete Sound phrase")?;
@@ -123,6 +139,12 @@ pub(super) fn choose(session:&NativeSession,q:&Value,layout:&Layout,b:&mut Budge
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn production_clock_is_not_limited_to_experiment_section_or_bar_count(){
+        let timed=duration_ends(100_000,300,16_000).unwrap();
+        assert_eq!(timed.len(),300);assert_eq!(timed[299],480_000);
+        assert_eq!(ends(300,1,240,1,16_000).unwrap(),vec![768_000]);
+        assert!(ends(30,16,usize::MAX,usize::MAX,192_000).is_err());
+    }
     #[test]fn noise_is_matched_across_producer_and_form_changes_but_not_positions(){
         let mut a=json!({"expected":"one","score":"A","stream":{"policy":POLICY,"root":"0".repeat(64),"position":64}});
         let seed0=seed(&a).unwrap();

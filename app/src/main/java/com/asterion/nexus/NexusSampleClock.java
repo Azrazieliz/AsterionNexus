@@ -13,9 +13,14 @@ public final class NexusSampleClock {
         return value;
     }
     public static long[] elapsedEnds(int rate,int count,long micros){
-        if(rate<=0||count<1||count>128||micros<=0)
+        if(rate<=0||count<1||micros<=0)
             throw new IllegalArgumentException("Enter a positive duration for each section.");
-        long[] ends=new long[count+1];
+        long last=Math.addExact(Math.multiplyExact(Math.multiplyExact(micros,count),rate),500_000L)/MICROS;
+        if(last>0xffffffffL||last<count)throw new IllegalArgumentException("The section clock exceeds the WAV representation.");
+        Runtime vm=Runtime.getRuntime();
+        long bytes=Math.multiplyExact((long)count+1,Long.BYTES);
+        if(bytes>(vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/4)throw new IllegalStateException("Insufficient live memory for section clock.");
+        long[] ends=new long[Math.addExact(count,1)];
         for(int i=1;i<=count;i++){
             ends[i]=Math.addExact(Math.multiplyExact(Math.multiplyExact(micros,i),rate),500_000L)/MICROS;
             if(ends[i]<=ends[i-1])throw new IllegalArgumentException("A section must contain at least one sample frame.");

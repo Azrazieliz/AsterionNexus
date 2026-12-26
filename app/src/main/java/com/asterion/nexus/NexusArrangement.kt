@@ -39,7 +39,7 @@ internal object NexusArrangement {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
-            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,barMemory:Boolean=false,
+            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
             approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
@@ -82,13 +82,15 @@ internal object NexusArrangement {
         val inputs=p.copy(record)
         val basis=NexusSoundWorkIdentity.lookup(inputs,project,search)
         val legacyBasis=NexusSoundWorkIdentity.legacyLookup(inputs,project,search,maximumWave)
+        val oldDefaultBasis=NexusSoundWorkIdentity.legacyLookup(inputs,project,search,NexusSoundWorkIdentity.DEFAULT_MAX_WAVE)
         fun checkSaved(result:JSONObject,length:Long){
             NexusSoundWorkIdentity.checkPublication(inputs,result,length,maximumWave)
             NexusSoundWaveContainer.requireSavedExtent(result.getLong("frames"),result.getInt("channels"),length,
                 result.opt("wavePadBytes"))
         }
         val linked=NexusSoundArrangementLookup.read(c,basis)
-        (linked?:NexusSoundArrangementLookup.read(c,legacyBasis))?.let{previous->
+        (linked?:NexusSoundArrangementLookup.read(c,legacyBasis)?:
+            NexusSoundArrangementLookup.read(c,oldDefaultBasis))?.let{previous->
             val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-arrangement/$previous")
             if(dir.isDirectory){
                 require(dir.canonicalFile==dir)
@@ -178,14 +180,16 @@ internal object NexusArrangement {
                 planned.addAll(NexusArrangementSearch.plan(sections,formCapacity,record,signal,progress,::invoke))
             }else for((i,options) in sections.withIndex()){
                 progress("Considering section ${i+1} of ${sections.size}")
-                val decision=invoke(JSONObject().put("mode","section").put("previous",JSONArray(planned))
+                val context=NexusSoundEstimate.formSuffix(planned,options,formCapacity)
+                val decision=invoke(JSONObject().put("mode","section").put("previous",JSONArray(context))
                     .put("options",JSONArray(options)))
                 val retained=decision.getString("selected")
                 require(decision.getString("policy")==POLICY&&retained in options)
                 planned.add(retained);comparisons.put(decision.getJSONArray("comparisons"))
             }
             // Earlier occurrences always address a finished, journal-verified interval.
-            val recurrence=planned.mapIndexed{i,phrase->planned.indexOf(phrase).takeIf{it<i}?:-1}
+            val firstOccurrence=HashMap<String,Int>()
+            val recurrence=planned.mapIndexed{i,phrase->firstOccurrence.putIfAbsent(phrase,i)?:-1}
             record.put("sectionSource",JSONArray(recurrence))
             record.put("plan",JSONArray(planned)).put("alternatives",comparisons)
             // Project selection fences its journal; never adopt unassigned
@@ -205,7 +209,12 @@ internal object NexusArrangement {
                 return log.length()>0L||sealed.isFile||backup.isFile
             }
             val candidates=NexusSoundWorkIdentity.candidates(record,maximumWave)
-            val selected=NexusSoundWorkIdentity.select(candidates,durationUs==null&&!barMemory&&route==null&&approvedTask==null,::retained)
+            val allowLegacy=durationUs==null&&!barMemory&&route==null&&approvedTask==null
+            val currentSelection=NexusSoundWorkIdentity.select(candidates,allowLegacy,::retained)
+            // The former 256 MiB example default remains a recognizable
+            // historical identity, not a new output ceiling.
+            val selected=if(retained(currentSelection.work))currentSelection else
+                NexusSoundWorkIdentity.select(NexusSoundWorkIdentity.candidates(record,NexusSoundWorkIdentity.DEFAULT_MAX_WAVE),allowLegacy,::retained)
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work

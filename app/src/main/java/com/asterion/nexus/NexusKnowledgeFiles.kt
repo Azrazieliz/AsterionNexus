@@ -27,11 +27,12 @@ internal object NexusKnowledgeFiles {
         return File(root(c),p.digest(namespace)).also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))}
     }
     private fun read(file:File)=AtomicFile(file).openRead().use{
-        require(it.channel.size() in 1..1024L*1024)
+        require(NexusJournalWire.admitLocal(it.channel.size()))
         JSONObject(it.readBytes().toString(Charsets.UTF_8))
     }
     private fun save(file:File,row:JSONObject){
-        val atomic=AtomicFile(file);val bytes=p.utf8(row.toString());require(bytes.size<=1024*1024)
+        val atomic=AtomicFile(file);val bytes=p.utf8(row.toString())
+        require(NexusJournalWire.admitLocal(bytes.size.toLong())&&NexusPhoneBudget.spendable(checkNotNull(file.parentFile))>=bytes.size.toLong())
         val out=atomic.startWrite()
         try{out.write(bytes);atomic.finishWrite(out)}catch(failure:Throwable){atomic.failWrite(out);throw failure}
         val fd=android.system.Os.open(checkNotNull(file.parentFile).path,android.system.OsConstants.O_RDONLY,0)
@@ -1041,14 +1042,19 @@ internal object NexusKnowledgeFiles {
             }
             NexusPhoneBudget.ready(c,signal)
             val creator=if(independent)evolutionAdmission(checkNotNull(old))else NexusIntegratedExecutables.retained(c,producer).admission
+            val durableReferences=referenceSources!=null&&signedCreator==null&&route==null&&parents==null&&proposal==null&&!independent
             val remaining=if(independent)minOf(NexusCreatorSpans.STORAGE_LIMIT,NexusNativeTaskOptions.positiveInteger(creator.resources,"output_bytes"))
-                else delivery.remaining(c,producer)
+                else delivery.remaining(c,producer,durableReferences)
             // The native writer stages and hard-links one private inode.
             // Existing editions are already reflected in usable space. Leave
             // room for the immutable metadata and atomic selection update.
             val maximum=minOf(remaining,NexusPhoneBudget.spendable(directory)-(4L shl 20))
             require(maximum>0){"Not enough approved output or free space for this Knowledge revision"}
-            val budget=NexusNativeTaskOptions.sessionBudget(creator).put("output_bytes",remaining)
+            // The local signed writer may stream exact owner-selected
+            // originals to disk under the retained durable storage grant.
+            // No numerical invocation, readback or model authority is enlarged.
+            val writer=if(durableReferences)creator.copy(resources=p.copy(creator.resources).put("output_bytes",remaining))else creator
+            val budget=NexusNativeTaskOptions.sessionBudget(writer).put("output_bytes",remaining)
             val trust=if(independent)p.copy(creator.trust)
                 else JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(NexusExecutableKeys.publicKey(c))))
             val stage=File(directory,"candidate-"+java.util.UUID.randomUUID()+".asterion")
@@ -1057,7 +1063,7 @@ internal object NexusKnowledgeFiles {
                 val request=p.copy(trust).apply{
                     put("construct",true);put("edit",true);put("namespace",namespace);put("profile",profile)
                     put("authorityEpoch",System.currentTimeMillis());put("maximumCandidateBytes",maximum)
-                    put("budget",NexusNativeTaskOptions.checkedSessionBudget(budget,creator));put("stagingPath",stage.path)
+                    put("budget",NexusNativeTaskOptions.checkedSessionBudget(budget,writer));put("stagingPath",stage.path)
                     put("path",File(directory,"operative-target.asterion").path)
                     val discovery=JSONObject().put("knowledgeProducer",JSONObject().put("namespace",producer.namespace)
                         .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt)))
@@ -1261,7 +1267,7 @@ internal object NexusKnowledgeFiles {
                     require(NexusPhoneBudget.spendable(directory)>=(4L shl 20)){"Free space for the retained Knowledge receipts"}
                     if(route!=null)route.check(c)
                     else if(!independent&&parents!=null&&signedCreator==null)NexusIntegratedExecutables.creatorStudyPin(c,producer)
-                    if(!independent)delivery.charge(c,producer,bytes)
+                    if(!independent)delivery.charge(c,producer,bytes,durableReferences)
                     // The native preserved reader checked the SHA, signed
                     // manifest, exact namespace, closure and file extent. Do
                     // not expose a new file under its stable name before that.

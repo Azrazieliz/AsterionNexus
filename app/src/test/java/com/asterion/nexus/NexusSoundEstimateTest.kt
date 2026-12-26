@@ -50,6 +50,18 @@ class NexusSoundEstimateTest {
         }
     }
 
+    @Test fun productionClockAndScoreExceedFormerExperimentDimensions(){
+        val score=List(300){i->"Section $i"}.joinToString("\n")
+        val rows=NexusSoundEstimate.lines(score)
+        check(rows.size==300)
+        check(NexusSoundEstimate.choices(listOf("a | b | c | d | e")).single().size==5)
+        val ending=NexusSoundEstimate.durationEnds(16000,rows.size,100_000)
+        check(ending.size==301&&ending.last()==480_000L)
+        val longSection=NexusSoundEstimate.space(layout,1,300,1,240,false,true)
+        check(longSection.frames==768_000L)
+        check(NexusSoundEstimate.formSuffix(listOf("long unused","a","b"),listOf("c"),6)==listOf("a","b"))
+    }
+
     @Test fun noSilentClockRepairScopeWideningOrWaveGrant(){
         fun checkScore(score:String,bars:String="1",reviewed:Boolean=false,memory:Boolean=false)=
             NexusSoundEstimate.preview(snapshot,"piano",score,"120","4",bars,1L,memory,reviewed).problem

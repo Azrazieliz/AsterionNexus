@@ -23,20 +23,23 @@ fn alignment(q: &Value, layout: &Layout) -> Result<(u64, usize)> {
     let position = stream["position"].as_u64().ok_or("E_CLOCK: current frame")?;
     let n = dimension(&stream["remaining"])?;
     if a["policy"] != POLICY || stream["policy"] != controls::POLICY ||
-        !(30..=300).contains(&bpm) || !(1..=16).contains(&beats) || !(2..=128).contains(&bars) ||
+        !(30..=300).contains(&bpm) || !(1..=16).contains(&beats) || bars < 2 ||
         !(8000..=192000).contains(&layout.rate) || q.get("motif").is_some() ||
-        bar >= 128 * bars || bar % bars == 0 || q.get("prefix").is_none() {
+        bar % bars == 0 || q.get("prefix").is_none() {
         return Err("E_CLOCK: bar memory requires a prior bar within this section".into());
     }
     // Round absolute ticks independently, exactly as in controls::ends.
-    let at = |i: u64| (i * beats * 60 * u64::from(layout.rate) + bpm / 2) / bpm;
-    let here = at(bar);
+    let at = |i: u64|->Result<u64>{Ok(i.checked_mul(beats*60*u64::from(layout.rate))
+        .and_then(|v|v.checked_add(bpm/2)).ok_or("E_LIMIT: bar clock")?/bpm)};
+    let here = at(bar)?;
     let offset = position.checked_sub(here).ok_or("E_CLOCK: early bar memory")?;
-    let previous = at(bar - 1);
+    let previous = at(bar - 1)?;
+    let next=at(bar.checked_add(1).ok_or("E_LIMIT: bar clock")?)?;
+    let aligned=(next-here).min(here-previous);
     let radius = (layout.prefix / 4).min((layout.frames - layout.prefix - 2) / 2);
     if n > layout.frames - layout.prefix - radius || n < (layout.rate as usize).div_ceil(25).max(8) ||
-        offset > (at(bar + 1) - here).min(here - previous) ||
-        n as u64 > (at(bar + 1) - here).min(here - previous) - offset ||
+        offset > aligned ||
+        n as u64 > aligned - offset ||
         a["start"] != previous + offset {
         return Err("E_CLOCK: shifted, truncated or crossing Sound reference".into());
     }

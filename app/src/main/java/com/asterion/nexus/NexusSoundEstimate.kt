@@ -37,7 +37,24 @@ internal object NexusSoundEstimate {
             if(row.has("briefUtf8Floor"))row.getInt("briefUtf8Floor")else null,
             row.optBoolean("briefHasMerges",true))
     }
-    fun lines(score:String)=score.lineSequence().filter{it.isNotBlank()}.take(129).toList()
+    fun lines(score:String):List<String>{
+        if(score.isNotEmpty())require(NexusJournalWire.admitLocal(score.length.toLong(),16))
+        return score.lineSequence().filter{it.isNotBlank()}.toList()
+    }
+
+    /** Retain the exact previous suffix the signed form can represent.
+     * Every authored section remains in the output plan, not the JNI call. */
+    fun formSuffix(previous:List<String>,options:List<String>,capacity:Int):List<String>{
+        require(options.isNotEmpty()&&capacity>0)
+        var used=options.minOf{NexusCorpusProtocol.utf8(it).size.toLong()}
+        var first=previous.size
+        while(first>0){
+            val bytes=NexusCorpusProtocol.utf8(previous[first-1]).size.toLong()+1
+            if(used+bytes>=capacity)break
+            used+=bytes;first--
+        }
+        return previous.subList(first,previous.size)
+    }
 
     data class TaskScore(val score:String,val fromBrief:Boolean,val problem:String?=null)
 
@@ -53,14 +70,14 @@ internal object NexusSoundEstimate {
     }
 
     fun sections(lines:List<String>,bpm:Int,beats:Int,bars:Int):List<List<String>>{
-        require(bpm in 30..300&&beats in 1..16&&bars in 1..128){"Use 30–300 BPM, 1–16 beats and 1–128 bars per section."}
+        require(bpm in 30..300&&beats in 1..16&&bars>0){"Use 30–300 BPM, 1–16 beats and a positive number of bars per section."}
         return choices(lines)
     }
     fun choices(lines:List<String>):List<List<String>>{
-        require(lines.size in 1..128){"Use 1–128 nonempty score lines."}
+        require(lines.isNotEmpty()){"Enter at least one score section."}
         return lines.mapIndexed{i,line->
-            line.splitToSequence('|').map{it.trim()}.distinct().take(5).toList().also{options->
-                require(options.size in 1..4&&options.all{it.isNotBlank()}){"Section ${i+1}: use 1–4 nonempty choices separated by |."}
+            line.splitToSequence('|').map{it.trim()}.distinct().toList().also{options->
+                require(options.isNotEmpty()&&options.all{it.isNotBlank()}){"Section ${i+1}: use nonempty choices separated by |."}
             }
         }
     }
@@ -69,9 +86,11 @@ internal object NexusSoundEstimate {
         val minimumMiB get()=(wave+MIB-1)/MIB
     }
     fun space(layout:Edition,count:Int,bpm:Int,beats:Int,bars:Int,memory:Boolean,oneCopy:Boolean):Space{
-        require(count in 1..128&&bpm in 30..300&&beats in 1..16&&bars in 1..128)
-        val frames=(count.toLong()*bars*beats*60*layout.rate+bpm/2)/bpm
-        return spaceAt(layout,frames,if(memory)count*bars else count,memory,oneCopy)
+        require(count>0&&bpm in 30..300&&beats in 1..16&&bars>0)
+        val totalBars=Math.multiplyExact(count.toLong(),bars.toLong())
+        val ticks=Math.multiplyExact(totalBars,beats*60L)
+        val frames=Math.addExact(Math.multiplyExact(ticks,layout.rate.toLong()),bpm/2L)/bpm
+        return spaceAt(layout,frames,if(memory)Math.toIntExact(totalBars) else count,memory,oneCopy)
     }
     fun durationEnds(rate:Int,count:Int,micros:Long):LongArray=NexusSampleClock.elapsedEnds(rate,count,micros)
     fun durationSpace(layout:Edition,count:Int,micros:Long,oneCopy:Boolean):Space=
@@ -147,6 +166,6 @@ internal object NexusSoundEstimate {
                 "${info.spendable/MIB} MiB available after reserve."+
                 if(size.peak>info.spendable)" Free space for a new take. A saved prefix may still resume." else ""
             Preview(summary,if(size.minimumMiB>approved)"Set the WAV limit to at least ${size.minimumMiB} MiB, or shorten the score." else null)
-        }catch(e:IllegalArgumentException){Preview("",e.message?:"Check the score and clock.")}
+        }catch(e:Exception){Preview("",e.message?:"Check the score and clock.")}
     }
 }

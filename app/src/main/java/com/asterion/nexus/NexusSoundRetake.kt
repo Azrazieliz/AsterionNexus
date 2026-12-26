@@ -28,7 +28,7 @@ internal object NexusSoundRetake{
             origin.keys().asSequence().toSet()==setOf("base","replacement","targetSection","replacementSection","replacementPcm"))
         for(k in listOf("base","replacement","replacementPcm"))require(p.sha.matches(origin.getString(k)))
         p.integer(origin,"targetSection",1,record.getJSONArray("plan").length().toLong())
-        p.integer(origin,"replacementSection",1,128)
+        p.integer(origin,"replacementSection",1,Int.MAX_VALUE.toLong())
         val inputs=p.copy(origin).apply{remove("replacementPcm")}
         val expected=p.digest(JSONObject().put("policy",POLICY).put("origin",inputs).put("project",project)
             .put("edition",edition).put("revision",revision))
@@ -37,7 +37,7 @@ internal object NexusSoundRetake{
     }
     data class Take(val saved:NexusIntegratedResults.Saved,val wave:File,val sound:E04Sound,val record:JSONObject,val grid:LongArray)
     fun boundaries(rate:Int,bpm:Int,beats:Int,bars:Int,sections:Int,frames:Long):LongArray{
-        require(rate>0&&bpm>0&&beats>0&&sections in 1..128&&bars>0&&bars%sections==0)
+        require(rate>0&&bpm>0&&beats>0&&sections>0&&bars>0&&bars%sections==0)
         val steps=LongArray(sections+1){i->
             val ticks=Math.multiplyExact(Math.multiplyExact(bars.toLong()/sections*i,beats.toLong()),60L*rate)
             Math.addExact(ticks,bpm/2L)/bpm

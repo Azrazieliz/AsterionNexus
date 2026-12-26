@@ -38,7 +38,7 @@ class NexusArrangementActivity:ComponentActivity(){
         var score by remember{mutableStateOf("")}
         var search by remember{mutableStateOf(false)}
         var barMemory by remember{mutableStateOf(false)}
-        var maximum by remember{mutableStateOf("256")}
+        var maximum by remember{mutableStateOf("4096")}
         var tempo by remember{mutableStateOf("120")}
         var beats by remember{mutableStateOf("4")}
         var bars by remember{mutableStateOf("1")}
