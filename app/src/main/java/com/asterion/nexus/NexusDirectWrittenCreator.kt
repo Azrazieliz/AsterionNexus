@@ -111,12 +111,68 @@ internal object NexusDirectWrittenCreator {
             }
         }
 
+    /** A Theme Creation draft is the real complete native K03 proposal. It
+     * is retained privately until the owner selects it, then materialized
+     * from the same journal without rerunning the constructor. */
+    fun theme(c:Context,plan:JSONObject,selected:NexusPrivateReviewSource.Binding?,project:String,
+              signal:CancellationSignal,publish:Boolean=false,expectedResult:String?=null):JSONObject=
+        NexusIntegratedExecutables.learningLease(c,"E09"){
+            NexusPhoneBudget.exclusive(c,signal){
+                require(plan.getString("schema")=="asterion.theme-creation-draft/1")
+                val pin=NexusApprovedCreateEdition.open(c,"E09",selected,signal)
+                val allowance=NexusWrittenStudyAllowance.open(c,NexusIntegratedExecutables.retained(c,pin).admission,
+                    JSONArray(),JSONArray(),signal)
+                val text=p.canonical(plan);val raw=p.utf8(text)
+                val source=Source("Theme "+(plan.getInt("index")+1),text,hash(raw))
+                allowance.record(source.sha,raw.size)
+                construct(c,pin,source,"text/plain","K03",project,signal,plan,!publish,expectedResult)
+            }
+        }
+
+    private fun themeVersions(candidate:JsonObject,plan:JSONObject):JSONObject{
+        val value=JSONObject(candidate.toString())
+        val profile=value.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+        val theme=value.getJSONObject("records").getJSONObject("objects").getJSONObject(profile)
+            .getJSONObject("payload").getJSONObject("data").getJSONObject("theme")
+        val versions=theme.getJSONObject("versions")
+        require(versions.length()>0){"Complete native Theme versions are required."}
+        for(id in versions.keys()){
+            val version=versions.getJSONObject(id)
+            val composition=version.getJSONObject("composition")
+            require(p.same(composition.getJSONObject("atoms"),plan.getJSONObject("selection").getJSONObject("atoms"))&&
+                p.same(composition.getJSONObject("scores"),plan.getJSONObject("scores"))){
+                "The proposed Theme changed the frozen atoms or owner scores."
+            }
+        }
+        return theme
+    }
+    private fun themeSummary(actual:JsonObject,plan:JSONObject,receipt:String):JSONObject{
+        val theme=themeVersions(actual,plan)
+        val versions=theme.getJSONObject("versions")
+        val id=theme.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().next()
+        val version=versions.getJSONObject(id)
+        val identity=version.getJSONObject("identity")
+        val composition=version.getJSONObject("composition")
+        return JSONObject().put("index",plan.getInt("index")).put("receipt",receipt)
+            .put("title",identity.optString("title").ifBlank{id})
+            .put("description",identity.optString("description",identity.optString("text","")))
+            .put("composition",composition).put("version",id)
+            .put("systems",(version.optJSONObject("systems")?.keys()?.asSequence()?.toList().orEmpty()+
+                theme.optJSONObject("systems")?.keys()?.asSequence()?.toList().orEmpty()).distinct().let{JSONArray(it)})
+            .put("relations",(version.optJSONObject("relations")?.keys()?.asSequence()?.toList().orEmpty()+
+                theme.optJSONObject("relations")?.keys()?.asSequence()?.toList().orEmpty()).distinct().let{JSONArray(it)})
+            .put("qualityVerified",false)
+    }
     private fun construct(c:Context,pin:NexusPrivateReviewSource.Binding,source:Source,mime:String,profile:String,
-                          project:String,signal:CancellationSignal):JSONObject{
+                          project:String,signal:CancellationSignal,themePlan:JSONObject?=null,
+                          preview:Boolean=false,expectedResult:String?=null):JSONObject{
                 val bytes=p.utf8(source.text).size.toLong()
                 val journal=NexusDirectCreationJournal.open(c,pin,profile,project,JSONObject().put("name",source.name)
                     .put("sourceSha256",source.sha).put("mime",mime),signal)
-                journal.completed(c,pin,profile,project,signal)?.let{return it}
+                journal.completed(c,pin,profile,project,signal)?.let{
+                    if(expectedResult!=null)require(it.getString("creationResultSha256")==expectedResult)
+                    return it
+                }
                 val namespace=journal.namespace
                 val seed=journal.seed
                 val approval=JSONObject().put("schema","nexus.local-written-authoring/1").put("sourceSha256",source.sha)
@@ -128,6 +184,7 @@ internal object NexusDirectWrittenCreator {
                     .put("epistemic","inferred-from-observed-source")
                     .put("perception",JSONObject().put("modality","text").put("mode","verified-original-byte-projection"))
                     .put("claimsCanonicalTruth",false)
+                themePlan?.let{native.put("themeCreation",p.copy(it))}
                 if(profile=="K02")native.put("authoredWriting",JSONObject().put("schema","asterion.authored-methodology-source/1")
                     .put("observation",0).put("sha256",source.sha).put("bytes",bytes).put("mime",mime)
                     .put("encoding","UTF-8").put("offsetUnit","original-byte"))
@@ -137,6 +194,7 @@ internal object NexusDirectWrittenCreator {
                 val goals=if(profile=="K02")JSONObject().put("writtenMethodology",true).put("authoredDocumentSha256",source.sha)
                     else JSONObject().put("authoredConceptSha256",source.sha)
                         .put(if(profile=="K03")"textualTheme" else "motionDescription",true)
+                themePlan?.let{goals.put("themeCreation",p.copy(it))}
                 val objective=JSONObject().put("namespace",namespace).put("identity",source.name).put("profile_contract",contract(profile))
                     .put("export_policy",JSONObject().put("scope","private").put("publication",false))
                     .put("goals",goals).put("constraints",JSONObject())
@@ -151,13 +209,27 @@ internal object NexusDirectWrittenCreator {
                         !out.getBoolean("canonicalWrite")&&out.getString("derivative")==profile)
                     return output.getValue("nativeCandidate").jsonObject.also{
                         require(it.getValue("namespace").jsonPrimitive.content==namespace)
+                        themePlan?.let{plan->themeVersions(it,plan)}
                     }
                 }
                 val result=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){reader->
-                    reader.request(JSONObject().put("method","nativeInvoke").put("operation","construct/file/$profile/main")
+                    val raw=reader.request(JSONObject().put("method","nativeInvoke").put("operation","construct/file/$profile/main")
                         .put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())
+                    if(themePlan!=null){
+                        val versions=themeVersions(validate(raw),themePlan).getJSONObject("versions")
+                        for(id in versions.keys()){
+                            signal.throwIfCanceled()
+                            val checked=JSONObject(reader.request(JSONObject().put("method","themeCompositionValidate")
+                                .put("composition",versions.getJSONObject(id).getJSONObject("composition"))
+                                .put("selection",themePlan.getJSONObject("selection")).put("scores",themePlan.getJSONObject("scores")).toString()))
+                            require(checked.getBoolean("validated")&&checked.getBoolean("frozenAtomsPreserved")&&checked.getBoolean("scoresPreserved"))
+                        }
+                    }
+                    raw
                 }},{validate(it)})
                 val actual=validate(result)
+                if(expectedResult!=null)require(p.digest(result)==expectedResult){"The approved Theme draft changed."}
+                if(preview)return themeSummary(actual,checkNotNull(themePlan),p.digest(result))
                 val assembled=assemble(actual,source,profile)
                 return NexusKnowledgeFiles.materialize(c,pin,assembled,result,signal,
                     delivery=NexusIntegratedResults.Delivery(pin,project),

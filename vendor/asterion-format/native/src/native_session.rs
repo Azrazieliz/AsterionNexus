@@ -1995,7 +1995,7 @@ impl NativeSession {
                 let result=crate::knowledge_native::character_fit_bounded(&pin,&q,&mut b)?;
                 b.output(&result)?;Ok(result)
             }
-            "methodologySelect"=>{
+            "methodologySelect"|"themeCreationPlan"=>{
                 // A selection cannot borrow a different file's taxonomy or
                 // expose its fragments through a retained output-only view.
                 if self.output_only||self.foreign_request(&q)||
@@ -2006,7 +2006,10 @@ impl NativeSession {
                     return Err("E_REVISION_CONFLICT: Methodology selection changed".into())
                 }
                 let exports=&self.source.reader.manifest().manifest.exports;
-                if q["selections"].as_array().is_some_and(|rows|rows.iter().any(|v|v.get("kind").is_some())){
+                if method=="themeCreationPlan"&&(!self.compute||self.source.reader.authority()!=AuthorityState::Authorized){
+                    return Err("E_AUTHORITY: exact authorized Theme Creation Methodology".into());
+                }
+                if method=="methodologySelect"&&q["selections"].as_array().is_some_and(|rows|rows.iter().any(|v|v.get("kind").is_some())){
                     // Use the signed draw for a Laboratory-format selection,
                     // including its own branch resolution and seed policy.
                     // No grants, predecessor handles or unrequested controls
@@ -2040,10 +2043,20 @@ impl NativeSession {
                     let name=if root.get("payload").is_some(){"payload"}else{"value"};
                     snapshot["data"]=root.get_mut(name).and_then(|v|v.get_mut("data"))
                         .ok_or("E_INCOMPLETE: Methodology data")?.take();
-                    let result=b.with_memory_cap(cap,|b|crate::knowledge_native::methodology_select_bounded(&snapshot,&q,b))?;
+                    let result=b.with_memory_cap(cap,|b|if method=="themeCreationPlan"{
+                        crate::knowledge_native::theme_creation::plan(&snapshot,&q,b)
+                    }else{crate::knowledge_native::methodology_select_bounded(&snapshot,&q,b)})?;
                     b.output(&result)?;
                     Ok(result)
                 }
+            }
+            "themeCompositionValidate"=>{
+                if self.output_only||self.foreign_request(&q)||!self.compute||self.source.reader.authority()!=AuthorityState::Authorized{
+                    return Err("E_AUTHORITY: exact Theme construction validation".into())
+                }
+                crate::knowledge_native::theme_creation::validate_frozen(&q["composition"],&q["selection"],&q["scores"],&mut b)?;
+                let result=json!({"validated":true,"frozenAtomsPreserved":true,"scoresPreserved":true,"artisticQualityVerified":false});
+                b.output(&result)?;Ok(result)
             }
             // Actual K02 constructions go through the same file-owned gate
             // as direct and resumed Laboratory production. Preserve the legacy

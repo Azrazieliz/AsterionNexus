@@ -32,6 +32,7 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     val app=activity.applicationContext
     val owner=LocalLifecycleOwner.current.lifecycle
     var written by rememberSaveable{mutableStateOf(false)}
+    var themeCreation by rememberSaveable{mutableStateOf(false)}
     var character by rememberSaveable{mutableStateOf(false)}
     var concept by rememberSaveable{mutableStateOf<String?>(null)}
     var referenceType by rememberSaveable{mutableStateOf<String?>(null)}
@@ -42,6 +43,10 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     }
     if(character){
         NexusDirectCharacterScreen(activity,pin,project){character=false}
+        return
+    }
+    if(themeCreation){
+        NexusThemeCreationStudio(activity,pin,project){themeCreation=false}
         return
     }
     if(written){
@@ -159,6 +164,8 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             TextButton(enabled=idle,onClick={activity.startActivity(NexusKnowledgeCreationActivity.references(activity,"K02",project))}){
                 Text("Study comparative references")
             }
+            OutlinedButton(enabled=idle,onClick={themeCreation=true}){Text("Theme Creation")}
+            Text("Draw independent atoms, develop textual themes, then save the selected construction.")
             OutlinedButton(enabled=idle,onClick={concept="K03"}){Text("Create a Theme from a concept")}
             Text("Start with the meaning and intended artistic circumstances.")
             OutlinedButton(enabled=idle,onClick={concept="K06"}){Text("Create a Motion from a description")}

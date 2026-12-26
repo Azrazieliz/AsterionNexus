@@ -1,0 +1,96 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** Theme Creation is a K02 Methodology producing selectable, independent
+ * textual K03 proposals. The user never supplies a JSON plan. The native
+ * Methodology owns selection; E09 owns synthesis; the existing signed K03
+ * publisher owns materialization only after the owner chooses a draft. */
+internal object NexusThemeCreation {
+    private val p=NexusCorpusProtocol
+    private fun directory(c:Context,project:String)=File(c.noBackupFilesDir.canonicalFile,
+        "nexus-theme-creation/"+p.digest(project)).also{require(it.canonicalFile==it.absoluteFile&&(it.isDirectory||it.mkdirs()))}
+    private fun stateFile(c:Context,project:String,id:String):AtomicFile{
+        require(p.sha.matches(id))
+        return AtomicFile(File(directory(c,project),"$id.signed"))
+    }
+    fun stored(c:Context,project:String):List<String>{
+        val dir=directory(c,project)
+        return dir.listFiles().orEmpty().filter{it.canonicalFile==it.absoluteFile&&p.sha.matches(it.nameWithoutExtension)&&it.extension=="signed"}
+            .sortedByDescending{it.lastModified()}.map{it.nameWithoutExtension}
+    }
+    fun load(c:Context,project:String,id:String):JSONObject?{
+        val state=NexusPhoneReview.load(stateFile(c,project,id),NexusJournalWire.residentLimit(8).toLong(),true)?:return null
+        require(state.getString("id")==id&&state.getString("project")==project&&p.digest(state.getJSONObject("plan"))==id)
+        return state
+    }
+    fun retain(c:Context,state:JSONObject){
+        val project=state.getString("project");val id=state.getString("id")
+        require(p.digest(state.getJSONObject("plan"))==id)
+        NexusPhoneReview.save(stateFile(c,project,id),state,NexusJournalWire.residentLimit(8))
+    }
+    fun plan(c:Context,selected:JSONObject,producer:NexusPrivateReviewSource.Binding?,project:String,seed:Long,atoms:Int,
+             count:Int,scores:JSONObject,keywords:List<String>,signal:CancellationSignal):JSONObject{
+        val method=NexusKnowledgeFiles.binding(selected)
+        require(method.profile=="K02"&&method.kind=="knowledge"&&atoms>0&&count>0&&seed>=0)
+        NexusKnowledgeFiles.requireStudySelection(c,selected)
+        val native=NexusVisualKnowledge.read(c,method,signal){reader->
+            val result=JSONObject(reader.request(JSONObject().put("method","themeCreationPlan").put("expected",method.revision)
+                .put("seed",seed).put("atomCount",atoms).put("count",count).put("scores",scores)
+                .put("keywords",JSONArray(keywords)).put("constraints",JSONObject()).toString()))
+            require(result.getString("schema")=="asterion.theme-creation-plan/1"&&
+                result.getJSONObject("methodology").getString("namespace")==method.namespace&&
+                result.getJSONObject("methodology").getString("revision")==method.revision&&
+                result.getLong("seed")==seed&&result.getInt("atomCount")==atoms&&result.getInt("population")==count&&
+                !result.getBoolean("keywordsInfluencedRoulette")&&p.same(result.getJSONObject("scores"),scores)&&
+                result.getJSONArray("candidates").length()==count)
+            result
+        }
+        // Pin the exact creator on the draft campaign as well as the owner
+        // Methodology. A subsequent training edition cannot change a draft.
+        val exact=NexusApprovedCreateEdition.open(c,"E09",producer,signal)
+        native.put("methodologySha256",method.sha).put("creator",NexusPrivateReviewSource.uri(c,exact).toString())
+        val state=JSONObject().put("schema","nexus.theme-creation-studio/1").put("project",project)
+            .put("id",p.digest(native)).put("plan",native).put("drafts",JSONObject()).put("failures",JSONObject()).put("published",JSONObject())
+        retain(c,state)
+        return state
+    }
+    private fun input(c:Context,state:JSONObject,index:Int):Pair<NexusPrivateReviewSource.Binding,JSONObject>{
+        val plan=state.getJSONObject("plan")
+        require(state.getString("id")==p.digest(plan))
+        val row=NexusKnowledgeFiles.resolve(c,plan.getJSONObject("methodology").getString("namespace"),plan.getString("methodologySha256"))
+        require(row.getString("revision")==plan.getJSONObject("methodology").getString("revision"))
+        val creator=NexusPrivateReviewSource.parse(c,Uri.parse(plan.getString("creator")))
+        require(creator.profile=="E09"&&creator.kind=="integrated")
+        val selected=plan.getJSONArray("candidates").getJSONObject(index)
+        require(selected.getInt("index")==index&&selected.getBoolean("frozen")&&p.sha.matches(selected.getString("selectionDigest")))
+        val exact=JSONObject().put("schema","asterion.theme-creation-draft/1").put("index",index)
+            .put("planSha256",state.getString("id")).put("selection",selected.getJSONObject("selection"))
+            .put("selectionDigest",selected.getString("selectionDigest")).put("methodologySha256",plan.getString("methodologySha256"))
+            .put("scores",plan.getJSONObject("scores")).put("keywords",plan.getJSONArray("keywords"))
+            .put("constraints",plan.getJSONObject("constraints"))
+        return creator to exact
+    }
+    fun draft(c:Context,state:JSONObject,index:Int,signal:CancellationSignal):JSONObject{
+        val(creator,exact)=input(c,state,index)
+        val value=NexusDirectWrittenCreator.theme(c,exact,creator,state.getString("project"),signal)
+        require(value.optInt("index",-1)==index&&p.sha.matches(value.getString("receipt"))){"The native Theme draft is incomplete."}
+        state.getJSONObject("drafts").put(index.toString(),value)
+        state.getJSONObject("failures").remove(index.toString());retain(c,state)
+        return state
+    }
+    fun publish(c:Context,state:JSONObject,index:Int,signal:CancellationSignal):JSONObject{
+        val(creator,exact)=input(c,state,index)
+        val receipt=state.getJSONObject("drafts").getJSONObject(index.toString()).getString("receipt")
+        val result=NexusDirectWrittenCreator.theme(c,exact,creator,state.getString("project"),signal,true,receipt)
+        require(result.getString("profile")=="K03"&&result.getString("creationResultSha256")==receipt)
+        state.getJSONObject("published").put(index.toString(),JSONObject().put("namespace",result.getString("namespace")).put("sha256",result.getString("sha256")))
+        retain(c,state);return result
+    }
+}

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(test)]
 #[path="native_graph_tests.rs"]mod graph_tests;
 #[path="native_written_method_rules.rs"]mod written_rules;
+#[path="knowledge_theme_creation.rs"]pub(crate) mod theme_creation;
 
 /// Compile-time owned written-policy evaluator: the authored policy is
 /// native program data, not a byte sequence the Creator must regenerate
@@ -762,6 +763,11 @@ fn theme_rule_values(applied:&mut Value,local:&Value,extend_roles:bool)->Result<
 pub fn theme_resolve(snapshot:&Value,q:&Value)->Result<Value>{
     let theme=theme_source(snapshot)?;let versions=keyed(&theme["versions"])?;let id=text(q,"version")?;
     let version=versions.get(id).ok_or("E_UNAVAILABLE: internal Theme version")?;
+    if !version["composition"].is_null(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut budget=crate::operative::Budget::new(Default::default(),&cancel);
+        theme_creation::validate(&version["composition"],&mut budget)?;
+    }
     let shared=keyed(&theme["shared"]["rules"])?;let mut resolved=BTreeMap::new();let mut origins=BTreeMap::new();let mut conflicts=Vec::new();
     let refinements=if version["delta"]["refinements"].is_null(){BTreeMap::new()}else{keyed(&version["delta"]["refinements"])?};
     let overrides=if version["delta"]["overrides"].is_null(){BTreeMap::new()}else{keyed(&version["delta"]["overrides"])?};
@@ -828,7 +834,7 @@ pub fn theme_resolve(snapshot:&Value,q:&Value)->Result<Value>{
         "identity":version["identity"],"source":version["source"],
         "rules":resolved,"origins":origins,"order":resolved_order,"objects":objects,"content":content,"systems":systems,"relations":relations,
         "conflicts":conflicts,"requiredVerification":requirements,"publication":"not-committed",
-        "nativeRepresentations":version["representations"],"completeVersion":version}))
+        "nativeRepresentations":version["representations"],"composition":version["composition"],"completeVersion":version}))
 }
 
 pub fn theme_impact(snapshot:&Value,q:&Value)->Result<Value>{
@@ -866,6 +872,21 @@ pub fn theme_impact(snapshot:&Value,q:&Value)->Result<Value>{
             actual.insert(id,replacement);
         }
         *source=json!(actual);
+    }
+    let mut altered_compositions=BTreeSet::new();
+    if let Some(changes)=q.get("compositionChanges"){
+        let changes=changes.as_object().ok_or("E_TYPE: Theme version composition changes")?;
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut budget=crate::operative::Budget::new(Default::default(),&cancel);
+        for(id,replacement)in changes{
+            let version=theme["versions"].get_mut(id).ok_or("E_UNAVAILABLE: exact Theme version")?;
+            let old=&version["composition"];
+            if old.is_null()||old["atoms"]!=replacement["atoms"]{
+                return Err("E_CONFLICT: altering a Theme version cannot replace its frozen atomic selection".into());
+            }
+            theme_creation::validate(replacement,&mut budget)?;
+            version["composition"]=replacement.clone();altered_compositions.insert(id.clone());
+        }
     }
     let mut candidate=snapshot.clone();
     if candidate["knowledge"]["theme"].is_object(){candidate["knowledge"]["theme"]=theme.clone();}
@@ -933,7 +954,7 @@ pub fn theme_impact(snapshot:&Value,q:&Value)->Result<Value>{
         let before=theme_resolve(snapshot,&json!({"version":id}))?;
         let resolved=theme_resolve(&candidate,&json!({"version":id}))?;
         if resolved["state"]!="resolved"{conflicts.push(json!({"version":id,"conflicts":resolved["conflicts"]}));}
-        if ["rules","order","origins","objects","content","systems","relations"].iter().any(|field|before[*field]!=resolved[*field]){
+        if ["rules","order","origins","objects","content","systems","relations","composition"].iter().any(|field|before[*field]!=resolved[*field]){
             affected.push(id.clone());
         }else{unaffected.push(id.clone());}
         if scope=="shared"||id==scope{
@@ -954,7 +975,7 @@ pub fn theme_impact(snapshot:&Value,q:&Value)->Result<Value>{
     }
     Ok(json!({"pin":pin(snapshot),"candidateTheme":theme,"changedSharedRules":changed,"impactClosure":impact,
         "versions":versions,"affectedVersions":affected,"unaffectedVersions":unaffected,
-        "componentScope":scope,"changedComponents":changed_components,"componentImpact":component_impact,
+        "componentScope":scope,"changedComponents":changed_components,"componentImpact":component_impact,"alteredCompositions":altered_compositions,
         "conflicts":conflicts,"state":if conflicts.is_empty(){"staged-for-native-reconciliation"}else{"blocked"},
         "coherentHeadRetained":true,"publication":"requires-shared-authority-and-all-affected-version-validation"}))
 }

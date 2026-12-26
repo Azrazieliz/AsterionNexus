@@ -616,6 +616,11 @@ fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Resu
             legacy_versions=keyed(&theme["versions"],p)?;
             *legacy_versions.get(id).ok_or("E_UNAVAILABLE: internal Theme version")?
         };
+        // The atomic/molecular trace is part of the actual selected
+        // version, not an inert arbitrary annotation. Existing observed
+        // Themes without a trace remain valid.
+        p.budget.check()?;
+        crate::knowledge_native::theme_creation::validate(&version["composition"],p.budget)?;
         let shared = keyed(&theme["shared"]["rules"], p)?;
         let refinements = keyed(&version["delta"]["refinements"], p)?;
         let overrides = keyed(&version["delta"]["overrides"], p)?;
@@ -746,7 +751,9 @@ fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Resu
             ("conflicts", conflicts), ("requiredVerification", requirements)] { p.put(&mut out, field, value)?; }
         put!(p, &mut out, "publication", p.string("not-committed")?);
         for key in ["identity", "source"] { p.put_copy(&mut out, key, &version[key])?; }
-        p.put_copy(&mut out, "nativeRepresentations", &version["representations"])?; p.put_copy(&mut out, "completeVersion", version)?;
+        p.put_copy(&mut out, "nativeRepresentations", &version["representations"])?;
+        p.put_copy(&mut out, "composition", &version["composition"])?;
+        p.put_copy(&mut out, "completeVersion", version)?;
         out
     };
     p.finish(base, &out)?; Ok(out)
