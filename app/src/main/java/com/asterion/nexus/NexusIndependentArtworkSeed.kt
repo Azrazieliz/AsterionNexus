@@ -41,7 +41,7 @@ internal object NexusIndependentArtworkSeed {
         val total=memory.totalMem/4
         require(total>=256*MIB)
         val store=NexusPhoneBudget.spendable(c.filesDir)
-        require(store>=1024*MIB){"Free space for actual image training"}
+        NexusCreatorSpans.range(store) // native topology and actual storage admit the complete seed
         val resources=NexusNativeTaskOptions.defaultResources()
             .put("memory_bytes",total).put("output_bytes",minOf(store,total))
             .put("read_bytes",Math.multiplyExact(store,4))
@@ -75,7 +75,7 @@ internal object NexusIndependentArtworkSeed {
             val stage=File(dir,"image-seed-"+p.digest(namespace)+".stage").canonicalFile
             val target=File(dir,"image-seed-"+p.digest(namespace)+".unused").canonicalFile
             val available=NexusResidentBudget.unclaimed(c)
-            val limit=minOf(admission.maximumStoreBytes,64*MIB)
+            val limit=minOf(admission.maximumStoreBytes,NexusPhoneBudget.spendable(dir)).also{NexusCreatorSpans.range(it)}
             val epoch=row.getLong("authorityEpoch")
             if(!stage.isFile){
                 val budget=NexusNativeTaskOptions.sessionBudget(admission)

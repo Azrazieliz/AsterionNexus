@@ -290,9 +290,10 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             if(source==null){update("Waiting for the Library connection");return Result.success()}
             // Never undo a manual stop or start a competing optimizer. Active
             // full native jobs already continue through their own journal.
-            val active=NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&
+            val active=NexusNativeAcquisitionJobs.records(c).firstOrNull{it.optString("targetDerivative")==profile&&
                 it.optString("state") in setOf("queued","running","waiting")}
-            if(active){NexusArtworkLearning.consumeTrain(c,profile);update("Training from Library");return Result.success()}
+            if(active!=null){NexusArtworkLearning.consumeTrain(c,profile);update(
+                NexusNativeAdvancePolicy.initializationText(active.optJSONObject("receipt"))?:"Training from Library");return Result.success()}
             val available=NexusLibraryNativeTraining.available(c,source,signal,profile)
             val matchingChoices=available.choices.filter{choice->
                 val row=NexusNativeAcquisitionJobs.read(c,choice.job.id)?:return@filter false

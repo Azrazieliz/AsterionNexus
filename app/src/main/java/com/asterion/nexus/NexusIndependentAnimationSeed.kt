@@ -37,7 +37,7 @@ internal object NexusIndependentAnimationSeed {
         val memory=state.totalMem/4
         require(memory>=256*MIB){"The actual Animation source needs memory to initialize its full native topology"}
         val store=NexusPhoneBudget.spendable(c.filesDir)
-        require(store>=1024*MIB){"Free space for actual Animation learning"}
+        NexusCreatorSpans.range(store) // native topology and actual storage admit the complete seed
         val resources=NexusNativeTaskOptions.defaultResources().put("memory_bytes",memory).put("output_bytes",minOf(store,memory))
             .put("read_bytes",Math.multiplyExact(store,4)).put("work",Math.multiplyExact(store,256))
         return JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(key))).put("resources",resources)
@@ -64,7 +64,7 @@ internal object NexusIndependentAnimationSeed {
                 ?:error("The exact previously initialized Animation training source is unavailable. Its retained state was preserved.")
         }else{
             if(!stage.isFile){
-                val limit=minOf(trust.maximumStoreBytes,64*MIB)
+                val limit=minOf(trust.maximumStoreBytes,NexusPhoneBudget.spendable(dir)).also{NexusCreatorSpans.range(it)}
                 val budget=NexusNativeTaskOptions.sessionBudget(trust)
                     .put("memory_bytes",minOf(NexusResidentBudget.unclaimed(c),trust.resources.getLong("memory_bytes")))
                     .put("output_bytes",limit)

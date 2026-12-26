@@ -54,7 +54,7 @@ class ActualCharacterAttachment(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root=Path(directory.name)
         self.key=self.root/"fixture-signing-key"
-        self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2c44449c5697b326919703bac031cae7f60"))
+        self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
         self.owners={role:str(uuid.uuid4()) for role in ("receiver","fit","heldout")}
         self.trust={namespace:["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"] for namespace in self.owners.values()}
         self.limits={"work":5_000_000_000,"read_bytes":128<<20,"output_bytes":32<<20,"memory_bytes":512<<20,
@@ -68,13 +68,21 @@ class ActualCharacterAttachment(unittest.TestCase):
     def write(self, role, assembly, *, profile=None, evidence=()):
         if profile is None:
             profile=assembly.object("asterion.profile","asterion:profile",{"content":{},"data":{},"operations":{}})
+        # These are independently authored mathematical geometry fixtures,
+        # not complete Character files. Use the same neutral test carrier as
+        # other native component tests rather than weakening K01 admission.
+        assembly.records["objects"][profile]["payload"]["data"]["taxonomy"]={"families":{},"terms":{},"candidates":{}}
+        evidence_roots=[]
+        for wanted in evidence:
+            raw=next(text for text in (f"authored independent mount {name}".encode() for name in ("fit","heldout")) if sha256(text).hexdigest()==wanted)
+            evidence_roots.append(assembly.bytes(raw)["chunk"])
         native=assembly.finish()
         exports={**native["exports"],"asterion.profile":{"object":profile,"contract":ordinary_contract("character","profile",[],["native"]),
             "policy":{},"closureRoots":[{"table":"objects","id":profile}]}}
-        path=self.root/(role+".asterion")
-        receipt=self.lib.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.owners[role],"profile":"K01",
+        path=self.root/(role+"-"+uuid.uuid4().hex+".asterion")
+        receipt=self.lib.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.owners[role],"profile":"K07",
             "signingKeyFile":str(self.key),"trustedKeys":self.trust,"records":native["records"],"chunks":native["chunks"],
-            "exports":exports,"ownedRoots":native["ownedRoots"],"evidenceRoots":list(evidence),"validationReceipts":[]})
+            "exports":exports,"ownedRoots":native["ownedRoots"],"evidenceRoots":evidence_roots,"validationReceipts":[],"budget":self.limits})
         return path,receipt["revision"]
 
     def attach_query(self, receiver, role, source, source_path, revision):
@@ -163,7 +171,9 @@ class ActualCharacterAttachment(unittest.TestCase):
             before=session.request({"method":"nativeQuery","operation":"get","kind":"objects","id":mesh})
             result=session.request(args)["result"]
             after=session.request({"method":"nativeQuery","operation":"get","kind":"objects","id":mesh})
-        self.assertEqual(before,after)
+        # Runtime cache hits legitimately alter resource receipts, not data.
+        self.assertEqual({k:v for k,v in before.items() if k!="budget"},
+                         {k:v for k,v in after.items() if k!="budget"})
         self.assertEqual(before["revision"],rev)
         return result,deepcopy(element)
 

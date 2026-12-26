@@ -332,3 +332,52 @@ changed. The full wider Creator training completed 16 native numerical
 updates and all 254 parameter tensors moved; four checkpoint signatures
 verified. Its separate held-out evaluation and production decoding remain
 in progress.
+
+## Production-sized acquisition and artificial-cap removal (morning continuation)
+
+The independently signed E01 source produced an actual 512×512 RGBA corpus
+architecture proposal containing 861 named parameter records and 121,930,149
+scalar parameter elements, distributed over the five native roles. These are
+an **untrained proposed architecture**, not the earlier small bundled graph
+and not a creative-quality claim. E01 and E02 both successfully prepared
+an exact signed 512×512 RGBA training window from a larger actual synthetic
+PNG; E04 prepared actual GIF pixels and timing. The first large E01 numerical
+invocation stopped at the retained output-write grant; its exact journal
+and proposal reopened under an enlarged synthetic-test host grant. The
+ordinary acquisition opening now separately admits its already authorized
+journal writes and original response allowance. This is not a reduction of
+image size, topology, or samples.
+
+Ordinary Train routes no longer select the legacy sixteen-original research
+lesson. The full-image raster uses checked signed scanline extent and
+64-bit disk addressing rather than a whole-canvas 32-bit pixel count.
+E08's original-space detail apertures avoid the lost-information path
+through a single global thumbnail. Retained normal recognition starts one
+resumable upgrade of older detail coverage during Train, not on Library open.
+E06 and E09 process further actual eligible output batches without requiring
+a new Train click. Rejected numerical candidates remain separate from the
+independently improved learned edition. E09 local signed lesson admission
+uses the actual encoded journal allowance, with larger signed envelopes
+verified independently rather than truncating captured reference content.
+
+The native initializer now retains its exact named SHA counter output by
+reusing its invariant prefix. Convolution source/target coordinate calculations
+avoid inner-loop allocations, preserve stride/padding and accumulation order,
+and retain the same fallback for kernels larger than the local cache.
+Focused exact comparisons passed for 1D, 2D and 3D convolution mappings,
+transpose gather order, and 300,000+ exact initializer float-bit comparisons.
+The large local signed Creator approval and later-eligible output-selection
+regressions passed on the actual Kotlin implementation with host-only Android
+adapters. A native source check on the disk-write grant correction passed.
+
+A broad native engineering pass covered animation correction, exact document
+output, long sound, and inherited portable-package tests. 182 of 188 checks
+passed initially; two independent-reader checks needed the installed JavaScript
+runtime, one E08 module needed the test dependency, and three detached geometry
+fixtures had stale test-only signing/profile/evidence/budget setup. The exact
+independent reader, three E08 decision-arithmetic tests, and three corrected
+rigid-attachment geometry fixtures then passed. The fixture uses independently
+signed mathematical geometry carriers, not falsely complete K01 files. The
+remaining dedicated retained E08 page test requires an actual independently
+qualified model result not available on the host. This evidence does not
+establish full end-to-end phone behavior or final creative quality.

@@ -718,7 +718,7 @@ impl NativeSession{
     }
 
     fn nexus_needed(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Option<Value>)>{let profile=self.corpus_profile(b)?;let mut selected=BTreeSet::new();let mut acquisition_slice=None;
-        if super::artwork_inheritance_pending(state){return Ok((json!({}),None));}
+        if super::artwork_inheritance_pending(state)||self.seed_initialization_pending(state){return Ok((json!({}),None));}
         match state["phase"].as_str(){
             Some("proposal")=>{for row in state["request"]["evidence"].as_array().ok_or("E_TYPE: actual architecture source selections")?{selected.insert((operative::field(row,"corpus")?.to_owned(),row["ordinal"].as_u64().ok_or("E_TYPE: original source ordinal")?));}},
             Some("acquisition")=>{let(_,enrollment)=self.corpus_enrollment(&profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;let proposal=&state["proposal"]["result"]["architectureProposal"];let checked=self.admit_corpus_proposal(configuration,&profile,&enrollment,proposal,b)?;

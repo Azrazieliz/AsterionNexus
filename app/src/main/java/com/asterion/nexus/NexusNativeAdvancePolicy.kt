@@ -38,6 +38,14 @@ internal object NexusNativeAdvancePolicy {
         require(after>=before){"Native acquisition sequence regressed"}
         return after>before
     }
+    fun initializationText(receipt:JSONObject?):String?{
+        val state=receipt?.optJSONObject("seedInitialization")?:return null
+        if(state.optString("schema")!="asterion.native-corpus-seed-prefix/1"||state.optBoolean("complete")||
+            state.optLong("optimizerStep",-1)!=0L)return null
+        val done=state.optLong("initialized",-1);val total=state.optLong("total",-1)
+        if(done !in 0L until total)return null
+        return "Initializing native parameters: $done / $total · saved so far · learning has not started."
+    }
     fun creatorContinues(value:JSONObject):Boolean=
         value.getString("protocol")=="asterion.native-creator/1"&&when{
             value.getBoolean("published")->value.getString("phase") in setOf("registration","memory-enrollment")

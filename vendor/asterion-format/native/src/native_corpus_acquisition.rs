@@ -30,6 +30,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "targetNamespace":state["request"]["namespace"],"progress":state["progress"],"pending":state["pending"],"candidateReady":state["phase"]=="complete",
         "canonicalWrite":false,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
     if let Some(lineage)=state.get("incrementalLineage"){result["incrementalLineage"]=lineage.clone();}
+    if let Some(seed)=state.get("seedInitialization"){result["seedInitialization"]=seed.clone();}
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
 
@@ -1653,7 +1654,7 @@ impl NativeSession{
         if operation=="advance"{
             if status!="active"{return summary(&state,b);}
             let was=operative::field(&state,"phase")?.to_owned();
-            if !artwork_inheritance_pending(&state)&&configuration["corpora"].as_object().is_some_and(|values|values.values().any(|value|value["kind"]=="nexus-snapshot")){
+            if !artwork_inheritance_pending(&state)&&!self.seed_initialization_pending(&state)&&configuration["corpora"].as_object().is_some_and(|values|values.values().any(|value|value["kind"]=="nexus-snapshot")){
                 let active=self.nexus_runtime_configuration(&configuration,&state,b,&cancel)?;
                 self.advance_corpus(&work,&active,&mut state,b,cancel)?;
                 nexus::stage_window_release(&mut state,&was)?;
@@ -1739,6 +1740,88 @@ impl NativeSession{
             state["incrementalLineage"]["verifiedParameters"]!=state["incrementalLineage"]["parameterCount"]{return Err("E_INTEGRITY: prior Artwork numerical bank was not completely verified".into());}
         check_incremental_topology(&prior["proposal"]["result"]["architectureProposal"],&state["proposal"]["result"]["architectureProposal"])?;
         Ok(Some(prior["acquisitionCheckpoint"].take()))
+    }
+    /// New independently owned numerical banks can be initialized over
+    /// signed step-zero prefixes. An interruption loses at most the current
+    /// prefix, never all earlier weights. No optimizer clock, evidence or
+    /// acquisition-performed claim is created by this preparation.
+    pub(super) fn seed_initialization_pending(&self,state:&Value)->bool{
+        if state["phase"]!="acquisition"||state["request"].get("incrementalParent").is_some()||
+            !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"|"E03"|"E04"|"E05")){return false;}
+        if state.get("seedInitialization").is_some(){
+            return state["seedInitialization"]["complete"]!=true;
+        }
+        if !state["acquisitionCheckpoint"].is_null()||self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64()).is_none(){return false;}
+        state["proposal"]["result"]["architectureProposal"]["architecture"]["parameters"].as_object()
+            .is_some_and(|rows|!rows.is_empty()&&rows.values().filter(|row|row["trainable"]!=false)
+                .all(|row|row["initializer"].is_object()&&!row["chunks"].is_array()))
+    }
+    fn prepare_zero_checkpoint(&self,work:&Work,state:&mut Value,checked:&crate::owned_graph::Checked,
+        identity:&Value,counts:&BTreeMap<String,u64>,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
+        use crate::owned_training::initialize_record;
+        let declaration=checked.program["parameters"].as_object().ok_or("E_MODEL: admitted initializer declarations")?;
+        let names:BTreeSet<_>=checked.recipe["trainable"].as_array().ok_or("E_MODEL: admitted seed roster")?.iter()
+            .map(|v|v.as_str().ok_or("E_MODEL: exact seed identity")).collect::<std::result::Result<_,_>>()?;
+        if names.is_empty()||names.len()!=checked.recipe["trainable"].as_array().unwrap().len()||
+            names.iter().any(|name|declaration.get(*name).is_none_or(|d|d["trainable"]==false||d["chunks"].is_array()||!d["initializer"].is_object())){
+            return Err("E_INTEGRITY: only independently initialized owned parameters can enter the seed prefix".into());
+        }
+        let write_grant=self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64()).filter(|n|*n>0&&*n<=work.storage)
+            .ok_or("E_PERMISSION: exact admitted initialization disk grant")?;
+        let program=operative::digest_metered("native-acquisition-program",&checked.program,&mut |n|b.charge(n,0))?;
+        let recipe=operative::digest_metered("native-acquisition-recipe",&checked.recipe,&mut |n|b.charge(n,0))?;
+        let samples=operative::digest_metered("native-acquisition-samples",&json!({"corpus":identity,"stageCounts":counts}),&mut |n|b.charge(n,0))?;
+        let zero_cursors: BTreeMap<_,_>=counts.keys().map(|name|(name.clone(),0u64)).collect();
+        let checkpoint=&state["acquisitionCheckpoint"];
+        let mut next=if checkpoint.is_null(){json!({"schema":"asterion.native-acquisition-checkpoint/1","sourceRevision":self.source.revision(),
+            "program":program,"recipe":recipe,"samples":samples,"step":0,"cursors":zero_cursors,
+            "numericalPolicy":{"reference":"native-f32-edges-f64-adjoints-adamw-v1","acceleration":checked.program.get("accelerationPolicy").or_else(||checked.program["policy"].get("acceleration"))},"parameters":{}})
+        }else{
+            if checkpoint["schema"]!="asterion.native-acquisition-checkpoint/1"||checkpoint["sourceRevision"]!=self.source.revision()||checkpoint["program"]!=program||checkpoint["recipe"]!=recipe||checkpoint["samples"]!=samples||checkpoint["step"]!=0||
+                checkpoint["cursors"]!=json!(zero_cursors)||checkpoint["parameters"].as_object().is_none_or(|rows|rows.keys().any(|name|!names.contains(name.as_str()))||rows.values().any(|row|row["step"]!=0||row["acquisition"]["updates"]!=0)){
+                return Err("E_INTEGRITY: exact signed step-zero initializer prefix".into());
+            }checkpoint.clone()
+        };
+        let cursor=next["parameters"].as_object().ok_or("E_INTEGRITY: seed prefix parameter map")?.len();
+        if names.iter().take(cursor).any(|name|next["parameters"].get(*name).is_none()){
+            return Err("E_INTEGRITY: signed initializer prefix order".into());
+        }
+        if cursor>=names.len(){return Err("E_INTEGRITY: completed seed must enter actual optimization".into());}
+        let storage=acquisition_storage::Storage::open(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),b)?;
+        let metadata=b.limits.memory_bytes/16;let _metadata=self.reserve_external(metadata)?;storage.admit_metadata(metadata)?;
+        let reads=b.nested_read_meter(b.limits.read_bytes.saturating_sub(b.read_bytes)/2);
+        let write=write_grant.min(b.limits.output_bytes.saturating_sub(b.output_bytes));
+        storage.grant(reads.clone(),write)?;
+        let available=self.available_memory()?.min(b.limits.memory_bytes);
+        let mut numeric=crate::owned_inference::Budget::new(available/2,b.limits.work.saturating_sub(b.work));
+        // Work from an actual memory-derived prefix; a single larger tensor
+        // is still streamed, never resized or rejected due to this slice size.
+        let target=available/32;let mut selected=0u64;let mut rows=serde_json::Map::new();
+        let result=(||->Result<()>{
+            for name in names.iter().skip(cursor){
+                let d=&declaration[*name];let shape=crate::owned_inference::integers(&d["shape"])?;
+                let bytes=(crate::owned_inference::extent(&shape)? as u64).checked_mul(20).ok_or("E_LIMIT: streamed seed parameter extent")?;
+                let sum=selected.checked_add(bytes).ok_or("E_LIMIT: streamed initial prefix extent")?;
+                if !rows.is_empty()&&sum>target{break;}
+                let row=numeric.with_live_scope(|budget|initialize_record(name,d,&checked.recipe["seed"],&storage,budget,cancel))?;
+                rows.insert((*name).to_owned(),row);selected=sum;
+            }
+            storage.persist_seed(&json!({"parameters":rows}),&mut numeric,cancel)?;
+            Ok(())
+        })();
+        // Account the attempted work and writes, including an interrupted
+        // prefix. The prior signed checkpoint remains authoritative on error.
+        b.record_observed(numeric.work,reads.used(),true)?;
+        b.output_bytes=b.output_bytes.checked_add(storage.written()).filter(|n|*n<=b.limits.output_bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: actual initializer disk writes")?;
+        result?;
+        for (name,row)in rows{next["parameters"][name]=row;}
+        let initialized=next["parameters"].as_object().unwrap().len();
+        let complete=initialized==names.len();
+        state["acquisitionCheckpoint"]=next;
+        state["seedInitialization"]=json!({"schema":"asterion.native-corpus-seed-prefix/1","initialized":initialized,"total":names.len(),"complete":complete,"optimizerStep":0});
+        state["pending"]=if complete{Value::Null}else{json!("Initializing native parameter bank; verified prefixes retained")};
+        Ok(())
     }
     fn advance_corpus(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()>{
         if artwork_inheritance_pending(state){return self.prepare_artwork_inheritance(work,configuration,state,b);}
@@ -1868,11 +1951,6 @@ impl NativeSession{
             }
             "acquisition"=>{
                 let resource_start=scheduling::counters(b);
-                let history_cap=b.limits.memory_bytes/2;
-                let history=if configuration.get("acquisitionRollbackGenerations").is_some(){
-                    b.with_memory_cap(history_cap,|b|work.verify_acquisition_history(state,configuration,&self.trust,b))?
-                }else{None};
-                let history_memory=if history.is_some(){Some(self.reserve_external(history_cap/8)?)}else{None};
                 let(operation,enrollment)=self.corpus_enrollment(&profile,operative::field(request,"acquisitionOperation")?,b)?;
                 let architecture_operation=operative::field(request,"architectureOperation")?;
                 if enrollment["architectureProviders"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|name|name==architecture_operation)){
@@ -1886,6 +1964,14 @@ impl NativeSession{
                     let name=operative::field(stage,"name")?;counts.insert(name.to_owned(),banks[corpus]["count"].as_u64().ok_or("E_TYPE: actual corpus stage extent")?);stage_corpora.insert(name.to_owned(),corpus.to_owned());
                 }
                 let identity=json!({"schema":"asterion.immutable-acquisition-corpus/1","preparationOwner":{"namespace":self.source.namespace(),"revision":self.source.revision()},"corpora":banks});
+                if self.seed_initialization_pending(state){
+                    return self.prepare_zero_checkpoint(work,state,&checked,&identity,&counts,b,&cancel);
+                }
+                let history_cap=b.limits.memory_bytes/2;
+                let history=if configuration.get("acquisitionRollbackGenerations").is_some(){
+                    b.with_memory_cap(history_cap,|b|work.verify_acquisition_history(state,configuration,&self.trust,b))?
+                }else{None};
+                let history_memory=if history.is_some(){Some(self.reserve_external(history_cap/8)?)}else{None};
                 let checkpoint=&state["acquisitionCheckpoint"];
                 let warm=self.artwork_warm(configuration,state,b)?;
                 let _warm_residency=warm.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;

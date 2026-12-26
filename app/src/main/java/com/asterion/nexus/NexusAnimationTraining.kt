@@ -49,6 +49,8 @@ internal object NexusAnimationTraining {
         if(available.prepared.size==1&&available.choices.isEmpty()&&active.isEmpty()&&available.saved.isEmpty()){
             NexusLibraryPreparedTraining.dispatch(c,available.prepared.single(),signal);return Status("Actual native Animation training queued")
         }
+        active.firstNotNullOfOrNull{run->NexusNativeAdvancePolicy.initializationText(NexusNativeAcquisitionJobs.read(c,run.id)?.optJSONObject("receipt"))}
+            ?.let{return Status(it,pending=true)}
         if(active.isNotEmpty()||available.prepared.isNotEmpty()||available.choices.isNotEmpty()||available.saved.isNotEmpty())return Status("Reopen the retained Animation training run",choice=true)
         available.preparation?.let{NexusLibraryNativeTraining.prepare(c,it);return Status("Preparing the retained Library catalogue",pending=true)}
         val prior=NexusNativePreparation.records(c).firstOrNull{row->row.optBoolean("animationOriginalPreparation")&&!row.has("artworkPartitionRole")&&

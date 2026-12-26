@@ -134,7 +134,8 @@ internal object NexusSelfTraining {
         if(existing.optString("state")=="paused"){NexusNativeAcquisitionJobs.resume(c,nativeId);record(c,row,"learning","Resuming exact native candidate",s);return true}
         if(existing.optString("state") in setOf("blocked","cancelled","failed"))error(existing.optString("error","Geometry acquisition interrupted"))
         if(existing.optString("state")!="boundary"||existing.optJSONObject("receipt")?.optString("phase")!="complete"){
-            record(c,row,"learning","Native Geometry optimizer: "+existing.optJSONObject("receipt")?.optString("phase").orEmpty().ifBlank{existing.optString("state")},s);return true
+            record(c,row,"learning",NexusNativeAdvancePolicy.initializationText(existing.optJSONObject("receipt"))?:
+                ("Native Geometry optimizer: "+existing.optJSONObject("receipt")?.optString("phase").orEmpty().ifBlank{existing.optString("state")}),s);return true
         }
         NexusGeometryHeldoutTrial.enqueue(c,nativeId)
         val test=NexusGeometryHeldoutTrial.status(c,nativeId)
