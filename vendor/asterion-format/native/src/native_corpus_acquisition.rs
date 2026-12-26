@@ -1042,35 +1042,101 @@ impl NativeSession{
             }
             &visited
         }else{original_preparations};
-        let cache_key=if let Some(cache)=cache.as_deref().filter(|cache|cache.maximum_entry()>=1024&&
+        // Selection expressions read the same actual source records on
+        // every role. Keep one bounded owning context, not a deep copy per
+        // preparation operation or cache hit.
+        let original_context=Value::Object(originals.clone());
+        let (cache_key,portable_key)=if let Some(cache)=cache.as_deref().filter(|cache|cache.maximum_entry()>=1024&&
             row["memoryRights"]["remember"]!=false&&sources.values().all(|source|source["memoryRights"]["remember"]!=false)){
             let mut signature=json!({"producer":self.source.namespace(),"revision":self.source.revision(),"corpus":corpus,
                 "ordinal":ordinal,"index":result["indexDigest"],"sample":result["sampleDigest"],"purpose":purpose,
                 "rights":row["rightsReceipt"],"sources":handles.iter().map(|(name,handle)|(name,prepared_cache::resource_pin(handle))).collect::<BTreeMap<_,_>>(),
                 "preparations":preparations});
             if compact_numerical{signature["preparedRepresentation"]=json!("f32le-hex/1");}
-            Some(cache.key(&signature,b)?)
-        }else{None};
+            // The local key binds the current work/corpus. The reusable
+            // key omits changing corpus ordinals and transient handles only
+            // after binding exact actual original content and selections.
+            let mut original_digests=BTreeMap::new();let mut media_recipes=Vec::new();
+            for (name,original) in &originals{
+                b.branch()?;if sources[name]["kind"]!="original-media"{continue;}
+                // The exact original's SHA and MIME describe the decoder
+                // input. Chunk identities are retained too; provider/session
+                // addresses must not determine reusable content identity.
+                let content=json!({"sha256":original["sha256"],"size":original["size"],"mime":original["mime"],"chunks":original["chunks"]});
+                original_digests.insert(name,operative::digest_metered("actual-prepared-original-content/1",&content,&mut |n|b.charge(n,0))?);
+            }
+            for recipe in preparations{
+                b.branch()?;let name=operative::field(recipe,"source")?;
+                if sources[name]["kind"]=="original-media"{
+                    media_recipes.push(json!({"source":name,"operation":recipe["operation"],"fields":recipe["fields"],
+                        "selection":select(&recipe["selection"],&original_context,b,0)?}));
+                }
+            }
+            let portable=if media_recipes.is_empty(){None}else{Some(prepared_cache::portable_key(&json!({"producer":self.source.namespace(),"revision":self.source.revision(),
+                "purpose":purpose,"actualOriginals":original_digests,"preparations":media_recipes,"compactNumerical":compact_numerical}),b)?)};
+            (Some(cache.key(&signature,b)?),portable)
+        }else{(None,None)};
         let cached=match (cache_key.as_deref(),cache.as_deref_mut()){
-            (Some(key),Some(bank))=>bank.load(key,self,b)?,
+            (Some(key),Some(bank))=>bank.load(key,portable_key.as_deref(),self,b)?,
             _=>None,
         };
         let mut fields=serde_json::Map::new();let mut receipts=Vec::new();let mut used=BTreeSet::new();let mut bytes=0u64;let mut field_retention=Vec::new();
-        if let Some((mut cached,resident))=cached{
+        if let Some((mut cached,resident,historical_media))=cached{
             // A historical projection is not a source lease. Reestablish
             // live export retention on each exact consumed source and
             // reconstruct receipts with *current* transient handles.
             field_retention.push(resident);
-            receipts=std::mem::take(cached["preparation"].as_array_mut().filter(|rows|rows.len()==preparations.len())
+            let mut prior_receipts=std::mem::take(cached["preparation"].as_array_mut().filter(|rows|historical_media||rows.len()==preparations.len())
                 .ok_or("E_INTEGRITY: retained preparation incidence")?);
             fields=std::mem::take(cached["fields"].as_object_mut().filter(|rows|!rows.is_empty())
                 .ok_or("E_INTEGRITY: retained prepared fields")?);
-            for (record,preparation) in receipts.iter_mut().zip(preparations){
+            if historical_media{
+                let mut selected=BTreeSet::new();
+                for preparation in preparations{
+                    let source=operative::field(preparation,"source")?;
+                    if sources[source]["kind"]=="original-media"{
+                        for field in preparation["fields"].as_object().ok_or("E_TYPE: portable media fields")?.keys(){selected.insert(field.clone());}
+                    }
+                }
+                fields.retain(|name,_|selected.contains(name));
+                if selected.iter().any(|name|!fields.contains_key(name)){return Err("E_INTEGRITY: portable media field roster".into());}
+            }
+            for (index,preparation) in preparations.iter().enumerate(){
                 b.branch()?;
                 let source=operative::field(preparation,"source")?;let operation=operative::field(preparation,"operation")?;
                 let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual raw preparation export")?;
                 let enrolled=prepared.get(operation).ok_or("E_PERMISSION: retained preparation is outside current owned enrollment")?;
-                if enrolled["mechanism"]!=export.object.to_string()||record["operation"]!=operation||
+                if enrolled["mechanism"]!=export.object.to_string(){return Err("E_INTEGRITY: current preparation export changed".into());}
+                if historical_media&&sources[source]["kind"]=="native-record"{
+                    // The current metadata/query receipt belongs to this
+                    // exact new signed corpus. Re-evaluate only this cheap
+                    // operation; do not reuse previous ratings, tags or
+                    // provider snapshot claims along with cached pixels.
+                    let handle=handles.get(source).ok_or("E_PERMISSION: current native record scope")?;
+                    let selection=select(&preparation["selection"],&original_context,b,0)?;
+                    require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+                    let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),
+                        "inputs":{"resource":handle,"selection":selection,"revision":self.source.revision()}}),b,cancel.clone())?;
+                    require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+                    self.check_output_retention(&output["dependencies"],"export",cancel)?;
+                    if enrolled["modality"]!="native-record"||output["result"]["canonicalWrite"]!=false||output["result"]["empiricalTruthNotInvented"]!=true||
+                        output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["source"]["resource"]!=*handle||
+                        output["result"]["fields"]["native"]!=originals[source]||output["receipt"].is_null(){
+                        return Err("E_INTEGRITY: current native metadata preparation is not the selected record".into());
+                    }
+                    let extent=crate::native_program::value_bytes(&output,b.limits.memory_bytes,0)?;let _output=self.reserve_external(extent)?;
+                    for (field,pointer) in preparation["fields"].as_object().ok_or("E_TYPE: current metadata field bindings")?{
+                        let value=output["result"]["fields"].pointer(pointer.as_str().ok_or("E_TYPE: current metadata pointer")?).ok_or("E_EVIDENCE: current metadata field")?;
+                        let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+                        field_retention.push(self.reserve_external(extent.checked_add(1024).ok_or("E_LIMIT: current prepared metadata")?)?);
+                        fields.insert(field.clone(),value.clone());
+                    }
+                    used.insert(source.to_owned());receipts.push(json!({"operation":operation,"source":source,"sourceObservation":output["result"]["source"],
+                        "execution":operative::digest("native-acquisition-preparation-execution",&output["receipt"])?,"fields":preparation["fields"]}));continue;
+                }
+                let record=if historical_media{prior_receipts.iter_mut().find(|row|row["operation"]==operation&&row["source"]==source&&row["fields"]==preparation["fields"])}
+                    else{prior_receipts.get_mut(index)}.ok_or("E_INTEGRITY: missing retained prepared medium")?;
+                if record["operation"]!=operation||
                     record["source"]!=source||record["fields"]!=preparation["fields"]{
                     return Err("E_INTEGRITY: retained projection no longer obeys its exact signed preparation".into());
                 }
@@ -1093,7 +1159,16 @@ impl NativeSession{
                     if !actual{return Err("E_STALE: exact original changed while refreshing cached preparation authority".into());}
                 }
                 let observed=record["sourceObservation"].as_object_mut().ok_or("E_INTEGRITY: retained preparation source observation")?;
+                if sources[source]["kind"]=="original-media"{
+                    let original=&originals[source];
+                    let selection=select(&preparation["selection"],&original_context,b,0)?;
+                    for (field,expected) in [("sha256",&original["sha256"]),("bytes",&original["size"]),("mime",&original["mime"]),
+                        ("selection",&selection),("modality",&enrolled["modality"])]{
+                        if observed.get(field)!=Some(expected){return Err("E_INTEGRITY: retained prepared original/selection changed".into());}
+                    }
+                }
                 observed.insert("resource".into(),handle.clone());
+                receipts.push(std::mem::take(record));
             }
         }else{
             let mut transferable=cache_key.is_some();
@@ -1103,7 +1178,7 @@ impl NativeSession{
                 if enrolled["mechanism"]!=export.object.to_string(){return Err("E_INTEGRITY: source preparation enrollment differs from actual signed export".into());}
                 let source=operative::field(preparation,"source")?;let handle=handles.get(source).ok_or("E_PERMISSION: preparation source outside actual paired evidence")?;used.insert(source.to_owned());
                 if (enrolled["modality"]=="native-record")!=(sources[source]["kind"]=="native-record"){return Err("E_TYPE: native labels and original media need their actual source preparation path".into());}
-                let selection=select(&preparation["selection"],&Value::Object(originals.clone()),b,0)?;
+                let selection=select(&preparation["selection"],&original_context,b,0)?;
                 let request=json!({"operation":operation,"revision":self.source.revision(),"inputs":{"resource":handle,"selection":selection,"revision":self.source.revision()}});
                 require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
                 let output=self.invoke_metered(&request,b,cancel.clone())?;
@@ -1156,15 +1231,35 @@ impl NativeSession{
                         sum.checked_add(crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?)
                             .ok_or_else(||"E_LIMIT: retained preparation receipts".into())
                     })?;
-                    if bytes.checked_add(held).is_some_and(|extent|extent<=bank.maximum_entry()){
-                        let _cache_scope=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: prepared receipt copy")?)?;
-                        let mut stripped=receipts.clone();let mut allowed=true;
-                        for row in &mut stripped{
-                            row["sourceObservation"].as_object_mut().ok_or("E_INTEGRITY: native preparation source observation")?.remove("resource");
-                            allowed&=prepared_cache::transferable(row,b,0)?;
+                    let _cache_scope=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: prepared receipt copy")?)?;
+                    let mut stripped=receipts.clone();let mut allowed=true;
+                    for row in &mut stripped{
+                        row["sourceObservation"].as_object_mut().ok_or("E_INTEGRITY: native preparation source observation")?.remove("resource");
+                        allowed&=prepared_cache::transferable(row,b,0)?;
+                    }
+                    for value in fields.values(){allowed&=prepared_cache::transferable(value,b,0)?;}
+                    if allowed&&bytes.checked_add(held).is_some_and(|extent|extent<=bank.maximum_entry()){
+                        bank.save(key,portable_key.as_deref(),&mut fields,&mut stripped,self,b)?;
+                    }else if let Some(portable)=portable_key.as_deref(){
+                        // Provider metadata may contain volatile addresses
+                        // or the complete sample may not fit. Retain only
+                        // actual transferable original-derived media fields.
+                        // Move large tensors rather than clone them.
+                        let mut media_receipts=Vec::new();let mut media_names=BTreeSet::new();let mut media_allowed=true;
+                        for record in stripped{
+                            let source=operative::field(&record,"source")?;
+                            if sources[source]["kind"]!="original-media"{continue;}
+                            media_allowed&=prepared_cache::transferable(&record,b,0)?;
+                            for name in record["fields"].as_object().ok_or("E_TYPE: retained media field roster")?.keys(){media_names.insert(name.clone());}
+                            media_receipts.push(record);
                         }
-                        for value in fields.values(){allowed&=prepared_cache::transferable(value,b,0)?;}
-                        if allowed{bank.save(key,&mut fields,&mut stripped,self,b)?;}
+                        for name in &media_names{media_allowed&=prepared_cache::transferable(fields.get(name).ok_or("E_INTEGRITY: prepared media field absent")?,b,0)?;}
+                        if media_allowed&&!media_names.is_empty(){
+                            let mut media_fields=serde_json::Map::new();
+                            for name in media_names{let value=fields.remove(&name).ok_or("E_INTEGRITY: prepared media transfer")?;media_fields.insert(name,value);}
+                            let saved=bank.save(portable,Some(portable),&mut media_fields,&mut media_receipts,self,b);
+                            fields.extend(media_fields);saved?;
+                        }
                     }
                 }
             }
@@ -1701,7 +1796,13 @@ impl NativeSession{
         let count=rows.len() as u64;
         if state.get("incrementalLineage").is_none(){state["incrementalLineage"]=json!({"schema":"asterion.e01-incremental-acquisition/1","parentJob":prior["id"],
             "parentRequestDigest":prior["requestDigest"],"parentCheckpoint":digest,"parentSteps":checkpoint["step"],"parentSamples":checkpoint["samples"],
-            "parameterCount":count,"verifiedParameters":0,"prepared":false,"optimizerMomentsPreserved":true});}
+            "parameterCount":count,"verifiedParameters":0,"prepared":false,"optimizerMomentsPreserved":true});
+            let maximum=configuration["maximumStateBytes"].as_u64().unwrap_or(0);
+            let held=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
+            if let Some(inherited)=prepared_cache::parent_index(&prior,maximum.saturating_sub(held).min(maximum/8),b)?{
+                state["preparedObservationParent"]=inherited;
+            }
+        }
         let lineage=&state["incrementalLineage"];
         if lineage["parentCheckpoint"]!=digest||lineage["parentJob"]!=prior["id"]||lineage["parameterCount"]!=count{return Err("E_STALE: previous Artwork checkpoint changed".into());}
         let mut cursor=lineage["verifiedParameters"].as_u64().filter(|n|*n<=count).ok_or("E_INTEGRITY: inherited Artwork transfer cursor")?;

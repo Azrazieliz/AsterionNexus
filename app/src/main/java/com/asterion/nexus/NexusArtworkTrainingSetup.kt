@@ -279,8 +279,13 @@ internal object NexusArtworkTrainingSetup {
             .put("allowUnlabeled",true).put("selfSupervision",JSONObject().put("schema","asterion.$code-same-original-interventions/1").put("regions",true).put("contours",profile=="E01"))
             .put("steps",steps).put("numericalSeed",seed).put("stepsPerCheckpoint",1).put("learningRate",rate).put("weightDecay",decay)
             .put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
+        // The native preparation already combines this signed seed with
+        // the actual original SHA. Keep the first view stable across
+        // incremental jobs for exact reuse; later corpus epochs deliberately
+        // choose other views. Numerical initialization retains the job seed.
+        val visitSeed=p.digest(JSONObject().put("schema","nexus.original-study-view/1").put("profile",profile).put("sourceRevision",revision)).take(15).toLong(16)
         val original=JSONObject().put("operation",s.preparation).put("source","original")
-            .put("selection",JSONObject().put("window",0).put("artworkScale","mixed").put("artworkVisitSeed",seed).put("artworkVisitSchedule","per-corpus-epoch").put("textureScale",2))
+            .put("selection",JSONObject().put("window",0).put("artworkScale","mixed").put("artworkVisitSeed",visitSeed).put("artworkVisitSchedule","per-corpus-epoch").put("textureScale",2))
             .put("fields",JSONObject().put("media","/media").put("media_extent_valid","/valid").put("texture_source","/textureSource").put("texture_residual","/textureResidual").put("texture_valid","/textureValid"))
         val meta=JSONObject().put("operation",s.metadata).put("source","metadata").put("selection",JSONObject()).put("fields",JSONObject().put("artwork_metadata","/native"))
         val declaration=JSONObject().put("kind","nexus-snapshot").put("rightsReceipt",receipt).put("purposes",JSONArray().put("train_owned_candidate"))

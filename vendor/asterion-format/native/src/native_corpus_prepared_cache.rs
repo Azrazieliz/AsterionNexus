@@ -74,6 +74,10 @@ fn account_stage(footprint:WorkFootprint,old:Option<u64>,length:u64,limit:u64)->
 
 pub(super) struct Cache<'a>{
     work:&'a Work,scope:String,slots:usize,limit:u64,capacity:u64,clock:u64,entries:serde_json::Map<String,Value>,
+    // An exact completed predecessor grants no new source rights. Its
+    // signed cache index can only avoid repeating a verified transformation
+    // when the current source, operation, selection and live rights agree.
+    parent:Option<Work>,parent_entries:BTreeMap<String,(String,Value)>,
     // Only during the sequential preparation loop under Work's exclusive
     // lock. Never signed, reused at reopen, or used to authorize source data.
     footprint:Option<WorkFootprint>,
@@ -114,7 +118,29 @@ impl<'a> Cache<'a>{
             "job":state["id"],"scope":state["scope"],"baseline":state["baseline"],"requestDigest":state["requestDigest"]
         }))?;
         let clock=entries.values().filter_map(|row|row["lastUse"].as_u64()).max().unwrap_or(0);
-        Ok(Self{work,scope,slots,limit,capacity,clock,entries,footprint:None})
+        let mut parent_entries=BTreeMap::new();let mut parent=None;
+        let inherited=&state["preparedObservationParent"];
+        if !inherited.is_null()&&limit>=1024{
+            if inherited["schema"]!="asterion.prepared-observation-parent/1"||inherited["job"]!=state["incrementalLineage"]["parentJob"]||
+                inherited["requestDigest"]!=state["incrementalLineage"]["parentRequestDigest"]{
+                return Err("E_INTEGRITY: exact inherited preparation index".into());
+            }
+            // A missing/disposed cache never prevents the original route.
+            if let Ok(locked)=Work::open(configuration,operative::field(inherited,"job")?,false){
+                let rows=inherited["slots"].as_object().ok_or("E_INTEGRITY: inherited preparation slots")?;
+                for (slot,row) in rows{
+                    b.branch()?;let portable=operative::field(row,"portableKey")?;
+                    if Digest::from_str(portable).is_err()||Digest::from_str(operative::field(row,"key")?).is_err()||
+                        Digest::from_str(operative::field(row,"sha256")?).is_err()||row["bytes"].as_u64().is_none_or(|n|n==0)||
+                        slot.is_empty()||slot.len()>16||!slot.bytes().all(|n|n.is_ascii_digit()){
+                        return Err("E_INTEGRITY: inherited preparation slot identity".into());
+                    }
+                    parent_entries.insert(portable.to_owned(),(slot.clone(),row.clone()));
+                }
+                parent=Some(locked);
+            }
+        }
+        Ok(Self{work,scope,slots,limit,capacity,clock,entries,parent,parent_entries,footprint:None})
     }
     pub(super) fn index(self)->Value{if self.entries.is_empty(){Value::Null}else{json!({"schema":CACHE_SCHEMA,"slots":self.entries})}}
     pub(super) fn key(&self,source:&Value,b:&mut Budget<'_>)->Result<String>{
@@ -125,12 +151,34 @@ impl<'a> Cache<'a>{
             "numericCompiler":option_env!("ASTERION_NUMERIC_RUST_BUILD"),"numericFlags":option_env!("ASTERION_NUMERIC_RUST_FLAGS")}))
     }
     pub(super) fn maximum_entry(&self)->u64{self.limit.saturating_mul(3)}
-    pub(super) fn load(&mut self,key:&str,session:&NativeSession,b:&mut Budget<'_>)->Result<Option<(Value,memory::Reservation)>>{
+    pub(super) fn load(&mut self,key:&str,portable:Option<&str>,session:&NativeSession,b:&mut Budget<'_>)->Result<Option<(Value,memory::Reservation,bool)>>{
         let name=slot(key,self.slots)?;
-        let Some(row)=self.entries.get(&name).filter(|r|r["key"]==key)else{return Ok(None);};
+        if let Some(row)=self.entries.get(&name).filter(|r|r["key"]==key){
+            if let Some(result)=self.load_entry(&self.work.root,&name,key,row,session,b)?{
+                self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: preparation cache recency")?;
+                self.entries.get_mut(&name).ok_or("E_INTEGRITY: current preparation slot")?["lastUse"]=json!(self.clock);
+                return Ok(Some((result.0,result.1,false)));
+            }
+        }
+        // A media-only projection can be useful even when current metadata
+        // is not transferable (for example provider snapshot identities).
+        if let Some(portable)=portable{
+            let portable_slot=slot(portable,self.slots)?;
+            if let Some(row)=self.entries.get(&portable_slot).filter(|r|r["key"]==portable){
+                if let Some(result)=self.load_entry(&self.work.root,&portable_slot,portable,row,session,b)?{
+                    self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: media preparation cache recency")?;
+                    self.entries.get_mut(&portable_slot).ok_or("E_INTEGRITY: current media preparation slot")?["lastUse"]=json!(self.clock);
+                    return Ok(Some((result.0,result.1,true)));
+                }
+            }
+        }
+        let Some((parent,(slot,row)))=self.parent.as_ref().zip(portable.and_then(|key|self.parent_entries.get(key)))else{return Ok(None)};
+        Ok(self.load_entry(&parent.root,slot,operative::field(row,"key")?,row,session,b)?.map(|(value,resident)|(value,resident,true)))
+    }
+    fn load_entry(&self,root:&Path,name:&str,key:&str,row:&Value,session:&NativeSession,b:&mut Budget<'_>)->Result<Option<(Value,memory::Reservation)>>{
         let size=row["bytes"].as_u64().ok_or("E_INTEGRITY: exact signed prepared observation extent")?;
         if size>self.limit||size>b.limits.read_bytes.saturating_sub(b.read_bytes){return Ok(None);}
-        let path=self.work.root.join(format!("prepared-observation-{name}.json"));
+        let path=root.join(format!("prepared-observation-{name}.json"));
         let metadata=match std::fs::symlink_metadata(&path){
             Ok(m)=>m,
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
@@ -160,11 +208,9 @@ impl<'a> Cache<'a>{
         let parsed:Value=serde_json::from_slice(&bytes)?;
         resident.shrink(crate::native_program::value_bytes(&parsed,b.limits.memory_bytes,0)?)?;
         if parsed["schema"]!=CACHE_SCHEMA||parsed["key"]!=key{return Err("E_INTEGRITY: committed preparation payload scope".into());}
-        self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: preparation cache recency")?;
-        self.entries.get_mut(&name).ok_or("E_INTEGRITY: current preparation slot")?["lastUse"]=json!(self.clock);
         Ok(Some((parsed,resident)))
     }
-    pub(super) fn save(&mut self,key:&str,fields:&mut serde_json::Map<String,Value>,receipts:&mut Vec<Value>,session:&NativeSession,b:&mut Budget<'_>)->Result<()>{
+    pub(super) fn save(&mut self,key:&str,portable:Option<&str>,fields:&mut serde_json::Map<String,Value>,receipts:&mut Vec<Value>,session:&NativeSession,b:&mut Budget<'_>)->Result<()>{
         if self.limit<1024{return Ok(());}
         let name=slot(key,self.slots)?;
         let mut size=1024u64;
@@ -237,7 +283,9 @@ impl<'a> Cache<'a>{
             let digest=result?;
             self.footprint=Some(committed);
             self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: preparation cache recency")?;
-            self.entries.insert(name,json!({"key":key,"bytes":length,"sha256":digest,"lastUse":self.clock}));
+            let mut slot=json!({"key":key,"bytes":length,"sha256":digest,"lastUse":self.clock});
+            if let Some(portable)=portable{slot["portableKey"]=json!(portable);}
+            self.entries.insert(name,slot);
             Ok(())
         })
     }
@@ -248,6 +296,32 @@ fn slot(key:&str,slots:usize)->Result<String>{
     Ok(format!("{:04}",usize::try_from(prefix)?%slots))
 }
 
+/// A reusable projection has exactly the same signed preparation producer,
+/// callable selections, source bytes/native records and numeric runtime.
+/// The caller still rechecks the current original and export-retention
+/// capability; a prior lease or corpus ordinal is never a cache authority.
+pub(super) fn portable_key(signature:&Value,b:&mut Budget<'_>)->Result<String>{
+    let extent=crate::native_program::value_bytes(signature,b.limits.memory_bytes,0)?;
+    b.charge(extent.checked_mul(4).ok_or("E_LIMIT: portable preparation signature")?,0)?;
+    operative::digest("native-portable-preparation-input/1",&json!({"input":signature,
+        "runtime":[env!("CARGO_PKG_VERSION"),std::env::consts::ARCH,std::env::consts::OS],
+        "numericCompiler":option_env!("ASTERION_NUMERIC_RUST_BUILD"),"numericFlags":option_env!("ASTERION_NUMERIC_RUST_FLAGS")}))
+}
+/// Copy only the previous verified signed metadata; bytes stay within the
+/// previous Work in their unchanged immutable snapshot. The current state
+/// signs this roster during its ordinary inheritance checkpoint.
+pub(super) fn parent_index(prior:&Value,maximum:u64,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let Some(rows)=prior["preparedObservationCache"]["slots"].as_object()else{return Ok(None)};
+    let mut retained=serde_json::Map::new();let mut size=0u64;
+    for (name,row)in rows{
+        b.branch()?;if row["portableKey"].as_str().is_none_or(|id|Digest::from_str(id).is_err()){continue;}
+        size=size.checked_add(crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: inherited prepared roster")?;
+        if size>maximum||size>b.limits.memory_bytes/16||size>b.limits.output_bytes.saturating_sub(b.output_bytes)/8{break;}
+        retained.insert(name.clone(),row.clone());
+    }
+    Ok((!retained.is_empty()).then(||json!({"schema":"asterion.prepared-observation-parent/1","job":prior["id"],
+        "requestDigest":prior["requestDigest"],"slots":retained})))
+}
 pub(super) fn resource_pin(handle:&Value)->Value{
     json!({"namespace":handle["namespace"],"revision":handle["revision"],"object":handle["object"],"selector":handle["selector"]})
 }
