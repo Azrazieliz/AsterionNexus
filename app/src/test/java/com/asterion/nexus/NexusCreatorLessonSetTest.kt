@@ -20,6 +20,14 @@ class NexusCreatorLessonSetTest {
         }
     }
 
+    @Test fun aLargerSignedObservationCanBeBiggerThanItsSheet(){
+        val pages=NexusCreatorIntake.media.indices.map{NexusCreatorIntake.bytes(it,NexusCreatorIntake.Graph.DETAIL).toLong()}
+        for(i in 0..3){
+            val selection=pages.reversed().toMutableList().apply{add(i,32768L)}
+            assertEquals(i,NexusCreatorLessonSet.sheetIndex(selection))
+        }
+    }
+
     @Test fun standalonePublicKeyAndFingerprintAreInterchangeableNotAnEnvelopeOrPrivateKey() {
         val pair = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))

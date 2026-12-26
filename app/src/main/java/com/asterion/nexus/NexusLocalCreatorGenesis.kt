@@ -38,7 +38,10 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
         // not modify its teaching permission or feed it to acquisition.
         require(population.getBoolean("heldOut"))
         val recipe=NexusCreatorPersonalLesson.Recipe.read(population.getJSONObject("recipe"))
-        val evidence=fixture(population.getString("id"),true)
+        require(graph.side==approval.graph.side&&graph.audioSamples==approval.graph.audioSamples){
+            "A different observation topology requires its own independent retained holdout."
+        }
+        val evidence=fixture(population.getString("id"),true,graph)
         val owner=population.getString("owner")
         val operator=NexusExecutableKeys.retainedOperator().encoded
         require(hash(operator)==owner)
@@ -72,36 +75,44 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
             frame.forEach{putInt(it)}
         }.array()
         private data class Fixture(val frames:List<IntArray>,val audio:ByteArray,val points:List<NexusCreatorPersonalLesson.Point>,val cycles:Int,val amplitude:Double)
-        private fun fixture(seed:String,sealed:Boolean):Fixture{
+        private fun fixture(seed:String,sealed:Boolean,graph:NexusCreatorIntake.Graph):Fixture{
             val number=p.digest(seed+if(sealed)"/sealed" else "/construction")
-            val y=number.take(2).toInt(16)%6+1
-            val start=number.substring(2,4).toInt(16)%3
+            val side=graph.side;val marker=if(side==8)1 else 5
+            // Preserve the exact old eight-pixel exercises for old signed
+            // journals. Fresh detail acquisition uses the actual larger
+            // native spatial/acoustic windows and more observed pixels.
+            val y=if(side==8)number.take(2).toInt(16)%6+1
+                else number.take(2).toInt(16)%(side-marker-1)+1
+            val start=if(side==8)number.substring(2,4).toInt(16)%3
+                else number.substring(2,4).toInt(16)%(side-marker-3)
             val color=0xff000000.toInt() or (number.substring(4,10).toInt(16) and 0xffffff) or 0x404040
             val bg=0xff000000.toInt()
-            val points=(0 until 4).map{i->NexusCreatorPersonalLesson.Point(if(sealed)7-start-i else start+i,y)}
-            val frames=points.map{mark->IntArray(64){i->if(i==mark.y*8+mark.x)color else bg}}
+            val points=(0 until 4).map{i->NexusCreatorPersonalLesson.Point(if(sealed)side-marker-start-i else start+i,y)}
+            val frames=points.map{mark->IntArray(side*side){i->
+                if(i%side in mark.x until mark.x+marker&&i/side in mark.y until mark.y+marker)color else bg}}
             val cycles=number.substring(10,12).toInt(16)%5+2
             val amplitude=0.15+number.substring(12,14).toInt(16)/1024.0
             val phase=number.substring(14,16).toInt(16)/256.0*2*PI
-            val audio=ByteBuffer.allocate(NexusCreatorIntake.bytes(1)).order(ByteOrder.LITTLE_ENDIAN).apply{
-                for(channel in 0..1)for(i in 0 until 256)putFloat((amplitude*sin(2*PI*cycles*i/256.0+phase)).toFloat())
+            val audio=ByteBuffer.allocate(NexusCreatorIntake.bytes(1,graph)).order(ByteOrder.LITTLE_ENDIAN).apply{
+                for(channel in 0..1)for(i in 0 until graph.audioSamples)putFloat((amplitude*sin(2*PI*cycles*i/graph.audioSamples.toDouble()+phase)).toFloat())
             }.array()
             return Fixture(frames,audio,points,cycles,amplitude)
         }
         fun freeze(id:String,at:Long,maximum:Long,signal:CancellationSignal,heldOut:Boolean=false,fullPair:JSONObject?=null,
                    graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY,measureEnvelope:Boolean=false):JSONObject{
             signal.throwIfCanceled();require(p.uuid.matches(id));NexusCreatorSpans.range(maximum)
-            val actual=fixture(id,heldOut);val held=fixture(id,!heldOut)
+            val actual=fixture(id,heldOut,graph);val held=fixture(id,!heldOut,graph)
             val roots=actual.frames.map{hash(imageBytes(it))}+hash(actual.audio)
-            val reserved=hash(lesson.planes(held.frames))
+            val reserved=hash(lesson.planes(held.frames,graph.side))
             require(reserved !in roots&&roots.distinct().size==5)
             val mark="dot-"+p.digest(id).take(6);val direction=if(heldOut)"left" else "right"
             val first=actual.points.first()
-            val color=String.format(java.util.Locale.ROOT,"%06x",actual.frames.first()[first.y*8+first.x] and 0xffffff)
+            val color=String.format(java.util.Locale.ROOT,"%06x",actual.frames.first()[first.y*graph.side+first.x] and 0xffffff)
             val recipe=NexusCreatorPersonalLesson.Recipe(roots.map{p.digest("local-analytic:$id:$it")},roots,reserved,
-                8,8,actual.points,8,0,8000,NexusCreatorPersonalLesson.Basis.START,mark,
-                "Track $mark from the first frame","One #$color dot at (${first.x},${first.y}) on black",
-                "Stereo tone, ${actual.cycles} cycles in 256 samples, amplitude ${actual.amplitude}",
+                graph.side,graph.side,actual.points,8,0,8000,NexusCreatorPersonalLesson.Basis.START,mark,
+                "Track $mark from the first frame",if(graph.side==8)"One #$color dot at (${first.x},${first.y}) on black"
+                    else "One #$color 5x5 marker at (${first.x},${first.y}) on black",
+                "Stereo tone, ${actual.cycles} cycles in ${graph.audioSamples} samples, amplitude ${actual.amplitude}",
                 "$mark moves one pixel $direction per frame on row ${first.y}",at,maximum,p.digest("local-creator-genesis:$id"))
             val operator=NexusExecutableKeys.operator().encoded;val owner=hash(operator)
             val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=fullPair,graph=graph)
@@ -126,9 +137,9 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
             val graph=NexusCreatorIntake.Graph.frozen(population)
             val id=population.getString("id");require(p.uuid.matches(id))
             val recipe=NexusCreatorPersonalLesson.Recipe.read(population.getJSONObject("recipe"))
-            val heldOut=population.getBoolean("heldOut");val actual=fixture(id,heldOut);val held=fixture(id,!heldOut)
+            val heldOut=population.getBoolean("heldOut");val actual=fixture(id,heldOut,graph);val held=fixture(id,!heldOut,graph)
             require(recipe.roots==actual.frames.map{hash(imageBytes(it))}+hash(actual.audio)&&recipe.points==actual.points&&
-                recipe.reserved==hash(lesson.planes(held.frames)))
+                recipe.reserved==hash(lesson.planes(held.frames,graph.side)))
             val owner=population.getString("owner")
             require(hash(NexusExecutableKeys.retainedOperator().encoded)==owner){"Local Creator approval key changed."}
             val approval=NexusCreatorApproval.read(p.utf8(population.getString("envelope")),owner,System.currentTimeMillis(),envelopeCapacity())

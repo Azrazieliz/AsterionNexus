@@ -76,7 +76,7 @@ internal class NexusCreatorForeground private constructor(
         private fun read(c: Context, media: List<Uri>, permission: NexusCreatorApproval, signal: CancellationSignal) =
             media.mapIndexed { i, uri ->
                 require(permission.current(System.currentTimeMillis()))
-                val limit = NexusCreatorIntake.bytes(i)
+                val limit = NexusCreatorIntake.bytes(i,permission.graph)
                 val raw = bytes(c, uri, signal, limit)
                 require(raw.size == limit &&
                     NexusCreatorIntake.hash(raw) == permission.roots.getValue(NexusCreatorIntake.media[i]))
@@ -111,7 +111,7 @@ internal class NexusCreatorForeground private constructor(
                 throw NexusCreatorLessonSet.Problem("The saved lesson sheet changed. Select the original signed sheet.")
             val inputs = files.drop(1).mapIndexed { i, uri ->
                 require(auth.current(System.currentTimeMillis()))
-                val limit = NexusCreatorIntake.bytes(i)
+                val limit = NexusCreatorIntake.bytes(i,auth.graph)
                 val raw = selected(uri, limit)
                 if (raw.size != limit || NexusCreatorIntake.hash(raw) != auth.roots.getValue(NexusCreatorIntake.media[i]))
                     throw NexusCreatorLessonSet.Problem("An observation has changed. Restore the original files before continuing.")
@@ -162,14 +162,14 @@ internal class NexusCreatorForeground private constructor(
                 NexusRetainedRead.retain(c, uri)
             }
             val ordered = if (unorderedMedia) {
-                val limit = NexusCreatorIntake.media.indices.maxOf { NexusCreatorIntake.bytes(it) }
+                val limit = NexusCreatorIntake.media.indices.maxOf { NexusCreatorIntake.bytes(it,permission.graph) }
                 val inputs = media.map { uri ->
                     signal.throwIfCanceled()
                     require(permission.current(System.currentTimeMillis()))
                     NexusCreatorIntake.Source(uri.toString(), bytes(c, uri, signal, limit))
                 }
                 try {
-                    NexusCreatorIntake.mediaOrder(inputs, permission.roots).map { media[it] }
+                    NexusCreatorIntake.mediaOrder(inputs, permission.roots,permission.graph).map { media[it] }
                 } catch (_: IllegalArgumentException) {
                     throw NexusCreatorLessonSet.Problem("The sheet is signed, but these observations do not match. Choose the exact image, audio and video supplied with it.")
                 }

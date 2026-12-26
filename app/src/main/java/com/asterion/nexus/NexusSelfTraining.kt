@@ -54,7 +54,13 @@ internal object NexusSelfTraining {
             .put("phase","queued").put("message","Preparing independent local exercises and tested outputs").put("requestedAt",at)
         if(profile=="E03")row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id))
         if(profile=="E06")row.put("voiceCampaign",id)
-        if(profile=="E09")row.put("creatorCampaign",id)
+        if(profile=="E09"){
+            // New ordinary training goes straight to the complete owned
+            // Creator. Historical signed component studies still finish
+            // their retained cursors, but are not a mandatory warm-up
+            // for new full campaigns or the larger detail topology.
+            row.put("creatorCampaign",id).put("structureCompleted",true)
+        }
         NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
         save(c,profile,row);schedule(c,row);return id
     }

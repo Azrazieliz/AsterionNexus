@@ -15,18 +15,20 @@ import java.util.Locale
  * authenticate first. No original bytes can be read by the batch selector. */
 internal object NexusCreatorLessonSet {
     class Problem(message: String) : IllegalArgumentException(message)
-    private val mediaSizes = NexusCreatorIntake.media.indices.map { NexusCreatorIntake.bytes(it).toLong() }
+    private val mediaLayouts=NexusCreatorIntake.Graph.entries.map{graph->
+        NexusCreatorIntake.media.indices.map{NexusCreatorIntake.bytes(it,graph).toLong()}.sorted()
+    }.distinct()
     private val publicPrefix = "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
 
     internal fun sheetIndex(lengths: List<Long>): Int {
-        // The signed 13-source declaration alone contains 65 SHA-256
-        // fields, before the observation lessons. It cannot be a raw page.
-        val index = lengths.indices.singleOrNull { lengths[it] > mediaSizes.max() }
-        if (index == null || lengths.size != mediaSizes.size + 1 ||
-            lengths[index] > NexusCreatorApproval.MAX_BYTES ||
-            lengths.filterIndexed { i, _ -> i != index }.sorted() != mediaSizes.sorted())
-            throw Problem("Choose the signed Creator sheet and its three prepared originals. Ordinary photos, songs and movies are not lesson files.")
-        return index
+        // A signed declaration contains many exact digests. A size is only
+        // a hint identifying the document which must be authenticated first.
+        // A larger real observation window can exceed the sheet's size.
+        val index=if(lengths.size==NexusCreatorIntake.media.size+1)lengths.indices.singleOrNull{i->
+            lengths[i] in (65L*64)..NexusCreatorApproval.MAX_BYTES.toLong()&&
+                lengths.filterIndexed{j,_->j!=i}.sorted() in mediaLayouts
+        }else null
+        return index?:throw Problem("Choose the signed Creator sheet and its three prepared originals. Ordinary photos, songs and movies are not lesson files.")
     }
 
     internal fun fingerprint(raw: ByteArray): String {

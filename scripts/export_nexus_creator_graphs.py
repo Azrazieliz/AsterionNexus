@@ -25,6 +25,8 @@ def main():
             latent_channels=8, context_width=32, memory_slots=8)),
         ("v3", "nexus.creator.native-32.v3", dict(width=32, depth=3, heads=4, codec_widths=(8,16),
             latent_channels=8, context_width=32, memory_slots=8)),
+        ("v4", "nexus.creator.native-detail.v4", dict(width=64, depth=4, heads=8, codec_widths=(16,32),
+            latent_channels=16, context_width=64, memory_slots=16)),
     ]
     for version, identity, dimensions in variants:
         spec = Architecture('E09', input_channels=4, vocabulary=264, window=4,
@@ -32,11 +34,14 @@ def main():
         # Numerical lab evidence keeps the existing exact source extents.
         # The new topology raises representational capacity and retains the
         # complete dynamic context/target windows. No learned weights.
+        # These are native observation windows, not source or output limits.
+        # Older exact signed lessons keep their original eight-pixel layout.
+        side, samples = (64, 2048) if version == 'v4' else (8, 256)
         profile = dict(id=identity, context_capacity=96, token_capacity=256,
-                       observation_profiles=dict(image=dict(source_extent=[4, 8, 8]),
-                           audio=dict(source_extent=[2, 256]), video=dict(source_extent=[4, 4, 8, 8]),
+                       observation_profiles=dict(image=dict(source_extent=[4, side, side]),
+                           audio=dict(source_extent=[2, samples]), video=dict(source_extent=[4, 4, side, side]),
                            geometry=dict(construction_profile=dict(nodes=4, label_tokens=16)), text={}))
-        if version == 'v3':
+        if version in ('v3','v4'):
             profile['induction_obligation_width'] = 4
         template = creator_template(spec, profile)
         if (set(template) != {'architecture', 'stages'} or

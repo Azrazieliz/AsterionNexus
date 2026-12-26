@@ -105,7 +105,7 @@ internal object NexusCreatorTraining {
             // must follow the existing recovery path, not initialize a new
             // model merely because its journal is temporarily unavailable.
             return if(NexusIntegratedExecutables.hasRetainedState(c,"E09"))NexusCreatorIntake.Graph.LEGACY
-                else NexusCreatorIntake.Graph.SEMANTIC
+                else NexusCreatorIntake.Graph.DETAIL
         }
         val route=checkNotNull(NexusFullAcquisition.route("E09"))
         require(parent.getBoolean("complete")&&parent.getString("profile")=="E09")

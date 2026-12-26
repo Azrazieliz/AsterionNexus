@@ -92,18 +92,18 @@ internal object NexusCreatorPersonalLesson {
 
         /** Literal, ordered mark locations and observed time, in screen
          * coordinates only. No pose, depth, physical contact or calibration. */
-        internal fun geometry():String {
+        internal fun geometry(side:Int=8):String {
             val label=listOf(1)+p.utf8(marker).map { (it.toInt() and 255)+8 }+2
             val labels=JSONArray()
             val fields=JSONArray()
             val adjacency=JSONArray()
             for ((i,at) in points.withIndex()) {
                 (label+List(16-label.size){0}).forEach { labels.put(it) }
-                val left=(at.x-4).coerceIn(0,width-8)
-                val top=(at.y-4).coerceIn(0,height-8)
+                val left=(at.x-side/2).coerceIn(0,width-side)
+                val top=(at.y-side/2).coerceIn(0,height-side)
                 val from=origin(i)
                 for(value in listOf(at.x,at.y,width,height,from.x,from.y,at.x-from.x,at.y-from.y,
-                    left,top,left+8,top+8,at.x-left,at.y-top,i,fps)) fields.put(value)
+                    left,top,left+side,top+side,at.x-left,at.y-top,i,fps)) fields.put(value)
                 for(j in points.indices)adjacency.put(if(j==i-1 || j==i+1) 1 else 0)
             }
             return literal(JSONObject().put("labels",labels).put("fields",fields).put("adjacency",adjacency)
@@ -114,12 +114,13 @@ internal object NexusCreatorPersonalLesson {
     internal fun literal(o:JSONObject)=Json.parseToJsonElement(p.canonical(o)).toString()
     private fun sha(bytes:ByteArray)=NexusCreatorIntake.hash(bytes)
 
-    /** An attached 8×8 detail, not a resized picture or a feature vector.
-     * Each RGB and alpha channel comes from the same reviewed pixel. */
-    internal fun planes(frames:List<IntArray>):ByteArray {
+    /** An attached native observation window, not a resized picture or
+     * feature vector. Pixels have the exact signed graph window extent. */
+    internal fun planes(frames:List<IntArray>,side:Int=8):ByteArray {
         require(frames.size==1 || frames.size==4)
-        require(frames.all { it.size==64 && it.all { argb -> argb ushr 24 == 255 } })
-        return ByteBuffer.allocate(frames.size*4*64*4).order(ByteOrder.LITTLE_ENDIAN).apply {
+        val area=Math.multiplyExact(side,side)
+        require(frames.all { it.size==area && it.all { argb -> argb ushr 24 == 255 } })
+        return ByteBuffer.allocate(Math.multiplyExact(frames.size*16,area)).order(ByteOrder.LITTLE_ENDIAN).apply {
             for(shift in listOf(16,8,0,24)) for(frame in frames) for(pixel in frame)
                 putFloat(((pixel ushr shift and 255)/127.5-1.0).toFloat())
         }.array()
@@ -162,11 +163,11 @@ internal object NexusCreatorPersonalLesson {
     internal fun prepare(r:Recipe, frames:List<IntArray>, audio:ByteArray, owner:String, analyticLaboratory:Boolean=false,
                          fullPair:JSONObject?=null,graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY):Prepared {
         require(fullPair==null||analyticLaboratory)
-        require(frames.size==4 && audio.size==NexusCreatorIntake.bytes(1))
+        require(frames.size==4 && audio.size==NexusCreatorIntake.bytes(1,graph)&&r.width>=graph.side&&r.height>=graph.side)
         require(p.sha.matches(owner))
         val roots=r.roots
-        val raw=listOf(planes(listOf(frames.first())),audio,planes(frames))
-        val scene=r.geometry()
+        val raw=listOf(planes(listOf(frames.first()),graph.side),audio,planes(frames,graph.side))
+        val scene=r.geometry(graph.side)
         val work=p.digest(JSONObject().put("frames",JSONArray(roots.take(4))).put("clock",r.fps))
         val identity=p.digest(JSONObject().put("work",work).put("mark",r.marker))
         val receipt=if(analyticLaboratory)p.digest(JSONObject().put("kind","asterion-developed-analytic-motion-exercise")
@@ -215,7 +216,7 @@ internal object NexusCreatorPersonalLesson {
                 .put("brief",topics[i]).put("answer",answer)
             when(i) {
                 1->lesson.put("induction",induction(answer))
-                in 2..4->lesson.put("source",NexusCreatorIntake.mediaDescription(i-2,raw[i-2]))
+                in 2..4->lesson.put("source",NexusCreatorIntake.mediaDescription(i-2,raw[i-2],graph))
                 5->lesson.put("source",scene)
             }
             literals[role]=literal(lesson)

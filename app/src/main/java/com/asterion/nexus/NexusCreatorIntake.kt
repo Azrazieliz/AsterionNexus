@@ -17,14 +17,16 @@ internal object NexusCreatorIntake {
     /** Legacy exact graph stays available to resume old signed journals.
      * New complete local acquisition may use the higher-capacity topology
      * only when there is no incompatible retained learned predecessor. */
-    enum class Graph(val id:String,val asset:String,val sha:String,val bytes:Int){
+    enum class Graph(val id:String,val asset:String,val sha:String,val bytes:Int,val side:Int=8,val audioSamples:Int=256){
         LEGACY("nexus.creator.raw.v1",ASSET,TEMPLATE,GRAPH_BYTES),
         // Preserve the exact earlier topology for signed journal recovery.
         // Its wider hidden state was incorrectly tied to the four labels.
         HISTORICAL_WIDE("nexus.creator.native-32.v2","asterion/creator-graphs-v2.json",
             "40f3bd1404daa20df8d9bb7d042db74860ae99b23c88449152cc6455a417b34e",352438),
         SEMANTIC("nexus.creator.native-32.v3","asterion/creator-graphs-v3.json",
-            "72abb632fe6ae0ae2956ab834234b562faf12c46aa8ff05c253735285771989c",352464);
+            "72abb632fe6ae0ae2956ab834234b562faf12c46aa8ff05c253735285771989c",352464),
+        DETAIL("nexus.creator.native-detail.v4","asterion/creator-graphs-v4.json",
+            "b9666fad68a34d793017d934b3810b4a8a019bf01dddd03abfb8644d40258624",399980,64,2048);
         companion object{
             fun profile(id:String)=entries.singleOrNull{it.id==id}
                 ?:error("Unknown acquired Creator graph profile: $id")
@@ -37,26 +39,26 @@ internal object NexusCreatorIntake {
     val roles = listOf("native-construction", "operator-induction", "source-image", "source-audio",
         "source-video", "source-geometry", "source-text", "architecture-synthesis")
     val media = listOf("image", "audio", "video")
-    private val shapes = listOf(listOf(1,4,8,8), listOf(1,2,256), listOf(1,4,4,8,8))
-    private fun size(shape: List<Int>) = shape.fold(1) { n, d -> n * d }
-    fun bytes(i: Int) = 4 * size(shapes[i])
+    private fun shapes(graph:Graph)=listOf(listOf(1,4,graph.side,graph.side), listOf(1,2,graph.audioSamples), listOf(1,4,4,graph.side,graph.side))
+    private fun size(shape: List<Int>) = shape.fold(1) { n, d -> Math.multiplyExact(n,d) }
+    fun bytes(i: Int,graph:Graph=Graph.LEGACY) = Math.multiplyExact(4,size(shapes(graph)[i]))
     fun hash(raw: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
-    internal fun mediaDescription(index:Int,raw:ByteArray):JSONObject {
-        require(bytes(index)==raw.size)
-        return JSONObject().put("dtype","f32le").put("shape",JSONArray(shapes[index])).put("sha256",hash(raw))
+    internal fun mediaDescription(index:Int,raw:ByteArray,graph:Graph=Graph.LEGACY):JSONObject {
+        require(bytes(index,graph)==raw.size)
+        return JSONObject().put("dtype","f32le").put("shape",JSONArray(shapes(graph)[index])).put("sha256",hash(raw))
     }
     data class Source(val reference: String, val raw: ByteArray)
 
     /** Resolve an explicitly unordered selection by the signed content, never
      * the provider's listing order, extension or filename. The ordered URI
      * vector must be identical to manual intake for the same three files. */
-    internal fun mediaOrder(inputs: List<Source>, roots: Map<String, String>): List<Int> {
+    internal fun mediaOrder(inputs: List<Source>, roots: Map<String, String>,graph:Graph=Graph.LEGACY): List<Int> {
         require(inputs.size == media.size && inputs.map { it.reference }.distinct().size == media.size)
         val byDigest = inputs.indices.associateBy { hash(inputs[it].raw) }
         require(byDigest.size == media.size)
         return media.mapIndexed { i, role ->
             val index = requireNotNull(byDigest[roots.getValue(role)]) { "No exact signed $role original in the selection" }
-            require(inputs[index].raw.size == bytes(i)) { "Wrong signed $role extent" }
+            require(inputs[index].raw.size == bytes(i,graph)) { "Wrong signed $role extent" }
             index
         }.also { require(it.distinct().size == inputs.size) }
     }
@@ -126,6 +128,7 @@ internal object NexusCreatorIntake {
     }
 
     private fun open(inputs: List<Source>, approval: NexusCreatorApproval): Bank {
+        val shapes=shapes(approval.graph)
         require(inputs.size == media.size && inputs.all { it.reference.isNotBlank() } &&
             inputs.map { it.reference }.distinct().size == media.size)
         val pages = JSONArray()
@@ -196,7 +199,7 @@ internal object NexusCreatorIntake {
                     val digest = approval.roots.getValue(media[j])
                     val source = lesson.getJSONObject("source")
                     source.exact("dtype","shape","sha256")
-                    require(raw.size == bytes(j) && hash(raw) == digest && source.get("sha256") == digest &&
+                    require(raw.size == bytes(j,approval.graph) && hash(raw) == digest && source.get("sha256") == digest &&
                         source.get("dtype") == "f32le" && source.getJSONArray("shape").toString() == JSONArray(shapes[j]).toString())
                     val buffer = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
                     val values = JSONArray()
