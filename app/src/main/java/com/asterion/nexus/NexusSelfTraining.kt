@@ -267,7 +267,7 @@ internal object NexusSelfTraining {
             val automaticCorrection=frozen.optJSONObject("correctiveFocus")!=null
             // The held-out scalar comparisons suggest an isolated experiment,
             // not a new training target or an artistic quality judgment.
-            if(!improved&&!anyFocus&&previous!=null&&row.optBoolean("creatorRemaining")&&
+            if(!improved&&(!anyFocus||automaticCorrection)&&previous!=null&&row.optBoolean("creatorRemaining")&&
                 NexusIntegratedExecutables.expansion(c,profile)==null){
                 val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
                 val role=NexusCreatorLearningPriority.choose(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))
@@ -276,11 +276,17 @@ internal object NexusSelfTraining {
                     val parent=NexusCreatorTraining.creatorRequest(c,previous.getString("job"),previous.getString("requestSha256"),s)
                     val isolated=NexusCreatorLearningPriority.independent(parent,roles,role)
                     val comparison=p.digest(tested)
-                    val growth=if(isolated)null else runCatching{
+                    // Even an already isolated role can be capacity-limited.
+                    // A regression on independent matched evidence can propose
+                    // a real neutral learned branch under current resources;
+                    // a later matched comparison still judges the result.
+                    val growth=runCatching{
                         val actual=NexusNativeHost.observedProcessMemory()
                         val available=(actual.getLong("maximumBytes")-actual.getLong("liveBytes"))/2
-                        val work=parent.getJSONObject("authority").optLong("maximumSliceWork",16_000_000_000L)
-                        val grant=NexusCapacityGrowthPlanner.Grant(NexusPhoneBudget.spendable(c.noBackupFilesDir),available,work)
+                        val storage=NexusPhoneBudget.spendable(c.noBackupFilesDir)
+                        val defaultWork=minOf(NexusCreatorSpans.STORAGE_LIMIT,16_000_000_000L+64L*minOf(storage,NexusCreatorSpans.STORAGE_LIMIT/64L))
+                        val work=parent.getJSONObject("authority").optLong("maximumSliceWork",defaultWork)
+                        val grant=NexusCapacityGrowthPlanner.Grant(storage,available,work)
                         NexusCreatorLearningPriority.neutralPlan(parent,role,comparison,grant)
                     }.onFailure{s.throwIfCanceled()}.getOrNull()
                     val admission=growth?.let{plan->runCatching{NexusCreatorTraining.inspectCreatorGrowth(parent,plan,role,s)}

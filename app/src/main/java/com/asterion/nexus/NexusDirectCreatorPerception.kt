@@ -53,14 +53,35 @@ internal class NexusDirectCreatorPerception private constructor(
         val result=report(sha,"text")
         var attempted=0L
         var completed=0L
-        for(span in NexusCreatorPerceptionCore.spans(text,card.context-2)){
+        val bytes=text.toByteArray(Charsets.UTF_8).size
+        val extent=card.context-2
+        for(span in NexusCreatorPerceptionCore.spans(text,extent)){
             if(!effort.next()||!card.operations.containsKey("text"))break
             attempted+=(span.end-span.start)
-            if(invoke(result,JSONObject().put("startByte",span.start).put("endByte",span.end),span.text))completed+=(span.end-span.start)
+            if(invoke(result,JSONObject().put("startByte",span.start).put("endByte",span.end)
+                .put("windowKind","primary").put("leftBoundaryCandidate",span.leftBoundaryCandidate).put("rightBoundaryCandidate",span.rightBoundaryCandidate),span.text))completed+=(span.end-span.start)
         }
-        return result.put("sourceBytes",text.toByteArray(Charsets.UTF_8).size).put("attemptedBytes",attempted)
-            .put("completedBytes",completed).put("allBytesInterpreted",completed==text.toByteArray(Charsets.UTF_8).size.toLong()&&completed>0)
+        // Full initial coverage has priority over re-observing a local
+        // boundary. Bridge windows use only remaining real execution work;
+        // they do not inflate the primary unique source-byte coverage.
+        var bridgesAttempted=0;var bridgesCompleted=0
+        if(attempted==bytes.toLong()&&effort.next()){
+            var previous:NexusCreatorPerceptionCore.Span?=null
+            for(span in NexusCreatorPerceptionCore.spans(text,extent)){
+                if(!effort.next())break
+                previous?.let{prior->NexusCreatorPerceptionCore.bridge(prior,span,extent)?.let{bridge->
+                    bridgesAttempted++
+                    if(invoke(result,JSONObject().put("startByte",bridge.start).put("endByte",bridge.end)
+                        .put("windowKind","boundary-bridge").put("crossesByteBoundary",prior.end)
+                        .put("leftBoundaryCandidate",bridge.leftBoundaryCandidate).put("rightBoundaryCandidate",bridge.rightBoundaryCandidate),bridge.text))bridgesCompleted++
+                }}
+                previous=span
+            }
+        }
+        return result.put("sourceBytes",bytes).put("attemptedBytes",attempted).put("completedBytes",completed)
+            .put("allBytesInterpreted",completed==bytes.toLong()&&completed>0).put("bridgesAttempted",bridgesAttempted).put("bridgesCompleted",bridgesCompleted)
     }
+
     private fun imageTensor(file:File,w:Int,h:Int):JSONObject{
         require(NexusJournalWire.admitLocal(Math.multiplyExact(Math.multiplyExact(w.toLong(),h.toLong()),4L),4))
         val o=BitmapFactory.Options().apply{inJustDecodeBounds=true}

@@ -1725,20 +1725,41 @@ impl NativeSession{
     fn capacity_choice(&self,work:&Work,configuration:&Value,profile:&Value,state:&Value,provider:&Value,b:&mut Budget<'_>)
         ->Result<(Option<Value>,Option<Value>,Option<Value>,Option<String>)>{
         let image=matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"));
-        let (base,retention,earlier_fresh)=if state["request"].get("incrementalParent").is_some(){
+        let (base,retention,earlier_fresh,prior_cadence)=if state["request"].get("incrementalParent").is_some(){
             let(_,prior,_)=self.artwork_parent(configuration,state,b)?;
             let retained=retained_parent_proposal(&prior,state)?;
-            incremental_base(retained.as_ref(),provider,image,b)?
-        }else{(provider.clone(),None,BTreeSet::new())};
+            let(base,retention,fresh)=incremental_base(retained.as_ref(),provider,image,b)?;
+            (base,retention,fresh,prior["teachingCadence"].clone())
+        }else{(provider.clone(),None,BTreeSet::new(),Value::Null)};
         let override_base=base!=*provider;
         let retained=||if override_base{Some(base.clone())}else{None};
         let Some(growth)=state["request"].get("specialistCapacityGrowth") else{return Ok((retained(),retention,None,None));};
         let current=declared_parameters(&base)?;let target=next_capacity_target(current)?;
+        let mut priority=Value::Null;
         let family=if image{None}else{
             let components=base["architecture"]["programs"].as_object().ok_or("E_MODEL: actual domain graph roster")?
                 .values().flat_map(|graph|graph["nodes"].as_array().into_iter().flatten())
                 .filter_map(|row|row["attrs"]["optionalSpecialist"].as_str()).collect::<BTreeSet<_>>();
-            Some(domain_growth::rotating_family(&base,components.len()as u64,b)?)
+            let rotation=domain_growth::rotating_family(&base,components.len()as u64,b)?;
+            let mut observed=Vec::new();
+            for choice in domain_growth::families(&base,b)?{
+                let anchor=domain_growth::anchors(&base,Some(&choice),b)?;
+                let roles=anchor["targets"].as_array().ok_or("E_MODEL: actual domain teaching mirrors")?.iter()
+                    .map(|row|operative::field(row,"graph")).collect::<Result<BTreeSet<_>>>()?;
+                if let Some(value)=crate::owned_training::cadence::difficulty(&prior_cadence,&roles){observed.push((choice,value));}
+            }
+            // One isolated measured role cannot justify never exploring
+            // another role. With multiple compatible trajectories, guide the
+            // next specialist toward the least improved observed objective,
+            // not the largest raw (incomparable) loss or a declared count.
+            observed.sort_by(|(a,x),(z,y)|y.total_cmp(x).then_with(||(a!=&rotation).cmp(&(z!=&rotation))).then_with(||a.cmp(z)));
+            let measured=observed.len()>1&&observed.first().map(|v|v.1)!=observed.last().map(|v|v.1);
+            let chosen=if measured{observed[0].0.clone()}else{rotation};
+            priority=json!({"schema":"asterion.measured-teaching-specialist-selection/1","family":chosen,
+                "mode":if measured{"observed-relative-training-difficulty"}else{"stable-domain-rotation"},
+                "observed":observed.iter().map(|(family,difficulty)|json!({"family":family,"relativeDifficulty":difficulty})).collect::<Vec<_>>(),
+                "independentQualityVerified":false});
+            Some(chosen)
         };
         let anchor=if image{crate::owned_artwork_corpus::growth::anchors(&base,b)?}
             else{domain_growth::anchors(&base,family.as_deref(),b)?};
@@ -1792,7 +1813,7 @@ impl NativeSession{
         }
         let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
         let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
-        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"plan":plan,"baseProposalDigest":base_digest,
+        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"selectionEvidence":priority,"plan":plan,"baseProposalDigest":base_digest,
             "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
             "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":target,
             "branchMasterAndMomentBytes":new_parameters.checked_mul(20).ok_or("E_LIMIT: logical specialty storage")?,
@@ -2723,6 +2744,10 @@ impl NativeSession{
                 }
                 if let Some(actual)=outcome["result"].get("actualOptimizerUpdates"){
                     state["progress"]["actualOptimizerUpdates"]=actual.clone();
+                }
+                if let Some(observations)=outcome["result"].get("stageTeachingObservations"){
+                    state["teachingCadence"]=crate::owned_training::cadence::merge(&state["teachingCadence"],observations,b)?;
+                    state["progress"]["stageTeachingObservations"]=observations.clone();
                 }
                 state["corpora"]=json!(banks);
                 state["preparedObservationCache"]=prepared_index;

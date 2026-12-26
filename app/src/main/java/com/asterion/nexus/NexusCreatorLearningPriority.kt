@@ -52,6 +52,11 @@ internal object NexusCreatorLearningPriority {
         return roles.map{if(it==focus)steps-roles.size+1 else 1}
     }
     fun neutralPlan(parent:JSONObject,role:String,identity:String,grant:NexusCapacityGrowthPlanner.Grant?=null):JSONObject?{
+        // The ordinary corrective campaign uses the exact current acquired
+        // semantic anchor, optional production residual and physical grant.
+        // Old explicit tiny proposals remain readable; a large requested
+        // correction never substitutes an unrelated last graph activation.
+        if(grant!=null)return NexusTextSpecialistGrowth.propose(parent,"E09",role,identity,grant)?.plan
         // Add an actual nonlinear residual specialist immediately before the
         // final prediction transform. Its last projection starts at zero;
         // every old shared parameter and optimizer slot stays untouched.

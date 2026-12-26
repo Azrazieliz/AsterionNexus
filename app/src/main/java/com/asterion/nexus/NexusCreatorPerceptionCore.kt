@@ -33,23 +33,56 @@ internal object NexusCreatorPerceptionCore {
                 .put("additionalProperties",JSONObject().put("oneOf",values))
         }
     }
-    data class Span(val start:Int,val end:Int,val text:String)
-    /** Byte-exact, complete Unicode scalars, no lossy text normalization. */
+    data class Span(val start:Int,val end:Int,val text:String,val leftBoundaryCandidate:Boolean,val rightBoundaryCandidate:Boolean)
+    /** Byte-exact complete Unicode scalars. Prefer natural sentence boundaries
+     * when available but never drop a scalar or normalize the owned source.
+     * A punctuation candidate is not proof of semantic independence. */
     fun spans(text:String,bytes:Int):Sequence<Span> = sequence {
         require(bytes>0)
-        var at=0;var offset=0
+        var at=0;var offset=0;var left=true
         while(at<text.length){
             val start=at;val prior=offset;var n=0
+            var sentenceAt=-1;var sentenceBytes=0
             while(at<text.length){
-                val cp=text.codePointAt(at); val chars=Character.charCount(cp)
+                val cp=text.codePointAt(at);val chars=Character.charCount(cp)
                 val width=String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
-                if(n>0&&n+width>bytes)break
-                if(width>bytes)break // head cannot fit even this complete scalar
+                if(width>bytes-n)break
                 at+=chars;n+=width
+                if(cp==10||cp==46||cp==33||cp==63||cp==0x3002||cp==0xff01||cp==0xff1f){sentenceAt=at;sentenceBytes=n}
             }
-            if(n==0){val chars=Character.charCount(text.codePointAt(at));offset+=text.substring(at,at+chars).toByteArray(Charsets.UTF_8).size;at+=chars;continue}
-            offset+=n;yield(Span(prior,offset,text.substring(start,at)))
+            // An unrepresentable Unicode scalar is a real acquired-head
+            // resource mismatch, not permission to silently skip it.
+            require(n>0){"The acquired text head cannot represent one complete source scalar."}
+            var right=at==text.length
+            if(!right&&sentenceAt>start){at=sentenceAt;n=sentenceBytes;right=true}
+            offset+=n;yield(Span(prior,offset,text.substring(start,at),left,right));left=right
         }
+    }
+    /** Re-observe the actual source around a partition boundary. This gives
+     * the acquired head evidence of cross-window local relationships without
+     * concatenating generated summaries or inventing a missing context. */
+    fun bridge(left:Span,right:Span,bytes:Int):Span? {
+        if(left.end!=right.start||bytes<=1)return null
+        fun prefixExtent(text:String,limit:Int):Pair<Int,Int>{
+            var at=0;var n=0
+            while(at<text.length){val cp=text.codePointAt(at);val count=Character.charCount(cp)
+                val width=String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
+                if(width>limit-n)break;at+=count;n+=width}
+            return at to n
+        }
+        fun suffixExtent(text:String,limit:Int):Pair<Int,Int>{
+            var at=text.length;var n=0
+            while(at>0){val cp=text.codePointBefore(at);val count=Character.charCount(cp)
+                val width=String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
+                if(width>limit-n)break;at-=count;n+=width}
+            return at to n
+        }
+        val first=suffixExtent(left.text,bytes/2);val second=prefixExtent(right.text,bytes-first.second)
+        if(second.second==0)return null
+        val start=suffixExtent(left.text,bytes-second.second)
+        if(start.second==0)return null
+        return Span(left.end-start.second,right.start+second.second,left.text.substring(start.first)+right.text.substring(0,second.first),
+            start.first==0&&left.leftBoundaryCandidate,second.first==right.text.length&&right.rightBoundaryCandidate)
     }
     /** A nested partition of the actual encoded raster. Child extents are
      * disjoint and exhaust their parent, including irregular edge dimensions. */
@@ -159,10 +192,15 @@ internal object NexusCreatorPerceptionCore {
                         is JSONObject->item.keys().forEach{visit(item.opt(it),path+"/"+it.replace("~","~0").replace("/","~1"))}
                         is JSONArray->for(j in 0 until item.length())visit(item.opt(j),path+"/"+j)
                         is String->if(item.isNotEmpty()){
-                            val index=text.indexOf(item)
-                            if(index>=0)literal.put(JSONObject().put("path",path)
-                                .put("startByte",text.substring(0,index).toByteArray(Charsets.UTF_8).size)
-                                .put("endByte",text.substring(0,index+item.length).toByteArray(Charsets.UTF_8).size))
+                            // Preserve every exact candidate occurrence, not
+                            // a fabricated unique location at the first match.
+                            var index=text.indexOf(item)
+                            while(index>=0){
+                                literal.put(JSONObject().put("path",path)
+                                    .put("startByte",text.substring(0,index).toByteArray(Charsets.UTF_8).size)
+                                    .put("endByte",text.substring(0,index+item.length).toByteArray(Charsets.UTF_8).size))
+                                index=text.indexOf(item,index+1)
+                            }
                         }
                     }
                 }

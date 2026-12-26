@@ -306,7 +306,7 @@ fn add_heads(
     for (key, g) in heads {
         let name = format!("{prefix}{key}");
         let graph = em.fill(arch, g)?;
-        let (program, kernel, boundary) = match key {
+        let (program, kernel, mut boundary) = match key {
             "context" => {
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                     "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":tokenizer});
@@ -337,6 +337,10 @@ fn add_heads(
                 (graph, "tensor.program", c)
             }
         };
+        if matches!(kernel,"tensor.program"|"tensor.flow"){
+            let actual=crate::native_session::sound_sequence::specialists::graph(&program);
+            crate::native_session::sound_sequence::specialists::routed_boundary(&mut boundary,actual)?;
+        }
         refs[key] = json!(em.mechanism(&name, program, kernel, boundary, true, b)?);
     }
     if em.parents.as_object().map(|t| t.len()) != em.weights.as_object().map(|t| t.len())
@@ -619,10 +623,13 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
     let lex=super::tokenizer(&source["ownedAssets"],source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: Sound vocabulary")?,b)?.0;
     let mut out=serde_json::Map::new();for(role,graph)in graphs::recover(arch,b)?{b.branch()?;let name=format!("owned/{label}/{role}");
         let ports=|k:&str|->Result<Vec<&str>>{Ok(object(&graph,k)?.keys().map(String::as_str).collect())};
-        let (program,kernel,c)=match role{
+        let (program,kernel,mut c)=match role{
             "context"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex,"encoder":graph}),"sequence.encode",contract(&name,&["text"],&["context","mask","tokenCount"])),
             "flow"|"flow-continuation"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","owned_architecture":graph["owned_architecture"],"integration":{"state":"state","time":"time","timeShape":[1],"velocity":"velocity","output":"state","steps":steps,"maximumSteps":maximum,"method":"heun"},"field":graph}),"tensor.flow",contract(&name,&ports("inputs")?,&["state"])),
             _=>(graph.clone(),"tensor.program",contract(&name,&ports("inputs")?,&ports("outputs")?))};
+        if matches!(kernel,"tensor.program"|"tensor.flow"){
+            crate::native_session::sound_sequence::specialists::routed_boundary(&mut c,&graph)?;
+        }
         out.insert(role.into(),json!({"operation":name,"program":program,"graph":graph,"kernel":kernel,"contract":c}));
     }
     // A distinct native operation exposes the same acquired form parameters
@@ -632,18 +639,21 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
     let name=format!("owned/{label}/acoustic-form-hierarchy-likelihood");
     acoustic["operation"]=json!(name);
     acoustic["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
+    {let g=acoustic["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut acoustic["contract"],&g)?;}
     out.insert("acoustic-form-hierarchy-likelihood".into(),acoustic);
     if arch["source"]["soundAcousticForecast"]==crate::owned_sound_corpus::future_plan::POLICY {
         let mut planned=out.get("long-form").ok_or("E_MODEL: acquired Sound forecast head")?.clone();
         let name=format!("owned/{label}/acoustic-transition-forecast");planned["operation"]=json!(name);
         planned["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
-        out.insert("acoustic-transition-forecast".into(),planned);
+        {let g=planned["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut planned["contract"],&g)?;}
+    out.insert("acoustic-transition-forecast".into(),planned);
     }
     if arch["source"]["soundAcousticMacroForecast"]==crate::owned_sound_corpus::future_plan::MACRO_POLICY {
         let mut planned=out.get("long-form").ok_or("E_MODEL: acquired macro Sound forecast head")?.clone();
         let name=format!("owned/{label}/acoustic-macro-forecast");planned["operation"]=json!(name);
         planned["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
-        out.insert("acoustic-macro-forecast".into(),planned);
+        {let g=planned["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut planned["contract"],&g)?;}
+    out.insert("acoustic-macro-forecast".into(),planned);
     }
     // The continuation stage receives causal H: form prefixes from actual
     // preceding source samples. Publish the exact score-context graph under
@@ -652,6 +662,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
     let name=format!("owned/{label}/causal-history-score-context");
     history["operation"]=json!(name);
     history["contract"]=contract(&name,&["tokens","native","native_mask"],&["context","mask"]);
+    {let g=history["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut history["contract"],&g)?;}
     out.insert("causal-history-score-context".into(),history);
     Ok(Value::Object(out))
 }

@@ -24,6 +24,19 @@ class NexusCreatorPerceptionCoreTest {
         assertEquals(source,spans.joinToString(""){it.text})
         for(s in spans)assertArrayEquals(bytes.copyOfRange(s.start,s.end),s.text.toByteArray(Charsets.UTF_8))
     }
+    @Test fun sentenceAndBridgeWindowsPreserveExactUnicodeAndBoundaryEvidence(){
+        val source="雪。 A very long sentence with 🌸 and snow. Final."
+        val bytes=source.toByteArray(Charsets.UTF_8);val spans=NexusCreatorPerceptionCore.spans(source,17).toList()
+        assertEquals(source,spans.joinToString(""){it.text});assertTrue(spans.first().rightBoundaryCandidate)
+        for((a,z)in spans.zipWithNext()){
+            val bridge=checkNotNull(NexusCreatorPerceptionCore.bridge(a,z,17))
+            assertTrue(bridge.start<a.end&&bridge.end>a.end&&bridge.end-bridge.start<=17)
+            assertArrayEquals(bytes.copyOfRange(bridge.start,bridge.end),bridge.text.toByteArray(Charsets.UTF_8))
+        }
+        val values=JSONObject().put("complete",true).put("values",JSONArray().put(JSONObject().put("value",JSONObject().put("subject","雪"))))
+        val locations=NexusCreatorPerceptionCore.alternatives(values,"雪 and 雪").getJSONObject(0).getJSONArray("literalSupport")
+        assertEquals(2,locations.length());assertEquals(0,locations.getJSONObject(0).getInt("startByte"));assertEquals(8,locations.getJSONObject(1).getInt("startByte"))
+    }
     @Test fun literalSupportIsNotAnAcceptanceDecision(){
         val result=JSONObject().put("complete",true).put("values",JSONArray().put(JSONObject().put("value",
             JSONObject().put("subject","雪").put("unverified","none"))))

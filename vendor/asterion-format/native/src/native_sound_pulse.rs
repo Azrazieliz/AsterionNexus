@@ -281,8 +281,8 @@ pub(super) fn render(
         b.limits.output_bytes=b.output_bytes+limits.output_bytes.saturating_sub(b.output_bytes)/3;
         let result=(||->Result<(f64,f64)>{
             let context=session.acoustic_form_context(q,layout,b,cancel.clone())?;
-            let baseline=session.acoustically_score_form(context.clone(),layout,&a,hierarchical,b,cancel.clone())?;
-            let guided=session.acoustically_score_form(context,layout,&z,hierarchical,b,cancel.clone())?;
+            let baseline=session.acoustically_score_form(context.clone(),layout,&a,hierarchical,&q["specialistRoute"],b,cancel.clone())?;
+            let guided=session.acoustically_score_form(context,layout,&z,hierarchical,&q["specialistRoute"],b,cancel.clone())?;
             Ok((baseline,guided))
         })();
         b.limits=limits;

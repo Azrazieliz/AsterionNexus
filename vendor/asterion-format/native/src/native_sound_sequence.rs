@@ -5,6 +5,7 @@ use super::*;
 #[path="native_sound_controls.rs"]pub(super) mod controls;
 #[path="native_sound_pulse.rs"]mod pulse;
 #[path="native_sound_history.rs"]mod history;
+#[path="audio_specialist_plan.rs"]pub(crate) mod specialists;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -169,17 +170,40 @@ impl NativeSession{
         }
         Ok(layout)
     }
+    fn sound_specialist_plan(&self,layout:&Layout,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let mut heads=BTreeMap::new();
+        for key in ["context","structure","long-form","score-context","source-audio-context","flow","flow-continuation","decode",
+            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast"]{
+            let op=format!("owned/{}/{key}",layout.label);
+            if !self.source.reader.manifest().manifest.exports.contains_key(&op){continue}
+            let graph=self.sound_sequence_program(&op,b)?;
+            let multiplier=if graph["field"].is_object(){graph["integration"]["steps"].as_u64().unwrap_or(1).saturating_mul(2)}else{1};
+            if !specialists::declared(specialists::graph(&graph))?.is_empty(){heads.insert(key.to_owned(),(graph,multiplier));}
+        }
+        let working=self.available_memory()?.min(b.limits.memory_bytes);
+        specialists::select(self.source.revision(),&heads,working,b)
+    }
+    fn routed_sound_inputs(&self,layout:&Layout,key:&str,mut inputs:Value,route:&Value,b:&mut Budget<'_>)->Result<(Value,bool)>{
+        if route.is_null(){return Ok((inputs,false))}
+        let program=self.sound_sequence_program(&format!("owned/{}/{key}",layout.label),b)?;
+        let Some(active)=specialists::for_head(route,self.source.revision(),key,specialists::graph(&program))? else{return Ok((inputs,false))};
+        if program["encoder"].is_object()||program["forward"].is_object(){inputs["controls"]=json!({"activeSpecialists":active});}
+        else{inputs=json!({"tensors":inputs,"controls":{"activeSpecialists":active}});}
+        Ok((inputs,true))
+    }
     /// Score actual rendered PCM using the same ordered acoustic-form
     /// representation used during source acquisition. This does not claim
     /// that text describes a score or that the output is artistically good.
     fn acoustic_form_context(&self,q:&Value,layout:&Layout,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let prompt=operative::field(q,"instruction")?;
-        let native_context=self.invoke_metered(&json!({"operation":format!("owned/{}/context",layout.label),"inputs":{"text":prompt}}),b,cancel.clone())?;
+        let (inputs,routed)=self.routed_sound_inputs(layout,"context",json!({"text":prompt}),&q["specialistRoute"],b)?;
+        let native_context=self.invoke_metered(&json!({"operation":format!("owned/{}/context",layout.label),"inputs":inputs}),b,cancel.clone())?;
+        if routed{specialists::receipt(&q["specialistRoute"],"context",&native_context["result"]["specialistRouting"])?;}
         if native_context["revision"]!=self.source.revision()||native_context["namespace"]!=self.source.namespace(){return Err("E_STALE: acoustic form context".into());}
         self.check_output_retention(&native_context["dependencies"],"export",&cancel)?;
         context(native_context["result"].clone(),layout)
     }
-    fn acoustically_score_form(&self,mut ctx:Value,layout:&Layout,pcm:&[i32],hierarchical:bool,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<f64>{
+    fn acoustically_score_form(&self,mut ctx:Value,layout:&Layout,pcm:&[i32],hierarchical:bool,route:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<f64>{
         use crate::owned_inference::Tensor;
         if layout.channels!=2||pcm.is_empty()||pcm.len()%2!=0{return Err("E_SHAPE: stereo acoustic form readback".into());}
         let n=pcm.len()/2;
@@ -204,7 +228,9 @@ impl NativeSession{
         let encoded=self.sound_sequence_tokens(layout,&form,layout.form,false,b)?;
         ctx["tokens"]=encoded.input;
         let head=if hierarchical{"acoustic-form-hierarchy-likelihood"}else{"acoustic-form-likelihood"};
-        let result=self.invoke_metered(&json!({"operation":format!("owned/{}/{head}",layout.label),"inputs":ctx}),b,cancel.clone())?;
+        let (inputs,routed)=self.routed_sound_inputs(layout,head,ctx,route,b)?;
+        let result=self.invoke_metered(&json!({"operation":format!("owned/{}/{head}",layout.label),"inputs":inputs}),b,cancel.clone())?;
+        if routed{specialists::receipt(route,head,&result["result"]["specialistRouting"])?;}
         if result["revision"]!=self.source.revision()||result["namespace"]!=self.source.namespace(){return Err("E_STALE: acoustic form readback".into());}
         self.check_output_retention(&result["dependencies"],"export",&cancel)?;
         evidence(&result["result"]["outputs"]["logits"],&encoded.targets,layout.form,0,b)
@@ -242,9 +268,17 @@ impl NativeSession{
             .and_then(|n|n.checked_add((layout.form.max(layout.score)as u64).checked_mul(192)?))
             .and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Sound workspace")?;
         let _held=self.reserve_external(reserve)?;
-        let call=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+        let route=&q["specialistRoute"];
+        let mut route_receipts=serde_json::Map::new();
+        let mut call=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
             let op=format!("owned/{}/{key}",layout.label);
+            let (inputs,routed)=self.routed_sound_inputs(layout,key,inputs,route,b)?;
             let mut r=self.invoke_metered(&json!({"operation":op,"inputs":inputs}),b,cancel.clone())?;
+            if routed{
+                let actual=&r["result"]["specialistRouting"];specialists::receipt(route,key,actual)?;
+                route_receipts.insert(key.into(),json!({"active":actual["active"],"activeParameterElements":actual["activeParameterElements"],
+                    "omittedParameterElements":actual["omittedParameterElements"],"competenceVerified":false}));
+            }
             if r["revision"]!=self.source.revision()||r["namespace"]!=self.source.namespace(){return Err("E_STALE: sound source".into())}
             self.check_output_retention(&r["dependencies"],"export",&cancel)?;Ok(r["result"].take())
         };
@@ -264,6 +298,9 @@ impl NativeSession{
                 let (room,merged)=brief_room(&program,layout.context)?;
                 result["briefUtf8Floor"]=json!(room);
                 result["briefHasMerges"]=json!(merged);
+            }
+            if q["chooseSpecialistRoute"]==true{
+                if let Some(plan)=self.sound_specialist_plan(layout,b)?{result["specialistRoute"]=plan;}
             }
             b.output(&result)?;return Ok(result)
         }
@@ -299,6 +336,7 @@ impl NativeSession{
                 result["contextTokens"]=json!(common);result["formTargets"]=json!(form_tokens.targets.len()-common);
                 result["scoreTargets"]=json!(score_tokens.targets.len());
             }
+            if !route_receipts.is_empty(){result["specialistRouteReceipts"]=json!(route_receipts);}
             b.output(&result)?;return Ok(result)
         }
         if q["mode"]!="continue"&&q["mode"]!="pulse"{return Err("E_TYPE: Sound operation".into())}
@@ -489,6 +527,7 @@ impl NativeSession{
             }
             result["acousticForecast"]=receipt;
         }
+        if !route_receipts.is_empty(){result["specialistRouteReceipts"]=json!(route_receipts);}
         b.output(&result)?;Ok(result)
     }
 }

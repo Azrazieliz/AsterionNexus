@@ -39,10 +39,25 @@ internal object NexusVoicePhrases {
         }
     }
 
+    private fun voiceRouteBasis(revision:String)=p.digest("nexus.voice-specialist-route/$revision")
+    private fun voiceRoute(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
+        val basis=voiceRouteBasis(pin.revision)
+        NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,null)?.let{return it}
+        return NexusVisualKnowledge.read(c,pin,signal){native->
+            val result=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
+                .put("expected",pin.revision).put("chooseSpecialistRoute",true).toString()))
+            require(result.getString("revision")==pin.revision)
+            NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,result.optJSONObject("audioSpecialistRoute"))
+        }
+    }
+
     fun measuredPlan(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,
                      progress:(String)->Unit):String=NexusVisualKnowledge.read(c,pin,signal){native->
+        val basis=voiceRouteBasis(pin.revision)
+        var learnedRoute=NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,null)
         val checked=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
-            .put("expected",pin.revision).toString()))
+            .put("expected",pin.revision).put("chooseSpecialistRoute",learnedRoute==null).toString()))
+        if(learnedRoute==null)learnedRoute=NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,checked.optJSONObject("audioSpecialistRoute"))
         val inventory=NexusVoiceInventory.read(checked,pin.revision)
         if(!inventory.nativePlanner)return@read script
         var attempted=0
@@ -50,12 +65,13 @@ internal object NexusVoicePhrases {
             progress("Planning exact vocal timing · ${++attempted} measured segments")
             val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan")
                 .put("text",text).put("language","").put("phones",JSONArray()).put("notes",JSONArray())
-                .put("seed",JSONArray(List(32){0}))
+                .put("seed",JSONArray(List(32){0})).apply{learnedRoute?.let{put("audioSpecialistRoute",it)}}
             try{
                 val observed=JSONObject(native.request(request.toString()))
                 require(observed.getString("revision")==pin.revision&&observed.getBoolean("planOnly")&&
                     observed.getInt("sampleRate")==inventory.rate&&observed.getInt("frames") in 1..inventory.samples&&
                     observed.getInt("phoneCount") in 1..inventory.capacity)
+                learnedRoute?.let{require(p.same(it,observed.getJSONObject("audioSpecialistSelection")))}
                 true
             }catch(e:Exception){
                 signal.throwIfCanceled()
@@ -108,6 +124,8 @@ internal object NexusVoicePhrases {
         approvedTask?.let{identity.put("signedTask",it.witness())}
         if(requiredVoice!=null)identity.put("vocalConditionReadbackPolicy",NexusVoiceConditionReadback.POLICY)
         if(!project.isNullOrBlank())identity.put("productionProject",project)
+        val learnedRoute=if(route==null&&requiredVoice==null&&approvedTask==null)voiceRoute(c,pin,signal)else null
+        learnedRoute?.let{identity.put("audioSpecialistSelection",it)}
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -138,9 +156,11 @@ internal object NexusVoicePhrases {
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
                 if(requiredVoice!=null)q.put("requiredVocalSource",requiredVoice).put("knowledge",knowledge)
+                if(q.getString("mode")!="inspect")learnedRoute?.let{q.put("audioSpecialistRoute",it)}
                 val raw=native.request(q.put("method","nativeVoicePhrase").put("expected",pin.revision).toString())
                 return JSONObject(raw).also{
                     require(it.getString("revision")==pin.revision)
+                    if(q.getString("mode")!="inspect")learnedRoute?.let{route->require(p.same(route,it.getJSONObject("audioSpecialistSelection")))}
                     it.optJSONObject("performanceFit")?.let{fit->
                         require(fit.getString("policy")=="asterion.voice-measured-performance/1"&&
                             p.sha.matches(fit.getString("targetDigest"))&&fit.getDouble("error").isFinite()&&

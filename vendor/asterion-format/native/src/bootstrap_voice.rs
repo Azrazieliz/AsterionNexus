@@ -5,6 +5,7 @@ use super::finish::{contract, symbolically_bind};
 use super::*;
 #[path = "bootstrap_voice_graphs.rs"]
 mod graphs;
+#[path = "bootstrap_voice_routing.rs"]mod audio_routing;
 #[path = "bootstrap_voice_observations.rs"]
 mod observation;
 #[path = "bootstrap_voice_events.rs"]
@@ -124,7 +125,7 @@ fn heads(
             Ok(object(v, "inputs")?.keys().cloned().collect())
         };
         let boundary = |inputs: &[&str], outputs: &[&str]| contract("e06", &name, inputs, outputs);
-        let (program, kernel, c) = match key {
+        let (program, kernel, mut c) = match key {
             "context" => {
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                     "context_encode":{"input":"captured_context","token_input":"tokens","output":"context","textOnly":false},"tokenizer":tokenizer});
@@ -174,7 +175,17 @@ fn heads(
                 (graph, "tensor.program", c)
             }
         };
-        refs[key] = json!(em.mechanism(&name, program, kernel, c, true, b)?);
+        let actual=crate::native_session::sound_sequence::specialists::graph(&program);
+        let ids=crate::native_session::sound_sequence::specialists::declared(actual)?;
+        if matches!(kernel,"tensor.program"|"tensor.flow"){
+            crate::native_session::sound_sequence::specialists::routed_boundary(&mut c,actual)?;
+        }
+        let mechanism=em.mechanism(&name, program, kernel, c, true, b)?;
+        refs[key]=json!(mechanism);
+        if !ids.is_empty(){
+            refs["audioSpecialistHeads"][key]=json!({"operation":name,"mechanism":mechanism,"declared":ids,
+                "sequence":matches!(kernel,"sequence.decode"|"sequence.encode")});
+        }
     }
     let wav = json!({"schema":"asterion.codec/1","format":"wav","layout":"NCT","sampleDomain":"signed-unit",
         "sampleRate":src["ownedArchitecture"]["sample_rate"],"bitDepth":24,"input":"media"});
@@ -311,8 +322,11 @@ fn window(
     plan["body"]["value"]["body"]=json!({"op":"record","fields":{
         "pronunciation":{"op":"var","name":"pronunciation"},
         "timeline":{"op":"var","name":"timeline"}}});
-    let _plan=em.mechanism("plan/voice",plan,"native.program",
-        contract("e06","plan/voice",&["instruction","phones","notes","revision","seed"],&["pronunciation","timeline"]),true,b)?;
+    let mut plan_contract=contract("e06","plan/voice",&["instruction","phones","notes","revision","seed"],&["pronunciation","timeline"]);
+    if audio_routing::bind(&mut plan,&refs["audioSpecialistHeads"],true,b)?{
+        plan_contract["inputs"]["audioSpecialistRoute"]=contract("e06","plan/voice",&["audioSpecialistRoute"],&[])["inputs"]["audioSpecialistRoute"].clone();
+    }
+    let _plan=em.mechanism("plan/voice",plan,"native.program",plan_contract,true,b)?;
     let planning_roots=em.exports["plan/voice"]["closureRoots"].as_array_mut().ok_or("E_MODEL: Voice planning dependencies")?;
     for k in ["context","phonology","performance","singing-performance"]{
         planning_roots.push(json!({"table":"mechanisms","id":refs[k]}));
@@ -328,6 +342,10 @@ fn window(
     let bound=program["body"]["value"]["bindings"].as_array_mut().and_then(|a|a.iter_mut().find(|r|r["name"]=="audio"))
         .ok_or("E_MODEL: acoustic output")?;
     bound["value"]["rate"]=json!({"op":"const","value":refs["rate"]});
+    let routing=audio_routing::bind(&mut program,&refs["audioSpecialistHeads"],false,b)?;
+    if routing{
+        templates["productionContract"]["inputs"]["audioSpecialistRoute"]=contract("e06","produce/voice",&["audioSpecialistRoute"],&[])["inputs"]["audioSpecialistRoute"].clone();
+    }
     let mid = em.mechanism(
         "produce/voice",
         program,
@@ -370,6 +388,10 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    if routing{
+        production_card["audioSpecialistHeads"]=refs["audioSpecialistHeads"].clone();
+        production_card["audioSpecialistPolicy"]=json!(crate::native_session::sound_sequence::specialists::POLICY);
+    }
     if causal_continuity{
         production_card["causalContinuityPolicy"]=json!("asterion.voice-causal-continuity/1");
     }

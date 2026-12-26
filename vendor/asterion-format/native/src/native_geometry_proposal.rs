@@ -218,9 +218,114 @@ fn component(part:&Value,explicit_solid:bool,b:&mut Budget,c:&AtomicBool)->Resul
     result
 }
 
+/// A decoded triangle can be an exact redundant token-level repetition.
+/// Remove only the same *oriented* physical triangle with identical
+/// declared face role and material, and only when every companion face
+/// lane is known. Opposite winding, distinct labels, authored face-indexed
+/// structures and invalid geometry are not equivalent repetitions.
+fn redundant_faces(asset:&Value,part:&Value,diagnosis:&Counts,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    if diagnosis.duplicate==0||diagnosis.hard()!=diagnosis.duplicate||!asset["solidReconstruction"].is_null(){return Ok(vec![]);}
+    if part.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+        "id"|"vertices"|"triangles"|"normals"|"uv"|"uvs"|"material"|"weights"|"joint_indices"|"faceMaterials"))){
+        return Ok(vec![]);
+    }
+    let Some(requirements)=asset["surfaceConstruction"]["components"].as_array()else{return Ok(vec![])};
+    let mut matching=requirements.iter().filter(|row|row["component"]==part["id"]);
+    let Some(requirement)=matching.next()else{return Ok(vec![])};
+    if matching.next().is_some()||requirement.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+        "component"|"faceLabels"|"protectedVertices"|"featureEdges"|"targetEdgeLength"|"connectedComponents"|"boundaryLoops"|"genusSum"|"uvMode"|"solidBoundary"))){
+        return Ok(vec![]);
+    }
+    let faces=part["triangles"].as_array().ok_or("E_TYPE: actual redundant proposal faces")?;
+    let labels=requirement["faceLabels"].as_array().filter(|rows|rows.len()==faces.len());
+    let Some(labels)=labels else{return Ok(vec![])};
+    let materials=part.get("faceMaterials").filter(|row|!row.is_null()).and_then(Value::as_array);
+    if part.get("faceMaterials").is_some_and(|row|!row.is_null())&&materials.is_none_or(|rows|rows.len()!=faces.len()){return Ok(vec![]);}
+    let n=part["vertices"].as_array().ok_or("E_TYPE: proposal positions")?.len();
+    b.reserve((faces.len()as u64).checked_mul(112).ok_or("E_LIMIT: actual duplicate face map")?)?;
+    let result=(||->Result<Vec<usize>>{
+        let mut canonical=BTreeMap::<[usize;3],(usize,[usize;3])>::new();
+        let mut remove=Vec::new();
+        for(i,row)in faces.iter().enumerate(){
+            b.charge(96,c)?;
+            let Some(ids)=triple(row,n)else{return Ok(vec![])};
+            let mut sorted=ids;sorted.sort_unstable();
+            let start=ids.iter().position(|v|*v==sorted[0]).ok_or("E_INTERNAL: actual face cycle")?;
+            let oriented=[ids[start],ids[(start+1)%3],ids[(start+2)%3]];
+            if let Some((old,cycle))=canonical.get(&sorted){
+                if *cycle!=oriented||labels[*old]!=labels[i]||materials.is_some_and(|r|r[*old]!=r[i]){return Ok(vec![]);}
+                remove.push(i);
+            }else{canonical.insert(sorted,(i,oriented));}
+        }
+        if remove.len()as u64!=diagnosis.duplicate{return Ok(vec![]);}
+        Ok(remove)
+    })();
+    b.release((faces.len()as u64)*112);
+    result
+}
+fn remove_rows(rows:&mut Value,removed:&BTreeSet<usize>)->Result<()>{
+    let rows=rows.as_array_mut().ok_or("E_TYPE: actual face companion lane")?;
+    let mut ordinal=0usize;
+    rows.retain(|_|{let keep=!removed.contains(&ordinal);ordinal+=1;keep});
+    Ok(())
+}
+
+/// Compact an exclusively unreferenced decoded vertex lane. This cannot
+/// change any actual triangle coordinates or interpolation: the retained
+/// per-vertex attributes and all known requirement indices move together.
+fn compact_orphans(part:&mut Value,requirements:&mut Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    if part.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+        "id"|"vertices"|"triangles"|"normals"|"uv"|"uvs"|"material"|"weights"|"joint_indices"|"faceMaterials"))){
+        return Ok(vec![]);
+    }
+    if requirements.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+        "component"|"faceLabels"|"protectedVertices"|"featureEdges"|"targetEdgeLength"|"connectedComponents"|"boundaryLoops"|"genusSum"|"uvMode"|"solidBoundary"))){
+        return Ok(vec![]);
+    }
+    let n=part["vertices"].as_array().ok_or("E_TYPE: actual orphan positions")?.len();
+    b.reserve((n as u64).checked_mul(80).ok_or("E_LIMIT: decoded vertex correspondence")?)?;
+    let result=(||->Result<Vec<usize>>{
+        let mut used=vec![false;n];
+        for row in part["triangles"].as_array().ok_or("E_TYPE: actual orphan triangles")?{
+            b.charge(12,c)?;
+            let Some(ids)=triple(row,n)else{return Ok(vec![])};
+            for i in ids{used[i]=true;}
+        }
+        let removed:BTreeSet<_>=used.iter().enumerate().filter_map(|(i,v)|(!v).then_some(i)).collect();
+        if removed.is_empty()||n-removed.len()<3{return Ok(vec![]);}
+        let mut next=0usize;
+        let mapping=used.iter().map(|&valid|if valid{let i=next;next+=1;Some(i)}else{None}).collect::<Vec<_>>();
+        let index=|v:&Value|v.as_u64().and_then(|i|usize::try_from(i).ok()).and_then(|i|mapping.get(i)).copied().flatten();
+        let Some(protected)=requirements["protectedVertices"].as_array()else{return Ok(vec![])};
+        if protected.iter().any(|v|index(v).is_none()){return Ok(vec![]);}
+        let Some(features)=requirements["featureEdges"].as_array()else{return Ok(vec![])};
+        if features.iter().any(|r|r["vertices"].as_array().is_none_or(|ids|ids.len()!=2||ids.iter().any(|v|index(v).is_none()))){return Ok(vec![]);}
+        for key in ["vertices","normals","uv","uvs","weights","joint_indices"]{
+            if let Some(value)=part.get(key).filter(|v|!v.is_null()){
+                if value.as_array().is_none_or(|rows|rows.len()!=n&&!(matches!(key,"weights"|"joint_indices")&&rows.is_empty())){return Ok(vec![]);}
+            }
+        }
+        for key in ["vertices","normals","uv","uvs","weights","joint_indices"]{
+            b.charge(n as u64,c)?;
+            if let Some(value)=part.get_mut(key).filter(|v|v.as_array().is_some_and(|r|!r.is_empty())){remove_rows(value,&removed)?;}
+        }
+        for face in part["triangles"].as_array_mut().unwrap(){
+            b.charge(12,c)?;
+            for v in face.as_array_mut().unwrap(){*v=json!(index(v).ok_or("E_INTERNAL: retained vertex remap")?);}
+        }
+        for v in requirements["protectedVertices"].as_array_mut().unwrap(){*v=json!(index(v).unwrap());}
+        for feature in requirements["featureEdges"].as_array_mut().unwrap(){
+            for v in feature["vertices"].as_array_mut().unwrap(){*v=json!(index(v).unwrap());}
+        }
+        Ok(removed.into_iter().collect())
+    })();
+    b.release((n as u64)*80);
+    result
+}
+
 /// Assess candidates without changing them. For the selected new proposal,
-/// perform only parity-preserving winding repairs (no vertex/skin/UV/face-label
-/// mutation, no fabricated closure, no inferred symmetry or new geometry).
+/// perform parity-preserving winding and exact redundant-face repairs (no vertex,
+/// skin or UV edits, no fabricated closure, no inferred symmetry/new geometry).
 pub(super) fn diagnose(asset:&Value,repair:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let components=asset["components"].as_array().ok_or("E_TYPE: geometry proposal components")?;
     let original_bytes=crate::native_program::value_bytes(asset,b.max_bytes,0)?;
@@ -228,28 +333,54 @@ pub(super) fn diagnose(asset:&Value,repair:bool,b:&mut Budget,c:&AtomicBool)->Re
     b.reserve(retained.checked_add((components.len() as u64).checked_mul(2048).ok_or("E_LIMIT: geometry diagnosis report")?)
         .ok_or("E_LIMIT: geometry diagnosis report")?)?;
     let mut repaired=if repair{asset.clone()}else{Value::Null};
-    let mut reports=Vec::new();let mut hard=0u64;let mut unused=0u64;let mut flips=0u64;
+    let mut reports=Vec::new();let mut hard=0u64;let mut unused=0u64;let mut flips=0u64;let mut redundant=0u64;let mut orphan_count=0u64;
     for (index,part) in components.iter().enumerate(){
         b.charge(8,c)?;
         let solid=asset["surfaceConstruction"]["components"].as_array().is_some_and(|requirements|
             requirements.iter().any(|row|row["component"]==part["id"]&&row["solidBoundary"]=="alternating-material-nesting"));
         let (diagnosis,changes)=component(part,solid,b,c)?;
-        hard=hard.checked_add(diagnosis.hard()).ok_or("E_LIMIT: geometry defects")?;
+        let duplicates=redundant_faces(asset,part,&diagnosis,b,c)?;
+        redundant=redundant.checked_add(duplicates.len()as u64).ok_or("E_LIMIT: redundant geometry faces")?;
+        hard=hard.checked_add(diagnosis.hard()-duplicates.len()as u64).ok_or("E_LIMIT: geometry defects")?;
         unused=unused.checked_add(diagnosis.unused).ok_or("E_LIMIT: geometry vertices")?;
         flips=flips.checked_add(diagnosis.flips).ok_or("E_LIMIT: geometry winding")?;
+        let mut orphans=Vec::new();
         if repair{
             let triangles=repaired["components"][index]["triangles"].as_array_mut().ok_or("E_INTERNAL: diagnosed triangles")?;
             for face in changes{
                 b.charge(4,c)?;
                 triangles[face].as_array_mut().ok_or("E_INTERNAL: diagnosed face")?.swap(1,2);
             }
+            if !duplicates.is_empty(){
+                let removed=duplicates.iter().copied().collect::<BTreeSet<_>>();
+                let comp=&mut repaired["components"][index];
+                remove_rows(&mut comp["triangles"],&removed)?;
+                if let Some(materials)=comp.get_mut("faceMaterials").filter(|v|!v.is_null()){remove_rows(materials,&removed)?;}
+                let requirements=repaired["surfaceConstruction"]["components"].as_array_mut().ok_or("E_INTERNAL: actual redundant face requirement")?;
+                let row=requirements.iter_mut().find(|row|row["component"]==part["id"]).ok_or("E_INTERNAL: actual redundant owner")?;
+                remove_rows(&mut row["faceLabels"],&removed)?;
+            }
+            if diagnosis.unused>0&&diagnosis.hard()==duplicates.len()as u64&&asset["solidReconstruction"].is_null(){
+                let Some(root)=repaired.as_object_mut()else{return Err("E_TYPE: actual proposal record".into())};
+                // Separate temporary ownership avoids holding two mutable
+                // JSON map borrows at once; no output is returned on error.
+                let mut requirements=root.remove("surfaceConstruction");
+                if let Some(fields)=requirements.as_mut().and_then(|r|r["components"].as_array_mut()){
+                    let mut matching=fields.iter_mut().filter(|row|row["component"]==part["id"]);
+                    if let Some(row)=matching.next(){if matching.next().is_none(){
+                        orphans=compact_orphans(&mut root.get_mut("components").unwrap()[index],row,b,c)?;
+                    }}
+                }
+                if let Some(value)=requirements{root.insert("surfaceConstruction".into(),value);}
+                orphan_count=orphan_count.checked_add(orphans.len()as u64).ok_or("E_LIMIT: compacted proposal vertices")?;
+            }
         }
-        reports.push(json!({"component":part["id"],"diagnosis":diagnosis.json()}));
+        reports.push(json!({"component":part["id"],"diagnosis":diagnosis.json(),"exactRedundantFaceOrdinals":duplicates,"unreferencedVertexOrdinalsRemoved":orphans}));
     }
     if components.is_empty(){hard+=1;}
     Ok(json!({"schema":"asterion.e03-proposal-diagnosis/1","hardDefects":hard,
         "unusedVertices":unused,"orientationRepairs":flips,"components":reports,
-        "boundaryEdgesAreDefects":false,"asset":repaired,"independentQualityVerified":false}))
+        "unreferencedVerticesRemoved":orphan_count,"exactRedundantFacesCorrectable":redundant,"exactRedundantFacesRemoved":if repair{redundant}else{0},"boundaryEdgesAreDefects":false,"asset":repaired,"independentQualityVerified":false}))
 }
 
 #[cfg(test)]
@@ -278,6 +409,44 @@ mod tests{
         assert_eq!(out["hardDefects"],3);
         assert_eq!(out["asset"]["components"][0]["triangles"],input["components"][0]["triangles"]);
         assert_eq!(out["independentQualityVerified"],false);
+    }
+    #[test] fn exact_repeated_learned_face_is_removed_with_its_material_and_role_not_geometry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let mut input=asset(json!([[0,1,2],[0,2,3],[2,0,1]]));
+        input["components"][0]["faceMaterials"]=json!([0,1,0]);
+        input["surfaceConstruction"]=json!({"components":[{"component":"cloth","faceLabels":["front","trim","front"],"connectedComponents":1,"boundaryLoops":1,"genusSum":0}]});
+        let before=diagnose(&input,false,&mut b,&c).unwrap();
+        assert_eq!(before["hardDefects"],0);assert_eq!(before["exactRedundantFacesCorrectable"],1);assert_eq!(before["exactRedundantFacesRemoved"],0);
+        let fixed=diagnose(&input,true,&mut b,&c).unwrap();
+        assert_eq!(fixed["asset"]["components"][0]["triangles"],json!([[0,1,2],[0,2,3]]));
+        assert_eq!(fixed["asset"]["components"][0]["faceMaterials"],json!([0,1]));
+        assert_eq!(fixed["asset"]["surfaceConstruction"]["components"][0]["faceLabels"],json!(["front","trim"]));
+        assert_eq!(fixed["asset"]["components"][0]["vertices"],input["components"][0]["vertices"]);
+        assert_eq!(fixed["asset"]["components"][0]["uv"],input["components"][0]["uv"]);
+        let next=diagnose(&fixed["asset"],false,&mut b,&c).unwrap();
+        assert_eq!(next["hardDefects"],0);assert_eq!(next["exactRedundantFacesCorrectable"],0);
+        input["surfaceConstruction"]["components"][0]["faceLabels"][2]=json!("independent");
+        let conflict=diagnose(&input,true,&mut b,&c).unwrap();
+        assert_eq!(conflict["hardDefects"],1);assert_eq!(conflict["asset"],input);
+    }
+    #[test] fn compacts_orphan_vertices_and_preserves_every_actual_triangle_and_constraint(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let mut input=asset(json!([[0,2,3],[0,3,4]]));
+        input["components"][0]["vertices"]=json!([[0,0,0],[90,90,90],[1,0,0],[1,1,0],[0,1,0]]);
+        input["components"][0]["uv"]=json!([[0,0],[0.2,0.2],[1,0],[1,1],[0,1]]);
+        input["components"][0]["weights"]=json!([[1.],[1.],[1.],[1.],[1.]]);
+        input["components"][0]["joint_indices"]=json!([[0],[1],[2],[3],[4]]);
+        input["surfaceConstruction"]=json!({"components":[{"component":"cloth","faceLabels":["front","trim"],"protectedVertices":[4],"featureEdges":[{"vertices":[2,3],"kind":"hard-edge"}],"connectedComponents":1,"boundaryLoops":1,"genusSum":0}]});
+        let got=diagnose(&input,true,&mut b,&c).unwrap();
+        assert_eq!(got["unreferencedVerticesRemoved"],1);
+        assert_eq!(got["asset"]["components"][0]["vertices"],json!([[0,0,0],[1,0,0],[1,1,0],[0,1,0]]));
+        assert_eq!(got["asset"]["components"][0]["triangles"],json!([[0,1,2],[0,2,3]]));
+        assert_eq!(got["asset"]["components"][0]["joint_indices"],json!([[0],[2],[3],[4]]));
+        assert_eq!(got["asset"]["surfaceConstruction"]["components"][0]["protectedVertices"],json!([3]));
+        assert_eq!(got["asset"]["surfaceConstruction"]["components"][0]["featureEdges"][0]["vertices"],json!([1,2]));
+        let next=diagnose(&got["asset"],false,&mut b,&c).unwrap();assert_eq!(next["unusedVertices"],0);
+        input["surfaceConstruction"]["components"][0]["protectedVertices"][0]=json!(1);
+        let protected=diagnose(&input,true,&mut b,&c).unwrap();assert_eq!(protected["asset"],input);
     }
     #[test] fn preserves_an_open_surface_but_aligns_its_consistent_decoded_normals(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);

@@ -158,7 +158,65 @@ fn comparable_retake(a:&Value,z:&Value)->bool{
         }))
 }
 
+const VOICE_ROUTE_HEADS:&[&str]=&["context","phonology","performance","singing-performance","performance-context","flow","decode"];
+fn validate_voice_route(config:&Value,route:&Value,revision:&str)->Result<()>{
+    use super::sound_sequence::specialists;
+    if config["audioSpecialistPolicy"]!=specialists::POLICY||route["policy"]!=specialists::POLICY||route["revision"]!=revision||route["competenceVerified"]!=false{
+        return Err("E_INTEGRITY: acquired Voice exact specialist route revision".into());
+    }
+    let ids=|v:&Value|->Result<BTreeSet<String>>{
+        let rows=v.as_array().ok_or("E_TYPE: Voice specialist selection")?;
+        let mut out=BTreeSet::new();for row in rows{
+            if !out.insert(row.as_str().ok_or("E_TYPE: exact Voice specialist identity")?.to_owned()){
+                return Err("E_CONFLICT: repeated Voice specialist identity".into());
+            }
+        }Ok(out)
+    };
+    let selected=ids(&route["selected"])?;
+    let mut union=BTreeSet::new();let mut used=BTreeSet::new();
+    for key in VOICE_ROUTE_HEADS{
+        if let Some(head)=config["audioSpecialistHeads"].get(*key){
+            let available=ids(&head["declared"])?;
+            union.extend(available.iter().cloned());
+            let expected=available.intersection(&selected).cloned().collect::<BTreeSet<_>>();
+            if ids(&route["heads"][*key]["selected"])?!=expected{return Err("E_INTEGRITY: mirrored Voice head selection changed".into())}
+            used.insert(*key);
+        }
+    }
+    if !selected.is_subset(&union)||route["heads"].as_object().is_none_or(|rows|rows.keys().map(String::as_str).collect::<BTreeSet<_>>()!=used){
+        return Err("E_SCOPE: Voice route includes a head or optional residual not used by the actual producer".into());
+    }Ok(())
+}
 impl NativeSession{
+    fn voice_specialist_plan(&self,config:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+        use super::sound_sequence::specialists;
+        if config["audioSpecialistPolicy"]!=specialists::POLICY{return Ok(None)}
+        let manifest=&self.source.reader.manifest().manifest;
+        let mut heads=BTreeMap::new();
+        for key in VOICE_ROUTE_HEADS{
+            let Some(card)=config["audioSpecialistHeads"].get(*key)else{continue};
+            let operation=operative::field(card,"operation")?;
+            let id=manifest.exports.get(operation).ok_or("E_MODEL: acquired Voice specialty export")?.object.to_string();
+            if card["mechanism"]!=id{return Err("E_INTEGRITY: signed Voice specialty mechanism identity".into())}
+            let mechanism=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: acquired Voice specialty mechanism")?;
+            if mechanism["payload"]["acquisitionState"]!="trained_candidate"{return Err("E_UNAVAILABLE: actual learned Voice specialist required".into())}
+            let program=operative::field(&mechanism["payload"],"program")?;
+            let graph=self.source.record("objects",program,b)?.ok_or("E_INCOMPLETE: acquired Voice specialty graph")?["payload"].clone();
+            let declared=specialists::declared(specialists::graph(&graph))?;
+            if card["declared"]!=json!(declared){return Err("E_INTEGRITY: Voice specialty roster differs from actual graph".into())}
+            let multiplier=if graph["field"].is_object(){graph["integration"]["steps"].as_u64().unwrap_or(1).saturating_mul(2)}
+                // Full-extent operator estimates already include all admitted
+                // token positions and attention. The acquired causal decoder
+                // can reuse prefix computation; count a full sequence per beam
+                // here, while its actual runtime still checks the real budget.
+                else if graph["forward"].is_object(){graph["policy"]["beam_width"].as_u64().unwrap_or(1)}else{1};
+            heads.insert((*key).to_owned(),(graph,multiplier));
+        }
+        let working=self.available_memory()?.min(b.limits.memory_bytes);
+        let picked=specialists::select(self.source.revision(),&heads,working,b)?;
+        if let Some(route)=&picked{validate_voice_route(config,route,self.source.revision())?;}
+        Ok(picked)
+    }
     pub(super) fn voice_phrase(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let mut baseline=self.voice_phrase_attempt(q,b,cancel.clone())?;
         if q["mode"]!="produce"{return Ok(baseline);}
@@ -271,7 +329,15 @@ impl NativeSession{
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
             if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none(){result["continuityPolicy"]=json!(continuity::POLICY);}
             if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
+            if q["chooseSpecialistRoute"]==true&&condition.is_none()&&q["reviewTransition"]!=true{
+                if let Some(route)=self.voice_specialist_plan(config,b)?{result["audioSpecialistRoute"]=route;}
+            }
             b.output(&result)?;return Ok(result)
+        }
+        let learned_route=q.get("audioSpecialistRoute");
+        if let Some(route)=learned_route{
+            if condition.is_some()||q["reviewTransition"]==true{return Err("E_SCOPE: optional Voice routing is not an independently reviewed identity route".into())}
+            validate_voice_route(config,route,self.source.revision())?;
         }
         let planning=q["mode"]=="plan";
         if q["mode"]!="produce"&&!planning{return Err("E_TYPE: phrase mode".into())}
@@ -298,12 +364,14 @@ impl NativeSession{
             duration=duration.checked_add(n).filter(|v|*v<=samples).ok_or("E_CAPACITY: phrase note timeline")?;
         }
         if planning{
-            let reply=self.invoke_metered(&json!({"operation":"plan/voice","seed":seed,"inputs":{
-                "instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes}}),b,cancel.clone())?;
+            let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes});
+            if let Some(route)=learned_route{input["audioSpecialistRoute"]=route.clone();}
+            let reply=self.invoke_metered(&json!({"operation":"plan/voice","seed":seed,"inputs":input}),b,cancel.clone())?;
             if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){
                 return Err("E_STALE: Voice plan revision".into())
             }
             let plan=&reply["result"];
+            if let Some(route)=learned_route{if plan["audioSpecialistSelection"]!=*route{return Err("E_INTEGRITY: acquired Voice planner did not retain the selected route".into())}}
             let clock=&plan["timeline"];
             let end=clock["end"].as_u64().filter(|n|*n>0&&*n<=samples as u64).ok_or("E_CAPACITY: acquired Voice plan clock")?;
             let units=clock["segments"].as_array().filter(|v|!v.is_empty()&&v.len()<=capacity).ok_or("E_CAPACITY: acquired Voice plan inventory")?;
@@ -316,8 +384,9 @@ impl NativeSession{
                 cursor=next;
             }
             if cursor!=end{return Err("E_INCOMPLETE: acquired Voice plan coverage".into())}
-            let output=json!({"revision":self.source.revision(),"sampleRate":rate,"frames":end,
+            let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"frames":end,
                 "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
+            if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
             b.output(&output)?;return Ok(output)
         }
         let causal=if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none()&&q["reviewTransition"]!=true{
@@ -327,11 +396,13 @@ impl NativeSession{
         let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
             "visualKnowledge":q["knowledge"]});
         if let Some(features)=&features{input["voiceContinuity"]=features.clone();}
+        if let Some(route)=learned_route{input["audioSpecialistRoute"]=route.clone();}
         let response=self.invoke_metered(&json!({"operation":"produce/voice","seed":seed,"inputs":input}),b,cancel.clone())?;
         if response["revision"]!=self.source.revision()||response["namespace"]!=self.source.namespace(){return Err("E_STALE: Voice source".into())}
         self.check_output_retention(&response["dependencies"],"export",&cancel)?;
         let result=&response["result"];
         let payload=&result["objects"][1]["payload"];
+        if let Some(route)=learned_route{if payload["audioSpecialistSelection"]!=*route{return Err("E_INTEGRITY: acquired Voice producer did not retain the selected route".into())}}
         if causal.is_some()&&payload["causalVoiceContinuity"]!=features.clone().unwrap_or(Value::Null){
             return Err("E_INTEGRITY: acquired Voice continuity port did not retain actual input".into());
         }
@@ -397,6 +468,7 @@ impl NativeSession{
             "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
+        if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if review{output["saturated"]=json!(saturated);}
         if let Some(fit)=fit{output["performanceFit"]=fit;}

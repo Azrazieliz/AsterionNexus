@@ -146,6 +146,15 @@ pub(crate) fn audio(native:&Value,root:&str,include_relations:bool,b:&mut Budget
     Ok(Some(json!({"sampleRate":rate,"channels":channels,"frames":total,"measuredIntervals":nodes,"relations":edges,
         "learnedWindows":windows,"basis":"actual-original-decoded-acoustic-statistics","vocalIdentityEstablished":false})))
 }
+// A long source has one immutable exact original and many acquired local
+// interpretations. Preserve their actual scopes and relationships without
+// equating repeated literals with identity or merging unlike circumstances.
+fn interval_coverage(mut ranges:Vec<(usize,usize)>,total:usize)->(usize,Vec<Value>){
+    ranges.sort_unstable();let mut cursor=0usize;let mut covered=0usize;let mut gaps=Vec::new();
+    for(a,z)in ranges{if a>cursor{gaps.push(json!([cursor,a]));cursor=a;}
+        if z>cursor{covered+=z-cursor;cursor=z;}}
+    if cursor<total{gaps.push(json!([cursor,total]));}(covered,gaps)
+}
 fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(report)=accepted_report(native,root,"text")else{return Ok(None)};
     let Some(source)=native["observations"].as_array().and_then(|a|{
@@ -154,33 +163,100 @@ fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<
     })else{return Ok(None)};
     b.charge(source.len()as u64/8+1,c)?;
     if row["sha256"]!=root||row["bytes"].as_u64()!=Some(source.len()as u64)||format!("{:x}",Sha256::digest(source.as_bytes()))!=root{return Ok(None)}
-    let Some(windows)=report["windows"].as_array()else{return Ok(None)};let mut literals=Vec::new();
+    let Some(windows)=report["windows"].as_array()else{return Ok(None)};
+    let mut literals=Vec::new();let mut local=Vec::new();let mut source_ranges=Vec::new();let mut complete_ranges=Vec::new();
+    let mut role_values=BTreeMap::<String,BTreeMap<String,Vec<String>>>::new();
+    let mut occurrence_index=BTreeMap::<(String,String,u64,u64),BTreeSet<String>>::new();let mut ordered=Vec::new();
     for(i,window)in windows.iter().enumerate(){
-        let scope=&window["scope"];
-        let(Some(start),Some(end))=(scope["startByte"].as_u64().and_then(|n|usize::try_from(n).ok()),
-            scope["endByte"].as_u64().and_then(|n|usize::try_from(n).ok()))else{continue};
-        let Some(fragment)=source.get(start..end)else{continue};
-        let agreed=agreement(window,b,c)?;
-        if agreed.is_empty(){continue}
-        let Some(alts)=window["alternatives"].as_array()else{continue};
-        let Some(support)=alts.first().and_then(|a|a["literalSupport"].as_array())else{continue};
-        for item in support{
-            b.charge(1,c)?;
-            let Some(path)=item["path"].as_str()else{continue};
-            let Some(value)=agreed.get(path).and_then(Value::as_str)else{continue};
-            let(Some(a),Some(z))=(item["startByte"].as_u64().and_then(|n|usize::try_from(n).ok()),
-                item["endByte"].as_u64().and_then(|n|usize::try_from(n).ok()))else{continue};
-            if fragment.get(a..z)!=Some(value){continue}
-            // Independently verify the literal location against the exact
-            // original, and require every complete alternative to cite it.
-            if !alts.iter().all(|alt|alt["literalSupport"].as_array().is_some_and(|rows|rows.contains(item))){continue}
-            literals.push(json!({"window":format!("w/{i}"),"hypothesisPath":path,"originalByteSpan":[start+a,start+z],
-                "literalSha256":format!("{:x}",Sha256::digest(value.as_bytes())),"basis":"exact-original-literal",
-                "semanticEntailmentEstablished":false}));
+        b.charge(1,c)?;let scope=&window["scope"];
+        let(Some(start),Some(end))=(scope["startByte"].as_u64().and_then(|n|usize::try_from(n).ok()),scope["endByte"].as_u64().and_then(|n|usize::try_from(n).ok()))else{continue};
+        let Some(fragment)=source.get(start..end).filter(|v|!v.is_empty())else{continue};
+        source_ranges.push((start,end));let id=format!("w/{i}");ordered.push((start,end,id.clone()));
+        // A complete alternative agreement is more precise than an isolated
+        // generated candidate. Neither establishes the truth of a claim.
+        let (fields,occurrences,all_complete)=b.with_live_scope(|b|{
+            let agreed=agreement(window,b,c)?;
+            let alternatives=window["alternatives"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let all_complete=window["complete"]==true&&!alternatives.is_empty()&&alternatives.iter().all(|r|r["searchComplete"]==true&&r["independentlyAccepted"]==false);
+            let mut candidates=BTreeMap::<(String,String),(Value,BTreeSet<usize>,BTreeMap<(usize,usize),BTreeSet<usize>>)>::new();
+            for(j,alt)in alternatives.iter().enumerate(){
+                b.charge(1,c)?;if alt["independentlyAccepted"]!=false{continue;}
+                let mut typed=BTreeMap::new();leaves(&alt["value"],"",&mut typed,b,c)?;
+                for(path,value)in typed{
+                    let digest=crate::operative::digest_metered("creator-source-typed-value/1",&value,&mut|n|b.charge(n,c))?;
+                    let entry=candidates.entry((path.clone(),digest)).or_insert_with(||(value.clone(),BTreeSet::new(),BTreeMap::new()));
+                    if entry.0!=value{return Err("E_INTEGRITY: exact source hypothesis digest collision".into())}entry.1.insert(j);
+                    if let Some(value)=value.as_str(){for item in alt["literalSupport"].as_array().into_iter().flatten(){
+                        b.charge(1,c)?;if item["path"]!=path{continue;}
+                        let(Some(a),Some(z))=(item["startByte"].as_u64().and_then(|n|usize::try_from(n).ok()),item["endByte"].as_u64().and_then(|n|usize::try_from(n).ok()))else{continue};
+                        if fragment.get(a..z)!=Some(value)||a>=z{continue;}
+                        entry.2.entry((start+a,start+z)).or_default().insert(j);
+                    }}
+                }
+            }
+            let mut fields=Vec::new();let mut occurrences=Vec::new();
+            for((path,digest),(value,alternatives_seen,spans))in candidates{
+                let unanimous=all_complete&&agreed.get(&path)==Some(&value);
+                let locations=spans.into_iter().map(|((a,z),support)|{
+                    let exact=unanimous&&support.len()==alternatives.len();
+                    if exact{occurrences.push(json!({"window":id,"hypothesisPath":path,"originalByteSpan":[a,z],
+                        "literalSha256":format!("{:x}",Sha256::digest(source[a..z].as_bytes())),"basis":"exact-original-literal","semanticEntailmentEstablished":false}));}
+                    json!({"originalByteSpan":[a,z],"supportingAlternatives":support.len(),"allAlternativesSupport":exact})
+                }).collect::<Vec<_>>();
+                fields.push(json!({"path":path,"value":value,"valueDigest":digest,"supportingAlternatives":alternatives_seen.len(),
+                    "alternativesExamined":alternatives.len(),"unanimousCompleteFrontier":unanimous,"candidateLiteralLocations":locations,
+                    "epistemic":"provisional-acquired-role-hypothesis"}));
+            }
+            Ok((fields,occurrences,all_complete))
+        })?;
+        if all_complete{complete_ranges.push((start,end));}
+        for field in &fields{
+            let path=field["path"].as_str().unwrap();let digest=field["valueDigest"].as_str().unwrap();
+            // Same exact typed role/value may help the learned constructor
+            // track a repeated concept. This is not a co-reference verdict.
+            if field["unanimousCompleteFrontier"]==true||field["candidateLiteralLocations"].as_array().is_some_and(|v|!v.is_empty()){
+                role_values.entry(path.to_owned()).or_default().entry(digest.to_owned()).or_default().push(id.clone());
+            }
+            for location in field["candidateLiteralLocations"].as_array().into_iter().flatten(){
+                b.charge(1,c)?;
+                let a=location["originalByteSpan"][0].as_u64().unwrap();let z=location["originalByteSpan"][1].as_u64().unwrap();
+                b.reserve(path.len()as u64+digest.len()as u64+id.len()as u64+192)?;
+                occurrence_index.entry((path.to_owned(),digest.to_owned(),a,z)).or_default().insert(id.clone());
+            }
         }
+        let item=json!({"window":id,"originalByteSpan":[start,end],"scopePointer":format!("/learnedInterpretation/windows/{i}/scope"),
+            "sourceLiteralSha256":format!("{:x}",Sha256::digest(fragment.as_bytes())),"windowKind":scope["windowKind"],
+            "crossesByteBoundary":scope["crossesByteBoundary"].as_u64().filter(|n|*n>start as u64&&*n<end as u64),"leftBoundaryCandidate":scope["leftBoundaryCandidate"],
+            "rightBoundaryCandidate":scope["rightBoundaryCandidate"],"allAlternativesComplete":all_complete,"typedRoleHypotheses":fields,
+            "localRolesAreNotGlobalFacts":true});
+        let extent=crate::native_program::value_bytes(&item,b.max_bytes,0)?;b.reserve(extent.checked_add(512).ok_or("E_LIMIT: long source semantic local record")?)?;
+        b.charge(extent.div_ceil(16)+1,c)?;local.push(item);literals.extend(occurrences);
     }
-    if literals.is_empty(){return Ok(None)}
-    Ok(Some(json!({"literalEvidence":literals,"sourceBytes":source.len(),"semanticEntailmentEstablished":false})))
+    if local.is_empty(){return Ok(None)}
+    ordered.sort();let mut edges=Vec::new();
+    for pair in ordered.windows(2){b.charge(1,c)?;let(a,z)=(&pair[0],&pair[1]);
+        if a.1<=z.0{edges.push(json!({"subject":a.2,"predicate":"before","object":z.2,"sourceRoot":root,"unobservedBytesBetween":z.0-a.1,"basis":"exact-source-byte-order"}));}
+        else{edges.push(json!({"subject":a.2,"predicate":"overlaps","object":z.2,"sourceRoot":root,"basis":"exact-source-byte-range"}));}
+    }
+    // Independently observed overlapping windows can agree on the very
+    // same original literal occurrence and learned role. Unlike a repeat at
+    // another location, these links share byte evidence exactly.
+    let shared_occurrences=occurrence_index.into_iter().filter_map(|((path,digest,a,z),windows)|{
+        if windows.len()<2{return None}
+        Some(json!({"path":path,"valueDigest":digest,"originalByteSpan":[a,z],"windows":windows,
+            "basis":"same-exact-original-literal-and-acquired-role","semanticEntailmentEstablished":false}))
+    }).collect::<Vec<_>>();
+    let continuity=role_values.into_iter().filter_map(|(path,values)|{
+        let occurrence_count=values.values().map(Vec::len).sum::<usize>();
+        if occurrence_count<2{return None}
+        let multiple=values.len()>1;
+        Some(json!({"path":path,"state":if multiple{"multiple-scoped-role-values"}else{"repeated-exact-role-value"},
+            "valueOccurrences":values,"sameEntityEstablished":false,"contradictionEstablished":false}))
+    }).collect::<Vec<_>>();
+    let (observed,unobserved)=interval_coverage(source_ranges,source.len());let(complete,incomplete)=interval_coverage(complete_ranges,source.len());
+    Ok(Some(json!({"literalEvidence":literals,"sourceBytes":source.len(),"localAcquiredRoleGraphs":local,"relations":edges,"roleContinuity":continuity,"sharedExactOccurrences":shared_occurrences,
+        "coverage":{"observedBytes":observed,"completeFrontierBytes":complete,"unobservedByteRanges":unobserved,"incompleteFrontierByteRanges":incomplete},
+        "allSourceBytesObserved":observed==source.len(),"semanticEntailmentEstablished":false,"crossWindowSemanticContinuityUnverified":true})))
 }
 /// Augment the exact source rows once. Each fragment sees its own graph
 /// alongside the original evidence; no global duplicate source catalog,
@@ -262,6 +338,29 @@ pub(crate) fn structure(mut context:Value,b:&mut Budget,c:&AtomicBool)->Result<V
         let evidence=&out["task"]["evidence"][0]["native"]["semanticRelations"]["textual"]["literalEvidence"];
         assert_eq!(evidence.as_array().unwrap().len(),1);assert_eq!(evidence[0]["originalByteSpan"],json!([1,4]));
         assert_eq!(evidence[0]["semanticEntailmentEstablished"],false);
+        Ok(())
+    }
+    #[test] fn unfamiliar_text_roles_retain_long_scope_order_and_uncertainty()->Result<()>{
+        let c=AtomicBool::new(false);let raw="雪 is cold. 雪 later melts. Unseen end.";
+        let root=format!("{:x}",Sha256::digest(raw.as_bytes()));let first="雪 is cold.";let second=" 雪 later melts.";
+        let window=|a:usize,z:usize,location:usize,value:&str,complete:bool|json!({"complete":complete,"scope":{"startByte":a,"endByte":z},
+            "alternatives":[{"value":{"entity":"雪","state":value},"searchComplete":complete,"independentlyAccepted":false,
+            "literalSupport":[{"path":"/entity","startByte":location,"endByte":location+3}]}]});
+        let native=json!({"observations":[{"selection":{"text":raw}}],"learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1",
+            "sourceSha256":root,"modality":"text","independentlyAccepted":false,"windows":[window(0,first.len(),0,"cold",true),
+            window(first.len(),first.len()+second.len(),1,"melts",false),window(first.len()-1,first.len()+6,2,"melts",false)]}});
+        let row=json!({"root":root,"sha256":root,"bytes":raw.len(),"native":native});
+        let graph=text(&native,&row,&root,&mut budget(),&c)?.unwrap();
+        assert_eq!(graph["coverage"]["observedBytes"],first.len()+second.len());
+        assert_eq!(graph["coverage"]["completeFrontierBytes"],first.len());
+        assert_eq!(graph["coverage"]["unobservedByteRanges"],json!([[first.len()+second.len(),raw.len()]]));
+        assert!(graph["relations"].as_array().unwrap().iter().any(|r|r["predicate"]=="overlaps"));
+        let shared=graph["sharedExactOccurrences"].as_array().unwrap().iter().find(|r|r["path"]=="/entity").unwrap();
+        assert_eq!(shared["originalByteSpan"],json!([first.len()+1,first.len()+4]));assert_eq!(shared["semanticEntailmentEstablished"],false);
+        let repeated=graph["roleContinuity"].as_array().unwrap().iter().find(|r|r["path"]=="/entity").unwrap();
+        assert_eq!(repeated["state"],"repeated-exact-role-value");assert_eq!(repeated["sameEntityEstablished"],false);
+        assert_eq!(graph["localAcquiredRoleGraphs"][1]["allAlternativesComplete"],false);
+        assert_eq!(graph["literalEvidence"].as_array().unwrap().len(),1);
         Ok(())
     }
     #[test] fn preexisting_unverified_graph_is_not_reused_as_observation()->Result<()>{

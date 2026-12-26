@@ -121,7 +121,7 @@ pub(super) fn choose(session:&NativeSession,q:&Value,layout:&Layout,b:&mut Budge
                 }
                 let mut context=rows[first..].to_vec();context.push(option.clone());
                 let mut result=session.sound_sequence(&json!({"expected":q["expected"],"mode":"arrange",
-                    "instruction":q["instruction"],"form":context.join("\n"),"score":option}),b,cancel.clone())?;
+                    "instruction":q["instruction"],"form":context.join("\n"),"score":option,"specialistRoute":q["specialistRoute"]}),b,cancel.clone())?;
                 let loss=|name:&str|result[name].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: arrangement likelihood");
                 let (a,z)=(loss("formNll")?,loss("scoreNll")?);
                 if a<=best_form&&z<=best_score&&(a<best_form||z<best_score){
@@ -258,7 +258,7 @@ pub(super) fn search(session: &NativeSession, q: &Value, layout: &Layout, b: &mu
                         .collect::<Vec<_>>().join("\n");
                     let form = if previous.is_empty() { phrase.to_owned() } else { format!("{previous}\n{phrase}") };
                     let r = session.sound_sequence(&json!({"expected":q["expected"],"mode":"arrange",
-                        "instruction":q["instruction"],"previousForm":previous,"form":form,"score":phrase}),b,cancel.clone())?;
+                        "instruction":q["instruction"],"previousForm":previous,"form":form,"score":phrase,"specialistRoute":q["specialistRoute"]}),b,cancel.clone())?;
                     if r["revision"]!=q["expected"] || dimension(&r["formTargets"])?==0 || dimension(&r["scoreTargets"])?==0 {
                         return Err("E_INTEGRITY: incomplete learned arrangement scores".into());
                     }

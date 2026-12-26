@@ -7,6 +7,7 @@ use crate::{owned_inference::{self as forward,Tensor,ParameterSource,Budget,exte
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use sha2::{Digest as HashDigest,Sha256};
+#[path="owned_training_cadence.rs"]pub(crate) mod cadence;
 #[path="owned_training_ordered.rs"]
 pub(crate) mod ordered;
 pub use ordered::OrderedInput;
@@ -912,6 +913,8 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             if !route_reports.is_empty(){capacity["actualTeachingRoutes"]=Value::Object(route_reports);}
         }
         let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
+        let mut teaching=cadence::SliceCadence::default();
+        let observe_teaching=program["policy"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE;
         for step in start..end{
             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
@@ -974,6 +977,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                         }
                     }
                 }
+                if observe_teaching{teaching.observe(stage,&last,!updated.is_empty(),b,c)?;}
                 changed.extend(updated);
                 cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
             }
@@ -1036,6 +1040,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 }
                 Ok(json!({"step":step+1,"stage":name,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":objective_digest}))
             })();b.live_bytes=frame;last=result?;
+            if observe_teaching{teaching.observe(stage,&last,!frozen&&!active.is_empty(),b,c)?;}
             b.reserve(lineage.held.checked_sub(before).ok_or("E_INVARIANT: retained lineage grew during update")?)?;
             cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);
         }
@@ -1075,6 +1080,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 "competenceVerified":false},
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
             "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
+        if observe_teaching{output["stageTeachingObservations"]=teaching.receipt();}
         if !capacity.is_null(){
             capacity["measuredNumericalPeakBytes"]=json!(b.peak_bytes);
             capacity["residentParameterElementsKnown"]=json!(false);

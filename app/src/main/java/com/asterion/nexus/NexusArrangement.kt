@@ -113,17 +113,23 @@ internal object NexusArrangement {
         }
         return NexusVisualKnowledge.read(c,pin,signal){native->
             approvedTask?.verifyNative(native,signal)
+            var learnedRoute:JSONObject?=if(route==null&&approvedTask==null)NexusAudioRoutePin.retain(c,"E05",basis,pin.revision,null)else null
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
+                learnedRoute?.let{q.put("specialistRoute",it)}
                 val response=JSONObject(native.request(q.put("method","nativeSoundSequence").put("instruction",brief)
                     .put("expected",pin.revision).toString()))
                 require(response.getString("revision")==pin.revision)
                 return response
             }
-            val layout=invoke(JSONObject().put("mode","inspect"))
+            val layout=invoke(JSONObject().put("mode","inspect").put("chooseSpecialistRoute",route==null&&approvedTask==null&&learnedRoute==null))
+            if(route==null&&approvedTask==null&&learnedRoute==null)learnedRoute=NexusAudioRoutePin.retain(c,"E05",basis,pin.revision,layout.optJSONObject("specialistRoute"))
+            layout.remove("specialistRoute")
+            learnedRoute?.let{record.put("specialistRoute",it)}
             val causalHistoryAvailable=layout.optString("causalHistoryPolicy")=="asterion.causal-sound-history/1"&&route==null&&approvedTask==null
             val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
-            val macroRecordMaximum=2048
+            val sidecarAvailable=macroAvailable||learnedRoute!=null
+            val macroRecordMaximum=Math.addExact(2048,learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
             val rate=edition.rate;val channels=edition.channels
             val window=edition.window;val prefixFrames=edition.prefix
@@ -161,7 +167,7 @@ internal object NexusArrangement {
             val pulse=if(barMemory)NexusSoundPulse(rate,bpm,beats,bars,channels,window,prefixFrames) else null
             val recordBytes=allowance.recordBytes
             val records=allowance.records
-            val peak=Math.addExact(allowance.peak,if(macroAvailable)Math.multiplyExact(records,(macroRecordMaximum+4).toLong())else 0L)
+            val peak=Math.addExact(allowance.peak,if(sidecarAvailable)Math.multiplyExact(records,(macroRecordMaximum+4).toLong())else 0L)
             progress("WAV $waveBytes bytes · estimated peak with journal $peak bytes")
             NexusPhoneBudget.ready(c,signal)
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
@@ -213,6 +219,7 @@ internal object NexusArrangement {
             }
             if(causalHistoryAvailable)record.put("causalHistoryPolicy","asterion.causal-sound-history/1")
             if(macroAvailable)record.put("macroPlanJournalPolicy","asterion.sound-acoustic-macro-forecast/1")
+            if(learnedRoute!=null)record.put("audioRouteReceiptJournalPolicy",NexusAudioRoutePin.POLICY)
             val candidates=NexusSoundWorkIdentity.candidates(record,maximumWave)
             val allowLegacy=durationUs==null&&!barMemory&&route==null&&approvedTask==null&&!causalHistoryAvailable
             val currentSelection=NexusSoundWorkIdentity.select(candidates,allowLegacy,::retained)
@@ -228,7 +235,7 @@ internal object NexusArrangement {
             val wave=File(dir,"stream.wav")
             val journal=File(dir,"windows")
             val macroFile=File(dir,"macro-plans")
-            if(macroAvailable)require(macroFile.canonicalFile==macroFile&&(!macroFile.exists()||macroFile.isFile))
+            if(sidecarAvailable)require(macroFile.canonicalFile==macroFile&&(!macroFile.exists()||macroFile.isFile))
             RandomAccessFile(journal,"rw").use{log->
                 (log.channel.tryLock()?:error("Arrangement in use")).use lease@{
                     if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,
@@ -236,13 +243,13 @@ internal object NexusArrangement {
                         NexusSoundArrangementLookup.retain(c,basis,key,signal)
                         if(barMemory)NexusSoundPulse.clear(dir)
                         log.setLength(0);log.fd.sync()
-                        if(macroAvailable&&macroFile.isFile)macroFile.delete()
+                        if(sidecarAvailable&&macroFile.isFile)macroFile.delete()
                         progress("Recovered the exact retained arrangement")
                         return@lease NexusAudioPublication.saved(c,pin,dir,key,project)
                     }
                     NexusAudioPublication.beforeWriting(wave)
                     val pulseLog=if(barMemory)NexusSoundPulse.Journal(dir,key,records,log.length()) else null
-                    (if(macroAvailable)RandomAccessFile(macroFile,"rw")else null).use{macroLog->
+                    (if(sidecarAvailable)RandomAccessFile(macroFile,"rw")else null).use{macroLog->
                     RandomAccessFile(wave,"rw").use{pcm->
                         require(NexusPhoneBudget.spendable(dir)+minOf(pcm.length(),waveBytes)+minOf(log.length(),recordBytes*records)+
                             minOf(macroLog?.length()?:0L,Math.multiplyExact(records,(macroRecordMaximum+4).toLong()))>=peak){
@@ -252,6 +259,23 @@ internal object NexusArrangement {
                         val completeWave=MessageDigest.getInstance("SHA-256").apply{update(waveHeader)}
                         var position=0;var section=0;var ordinal=0
                         var history:JSONObject?=null
+                        val executed=JSONObject()
+                        fun recordReceipts(rows:JSONObject?){
+                            val planned=learnedRoute?:return
+                            if(rows==null)return
+                            val heads=planned.getJSONObject("heads")
+                            for(name in rows.keys()){
+                                val actual=rows.getJSONObject(name);val expected=heads.getJSONObject(name)
+                                val active=actual.getLong("activeParameterElements")
+                                require(p.canonical(actual.getJSONArray("active"))==p.canonical(expected.getJSONArray("selected"))&&
+                                    active==expected.getLong("activeParameterElements")&&
+                                    actual.getLong("omittedParameterElements")==expected.getLong("totalParameterElements")-active&&
+                                    !actual.getBoolean("competenceVerified"))
+                                val entry=executed.optJSONObject(name)?:p.copy(actual).put("deliveredWindows",0L)
+                                entry.put("deliveredWindows",Math.addExact(entry.getLong("deliveredWindows"),1L))
+                                executed.put(name,entry)
+                            }
+                        }
                         val causalHistory=causalHistoryAvailable&&!legacy
                         fun observedHistory(value:JSONObject,next:Int,sha:String):JSONObject{
                             val body=value.getJSONObject("body")
@@ -294,6 +318,7 @@ internal object NexusArrangement {
                                     macroRow.getInt("frames")==n&&macroRow.getString("pcmSha256")==macroPcmSha)
                                 chain=hash(data,proof,macroBytes)
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
+                                recordReceipts(macroRow?.optJSONObject("receipts"))
                                 completeWave.update(data)
                                 if(causalHistory){
                                     // Recovery reads each already-authenticated journal
@@ -367,11 +392,14 @@ internal object NexusArrangement {
                                     }
                                 }
                                 val macroBytes=macroLog?.let{file->
-                                    val actual=checkNotNull(history)
                                     val row=JSONObject().put("ordinal",ordinal).put("position",position).put("frames",n)
                                         .put("pcmSha256",p.hex(MessageDigest.getInstance("SHA-256").digest(data)))
-                                        .put("historyDigest",actual.getString("digest"))
                                         .put("plan",r.optJSONObject("acousticMacroPlan")?:JSONObject.NULL)
+                                    history?.let{row.put("historyDigest",it.getString("digest"))}
+                                    if(learnedRoute!=null){
+                                        val receipts=r.optJSONObject("specialistRouteReceipts")?:JSONObject()
+                                        recordReceipts(receipts);row.put("receipts",receipts)
+                                    }
                                     val bytes=p.utf8(p.canonical(row))
                                     require(bytes.size in 1..macroRecordMaximum)
                                     // Truncate only the uncommitted tail after replaying every
@@ -407,6 +435,7 @@ internal object NexusArrangement {
                         signal.throwIfCanceled()
                         if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
                         if(causalHistory)record.put("causalHistory",checkNotNull(history))
+                        if(learnedRoute!=null)record.put("actualAudioSpecialistReceipts",executed)
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
                             .put("audioWork",key).put("waveSha256",p.hex(completeWave.digest()))
                         require(NexusPhoneBudget.spendable(dir)>=(if(oneCopy)0L else waveBytes)+NexusIntegratedResults.PUBLICATION_RESERVE){
@@ -423,7 +452,7 @@ internal object NexusArrangement {
                         // truncate it after publication.
                     }
                     }
-                    if(macroAvailable&&macroFile.isFile)macroFile.delete()
+                    if(sidecarAvailable&&macroFile.isFile)macroFile.delete()
                     NexusAudioPublication.releaseWorkAlias(wave)
                     if(barMemory)NexusSoundPulse.clear(dir)
                     log.setLength(0);log.fd.sync()
