@@ -28,4 +28,14 @@ class NexusNativeAdvancePolicyTest{
         assertFalse(NexusNativeAdvancePolicy.acquisitionProgress(summary(1,"acquisition"),summary(1,"acquisition")))
         assertTrue(runCatching{NexusNativeAdvancePolicy.acquisitionProgress(index(8),index(4))}.isFailure)
     }
+    @Test fun signedSeedPreparationIsProgressButNotLearning(){
+        val seed=JSONObject().put("schema","asterion.native-corpus-seed-prefix/1").put("initialized",40)
+            .put("total",861).put("complete",false).put("optimizerStep",0)
+        val state=summary(3,"acquisition").put("seedInitialization",seed)
+        assertTrue(NexusNativeAdvancePolicy.acquisitionContinues(state))
+        assertTrue(NexusNativeAdvancePolicy.acquisitionProgress(summary(2,"acquisition"),state))
+        assertTrue(NexusNativeAdvancePolicy.initializationText(state)!!.contains("learning has not started"))
+        seed.put("initialized",861).put("complete",true)
+        assertNull(NexusNativeAdvancePolicy.initializationText(state))
+    }
 }

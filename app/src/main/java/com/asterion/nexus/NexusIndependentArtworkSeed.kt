@@ -100,7 +100,7 @@ internal object NexusIndependentArtworkSeed {
         }
         val checked=inspect(c,file,profile,namespace,admission,signal)
         require(checked.first==row.getString("revision")&&checked.second==row.getString("sha"))
-        return Edition(profile,namespace,checked.first,checked.second,admission,key,file,checked.third)
+        return Edition(profile,namespace,checked.first,checked.second,NexusNativeTaskOptions.refreshAutomaticStorage(c,admission),key,file,checked.third)
     }
     private fun inspect(c:Context,file:File,profile:String,namespace:String,admission:NexusNativeTaskOptions.Admission,signal:CancellationSignal):Triple<String,String,NexusArtworkTrainingSetup.Source>{
         NexusCorpusClient.embedded(c).use{client->

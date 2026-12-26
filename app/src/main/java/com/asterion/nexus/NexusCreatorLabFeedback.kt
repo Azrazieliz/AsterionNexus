@@ -23,6 +23,35 @@ internal object NexusCreatorLabFeedback {
         require(p.sha.matches(sha)&&it.canonicalFile==it)
     })
 
+    private fun payload(c:Context,sha:String,kind:String,digest:String)=File(root(c),"$sha.$kind-$digest.json").also{
+        require(p.sha.matches(sha)&&p.sha.matches(digest)&&kind in setOf("proposal","pair")&&it.canonicalFile==it)
+    }
+    private fun retainPayload(c:Context,sha:String,kind:String,raw:ByteArray,s:CancellationSignal):String{
+        val digest=NexusCreatorIntake.hash(raw);val file=payload(c,sha,kind,digest)
+        if(NexusOriginalStore.matches(file,raw.size.toLong(),digest){s.throwIfCanceled()})return digest
+        require(NexusPhoneBudget.spendable(file.parentFile!!)>=raw.size.toLong()){"Free space to retain the actual Creator feedback"}
+        val target=AtomicFile(file);val out=target.startWrite()
+        try{
+            var at=0
+            while(at<raw.size){s.throwIfCanceled();val n=minOf(raw.size-at,1 shl 20);out.write(raw,at,n);at+=n}
+            out.fd.sync();target.finishWrite(out)
+        }catch(e:Throwable){target.failWrite(out);throw e}
+        require(NexusOriginalStore.matches(file,raw.size.toLong(),digest){s.throwIfCanceled()})
+        return digest
+    }
+    private fun reopenPayload(c:Context,sha:String,kind:String,bytes:Long,digest:String,s:CancellationSignal):String?{
+        require(bytes>0&&p.sha.matches(digest))
+        val file=payload(c,sha,kind,digest)
+        // The entire exact output survives independently of whichever
+        // numerical request window happens to fit this phone today.
+        require(file.isFile&&file.length()==bytes)
+        if(bytes>NexusJournalWire.request)return null
+        try{NexusJournalWire.admit(bytes.toInt(),NexusJournalWire.request,8)}
+        catch(_:NexusResidentBudget.MemoryPressure){return null}
+        require(NexusOriginalStore.matches(file,bytes,digest){s.throwIfCanceled()})
+        return file.readText(Charsets.UTF_8).also{require(p.digest(it)==digest)}
+    }
+
     /** Retain the actual typed construction proposal, not just its section
      * names. It is an output-structure example only: a signed closure does
      * not establish factual truth or artistic quality. The owner's rating
@@ -33,21 +62,20 @@ internal object NexusCreatorLabFeedback {
         val proposal=proof["proposal"]?.jsonObject?:return
         val exact=proposal.toString()
         val raw=p.utf8(exact)
-        // The existing signed local lesson container has a real 9 MiB read
-        // limit; this is a structural continuation sample, not the file size.
-        if(raw.size !in 32..4_194_304)return
+        require(raw.isNotEmpty())
         require(candidate.getValue("namespace").jsonPrimitive.content==row.getString("namespace")&&
             candidate.getValue("derivative").jsonPrimitive.content==row.getString("profile")&&
             proof.getValue("sourceRevision").jsonPrimitive.content==row.getString("producerRevision")&&
             proposal.getValue("derivative").jsonPrimitive.content==row.getString("profile"))
         require(p.sha.matches(row.getString("creationResultSha256")))
         s.throwIfCanceled()
-        val body=JSONObject().put("schema","nexus.creator-complete-proposal-example/1")
+        val fileSha=row.getString("sha256")
+        val body=JSONObject().put("schema","nexus.creator-complete-proposal-example/2")
             .put("namespace",row.getString("namespace")).put("revision",row.getString("revision"))
             .put("fileSha256",row.getString("sha256")).put("manifestChunk",row.getString("manifestChunk"))
             .put("profile",row.getString("profile")).put("sourceRevision",row.getString("producerRevision"))
             .put("creationResultSha256",row.getString("creationResultSha256"))
-            .put("proposalSha256",NexusCreatorIntake.hash(raw)).put("proposal",exact)
+            .put("proposalSha256",retainPayload(c,fileSha,"proposal",raw,s)).put("proposalBytes",raw.size.toLong())
             .put("semanticAssertionTruthVerified",false).put("productionQualityAccepted",false)
         // A post-lowering proposal can contain automatically installed
         // mechanisms. Teach the exact PRE-lowering tree and the exact
@@ -56,23 +84,29 @@ internal object NexusCreatorLabFeedback {
             if(pair["schema"]?.jsonPrimitive?.content=="asterion.creator-construction-pair/1"&&
                 pair["tree"]?.jsonObject?.get("derivative")?.jsonPrimitive?.content==row.getString("profile")&&
                 pair["context"] is JsonObject){
-                val rawPair=pair.toString()
-                if(p.utf8(rawPair).size+p.utf8(body.toString()).size<=4_194_304)
-                    body.put("trainingPair",rawPair).put("trainingPairSha256",p.digest(rawPair))
+                val rawPair=p.utf8(pair.toString())
+                body.put("trainingPairSha256",retainPayload(c,fileSha,"pair",rawPair,s)).put("trainingPairBytes",rawPair.size.toLong())
             }
         }
         NexusPhoneReview.save(construction(c,row.getString("sha256")),body)
     }
-    private fun retainedConstruction(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?{
+    private fun retainedConstruction(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject?{
         val value=NexusPhoneReview.load(construction(c,pin.sha))?:return null
         val row=NexusKnowledgeFiles.metadata(c,pin)
-        require(value.getString("schema")=="nexus.creator-complete-proposal-example/1"&&
+        val schema=value.getString("schema")
+        require(schema in setOf("nexus.creator-complete-proposal-example/1","nexus.creator-complete-proposal-example/2")&&
             value.getString("fileSha256")==pin.sha&&value.getString("revision")==pin.revision&&
             value.getString("namespace")==pin.namespace&&value.getString("profile")==pin.profile&&
             value.getString("manifestChunk")==row.getString("manifestChunk")&&
             value.getString("creationResultSha256")==row.getString("creationResultSha256")&&
-            value.getString("sourceRevision")==row.getString("producerRevision")&&
-            NexusCreatorIntake.hash(p.utf8(value.getString("proposal")))==value.getString("proposalSha256"))
+            value.getString("sourceRevision")==row.getString("producerRevision"))
+        if(schema.endsWith("/1")){
+            require(NexusCreatorIntake.hash(p.utf8(value.getString("proposal")))==value.getString("proposalSha256"))
+            return value
+        }
+        reopenPayload(c,pin.sha,"proposal",value.getLong("proposalBytes"),value.getString("proposalSha256"),s)?.let{value.put("proposal",it)}
+        if(value.has("trainingPairBytes"))reopenPayload(c,pin.sha,"pair",value.getLong("trainingPairBytes"),value.getString("trainingPairSha256"),s)
+            ?.let{value.put("trainingPair",it)}
         return value
     }
 
@@ -178,8 +212,10 @@ internal object NexusCreatorLabFeedback {
                 JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha).put("profile",pin.profile)
                     .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",rating)
                     .put("operationalTestPassed",checkedDomain)
-                    .apply{runCatching{retainedConstruction(c,pin)}.getOrNull()?.let{full->put("fullProposal",full.getString("proposal"))
-                        .put("proposalSha256",full.getString("proposalSha256"))
+                    .apply{(try{retainedConstruction(c,pin,s)}catch(stop:android.os.OperationCanceledException){throw stop}
+                        catch(_:Exception){s.throwIfCanceled();null})?.let{full->
+                        full.optString("proposal").takeIf{it.isNotBlank()}?.let{proposal->put("fullProposal",proposal)
+                            .put("proposalSha256",full.getString("proposalSha256"))}
                         full.optString("trainingPair").takeIf{it.isNotBlank()}?.let{pair->
                             require(p.digest(pair)==full.getString("trainingPairSha256"))
                             put("trainingPair",pair).put("trainingPairSha256",full.getString("trainingPairSha256"))

@@ -28,6 +28,17 @@ internal object NexusNativeTaskOptions {
                          val maximumScratchStorageBytes:Long=maximumStoreBytes,
                          val maximumScratchWriteBytes:Long=maximumStoreBytes,
                          val accelerationQualifications:JSONObject?=null)
+    /** New automatic acquisition jobs use current physical storage, not
+     * the free-space snapshot from when the independent seed first existed.
+     * The retained signed source/identity and all existing job grants remain
+     * unchanged. Only calls constructing a fresh automatic plan use this. */
+    fun refreshAutomaticStorage(context:Context,source:Admission):Admission{
+        val store=NexusCreatorSpans.range(NexusPhoneBudget.spendable(context.filesDir))
+        val resources=JSONObject(source.resources.toString())
+        resources.put("read_bytes",Math.multiplyExact(store,4L)).put("work",Math.multiplyExact(store,256L))
+            .put("output_bytes",minOf(store,resources.getLong("memory_bytes")))
+        return source.copy(resources=resources,maximumStoreBytes=store,maximumScratchStorageBytes=store,maximumScratchWriteBytes=store)
+    }
     data class ScratchGrant(val storageBytes:Long,val writeBytes:Long)
 
     /** Numerical scratch is private and disposable, not the corpus, a

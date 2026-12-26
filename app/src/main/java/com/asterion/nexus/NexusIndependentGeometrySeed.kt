@@ -90,7 +90,7 @@ internal object NexusIndependentGeometrySeed {
         // working source and saving its signed identity.
         if(stage.isFile&&android.system.Os.stat(stage.path).st_ino==android.system.Os.stat(file.path).st_ino)
             stage.delete()
-        return Edition(namespace,checked.first,checked.second,file,trust,checked.third)
+        return Edition(namespace,checked.first,checked.second,file,NexusNativeTaskOptions.refreshAutomaticStorage(c,trust),checked.third)
     }
     private fun inspect(c:Context,file:File,namespace:String,trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):Triple<String,String,JSONObject>{
         NexusCorpusClient.embedded(c).use{client->
