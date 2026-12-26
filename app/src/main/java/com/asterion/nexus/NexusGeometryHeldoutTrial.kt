@@ -47,12 +47,13 @@ internal object NexusGeometryHeldoutTrial {
             .setConstraints(conditions.build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e03-heldout-$id",ExistingWorkPolicy.KEEP,work)
     }
-    private data class Reference(val proof:JSONObject,val direction:String)
-    private fun reference(c:Context,g:NexusNativeAcquisition.Grant,cached:JSONObject?,signal:CancellationSignal):Reference{
+    internal data class Reference(val proof:JSONObject,val direction:String)
+    private fun reference(c:Context,g:NexusNativeAcquisition.Grant,cached:JSONObject?,signal:CancellationSignal,partition:String="sealed"):Reference{
+        require(partition in setOf("sealed","development"))
         // The ordinary native training audit already bound and isolated this
         // actual bank. Reopen its exact observed admission; never use the
         // construction bank or invent a reference from model-produced bytes.
-        val binding=g.evaluationBindings.getJSONObject("sealed").getJSONObject("reference-correspondence")
+        val binding=g.evaluationBindings.getJSONObject(partition).getJSONObject("reference-correspondence")
         val inventory=binding.getString("inventoryId");val snapshot=binding.getString("snapshotId")
         val record=checkNotNull(NexusNativePreparation.read(c,binding.getString("jobId")))
         NexusNativePreparation.requireLiveConnection(c,record,true)
@@ -60,9 +61,9 @@ internal object NexusGeometryHeldoutTrial {
         return NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use storeScope@{store->
             val observed=store.requireObservedAdmission(client,inventory,snapshot)
             require(observed.getString("digest")==binding.getString("selectionDigest")&&observed.getString("revision")==binding.getString("snapshotRevision")&&observed.getLong("count")==binding.getLong("selectionCount")&&
-                observed.getJSONObject("artworkPartition").getString("role")=="sealed")
+                observed.getJSONObject("artworkPartition").getString("role")==partition)
             val count=binding.getLong("selectionCount");require(count>0)
-            val ordinal=p.digest(g.job+binding.getString("selectionDigest")).take(15).toLong(16)%count
+            val ordinal=p.digest((if(partition=="sealed")g.job else "geometry-development/1")+binding.getString("selectionDigest")).take(15).toLong(16)%count
             val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
             val sha=asset.getString("originalSha256");val size=asset.getLong("originalBytes");require(size>0&&p.sha.matches(sha))
             val metadata=asset.optJSONObject("metadata")
@@ -73,7 +74,7 @@ internal object NexusGeometryHeldoutTrial {
             if(cached!=null){
                 // Reopen the exact same sealed admission and original identity;
                 // its already measured observation can survive process death.
-                require(cached.getString("partition")=="sealed"&&cached.getString("inventory")==inventory&&cached.getString("snapshot")==snapshot&&
+                require(cached.getString("partition")==partition&&cached.getString("inventory")==inventory&&cached.getString("snapshot")==snapshot&&
                     cached.getString("snapshotRevision")==binding.getString("snapshotRevision")&&cached.getString("selectionDigest")==binding.getString("selectionDigest")&&
                     cached.getLong("ordinal")==ordinal&&cached.getString("originalSha256")==sha&&cached.getLong("originalBytes")==size&&
                     cached.getString("directionDigest")==p.digest(literal)&&cached.getJSONObject("observation").getBoolean("independentStructuralReadback"))
@@ -90,10 +91,47 @@ internal object NexusGeometryHeldoutTrial {
                 }
                 signal.throwIfCanceled()
                 val observation=RandomAccessFile(tmp,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled,g.trust.maximumStoreBytes,g.trust.resources.getLong("memory_bytes")/8)}
-                Reference(JSONObject().put("partition","sealed").put("inventory",inventory).put("snapshot",snapshot).put("snapshotRevision",binding.getString("snapshotRevision")).put("selectionDigest",binding.getString("selectionDigest"))
+                Reference(JSONObject().put("partition",partition).put("inventory",inventory).put("snapshot",snapshot).put("snapshotRevision",binding.getString("snapshotRevision")).put("selectionDigest",binding.getString("selectionDigest"))
                     .put("ordinal",ordinal).put("originalSha256",sha).put("originalBytes",size).put("directionDigest",p.digest(literal)).put("observation",observation),literal)
             }finally{tmp.delete()}
         }}
+    }
+    private fun developmentFile(c:Context,id:String)=AtomicFile(File(root(c),"$id-development.signed")).also{require(p.sha.matches(id))}
+    /** Development source observation is retained independently from the
+     * sealed qualification. The matched incumbent trial can reuse the
+     * exact original measurement and literal direction without a second
+     * original-model transfer or decode. */
+    fun development(c:Context,id:String,parent:JSONObject?,signal:CancellationSignal,progress:(String)->Unit):NexusGeometryPrivateTrial.Result{
+        val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,id));require(row.optString("targetDerivative")=="E03"&&row.optString("state")=="boundary")
+        val grant=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
+        val candidate=row.getJSONObject("receipt").getJSONObject("privateCandidate").getString("sha256")
+        fun validated(record:JSONObject,job:String):Reference{
+            require(record.getString("schema")=="nexus.geometry-development-reference/1"&&record.getString("job")==job)
+            val proof=record.getJSONObject("reference");val literal=record.getString("direction")
+            require(proof.getString("partition")=="development"&&proof.getString("directionDigest")==p.digest(literal))
+            return Reference(proof,literal)
+        }
+        val cache=NexusPhoneReview.load(developmentFile(c,id))
+        val source=if(cache!=null){
+            require(cache.getString("candidate")==candidate&&cache.getString("grant")==NexusNativeAcquisitionJobs.grantPin(grant))
+            validated(cache,id)
+        }else{
+            val prior=parent?.optJSONObject("development")
+            val inherited=prior?.let{
+                val previous=checkNotNull(parent).getString("nativeJob");val record=checkNotNull(NexusPhoneReview.load(developmentFile(c,previous)))
+                val reopened=NexusGeometryPrivateTrial.reopen(c,previous,it.getString("trial"),signal)
+                require(reopened.receipt.getString("sha256")==it.getString("candidateSha256")&&p.digest(reopened.receipt.getJSONObject("observation"))==it.getString("candidateObservationDigest"))
+                val retained=validated(record,previous)
+                require(p.same(retained.proof,reopened.receipt.getJSONObject("identity").getJSONObject("development")))
+                retained
+            }
+            progress(if(inherited==null)"Observing independent development geometry" else "Reusing exact incumbent development source")
+            (inherited?:reference(c,grant,null,signal,"development")).also{exact->
+                NexusPhoneReview.save(developmentFile(c,id),JSONObject().put("schema","nexus.geometry-development-reference/1").put("job",id)
+                    .put("candidate",candidate).put("grant",NexusNativeAcquisitionJobs.grantPin(grant)).put("reference",exact.proof).put("direction",exact.direction))
+            }
+        }
+        return NexusGeometryPrivateTrial.runDevelopment(c,id,source.proof,source.direction,signal,progress)
     }
     fun execute(c:Context,id:String,signal:CancellationSignal,progress:(String)->Unit):NexusGeometryPrivateTrial.Result{
         result(c,id,signal)?.let{return it}

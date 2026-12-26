@@ -54,6 +54,7 @@ internal object NexusKnowledgeObservationQueue {
         val row=JSONObject(bytes.toString(Charsets.UTF_8))
         if(references(row).none{ref->
             (row.optString("profile")=="E07"&&ref.profile=="K02")||
+                (ref.profile=="K03"&&NexusCreatorDownstreamFeedback.hasArtworkUse(row))||
                 NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}==true
         })return
         val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -87,7 +88,7 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     // Creator evidence is independent of permission to
                     // modify the Knowledge. A retained downstream use never
                     // becomes a self-accepted training example.
-                    if(producer=="E07"&&ref.profile=="K02"){
+                    if(producer=="E07"&&ref.profile=="K02"||ref.profile=="K03"&&NexusCreatorDownstreamFeedback.hasArtworkUse(receipt)){
                         try{NexusCreatorDownstreamFeedback.collect(c,ref,receipt,sha,signal)}
                         catch(cancel:android.os.OperationCanceledException){throw cancel}
                         catch(e:Exception){retry=true}

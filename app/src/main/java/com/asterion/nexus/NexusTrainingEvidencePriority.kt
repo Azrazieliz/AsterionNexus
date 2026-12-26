@@ -96,6 +96,7 @@ internal object NexusTrainingEvidencePriority {
         // Failure to store advisory difficulty must never undo learned state.
         runCatching{val observations=observations(progress)
             if(observations.isEmpty())return@runCatching
+            NexusArtworkLocalizedReplay.observe(c,job,observations)
             Database(c).use{helper->val db=helper.writableDatabase
             db.beginTransactionNonExclusive()
             try{
@@ -219,6 +220,7 @@ internal object NexusTrainingEvidencePriority {
      * no automatic repeated exhaustive passes. */
     fun targetedReplayCount(c:Context,job:String,available:Long,soundGroup:String?=null):Long?{
         if(available<=0)return null
+        NexusArtworkLocalizedReplay.targetCount(c,job,available)?.let{return it}
         return runCatching{Database(c).use{h->
             val db=h.readableDatabase;val lineage=bank(db,job)?:return@use null
             val roles=soundGroup?.let{NexusSoundReplayFocus.stages(it)}.orEmpty();require(soundGroup==null||roles.isNotEmpty())
@@ -240,8 +242,14 @@ internal object NexusTrainingEvidencePriority {
     }
     class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY,private val soundGroup:String?=null):java.io.Closeable {
         private val helper=Database(c)
+        private val localized=NexusArtworkLocalizedReplay.Reader(c,job)
         private val adaptiveBank=if(policy==POLICY||policy==PREVIOUS_POLICY)bank(helper.readableDatabase,job)else null
         fun score(asset:JSONObject):Double {
+            val sha=asset.getString("originalSha256")
+            if(localized.available){localized.priority(sha)?.let{return 1.0+it/(1.0+it)};return genericScore(asset).let{it/(1.0+it)}}
+            return genericScore(asset)
+        }
+        private fun genericScore(asset:JSONObject):Double {
             val sha=asset.getString("originalSha256")
             adaptiveBank?.let{lineage->
                 val table=if(policy==POLICY)"exact_view_evidence" else "objective_evidence"
@@ -256,6 +264,6 @@ internal object NexusTrainingEvidencePriority {
                 if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else ln1p(1.0)
             }.takeIf{it.isFinite()&&it>=0}?:ln1p(1.0)
         }
-        override fun close(){helper.close()}
+        override fun close(){try{localized.close()}finally{helper.close()}}
     }
 }

@@ -234,7 +234,8 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             var saved:NexusIntegratedResults.Saved?=null
             var privateSaved:NexusArtworkPrivateReview.Result?=null
             var last=0L
-            NexusIntegratedExecutables.learningLease(c,pin.profile){
+            val production=if(privateReview==null)NexusBackgroundLearningDemand.production(c)else null
+            production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
                 NexusProgressiveCanvas.run(c,pin,if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
@@ -246,7 +247,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         last=now
                     }
                 }
-            }
+            }}
             signal.throwIfCanceled()
             if(privateReview!=null){
                 val complete=checkNotNull(privateSaved)

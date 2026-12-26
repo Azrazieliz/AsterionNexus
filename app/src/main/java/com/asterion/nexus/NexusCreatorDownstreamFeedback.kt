@@ -33,12 +33,36 @@ internal object NexusCreatorDownstreamFeedback {
             value.getJSONObject("proof").getString("literalSha256")!=literalSha)return null
         return value.getJSONObject("proof")
     }
+    private fun reviewHead(c:Context,scope:String)=AtomicFile(File(root(c),"$scope.recognition-head.signed").also{
+        require(p.sha.matches(scope)&&it.canonicalFile==it)
+    })
+    @Synchronized fun markRecognitionReview(c:Context,scope:String,event:String,row:Long){
+        require(p.uuid.matches(event)&&row>0)
+        val file=reviewHead(c,scope)
+        val prior=NexusPhoneReview.load(file)
+        if(prior!=null&&prior.getLong("eventRow")>row)return
+        if(prior!=null&&prior.getLong("eventRow")==row){require(prior.getString("event")==event);return}
+        NexusPhoneReview.save(file,JSONObject().put("schema","nexus.creator-recognition-review-head/1")
+            .put("scope",scope).put("event",event).put("eventRow",row))
+    }
+    fun currentRecognitionReview(c:Context,scope:String,event:String,row:Long):Boolean{
+        val value=NexusPhoneReview.load(reviewHead(c,scope))?:return false
+        return value.getString("schema")=="nexus.creator-recognition-review-head/1"&&value.getString("scope")==scope&&
+            value.getString("event")==event&&value.getLong("eventRow")==row
+    }
     private fun checked(c:Context,pin:NexusPrivateReviewSource.Binding,output:String):JSONObject?{
         val value=NexusPhoneReview.load(proof(c,pin.sha,output))?:return null
-        require(value.getString("schema")==NexusCreatorDownstreamCore.SCHEMA&&value.getString("knowledgeSha256")==pin.sha&&
+        val admitted=when(pin.profile){
+            "K02"->value.getString("schema")==NexusCreatorDownstreamCore.SCHEMA&&value.getString("consumerProfile")=="E07"
+            "K03"->value.getString("schema")==NexusCreatorArtworkUseCore.SCHEMA&&value.getString("consumerProfile") in setOf("E01","E02")
+            "K01"->value.getString("schema")=="nexus.creator-downstream-recognition-use/1"&&value.getString("consumerProfile")=="E08"
+            else->false
+        }
+        require(admitted&&value.getString("knowledgeSha256")==pin.sha&&
             value.getString("knowledgeNamespace")==pin.namespace&&value.getString("knowledgeRevision")==pin.revision&&
-            value.getString("outputSha256")==output&&value.getString("consumerProfile")=="E07"&&
+            value.getString("outputSha256")==output&&
             !value.getBoolean("productionQualityAccepted")&&!value.getBoolean("causalUtilityEstablished"))
+        if(pin.profile=="K01"&&!currentRecognitionReview(c,value.getString("reviewScope"),value.getString("event"),value.getLong("eventRow")))return null
         return value
     }
     private class Index(c:Context):SQLiteOpenHelper(c,"nexus-creator-downstream-evidence.db",null,1){
@@ -69,7 +93,7 @@ internal object NexusCreatorDownstreamFeedback {
      * never converted into a synthetic score. Only a source-qualified
      * positive example can increase the priority of an already tested pair. */
     fun summary(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
-        if(pin.profile!="K02")return JSONObject()
+        if(pin.profile !in setOf("K01","K02","K03"))return JSONObject()
         return Index(c).use{index->
             val positive=index.example(c,pin,true);val failure=index.example(c,pin,false)
             JSONObject().put("verifiedPositiveUse",positive!=null).put("diagnosticFailure",failure!=null)
@@ -84,10 +108,64 @@ internal object NexusCreatorDownstreamFeedback {
         summary.optBoolean("diagnosticFailure")->1
         else->2
     }
+    private fun retain(c:Context,pin:NexusPrivateReviewSource.Binding,output:String,value:JSONObject,s:CancellationSignal){
+        value.put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision).put("knowledgeSha256",pin.sha)
+            .put("outputSha256",output)
+        s.throwIfCanceled()
+        NexusPhoneReview.save(proof(c,pin.sha,output),value)
+        Index(c).use{it.remember(pin,value)}
+    }
+    fun retainRecognition(c:Context,pin:NexusPrivateReviewSource.Binding,originalSha:String,value:JSONObject,s:CancellationSignal){
+        require(pin.profile=="K01"&&value.getString("schema")=="nexus.creator-downstream-recognition-use/1"&&value.getString("consumerProfile")=="E08")
+        if(!currentRecognitionReview(c,value.getString("reviewScope"),value.getString("event"),value.getLong("eventRow")))return
+        retain(c,pin,originalSha,value,s)
+    }
+    fun hasArtworkUse(receipt:JSONObject)=receipt.optString("profile") in setOf("E01","E02")&&
+        receipt.optJSONObject("nativeResult")?.has("artworkFinalPhysicalObservedAppearance")==true
+    private fun collectArtwork(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,s:CancellationSignal){
+        if(!hasArtworkUse(receipt)||ref.profile!="K03")return
+        val used=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha);val pin=NexusKnowledgeFiles.binding(used)
+        require(pin.profile==ref.profile&&pin.namespace==ref.namespace&&pin.revision==ref.revision&&pin.sha==ref.sha)
+        val native=receipt.getJSONObject("nativeResult")
+        val authority=native.optJSONObject("artworkPhysicalAuthority")?:return
+        if(listOf("profile","namespace","revision","sha256","manifestChunk").any{authority.opt(it)!=used.opt(it)})return
+        val files=receipt.getJSONArray("files");if(files.length()!=1)return
+        val meta=files.getJSONObject(0);if(meta.optString("mime")!="image/png")return
+        val output=meta.getString("sha256");checked(c,pin,output)?.let{Index(c).use{index->index.remember(pin,it)};return}
+        val work=native.getString("canvasWork");require(p.sha.matches(work))
+        val journal=File(c.noBackupFilesDir.canonicalFile,"nexus-canvas/$work/canvas-publication.signed")
+        require(journal.canonicalFile==journal)
+        // The signed publication already confirmed the full decoded raster
+        // hash against this PNG's exact retained encoded hash. Do not decode,
+        // render or evaluate the same source again merely to rank feedback.
+        val publication=NexusPhoneReview.load(AtomicFile(journal),checkCapacity=true)?:return
+        if(!NexusCreatorArtworkUseCore.publication(native,publication,output,meta.getLong("bytes")))return
+        val measured=NexusPhoneBudget.exclusive(c,s){
+            NexusVisualKnowledge.read(c,pin,s){reader->
+                fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
+                    .put("namespace",pin.namespace).put("revision",pin.revision)
+                val manifest=JSONObject(reader.request(query("manifestMetadata").put("manifestChunk",used.getString("manifestChunk")).toString()))
+                require(manifest.getBoolean("complete")&&manifest.getString("namespace")==pin.namespace&&manifest.getString("revision")==pin.revision&&manifest.getString("profile")=="K03")
+                val id=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                val version=authority.getString("version").replace("~","~0").replace("/","~1")
+                val path="/payload/data/theme/versions/$version/physicalScene"
+                val records=JSONObject(reader.request(query("get").put("kind","objects").put("id",id)
+                    .put("pointer",path).put("limit",1).toString())).getJSONArray("records")
+                require(records.length()==1&&records.getJSONObject(0).getString("id")==id)
+                val scene=records.getJSONObject(0).optJSONObject("value")?:return@read null
+                NexusCreatorArtworkUseCore.physical(native,authority,scene)
+            }
+        }?:return
+        measured.put("consumerProfile",receipt.getString("profile")).put("consumerNamespace",receipt.getString("namespace"))
+            .put("consumerRevision",receipt.getString("revision")).put("consumerSha256",receipt.getString("executableSha256"))
+            .put("receiptSha256",receiptSha).put("publicationProofSha256",p.digest(publication))
+        retain(c,pin,output,measured,s)
+    }
     /** Worker supplies an already completely verified producer receipt.
      * Each final effective section is independently re-read by exact byte
      * offset and digest, not by opening the producer or replaying generation. */
     fun collect(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,s:CancellationSignal){
+        if(ref.profile=="K03"){collectArtwork(c,ref,receipt,receiptSha,s);return}
         if(ref.profile!="K02"||receipt.optString("profile")!="E07")return
         val used=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)
         val pin=NexusKnowledgeFiles.binding(used)

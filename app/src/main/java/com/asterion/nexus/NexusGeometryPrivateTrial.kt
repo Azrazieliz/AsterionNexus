@@ -73,6 +73,18 @@ internal object NexusGeometryPrivateTrial {
             .put("seed",p.digest(pin.sha+sourceProof.getString("originalSha256")))
         return execute(c,opening,identity,signal,progress){Direction(description,null,JSONArray())}
     }
+    /** A development exercise may select the next corrective mechanism.
+     * Same exact source/direction/seed across incumbent and candidate; no
+     * sealed source or reference geometry enters either producer. */
+    fun runDevelopment(c:Context,job:String,sourceProof:JSONObject,description:String,signal:CancellationSignal,progress:(String)->Unit):Result{
+        val opening=open(c,job,signal);val pin=opening.pin
+        require(sourceProof.getString("partition")=="development"&&p.sha.matches(sourceProof.getString("originalSha256"))&&
+            sourceProof.getString("directionDigest")==p.digest(description)&&description.isNotBlank())
+        val seed=p.digest("geometry-development/1/"+sourceProof.getString("originalSha256")+"/"+sourceProof.getString("directionDigest"))
+        val identity=JSONObject().put("job",job).put("candidate",pin.sha).put("revision",pin.revision).put("grant",opening.targetGrantPin)
+            .put("project","").put("knowledge",JSONArray()).put("development",sourceProof).put("directionDigest",p.digest(description)).put("seed",seed)
+        return execute(c,opening,identity,signal,progress){Direction(description,null,JSONArray())}
+    }
     private fun execute(c:Context,opening:NexusArtworkPrivateReview.Opening,identity:JSONObject,signal:CancellationSignal,
         progress:(String)->Unit,prepare:()->Direction):Result{
         val job=opening.job;val pin=opening.pin;val seed=identity.getString("seed")
@@ -130,6 +142,12 @@ internal object NexusGeometryPrivateTrial {
                         comparison.put(k,JSONObject().put("reference",actual.get(k)).put("generated",observation.get(k)))
                     }
                     receipt.put("heldoutComparison",comparison).put("heldoutGeometryFedToProducer",false).put("heldoutTraining",false)
+                }
+                identity.optJSONObject("development")?.let{reference->
+                    receipt.put("developmentComparison",JSONObject().put("schema","nexus.geometry-development-comparison/1")
+                        .put("sourceSha256",reference.getString("originalSha256")).put("sourceObservationDigest",p.digest(reference.getJSONObject("observation")))
+                        .put("candidateSha256",receipt.getString("sha256")).put("candidateObservationDigest",p.digest(observation))
+                        .put("seed",identity.getString("seed")).put("developmentOnly",true).put("sourceGeometryFedToProducer",false))
                 }
                 NexusArtworkPrivateReview.requireSame(c,opening,signal);NexusPhoneReview.save(AtomicFile(File(stage,"trial.signed")),receipt)
                 signal.throwIfCanceled();check(stage.renameTo(dest));committed=true

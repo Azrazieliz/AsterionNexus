@@ -12,6 +12,7 @@ use super::learning_cycle::Work;
 #[path="native_acquisition_schedule.rs"]mod scheduling;
 #[path="owned_corpus_domain_growth.rs"]mod domain_growth;
 #[path="sound_replay_focus.rs"]mod sound_replay_focus;
+#[path="owned_geometry_lab_focus.rs"]mod geometry_lab_focus;
 
 /// The original file-owned provider result stays intact. A separately
 /// verified host growth/retention proposal, when present, is the operative
@@ -1207,7 +1208,7 @@ impl NativeSession{
         // conditioning window across committed corpus epochs. The source
         // identity, rights, role, original pixels and selection namespace
         // remain exact. The resolved per-epoch selection enters cache keys.
-        let mut visited=Vec::new();
+        let mut visited=Vec::new();let mut localized_replay=None;
         let preparations=if let Some(epoch)=artwork_visit{
             visited=original_preparations.clone();
             for preparation in &mut visited{
@@ -1215,7 +1216,11 @@ impl NativeSession{
                 if matches!(preparation["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2"|"role-scale-rotation/3"))&&
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/image/")&&(s.ends_with("/artwork-multiscale")||s.ends_with("/artwork-texture"))){
                     let role=artwork_role.ok_or("E_SCOPE: signed role-scale Artwork preparation needs its actual teaching graph")?;
-                    crate::owned_artwork_corpus::resolve_role_visit(&mut preparation["selection"],role,ordinal,epoch)?;
+                    let resolved_epoch=if let Some((exact,replay))=crate::owned_artwork_corpus::replay::select(&configuration["artworkLocalizedReplay"],
+                        &originals[operative::field(preparation,"source")?],self.source.revision(),operative::field(preparation,"operation")?,&preparation["selection"],role,ordinal)?{
+                        localized_replay=Some(replay);exact
+                    }else{epoch};
+                    crate::owned_artwork_corpus::resolve_role_visit(&mut preparation["selection"],role,ordinal,resolved_epoch)?;
                     // The newly signed role roster permits media-only acquisition.
                     // Keep legacy jobs untouched, including their texture receipt.
                     if let Some(texture_roles)=preparation["selection"]["artworkTextureRoles"].as_array(){
@@ -1482,6 +1487,7 @@ impl NativeSession{
         let mut sample=json!({"ordinal":ordinal,"evidence":evidence,"groups":groups,
              "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":partition,"mediaAssets":media});
         sample["fields"]=Value::Object(fields);
+        if let Some(replay)=localized_replay{crate::owned_artwork_corpus::replay::verify(&replay,&receipts)?;sample["artworkLocalizedReplay"]=replay;}
         sample["preparation"]=Value::Array(receipts);
         if !metric_ports.is_empty(){sample["characterMetricPorts"]=json!(metric_ports);}
         if !metric_occurrences.is_empty(){sample["characterMetricNativeOccurrences"]=Value::Object(metric_occurrences);}
@@ -1948,6 +1954,16 @@ impl NativeSession{
                 }
             }
         }
+        if let Some(focus)=geometry_lab_focus::validate(&state["request"])?{
+            if !earlier_fresh.is_empty(){return Err("E_SCOPE: local geometry correction requires an unchanged retained topology".into());}
+            let (selected,roles)=geometry_lab_focus::selection(&base,focus,b)?;
+            let mut directed=base.clone();let course=sparse_specialist_course(&base,&mut directed,&selected,b)?;
+            if course["activeRoles"]!=json!(roles){return Err("E_INTEGRITY: exact diagnosed geometry teaching consumers".into());}
+            let proof=geometry_lab_focus::receipt(focus,&selected,&roles,&course,b)?;
+            let mut lineage=retention.unwrap_or_else(||json!({"schema":"asterion.retained-executable-topology/1","reason":"source-bound local geometry defect correction retains exact learned topology"}));
+            lineage["geometryLabFocus"]=proof;
+            return Ok((Some(directed),Some(lineage),None,None));
+        }
         let override_base=base!=*provider;
         let retained=||if override_base{Some(base.clone())}else{None};
         let Some(growth)=state["request"].get("specialistCapacityGrowth") else{return Ok((retained(),retention,None,interior_deferred));};
@@ -2098,6 +2114,23 @@ impl NativeSession{
                 b.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: Sound replay incidence")?;
                 if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Sound replay incidence".into())}used.set(next);Ok(())})?;
             b.charge(used.get(),0)?;
+        }
+        if let Some(focus)=geometry_lab_focus::validate(&state["request"])?{
+            let (selected,roles)=geometry_lab_focus::selection(effective_proposal(state),focus,b)?;
+            let proof=&state["topologyRetention"]["geometryLabFocus"];
+            let course=&proof["sparseCourse"];
+            if &geometry_lab_focus::receipt(focus,&selected,&roles,course,b)?!=proof||course["scheduledSteps"]!=checked.recipe["steps"]||
+                course["activeRoles"]!=json!(roles){return Err("E_INTEGRITY: retained exact measured geometry correction course".into());}
+            let mut actual=BTreeSet::new();let mut corpora=BTreeSet::new();
+            for stage in checked.recipe["stages"].as_array().ok_or("E_MODEL: actual geometry correction stages")?{
+                let name=operative::field(stage,"graph")?;let graph=checked.graphs.get(name).ok_or("E_MODEL: exact retained geometry teaching graph")?;
+                if graph["parameters"].as_object().is_some_and(|m|m.values().any(|d|d["acquisitionKey"].as_str().is_some_and(|k|selected.contains(k)))){
+                    actual.insert(name.to_owned());corpora.insert(operative::field(stage,"corpus")?.to_owned());
+                }
+            }
+            if actual!=roles{return Err("E_INTEGRITY: actual diagnosed geometry existing parameter consumer roster".into());}
+            checked.recipe["exclusiveParameters"]=json!(selected);checked.recipe["refinementGraphs"]=json!(actual);
+            checked.recipe["refinementGroup"]=json!(corpora);checked.recipe["refinementFocus"]=json!("source-bound-local-geometry-defect/1");
         }
         if state["request"].get("incrementalParent").is_some(){
             if let Some(growth)=state.get("specialistGrowthLineage"){
@@ -2295,11 +2328,12 @@ impl NativeSession{
             let request=&q["request"];let derivative=operative::field(request,"derivative")?;crate::neutral::identity::Profile::parse(derivative)?;
             NamespaceId::from_str(operative::field(request,"namespace")?)?;
             if configuration["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==derivative))||
-                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"|"soundReplayFocus"))){
+                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"|"soundReplayFocus"|"geometryLabFocus"))){
                 return Err("E_PERMISSION: complete native acquisition request leaves its host-granted derivative scope".into());
             }
             incremental_parent(request,job)?;
             sound_replay_focus::bind_source(request,&configuration)?;
+            geometry_lab_focus::validate(request)?;
             if let Some(growth)=request.get("specialistCapacityGrowth"){
                 let valid=match derivative{
                     "E01"|"E02"=>growth["schema"]=="asterion.progressive-image-specialist/1",
@@ -2793,6 +2827,13 @@ impl NativeSession{
         Ok(())
     }
     fn advance_corpus(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()>{
+        if let Some(replay)=configuration.get("artworkLocalizedReplay"){
+            if replay["schema"]!=crate::owned_artwork_corpus::replay::POLICY||
+                replay["sourceRevision"]!=self.source.revision()||replay["parent"]!=state["request"]["incrementalParent"]||
+                replay["parent"].is_null()||!matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){
+                return Err("E_INTEGRITY: exact localized Artwork correction parent".into());
+            }
+        }
         if artwork_inheritance_pending(state){return self.prepare_artwork_inheritance(work,configuration,state,b);}
         let profile=self.corpus_profile(b)?;let request=&state["request"];let derivative=operative::field(request,"derivative")?;
         let mut nexus_index=nexus::IndexRead::default();

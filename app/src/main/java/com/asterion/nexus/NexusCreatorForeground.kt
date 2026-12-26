@@ -178,7 +178,8 @@ internal class NexusCreatorForeground private constructor(
             // checks. A change during matching can never sign another job.
             val sources = read(c, ordered, permission, signal)
             val pin = NexusCreatorIntake.inspect(sources, permission)
-            NexusCreatorSpans.review(c,"E09",pin.job,permission.maximumStorageBytes,signal)
+            NexusCreatorSpans.review(c,"E09",pin.job,permission.maximumStorageBytes,signal,
+                NexusCreatorTraining.creatorParentCapacityForReview(c,pin.job,signal))
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
             return Review(owner, listOf(sheet)+ordered, permission, pin)

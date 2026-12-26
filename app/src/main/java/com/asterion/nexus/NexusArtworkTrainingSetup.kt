@@ -329,7 +329,7 @@ internal object NexusArtworkTrainingSetup {
      * the same original population. Whole corpus visits, not the initial
      * proposal references, determine the numerical training schedule. */
     internal fun plan(s:Source,trust:JSONObject,namespace:String,revision:String,target:String,job:String,receipt:String,approvedAt:Long,
-                      bound:Map<String,JSONObject>,seed:Long,prior:Prior?=null,fresh:Long?=null,standalone:Boolean=false,enrollmentSuccessor:JSONObject?=null,retainedParentBytes:Long=0L,targetedReplay:Long?=null):JSONObject{
+                      bound:Map<String,JSONObject>,seed:Long,prior:Prior?=null,fresh:Long?=null,standalone:Boolean=false,enrollmentSuccessor:JSONObject?=null,retainedParentBytes:Long=0L,targetedReplay:Long?=null,localizedReplay:JSONObject?=null):JSONObject{
         require(bound.keys==roles.toSet()&&namespace!=target&&p.uuid.matches(namespace)&&p.uuid.matches(target)&&p.sha.matches(revision))
         val profile=s.profile;require(profile in setOf("E01","E02"));val code=profile.lowercase(java.util.Locale.ROOT)
         val stages=if(profile=="E01")this.stages else listOf("codec","realistic-image-flow","native-conditioning","edit-localization")
@@ -397,6 +397,7 @@ internal object NexusArtworkTrainingSetup {
             .put("corpora",JSONObject().put("artwork",declaration)).put("protectedGroups",JSONArray()).put("graphAcquisition",graph)
             .put("derivatives",JSONArray().put(profile)).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,mem/8),store))
             .put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
+        localizedReplay?.let{require(targetedReplay!=null&&it.getString("schema")==NexusArtworkLocalizedReplay.POLICY&&it.getString("sourceRevision")==revision);configuration.put("artworkLocalizedReplay",p.copy(it))}
         val evidence=JSONArray();val initialCount=if(fresh==0L)trainingCount else fresh?:count;val references=minOf(8L,initialCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","artwork").put("ordinal",i*(initialCount/references)+minOf(i,initialCount%references)))
         val request=JSONObject().put("derivative",profile).put("namespace",target).put("identity","Artwork").put("mode","original")
@@ -406,7 +407,7 @@ internal object NexusArtworkTrainingSetup {
                 .put("export_policy",p.copy(s.exportPolicy)).put("goals",JSONObject().put("profile",profile)).put("constraints",JSONObject()).put("nativeInputs",JSONObject()))
             .put("seed",seed).put("evidence",evidence)
         prior?.let{request.put("incrementalParent",it.request())}
-        if(standalone)request.put("specialistCapacityGrowth",JSONObject().put("schema","asterion.progressive-image-specialist/1")
+        if(standalone&&localizedReplay==null)request.put("specialistCapacityGrowth",JSONObject().put("schema","asterion.progressive-image-specialist/1")
             .put("maximumTrainingWork",res.getLong("work")))
         return JSONObject().put("trust",trust).put("namespace",namespace).put("revision",revision).put("acquisition",configuration).also{if(standalone)it.put("sourceProfile",profile)}
             .put("preparedBindings",JSONObject().put("artwork",bound.getValue("construction"))).put("job",job).put("request",request)
@@ -417,8 +418,11 @@ internal object NexusArtworkTrainingSetup {
     /** Exact geometry role declarations are taken from the reopened signed
      * independent source, never constructed from a caller-authored graph. */
     @Synchronized fun prepareGeometry(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation?,
-        seed:NexusIndependentGeometrySeed.Edition,bound:Map<String,Map<String,JSONObject>>,signal:CancellationSignal,lab:JSONObject?=null,labApproval:JSONObject?=null,labPrior:JSONObject?=null):State{
+        seed:NexusIndependentGeometrySeed.Edition,bound:Map<String,Map<String,JSONObject>>,signal:CancellationSignal,lab:JSONObject?=null,labApproval:JSONObject?=null,labPrior:JSONObject?=null,labFocus:JSONObject?=null):State{
         require((lab==null)==(labApproval==null))
+        if(labFocus!=null)require(lab!=null&&labPrior!=null&&labFocus.getString("schema")=="e03.source-bound-local-defect-focus/1"&&
+            labFocus.getString("parentJob")==labPrior.getString("job")&&labFocus.getString("parentRequest")==labPrior.getString("requestDigest")&&
+            labFocus.getBoolean("developmentOnly")&&!labFocus.getBoolean("sealedUsedForTraining"))
         val approved=if(lab==null)consent(c,scope.account,"E03")?:return State.NO_CONSENT else checkNotNull(labApproval).also{
             val body=verified(it);require(scope.kind=="registry-all"&&body.getString("source")=="local-self-laboratory"&&
                 body.getString("profile")=="E03"&&lab.getString("approval")==p.digest(body))
@@ -440,18 +444,19 @@ internal object NexusArtworkTrainingSetup {
             .put("construction",bindings).put("development",development).put("sealed",sealed)
         if(lab!=null)identity.put("trainingSource","local-self-laboratory").put("lab",verified(approved).getString("lab"))
         if(labPrior!=null){require(lab!=null);identity.put("incrementalParent",labPrior)}
+        if(labFocus!=null)identity.put("geometryLabFocus",labFocus)
         val id=p.digest(identity);val job="geometry-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
         if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val trust=trust(seed.admission);val resources=trust.getJSONObject("resources");val store=trust.getLong("maximumStoreBytes");val sampleBytes=resources.getLong("memory_bytes")/4
         val logicalJournal=Math.addExact(store,labPrior?.getString("job")?.let{parentJournalSpanBytes(c,seed.revision,it,signal)}?:0L)
-        val steps=Math.multiplyExact(Math.multiplyExact(stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size.toLong()),4L)
+        val steps=Math.multiplyExact(Math.multiplyExact(stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size.toLong()),if(labFocus!=null)1L else 4L)
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
         fun range(v:Double)=JSONArray().put(v).put(v)
         val configuration=JSONObject().put("executionAuthorized",true).put("acquisitionAuthorized",true).put("constructionGrant",true).put("corpora",declarations).put("protectedGroups",JSONArray())
             .put("graphAcquisition",JSONObject().put("architectureLimits",domainArchitectureGrant(seed.profile,resources,store)).put("devices",JSONArray().put("native")).put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
-                .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",if(seed.profile.has("baseArchitectureLimits"))steps else stages.size.toLong())
+                .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",if(seed.profile.has("baseArchitectureLimits")||labFocus!=null)steps else stages.size.toLong())
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
             .put("derivatives",JSONArray().put("E03")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
         val goals=JSONObject().put("schema","asterion.e03-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
@@ -462,7 +467,7 @@ internal object NexusArtworkTrainingSetup {
                 .put("profile_contract",seed.profile.getJSONObject("profileContract")).put("export_policy",seed.profile.getJSONObject("exportPolicy")).put("goals",JSONObject().put("profile","E03")).put("constraints",JSONObject()).put("nativeInputs",JSONObject()))
             .put("seed",numericalSeed).put("evidence",evidence)
         if(labPrior!=null)request.put("incrementalParent",labPrior)
-        progressiveDomainGrowth(seed.profile,resources,request)
+        if(labFocus!=null)request.put("geometryLabFocus",labFocus)else progressiveDomainGrowth(seed.profile,resources,request)
         val grant=JSONObject().put("trust",trust).put("namespace",seed.namespace).put("revision",seed.revision).put("acquisition",configuration).put("sourceProfile","E03")
             .put("preparedBindings",bindings).put("job",job).put("request",request).put("pageSize",64).put("sourceChunkBytes",MIB)
             .put("maximumOriginalCacheBytes",store).put("maximumOriginalReadWork",resources.getLong("work")).put("maximumOpenOriginals",1)
@@ -677,6 +682,8 @@ internal object NexusArtworkTrainingSetup {
             .put("trainingSource",NexusArtworkTrainingFolder.selection(c,profile,scope.account))
         if(parent!=null)identity.put("incrementalParent",parent.proof).put("freshConstructionCount",fresh)
         if(targeted!=null)identity.put("targetedReplayCount",targeted)
+        val localized=if(targeted!=null&&parent!=null&&parent.revision==seed.revision)NexusArtworkLocalizedReplay.plan(c,parent.job,seed.revision,targeted,seed.admission.resources.getLong("memory_bytes")/64)else null
+        localized?.let{it.put("parent",checkNotNull(parent).request());identity.put("localizedReplayDigest",p.digest(it))}
         if(bridge!=null)identity.put("sourceEnrollmentSuccessor",p.copy(bridge))
         val id=p.digest(identity);val job="artwork-"+id
         val working=seed.file
@@ -684,7 +691,7 @@ internal object NexusArtworkTrainingSetup {
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
         if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val grant=plan(s,trust(seed.admission),seed.namespace,seed.revision,target,job,p.digest(approved),verified(approved).getLong("requestedAt"),bindings,id.take(15).toLong(16),parent,fresh,standalone=true,enrollmentSuccessor=seed.enrollmentSuccessor,
-            retainedParentBytes=parent?.let{parentJournalSpanBytes(c,it.revision,it.job,signal)}?:0L,targetedReplay=targeted)
+            retainedParentBytes=parent?.let{parentJournalSpanBytes(c,it.revision,it.job,signal)}?:0L,targetedReplay=targeted,localizedReplay=localized)
         val targetTrust=JSONObject().put("trustedKeys",JSONObject().put(target,JSONArray().put(signer)))
         val material=JSONObject().put("privateMaterializationGrant",true).put("namespace",target).put("profile",profile).put("trust",targetTrust)
             .put("maximumCandidateBytes",seed.admission.maximumStoreBytes).put("authorityEpoch",verified(approved).getLong("requestedAt"))

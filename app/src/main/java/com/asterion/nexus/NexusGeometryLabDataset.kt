@@ -20,9 +20,19 @@ internal object NexusGeometryLabDataset {
         proof.optLong("unmeasuredPrimitives",-1)==0L&&proof.optDouble("localSurfaceArea",0.0)>0.0
     private fun observe(c:Context,item:NexusRegistry.Item,s:CancellationSignal):JSONObject{
         val registry=NexusRegistry(c);val file=registry.original(item)
-        require(registry.verifyOriginal(item));NexusGeometryRetained.checkGlb(file,item.length,s::throwIfCanceled)
-        return RandomAccessFile(file,"r").use{r->NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,r.length()),
+        require(registry.verifyOriginal(item))
+        val root=java.io.File(c.noBackupFilesDir.canonicalFile,"nexus-geometry-lab-observations").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))}
+        val address=p.digest("geometry-observation/2/"+item.sha256+"/"+item.length)
+        val cache=android.util.AtomicFile(java.io.File(root,address+".signed"))
+        NexusPhoneReview.load(cache)?.let{row->
+            require(row.getString("sourceSha256")==item.sha256&&row.getLong("sourceBytes")==item.length&&row.getString("observer")=="nexus.geometry-trial-observation/2")
+            return row.getJSONObject("observation")
+        }
+        NexusGeometryRetained.checkGlb(file,item.length,s::throwIfCanceled)
+        val observation=RandomAccessFile(file,"r").use{r->NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,r.length()),
             s::throwIfCanceled,item.length,minOf(item.length,NexusJournalWire.residentLimit(8).toLong()))}
+        NexusPhoneReview.save(cache,JSONObject().put("sourceSha256",item.sha256).put("sourceBytes",item.length).put("observer","nexus.geometry-trial-observation/2").put("observation",observation))
+        return observation
     }
     fun prepare(c:Context,approval:JSONObject,signal:CancellationSignal):JSONObject{
         require(approval.getString("profile")=="E03"&&approval.getString("source")=="local-self-laboratory")
@@ -65,17 +75,32 @@ internal object NexusGeometryLabDataset {
         // separate from ordinary user outputs and are not presented as art.
         for(family in NexusGeometryLabModels.families)for(rigged in listOf(true,false)){
             signal.throwIfCanceled()
-            val authored=if(rigged)NexusGeometryLabModels.build(family,check=signal::throwIfCanceled)
-                else NexusGeometryLabModels.buildStatic(family,check=signal::throwIfCanceled)
-            val sha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(authored.bytes))
-            val key=(if(rigged)"parametric-geometry/1/" else "parametric-geometry-static/1/")+family+"/"+sha
-            val title=if(rigged)"Training geometry · $family.glb" else "Training geometry · $family static.glb"
-            val item=registry.findSourceIdentity(KIND,"device",key)?:authored.bytes.inputStream().use{
-                registry.ingest(it,title,NexusGeometryRetained.MIME,KIND,"device",key,authored.bytes.size.toLong(),sha)
+            val fixtureRoot=java.io.File(c.noBackupFilesDir.canonicalFile,"nexus-geometry-lab-known-exercises").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))}
+            val fixtureAddress=p.digest("geometry-lab-authored-exercise/1/"+family+"/"+rigged)
+            val fixtureCache=android.util.AtomicFile(java.io.File(fixtureRoot,fixtureAddress+".signed"))
+            val prior=NexusPhoneReview.load(fixtureCache)
+            val known=prior?.let{row->
+                require(row.getString("family")==family&&row.getBoolean("rigged")==rigged)
+                registry.findSourceIdentity(KIND,"device",row.getString("sourceKey"))?.also{
+                    require(it.sha256==row.getString("sha256")&&it.length==row.getLong("bytes"))
+                }?.let{it to row}
             }
-            require(item.sha256==sha&&item.length==authored.bytes.size.toLong())
+            val (item,expected)=known?:run{
+                val authored=if(rigged)NexusGeometryLabModels.build(family,check=signal::throwIfCanceled)
+                    else NexusGeometryLabModels.buildStatic(family,check=signal::throwIfCanceled)
+                val sha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(authored.bytes))
+                val key=(if(rigged)"parametric-geometry/1/" else "parametric-geometry-static/1/")+family+"/"+sha
+                val title=if(rigged)"Training geometry · $family.glb" else "Training geometry · $family static.glb"
+                val item=registry.findSourceIdentity(KIND,"device",key)?:authored.bytes.inputStream().use{
+                    registry.ingest(it,title,NexusGeometryRetained.MIME,KIND,"device",key,authored.bytes.size.toLong(),sha)
+                }
+                require(item.sha256==sha&&item.length==authored.bytes.size.toLong())
+                val row=JSONObject().put("family",family).put("rigged",rigged).put("sourceKey",key).put("sha256",sha).put("bytes",item.length)
+                    .put("expectedVertices",authored.expectedVertices).put("expectedTriangles",authored.expectedTriangles)
+                NexusPhoneReview.save(fixtureCache,row);item to row
+            }
             val proof=observe(c,item,signal)
-            require(proof.getLong("vertices")==authored.expectedVertices.toLong()&&proof.getLong("triangles")==authored.expectedTriangles.toLong()&&
+            require(proof.getLong("vertices")==expected.getLong("expectedVertices")&&proof.getLong("triangles")==expected.getLong("expectedTriangles")&&
                 proof.getInt("uvPrimitives")>0&&proof.getInt("riggedPrimitives")== (if(rigged)1 else 0))
             require(proof.getInt("embeddedImages")>0)
             // Paired views of one authored shape stay in the same whole-work

@@ -45,9 +45,9 @@ internal object NexusPhoneBudget {
             }
         }finally{busy.set(false)}
     }
-    fun beforeSlice(c:Context,signal:CancellationSignal,job:String,maximum:Long){
+    fun beforeSlice(c:Context,signal:CancellationSignal,job:String,maximum:Long,parent:NexusCreatorSpans.ParentCapacity?=null){
         ready(c,signal)
-        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum,signal)
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum,signal,parent)
         signal.throwIfCanceled()
     }
     internal fun reserveFor(usable:Long)=maxOf(64*MIB,usable.coerceAtLeast(0L)/20)

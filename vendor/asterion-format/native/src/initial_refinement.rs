@@ -786,6 +786,11 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         // survives retirement of the parent's name and avoids doubling disk
         // writes for large tensors. Cross-volume storage uses bounded copying.
         if fs::hard_link(span_path(&work.root,reference)?,&destination).is_ok(){b.charge(1,0)?;continue;}
+        // Logical inherited capacity does not authorize an unexpected
+        // physical copy when hard linking is impossible on this device.
+        #[cfg(target_os="android")]
+        {let free=fs2::available_space(&target.root)?;
+            if count>free.saturating_sub((64u64<<20).max(free/20)){return Err("E_RESOURCE_EXHAUSTED: phone recovery reserve reached during inherited span copy".into());}}
         let stage=target.root.join(format!("acquisition-stage-{}",operative::field(reference,"sha256")?));
         if stage.exists(){
             if !fs::symlink_metadata(&stage)?.file_type().is_file(){return Err("E_PERMISSION: refinement staging type".into());}

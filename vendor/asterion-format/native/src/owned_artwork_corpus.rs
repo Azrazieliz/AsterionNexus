@@ -10,6 +10,7 @@ use std::{collections::BTreeMap,sync::Arc};
 const PROJECTION:&str="asterion.e01-native-corpus-codec-flow/1";
 const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_detail.rs"] mod detail;
+#[path="owned_artwork_replay.rs"] pub(crate) mod replay;
 #[path="owned_artwork_orientation.rs"] mod orientation;
 #[path="owned_artwork_structure.rs"] pub(crate) mod structure;
 #[path="owned_artwork_interior.rs"] pub(crate) mod interior;

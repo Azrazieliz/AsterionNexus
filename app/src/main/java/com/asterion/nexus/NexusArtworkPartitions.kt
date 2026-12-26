@@ -703,8 +703,8 @@ internal object NexusArtworkPartitions {
         if(latest==null||latest.key!=parentJob.getString("inventoryKey")||latest.id!=parentJob.optString("reviewedInventoryId"))
             return Progress("Library observation advanced; preparing its current Artwork population",true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
+        val prior=NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,latest).capturePin,signal,profile,includeCurrent=NexusArtworkLearning.explicitTrain(c,profile))
         val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingFolder.selection(c,profile,scope.account),prior)
-        val prior=NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,latest).capturePin,signal,profile)
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)

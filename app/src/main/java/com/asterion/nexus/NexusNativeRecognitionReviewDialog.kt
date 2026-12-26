@@ -506,7 +506,12 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             val now=capture();require(now==original){"Selected original or source location changed; reopen review"}
             val receipt=review.review(now,d,choice,candidate,event,reviewedAt)
             val id=persist(now,event,receipt)
-            val taught=try{retainTeaching(now,review.teaching(now,d,receipt))}catch(_:Exception){false}
+            val teaching=try{review.teaching(now,d,receipt)}catch(_:Exception){emptyList()}
+            val taught=try{retainTeaching(now,teaching)}catch(_:Exception){false}
+            // Independently observed consumer use can inform Creator's
+            // evidence priority later, with no change to the review decision,
+            // K01/K07 record, or E08 teaching authority.
+            runCatching{NexusCreatorRecognitionUse.capture(activity.applicationContext,receipt,teaching,id,cancel)}
             id to taught
         }){saved->
             clear();text("Owner review saved · local receipt ${saved.first}\n"+

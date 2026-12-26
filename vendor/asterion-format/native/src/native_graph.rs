@@ -47,6 +47,21 @@ impl NativeRouter{
             .saturating_add(crate::native_program::value_bytes(&program,b.limits.memory_bytes,0)?)
             .saturating_add(crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?);
         let Some(free)=b.limits.memory_bytes.checked_sub(held)else{return Ok(unavailable("resource-pending"));};
+        // This alternate-view witness does not contain or change any
+        // calibrated identity probability. Revalidate the actual selected
+        // K01 atlas and current E08 source authorization before replay.
+        let cache=self.projection_cache.as_deref().filter(|_|lease.retention.contains("local")&&
+            self.task_read.as_ref().is_some_and(|task|task.owned_by(&self.root,&self.root_revision))&&
+            self.source(&self.root,&self.root_revision).is_ok_and(|receiver|receiver.authority()==AuthorityState::Authorized&&
+                receiver.manifest().manifest.profile==Some(Profile::Executable(8))));
+        let key=if cache.is_some(){b.with_memory_cap(free,|b|projection_execution::with_allowance(b,|b|
+            Ok(Some(e08_perception_cache::affine_key(&self.root,&self.root_revision,snapshot,export,observed,b)?))))?}else{None};
+        if let (Some(cache),Some(key))=(cache,key.as_deref()){
+            if let Some(value)=b.with_memory_cap(free,|b|projection_execution::with_allowance(b,|b|cache.recognition_lookup(key,b)))?
+                .filter(|value|e08_perception_cache::valid_affine(value,snapshot,observed)){
+                return Ok(value);
+            }
+        }
         let affine=b.with_memory_cap(free,|b|crate::visual_landmarks::affine_evidence(&model["chart"],observed,b))?;
         let positive=|value:&Option<Value>|value.as_ref().is_some_and(|v|v["state"]=="positive-geometric-witness");
         // Preserve the established positive global route exactly. The new
@@ -77,8 +92,14 @@ impl NativeRouter{
             }
         }
         let Some(witness)=witness else{return Ok(unavailable("no-owned-affine-atlas"));};
-        Ok(json!({"state":witness["state"],"pin":pin,"original":observed["sha256"],"region":observed["region"],
-            "witness":witness,"calibrated":false,"identityClaim":false,"canonicalWrite":false}))
+        let result=json!({"state":witness["state"],"pin":pin,"original":observed["sha256"],"region":observed["region"],
+            "witness":witness,"calibrated":false,"identityClaim":false,"canonicalWrite":false});
+        if let (Some(cache),Some(key))=(cache,key.as_deref()){
+            if e08_perception_cache::valid_affine(&result,snapshot,observed){
+                b.with_memory_cap(free,|b|projection_execution::with_allowance(b,|b|{cache.recognition_retain(key,&result,b)?;Ok(Some(()))}))?;
+            }
+        }
+        Ok(result)
     }
     pub(super) fn graph_query(&self,snapshot:&PackageSnapshot,q:&Value,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<Value>{
         lease.check(snapshot.namespace(),snapshot.revision(),"query",self.observed_authority_time()?)?;

@@ -114,6 +114,50 @@ internal object NexusCreatorTraining {
         require(sha(request.raw)==parent.getString("requestSha256"))
         return creatorGraph(request.json())
     }
+    /** The signed terminal metadata, not a bulk parameter read, establishes
+     * the maximum potential same-volume inheritance. The native refinement
+     * later independently authenticates exact files before any update. */
+    private val retainedCapacityMemo=java.util.concurrent.atomic.AtomicReference<NexusCreatorSpans.ParentCapacity?>(null)
+    internal fun clearParentCapacityCache(){retainedCapacityMemo.set(null)}
+    private fun creatorParentCapacity(c:Context,id:String,signal:CancellationSignal):NexusCreatorSpans.ParentCapacity?{
+        val route=checkNotNull(NexusFullAcquisition.route("E09"))
+        val child=Journal(c,id,full=route,signal=signal)
+        val selection=child.retainedRefinementState()
+        val record=if(selection!=null)selection.optJSONObject("parent")else NexusIntegratedExecutables.acquisition(c,"E09")
+        if(record==null||record.optString("job")==id||record.optString("profile")!="E09"||!record.optBoolean("complete"))return null
+        val parent=record.getString("job");require(p.uuid.matches(parent))
+        val expected=NexusGenesisInput.hash(record.getString("checkpointSha256"))
+        retainedCapacityMemo.get()?.takeIf{it.job==parent&&it.checkpoint==expected}?.let{return it}
+        val journal=Journal(c,parent,full=route,signal=signal)
+        val request=journal.read(0);require(sha(request.raw)==record.getString("requestSha256"))
+        val step=NexusGenesisInput.terminal(request.json(),parent,"E09")?:return null
+        val checkpoint=journal.read(step);val digest=sha(checkpoint.raw)
+        require(digest==expected)
+        val parameters=checkpoint.json().getJSONObject("checkpoint").getJSONObject("parameters")
+        val spans=linkedMapOf<String,Long>()
+        for(name in parameters.keys()){
+            signal.throwIfCanceled();val row=parameters.getJSONObject(name)
+            for(slot in listOf("tensor","first","second")){
+                val references=row.getJSONObject(slot).getJSONArray("nativeSpans")
+                for(index in 0 until references.length()){
+                    signal.throwIfCanceled();val reference=references.getJSONObject(index)
+                    val key=NexusGenesisInput.hash(reference.getString("sha256"));val bytes=reference.getLong("bytes");require(bytes>0L)
+                    spans.putIfAbsent(key,bytes)?.let{require(it==bytes)}
+                }
+            }
+        }
+        return NexusCreatorSpans.ParentCapacity(parent,digest,spans).also{
+            if(spans.size.toLong()*192L<=NexusResidentBudget.capacity(c)/64)retainedCapacityMemo.set(it)
+        }
+    }
+    internal fun creatorParentCapacityForReview(c:Context,id:String,signal:CancellationSignal):NexusCreatorSpans.ParentCapacity?=
+        try{creatorParentCapacity(c,id,signal)}catch(error:Exception){signal.throwIfCanceled();null}
+    internal fun creatorSuccessorMaximum(c:Context,id:String,signal:CancellationSignal):Long{
+        val base=c.noBackupFilesDir.canonicalFile
+        val physical=NexusPhoneBudget.automaticStudyMaximum(base)
+        val retained=creatorParentCapacityForReview(c,id,signal)
+        return NexusCreatorSpans.successorMaximum(base,id,physical,retained,signal)
+    }
     internal fun creatorGraphForIntake(c:Context,job:String,signal:CancellationSignal):NexusCreatorIntake.Graph{
         signal.throwIfCanceled()
         val journal=Journal(c,job,full=checkNotNull(NexusFullAcquisition.route("E09")),signal=signal)
@@ -491,6 +535,11 @@ internal object NexusCreatorTraining {
         fun voiceTopologyTransition():JSONObject?{
             val file=AtomicFile(File(dir,"refinement.signed"))
             return if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())readSigned(file,0).json().optJSONObject("voiceTopologyTransition")else null
+        }
+        fun retainedRefinementState():JSONObject?{
+            val file=AtomicFile(File(dir,"refinement.signed"))
+            if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
+            return readSigned(file,0).json().also{require(it.getString("schema")=="nexus.refinement-selection/1"&&it.getString("job")==id)}
         }
         fun refinement(c:Context,profile:String):JSONObject?{
             val file=AtomicFile(File(dir,"refinement.signed"))
@@ -1417,7 +1466,8 @@ internal object NexusCreatorTraining {
             signal.throwIfCanceled()
         }
         authorize()
-        if(resumed==null)NexusCreatorSpans.review(c,route.profile,id,maximum,signal)
+        val parentCapacity=if(route.profile=="E09")creatorParentCapacityForReview(c,id,signal)else null
+        if(resumed==null)NexusCreatorSpans.review(c,route.profile,id,maximum,signal,parentCapacity)
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val journal = Journal(c,id,full=route,signal=signal)
@@ -1429,7 +1479,7 @@ internal object NexusCreatorTraining {
             }
             val recovered=if(creatorStart==null)journal.recover(c,route.profile,maximum,signal)
                 else journal.recovery().also{require(it==null)}
-            if(resumed==null)NexusCreatorSpans.admit(base,id,maximum,signal)
+            if(resumed==null)NexusCreatorSpans.admit(base,id,maximum,signal,parentCapacity.takeIf{recovered==null})
             val signedRequest=journal.staged(0)
             if(creatorStart!=null)require((journal.head()?:0)==0&&journal.staged(journal.slice())==null&&
                 (signedRequest==null||sha(signedRequest.raw)==creatorStart.getString("request")))
@@ -1575,7 +1625,7 @@ internal object NexusCreatorTraining {
                 val deviceStart=if(pending==null)NexusTrainingTelemetry.sample(c)else null
                 val bytes = storedSlice(pending?.raw,
                     {resumed?.let{it.verifyRetained(base,id,maximum,signal);authorize()}},
-                    {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);if(resumed!=null)authorize()},
+                    {val credit=parentCapacity?.takeIf{parent!=null&&parent.job==it.job&&parent.checkpointSha==it.checkpoint};NexusPhoneBudget.beforeSlice(c,signal,id,maximum,credit);if(resumed!=null)authorize()},
                     {if(textParent!=null)advanceTextFoundation(c,head.request,journal,head.approved,previous,signal)
                      else if(visualParent!=null)advanceVisualParent(c,head.request,journal,head.approved,previous,signal,full=true)
                      else if(acousticParent!=null)advanceAcousticParent(c,head.request,journal,head.approved,previous,signal,fullVoice=true)

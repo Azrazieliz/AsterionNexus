@@ -34,8 +34,15 @@ internal object NexusGeometryTrialObservation {
         while(stack.isNotEmpty()){check();val n=stack.removeLast();if(!active.add(n))continue;val children=array(nodes.getJSONObject(n),"children");for(i in 0 until children.length())stack.add(children.getInt(i))}
         var triangles=0L;var vertices=0L;var degenerates=0L;var measured=0L;var unknown=0;var parts=0;var uv=0;var rigged=0;var material=0
         var area=0.0;val lo=DoubleArray(3){Double.POSITIVE_INFINITY};val hi=DoubleArray(3){Double.NEGATIVE_INFINITY}
+        val defects=JSONArray();val coverage=JSONArray()
+        fun defect(node:Int,mesh:Int,primitive:Int,kind:String,family:String,count:Long,opportunities:Long){
+            require(count in 0..opportunities)
+            coverage.put(JSONObject().put("node",node).put("mesh",mesh).put("primitive",primitive).put("defect",kind).put("family",family).put("count",count).put("opportunities",opportunities))
+            if(count>0)defects.put(JSONObject().put("node",node).put("mesh",mesh).put("primitive",primitive).put("defect",kind).put("family",family).put("count",count).put("opportunities",opportunities))
+        }
         for(n in active){val node=nodes.getJSONObject(n);if(!node.has("mesh"))continue
-            for(part in rows(meshes.getJSONObject(node.getInt("mesh")).getJSONArray("primitives"))){
+            val meshIndex=node.getInt("mesh")
+            for((primitive,part) in rows(meshes.getJSONObject(meshIndex).getJSONArray("primitives")).withIndex()){
                 check();if(part.optInt("mode",4)!=4){unknown++;continue};parts++
                 val attrs=part.getJSONObject("attributes");val pos=accessors.getJSONObject(attrs.getInt("POSITION"));val count=pos.getInt("count")
                 vertices=Math.addExact(vertices,count.toLong());if(attrs.has("TEXCOORD_0"))uv++;if(node.has("skin")&&attrs.has("JOINTS_0")&&attrs.has("WEIGHTS_0"))rigged++;if(part.has("material"))material++
@@ -52,17 +59,60 @@ internal object NexusGeometryTrialObservation {
                     return DoubleArray(3){k->binary.getFloat(at+4*k).toDouble().also{require(it.isFinite())}}
                 }
                 fun index(i:Int):Int=if(ix==null)i else Math.toIntExact(observedIndex(binary,Math.addExact(ix.first,Math.multiplyExact(i,ix.second)),type))
+                // One primitive at a time; large originals keep their
+                // area/face observations even when actual memory grant
+                // cannot admit the optional complete incidence workset.
+                val usedBytes=(count.toLong()+7)/8
+                val edgeBytes=Math.multiplyExact(amount.toLong(),8L)
+                val incidence=if(Math.addExact(usedBytes,edgeBytes)<=metadataBytes)LongArray(amount)else null
+                val used=if(usedBytes<=metadataBytes-(if(incidence==null)0L else edgeBytes))java.util.BitSet(count)else null
+                var localDegenerate=0L
+                fun edge(a:Int,b:Int)=minOf(a,b).toLong().shl(32) or (maxOf(a,b).toLong() and 0xffffffffL)
                 for(i in 0 until count){if(i%2048==0)check();val v=point(i);for(k in 0..2){lo[k]=min(lo[k],v[k]);hi[k]=max(hi[k],v[k])}}
-                for(i in 0 until amount step 3){if(i%2046==0)check();val a=point(index(i));val b=point(index(i+1));val c=point(index(i+2));val x=DoubleArray(3){b[it]-a[it]};val y=DoubleArray(3){c[it]-a[it]}
+                for(i in 0 until amount step 3){if(i%2046==0)check();val ai=index(i);val bi=index(i+1);val ci=index(i+2);val a=point(ai);val b=point(bi);val c=point(ci)
+                    used?.set(ai);used?.set(bi);used?.set(ci)
+                    incidence?.let{it[i]=edge(ai,bi);it[i+1]=edge(bi,ci);it[i+2]=edge(ci,ai)}
+                    val x=DoubleArray(3){b[it]-a[it]};val y=DoubleArray(3){c[it]-a[it]}
                     val cross=doubleArrayOf(x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]);val twice=hypot(hypot(cross[0],cross[1]),cross[2]);require(twice.isFinite())
-                    if(twice==0.0)degenerates++ else area+=twice/2;measured++
+                    if(twice==0.0){degenerates++;localDegenerate++} else area+=twice/2;measured++
+                }
+                defect(n,meshIndex,primitive,"zero-area-face","surface-construction",localDegenerate,amount.toLong()/3)
+                used?.let{defect(n,meshIndex,primitive,"unreferenced-vertex","surface-construction",count.toLong()-it.cardinality(),count.toLong())}
+                incidence?.let{edges->
+                    check();java.util.Arrays.sort(edges);var first=0;var unique=0L;var excessive=0L
+                    while(first<edges.size){check();var end=first+1;while(end<edges.size&&edges[end]==edges[first])end++
+                        if(end-first>2)excessive++;unique++;first=end}
+                    defect(n,meshIndex,primitive,"nonmanifold-edge-incidence","surface-construction",excessive,unique)
+                }
+                if(node.has("skin")&&attrs.has("JOINTS_0")&&attrs.has("WEIGHTS_0")){
+                    val ja=accessors.getJSONObject(attrs.getInt("JOINTS_0"));val wa=accessors.getJSONObject(attrs.getInt("WEIGHTS_0"))
+                    val jt=ja.getInt("componentType");val wt=wa.getInt("componentType")
+                    val js=when(jt){5121->1;5123->2;else->0};val ws=when(wt){5121->1;5123->2;5126->4;else->0}
+                    if(js>0&&ws>0&&ja.getString("type")=="VEC4"&&wa.getString("type")=="VEC4"&&ja.getInt("count")==count&&wa.getInt("count")==count){
+                        val jx=extent(binary,doc,ja,4,4*js);val wx=extent(binary,doc,wa,4,4*ws)
+                        val palette=array(doc,"skins").getJSONObject(node.getInt("skin")).getJSONArray("joints").length()
+                        if(jx!=null&&wx!=null){var noMass=0L;var invalidPalette=0L
+                            for(v in 0 until count){if(v%2048==0)check();var sum=0.0;var invalid=false
+                                for(k in 0 until 4){
+                                    val weightOffset=wx.first+v*wx.second+k*ws
+                                    val weight=if(wt==5126)binary.getFloat(weightOffset).toDouble() else observedIndex(binary,weightOffset,wt).toDouble()/if(wt==5121)255.0 else 65535.0
+                                    require(weight.isFinite()&&weight>=0.0);sum+=weight
+                                    val joint=observedIndex(binary,jx.first+v*jx.second+k*js,jt)
+                                    if(weight>0.0&&joint>=palette)invalid=true
+                                }
+                                if(sum==0.0)noMass++;if(invalid)invalidPalette++
+                            }
+                            defect(n,meshIndex,primitive,"unweighted-skinned-vertex","geometry-reconstruction",noMass,count.toLong())
+                            defect(n,meshIndex,primitive,"out-of-palette-weighted-joint","geometry-reconstruction",invalidPalette,count.toLong())
+                        }
+                    }
                 }
             }
         }
-        check();require(area.isFinite());return JSONObject().put("schema","nexus.geometry-trial-observation/1")
+        check();require(area.isFinite());return JSONObject().put("schema","nexus.geometry-trial-observation/2")
             .put("activeNodes",active.size).put("trianglePrimitives",parts).put("vertices",vertices).put("triangles",triangles).put("measuredTriangles",measured)
             .put("zeroAreaTriangles",degenerates).put("localSurfaceArea",area).put("localBounds",if(lo.all{it.isFinite()}&&hi.all{it.isFinite()})JSONArray().put(JSONArray(lo.toList())).put(JSONArray(hi.toList()))else JSONObject.NULL)
             .put("uvPrimitives",uv).put("riggedPrimitives",rigged).put("materialPrimitives",material).put("materials",array(doc,"materials").length()).put("embeddedImages",array(doc,"images").length())
-            .put("unmeasuredPrimitives",unknown).put("independentStructuralReadback",true).put("artisticAcceptance",false).put("measurementFrame","primitive-local; counts include active instances")
+            .put("unmeasuredPrimitives",unknown).put("localDefects",defects).put("localMeasuredOpportunities",coverage).put("independentStructuralReadback",true).put("artisticAcceptance",false).put("measurementFrame","primitive-local; counts include active instances")
     }
 }

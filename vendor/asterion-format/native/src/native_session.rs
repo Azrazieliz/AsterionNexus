@@ -3337,6 +3337,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         let mut charge=LeaseCharge{book:self.leases.clone(),reservation:None};
         let mut live_projection:Option<projection_head::HeadGuard>=None;
         let mut projected_kernel:Option<Arc<projection_execution::Execution>>=None;
+        let mut pending_graph_cache:Option<(Arc<candidate_postings::ProjectionCache>,String,String)>=None;
         let outcome=(||->Result<Vec<u8>>{
         b.check()?;
         let decoding_work=(input.len()as u64).checked_mul(8).and_then(|work|work.checked_add(1)).filter(|work|*work<=maximum_work)
@@ -3527,12 +3528,18 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         let transient_bytes=transient.and_then(|objects|objects.buffers.get(id));
                         // Current task resource selector/lease and immutable
                         // buffer admission have already been checked above.
-                        // Reuse only owner-local E08 task source computations;
-                        // no K07 conclusion or K01 comparison is cached here.
-                        let cache=self.projection_cache.as_deref().filter(|_|namespace==self.root&&revision==self.root_revision&&
-                            snapshot.reader.authority()==AuthorityState::Authorized&&snapshot.reader.manifest().manifest.profile==Some(Profile::Executable(8))&&
-                            self.task_read.as_ref().is_some_and(|task|task.owned_by(&self.root,&self.root_revision))&&
-                            transient_bytes.is_some_and(|bytes|bytes.len()==size));
+                        // Ordinary nativeImport produces an independent
+                        // signed profile-less input package. It is not a
+                        // receiver-local transient; its current foreign
+                        // query lease is checked above and again at return.
+                        let receiver=self.source(&self.root,&self.root_revision)?;
+                        let authorized_original=snapshot.reader.authority()==AuthorityState::Authorized&&record["type"]=="native:resource"&&
+                            ((namespace==self.root&&revision==self.root_revision&&transient_bytes.is_some_and(|bytes|bytes.len()==size))||
+                            (foreign.is_some()&&snapshot.reader.manifest().manifest.profile.is_none()&&lease.retention.contains("local")));
+                        let cache=self.projection_cache.as_deref().filter(|_|authorized_original&&
+                            receiver.manifest().manifest.profile==Some(Profile::Executable(8))&&
+                            receiver.authority()==AuthorityState::Authorized&&
+                            self.task_read.as_ref().is_some_and(|task|task.owned_by(&self.root,&self.root_revision)));
                         let key=if cache.is_some(){projection_execution::with_allowance(&mut b,|b|
                             e08_perception_cache::resource_key(&self.root,&self.root_revision,&q,info,b))?}else{None};
                         let cached=if let (Some(cache),Some(key))=(cache,key.as_deref()){
@@ -3544,7 +3551,8 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                             // If optional replay verification cannot fit its
                             // bounded allowance, preserve the cold path.
                             let verified=projection_execution::with_allowance(&mut b,|b|{
-                                e08_perception_cache::verify_original(transient_bytes.expect("cache requires current buffer"),info,b)?;
+                                if let Some(buffer)=transient_bytes{e08_perception_cache::verify_original(buffer,info,b)?;}
+                                else{e08_perception_cache::verify_imported_original(info,b,|start,end,b|read_resource(&snapshot,info,start,end,b))?;}
                                 Ok(Some(()))
                             })?.is_some();
                             verified.then_some(value)
@@ -3641,14 +3649,48 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         .ok_or("E_RESOURCE_EXHAUSTED: exact live projector retained kernel workspace")?;
                     b.limits.memory_bytes=available;b.limits.output_bytes=b.limits.output_bytes.min(available/4);
                 }
-                let work=maximum_work.saturating_sub(b.work);
-                let previous=std::mem::replace(&mut self.projection_execution,projected_kernel.clone());
-                let invocation=self.invoke_metered_work(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),
-                    self.cancel.clone(),work,available,&mut b);
-                self.projection_execution=previous;
-                let invocation=invocation?;
-                if let Some(projected)=&projected_kernel{projected.wrapper_result(&invocation["result"])?;}
-                invocation
+                // Exact graph proof reuse is limited to the currently
+                // bound read-only K01 export in an authenticated E08 task.
+                // All lease, contract and live generation checks outside
+                // this block still run, even for an attested result.
+                let graph_cache=self.projection_cache.clone().filter(|_|projected_kernel.is_none()&&
+                    foreign.as_ref().is_some_and(|lease|lease.retention.contains("local"))&&
+                    snapshot.reader.authority()==AuthorityState::Authorized&&
+                    self.acceleration_qualifications.is_null()&&
+                    self.task_read.as_ref().is_some_and(|task|task.owned_by(&self.root,&self.root_revision))&&
+                    self.source(&self.root,&self.root_revision).is_ok_and(|receiver|receiver.authority()==AuthorityState::Authorized&&
+                        receiver.manifest().manifest.profile==Some(Profile::Executable(8))));
+                let graph_key=if graph_cache.is_some(){projection_execution::with_allowance(&mut b,|b|
+                    e08_perception_cache::character_graph_key(&self.root,&self.root_revision,&snapshot,operation,&q,b))?}else{None};
+                let cached=if let (Some(cache),Some(key))=(graph_cache.as_deref(),graph_key.as_deref()){
+                    projection_execution::with_allowance(&mut b,|b|cache.recognition_lookup(key,b))?
+                }else{None};
+                let cached=cached.and_then(|value|snapshot.reader.manifest().manifest.exports.get(operation)
+                    .and_then(|export|e08_perception_cache::reopen_character_graph(value,&namespace,&revision,&export.object.to_string(),b.work)));
+                if let Some(mut invocation)=cached{
+                    // Keep the actual current task lineage, never the old
+                    // invocation's lease or historical production log.
+                    let log=self.consumption.lock().map_err(|_|"E_INTERNAL: current graph replay lineage")?;
+                    invocation["productions"]=json!(log.productions.values().collect::<Vec<_>>());
+                    invocation
+                }else{
+                    let work=maximum_work.saturating_sub(b.work);
+                    let previous=std::mem::replace(&mut self.projection_execution,projected_kernel.clone());
+                    let invocation=self.invoke_metered_work(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),
+                        self.cancel.clone(),work,available,&mut b);
+                    self.projection_execution=previous;
+                    let invocation=invocation?;
+                    if let Some(projected)=&projected_kernel{projected.wrapper_result(&invocation["result"])?;}
+                    if let (Some(cache),Some(key))=(graph_cache.as_ref(),graph_key.as_deref()){
+                        if e08_perception_cache::valid_character_graph(&invocation["result"],&revision){
+                            // Only a small pending key crosses result encoding.
+                            // The actual settled reply supplies the compact
+                            // proof afterwards, not an extra live graph clone.
+                            pending_graph_cache=Some((cache.clone(),key.to_owned(),revision.clone()));
+                        }
+                    }
+                    invocation
+                }
             },
             2=>{
                 let mechanism_id=self.mechanism.clone().ok_or("E_CONTEXT: invoking mechanism")?;
@@ -3746,6 +3788,20 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         let settled=charge.finish(b.work);
         let mut outcome=match outcome{Ok(bytes)=>settled.map(|()|bytes),Err(error)=>match settled{Ok(())=>Err(error),Err(error)=>Err(error)}};
         if outcome.is_ok(){
+            if let Some((cache,key,revision))=pending_graph_cache.take(){
+                // Prior live computation, current lease generation and
+                // exact result return all succeeded; only now retain it.
+                let bytes=outcome.as_ref().expect("verified native graph result");
+                if let Err(error)=projection_execution::with_allowance(&mut b,|b|{
+                    if bytes.len()as u64>b.limits.memory_bytes/8{return Ok(None);}
+                    b.charge((bytes.len()as u64).checked_mul(8).ok_or("E_LIMIT: settled graph proof decoding work")?,0)?;
+                    let actual=decode_literal_call_projection(bytes,b.limits.memory_bytes/2)?;
+                    if let Some(value)=e08_perception_cache::retain_character_graph(&actual,&revision)?{
+                        cache.recognition_retain(&key,&value,b)?;
+                    }
+                    Ok(Some(()))
+                }){outcome=Err(error);}
+            }
             if let Some(kernel)=&projected_kernel{
                 // The ordinary foreign result and lease have already
                 // succeeded. Optional durable bookkeeping is host work, not

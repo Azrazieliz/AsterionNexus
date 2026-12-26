@@ -39,6 +39,7 @@ impl SliceCadence{
             b.reserve(cost)?;b.charge(evidence.len()as u64,c)?;
             let mut observed=json!({"step":step,"stage":name,"loss":loss,"objective":objective,"evidence":evidence});
             if let Some(view)=result.get("preparedViewDigest"){observed["preparedViewDigest"]=view.clone();}
+            if let Some(local)=result.get("artworkLocalizedReconstruction"){b.reserve(crate::native_program::value_bytes(local,b.max_bytes,0)?)?;observed["artworkLocalizedReconstruction"]=local.clone();}
             self.steps.push(observed);
         }
         Ok(())

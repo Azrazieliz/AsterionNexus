@@ -51,6 +51,37 @@ internal object NexusAnimationHeldoutTrial {
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e04-heldout-$id",ExistingWorkPolicy.KEEP,work)
     }
     private data class Reference(val proof:JSONObject,val clocks:JSONArray,val rgba:List<ByteArray>,val support:IntArray)
+    private data class Matched(val id:String,val prior:JSONObject,val seed:String,val reference:Reference)
+    /** A direct numerical predecessor only; both its signed retained output
+     * and sampled source are independently reopened before comparison. */
+    private fun matched(c:Context,g:NexusNativeAcquisition.Grant,w:Int,h:Int,frames:Int,signal:CancellationSignal):Matched?{
+        val parent=g.request.optJSONObject("incrementalParent")?:return null
+        val parentRow=NexusNativeAcquisitionJobs.records(c).firstOrNull{row->
+            val b=row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optJSONObject("binding")
+            row.optString("targetDerivative")=="E04"&&b!=null&&b.optString("job")==parent.getString("job")&&b.optString("requestDigest")==parent.getString("requestDigest")
+        }?:return null
+        val priorId=parentRow.getString("id");val prior=status(c,priorId)?.takeIf{it.optString("state")=="complete"}?.getJSONObject("observation")?:return null
+        if(prior.getInt("width")!=w||prior.getInt("height")!=h||prior.getInt("frames")!=frames||prior.getInt("generatedFps")!=24)return null
+        val src=prior.getJSONObject("source");val binding=g.evaluationBindings.getJSONObject("sealed").getJSONObject("animation")
+        if(src.getString("selectionDigest")!=binding.getString("selectionDigest"))return null
+        val priorGrant=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,parentRow,signal)
+        val previousBinding=priorGrant.evaluationBindings.getJSONObject("sealed").getJSONObject("animation")
+        if(previousBinding.getString("selectionDigest")!=binding.getString("selectionDigest")||previousBinding.getLong("selectionCount")!=binding.getLong("selectionCount"))return null
+        val record=checkNotNull(NexusNativePreparation.read(c,binding.getString("jobId")));NexusNativePreparation.requireLiveConnection(c,record,true)
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
+            val inventory=binding.getString("inventoryId");val snapshot=binding.getString("snapshotId")
+            val observed=store.requireObservedAdmission(client,inventory,snapshot)
+            require(observed.getString("digest")==binding.getString("selectionDigest")&&observed.getString("revision")==binding.getString("snapshotRevision")&&observed.getLong("count")==binding.getLong("selectionCount")&&observed.getJSONObject("artworkPartition").getString("role")=="sealed")
+            val asset=store.selectedAssets(inventory,snapshot,src.getLong("ordinal"),1).getJSONObject(0)
+            require(asset.getString("originalSha256")==src.getString("originalSha256")&&asset.getLong("originalBytes")==src.getLong("originalBytes"))
+        }}
+        val rgba=verifiedReference(c,priorId,signal)?:return null
+        require(NexusAnimationSequence.sha(rgba.first())==src.getString("openingSha256"))
+        val canvas=src.getJSONArray("observedCanvas");val proof=p.copy(src).put("inventory",binding.getString("inventoryId")).put("snapshot",binding.getString("snapshotId"))
+            .put("retainedSampleFrom",priorId).put("originalTransferRepeated",false)
+        val seed=prior.optString("trialSeed").takeIf(p.sha::matches)?:p.digest(priorId+"/heldout-animation")
+        return Matched(priorId,prior,seed,Reference(proof,src.getJSONArray("positions"),rgba,intArrayOf(canvas.getInt(0),canvas.getInt(1))))
+    }
     private fun reference(c:Context,g:NexusNativeAcquisition.Grant,w:Int,h:Int,frames:Int,signal:CancellationSignal):Reference{
         val binding=g.evaluationBindings.getJSONObject("sealed").getJSONObject("animation")
         val inventory=binding.getString("inventoryId");val snapshot=binding.getString("snapshotId")
@@ -144,11 +175,13 @@ internal object NexusAnimationHeldoutTrial {
             val w=layout.getInt("width");val h=layout.getInt("height");val frames=layout.getInt("frames")
             val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,id));val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
             save(c,id,"running","Measuring a real independent video or GIF")
-            val reference=reference(c,g,w,h,frames,signal)
+            val match=matched(c,g,w,h,frames,signal)
+            val reference=match?.reference?:reference(c,g,w,h,frames,signal)
+            val trialSeed=match?.seed?:p.digest(id+"/heldout-animation")
             save(c,id,"running","Animating only the held-out opening image")
             val native=NexusArtworkPrivateReview.read(c,opening,signal){engine->
                 val q=JSONObject().put("method","nativeAnimationSequence").put("mode","generate").put("expected",opening.pin.revision)
-                    .put("instruction","Animate the action in the original illustration.").put("seed",p.digest(id+"/heldout-animation"))
+                    .put("instruction","Animate the action in the original illustration.").put("seed",trialSeed)
                     .put("anchor",p.hex(reference.rgba.first())).put("knowledge",JSONArray())
                 JSONObject(engine.request(q.toString()))
             }
@@ -165,13 +198,36 @@ internal object NexusAnimationHeldoutTrial {
             clockMetrics.put("referenceDurationSeconds",actualDuration).put("generatedDurationSeconds",generatedDuration)
                 .put("durationDifferenceSeconds",generatedDuration-actualDuration).put("commonPresentationSamples",common.size).put("retimed",false)
             val metrics=compare(reference.rgba,generated,w,h,reference.support).put("clockAligned",clockMetrics)
+            val observedFrames=common.map{i->reference.rgba[referenceFrame(reference.clocks,i.toDouble()/fps)]}
+            if(common.size>=2){
+                val current=NexusAnimationMatchedObservation.metrics(observedFrames,generated.take(common.size),w,h,reference.support)
+                metrics.put("visibleClockAligned",current)
+                match?.let{previous->
+                    val priorCodec=NexusAnimationFrames(w,h,frames,fps)
+                    val expected=NexusAnimationSequence.unpack(previous.prior.getString("orderedRgbaSha256"),32)
+                    val oldFile=verifiedOutput(c,previous.id,signal)
+                    val old=priorCodec.open(oldFile,expected).use{reader->
+                        buildList{repeat(frames){i->signal.throwIfCanceled();val frame=reader.next();if(i<common.size)add(frame)}}.also{reader.finish()}
+                    }
+                    val before=NexusAnimationMatchedObservation.metrics(observedFrames,old,w,h,reference.support)
+                    metrics.put("matchedPredecessor",NexusAnimationMatchedObservation.compare(before,current)
+                        .put("predecessorJob",previous.id).put("predecessorCandidate",previous.prior.getString("candidate"))
+                        .put("sameOpeningSeedSourceClockAndCanvas",true).put("referenceSampleSha256",previous.prior.getString("referenceRgbaSha256")))
+                }
+            }
             // Retain the actual sampled original separately from the result.
             // Playback can compare the same source clock without inventing
             // an ideal future frame or repeatedly downloading the original.
             val referenceFile=File(dir(c,id),"reference.rgba")
             val referenceBytes=ByteArray(Math.multiplyExact(stride,reference.rgba.size));reference.rgba.forEachIndexed{i,frame->frame.copyInto(referenceBytes,i*stride)}
             if(referenceFile.exists())require(referenceFile.canonicalFile==referenceFile&&referenceFile.isFile&&NexusAnimationSequence.sha(referenceFile.readBytes())==NexusAnimationSequence.sha(referenceBytes))
-            else NexusAnimationTakes.write(referenceFile,referenceBytes)
+            else if(match!=null){
+                // Immutable sampled source on the same private filesystem;
+                // no duplicate physical allocation when hardlinks work.
+                val retained=File(dir(c,match.id),"reference.rgba")
+                try{android.system.Os.link(retained.path,referenceFile.path)}catch(_:android.system.ErrnoException){NexusAnimationTakes.write(referenceFile,referenceBytes)}
+                require(referenceFile.canonicalFile==referenceFile&&referenceFile.length()==referenceBytes.size.toLong())
+            }else NexusAnimationTakes.write(referenceFile,referenceBytes)
             val output=File(dir(c,id),"trial.apng");val codec=NexusAnimationFrames(w,h,frames,fps)
             if(output.exists())output.delete()
             val ordered=codec.write(output){writer->generated.forEach{signal.throwIfCanceled();writer.frame(it)}}
@@ -180,7 +236,7 @@ internal object NexusAnimationHeldoutTrial {
             val proof=JSONObject().put("candidate",opening.pin.sha).put("revision",opening.pin.revision).put("source",reference.proof)
                 .put("metrics",metrics).put("width",w).put("height",h).put("frames",frames).put("orderedRgbaSha256",p.hex(ordered)).put("outputSha256",p.hex(encoded.digest())).put("outputBytes",output.length()).put("generatedFps",fps).put("referenceClockRetained",true)
                 .put("referenceRgbaSha256",NexusAnimationSequence.sha(referenceBytes)).put("referenceRgbaBytes",referenceBytes.size)
-                .put("qualityAccepted",false).put("published",false)
+                .put("trialSeed",trialSeed).put("qualityAccepted",false).put("published",false)
             save(c,id,"complete","Private independently sourced Animation trial retained",proof)
         }catch(e:android.os.OperationCanceledException){throw e}
         catch(e:Exception){save(c,id,if(NexusGeometryHeldoutTrial.retryable(e))"waiting"else"blocked",e.message?:"Animation observation unavailable");throw e}

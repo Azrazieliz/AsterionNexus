@@ -38,7 +38,7 @@ internal object NexusNativeAcquisition {
         val config=j.getJSONObject("acquisition")
         require(config.keys().asSequence().toSet().all{it in setOf("executionAuthorized","acquisitionAuthorized","constructionGrant",
             "corpora","protectedGroups","graphAcquisition","derivatives","resourceCapabilities","maximumStateBytes","maximumJournalBytes",
-            "acquisitionRollbackGenerations","acquisitionProtectedStates")})
+            "acquisitionRollbackGenerations","acquisitionProtectedStates","artworkLocalizedReplay")})
         for(key in listOf("executionAuthorized","acquisitionAuthorized","constructionGrant"))
             require(config.get(key)==true){"Explicit acquisition and construction authority required: "+key}
         val stateBytes=positive(config,"maximumStateBytes")
@@ -107,6 +107,18 @@ internal object NexusNativeAcquisition {
         val sourceProfile=j.optString("sourceProfile","E09")
         require(sourceProfile=="E09"||(sourceProfile in setOf("E01","E02","E03","E04","E05")&&sourceProfile==request.optString("derivative")&&
             config.getJSONArray("derivatives").length()==1&&config.getJSONArray("derivatives").getString(0)==sourceProfile))
+        config.optJSONObject("artworkLocalizedReplay")?.let{plan->
+            require(sourceProfile in setOf("E01","E02")&&plan.getString("schema")==NexusArtworkLocalizedReplay.POLICY&&
+                plan.getString("sourceRevision")==revision&&plan.keys().asSequence().toSet()==setOf("schema","sourceRevision","views","parent")&&
+                request.optJSONObject("incrementalParent")?.let{NexusCorpusProtocol.same(it,plan.getJSONObject("parent"))}==true&&
+                plan.toString().toByteArray(Charsets.UTF_8).size.toLong()<=trust.resources.getLong("memory_bytes")/32)
+            val views=plan.getJSONObject("views");require(views.length()>0)
+            for(sha in views.keys()){
+                val row=views.getJSONObject(sha)
+                require(row.getString("sourceRevision")==revision&&NexusArtworkLocalizedReplay.exact(row,listOf(sha),row.getString("preparedViewDigest")))
+            }
+        }
+        require(!config.has("artworkLocalizedReplay")||config.optJSONObject("artworkLocalizedReplay")!=null)
         val goals=request.optJSONObject("constructionObjective")?.optJSONObject("goals")
         if(goals!=null&&goals.opt("writtenMethodology")==true){
             require(request.optString("derivative")=="K02"&&hash.matches(goals.optString("authoredDocumentSha256"))){

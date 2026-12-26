@@ -17,6 +17,7 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
     class StorageUnavailable : IllegalArgumentException(
         "The approved learning storage limit exceeds available private storage. Free space to resume this exact job, or review a separate smaller run."
     )
+    internal data class ParentCapacity(val job:String,val checkpoint:String,val spans:Map<String,Long>)
     companion object {
         // Historical approvals use exactly this value. It is not the native
         // storage envelope and must never be substituted for a signed grant.
@@ -47,19 +48,49 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         }?.let { it * (1L shl 20) }
         fun label(bytes: Long): String = if (bytes % (1L shl 20) == 0L) "${bytes / (1L shl 20)} MiB" else "$bytes bytes"
 
+        /** Sizing-only credit from the exact selected signed predecessor's
+         * actual numerical roster. Native still authenticates that parent,
+         * links/copies bytes under its own grant and verifies their digests.
+         * No unverified external path or nominal parameter count grants disk. */
+        private fun potentialParentCredit(base:File,job:String,parent:ParentCapacity?,signal:android.os.CancellationSignal?,needed:Long=Long.MAX_VALUE):Long{
+            if(parent==null||parent.job==job||needed==0L)return 0L
+            require(NexusCorpusProtocol.uuid.matches(parent.job)&&NexusCorpusProtocol.sha.matches(parent.checkpoint))
+            val source=File(base,"nexus-creator-components/${parent.job}/spans")
+            val destination=File(base,"nexus-creator-components/$job/spans")
+            require(source.canonicalFile==source&&destination.canonicalFile==destination)
+            if(!source.isDirectory)return 0L
+            val device=android.system.Os.stat(base.path).st_dev
+            var total=0L
+            for((digest,bytes) in parent.spans){
+                signal?.throwIfCanceled();require(NexusCorpusProtocol.sha.matches(digest)&&bytes>0L)
+                val name="acquisition-span-$digest";val original=File(source,name);val target=File(destination,name)
+                // A retained child span is already counted by occupied().
+                if(Files.exists(target.toPath(),LinkOption.NOFOLLOW_LINKS))continue
+                if(!Files.exists(original.toPath(),LinkOption.NOFOLLOW_LINKS))continue
+                val stat=android.system.Os.lstat(original.path)
+                if(!android.system.OsConstants.S_ISREG(stat.st_mode)||stat.st_size!=bytes||stat.st_dev!=device||(stat.st_mode and 0x92)!=0)continue
+                total=Math.addExact(total,bytes)
+                if(total>=needed)break
+            }
+            return total
+        }
+        internal fun successorMaximum(base:File,job:String,physical:Long,parent:ParentCapacity?,signal:android.os.CancellationSignal):Long{
+            val credit=potentialParentCredit(base,job,parent,signal)
+            return range(NexusInheritedStorageBudget.maximum(physical,credit,STORAGE_LIMIT))
+        }
         /** Current free space admits work; it never changes the approved cap.
          * Already retained spans count towards the same job's fixed grant so
          * reopening a partially completed job does not require a second copy. */
-        fun admit(base: File, job: String, maximum: Long, signal:android.os.CancellationSignal?=null) {
-            capacity(base,job,maximum,signal){_,_->false}
+        fun admit(base: File, job: String, maximum: Long, signal:android.os.CancellationSignal?=null,parent:ParentCapacity?=null) {
+            capacity(base,job,maximum,signal,parent){_,_->false}
         }
 
         /** During review only, permit a potential exact portable restore to
-         * reach native authentication. A selection is never an authorization
-         * or storage credit. Before publishing recovery or writing a sample,
-         * admit() repeats the census against real adopted destination files. */
-        fun review(c:android.content.Context,profile:String,job:String,maximum:Long,signal:android.os.CancellationSignal){
-            capacity(c.noBackupFilesDir.canonicalFile,job,maximum,signal){retained,missing->
+         * reach native authentication. A portable selection is not storage
+         * authority. The separate exact internal parent is sizing evidence
+         * only; native authenticates its bytes before adoption and writes. */
+        fun review(c:android.content.Context,profile:String,job:String,maximum:Long,signal:android.os.CancellationSignal,parent:ParentCapacity?=null){
+            capacity(c.noBackupFilesDir.canonicalFile,job,maximum,signal,parent){retained,missing->
                 NexusPortableLearning.potentialOverlap(c,profile,retained,missing,signal)
             }
         }
@@ -67,7 +98,7 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         internal fun shortfall(maximum:Long,occupied:Long,free:Long):Long{
             range(maximum)
             if(occupied !in 0L..maximum||free<0L)throw StorageUnavailable()
-            return (maximum-occupied-free).coerceAtLeast(0L)
+            return NexusInheritedStorageBudget.shortfall(maximum,occupied,free)
         }
 
         /** A previously signed frame can be reinspected without promising
@@ -101,11 +132,13 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
             return retained to occupied
         }
 
-        private fun capacity(base:File,job:String,maximum:Long,signal:android.os.CancellationSignal?,
+        private fun capacity(base:File,job:String,maximum:Long,signal:android.os.CancellationSignal?,parent:ParentCapacity?,
                              pending:(File,Long)->Boolean){
             val (retained,occupied)=occupied(base,job,maximum,signal)
             val free=NexusPhoneBudget.spendable(base)
-            val missing=shortfall(maximum,occupied,free)
+            val deficit=shortfall(maximum,occupied,free)
+            val credit=if(deficit==0L)0L else potentialParentCredit(base,job,parent,signal,deficit)
+            val missing=NexusInheritedStorageBudget.shortfall(maximum,occupied,free,credit)
             if(missing>0&&(free<MIN_BYTES||!pending(retained,missing)))throw StorageUnavailable()
         }
 

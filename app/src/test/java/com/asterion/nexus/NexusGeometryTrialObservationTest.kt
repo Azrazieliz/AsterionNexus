@@ -20,6 +20,21 @@ class NexusGeometryTrialObservationTest {
         assertEquals(3L,value.getLong("vertices"));assertEquals(1L,value.getLong("triangles"));assertEquals(3.0,value.getDouble("localSurfaceArea"),1e-8)
         assertEquals(0L,value.getLong("zeroAreaTriangles"));assertTrue(value.getBoolean("independentStructuralReadback"));assertFalse(value.getBoolean("artisticAcceptance"))
     }
+    @Test fun actualLocalPrimitiveDefectSelectsOnlyItsNativeMechanismAndMatchedCorrection(){
+        val old=NexusGeometryTrialObservation.inspect(model(true),{})
+        val repaired=NexusGeometryTrialObservation.inspect(model(),{})
+        val defect=checkNotNull(NexusGeometryLabDiagnosis.select(old))
+        assertEquals(0,defect.getInt("node"));assertEquals(0,defect.getInt("mesh"));assertEquals(0,defect.getInt("primitive"))
+        assertEquals("zero-area-face",defect.getString("defect"));assertEquals("surface-construction",defect.getString("family"))
+        assertEquals(1L,defect.getLong("count"));assertEquals(1L,defect.getLong("opportunities"))
+        assertNull(NexusGeometryLabDiagnosis.select(repaired))
+        fun row(value:org.json.JSONObject)=org.json.JSONObject().put("sourceSha256","a".repeat(64)).put("seed","b".repeat(64))
+            .put("sourceObservationDigest","c".repeat(64)).put("observation",value)
+        val tested=NexusGeometryLabDiagnosis.compare(row(old),row(repaired),org.json.JSONObject().put("localDefect",defect))
+        assertTrue(tested.getBoolean("noObservedRegression"));assertTrue(tested.getBoolean("focusedImprovement"));assertFalse(tested.getBoolean("qualityVerified"))
+        val repeated=NexusGeometryLabDiagnosis.compare(row(old),row(old),org.json.JSONObject().put("localDefect",defect))
+        assertFalse(repeated.getBoolean("focusedImprovement"))
+    }
     @Test fun aStructurallyReadableDegenerateIsNotFakeQuality(){
         val value=NexusGeometryTrialObservation.inspect(model(true),{})
         assertEquals(1L,value.getLong("zeroAreaTriangles"));assertEquals(0.0,value.getDouble("localSurfaceArea"),0.0);assertFalse(value.getBoolean("artisticAcceptance"))

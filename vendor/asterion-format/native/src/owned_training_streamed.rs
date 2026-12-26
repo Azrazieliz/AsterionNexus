@@ -404,7 +404,7 @@ impl<'a> Parameters<'a>{
                 put(&mut values,id.to_owned(),record,b)?;ready.complete(idx)?;
             }
             ready.finish()?;
-            let mut loss=0.0;
+            let mut loss=0.0;let mut artwork_reconstruction=None;
             for spec in stage["objectives"].as_array().ok_or("E_MODEL: stage objectives")?{
                 let edge=graph["outputs"][field(spec,"output")?].as_str().ok_or("E_MODEL: objective output edge")?;
                 let shape=self.edge_shape(edge,&values,locals)?;
@@ -449,6 +449,7 @@ impl<'a> Parameters<'a>{
                         for(a,z)in old.iter_mut().zip(g){*a+=z;}g=old;}
                     Ok((v,self.store.save_f64(&g,&prediction.shape,b,c)?))
                 })?};
+                if stage["graph"]=="codec"&&spec["output"]=="reconstruction"&&spec["target"]=="/media"&&spec["kind"]=="l1"{artwork_reconstruction=Some(v);}
                 loss+=v;put(&mut gradients,edge.to_owned(),record,b)?;
             }
             let response=if let Some(spec)=self.transfer.filter(|v|v["graph"]==stage["graph"]){
@@ -619,6 +620,7 @@ impl<'a> Parameters<'a>{
             }
             self.prune(&values,&gradients,&merged,b,c)?;
             let mut observed=json!({"step":step+1,"stage":field(stage,"name")?,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":digest});
+            if let Some(value)=artwork_reconstruction.and_then(|loss|crate::owned_artwork_corpus::replay::observation(sample,stage,loss,prepared_view_digest.as_deref())){observed["artworkLocalizedReconstruction"]=value;}
             if let Some(value)=prepared_view_digest{observed["preparedViewDigest"]=json!(value);}
             if let Some(value)=response{observed["responseLoss"]=json!(value);}
             Ok(observed)

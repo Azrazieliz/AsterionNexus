@@ -51,12 +51,105 @@ pub(super) fn verify_original(buffer:&NativeBuffer,info:&Value,b:&mut Budget<'_>
     if info["sha256"].as_str()!=Some(actual.as_str()){return Err("E_INTEGRITY: current retained E08 original hash".into());}
     Ok(())
 }
+pub(super) fn verify_imported_original(info:&Value,b:&mut Budget<'_>,
+    mut read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<()>{
+    let size=info["size"].as_u64().ok_or("E_INTEGRITY: exact imported E08 resource extent")?;
+    let block=(1u64<<20).min(b.limits.memory_bytes/8).min(b.limits.output_bytes);
+    if block==0{return Err("E_RESOURCE_EXHAUSTED: exact original verification buffer".into());}
+    let mut h=Sha256::new();let mut offset=0;
+    while offset<size{
+        b.check()?;let end=offset.saturating_add(block).min(size);
+        let bytes=read(offset,end,b)?;
+        if bytes.len()as u64!=end-offset{return Err("E_INTEGRITY: current imported original span".into());}
+        b.charge((end-offset).div_ceil(16)+1,0)?;h.update(bytes);offset=end;
+    }
+    let digest=format!("{:x}",h.finalize());
+    if info["sha256"].as_str()!=Some(digest.as_str()){return Err("E_INTEGRITY: current imported original content hash".into());}
+    Ok(())
+}
 pub(super) fn valid_resource(q:&Value,info:&Value,result:&Value)->bool{
     result["sourceSha256"]==info["sha256"]&&match q["operation"].as_str(){
         Some("conditionImage")=>result["pixels"].is_object()&&result["native"]["mime"]==info["mime"],
         Some("measureImageRegions")=>result["completeOriginalCoverage"]==true&&result["sourceExtent"]==q["sourceExtent"]&&result["regions"].is_array(),
         _=>false,
     }
+}
+/// K01 alternate-view geometry has no random seed or source-handle
+/// dependence: it consumes the fully observed original-region landmark
+/// descriptors and the exact signed K01 atlas. Transport handles can change
+/// without changing this evidence, while any numeric cue does invalidate it.
+pub(super) fn affine_key(owner:&str,owner_revision:&str,source:&PackageSnapshot,export:&neutral::identity::Export,
+    observed:&Value,b:&mut Budget<'_>)->Result<String>{
+    affine_operand_key(owner,owner_revision,&json!({"namespace":source.namespace(),"revision":source.revision(),
+        "object":export.object.to_string(),"contract":export.contract.to_string(),"closure":export.closure.to_string()}),observed,b)
+}
+fn affine_operand_key(owner:&str,owner_revision:&str,pin:&Value,observed:&Value,b:&mut Budget<'_>)->Result<String>{
+    let mut h=Sha256::new();identity(&mut h,owner,owner_revision);
+    field(&mut h,"domain",&json!("character-alternate-view"),b)?;
+    field(&mut h,"characterPin",pin,b)?;
+    field(&mut h,"exact-original-region",observed,b)?;
+    Ok(format!("{:x}",h.finalize()))
+}
+pub(super) fn valid_affine(value:&Value,source:&PackageSnapshot,observed:&Value)->bool{
+    value["state"]=="positive-geometric-witness"&&value["identityClaim"]==false&&value["calibrated"]==false&&
+        value["canonicalWrite"]==false&&value["pin"]["namespace"]==source.namespace()&&
+        value["pin"]["revision"]==source.revision()&&value["original"]==observed["sha256"]&&value["region"]==observed["region"]&&
+        value["witness"]["state"]=="positive-geometric-witness"
+}
+/// K01 graph correspondence contains exact source-handle framed quantities
+/// and its articulated search seed uses that same handle. Unlike affine
+/// evidence, never rewrite or normalize this input across an import.
+pub(super) fn character_graph_key(owner:&str,owner_revision:&str,source:&PackageSnapshot,operation:&str,
+    q:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
+    if source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(1))||
+        !source.reader.manifest().manifest.dependencies.is_empty()||
+        q["inputs"]["observed"]["source"]["sha256"].as_str().is_none_or(|s|s.len()!=64){return Ok(None);}
+    let Some(export)=source.reader.manifest().manifest.exports.get(operation)else{return Ok(None);};
+    let Some(canonical)=source.reader.manifest().manifest.exports.get("character.graph-match")else{return Ok(None);};
+    // Export alias may differ but must name the exact actual graph operation.
+    if export.object!=canonical.object||export.contract!=canonical.contract||export.closure!=canonical.closure{return Ok(None);}
+    Ok(Some(character_graph_operand_key(owner,owner_revision,&json!({"namespace":source.namespace(),"revision":source.revision(),
+        "object":export.object.to_string(),"contract":export.contract.to_string(),"closure":export.closure.to_string()}),operation,q,b)?))
+}
+fn character_graph_operand_key(owner:&str,owner_revision:&str,pin:&Value,operation:&str,q:&Value,b:&mut Budget<'_>)->Result<String>{
+    let mut h=Sha256::new();identity(&mut h,owner,owner_revision);
+    field(&mut h,"domain",&json!("complete-character-graph"),b)?;
+    field(&mut h,"characterPin",pin,b)?;
+    field(&mut h,"operation",&json!(operation),b)?;
+    field(&mut h,"exact-inputs",&q["inputs"],b)?;
+    field(&mut h,"exact-seed",&q["seed"],b)?;
+    Ok(format!("{:x}",h.finalize()))
+}
+pub(super) fn valid_character_graph(result:&Value,revision:&str)->bool{
+    let projection=&result["source"]["projection"];
+    result["globalOptimumWithinTolerance"]==true&&result["identityEstablished"]==false&&
+        result["receiverModified"]==false&&result["unexpandedStates"]==0&&
+        result["resourceLimit"].is_null()&&result["continuation"].is_null()&&
+        result["source"]["revision"]==revision&&result["assignments"].is_array()&&result["relations"].is_array()&&
+        result["bestCost"].as_f64().is_some_and(|v|v.is_finite()&&v>=0.)&&
+        (projection.is_null()||
+            (projection["state"]=="heldout-projection"&&projection["independentlyEvaluated"]==true&&
+                projection["fitExcludedFromProjectionScore"]==true&&projection["heldoutUsedForSelection"]==false&&
+                projection["canonicalWrite"]==false))
+}
+/// Compact numerical result and proof of original actual successful
+/// execution; do not retain the old live lease/consumption/production log.
+pub(super) fn retain_character_graph(invocation:&Value,revision:&str)->Result<Option<Value>>{
+    if invocation["validatedPure"]!=true||invocation["acquisitionGranted"]!=false||
+        !valid_character_graph(&invocation["result"],revision)||
+        invocation["receipt"]["fuel"].as_u64().is_none()||invocation["receipt"]["hostWork"].as_u64().is_none(){return Ok(None);}
+    let digest=operative::digest("native-e08-retained-character-execution/1",&invocation["receipt"])?;
+    Ok(Some(json!({"result":invocation["result"],"mechanism":invocation["mechanism"],
+        "namespace":invocation["namespace"],"revision":invocation["revision"],"priorExecutionDigest":digest})))
+}
+pub(super) fn reopen_character_graph(value:Value,namespace:&str,revision:&str,mechanism:&str,work:u64)->Option<Value>{
+    if value["namespace"]!=namespace||value["revision"]!=revision||value["mechanism"]!=mechanism||
+        value["priorExecutionDigest"].as_str().is_none_or(|v|v.len()!=64)||
+        !valid_character_graph(&value["result"],revision){return None;}
+    Some(json!({"namespace":namespace,"revision":revision,"mechanism":mechanism,"validatedPure":true,"acquisitionGranted":false,
+        "result":value["result"],"receipt":{"kind":"retained-exact-character-graph","executedNow":false,"fuel":0,"hostWork":work,
+            "priorExecutionDigest":value["priorExecutionDigest"],"canonicalWrite":false},
+        "dependencies":[],"productions":[]}))
 }
 pub(super) fn graph_key(snapshot:&PackageSnapshot,mechanism_id:&str,q:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
     if q["kernel"]!="tensor.program"{return Ok(None);}
@@ -98,6 +191,42 @@ pub(super) fn graph_replay(mut value:Value,work:u64)->Value{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn imported_resource_replay_reauthenticates_every_current_byte(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&c);
+        let source=b"actual original bytes";
+        let info=json!({"sha256":format!("{:x}",Sha256::digest(source)),"size":source.len()});
+        verify_imported_original(&info,&mut b,|start,end,_|Ok(source[start as usize..end as usize].to_vec())).unwrap();
+        assert!(verify_imported_original(&info,&mut b,|start,end,_|Ok(vec![0;(end-start)as usize])).is_err());
+    }
+    #[test]fn graph_keeps_source_handle_seed_and_revision_while_affine_tracks_numeric_landmarks(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&c);
+        let pin=json!({"namespace":"K01","revision":"one","object":"graph","contract":"c","closure":"r"});
+        let q=json!({"inputs":{"observed":{"source":{"sha256":"a".repeat(64),"object":"original-A"},"nodes":{}}},"seed":[1]});
+        let key=character_graph_operand_key("E08","r",&pin,"graph",&q,&mut b).unwrap();
+        let mut next=q.clone();next["inputs"]["observed"]["source"]["object"]=json!("original-B");
+        assert_ne!(character_graph_operand_key("E08","r",&pin,"graph",&next,&mut b).unwrap(),key);
+        let mut next_pin=pin.clone();next_pin["revision"]=json!("two");
+        assert_ne!(character_graph_operand_key("E08","r",&next_pin,"graph",&q,&mut b).unwrap(),key);
+        let obs=json!({"sha256":"a".repeat(64),"region":2,"landmarks":[{"x":0.2,"y":0.3}]});
+        let affine=affine_operand_key("E08","r",&pin,&obs,&mut b).unwrap();
+        let mut altered=obs.clone();altered["landmarks"][0]["x"]=json!(0.21);
+        assert_ne!(affine_operand_key("E08","r",&pin,&altered,&mut b).unwrap(),affine);
+        assert_ne!(affine_operand_key("E08","r",&next_pin,&obs,&mut b).unwrap(),affine);
+    }
+    #[test]fn complete_graph_replay_does_not_inherit_historical_lease_or_partial_projection(){
+        let result=json!({"globalOptimumWithinTolerance":true,"identityEstablished":false,"receiverModified":false,
+            "unexpandedStates":0,"resourceLimit":null,"continuation":null,"source":{"revision":"r","projection":null},
+            "assignments":[],"relations":[],"bestCost":0.5});
+        let invocation=json!({"validatedPure":true,"acquisitionGranted":false,"namespace":"K01","revision":"r",
+            "mechanism":"graph","result":result,"receipt":{"fuel":10,"hostWork":20},"dependencies":[{"lease":"old"}]});
+        let retained=retain_character_graph(&invocation,"r").unwrap().unwrap();
+        assert!(retained.get("dependencies").is_none());
+        let replay=reopen_character_graph(retained.clone(),"K01","r","graph",7).unwrap();
+        assert_eq!(replay["result"],result);assert_eq!(replay["receipt"]["executedNow"],false);
+        assert_eq!(replay["dependencies"],json!([]));assert!(reopen_character_graph(retained,"K01","r2","graph",7).is_none());
+        let mut partial=invocation.clone();partial["result"]["source"]["projection"]=json!({"state":"partial-articulated-fit"});
+        assert!(retain_character_graph(&partial,"r").unwrap().is_none());
+    }
     #[test]fn resource_key_reuses_transport_but_never_changed_original_or_projection(){
         let c=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&c);
         let info=json!({"sha256":"a".repeat(64),"size":42,"mime":"image/png"});
