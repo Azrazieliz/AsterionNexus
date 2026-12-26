@@ -247,7 +247,7 @@ internal object NexusArtworkPartitions {
         if(permitted!=null)selection.put("labOriginals",JSONArray(permitted.keys.sorted())).put("lab",p.digest(checkNotNull(lab)))
         val recipes=seed.profile.getJSONObject("rolePreparations");require(recipes.keys().asSequence().toSet()==geometryRoles.toSet())
         NexusNativeHost.initialize(c)
-        NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
             val plan=build(c,store,inventory,snapshot,parent,null,selection,signal)
             if(plan.phase<5)return GeometryProgress("Grouping original models for independent learning and evaluation")
@@ -361,7 +361,7 @@ internal object NexusArtworkPartitions {
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusArtworkTrainingSetup.animationSelection()
         NexusNativeHost.initialize(c)
-        NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
             if(plan.phase<0)return AnimationProgress("Comparing new videos and GIFs with the retained training population")
             if(plan.phase<5)return AnimationProgress("Grouping original moving images for independent learning and evaluation")
@@ -467,7 +467,7 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         NexusNativeHost.initialize(c)
-        NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
             val plan=build(c,store,inventory,snapshot,parent,null,NexusArtworkTrainingSetup.soundSelection(),signal)
             if(plan.phase<5)return VoiceBatch(null,emptyList(),false,"Grouping verified audio originals by independent source work…")
@@ -498,7 +498,7 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         NexusNativeHost.initialize(c)
-        NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
             val plan=build(c,store,inventory,snapshot,parent,null,JSONObject().put("kind","writing-curriculum").put("unresolvedWorkPolicy","construction-only; no independent quality claim").put("originalMimes",JSONArray(NexusNativePreparation.writingMimes)),signal)
             if(plan.phase<5)return VoiceBatch(null,emptyList(),false,"Grouping written originals by independent source work…")
@@ -592,7 +592,7 @@ internal object NexusArtworkPartitions {
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusArtworkTrainingSetup.soundSelection()
         NexusNativeHost.initialize(c)
-        NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
             if(plan.phase<0)return SoundProgress("Comparing new audio originals with the retained training population")
             if(plan.phase<5)return SoundProgress("Grouping original audio recordings for independent learning and evaluation")
@@ -697,7 +697,7 @@ internal object NexusArtworkPartitions {
         val selection=NexusArtworkTrainingFolder.selection(c,profile,scope.account)
         val prior=NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,latest).capturePin,signal,profile)
         NexusNativeHost.initialize(c)
-        NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
             // A new unrelated Library relation revision is not a reason to
             // create three more snapshot indexes. Re-audit the immutable

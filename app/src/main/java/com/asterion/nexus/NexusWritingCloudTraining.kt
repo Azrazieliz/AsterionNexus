@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.content.Context
 import android.os.CancellationSignal
 import org.asterion.runtime.NexusCorpusClient
-import org.asterion.runtime.NexusCorpusStore
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
@@ -43,7 +42,7 @@ internal object NexusWritingCloudTraining {
             NexusPhoneBudget.exclusive(c,signal){
                 boundary()
                 val projection=NexusWritingOriginal.prepare(c,sha,extent,mime,signal){file->
-                    NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+                    NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
                         store.requireObservedAdmission(client,inventory,snapshot)
                         val verified=store.reconcileObservedOriginal(inventory,asset,snapshot)
                         require(verified.getJSONObject("verification").getString("originalSha256")==sha&&verified.getJSONObject("observed").getString("sourceRevision")==row.getString("sourceRevision"))

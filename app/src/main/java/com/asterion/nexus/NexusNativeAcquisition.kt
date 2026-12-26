@@ -17,7 +17,6 @@ import java.io.IOException
 internal object NexusNativeAcquisition {
     private val hash=Regex("[0-9a-f]{64}")
     private val id=Regex("[A-Za-z0-9_-]{1,128}")
-    private const val METADATA_BYTES=2L*1024*1024*1024
     private val execution=NexusNativeExecutionGate()
     data class Grant(val trust:NexusNativeTaskOptions.Admission,val namespace:String,val revision:String,
         val configuration:JSONObject,val bindings:JSONObject,val job:String,val request:JSONObject,
@@ -208,7 +207,7 @@ internal object NexusNativeAcquisition {
         }
         NexusNativeHost.initialize(c)
         val entries=NexusCorpusClient.embedded(c).use{client->
-            NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
+            NexusCorpusStorage.open(c).use{store->
                 NexusCorpusPartition.reviewAdmissions(construction,evaluation,true,signal::throwIfCanceled){inventory,snapshot->
                     store.requireObservedAdmission(client,inventory,snapshot)
                 }
@@ -279,7 +278,7 @@ internal object NexusNativeAcquisition {
                 NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
                     if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
                     NexusCorpusClient.embedded(c).use{client->
-                        NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
+                        NexusCorpusStorage.open(c).use{store->
                             val partition=NexusCorpusPartition.audit(c,client,store,prepared,
                                 g.configuration.getJSONArray("protectedGroups"),signal,evaluation)
                             NexusAcquisition.openPreparedEmbedded(producer,options,client,store,prepared,
@@ -375,7 +374,7 @@ internal object NexusNativeAcquisition {
             NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
                 if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
                 NexusCorpusClient.embedded(c).use{client->
-                    NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
+                    NexusCorpusStorage.open(c).use{store->
                         val partition=if(operation in setOf("start","advance","candidate"))
                             NexusCorpusPartition.audit(c,client,store,prepared,g.configuration.getJSONArray("protectedGroups"),signal,evaluation) else null
                         NexusAcquisition.openPreparedEmbedded(target,options,client,store,prepared,

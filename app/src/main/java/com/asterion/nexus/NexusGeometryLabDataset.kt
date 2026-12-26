@@ -22,7 +22,7 @@ internal object NexusGeometryLabDataset {
         val registry=NexusRegistry(c);val file=registry.original(item)
         require(registry.verifyOriginal(item));NexusGeometryRetained.checkGlb(file,item.length,s::throwIfCanceled)
         return RandomAccessFile(file,"r").use{r->NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,r.length()),
-            s::throwIfCanceled,item.length,minOf(item.length,16L*1024*1024))}
+            s::throwIfCanceled,item.length,minOf(item.length,NexusJournalWire.residentLimit(8).toLong()))}
     }
     fun prepare(c:Context,approval:JSONObject,signal:CancellationSignal):JSONObject{
         require(approval.getString("profile")=="E03"&&approval.getString("source")=="local-self-laboratory")

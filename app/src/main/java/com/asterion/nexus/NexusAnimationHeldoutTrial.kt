@@ -19,7 +19,6 @@ import android.os.CancellationSignal
 import android.util.AtomicFile
 import androidx.work.*
 import org.asterion.runtime.NexusCorpusClient
-import org.asterion.runtime.NexusCorpusStore
 import org.asterion.runtime.NativeVideoDecode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,7 +55,7 @@ internal object NexusAnimationHeldoutTrial {
         val binding=g.evaluationBindings.getJSONObject("sealed").getJSONObject("animation")
         val inventory=binding.getString("inventoryId");val snapshot=binding.getString("snapshotId")
         val record=checkNotNull(NexusNativePreparation.read(c,binding.getString("jobId")));NexusNativePreparation.requireLiveConnection(c,record,true)
-        return NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use storeScope@{store->
+        return NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use storeScope@{store->
             val observed=store.requireObservedAdmission(client,inventory,snapshot)
             require(observed.getString("digest")==binding.getString("selectionDigest")&&observed.getString("revision")==binding.getString("snapshotRevision")&&observed.getLong("count")==binding.getLong("selectionCount")&&observed.getJSONObject("artworkPartition").getString("role")=="sealed")
             val count=binding.getLong("selectionCount");require(count>0)

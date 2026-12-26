@@ -13,7 +13,6 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import org.asterion.runtime.NexusAcquisition
 import org.asterion.runtime.NexusCorpusClient
-import org.asterion.runtime.NexusCorpusStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -29,7 +28,6 @@ import java.util.concurrent.TimeUnit
 internal object NexusNativePreparation {
     private const val PREF="nexus_native_preparation_v1"
     private const val KEY="job:"
-    private const val MAX_METADATA_BYTES=2L*1024*1024*1024
     internal const val ARTWORK_RECIPE_REVISION=2
     private val storeLock=Any()
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,Context.MODE_PRIVATE)
@@ -388,7 +386,7 @@ internal object NexusNativePreparation {
                         client.inventoryResume(inventory)
                 }
             }
-            NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),MAX_METADATA_BYTES).use{store->
+            NexusCorpusStorage.open(c).use{store->
                 val retry=job.optJSONArray("retryAssets")
                 if(retry!=null&&retry.length()>0){
                     val id=job.getString("id")

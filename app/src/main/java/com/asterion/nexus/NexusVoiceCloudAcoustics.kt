@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.content.Context
 import android.os.CancellationSignal
 import org.asterion.runtime.NexusCorpusClient
-import org.asterion.runtime.NexusCorpusStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -96,7 +95,7 @@ internal object NexusVoiceCloudAcoustics {
                 val request=if(stored==null){
                     boundary();val course=NexusCreatorCurriculum(job,"E06",binding,roots.size)
                     val observer=NexusVoiceObservations.retained(c,signal)
-                    NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+                    NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
                         store.requireObservedAdmission(client,inventory,snapshot)
                         for(row in batch.entries){
                             signal.throwIfCanceled();current()

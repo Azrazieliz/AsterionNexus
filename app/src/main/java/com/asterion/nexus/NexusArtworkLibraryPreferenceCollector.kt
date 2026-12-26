@@ -46,7 +46,7 @@ internal object NexusArtworkLibraryPreferenceCollector {
         var processed=0;var changed=false;var scanCompleted=false
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->
-            NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+            NexusCorpusStorage.open(c).use{store->
                 val admission=store.requireObservedAdmission(client,inventory,snapshot)
                 require(admission.getString("digest")==frontier.getJSONObject("admission").getString("digest")&&
                     admission.getJSONObject("artworkPartition").getString("role")=="construction")

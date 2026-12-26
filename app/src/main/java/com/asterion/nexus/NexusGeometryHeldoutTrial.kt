@@ -9,7 +9,6 @@ import android.os.CancellationSignal
 import android.util.AtomicFile
 import androidx.work.*
 import org.asterion.runtime.NexusCorpusClient
-import org.asterion.runtime.NexusCorpusStore
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -58,7 +57,7 @@ internal object NexusGeometryHeldoutTrial {
         val record=checkNotNull(NexusNativePreparation.read(c,binding.getString("jobId")))
         NexusNativePreparation.requireLiveConnection(c,record,true)
         NexusNativeHost.initialize(c)
-        return NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use storeScope@{store->
+        return NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use storeScope@{store->
             val observed=store.requireObservedAdmission(client,inventory,snapshot)
             require(observed.getString("digest")==binding.getString("selectionDigest")&&observed.getString("revision")==binding.getString("snapshotRevision")&&observed.getLong("count")==binding.getLong("selectionCount")&&
                 observed.getJSONObject("artworkPartition").getString("role")=="sealed")
