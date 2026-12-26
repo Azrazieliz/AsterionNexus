@@ -325,7 +325,7 @@ pub(crate) fn borrowed_motion_regions(w:usize,h:usize,read:&dyn Fn(usize,usize)-
 /// no resizing, second full tensor or invented independent capture.
 pub(crate) fn generated_motion_guide(raw:&[u8],w:usize,h:usize,f:usize,fps:u32,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let stride=w.checked_mul(h).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: generated motion raster")?;
-    if w<2||h<2||f<4||!(1..=240).contains(&fps)||stride.checked_mul(f)!=Some(raw.len()){
+    if w<2||h<2||f<2||!(1..=240).contains(&fps)||stride.checked_mul(f)!=Some(raw.len()){
         return Err("E_SHAPE: generated motion guide observations".into());
     }
     let raster=MotionRaster{pixels:MotionPixels::Generated(raw),frames:f,h,w};
@@ -570,6 +570,13 @@ mod tests{
         assert_eq!(law["tracks"][1][6],json!([0.,0.]));
         assert_eq!(proof["measuredCanvas"],json!([96,80]));
         assert_eq!(proof["independentMotionCapture"],false);
+        // Actual heldout decoder-tail independence: the two consumed
+        // frames suffice, and their reciprocal anchor/vector is identical
+        // to the first interval of the otherwise longer raster.
+        let (short,observed)=generated_motion_guide(&raw[..2*w*h*4],w,h,2,24,&mut b)?;
+        assert_eq!(short["tracks"][0],law["tracks"][0]);
+        assert_eq!(observed["intervals"][0],proof["intervals"][0]);
+        assert_eq!(short["tracks"].as_array().unwrap().len(),1);
         Ok(())
     }
     #[test]

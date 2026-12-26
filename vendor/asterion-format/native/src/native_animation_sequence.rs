@@ -436,7 +436,7 @@ impl NativeSession{
             // regional observer as K06. It is a creative rig proposal, not
             // an independently observed source or a metric 3D capture.
             let count=positive(&q["count"])?;let fps=u32::try_from(positive(&q["fps"])?)?;
-            if count<4||count>frames||fps>240{return Err("E_SHAPE: actual temporal motion guide clock".into());}
+            if count<2||count>frames||fps>240{return Err("E_SHAPE: actual temporal motion guide clock".into());}
             let raw=super::canvas::bytes(operative::field(q,"rgba")?,product(&[stride,count])?)?;
             let hash=format!("{:x}",Sha256::digest(&raw));if q["sha256"]!=hash{return Err("E_INTEGRITY: Animation guide bytes".into());}
             let (law,evidence)=crate::owned_animation_corpus::generated_motion_guide(&raw,w,h,count,fps,b)?;

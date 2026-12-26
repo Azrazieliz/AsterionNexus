@@ -8,6 +8,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_general_stage.rs"]mod stage;
+#[path="native_animation_motion_field.rs"]mod motion_field;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -71,25 +72,33 @@ impl Rig{
         "restScale":self.animated[node].unwrap().scale})).collect::<Vec<_>>(),"originalBindResidual":self.bind_error,
         "restTRSPreserved":true,"sourceGeometryUnmodified":true,"depthMotionIndependentlyObserved":false})}
 }
-struct Law{strength:f64,fps:f64,closed:bool,tracks:Vec<Vec<Option<[f64;2]>>>}
+struct Law{strength:f64,fps:f64,closed:bool,tracks:Vec<Vec<Option<[f64;2]>>>,measured:Vec<motion_field::MotionField>}
 impl Law{
-    fn read(v:&Value)->Result<Self>{let m=&v["model"];if m["kind"]!="Motion"{return Err("E_TYPE: actual motion Knowledge law".into());}
+    fn read(v:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Self>{let m=&v["model"];if m["kind"]!="Motion"{return Err("E_TYPE: actual motion Knowledge law".into());}
         let strength=finite(&v["strength"])?;let fps=finite(&m["fps"])?;if !(0. ..=1.).contains(&strength)||fps<=0.{return Err("E_RANGE: actual acquired motion strength and clock".into());}
         let tracks=rows(&m["tracks"])?.iter().map(|frame|->Result<_>{let values=rows(frame)?;if values.len()!=16{return Err("E_SHAPE: exact observed regional motion field".into());}
             values.iter().map(|v|if v.is_null(){Ok(None)}else{let z=rows(v)?;if z.len()!=2{return Err("E_SHAPE: actual planar motion vector".into());}Ok(Some([finite(&z[0])?,finite(&z[1])?]))}).collect::<Result<Vec<_>>>()}).collect::<Result<Vec<_>>>()?;
-        if tracks.is_empty(){return Err("E_EVIDENCE: actual nonempty motion intervals".into());}Ok(Self{strength,fps,closed:m["cycle"]==true,tracks})
+        if tracks.is_empty(){return Err("E_EVIDENCE: actual nonempty motion intervals".into());}
+        let measured=if let Some(e)=m.get("observedRasterAnchors"){
+            if e["schema"]!="e04.actual-reciprocal-anchors/1"||e["independentMotionCapture"]!=false{return Err("E_BINDING: actual generated motion raster anchors".into());}
+            let canvas=rows(&e["canvas"])?;let intervals=rows(&e["intervals"])?;
+            if canvas.len()!=2||intervals.len()!=tracks.len(){return Err("E_SHAPE: complete observed motion interval roster".into());}
+            let canvas=[index(&canvas[0])?,index(&canvas[1])?];b.reserve((intervals.len()as u64).checked_mul(std::mem::size_of::<motion_field::MotionField>()as u64).ok_or("E_LIMIT: actual motion anchor bank")?)?;
+            intervals.iter().zip(&tracks).map(|(row,field)|motion_field::MotionField::read(row,canvas,field,b,c)).collect::<Result<Vec<_>>>()?
+        }else{Vec::new()};
+        Ok(Self{strength,fps,closed:m["cycle"]==true,tracks,measured})
     }
-    fn step(&self,i:usize,p:[f64;2])->Option<[f64;2]>{if p.iter().any(|v|!(0. ..=1.).contains(v)){return None;}
-        let x=(p[0]*4.-0.5).clamp(0.,3.);let y=(p[1]*4.-0.5).clamp(0.,3.);let ix=x.floor()as usize;let iy=y.floor()as usize;
-        let mut sum=[0.;2];let mut mass=0.;for dy in 0..2{for dx in 0..2{let w=if dx==0{1.-(x-ix as f64)}else{x-ix as f64}*if dy==0{1.-(y-iy as f64)}else{y-iy as f64};
-            if let Some(v)=self.tracks[i][(iy+dy).min(3)*4+(ix+dx).min(3)]{sum[0]+=w*v[0];sum[1]+=w*v[1];mass+=w;}}}
-        (mass>0.).then(||sum.map(|v|v/mass))
+    fn step(&self,i:usize,p:[f64;2])->(Option<[f64;2]>,bool){
+        if let Some(v)=self.measured.get(i).and_then(|field|field.at(p)){(Some(v),true)}
+        else{(motion_field::grid(&self.tracks[i],p,None),false)}
     }
-    fn paths(&self,rest:&[[f64;2]],parents:&[Option<usize>],b:&mut Numeric,c:&AtomicBool)->Result<Vec<Vec<Option<[f64;2]>>>>{
-        let mut all=Vec::<Vec<Option<[f64;2]>>>::new();for(i,&p)in rest.iter().enumerate(){let mut path=vec![Some(p)];let mut point=p;
-            for frame in 0..self.tracks.len(){b.charge(32,c)?;if let Some(v)=self.step(frame,point){point=[point[0]+v[0],point[1]+v[1]];path.push(Some(point));}
+    fn paths(&self,rest:&[[f64;2]],parents:&[Option<usize>],b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Vec<Option<[f64;2]>>>,usize)>{
+        let mut all=Vec::<Vec<Option<[f64;2]>>>::new();let mut fitted=0usize;for(i,&p)in rest.iter().enumerate(){let mut path=vec![Some(p)];let mut point=p;
+            for frame in 0..self.tracks.len(){b.charge(if self.measured.get(frame).is_some_and(|field|field.accepted){512}else{32},c)?;let (step,actual)=self.step(frame,point);
+                if actual{fitted=fitted.checked_add(1).ok_or("E_LIMIT: actual fitted joint path samples")?;}
+                if let Some(v)=step{point=[point[0]+v[0],point[1]+v[1]];path.push(Some(point));}
                 else{if let Some(parent)=parents[i]{if let(Some(a),Some(z))=(all[parent][frame],all[parent][frame+1]){point=[point[0]+z[0]-a[0],point[1]+z[1]-a[1]];}}path.push(None);}}
-            all.push(path);}Ok(all)
+            all.push(path);}Ok((all,fitted))
     }
     fn point(&self,trace:&[Option<[f64;2]>],frame:usize,frames:usize,fps:f64,closed:bool,rest:[f64;2])->Option<[f64;2]>{
         if closed&&frame==frames-1{return Some(rest);}
@@ -143,7 +152,7 @@ impl Track{
 }
 fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
     if frames<2||fps==0{return Err("E_CLOCK: actual E04 animation duration".into());}
-    let laws=rows(rules)?.iter().map(Law::read).collect::<Result<Vec<_>>>()?;if laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
+    let laws=rows(rules)?.iter().map(|v|Law::read(v,b,c)).collect::<Result<Vec<_>>>()?;if laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
     let rest=rig.joints.iter().map(|&i|origin(rig.rest[i])).collect::<Vec<_>>();let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];for p in &rest{for i in 0..2{lo[i]=lo[i].min(p[i]);hi[i]=hi[i].max(p[i]);}}
     let span=(hi[0]-lo[0]).max(hi[1]-lo[1]);if span<=0.||!span.is_finite(){return Err("E_EVIDENCE: no measurable projected rig extent".into());}
     let center=[(hi[0]+lo[0])/2.,(hi[1]+lo[1])/2.];let screen=rest.iter().map(|p|[0.5+(p[0]-center[0])*0.8/span,0.5-(p[1]-center[1])*0.8/span]).collect::<Vec<_>>();
@@ -151,6 +160,9 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b
     let path_bytes=laws.iter().try_fold(0u64,|sum,m|(m.tracks.len()as u64+1).checked_mul(n as u64).and_then(|v|v.checked_mul(32)).and_then(|v|sum.checked_add(v)).ok_or("E_LIMIT: actual observed rig paths"))?;
     b.reserve(bytes.checked_add(path_bytes).and_then(|v|v.checked_add(rig.locals.len()as u64*2048)).ok_or("E_LIMIT: actual general rig solver workspace")?)?;
     let paths=laws.iter().map(|m|m.paths(&screen,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>()?;
+    let measured_intervals=laws.iter().map(|law|law.measured.len()).sum::<usize>();
+    let (refined_intervals,heldout,grid_error,measured_error)=laws.iter().flat_map(|law|law.measured.iter()).filter(|v|v.accepted).fold((0usize,0usize,0.,0.),|(f,n,a,z),v|(f+1,n+v.pairs,a+v.grid_error,z+v.measured_error));
+    let actual_joint_intervals=paths.iter().try_fold(0usize,|sum,row|sum.checked_add(row.1).ok_or("E_LIMIT: actual fitted joint paths"))?;
     let mut tracks=rig.joints.iter().map(|&node|Track{node,path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
     let mut travel=Track{node:usize::MAX,path:"translation",times:Vec::new(),values:Vec::new(),width:3};let mut last_travel=[0.;2];let mut q=vec![QID;n];let mut before=0.;let mut after=0.;let mut observed=0usize;
     let forward=if mirror{frames.div_ceil(2)}else{frames};if mirror&&(!closed||forward<2){return Err("E_CLOCK: generated reflected motion requires an actual forward interval".into());}
@@ -161,7 +173,7 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b
         if mirror&&frame>=forward{let (pose,root)=&history[frames-1-frame];q.clone_from(pose);root_motion=*root;}
         else{
         let mut target=vec![None;n];let mut root=[0.;2];let mut roots=0usize;
-        for i in 0..n{let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k][i],frame,forward,fps as f64,closed&&!mirror,screen[i]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
+        for i in 0..n{let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k].0[i],frame,forward,fps as f64,closed&&!mirror,screen[i]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
             if mass>0.{let delta=sum.map(|v|v/mass.max(1.));target[i]=Some(delta);observed+=1;if rig.joint_parents[i].is_none(){root[0]+=delta[0];root[1]+=delta[1];roots+=1;}}
         }if roots>0{last_travel=root.map(|v|v/roots as f64);}
         root_motion=[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.];
@@ -185,8 +197,11 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b
     let travel_changed=travel.values.chunks_exact(3).any(|v|v!=&travel.values[..3]);
     let travel_values=if travel_changed{let values=travel.values.clone();tracks.push(travel);values}else{Vec::new()};
     if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose or root travel".into());}
-    Ok((tracks,travel_values,json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
-        "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror})))
+    let mut witness=json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
+        "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
+    if measured_intervals>0{witness["actualRasterAnchorFit"]=json!({"intervals":measured_intervals,"selectedIntervals":refined_intervals,"actualJointPathIntervals":actual_joint_intervals,
+        "heldoutAnchorPairs":heldout,"baselineHeldoutSquaredError":grid_error,"actualPositionHeldoutSquaredError":measured_error,"heldoutSameRasterNotIndependentCapture":true,"extrapolationClaimed":false});}
+    Ok((tracks,travel_values,witness))
 }
 
 fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,b:&mut Numeric,c:&AtomicBool)->Result<Vec<u8>>{
@@ -469,6 +484,23 @@ mod tests{
         assert_eq!(next_cut["offset"],0);assert_eq!(next_cut["clipOffset"],2);
         assert_eq!(next_cut["sha256"],uninterrupted["sha256"]);assert_ne!(next_cut["sha256"],first["sha256"]);
         Ok(())
+    }
+    #[test]fn actual_position_motion_field_changes_the_portable_joint_trajectory()->Result<()>{
+        let cancel=AtomicBool::new(false);let raw=original()?;let mut pixels=Vec::new();let mut field=Vec::new();
+        for k in 0..16{let x=15+25*(k%4)+if k%2==0{4}else{-4};let y=8+27*(k/4)+if k/4%2==0{-4}else{4};
+            let p=[(x as f64+0.5)/100.,(y as f64+0.5)/100.];pixels.push(json!([x,y]));field.push(json!([0.025*p[0]-0.06*p[1],0.01+0.025*p[1]]));}
+        let mut rules=json!([{"strength":1.,"model":{"kind":"Motion","fps":24,"tracks":[field.clone(),field.clone(),field]}}]);
+        let (old,_)=produce(&raw,&rules,4,24,false,false,&mut Numeric::new(1<<28,1<<29),&cancel)?;
+        let intervals=(0..3).map(|i|json!({"sourceAnchorPixels":pixels,"reciprocalMargins":vec![1.;16],
+            "windowSourceSha256":"a".repeat(64),"windowEvidenceDigest":"b".repeat(64),"windowFrames":4,"windowInterval":i})).collect::<Vec<_>>();
+        rules[0]["model"]["observedRasterAnchors"]=json!({"schema":"e04.actual-reciprocal-anchors/1","canvas":[100,100],"intervals":intervals,"independentMotionCapture":false});
+        let (new,witness)=produce(&raw,&rules,4,24,false,false,&mut Numeric::new(1<<28,1<<29),&cancel)?;
+        let fit=&witness["motion"]["actualRasterAnchorFit"];
+        assert!(fit["selectedIntervals"].as_u64().unwrap()>0);
+        assert!(fit["actualJointPathIntervals"].as_u64().unwrap()>0,"{fit}");
+        assert_ne!(old,new);let original=gltf::binary::Glb::from_slice(&raw)?;let actual=gltf::binary::Glb::from_slice(&new)?;
+        let original=original.bin.as_deref().unwrap();assert_eq!(actual.bin.as_deref().unwrap().get(..original.len()),Some(original));
+        println!("actual portable trajectory fit {fit}");Ok(())
     }
     #[test]fn arbitrary_original_rest_hierarchy_and_portable_material_bytes_survive_actual_animation()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<28,1<<29);let raw=original()?;

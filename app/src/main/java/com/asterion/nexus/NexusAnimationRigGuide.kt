@@ -30,7 +30,7 @@ internal object NexusAnimationRigGuide {
         // duration when sampling at a lower rate than the final rig render.
         val(actualFps,guideFrames)=guideClock(targetFrames,fps,loop)
         val directions=NexusAnimationStudioPlan.timedDirections(text,cap-2,guideFrames)
-        val identity=JSONObject().put("schema","nexus.e04-rig-guidance/7").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
+        val identity=JSONObject().put("schema","nexus.e04-rig-guidance/8").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
             .put("project",project).put("plan",text).put("knowledge",JSONArray(exact)).put("references",JSONArray(refs.map{it.json()})).put("fps",fps).put("loop",loop).put("steps",steps)
             .put("targetFrames",targetFrames).put("guideFrames",guideFrames).put("guideFps",actualFps)
             .apply{modelAnchor?.let{put("actualModelAnchorSha256",NexusAnimationSequence.sha(it))}}
@@ -38,13 +38,13 @@ internal object NexusAnimationRigGuide {
         if(file.isFile){val row=JSONObject(file.readText());require(row.getString("identity")==id&&p.digest(row.getJSONObject("request"))==id&&row.getString("receipt")==p.digest(JSONObject(row.toString()).apply{remove("receipt")}));return@exclusive Guide(id,row.getJSONObject("guide"))}
         val windows=store.directory(folder,id+"-windows");val stride=Math.multiplyExact(Math.multiplyExact(w,h),4);var anchor=refs.firstOrNull()?.sample(c,w,h,signal)?:modelAnchor?.also{require(it.size==stride)}
         if(anchor==null)selected.singleOrNull{it.optString("profile")=="K01"}?.let{character->val original=NexusVisualKnowledge.animationAnchor(c,character,w,h,signal);anchor=NexusAnimationSequence.unpack(original.getString("rgba"),stride)}
-        val knowledge=NexusVisualKnowledge.production(c,"E04",selected,signal);val tracks=JSONArray();val source=JSONArray();val phase=JSONArray();phase.put(0.0)
+        val knowledge=NexusVisualKnowledge.production(c,"E04",selected,signal);val tracks=JSONArray();val source=JSONArray();val observedAnchors=JSONArray();val phase=JSONArray();phase.put(0.0)
+        val scene=if(selected.isEmpty())null else NexusArtworkKnowledge.prepare(c,selected,p.digest(id+"/scene-construction"),NexusArtworkPlan(),signal,"E04").construction
         var total=0.0;var supported=false;var prior:ByteArray?=null;var offset=0
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject)=JSONObject(native.request(q.put("method","nativeAnimationSequence").put("expected",pin.revision).toString())).also{
                 require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace&&!it.getBoolean("qualityAccepted"))}
             for((i,direction) in directions.withIndex()){
-                val scene=if(selected.isEmpty())null else NexusArtworkKnowledge.prepare(c,selected,p.digest(id+"/scene/$i"),NexusArtworkPlan(),signal,"E04").construction
                 while(offset<direction.end){
                     signal.throwIfCanceled();NexusPhoneBudget.ready(c,signal);report("Constructing rig motion · $offset of $guideFrames guide frames")
                     val seed=p.digest(id+"/$offset");val previous=prior
@@ -60,8 +60,12 @@ internal object NexusAnimationRigGuide {
                         val result=invoke(q);val n=frames-result.getInt("splice");require(n>0)
                         val actual=NexusAnimationSequence.unpack(result.getString("orderedRgba"),Math.multiplyExact(n,stride));require(NexusAnimationSequence.sha(actual)==result.getString("sha256"))
                         val used=minOf(n,direction.end-offset);require(used>0)
-                        val raw=if(previous==null)actual else previous+actual
-                        val count=raw.size/stride;require(count in 4..frames)
+                        // Only actual consumed samples enter the observer:
+                        // a discarded decoder tail cannot change the
+                        // contextual alternative-motion specialist's choice.
+                        val usedBytes=actual.copyOf(used*stride)
+                        val raw=if(previous==null)usedBytes else previous+usedBytes
+                        val count=raw.size/stride;require(count in 2..frames)
                         val observed=invoke(JSONObject().put("mode","motion-observe").put("count",count).put("fps",actualFps).put("rgba",NexusAnimationSequence.hex(raw)).put("sha256",NexusAnimationSequence.sha(raw)).put("loop",false)
                             .put("instruction",direction.text).apply{scene?.let{put("animationConstruction",it)}}).getJSONObject("motionGuide")
                         require(!observed.getBoolean("independentMotionCapture")&&observed.getString("sourceSha256")==NexusAnimationSequence.sha(raw))
@@ -71,29 +75,41 @@ internal object NexusAnimationRigGuide {
                         // new transitions, and never an unused decoder tail.
                         val skip=if(previous==null)0 else 1;val countUsed=if(previous==null)used-1 else used
                         val retained=JSONArray((skip until skip+countUsed).map{all.getJSONArray(it)})
-                        val usedBytes=actual.copyOf(used*stride);val history=if(used>=2)usedBytes.copyOfRange(usedBytes.size-2*stride,usedBytes.size)
+                        val evidence=observed.getJSONObject("evidence");val canvas=evidence.getJSONArray("measuredCanvas")
+                        require(canvas.length()==2&&canvas.getInt(0)==w&&canvas.getInt(1)==h)
+                        val intervals=evidence.getJSONArray("intervals");require(intervals.length()==count-1)
+                        val evidenceDigest=p.digest(evidence);val pixelsDigest=observed.getString("sourceSha256")
+                        val retainedAnchors=JSONArray((skip until skip+countUsed).map{at->val row=intervals.getJSONObject(at)
+                            JSONObject().put("sourceAnchorPixels",row.getJSONArray("sourceAnchorPixels")).put("reciprocalMargins",row.getJSONArray("reciprocalMargins"))
+                                .put("windowSourceSha256",pixelsDigest).put("windowEvidenceDigest",evidenceDigest).put("windowInterval",at).put("windowFrames",count)
+                        })
+                        val history=if(used>=2)usedBytes.copyOfRange(usedBytes.size-2*stride,usedBytes.size)
                             else checkNotNull(previous).copyOfRange(stride,2*stride)+usedBytes
                         val saved=JSONObject().put("scope",checkpoint.name).put("offset",offset).put("used",used).put("tracks",retained)
-                            .put("prior",NexusAnimationSequence.hex(history)).put("priorSha256",NexusAnimationSequence.sha(history))
+                            .put("anchors",retainedAnchors).put("prior",NexusAnimationSequence.hex(history)).put("priorSha256",NexusAnimationSequence.sha(history))
                             .put("source",JSONObject().put("sourceSha256",observed.getString("sourceSha256")).put("observedFrames",count).put("usedFrames",used)
-                                .put("evidenceDigest",p.digest(observed.getJSONObject("evidence"))))
+                                .put("evidenceDigest",evidenceDigest))
                         if(offset==0)saved.put("first",NexusAnimationSequence.hex(usedBytes.copyOfRange(0,stride)))
                         saved.put("receipt",p.digest(saved));store.write(checkpoint,p.utf8(saved.toString()));saved
                     }
                     val used=row.getInt("used");require(row.getInt("offset")==offset&&used in 1..minOf(frames,direction.end-offset))
                     val next=NexusAnimationSequence.unpack(row.getString("prior"),2*stride);require(NexusAnimationSequence.sha(next)==row.getString("priorSha256"))
                     if(anchor==null&&offset==0)anchor=NexusAnimationSequence.unpack(row.getString("first"),stride)
-                    val rows=row.getJSONArray("tracks");require(rows.length()==used-(if(previous==null)1 else 0))
-                    for(t in 0 until rows.length()){val vector=rows.getJSONArray(t);tracks.put(vector);var sum=0.0;var support=0
+                    val rows=row.getJSONArray("tracks");val anchors=row.getJSONArray("anchors");val observedSource=row.getJSONObject("source")
+                    require(rows.length()==used-(if(previous==null)1 else 0)&&anchors.length()==rows.length())
+                    for(t in 0 until rows.length()){val vector=rows.getJSONArray(t);val measured=anchors.getJSONObject(t)
+                        require(measured.getString("windowSourceSha256")==observedSource.getString("sourceSha256")&&measured.getString("windowEvidenceDigest")==observedSource.getString("evidenceDigest")&&
+                            measured.getInt("windowInterval")==t+(if(previous==null)0 else 1)&&measured.getInt("windowFrames")==observedSource.getInt("observedFrames"))
+                        tracks.put(vector);observedAnchors.put(measured);var sum=0.0;var support=0
                         for(k in 0 until vector.length()){if(vector.isNull(k))continue;val v=vector.getJSONArray(k);sum+=v.getDouble(0)*v.getDouble(0)+v.getDouble(1)*v.getDouble(1);support++}
                         if(support>0)supported=true;total+=kotlin.math.sqrt(sum/support.coerceAtLeast(1));phase.put(total)}
                     source.put(row.getJSONObject("source"));prior=next;offset+=used
                 }
             }
         }
-        require(offset==guideFrames&&tracks.length()==guideFrames-1&&supported){"No usable motion observation in the generated guide"}
+        require(offset==guideFrames&&tracks.length()==guideFrames-1&&observedAnchors.length()==tracks.length()&&supported){"No usable motion observation in the generated guide"}
         val normalized=JSONArray((0 until phase.length()).map{i->if(total>0)phase.getDouble(i)/total else i.toDouble()/(phase.length()-1)})
-        val guide=JSONObject().put("schema","asterion.e04-generated-motion-guide/1").put("law",JSONObject().put("kind","Motion").put("fps",actualFps).put("tracks",tracks).put("phase",normalized).put("cycle",false)).put("plates",source)
+        val guide=JSONObject().put("schema","asterion.e04-generated-motion-guide/1").put("law",JSONObject().put("kind","Motion").put("fps",actualFps).put("tracks",tracks).put("phase",normalized).put("cycle",false).put("observedRasterAnchors",JSONObject().put("schema","e04.actual-reciprocal-anchors/1").put("canvas",JSONArray(listOf(w,h))).put("intervals",observedAnchors).put("independentMotionCapture",false))).put("plates",source)
             .put("independentMotionCapture",false).put("cycleConstruction",if(loop)"forward-and-reverse-created-motion"else "finite-created-motion")
             .put("requestedFrames",targetFrames).put("observedGuideFrames",guideFrames)
         val row=JSONObject().put("identity",id).put("request",identity).put("guide",guide);row.put("receipt",p.digest(row));store.write(file,p.utf8(row.toString()));Guide(id,guide)

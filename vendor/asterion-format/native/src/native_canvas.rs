@@ -16,6 +16,9 @@ const REFINEMENT:&str="asterion.canvas-refinement/2";
 pub(super) struct ArtworkGlobalReferenceCache{
     key:String,latent:Value,latent_sha:String,bytes:u64,_reservation:memory::Reservation,
 }
+pub(super) struct ArtworkPhysicalDetailCache{
+    prepared:physical_reference::PreparedDetail,_reservation:memory::Reservation,
+}
 pub(super) struct ArtworkContextCache{
     pub(super) key:String,
     pub(super) primary:Value,
@@ -289,6 +292,10 @@ impl NativeSession{
         Ok(p["payload"].take())
     }
     pub(super) fn canvas(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        // Static scene storage belongs only to the actual consecutive native
+        // physical detail windows, not to unrelated production/review work.
+        if q.get("artworkPhysicalDetail").is_none(){*self.artwork_physical_detail_cache.borrow_mut()=None;}
+
         let manifest=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||
@@ -651,7 +658,19 @@ impl NativeSession{
         let _held=self.reserve_external(reserve)?;
         b.charge((n*1024+lc*lh*lw*2048+slots*dim*12)as u64,0)?;
         let call=|name:&str,input:Value,b:&mut Budget<'_>|->Result<Value>{
-            let mut r=self.invoke_metered(&json!({"operation":op(name),"inputs":input}),b,cancel.clone())?;
+            let request=json!({"operation":op(name),"inputs":input});
+            let mut r=match self.invoke_metered(&request,b,cancel.clone()){
+                Ok(v)=>v,Err(e)=>{
+                    let msg=e.to_string();if self.artwork_physical_detail_cache.borrow().is_none()||
+                        !(msg.contains("memory")||msg.contains("workspace")||msg.contains("resident")||msg.contains("allocation")){return Err(e);}
+                    // The already admitted input is unchanged. Free optional
+                    // physical preparation before retrying the exact same
+                    // acquired source/flow/decoder call, never duplicate the
+                    // large tensor or substitute a different render.
+                    *self.artwork_physical_detail_cache.borrow_mut()=None;
+                    self.invoke_metered(&request,b,cancel.clone())?
+                }
+            };
             self.check_output_retention(&r["dependencies"],"export",&cancel)?;
             if r["namespace"]!=self.source.namespace()||r["revision"]!=self.source.revision(){
                 return Err("E_STALE: canvas producer changed".into())
@@ -862,18 +881,42 @@ impl NativeSession{
                 if detail["schema"]!=physical_reference::DETAIL{return Err("E_SCOPE: exact authored physical detail protocol".into());}
                 let wire=operative::field(detail,"wire")?;let physical_seed=bytes(operative::field(detail,"seed")?,32)?;
                 b.charge((wire.len()as u64).checked_mul(8).ok_or("E_LIMIT: physical detail source scope")?,0)?;
-                let observation={
+                let mut observation={
+                    let mut retained=self.artwork_physical_detail_cache.borrow_mut();
+                    if let Some(cache)=retained.as_ref(){
+                        if !cache.prepared.matches(&q["artworkConstruction"],wire,[cw,ch],self.source.revision(),label)?{*retained=None;}
+                    }
                     let available=self.available_memory()?.min(b.limits.memory_bytes);
                     let workspace=available.checked_sub((wire.len()as u64).checked_mul(4).ok_or("E_LIMIT: authored physical detail source")?).ok_or("E_RESOURCE_EXHAUSTED: actual physical detail workspace")?;
-                    let _held=self.reserve_external(workspace)?;
                     let mut numeric=crate::owned_inference::Budget::new(workspace,b.limits.work.saturating_sub(b.work));
-                    let result=physical_reference::render_detail(&q["artworkConstruction"],wire,[cw,ch],[x,y,w,h],self.source.revision(),label,&physical_seed,&mut numeric,&cancel);
-                    b.record_observed(numeric.work,0,false)?;result?
+                    let mut fresh=None;
+                    let result={let _held=self.reserve_external(workspace)?;
+                        if let Some(cache)=retained.as_mut(){
+                            physical_reference::render_detail_prepared(&mut cache.prepared,[x,y,w,h],&physical_seed,true,&mut numeric,&cancel)
+                        }else{
+                            (||->Result<physical_reference::Detail>{
+                                let mut prepared=physical_reference::prepare_detail(&q["artworkConstruction"],wire,[cw,ch],self.source.revision(),label,&mut numeric,&cancel)?;
+                                let observation=physical_reference::render_detail_prepared(&mut prepared,[x,y,w,h],&physical_seed,false,&mut numeric,&cancel)?;
+                                if prepared.cacheable(){fresh=Some(prepared);}Ok(observation)
+                            })()
+                        }
+                    };
+                    b.record_observed(numeric.work,0,false)?;
+                    let mut actual=match result{Ok(v)=>v,Err(e)=>{*retained=None;return Err(e);}};
+                    if let Some(prepared)=fresh{
+                        if let Ok(reservation)=self.reserve_external(prepared.retained_bytes()){
+                            *retained=Some(ArtworkPhysicalDetailCache{prepared,_reservation:reservation});
+                        }
+                    }
+                    actual.receipt["preparedSceneRetained"]=json!(retained.is_some());actual
                 };
-                let mut receipt=observation.receipt;
+                let mut receipt=observation.receipt.take();
                 let(cells,codes)=if observation.support.iter().any(|v|*v>0.){
                     let held_bytes=(observation.rgba.len()as u64).checked_add((observation.support.len()as u64).checked_mul(4).ok_or("E_LIMIT: physical detail support")?).ok_or("E_LIMIT: retained physical detail source")?;
-                    let _detail_memory=self.reserve_external(held_bytes)?;
+                    let _detail_memory=match self.reserve_external(held_bytes){Ok(v)=>v,Err(e)=>{
+                        if self.artwork_physical_detail_cache.borrow().is_none(){return Err(e);}
+                        *self.artwork_physical_detail_cache.borrow_mut()=None;receipt["preparedSceneRetained"]=json!(false);
+                        self.reserve_external(held_bytes)?}};
                     let values=(0..channels).flat_map(|k|observation.rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
                     let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
                     let latent=encoded["outputs"]["latent"].take();
@@ -1089,7 +1132,7 @@ impl NativeSession{
                 "planDigests":q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().map(|r|r["digest"].clone()).collect::<Vec<_>>(),"changedLatentCells":actual.cells,"changedLatentCodes":actual.channels,"subjectCells":actual.identities,"identityEstablished":false});
             if local{answer["artworkIdentityReference"]["localChangedCells"]=json!(actual.local_cells);answer["artworkIdentityReference"]["localChangedCodes"]=json!(actual.local_channels);answer["artworkIdentityReference"]["namedPartEstablished"]=json!(false);}
         }
-        if let Some(detail)=physical_detail_receipt{answer["artworkPhysicalDetail"]=detail;}
+        if let Some(mut detail)=physical_detail_receipt{detail["preparedSceneRetained"]=json!(self.artwork_physical_detail_cache.borrow().is_some());answer["artworkPhysicalDetail"]=detail;}
         if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{let aligned=matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"));

@@ -29,6 +29,25 @@ impl VerifiedRecordMemo{
 }
 static VERIFIED_RECORDS:OnceLock<Mutex<VerifiedRecordMemo>>=OnceLock::new();
 
+// A deterministic dense positive-zero digest depends only on the exact byte
+// extent, never a caller checkpoint, shape, owner, or physical storage path.
+// This memo retains no tensor values and conveys no span authority. Repeated
+// large, same-size specialist layers avoid hashing gigabytes of known zeros
+// while all actual zero pages still pass normal content-addressed storage.
+#[derive(Default)]
+struct ZeroDigestMemo{values:BTreeMap<u64,[u8;32]>,fifo:VecDeque<u64>}
+impl ZeroDigestMemo{
+    fn trim(&mut self,capacity:usize){while self.values.len()>capacity{if let Some(old)=self.fifo.pop_front(){self.values.remove(&old);}else{self.values.clear();break;}}}
+    fn get(&mut self,bytes:u64,capacity:usize)->Option<[u8;32]>{self.trim(capacity);self.values.get(&bytes).copied()}
+    fn remember(&mut self,bytes:u64,digest:[u8;32],capacity:usize){
+        if capacity==0{self.trim(0);return;}
+        if !self.values.contains_key(&bytes){self.values.insert(bytes,digest);self.fifo.push_back(bytes);}
+        self.trim(capacity);
+    }
+}
+static ZERO_DIGESTS:OnceLock<Mutex<ZeroDigestMemo>>=OnceLock::new();
+
+
 struct FingerprintWriter<'a>{hash:&'a mut Sha256,bytes:u64}
 impl Write for FingerprintWriter<'_>{
     fn write(&mut self,buf:&[u8])->std::io::Result<usize>{self.hash.update(buf);self.bytes=self.bytes.saturating_add(buf.len()as u64);Ok(buf.len())}
@@ -1207,17 +1226,25 @@ impl CheckpointStorage for Storage{
         b.reserve(window)?;
         let result=(||->Result<Value>{
             let mut page=Vec::new();page.try_reserve_exact(window as usize)?;page.resize(window as usize,0u8);
-            let mut remaining=total;let mut spans=Vec::<Value>::new();let mut hash=Sha256::new();
+            let capacity=usize::try_from(b.max_bytes/256/128).unwrap_or(usize::MAX);
+            let memo=ZERO_DIGESTS.get_or_init(||Mutex::new(ZeroDigestMemo::default()));
+            // A poisoned optional cache cannot change the numerical output.
+            let known=memo.lock().ok().and_then(|mut cache|cache.get(total,capacity));
+            let mut remaining=total;let mut spans=Vec::<Value>::new();
+            let mut hash=known.is_none().then(Sha256::new);
             while remaining>0{
                 let n=remaining.min(window);
-                b.reserve(2048)?;b.charge(n.saturating_add(1),c)?;
-                let raw=&page[..n as usize];hash.update(raw);
+                b.reserve(2048)?;b.charge(if hash.is_some(){n.saturating_add(1)}else{1},c)?;
+                let raw=&page[..n as usize];if let Some(hash)=hash.as_mut(){hash.update(raw);}
                 let reference=if n==window && !spans.is_empty(){
                     self.authorize(&spans[0])?;spans[0].clone()
                 }else{self.save_span(raw,b,c)?};
                 spans.try_reserve(1)?;spans.push(reference);remaining-=n;
             }
-            let mut row=json!({"dtype":"f64le","shape":shape,"bytes":total,"sha256":format!("{:x}",hash.finalize())});
+            let digest=if let Some(hash)=hash{let digest:[u8;32]=hash.finalize().into();
+                if let Ok(mut cache)=memo.lock(){cache.remember(total,digest,capacity);}digest
+            }else{known.ok_or("E_INTERNAL: exact zero extent digest")?};
+            let mut row=json!({"dtype":"f64le","shape":shape,"bytes":total,"sha256":digest.iter().map(|b|format!("{b:02x}")).collect::<String>()});
             row["nativeSpans"]=Value::Array(spans);Ok(row)
         })();
         b.release(window);result
@@ -1515,6 +1542,28 @@ mod tests{
         let after=reads.used();
         assert!(!storage.retain_inactive_optimizer_record(record,true,&mut b,&c)?);
         assert_eq!(reads.used(),after);
+        Ok(())
+    }
+    #[test]
+    fn repeated_zero_moment_extents_reuse_digest_without_changing_dense_bytes()->Result<()>{
+        let root=tempfile::tempdir()?;let cancel=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&cancel);
+        let storage=Storage::open(root.path(),64<<20,None,&mut host)?;
+        storage.admit_metadata(4<<20)?;storage.grant(Arc::new(operative::ReadMeter::new(128<<20)),64<<20)?;
+        let n=1_704_321usize;let total=n as u64*8;
+        // Unusual extent avoids overlapping the standard fixture shapes.
+        let mut b=NumericBudget::new(64<<20,2_000_000_000);
+        let before=b.work;let first=b.with_live_scope(|b|storage.zero_f64(&[n],b,&cancel))?;
+        let cold=b.work-before;let before=b.work;
+        let second=b.with_live_scope(|b|storage.zero_f64(&[1,n],b,&cancel))?;
+        let warm=b.work-before;
+        assert_eq!(first["bytes"],total);assert_eq!(first["sha256"],second["sha256"]);
+        assert_eq!(first["nativeSpans"],second["nativeSpans"]);assert_ne!(first["shape"],second["shape"]);
+        assert_eq!(first["sha256"],format!("{:x}",Sha256::digest(vec![0u8;total as usize])));
+        assert!(cold.saturating_sub(warm)>=total-1,"cold {cold}, warm {warm}");
+        // A digest cache never substitutes for the actual authorized pages.
+        storage.validate_record(&first,true,&mut b,&cancel)?;
+        storage.validate_record(&second,true,&mut b,&cancel)?;
         Ok(())
     }
     #[cfg(unix)]

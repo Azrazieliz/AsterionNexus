@@ -249,15 +249,22 @@ fn camera_ray(camera:&Value,pose:Option<[V;3]>,x:usize,y:usize,width:usize,heigh
     Ok(Ray{origin,direction:focus_point.sub(origin).unit()?})
 }
 
-pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+struct PreparedScene{
+    scene:Scene,quadrature:Vec<f64>,response:Vec<V>,samples:usize,maximum_bounces:usize,roulette:usize,epsilon:f64,
+    camera_motion:Option<motion::Track<3>>,motion_keys:usize,shutter:[f64;2],initial_media:Vec<(usize,usize)>,
+}
+fn window_extent(program:&Value,inputs:&Value)->Result<(usize,usize,sampling::Window)>{
+    let extent=inputs[program["extentInput"].as_str().ok_or("E_TYPE: actual extent role")?].as_array().filter(|a|a.len()==2).ok_or("E_TYPE: actual transport extent")?;
+    let width=count(&extent[0])?;let height=count(&extent[1])?;
+    if width==0||height==0||width>count(&program["maximumExtent"][0])?||height>count(&program["maximumExtent"][1])?{return Err("E_BUDGET: spectral output extent".into());}
+    Ok((width,height,sampling::window(program,inputs,width,height)?))
+}
+fn prepare(program:&Value,native:&Value,camera:&Value,b:&mut Budget,c:&AtomicBool)->Result<PreparedScene>{
     b.charge(1,c)?;if program["schema"]!="asterion.transport/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_TYPE: actual owned spectral transport program".into());}
     let wavelengths=program["wavelengthsNm"].as_array().filter(|a|!a.is_empty()).ok_or("E_TYPE: owned independent spectral quadrature")?;let n=wavelengths.len();
     let quadrature=spectrum(&program["quadratureWeightsNm"],n,None,b,c)?;let responses=program["sensorResponse"].as_array().filter(|a|a.len()==n).ok_or("E_TYPE: actual calibrated three-channel sensor response")?;
     reserve(b,n,24)?;let response=responses.iter().map(|v|{b.charge(3,c)?;vec3(v)}).collect::<Result<Vec<_>>>()?;let mut previous=0.;for value in wavelengths{b.charge(1,c)?;let value=real(value)?;if value<=previous{return Err("E_TYPE: strictly ordered positive wavelengths".into());}previous=value;}
-    let native=&inputs[program["sceneInput"].as_str().ok_or("E_TYPE: owned native scene role")?];if native["lengthUnit"]!="m"||native["spectralUnit"]!="per-nm"{return Err("E_TYPE: actual spatial and spectral source units".into());}
-    let extent=inputs[program["extentInput"].as_str().ok_or("E_TYPE: actual extent role")?].as_array().filter(|a|a.len()==2).ok_or("E_TYPE: actual transport extent")?;
-    let width=count(&extent[0])?;let height=count(&extent[1])?;if width==0||height==0||width>count(&program["maximumExtent"][0])?||height>count(&program["maximumExtent"][1])?{return Err("E_BUDGET: spectral output extent".into());}
-    let window=sampling::window(program,inputs,width,height)?;
+    if native["lengthUnit"]!="m"||native["spectralUnit"]!="per-nm"{return Err("E_TYPE: actual spatial and spectral source units".into());}
     let samples=count(&program["samplesPerPixel"])?;let maximum_bounces=count(&program["maximumBounces"])?;let roulette=count(&program["rouletteStart"])?;let leaf=count(&program["leafTriangles"])?;let epsilon=real(&program["rayEpsilonMeters"])?;
     if samples<2||maximum_bounces==0||roulette>=maximum_bounces||leaf==0||epsilon<=0.{return Err("E_TYPE: explicit owned transport sampling/precision policy".into());}
     let triangles=native["triangles"].as_array().ok_or("E_TYPE: actual native scene triangles")?;if triangles.len()>count(&program["maximumTriangles"])?{return Err("E_BUDGET: actual triangle admission".into());}
@@ -303,10 +310,17 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
         if scene.materials[material].emission.iter().any(|x|*x>0.)||scene.materials[material].fields.emission.is_some(){scene.emitters.push(scene.triangles.len());}scene.triangles.push(Triangle{points,normal,area,material,object});}
     for point in native["pointLights"].as_array().ok_or("E_TYPE: actual point light list")?{scene.points.push(Point{position:vec3(&point["position"])?,intensity:spectrum(&point["spectralIntensity"],n,None,b,c)?,motion:motion::point(point,program,&mut motion_keys,b,c)?});}
     scene.geometry=Some(crate::native_geometry::Bvh::build(scene.triangles.len(),leaf,|index|Ok(scene.triangles[index].points.map(|point|point.0)),b,c)?);
-    let camera=&inputs[program["cameraInput"].as_str().ok_or("E_TYPE: actual camera role")?];let camera_motion=motion::camera(camera,program,&mut motion_keys,b,c)?;let shutter=motion::shutter(camera,motion_keys!=0)?;
+    let camera_motion=motion::camera(camera,program,&mut motion_keys,b,c)?;let shutter=motion::shutter(camera,motion_keys!=0)?;
     for track in scene.motion.iter().flatten(){track.covers(shutter)?;}for point in &scene.points{if let Some(track)=&point.motion{track.covers(shutter)?;}}if let Some(track)=&camera_motion{track.covers(shutter)?;}
     let source_media=camera["containingMedia"].as_array().ok_or("E_TYPE: explicit camera medium nesting")?;reserve(b,source_media.len(),std::mem::size_of::<(usize,usize)>())?;let mut initial_media=Vec::new();initial_media.try_reserve_exact(source_media.len())?;
     for entry in source_media{b.charge(1,c)?;let medium=count(&entry["medium"])?;if medium>=scene.media.len(){return Err("E_TYPE: camera medium is absent".into());}initial_media.push((count(&entry["object"])?,medium));}
+    Ok(PreparedScene{scene,quadrature,response,samples,maximum_bounces,roulette,epsilon,camera_motion,motion_keys,shutter,initial_media})
+}
+fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut PreparedScene,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let(width,height,window)=window_extent(program,inputs)?;
+    let PreparedScene{scene,quadrature,response,samples,maximum_bounces,roulette,epsilon,camera_motion,motion_keys,shutter,initial_media}=prepared;
+    let(n,samples,maximum_bounces,roulette,epsilon,motion_keys,shutter)=(quadrature.len(),*samples,*maximum_bounces,*roulette,*epsilon,*motion_keys,*shutter);
+    let wavelengths=&program["wavelengthsNm"];
     let seed=inputs["seed"].as_array().filter(|a|a.len()==32).ok_or("E_TYPE: recorded native 32-byte transport seed")?;let mut seed_bytes=[0u8;32];for(index,value)in seed.iter().enumerate(){seed_bytes[index]=u8::try_from(value.as_u64().ok_or("E_TYPE: transport seed octet")?)?;}
     reserve(b,n,4*std::mem::size_of::<Value>()+8)?;
     let sampled=sampling::run(program,inputs,width,height,samples,seed_bytes,b,c,|pixel,rng,b,c|{
@@ -314,7 +328,7 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
         let time=if shutter[0]==shutter[1]{shutter[0]}else{shutter[0]+(shutter[1]-shutter[0])*rng.next(b,c)?};if motion_keys!=0{scene.set_time(time,b,c)?;}
         let pose=camera_motion.as_ref().map(|track|track.sample(time,b,c)).transpose()?;
         let ray=camera_ray(camera,pose,window.x+pixel%width,window.y+pixel/width,window.width,window.height,rng,b,c)?;let first=scene.intersect(ray,f64::INFINITY,epsilon,b,c)?;
-        let result=trace(&scene,ray,first,wavelength,&initial_media,maximum_bounces,roulette,epsilon,rng,b,c)?;
+        let result=trace(scene,ray,first,wavelength,initial_media,maximum_bounces,roulette,epsilon,rng,b,c)?;
         let value=std::array::from_fn(|channel|result.radiance*response[wavelength].0[channel]*quadrature[wavelength]*n as f64);
         if value.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual sensor radiance overflow".into());}
         Ok(sampling::Sample{value,primary:first.map(|hit|hit.triangle),bounces:result.bounces,depth_limited:!result.terminated})
@@ -330,4 +344,39 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
             "volumeEstimator":"delta-tracking-collisions-null-event-emission-and-independent-ratio-tracking-transmittance","shadingModel":"geometric-hemisphere-clipped-radiance-BSDF",
             "numericalPolicy":{"arithmetic":"binary64-libm","rayOriginOffsetMeters":epsilon,"surfacePredicates":"exact-on-admitted-binary64-geometry","finitePrecisionErrorPresent":true},
             "nativeRepresentationRetained":true,"empiricalAcceptance":"pending"}}))
+}
+
+/// Ordinary transport retains the same numerical implementation, immutable
+/// physical source and exact camera policy. Only source preparation is now a
+/// distinct phase so explicitly registered static sensor windows may reuse it.
+pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if program["schema"]!="asterion.transport/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_TYPE: actual owned spectral transport program".into());}
+    window_extent(program,inputs)?;
+    let native=&inputs[program["sceneInput"].as_str().ok_or("E_TYPE: owned native scene role")?];
+    let camera=&inputs[program["cameraInput"].as_str().ok_or("E_TYPE: actual camera role")?];
+    let mut prepared=prepare(program,native,camera,b,c)?;
+    run_prepared(program,inputs,camera,&mut prepared,b,c)
+}
+/// A private physically prepared source: the policy and camera are immutable
+/// members, not caller-overridable future inputs. The cache's owning native
+/// session reserves retained_bytes for its lifetime. Only static geometry is
+/// reusable; a moving BVH is intentionally not retained between windows.
+pub(crate) struct PreparedWindow{owned:PreparedScene,program:Value,camera:Value,retained_bytes:u64}
+impl PreparedWindow{
+    pub(crate) fn new(program:Value,native:&Value,camera:Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if program["sceneInput"]!="scene"||program["cameraInput"]!="camera"||program["extentInput"]!="extent"||program["rasterWindowInput"]!="detailWindow"||
+            program.get("checkpointInput").is_some()||program.get("maximumSamplesPerStage").is_some(){return Err("E_SCOPE: exact source-owned complete registered physical window".into());}
+        let before=b.live_bytes;
+        let owned=prepare(&program,native,&camera,b,c)?;
+        let owned_json=crate::native_program::value_bytes(&program,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&camera,b.max_bytes,0)?).ok_or("E_LIMIT: retained physical camera/policy")?;
+        b.reserve(owned_json.checked_add(std::mem::size_of::<Self>()as u64).ok_or("E_LIMIT: physical prepared source footprint")?)?;
+        let retained_bytes=b.live_bytes.checked_sub(before).ok_or("E_INVARIANT: native physical preparation ownership")?;
+        Ok(Self{owned,program,camera,retained_bytes})
+    }
+    pub(crate) fn retained_bytes(&self)->u64{self.retained_bytes}
+    pub(crate) fn cacheable(&self)->bool{self.owned.motion_keys==0}
+    pub(crate) fn render(&mut self,extent:[usize;2],full:[usize;2],origin:[usize;2],seed:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let inputs=json!({"extent":extent,"seed":seed,"detailWindow":{"fullExtent":full,"origin":origin}});
+        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c)
+    }
 }

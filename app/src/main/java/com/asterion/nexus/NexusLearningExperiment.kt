@@ -146,7 +146,7 @@ internal object NexusLearningExperiment {
             arm(profile,false)
         }
     }
-    /** A larger admitted text graph must not inherit the 16-billion-unit
+    /** A larger admitted graph must not inherit the 16-billion-unit
      * tiny-exercise default. Keep the existing storage-derived ceiling and
      * never replace an explicit, frozen campaign or signed work grant.
      * E07 also calls this after its exact retained graph adaptation. */
@@ -156,7 +156,9 @@ internal object NexusLearningExperiment {
         val largeCreator=request.getString("profile")=="E09"&&request.getJSONObject("proposal").getJSONObject("architecture")
             .getJSONObject("source").optJSONObject("creatorProfile")?.optString("id") in
                 NexusCreatorIntake.Graph.entries.filter{it.semanticCapacity}.map{it.id}
-        if(largeCreator||NexusTextSpecialistSchedule.needsStorageWork(request)){
+        val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        val direct=NexusInitialSeedPreparation.selected(request.optString("schema"),request.getString("profile"),source)
+        if(largeCreator||NexusTextSpecialistSchedule.needsStorageWork(request)||direct){
             auth.put(WORK,workLimit(NexusCreatorSpans.approvedMaximum(request)))
             validate(auth)
         }

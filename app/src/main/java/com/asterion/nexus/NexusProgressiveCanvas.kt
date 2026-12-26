@@ -865,10 +865,10 @@ internal object NexusProgressiveCanvas {
                     var physicalDetailFallbacks=JSONObject()
                     var physicalDetailRoute:AtomicFile?=null
                     var physicalDetailRequests=0L;var physicalDetailObserved=0L;var physicalDetailPixels=0L;var physicalDetailCells=0L;var physicalDetailCodes=0L
-                    var physicalDetailReceiptChain=""
+                    var physicalDetailReceiptChain="";var physicalDetailPreparedReuse=0L;var physicalDetailPreparationWork=0L;var physicalDetailPreparedPeak=0L
                     fun beginPhysicalDetail(source:JSONObject?){
                         physicalDetailSource=source;physicalDetailFallbacks=JSONObject();physicalDetailRoute=null
-                        physicalDetailRequests=0;physicalDetailObserved=0;physicalDetailPixels=0;physicalDetailCells=0;physicalDetailCodes=0;physicalDetailReceiptChain=""
+                        physicalDetailRequests=0;physicalDetailObserved=0;physicalDetailPixels=0;physicalDetailCells=0;physicalDetailCodes=0;physicalDetailReceiptChain="";physicalDetailPreparedReuse=0;physicalDetailPreparationWork=0;physicalDetailPreparedPeak=0
                         if(source!=null){
                             val proof=AtomicFile(File(dir,"artwork-physical-detail-route-$layoutSeed.signed"));physicalDetailRoute=proof
                             NexusPhoneReview.load(proof)?.let{prior->
@@ -949,6 +949,9 @@ internal object NexusProgressiveCanvas {
                                     detail.getString("seed"),w,h,x,y,tw,th)
                                 physicalDetailObserved++;physicalDetailPixels+=actual.getLong("coveredPixels");physicalDetailCells+=actual.getLong("changedLatentCells");physicalDetailCodes+=actual.getLong("changedLatentCodes")
                                 physicalDetailReceiptChain=p.digest(physicalDetailReceiptChain+"/"+p.canonical(actual))
+                                if(actual.optBoolean("actualPreparedSceneReuse"))physicalDetailPreparedReuse++
+                                physicalDetailPreparationWork=Math.addExact(physicalDetailPreparationWork,actual.optLong("scenePreparationWork",0))
+                                physicalDetailPreparedPeak=maxOf(physicalDetailPreparedPeak,actual.optLong("preparedSceneBytes",0))
                             }
                             if(q.has("artworkOverview")){
                                 val actual=r.getJSONObject("artworkContextFusion")
@@ -1413,7 +1416,8 @@ internal object NexusProgressiveCanvas {
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))
                                                 .put("requestBoundWindows",physicalDetailRequests).put("nativeObservedWindowsThisRun",physicalDetailObserved).put("coveredPixelObservationsThisRun",physicalDetailPixels)
                                                 .put("changedLatentCellsThisRun",physicalDetailCells).put("changedLatentCodesThisRun",physicalDetailCodes).put("receiptChainThisRun",physicalDetailReceiptChain)
-                                                .put("actualFallbackWindows",physicalDetailFallbacks).put("artisticAcceptance","unreviewed"))}})
+                                                .put("actualPreparedReuseWindowsThisRun",physicalDetailPreparedReuse).put("actualScenePreparationWorkThisRun",physicalDetailPreparationWork)
+                                                .put("peakPreparedSceneBytesThisRun",physicalDetailPreparedPeak).put("actualFallbackWindows",physicalDetailFallbacks).put("artisticAcceptance","unreviewed"))}})
                                     val currentBest=best
                                     val referenceComparison=NexusArtworkIdentityReference.compareFeedback(referenceFeedback,bestReferenceFeedback)
                                     if(currentBest==null||artwork.compare(phase,currentBest,measured)||
