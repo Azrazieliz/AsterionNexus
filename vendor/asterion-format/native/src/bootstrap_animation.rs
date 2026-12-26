@@ -20,6 +20,16 @@ fn bound(v: &Value) -> Result<u64> {
         .ok_or_else(|| "E_MODEL: bounded E04 resource".into())
 }
 
+fn optional_tensor_boundary(boundary:&mut Value,graph:&Value)->Result<()>{
+    if !graph["nodes"].as_array().ok_or("E_MODEL: actual animation specialist graph")?.iter()
+        .any(|node|node["attrs"].get("optionalSpecialist").is_some()){return Ok(());}
+    let ports=graph["inputs"].as_object().ok_or("E_MODEL: animation specialist inputs")?;
+    boundary["preconditions"]=json!(ports.keys().map(|name|json!({"op":"or","terms":[
+        {"op":"present","value":{"path":format!("/{name}")}},
+        {"op":"present","value":{"path":format!("/tensors/{name}")}}]})).collect::<Vec<_>>());
+    Ok(())
+}
+
 fn add_heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>) -> Result<Value> {
     let profile = &arch["source"]["animationProfile"];
     let label = nonempty(profile, "id")?;
@@ -41,7 +51,7 @@ fn add_heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>
         let ports = |k: &str| -> Result<Vec<&str>> {
             Ok(object(&graph, k)?.keys().map(String::as_str).collect())
         };
-        let (program, kernel, boundary) = match key {
+        let (program, kernel, mut boundary) = match key {
             "context" => {
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                     "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex});
@@ -65,6 +75,8 @@ fn add_heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>
                 (graph, "tensor.program", boundary)
             }
         };
+        if kernel=="tensor.program"{optional_tensor_boundary(&mut boundary,&program)?;}
+        if kernel=="tensor.flow"{optional_tensor_boundary(&mut boundary,&program["field"])?;}
         refs[key] = json!(em.mechanism(&name, program, kernel, boundary, true, b)?);
     }
     if em.primary.len() != 12 {
@@ -273,7 +285,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
         b.branch()?;let name=format!("owned/{label}/{role}");
         let boundary=|inputs:&[&str],outputs:&[&str]|contract("e04",&name,inputs,outputs);
         let ports=|k:&str|->Result<Vec<&str>>{Ok(object(&graph,k)?.keys().map(String::as_str).collect())};
-        let (program,kernel,c)=match role{
+        let (program,kernel,mut c)=match role{
             "context"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                 "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex,"encoder":graph}),
                 "sequence.encode",boundary(&["text"],&["context","mask","tokenCount"])),
@@ -282,6 +294,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
                 "tensor.flow",boundary(&ports("inputs")?,&["state"])),
             _=>(graph.clone(),"tensor.program",boundary(&ports("inputs")?,&ports("outputs")?)),
         };
+        if matches!(kernel,"tensor.program"|"tensor.flow"){optional_tensor_boundary(&mut c,&graph)?;}
         out.insert(role.into(),json!({"operation":name,"program":program,"graph":graph,"kernel":kernel,"contract":c}));
     }Ok(Value::Object(out))
 }

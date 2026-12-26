@@ -8,6 +8,8 @@ use super::*;
 mod evidence;
 #[path = "bootstrap_geometry_graphs.rs"]
 mod graphs;
+#[path = "bootstrap_geometry_specialist.rs"]
+mod specialist;
 
 pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
     if request["profile"] != "E03"
@@ -351,7 +353,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
         b.branch()?;let name=format!("{prefix}{role}");
         let boundary=|inputs:&[&str],outputs:&[&str]|contract("e03",&name,inputs,outputs);
         let ports=|key:&str|->Result<Vec<&str>>{Ok(object(&graph,key)?.keys().map(String::as_str).collect())};
-        let (program,kernel,c)=match role{
+        let (program,kernel,mut c)=match role{
             "context"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                 "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex,"encoder":graph}),
                 "sequence.encode",boundary(&["text"],&["context","mask","tokenCount"])),
@@ -376,6 +378,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
             }
             _=>(graph.clone(),"tensor.program",boundary(&ports("inputs")?,&ports("outputs")?)),
         };
+        if matches!(kernel,"tensor.program"|"tensor.flow"){specialist::tensor_boundary(&mut c,&graph)?;}
         result.insert(role.into(),json!({"graph":graph,"program":program,"kernel":kernel,"contract":c,"operation":name}));
     }
     Ok(Value::Object(result))
@@ -392,6 +395,10 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
     let deps=["context","construction-labels","native-construction","surface","glb","inspect-glb","texture-material","texture-flow","texture-decode"]
         .iter().map(|name|format!("geometry-acquired:geometry-production/{name}")).collect();
     if production["program"]["schema"]!="asterion.program/1"{return Err("E_INTEGRITY: actual enrolled geometry production controller".into());}
+    let mut controller=production["program"].clone();
+    let mut controller_contract=contract("e03",&name,&["instruction","nativeConstruction","referenceCameras","nativeInputs","surfaceTexture","deterministic","seed","revision"],
+        &["objects","artifacts","outputs","construction","state"]);
+    specialist::route(&mut controller,&graphs::recover(arch,b)?,&mut controller_contract,b)?;
     Ok(json!({
         "construction-labels":op(&labels,"sequence.encode",json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
             "encode_only":true,"token_capacity":profile["construction"]["label_tokens"],"context_encode":{"input":"captured","textOnly":false},"tokenizer":lex}),
@@ -400,9 +407,7 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
             contract("e03",&glb,&["media"],&["bytes","mime","sha256","format"]),vec![],"deterministic"),
         "inspect-glb":op(&inspect,"media.decode",json!({"schema":"asterion.codec/1","format":"glb","input":"bytes"}),
             contract("e03",&inspect,&["bytes"],&["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]),vec![],"deterministic"),
-        "producer":op(&name,"native.program",production["program"].clone(),contract("e03",&name,
-            &["instruction","nativeConstruction","referenceCameras","nativeInputs","surfaceTexture","deterministic","seed","revision"],
-            &["objects","artifacts","outputs","construction","state"]),deps,"creative")
+        "producer":op(&name,"native.program",controller,controller_contract,deps,"creative")
     }))
 }
 

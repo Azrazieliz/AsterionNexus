@@ -164,3 +164,47 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget
     }
     Ok(extra)
 }
+
+#[cfg(test)]mod tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    fn fixture(encoded:&[u8])->Result<Value>{
+        let source:Value=serde_json::from_reader(flate2::read::GzDecoder::new(encoded))?;
+        let wire=&source["programs"].as_array().unwrap().iter().find(|r|r["operation"]==source["architecture"]).unwrap()["program"];
+        let bindings=wire["body"]["bindings"].as_array().unwrap();
+        let constant=|name:&str|bindings.iter().find(|r|r["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+        let mut architecture=constant("architecture");architecture["source"]=constant("source");
+        // Architecture-only proof: no numerical teacher, grant or initialized
+        // weights. Role declarations come from the actual source graph roster.
+        let stages=architecture["programs"].as_object().unwrap().keys().map(|name|json!({"entry":name,"corpus":name})).collect::<Vec<_>>();
+        Ok(json!({"architecture":architecture,"acquisition":{"stages":stages}}))
+    }
+    #[test]fn every_ordinary_domain_family_reaches_real_production_cuts()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        for (profile,bytes,expected)in[("E03",include_bytes!("geometry_training_seed.json.gz").as_slice(),4),
+            ("E04",include_bytes!("animation_training_seed.json.gz").as_slice(),5),("E05",include_bytes!("sound_training_seed.json.gz").as_slice(),2)]{
+            let original=fixture(bytes)?;assert_eq!(original["architecture"]["profile"],profile);
+            let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,memory_bytes:512<<20,read_bytes:128<<20,output_bytes:128<<20,..Default::default()},&cancel);
+            let keys=families(&original,&mut b)?;assert_eq!(keys.len(),expected);
+            for (ordinal,key)in keys.iter().enumerate(){
+                assert_eq!(rotating_family(&original,ordinal as u64,&mut b)?,*key);
+                let selected=plan(&original,key,&json!([{"id":"domain-proof","width":64,"depth":4}]),&mut b)?;
+                let next=crate::native_session::construct_architecture(&original,&selected,&mut b)?;
+                let rebuilt=crate::native_session::construct_architecture(&original,&selected,&mut b)?;
+                let fresh=exact_successor(&original,&next,&rebuilt,&mut b)?;assert_eq!(fresh.len(),9);
+                let mut bad=next.clone();bad["architecture"]["source"]["nativeEvolution"]["newLearnedParameters"]=json!(2);
+                assert!(exact_successor(&original,&bad,&rebuilt,&mut b).is_err());
+                // Subsequent independent family growth must begin from the
+                // retained successor, not rebuild the initial architecture.
+                if ordinal==0{
+                    let subsequent=rotating_family(&next,1,&mut b)?;
+                    let later_plan=plan(&next,&subsequent,&json!([{"id":"domain-retained-proof","width":32,"depth":3}]),&mut b)?;
+                    let later=crate::native_session::construct_architecture(&next,&later_plan,&mut b)?;
+                    let regenerated=crate::native_session::construct_architecture(&next,&later_plan,&mut b)?;
+                    let added=exact_successor(&next,&later,&regenerated,&mut b)?;
+                    assert_eq!(added.len(),7);assert!(added.is_disjoint(&fresh));
+                }
+            }
+        }Ok(())
+    }
+}

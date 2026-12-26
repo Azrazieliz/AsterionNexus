@@ -367,9 +367,11 @@ internal object NexusNativeAcquisition {
             // exists for every automatic standalone source. Preserve the
             // authored job/configuration/signature and the original response
             // budget; fix only how the opening host meters disk scratch.
-            val writes=if(g.sourceProfile=="E09")null else NexusCorpusWriteBudget.plan(
-                g.trust.resources.getLong("output_bytes"),g.trust.maximumScratchWriteBytes,
-                config.getLong("maximumJournalBytes"))
+            val physicalWrites=minOf(g.trust.maximumScratchWriteBytes,NexusPhoneBudget.spendable(work))
+            val writes=if(g.sourceProfile=="E09"||physicalWrites==0L&&operation in setOf("inspect","index-plan"))null else {
+                require(physicalWrites>0){"Actual device storage is exhausted; the signed numerical bank remains retained."}
+                NexusCorpusWriteBudget.plan(g.trust.resources.getLong("output_bytes"),physicalWrites,config.getLong("maximumJournalBytes"))
+            }
             val opening=if(writes==null)g.trust else g.trust.copy(resources=JSONObject(g.trust.resources.toString())
                 .put("output_bytes",writes.totalOutput))
             val runtimeOptions=NexusNativeTaskOptions.durable(c,g.revision,opening)

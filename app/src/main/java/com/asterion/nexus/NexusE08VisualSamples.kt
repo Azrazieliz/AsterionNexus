@@ -94,10 +94,11 @@ internal object NexusE08VisualSamples {
         }catch(e:ImageDecoder.DecodeException){throw Unsupported()}
         catch(_:OutOfMemoryError){throw NexusResidentBudget.MemoryPressure()}
     }
-    fun request(asset:ByteArray,id:String,binding:String,sha:String,windows:List<Window>,maximum:Long,parent:JSONObject?):JSONObject{
-        require(hash(asset)==ASSET_SHA&&windows.isNotEmpty()&&windows.size<=16)
+    fun request(asset:ByteArray,id:String,binding:String,sha:String,windows:List<Window>,maximum:Long,parent:JSONObject?,tier:NexusE08CapacityTiers.Tier=NexusE08CapacityTiers.get("historic")):JSONObject{
+        require(asset.size==tier.rawBytes&&hash(asset)==tier.rawSha&&windows.isNotEmpty()&&windows.size<=16)
         val template=JSONObject(String(asset,Charsets.UTF_8));val arch=template.getJSONObject("architecture")
         val src=arch.getJSONObject("source").put("approvalBinding",binding).put("visualWindows",JSONArray(windows.map{it.evidence(sha)}))
+        require(src.optString("recognitionCapacityTier","historic")==tier.id)
         parent?.let{src.put("visualParent",it)}
         val plan=JSONObject().put("steps",16).put("checkpoint_every",4).put("seed",binding.take(12).toLong(16))
             .put("learning_rate",.001).put("weight_decay",.01).put("gradient_clip",1.0).put("maximum_sample_bytes",1 shl 20)
@@ -106,6 +107,6 @@ internal object NexusE08VisualSamples {
             .put("authority",JSONObject().put("partition","construction").put("learningAllowed",true).put("sealedTruth",false)
                 .put("originals",JSONArray().put(sha)).put("maximumStorageBytes",maximum))
             .put("proposal",JSONObject().put("architecture",arch).put("acquisition",plan))
-            .put("samples",JSONArray(windows.mapIndexed{i,w->w.row(sha,i)}))
+            .put("samples",JSONArray(windows.mapIndexed{i,w->w.row(sha,i)})).also{NexusE08CapacityTiers.bindWork(it)}
     }
 }

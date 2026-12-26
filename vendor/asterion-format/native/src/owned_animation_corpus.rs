@@ -381,7 +381,7 @@ fn observed_motion_terms(motion:&Value)->Vec<String>{
         format!("Move {row} {column} image region {}",[x,y].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" and "))
     }).collect()
 }
-fn tokens(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
+pub(crate) fn tokens(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
     let ids=crate::owned_decode::literal_observed_tokens(raw.as_bytes(),lex,&mut n,c);b.record_observed(n.work,0,false)?;
     let ids=ids?;if ids.len()>cap{return Err("E_MODEL: complete animation observation token capacity".into());}

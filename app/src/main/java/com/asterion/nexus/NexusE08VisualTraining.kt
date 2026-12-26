@@ -157,6 +157,28 @@ internal object NexusE08VisualTraining {
     private fun wire(row:JSONObject)=JSONObject().put("job",row.getString("job"))
         .put("requestSha256",row.getString("requestSha256")).put("checkpointSha256",row.getString("checkpointSha256"))
     fun head(c:Context):JSONObject?=Store(c).use{store->store.get(scope(c).key,"head")?.let(::JSONObject)?.let(::wire)}
+    fun enrolledTier(c:Context):String?=Store(c).use{store->
+        val key=scope(c).key
+        store.get(key,"capacityTier")?:if(store.get(key,"head")!=null||store.get(key,"active")!=null)"historic" else null
+    }
+    fun headTier(c:Context):String?=Store(c).use{store->
+        val key=scope(c).key
+        if(store.get(key,"head")==null)null else store.get(key,"capacityTier")?:"historic"
+    }
+    private fun capacityTier(c:Context,store:Store,key:String):NexusE08CapacityTiers.Tier{
+        store.get(key,"capacityTier")?.let{return NexusE08CapacityTiers.get(it)}
+        // Existing exact positive coverage and active journals cannot be
+        // relabelled as a different-width pretraining bank. A genuinely
+        // fresh Train directly selects the best physically admitted pair.
+        val selected=if(store.get(key,"head")!=null||store.get(key,"active")!=null)NexusE08CapacityTiers.get("historic") else if(NexusIntegratedExecutables.acquisition(c,"E08")!=null){
+            NexusE08CapacityTiers.get(NexusCreatorTraining.architectureSource(c,"E08").getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optString("recognitionCapacityTier","historic"))
+        }else {
+            val maximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
+            NexusE08CapacityTiers.select(NexusResidentBudget.unclaimed(c),maximum,NexusE08CapacityTiers.workCeiling(maximum))
+        }
+        store.set(key,"capacityTier",selected.id)
+        return selected
+    }
     data class Status(val message:String,val running:Boolean)
     fun status(c:Context,key:String):Status{
         val prefs=preferences(c)
@@ -198,8 +220,9 @@ internal object NexusE08VisualTraining {
         catch(_:NexusCreatorLessonSet.Problem){return StandaloneRuntime.E08RawDisposition.EXCLUDED}
         val parentRow=store.get(key,"head")?.let(::JSONObject)
         val parent=parentRow?.let(::wire)
+        val tier=capacityTier(c,store,key)
         val identity=JSONObject().put("schema","nexus.e08-visual-library-batch/1").put("scope",key).put("originalSha256",sha)
-            .put("bytes",bytes).put("parent",parent?:JSONObject.NULL).put("template",NexusE08VisualSamples.ASSET_SHA)
+            .put("bytes",bytes).put("parent",parent?:JSONObject.NULL).put("template",tier.rawSha)
         val legacyBinding=p.digest(identity)
         val legacy=mode==1&&old!=null&&old.optString("job")==NexusWritingLibrarySamples.job(legacyBinding)
         var source=file
@@ -238,6 +261,7 @@ internal object NexusE08VisualTraining {
         fun enrollment(q:JSONObject){
             NexusLibraryLearningExecution.checkEnrollment(q,id,"E08",binding,maximum,listOf(sha))
             NexusCreatorTraining.visualTopology(q)
+            require(q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optString("recognitionCapacityTier","historic")==tier.id)
             if(mode>=3){
                 val windows=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONArray("visualWindows")
                 val grouped=(0 until windows.length()).map(windows::getJSONObject).groupBy{it.getString("pixelSha256")}
@@ -280,8 +304,8 @@ internal object NexusE08VisualTraining {
                         if(pixels.isNotEmpty()&&pixels.all{store.tileSeen(key,sha,it)})
                             return@draft retain(checkNotNull(parentRow),pixels)
                     }
-                    val graph=c.assets.open(NexusE08VisualSamples.ASSET).use{it.readBytes()}
-                    NexusE08VisualSamples.request(graph,id,binding,sha,crops,maximum,parent)
+                    val graph=c.assets.open("asterion/"+tier.raw).use{it.readBytes()}
+                    NexusE08VisualSamples.request(graph,id,binding,sha,crops,maximum,parent,tier)
                 }else null
                 NexusLessonCustody.enroll(c,signal){
                     boundary();NexusNativeHost.initialize(c)

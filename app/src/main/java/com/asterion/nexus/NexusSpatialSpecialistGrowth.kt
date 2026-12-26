@@ -139,7 +139,7 @@ internal object NexusSpatialSpecialistGrowth {
         require(heads==0||choice.family.mode==Mode.TEMPORAL_AXIS&&width%heads==0L)
         val target=choice.targets.first()
         val spec=JSONObject().put("id",id).put("graph",target.graph).put("edge",target.edge)
-            .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",false)
+            .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",false).put("optionalSpecialist",true)
         if(choice.spatial)spec.put("spatialKernel",3)
         else spec.put("deepResidual",true)
         if(choice.targets.size>1)spec.put("mirrors",JSONArray().apply{

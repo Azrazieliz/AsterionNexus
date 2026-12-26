@@ -26,7 +26,7 @@ internal object NexusRecognitionIntake {
     data class SourcePin(val original:String,val labels:String,val codec:String)
     data class Pin(val job:String,val binding:String,val original:String,val labels:String,val codec:String,
                    val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES,val wide:Boolean=false,
-                   val sources:List<SourcePin> = listOf(SourcePin(original,labels,codec)))
+                   val sources:List<SourcePin> = listOf(SourcePin(original,labels,codec)),val capacityTier:String="historic")
     private data class Study(val pin:Pin,val fields:List<List<JSONObject>>)
 
     private fun hash(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -147,7 +147,7 @@ internal object NexusRecognitionIntake {
         return fields(sheet,wide)
     }
 
-    private fun study(refs:List<String>,raw:List<ByteArray>,limits:String,maximum:Long):Study{
+    private fun study(refs:List<String>,raw:List<ByteArray>,limits:String,maximum:Long,capacityTier:String="historic"):Study{
         NexusCreatorSpans.range(maximum)
         require(refs.size in 2..8&&refs.size%2==0&&refs.distinct().size==refs.size&&raw.size==refs.size)
         refs.forEach{plain(it,8192)}
@@ -167,28 +167,31 @@ internal object NexusRecognitionIntake {
         require(sources.map{it.original}.distinct().size==sources.size&&sources.map{it.labels}.distinct().size==sources.size)
         require(modes.distinct().size==1&&(sources.size==1||modes.first())){"Use wider 2D observations for a multiple-picture study."}
         val wide=modes.first();val first=sources.first()
+        val tier=NexusE08CapacityTiers.get(if(wide)capacityTier else "historic")
         // Preserve the exact historic single-pair binding; an ordered batch
         // has its own identity and every observation is independently bound.
         val identity=JSONObject().put("protocol",if(sources.size==1)"nexus.recognition.local-evidence/1" else "nexus.recognition.local-evidence/2")
             .put("profile","E08").put("source",first.original).put("annotation",first.labels)
-            .put("references",JSONArray(refs.map{p.digest(it)})).put("template",if(wide)WIDE_TEMPLATE else TEMPLATE)
+            .put("references",JSONArray(refs.map{p.digest(it)})).put("template",if(wide)tier.fullSha else TEMPLATE)
             .put("boundaries",limits).put("steps",16).put("checkpoint",4).put("maximumStorageBytes",maximum)
             .put("scope","unsealed-private-construction-and-study-retention")
         if(sources.size>1)identity.put("sources",JSONArray(sources.map{v->JSONObject().put("original",v.original).put("annotation",v.labels).put("codec",v.codec)}))
         val binding=p.digest(identity);val id=ByteArray(16){i->binding.substring(i*2,i*2+2).toInt(16).toByte()}
         id[6]=((id[6].toInt() and 15) or 64).toByte();id[8]=((id[8].toInt() and 63) or 128).toByte()
-        return Study(Pin(ByteBuffer.wrap(id).run{UUID(long,long)}.toString(),binding,first.original,first.labels,first.codec,maximum,wide,sources),fields)
+        return Study(Pin(ByteBuffer.wrap(id).run{UUID(long,long)}.toString(),binding,first.original,first.labels,first.codec,maximum,wide,sources,tier.id),fields)
     }
 
     fun inspect(refs: List<String>, raw: List<ByteArray>, limits: String,
-                maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES) = study(refs, raw, limits,maximumStorageBytes).pin
+                maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES,capacityTier:String="historic") = study(refs, raw, limits,maximumStorageBytes,capacityTier).pin
 
     fun request(asset: ByteArray, refs: List<String>, raw: List<ByteArray>, limits: String, approved: Pin): JSONObject {
-        require(asset.size == (if(approved.wide)WIDE_SIZE else TEMPLATE_SIZE) && hash(asset) == (if(approved.wide)WIDE_TEMPLATE else TEMPLATE))
-        val checked = study(refs, raw, limits,approved.maximumStorageBytes)
+        val tier=NexusE08CapacityTiers.get(approved.capacityTier)
+        require(asset.size == (if(approved.wide)tier.fullBytes else TEMPLATE_SIZE) && hash(asset) == (if(approved.wide)tier.fullSha else TEMPLATE))
+        val checked = study(refs, raw, limits,approved.maximumStorageBytes,approved.capacityTier)
         require(checked.pin == approved)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
+        require(architecture.getJSONObject("source").optString("recognitionCapacityTier","historic")==tier.id)
         val catalog=JSONObject().apply{approved.sources.forEach{put(it.original,it.codec)}}
         val assets = JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray()))
             .put("initialRecognition", catalog)

@@ -30,7 +30,7 @@ internal object NexusAnimationRigGuide {
         // duration when sampling at a lower rate than the final rig render.
         val(actualFps,guideFrames)=guideClock(targetFrames,fps,loop)
         val directions=NexusAnimationStudioPlan.timedDirections(text,cap-2,guideFrames)
-        val identity=JSONObject().put("schema","nexus.e04-rig-guidance/4").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
+        val identity=JSONObject().put("schema","nexus.e04-rig-guidance/5").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
             .put("project",project).put("plan",text).put("knowledge",JSONArray(exact)).put("references",JSONArray(refs.map{it.json()})).put("fps",fps).put("loop",loop).put("steps",steps)
             .put("targetFrames",targetFrames).put("guideFrames",guideFrames).put("guideFps",actualFps)
         val id=p.digest(identity);val folder=store.directory(store.base(c,pin),"rig-guidance");val file=File(folder,id);require(file.canonicalFile==file)
@@ -61,7 +61,8 @@ internal object NexusAnimationRigGuide {
                         val used=minOf(n,direction.end-offset);require(used>0)
                         val raw=if(previous==null)actual else previous+actual
                         val count=raw.size/stride;require(count in 4..frames)
-                        val observed=invoke(JSONObject().put("mode","motion-observe").put("count",count).put("fps",actualFps).put("rgba",NexusAnimationSequence.hex(raw)).put("sha256",NexusAnimationSequence.sha(raw)).put("loop",false)).getJSONObject("motionGuide")
+                        val observed=invoke(JSONObject().put("mode","motion-observe").put("count",count).put("fps",actualFps).put("rgba",NexusAnimationSequence.hex(raw)).put("sha256",NexusAnimationSequence.sha(raw)).put("loop",false)
+                            .put("instruction",direction.text).apply{scene?.let{put("animationConstruction",it)}}).getJSONObject("motionGuide")
                         require(!observed.getBoolean("independentMotionCapture")&&observed.getString("sourceSha256")==NexusAnimationSequence.sha(raw))
                         val all=observed.getJSONObject("law").getJSONArray("tracks");require(all.length()==count-1)
                         // One transition between the two known predecessor

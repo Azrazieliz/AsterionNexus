@@ -70,6 +70,12 @@ NEXUS_GRAPHS = {
     RECOGNITION_GRAPH: ("Recognition legacy", RECOGNITION_SHA),
     "assets/asterion/recognition-graphs-v2.json": ("Wider 2D recognition", "bd84af8ade9bfcc3baf6bf62e6c7ab6940af54928794d890866c352d4279b568"),
     "assets/asterion/recognition-library-graphs-v1.json": ("Recognition visual encoder", "4c2cea31b07b8d4f67f2ab98e1b503b1f72e4e487dc2e7076e16fb4eedd639b6"),
+    "assets/asterion/recognition-graphs-wide-v1.json": ("Recognition serving wide", "686072da693054a6878944decaf92f5b9745adb43c742d1a3a9d97ef0e7b0db8"),
+    "assets/asterion/recognition-library-graphs-wide-v1.json": ("Recognition visual encoder wide", "aeae50cf382e6e3dd911ab59a996d80556057614919453ee1361848c572e16c7"),
+    "assets/asterion/recognition-graphs-deep-v1.json": ("Recognition serving deep", "1e42366f933c6eb67fbe6a0c4461c3a303929ab2e73cbd35c90a72c92418026c"),
+    "assets/asterion/recognition-library-graphs-deep-v1.json": ("Recognition visual encoder deep", "a4ef4368d7400f855350bef15cb7b31fe0cb44b45baab987afa5da0f2a2576a1"),
+    "assets/asterion/recognition-graphs-massive-v1.json": ("Recognition serving massive", "0a310881a4d344ed343f32b43d1a25a9600bba633976f32fca61211791f04aca"),
+    "assets/asterion/recognition-library-graphs-massive-v1.json": ("Recognition visual encoder massive", "f81ea8ce04bc3925a25e89f702dfeeaae91cc4ad709d7ee520263d2449d48ac9"),
 }
 
 

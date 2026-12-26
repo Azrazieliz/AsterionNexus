@@ -21,13 +21,57 @@ fn crop(v:&Value)->Result<[u64;4]>{
     }
     Ok([x,y,w,h])
 }
+fn tier(source:&Value)->Result<&str>{
+    match source.get("recognitionCapacityTier"){
+        None=>Ok("historic"),Some(v)=>match v.as_str(){Some(n @ ("wide"|"deep"|"massive"))=>Ok(n),_=>Err("E_MODEL: exact paired E08 source tier".into())}
+    }
+}
+fn raw_template(tier:&str)->Result<Value>{
+    Ok(serde_json::from_str(match tier{
+        "historic"=>include_str!("initial_visual_pretraining.json"),
+        "wide"=>include_str!("initial_visual_pretraining_wide.json"),
+        "deep"=>include_str!("initial_visual_pretraining_deep.json"),
+        "massive"=>include_str!("initial_visual_pretraining_massive.json"),
+        _=>return Err("E_MODEL: unknown paired E08 raw source".into())
+    })?)
+}
+fn full_template(tier:&str)->Result<Option<Value>>{
+    Ok(Some(serde_json::from_str(match tier{
+        "historic"=>return Ok(None),
+        "wide"=>include_str!("initial_recognition_wide.json"),
+        "deep"=>include_str!("initial_recognition_deep.json"),
+        "massive"=>include_str!("initial_recognition_massive.json"),
+        _=>return Err("E_MODEL: unknown paired E08 full source".into())
+    })?))
+}
+/// A raw pretraining bank may initialize a full semantic source only when
+/// every actual source pyramid parameter and complete fresh graph are the
+/// same independently authored pair. The historical template keeps its old
+/// transfer path, and later explicit architecture experiments use their own
+/// existing native exact predecessor verifier.
+fn admit_full_transfer(q:&Value)->Result<()>{
+    let t=tier(source(q))?;
+    let Some(template)=full_template(t)? else{return Ok(())};
+    let arch=&q["proposal"]["architecture"];let exact=&template["architecture"];
+    if ["programs","parameters","boundaries","limits"].iter().any(|k|arch[*k]!=exact[*k])||
+       ["ownedArchitecture","recognitionProfile","recognitionSupervision","acquisitionComponents","parameterNames","recognitionCapacityTier"].iter().any(|k|source(q)[*k]!=exact["source"][*k])||
+       q["proposal"]["acquisition"]["stages"]!=template["stages"]{
+        return Err("E_MODEL: exact paired E08 full serving and semantic teaching topology".into())
+    }
+    Ok(())
+}
+pub(super) fn admit_fresh_full(q:&Value)->Result<()>{
+    if tier(source(q))?!="historic"&&source(q).get("nativeEvolution").is_none(){admit_full_transfer(q)?;}
+    Ok(())
+}
 pub(super) fn admit(q:&Value)->Result<()>{
     let arch=&q["proposal"]["architecture"];
-    let template:Value=serde_json::from_str(include_str!("initial_visual_pretraining.json"))?;
+    let template=raw_template(tier(source(q))?)?;
     let exact_arch=&template["architecture"];
     if !selected(q)||q["schema"]!="asterion.initial-native-acquisition/2"||
       ["programs","parameters","boundaries","limits"].iter().any(|k|arch[*k]!=exact_arch[*k])||
       source(q)["ownedArchitecture"]!=exact_arch["source"]["ownedArchitecture"]||
+      source(q)["parameterNames"]!=exact_arch["source"]["parameterNames"]||
       q["proposal"]["acquisition"]["stages"]!=template["stages"]{
         return Err("E_MODEL: exact shared E08 masked visual operators and objective".into())
     }
@@ -99,10 +143,11 @@ fn shared(n:&str)->bool{n.starts_with("parameter/stages.")||n.starts_with("param
 pub(super) fn transfer(old:&Value,new:&Value,pin:&Value,proof:&Value,
     before:&Value,after:&Value)->Result<(Value,BTreeSet<String>,BTreeSet<String>)>{
     admit(old)?;
-    if !target(new)||source(new)["visualInitialization"]!=*pin||source(new)["ownedArchitecture"]!=source(old)["ownedArchitecture"]||
+    if !target(new)||source(new)["visualInitialization"]!=*pin||tier(source(new))?!=tier(source(old))?||source(new)["ownedArchitecture"]!=source(old)["ownedArchitecture"]||
        proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true{
         return Err("E_INCOMPATIBLE: E08 actual completed visual encoder initialization".into())
     }
+    admit_full_transfer(new)?;
     let a=before.as_object().ok_or("E_MODEL: E08 raw bank")?;
     let z=after.as_object().ok_or("E_MODEL: E08 region bank")?;
     let transferred:BTreeSet<_>=z.keys().filter(|n|shared(n)).cloned().collect();
@@ -115,6 +160,7 @@ pub(super) fn transfer(old:&Value,new:&Value,pin:&Value,proof:&Value,
     Ok((json!({"schema":TRANSFER,"source":pin,"transferred":transferred,"fresh":fresh,"newLearnedParameters":fresh.len(),"qualityEvaluated":false}),fresh,discarded))
 }
 pub(super) fn check_transfer(record:&Value,q:&Value)->Result<BTreeSet<String>>{
+    admit_full_transfer(q)?;
     exact(record,&["schema","source","transferred","fresh","newLearnedParameters","qualityEvaluated"])?;
     let bank=q["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: E08 bank")?;
     let inherited:BTreeSet<_>=bank.keys().filter(|n|shared(n)).cloned().collect();
@@ -130,6 +176,24 @@ pub(super) fn check_transfer(record:&Value,q:&Value)->Result<BTreeSet<String>>{
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn actual_direct_large_pairs_share_exact_usable_pyramid_slots()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        for (t,expected) in [("wide",31_524_485u64),("deep",126_061_829),("massive",592_527_365)]{
+            let raw=raw_template(t)?;let full=full_template(t)?.unwrap();
+            let a=raw["architecture"]["parameters"].as_object().unwrap();let z=full["architecture"]["parameters"].as_object().unwrap();
+            for (name,row) in a.iter().filter(|(name,_)|shared(name)) {assert_eq!(z.get(name),Some(row));}
+            assert_eq!(a.keys().filter(|name|shared(name)).count(),z.keys().filter(|name|shared(name)).count());
+            let elements=a.values().map(|r|r["shape"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).product::<u64>()).sum::<u64>();
+            assert_eq!(elements,expected);
+            let mut q=json!({"profile":"E08","proposal":{"architecture":full["architecture"],"acquisition":{"stages":full["stages"]}}});
+            admit_full_transfer(&q)?;
+            super::super::bootstrap_lower::validate_spatial_expansion(&q["proposal"]["architecture"],&mut b)?;
+            q["proposal"]["architecture"]["programs"]["perception"]["outputs"]["class_logits"]=json!("bad");
+            assert!(admit_full_transfer(&q).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn hidden_source_pixels_are_not_supplied_to_the_encoder()->Result<()>{
         let cancel=AtomicBool::new(false);

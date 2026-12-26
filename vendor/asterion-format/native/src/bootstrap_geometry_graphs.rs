@@ -291,6 +291,7 @@ mod specialist_growth_tests{
             for (field,v) in [("id",json!(id)),("width",json!(256)),("depth",json!(3)),("attentionHeads",json!(0)),("causal",json!(false)),
                 ("mirrors",json!(&targets[1..]))]{spec[field]=v;}
             if spatial{spec["spatialKernel"]=json!(3);}else{spec["deepResidual"]=json!(true);}
+            spec["optionalSpecialist"]=json!(true);
             let p=json!({"architecture":architecture});
             let plan=json!({"schema":"asterion.native-component-expansion-plan/1","components":[spec]});
             let mut budget=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:512<<20,..Default::default()},&cancel);
@@ -304,6 +305,14 @@ mod specialist_growth_tests{
                 let actual=heads[k]["parameters"].as_object().unwrap();
                 let added=next["source"]["nativeEvolution"]["newParameters"].as_array().unwrap();
                 assert!(added.iter().all(|v|actual.contains_key(v.as_str().unwrap())),"{id} not fully lowered into {k}");
+                let mut numeric=crate::owned_inference::Budget::new(512<<20,10_000_000_000);
+                let (inactive,receipt)=crate::owned_inference::route_specialists(&heads[k],&json!([]),&mut numeric,&cancel)?;
+                assert!(added.iter().all(|v|!inactive["parameters"].as_object().unwrap().contains_key(v.as_str().unwrap())));
+                assert!(receipt["omittedParameterElements"].as_u64().unwrap()>0);
+                assert_eq!(inactive["inputs"],heads[k]["inputs"]);
+                let (active,receipt)=crate::owned_inference::route_specialists(&heads[k],&json!([id]),&mut numeric,&cancel)?;
+                assert!(added.iter().all(|v|active["parameters"].as_object().unwrap().contains_key(v.as_str().unwrap())));
+                assert_eq!(receipt["active"],json!([id]));
             }
             assert!(next["source"]["nativeEvolution"]["newLearnedParameters"].as_u64().unwrap()>0);
         }

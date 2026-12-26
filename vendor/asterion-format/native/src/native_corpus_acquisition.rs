@@ -44,7 +44,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     if let Some(reason)=state.get("specialistCapacityDeferred"){result["specialistCapacityDeferred"]=reason.clone();}
     if let Some(growth)=state.get("specialistGrowthLineage"){
         result["specialistCapacityGrowth"]=json!({"actualDeclaredParameters":growth["actualDeclaredParameters"],"previousDeclaredParameters":growth["previousDeclaredParameters"],
-            "target":growth["target"],"branchMasterAndMomentBytes":growth["branchMasterAndMomentBytes"],"branchOperationEstimate":growth["branchOperationEstimate"],"qualityVerified":false});
+            "target":growth["target"],"family":growth["family"],"branchMasterAndMomentBytes":growth["branchMasterAndMomentBytes"],"branchOperationEstimate":growth["branchOperationEstimate"],"qualityVerified":false});
     }
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
@@ -1748,7 +1748,8 @@ impl NativeSession{
         let channels=channels as u64;
         let occupied=work.storage_footprint(b)?.bytes;
         let base_reserve=if state["request"].get("incrementalParent").is_none(){current.checked_mul(40).ok_or("E_LIMIT: direct retained checkpoint and rollback")?}else{0};
-        let additional=work.storage.saturating_sub(occupied).saturating_sub(base_reserve);
+        let additional=work.storage.saturating_sub(occupied).saturating_sub(base_reserve)
+            .min(self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64()).unwrap_or(u64::MAX));
         let work_limit=growth["maximumTrainingWork"].as_u64().ok_or("E_TYPE: actual specialist work grant")?;
         let available=self.available_memory()?.min(b.limits.memory_bytes)/2;
         let operations_per_parameter=positions.checked_mul(8).ok_or("E_LIMIT: actual specialist training work estimate")?;
@@ -2097,37 +2098,69 @@ impl NativeSession{
     /// Reopen the exact previous owner-signed journal. Its old corpus scope
     /// is deliberately not reused for new originals; the successor has its
     /// own current immutable acquisition grant.
+    fn image_enrollment_receipt(&self,parent_revision:&str,state:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"))||
+            state["baseline"]!=self.source.revision()||
+            self.source.reader.manifest().manifest.parents!=vec![parent_revision.parse::<Digest>()?]{
+            return Err("E_REBASE_REQUIRED: prior numerical bank requires exact direct image enrollment succession".into());
+        }
+        let expected=self.source.reader.commit().manifest_digest.to_string();
+        // This receipt exists only in the authenticated native job CURRENT,
+        // never the caller's request. Its immutable source/namespace binding
+        // is independently checked on every subsequent opening.
+        if let Some(value)=state["incrementalLineage"].get("enrollmentSuccessor"){
+            if value["schema"]!="asterion.verified-image-source-enrollment/1"||
+                value["actualSourceTopologyUnchanged"]!=true||value["checkpointTransferred"]!=false||
+                value["namespace"]!=self.source.namespace()||
+                value["profile"]!=state["request"]["derivative"]||value["parentRevision"]!=parent_revision||
+                value["successorRevision"]!=state["baseline"]||value["successorManifestChunk"]!=expected{
+                return Err("E_INTEGRITY: retained exact source enrollment proof changed".into());
+            }
+            return Ok(value.clone())
+        }
+        let old=memory::open_reader(&self.path,Some(parent_revision),false,&self.trust,self.resident_bytes()?,b)?;
+        crate::owned_artwork_corpus::enrollment::validate(&old,&self.source.reader,b)
+    }
     fn artwork_parent(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<(Work,Value,Option<Value>)>{
         let reference=incremental_parent(&state["request"],operative::field(state,"id")?)?.ok_or("E_SCOPE: Artwork predecessor not requested")?;
-        let work=Work::open(configuration,operative::field(reference,"job")?,false)?;
+        let job=operative::field(reference,"job")?;
+        let current_root=std::path::PathBuf::from(operative::field(configuration,"journal")?);
+        let mut verified=None;
+        let work=if current_root.join(job).join("LOCK").is_file(){
+            Work::open(configuration,job,false)?
+        }else{
+            // The ordinary Android host separates signed journal roots by
+            // source revision. Do not copy/move a historic job or accept a
+            // caller-provided old path. An actual direct signed enrollment
+            // successor authorizes only the one deterministic sibling.
+            let parents=&self.source.reader.manifest().manifest.parents;
+            if parents.len()!=1||current_root.file_name().and_then(|v|v.to_str())!=Some(self.source.revision())||
+                current_root.parent().and_then(|v|v.file_name()).and_then(|v|v.to_str())!=Some("asterion-native-acquisition-work"){
+                return Err("E_UNAVAILABLE: actual learned predecessor journal is unavailable".into());
+            }
+            let parent_revision=parents[0].to_string();
+            let receipt=self.image_enrollment_receipt(&parent_revision,state,b)?;
+            let previous_root=current_root.parent().ok_or("E_SCOPE: exact source journal root")?.join(&parent_revision);
+            if previous_root.canonicalize()?!=previous_root||previous_root.join(job).canonicalize()?!=previous_root.join(job)||
+                !std::fs::symlink_metadata(previous_root.join(job).join("LOCK")).is_ok_and(|m|m.file_type().is_file()){
+                return Err("E_UNAVAILABLE: exact historical image predecessor journal was not retained".into());
+            }
+            let mut historical=configuration.clone();historical["journal"]=json!(previous_root);
+            verified=Some(receipt);Work::open(&historical,job,false)?
+        };
         let prior=work.load(self.source.namespace(),&self.trust,b)?.ok_or("E_UNAVAILABLE: actual learned Artwork predecessor")?;
         let successor=if prior["baseline"]!=state["baseline"]{
             let parent_revision=operative::field(&prior,"baseline")?;
-            if !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"))||
-                prior["owner"]!=state["owner"]||state["baseline"]!=self.source.revision()||
-                prior["acquisitionCheckpoint"]["sourceRevision"]!=prior["baseline"]||
-                self.source.reader.manifest().manifest.parents!=vec![parent_revision.parse::<Digest>()?]{
-                return Err("E_REBASE_REQUIRED: prior numerical bank requires exact direct image enrollment succession".into());
+            if prior["owner"]!=state["owner"]||prior["acquisitionCheckpoint"]["sourceRevision"]!=prior["baseline"]{
+                return Err("E_INTEGRITY: exact historical numerical checkpoint source pin".into());
             }
-            // This receipt exists only in the authenticated native job
-            // CURRENT, not in the caller's request. Recheck its immutable
-            // source/namespace binding before reusing verified source bytes.
-            let expected=self.source.reader.commit().manifest_digest.to_string();
-            let receipt=if let Some(value)=state["incrementalLineage"].get("enrollmentSuccessor"){
-                if value["schema"]!="asterion.verified-image-source-enrollment/1"||
-                    value["actualSourceTopologyUnchanged"]!=true||value["checkpointTransferred"]!=false||
-                    value["namespace"]!=self.source.namespace()||
-                    value["profile"]!=state["request"]["derivative"]||value["parentRevision"]!=prior["baseline"]||
-                    value["successorRevision"]!=state["baseline"]||value["successorManifestChunk"]!=expected{
-                    return Err("E_INTEGRITY: retained exact source enrollment proof changed".into());
-                }
-                value.clone()
-            }else{
-                let old=memory::open_reader(&self.path,Some(parent_revision),false,&self.trust,self.resident_bytes()?,b)?;
-                crate::owned_artwork_corpus::enrollment::validate(&old,&self.source.reader,b)?
-            };
+            let receipt=if let Some(value)=verified{if value["parentRevision"]!=parent_revision{return Err("E_INTEGRITY: historical journal source differs from the verified enrollment parent".into());}value}
+                else{self.image_enrollment_receipt(parent_revision,state,b)?};
             Some(receipt)
-        }else{None};
+        }else{
+            if verified.is_some(){return Err("E_INTEGRITY: historical journal must retain its actual source revision".into());}
+            None
+        };
         check_parent_identity(&prior,state,reference,successor.is_some())?;
         Ok((work,prior,successor))
     }
@@ -2687,6 +2720,9 @@ impl NativeSession{
                     "retiredPayloadPolicy":if configuration.get("acquisitionRollbackGenerations").is_some(){"explicit-host-retention; signed envelopes and protected baselines preserved"}else{"preserve-all-generations"}});
                 if let Some(capacity)=outcome["result"].get("specialistCapacity"){
                     state["progress"]["specialistCapacity"]=capacity.clone();
+                }
+                if let Some(actual)=outcome["result"].get("actualOptimizerUpdates"){
+                    state["progress"]["actualOptimizerUpdates"]=actual.clone();
                 }
                 state["corpora"]=json!(banks);
                 state["preparedObservationCache"]=prepared_index;

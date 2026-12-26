@@ -69,7 +69,19 @@ def _inputs(spec, profile):
                 native=[1, context + n, spec.context_width])
 
 
-def _product(spec, profile):
+def actual_graph_limits(programs, bank=None):
+    """Structural evidence extent, never simultaneous numerical residency."""
+    nodes=params=tensor=total=0
+    for graph in programs.values():
+        rows=[*graph['inputs'].values(),*graph['parameters'].values(),*graph['nodes']]
+        counts=[math.prod(row['shape']) for row in rows]
+        nodes=max(nodes,len(graph['nodes']));params=max(params,len(graph['parameters']))
+        tensor=max(tensor,max(counts));total=max(total,sum(counts))
+    return dict(maximum_nodes=nodes,maximum_parameters=max(params,len(bank or {})),
+                maximum_tensor_elements=tensor,maximum_total_elements=total)
+
+
+def _product(spec, profile, *, exact_limits=False):
     source = dict(architecture=spec.record(), parameters=_shapes(spec))
     if profile.get('supervision') == 'observed-2d-regions/1':
         source['parameters'] = {k:v for k,v in source['parameters'].items() if not k.startswith(('depth.', 'variance.'))}
@@ -88,8 +100,9 @@ def _product(spec, profile):
             {'tokens': shapes['tokens'], 'native': [1, total, spec.context_width],
              'native_mask': [1, 1, 1, total]}, root='knowledge'),
     }
+    limits=actual_graph_limits(heads,source["parameters"]) if exact_limits else _LIMITS
     for graph in heads.values():
-        validate_graph(graph, **_LIMITS)
+        validate_graph(graph, **limits)
     _require({slot['owned_name'] for g in heads.values() for slot in g['parameters'].values()}
              == set(source['parameters']), 'Unreachable or missing owned perception parameters')
     return source, heads

@@ -34,6 +34,7 @@ class NexusSpatialSpecialistGrowthTest {
                 assertEquals(8,c.getInt("depth"))
                 assertEquals(heads,c.getInt("attentionHeads"))
                 assertFalse(c.getBoolean("causal"))
+                assertTrue(c.getBoolean("optionalSpecialist"))
                 assertEquals(choice.spatial,c.has("spatialKernel"))
                 assertEquals(!choice.spatial,c.optBoolean("deepResidual"))
                 assertEquals(choice.targets.size-1,c.optJSONArray("mirrors")?.length()?:0)

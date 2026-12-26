@@ -8,6 +8,7 @@ use sha2::{Digest as _, Sha256};
 #[path="native_animation_writing.rs"]mod writing;
 #[path="native_animation_seam.rs"]mod seam;
 #[path="native_animation_transport.rs"]mod transport;
+#[path="native_animation_motion_specialist.rs"]mod motion_specialist;
 
 fn positive(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
@@ -386,6 +387,7 @@ impl NativeSession{
             }else{None};
             return camera::window(q,w,h,frames,result,b)
         }
+        let mut motion_alternative=None;
         if q["mode"]=="motion-observe"{
             // Measure actual generated guidance, using the same reciprocal
             // regional observer as K06. It is a creative rig proposal, not
@@ -397,10 +399,64 @@ impl NativeSession{
             let (law,evidence)=crate::owned_animation_corpus::generated_motion_guide(&raw,w,h,count,fps,b)?;
             result["motionGuide"]=json!({"schema":"asterion.e04-generated-motion-guide/1","sourceSha256":hash,"frames":count,
                 "fps":fps,"law":law,"evidence":evidence,"independentMotionCapture":false});
-            b.output(&result)?;return Ok(result);
+            // Older callers and editions retain the exact observation-only
+            // route. Ordinary authored rigs may also use their acquired
+            // spatial-motion specialist against the same actual pixels.
+            if q["instruction"].as_str().is_none_or(|v|v.trim().is_empty())||!m.exports.contains_key(&op("spatial-motion")){
+                b.output(&result)?;return Ok(result);
+            }
+            motion_alternative=motion_specialist::alternative(&result["motionGuide"],w,h,b)?;
+            if motion_alternative.is_none(){b.output(&result)?;return Ok(result);}
         }
-        if !matches!(q["mode"].as_str(),Some("generate"|"localize"|"detail-encode"|"detail-velocity"|"detail-decode")){return Err("E_TYPE: E04 sequence window operation".into())}
-        let call=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+        if !matches!(q["mode"].as_str(),Some("generate"|"localize"|"detail-encode"|"detail-velocity"|"detail-decode"|"motion-observe")){return Err("E_TYPE: E04 sequence window operation".into())}
+        // Each acquired operation sees only its own optional residual
+        // bank identities. No unrelated E03/E04 specialist is loaded.
+        // An absent explicit selection preserves all applicable learned
+        // weights; an exact subset (including empty) routes the real graph.
+        let route_cache=std::cell::RefCell::new(std::collections::BTreeMap::<String,Vec<String>>::new());
+        let requested=q.get("activeSpecialists").map(|v|->Result<std::collections::BTreeSet<String>>{
+            let rows=v.as_array().ok_or("E_TYPE: E04 selected specialist roster")?;
+            let mut set=std::collections::BTreeSet::new();
+            for row in rows{
+                let id=row.as_str().ok_or("E_TYPE: native specialist identity")?;
+                if !set.insert(id.to_owned()){return Err("E_CONFLICT: repeated E04 specialist".into());}
+            }Ok(set)
+        }).transpose()?;
+        if let Some(set)=&requested{
+            let mut signed=std::collections::BTreeSet::new();
+            for key in ["context","flow","flow-source","decode","clip-encoder","source-encode","native-construction","spatial-motion","spatial-scene","artwork-source","artwork-correspondence","edit-localization"]{
+                if !m.exports.contains_key(&op(key)){continue;}
+                let program=self.animation_head(&op(key),b)?;
+                let graph=if key=="context"{&program["encoder"]}else if matches!(key,"flow"|"flow-source"){&program["field"]}else{&program};
+                for node in graph["nodes"].as_array().ok_or("E_MODEL: actual specialist graph")?{
+                    if let Some(value)=node["attrs"].get("optionalSpecialist"){
+                        signed.insert(value.as_str().ok_or("E_TYPE: actual specialist identity")?.to_owned());
+                    }
+                }
+            }
+            if !set.is_subset(&signed){return Err("E_SCOPE: unsigned E04 specialist route".into());}
+            result["specialistRoute"]=json!({"selected":set,"competenceVerified":false});
+        }
+        let call=|key:&str,mut inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+            let cached=route_cache.borrow().get(key).cloned();
+            let declared=if let Some(row)=cached{row}else{
+                let program=self.animation_head(&op(key),b)?;
+                let graph=if key=="context"{&program["encoder"]}else if matches!(key,"flow"|"flow-source"){&program["field"]}else{&program};
+                let mut ids=std::collections::BTreeSet::new();
+                for node in graph["nodes"].as_array().ok_or("E_MODEL: actual animation specialist graph")?{
+                    if let Some(value)=node["attrs"].get("optionalSpecialist"){
+                        ids.insert(value.as_str().ok_or("E_TYPE: actual animation specialist identity")?.to_owned());
+                    }
+                }
+                let row=ids.into_iter().collect::<Vec<_>>();
+                route_cache.borrow_mut().insert(key.to_owned(),row.clone());row
+            };
+            if !declared.is_empty(){
+                let active=declared.iter().filter(|id|requested.as_ref().is_none_or(|set|set.contains(*id))).cloned().collect::<Vec<_>>();
+                if key=="context"{inputs["controls"]["activeSpecialists"]=json!(active);}
+                else if inputs["tensors"].is_object(){inputs["controls"]["activeSpecialists"]=json!(active);}
+                else{inputs=json!({"tensors":inputs,"controls":{"activeSpecialists":active}});}
+            }
             let mut reply=self.invoke_metered(&json!({"operation":op(key),"inputs":inputs}),b,cancel.clone())?;
             if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){
                 return Err("E_STALE: Animation producer changed".into())
@@ -470,9 +526,9 @@ impl NativeSession{
         let mut construction_pages=Vec::<Value>::new();
         let mut _context_copy=None;
         if let Some(construction)=q.get("animationConstruction"){
-            if !matches!(q["mode"].as_str(),Some("generate"|"detail-velocity"))||q.get("writing").is_some(){return Err("E_SCOPE: native ordinary Animation scene construction".into());}
+            if !matches!(q["mode"].as_str(),Some("generate"|"detail-velocity"|"motion-observe"))||q.get("writing").is_some(){return Err("E_SCOPE: native ordinary Animation scene construction".into());}
             let construction_digest=operative::digest("animation-native-construction",construction)?;
-            let context_key=operative::digest_metered("asterion.animation-native-context/1",&json!({"source":self.source.revision(),"prompt":prompt,"construction":construction_digest}),&mut |n|b.charge(n,0))?;
+            let context_key=operative::digest_metered("asterion.animation-native-context/1",&json!({"source":self.source.revision(),"prompt":prompt,"construction":construction_digest,"specialistRoute":requested}),&mut |n|b.charge(n,0))?;
             let cached={let held=self.artwork_context_cache.borrow();if let Some(row)=held.as_ref().filter(|v|v.key==context_key){
                 _context_copy=Some(self.reserve_external(row.bytes)?);Some((row.primary.clone(),row.pages.clone()))
             }else{None}};
@@ -518,6 +574,18 @@ impl NativeSession{
             }
             text["context"]=first["native"].take();text["mask"]=first["native_mask"].take();
             }
+        }
+        if q["mode"]=="motion-observe"{
+            let head=self.animation_head(&op("spatial-motion"),b)?;
+            let lex=self.animation_head(&op("context"),b)?["tokenizer"].clone();
+            let reconciliation=motion_specialist::reconcile(&mut result["motionGuide"],motion_alternative.ok_or("E_INTEGRITY: missing observed motion alternative")?,&head,&lex,&text,&construction_pages,&call,b);
+            if let Err(error)=reconciliation{
+                b.check()?;
+                let reason=error.to_string();
+                if !reason.contains("E_RESOURCE")&&!reason.contains("E_LIMIT"){return Err(error);}
+                result["motionGuide"]["evidence"]["learnedMotionReconciliation"]=json!({"state":"retained-exact-observation-resource-bound","inventedObservations":false});
+            }
+            b.output(&result)?;return Ok(result);
         }
         if q["mode"]=="detail-velocity"{
             let time=finite(&q["time"])? as f32;if !(0.0..=1.0).contains(&time){return Err("E_RANGE: shared temporal integration time".into());}

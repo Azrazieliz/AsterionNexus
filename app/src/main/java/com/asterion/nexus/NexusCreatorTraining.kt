@@ -1347,7 +1347,12 @@ internal object NexusCreatorTraining {
                     if(signedRequest!=null)signedRequest.json().getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
                         .optJSONObject("visualInitialization")?.let{e08Source.put("visualInitialization",it)}
                     else if(recovered==null&&NexusIntegratedExecutables.acquisition(c,"E08")==null)
-                        NexusE08VisualTraining.head(c)?.let{e08Source.put("visualInitialization",it)}
+                        NexusE08VisualTraining.head(c)?.let{
+                            require(NexusE08VisualTraining.headTier(c)==e08Source.optString("recognitionCapacityTier","historic")){
+                                "The retained visual foundation belongs to a different source tier. Keep its exact paired recognition architecture."
+                            }
+                            e08Source.put("visualInitialization",it)
+                        }
                 }
             }
             val corrective=(intake as? NexusLocalCreatorGenesis)?.correctiveFocus()
@@ -1381,8 +1386,10 @@ internal object NexusCreatorTraining {
                 null
             }else NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal,creatorStart,creator,backgroundCampaign,
                 intake as? NexusLocalCreatorGenesis)
-            if(creatorStart==null)NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
-            else require(campaign!=null&&campaign.length()==0&&focus==null)
+            if(creatorStart==null){
+                NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
+                if(route.profile=="E08")NexusE08CapacityTiers.bindWork(reviewed,storedSelection!=null||recovered!=null||campaign!=null)
+            }else require(campaign!=null&&campaign.length()==0&&focus==null)
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)
             progress(NexusPhoneBudget.estimate(reviewed))
             val expected = NexusFullAcquisition.manifest(reviewed,signal::throwIfCanceled)
