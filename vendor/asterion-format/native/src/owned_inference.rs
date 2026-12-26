@@ -182,27 +182,32 @@ fn attention(q:&Tensor,k:&Tensor,v:&Tensor,mask:Option<&Tensor>,attrs:&Value,bud
             end=mask.values.iter().rposition(|v|*v!=0.0).map_or(0,|i|i+1);
         }
     }
-    let scratch=u64::try_from(end)?.checked_mul(8).ok_or("E_LIMIT: attention scratch")?;budget.reserve(scratch)?;
+    let scratch=u64::try_from(end)?.checked_add(u64::try_from(width)?).and_then(|n|n.checked_mul(8)).ok_or("E_LIMIT: attention scratch")?;budget.reserve(scratch)?;
     let outcome=(||{
-        let mut workspace=vec![f64::NEG_INFINITY;end];
+        let mut workspace=vec![f64::NEG_INFINITY;end];let mut accum=vec![0.0f64;width];
+        let shared_mask=mask.filter(|m|m.shape==[1,1,1,m.values.len()]);
         let length=libm::sqrt(width as f64);
         for batch in 0..b{for head in 0..heads{for row in 0..n{
             let columns=if causal{end.min(row+1)}else{end};
             budget.charge(u64::try_from(columns.max(1))?.checked_mul(width as u64).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: attention work")?,c)?;
             let logits=&mut workspace[..columns];logits.fill(f64::NEG_INFINITY);
+            let qstart=(batch*n+row)*d+head*width;let kstart=batch*m*d+head*width;
+            let query=&q.values[qstart..qstart+width];
             for col in 0..columns{
-                if let Some(mask)=mask{
-                    let coord=[batch,head,row,col];
-                    if mask.values[broadcast_index(&coord,&mask.shape)]==0.0{continue;}
-                }
-                let mut dot=0.0;for i in 0..width{dot+=q.values[(batch*n+row)*d+head*width+i]as f64*k.values[(batch*m+col)*d+head*width+i]as f64;}
+                if shared_mask.is_some_and(|mask|mask.values[col]==0.0)||shared_mask.is_none()&&mask.is_some_and(|mask|mask.values[broadcast_index(&[batch,head,row,col],&mask.shape)]==0.0){continue;}
+                let key=kstart+col*d;
+                let mut dot=0.0;for(&a,&z)in query.iter().zip(&k.values[key..key+width]){dot+=a as f64*z as f64;}
                 logits[col]=dot/length;
             }
             let maximum=logits.iter().copied().fold(f64::NEG_INFINITY,f64::max);
             if maximum==f64::NEG_INFINITY{continue;}
             let sum=logits.iter_mut().map(|x|{*x=libm::exp(*x-maximum);*x}).sum::<f64>();
-            for i in 0..width{let mut value=0.0;for col in 0..columns{value+=logits[col]/sum*v.values[(batch*m+col)*d+head*width+i]as f64;}
-                output[(batch*n+row)*d+head*width+i]=value as f32;}
+            // Compute each probability once; each destination retains the
+            // original column-by-column f64 reduction order and cast.
+            accum.fill(0.0);
+            for col in 0..columns{let probability=logits[col]/sum;let key=kstart+col*d;
+                for(dst,&value)in accum.iter_mut().zip(&v.values[key..key+width]){*dst+=probability*value as f64;}}
+            for(dst,&value)in output[qstart..qstart+width].iter_mut().zip(&accum){*dst=value as f32;}
         }}}
         Tensor::new(q.shape.clone(),output)
     })();budget.release(scratch);outcome

@@ -50,8 +50,21 @@ class NexusExecutableLearningActivity : ComponentActivity() {
             ?: run { finish(); return }
         val directTraining=intent.getBooleanExtra(DIRECT_TRAINING,false)
         if(directTraining&&!NexusExecutableTraining.supports(profile)){finish();return}
-        if(directTraining&&profile=="E07"){
-            setContent{NexusSkin{NexusWritingTrainAction(this@NexusExecutableLearningActivity,intent.getStringExtra(TERABOX_ACCOUNT).orEmpty()){finish()}}}
+        if(directTraining&&profile !in setOf("E01","E02")){
+            val account=intent.getStringExtra(TERABOX_ACCOUNT).orEmpty()
+            val project=intent.getStringExtra("project").orEmpty()
+            // Every ordinary first-use Train entry reaches the corresponding
+            // production learning workflow, never the older fixed component
+            // lesson/16-update research intake. Retained study history remains.
+            setContent{NexusSkin{
+                when(profile){
+                    "E03","E06","E09"->NexusSelfTrainingAction(this@NexusExecutableLearningActivity,profile,account){finish()}
+                    "E04"->NexusAnimationTrainAction(this@NexusExecutableLearningActivity,account){finish()}
+                    "E05"->NexusSoundTrainAction(this@NexusExecutableLearningActivity,account){finish()}
+                    "E07"->NexusWritingTrainAction(this@NexusExecutableLearningActivity,account){finish()}
+                    "E08"->NexusE08TrainAction(this@NexusExecutableLearningActivity,project){finish()}
+                }
+            }}
             return
         }
         val writing = if (profile == "E07") androidx.lifecycle.ViewModelProvider(this)[NexusWritingDraft::class.java] else null
@@ -137,10 +150,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
                                     verticalArrangement=Arrangement.spacedBy(8.dp)){
                                     when(profile){
-                                        "E01","E02"->if(artworkComponentStudy){
-                                            Text("Small, explicitly selected research lesson. It does not establish a production Artwork generator.",style=MaterialTheme.typography.bodySmall)
-                                            NexusVisualIntakeUi(profile,protect,::completed,showAdvancedLesson=false)
-                                        }else{
+                                        "E01","E02"->{
                                             val summary by produceState<String?>(null){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.populationSummary(applicationContext,profile)}}
                                             summary?.let{Text(it)}
                                             Text("Nexus initializes and trains this executable directly from the selected Library. Learning continues in the background while enabled.")
@@ -217,7 +227,9 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         }
                         if(completion>0)next()
                         when (profile) {
-                            "E01", "E02" -> NexusVisualIntakeUi(profile, protect, ::completed)
+                            "E01", "E02" -> Button(onClick={
+                                startActivity(training(this@NexusExecutableLearningActivity,profile,project,cloudAccount))
+                            }){Text("Train from selected Library originals")}
                             "E03", "E04" -> NexusSpatialIntakeUi(profile, protect, ::completed)
                             "E05" -> NexusSoundIntakeUi(protect, ::completed, integrated = true)
                             "E06" -> NexusVoiceIntakeUi(protect, ::completed, integrated = true)

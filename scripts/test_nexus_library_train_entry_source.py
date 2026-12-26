@@ -37,17 +37,15 @@ assert resume.index("NexusLibraryNativeTraining.requireCurrent(") < resume.index
 
 presentation = (src / "NexusLibraryLearningUi.kt").read_text()
 chooser = presentation.split('internal fun NexusLibraryTrainChoice(', 1)[1].split('internal fun NexusLibraryLearningEntry(', 1)[0]
-assert 'NexusLibraryLearningPresentation.supports(option.code, null)' in chooser
-launch_review = chooser.split('fun open(option:', 1)[1].split('LaunchedEffect(host)', 1)[0]
-assert 'closed || host.isFinishing || host.isDestroyed' in launch_review
-assert '!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)' in launch_review
-assert launch_review.index('closed = true') < launch_review.index(
-    'startActivity(NexusExecutableLearningActivity.libraryStudy(host, option.code))'
-)
-assert 'DisposableEffect(host, lifecycle) { onDispose { closed = true } }' in chooser
-assert 'onDismissRequest = ::close' in chooser and 'enabled = !closed' in chooser
-assert 'closed = false' in launch_review and 'startFailed = true' in launch_review
-assert 'Cloud-only originals aren’t supported' in chooser
+# Current owner requirement: ordinary Library Train must not stop at a
+# fixed sixteen-original component study. It dispatches the real profile route.
+assert 'NexusIntegratedExecutables.profiles.sorted().filter(NexusExecutableTraining::supports)' in chooser
+assert 'NexusExecutableTrainingChoice(host,profile,onClose=::close)' in chooser
+assert 'NexusExecutableLearningActivity.libraryStudy' not in chooser
+assert 'lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)' in chooser
+assert 'selected==null' in chooser
+assert 'DisposableEffect(host,lifecycle){onDispose{closed=true}}' in chooser
+assert 'enabled=!closed' in chooser
 assert all(effect not in chooser for effect in ('advance(', 'approve(', 'review(', 'resolveOriginal('))
 
 activity = (src / "NexusExecutableLearningActivity.kt").read_text()
@@ -154,18 +152,20 @@ print("A blocked retained run and exact account-only catalogue recovery are inde
 # A scoped entry launches only the real role form or the already selected
 # account; neither opening alone nor a generator Knowledge grant starts learning.
 direct_train = (src / "NexusExecutableTraining.kt").read_text()
-assert '"E07"->true' in direct_train and '"E08"->NexusFullAcquisition.route(profile)!=null' in direct_train
-assert '"E09"->' not in direct_train
+assert '"E07","E09"->true' in direct_train
+assert 'NexusFullAcquisition.route(profile)!=null' in direct_train
 assert 'NexusLibraryNativeTrainingChoice(host,account,profile,onClose)' in direct_train
 assert 'NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()},account)' in direct_train
-assert 'NexusGeometryTrainAction(host,account,onClose)' in direct_train
-assert direct_train.index('NexusGeometryTrainAction(host,account,onClose)') < direct_train.index('NexusLibraryNativeTrainingChoice(host,account,profile,onClose)')
-direct_form = activity.split('if(directTraining){',1)[1].split('else if (libraryStudy)',1)[0]
-for form in ('NexusVisualIntakeUi','NexusSpatialIntakeUi','NexusSoundIntakeUi','NexusVoiceIntakeUi',
-             'NexusFirstWritingPage','NexusRecognitionIntakeUi'):
-    assert form in direct_form
-assert not any(x in direct_form for x in ('Advanced options', 'NexusCreatorIntakeUi(', 'runFull(', 'dispatch('))
-assert 'showAdvanced=false' in direct_form and 'showAdvancedLesson=false' in direct_form
+assert 'NexusSelfTrainingAction(host,profile,account,onClose)' in direct_train
+assert 'NexusE08TrainAction(host,project,onClose)' in direct_train
+# The direct activity now delegates all former small component intake
+# profiles to their ordinary trainer, including the independent laboratories.
+route=activity.split('if(directTraining&&profile !in setOf("E01","E02")){',1)[1].split('val writing',1)[0]
+for form in ('NexusSelfTrainingAction','NexusAnimationTrainAction','NexusSoundTrainAction','NexusWritingTrainAction','NexusE08TrainAction'):
+    assert form in route
+image_form=activity.split('if(directTraining){',1)[1].split('else if (libraryStudy)',1)[0]
+assert 'NexusVisualIntakeUi' not in image_form
+assert 'NexusArtworkLearning.populationSummary' in image_form
 assert 'Nothing was started.' in cloud and 'No approved TeraBox training scope for' in cloud
 assert available.index('matches(profile,row.optString("targetDerivative"))') < available.index('startedRun(row')
 assert available.index('matches(profile,row.optString("targetDerivative"))') < available.index('validate(c,row')

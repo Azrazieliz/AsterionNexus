@@ -26,50 +26,49 @@ internal object NexusE08VisualSamples {
                 .put("values",JSONArray(pixels.map{it.toInt() and 255}))))
     }
     private fun hash(raw:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
-    internal fun rectangles(w:Int,h:Int,sha:String):List<List<Int>>{
-        require(w>0&&h>0&&p.sha.matches(sha))
-        val full=listOf(0,0,w,h)
-        val tiles=(0..3).map{i->
-            val l=if(i%2==0)0 else w/2;val t=if(i/2==0)0 else h/2
-            val r=if(i%2==0)maxOf(1,w/2) else w;val b=if(i/2==0)maxOf(1,h/2) else h
-            listOf(l,t,r-l,b-t)
+    internal fun rectangles(w:Int,h:Int,sha:String)=NexusE08VisualApertures.rectangles(w,h,sha).map{it.values()}
+
+    internal fun aperture(file:File,w:Int,h:Int,r:NexusE08VisualApertures.Rect):ByteArray{
+        val region=NexusE08VisualApertures.decode(w,h,r)
+        val local=ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,info,_->
+            if(info.size.width!=w||info.size.height!=h||info.isAnimated)throw Unsupported()
+            decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            decoder.setTargetSize(region.width,region.height)
+            decoder.setCrop(android.graphics.Rect(region.left,region.top,region.right,region.bottom))
         }
-        // Three deterministic detail apertures and global composition;
-        // every original selects a rotated subset rather than always center.
-        return (listOf(full)+(0 until 3).map{tiles[(sha.take(2).toInt(16)+it)%4]}).distinct()
+        try{
+            require(local.width==region.right-region.left&&local.height==region.bottom-region.top)
+            val small=Bitmap.createScaledBitmap(local,64,64,true)
+            try{
+                val packed=IntArray(4096);small.getPixels(packed,0,64,0,0,64,64)
+                val sampled=ByteArray(3*4096)
+                for(c in 0..2)for(i in packed.indices)sampled[c*4096+i]=(packed[i] ushr (16-8*c)).toByte()
+                return sampled
+            }finally{if(small!==local)small.recycle()}
+        }finally{local.recycle()}
     }
+
     fun capture(file:File,sha:String,bytes:Long,signal:CancellationSignal,current:()->Unit):List<Window>{
         current();require(NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
         var width=0;var height=0
-        val preview=try{ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,info,_->
-            if(info.isAnimated||info.mimeType !in setOf("image/png","image/jpeg","image/webp"))throw Unsupported()
-            width=info.size.width;height=info.size.height
-            if(width<=0||height<=0)throw Unsupported()
-            decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
-            // The global/detail crops are explicitly derived representations;
-            // original data remains independently verified and unmodified.
-            decoder.setTargetSize(256,256)
-        }}catch(e:ImageDecoder.DecodeException){throw Unsupported()}
         try{
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,info,_->
+                if(info.isAnimated||info.mimeType !in setOf("image/png","image/jpeg","image/webp"))throw Unsupported()
+                width=info.size.width;height=info.size.height
+                if(width<=0||height<=0)throw Unsupported()
+                decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetSize(1,1)
+            }.recycle()
             val result=ArrayList<Window>()
-            for(rect in rectangles(width,height,sha)){
-                current()
-                val x=(rect[0].toLong()*256/width).toInt().coerceIn(0,255)
-                val y=(rect[1].toLong()*256/height).toInt().coerceIn(0,255)
-                val right=((rect[0].toLong()+rect[2])*256/width).toInt().coerceIn(x+1,256)
-                val bottom=((rect[1].toLong()+rect[3])*256/height).toInt().coerceIn(y+1,256)
-                val local=Bitmap.createBitmap(preview,x,y,right-x,bottom-y)
-                val small=Bitmap.createScaledBitmap(local,64,64,true)
-                try{
-                    val packed=IntArray(4096);small.getPixels(packed,0,64,0,0,64,64)
-                    val sampled=ByteArray(3*4096)
-                    for(c in 0..2)for(i in packed.indices)sampled[c*4096+i]=(packed[i] ushr (16-8*c)).toByte()
-                    for(phase in 0..3)result.add(Window(rect,width,height,phase,sampled))
-                }finally{if(small!==local&&small!==preview)small.recycle();if(local!==preview)local.recycle()}
+            for(rect in NexusE08VisualApertures.rectangles(width,height,sha)){
+                current();signal.throwIfCanceled()
+                val sampled=aperture(file,width,height,rect)
+                for(phase in 0..3)result.add(Window(rect.values(),width,height,phase,sampled))
             }
-            current();return result
-        }finally{preview.recycle()}
+            current();require(NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
+            return result
+        }catch(e:ImageDecoder.DecodeException){throw Unsupported()}
     }
     fun request(asset:ByteArray,id:String,binding:String,sha:String,windows:List<Window>,maximum:Long,parent:JSONObject?):JSONObject{
         require(hash(asset)==ASSET_SHA&&windows.isNotEmpty()&&windows.size<=16)

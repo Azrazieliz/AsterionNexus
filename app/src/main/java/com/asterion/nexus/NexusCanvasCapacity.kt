@@ -29,18 +29,9 @@ internal object NexusCanvasCapacity {
     /** Only private application paths participate. A SAF/remote original
      * remains a copied evidence lease and cannot reduce this estimate. */
     fun samePrivateVolume(c:Context):Boolean=NexusPhoneBudget.samePrivateVolume(c)
-    fun pixels(w:Int,h:Int):Long {
-        require(w>=16&&h>=16&&w.toLong()*h<=Int.MAX_VALUE/4){"The RGBA canvas needs at least 16 pixels per side and a signed 32-bit channel count"}
-        return w.toLong()*h
-    }
-    fun encoded(w:Int,h:Int):Long {
-        val raw=pixels(w,h)*4+h
-        return raw+raw/32+65536
-    }
-    fun intervals(n:Int,tile:Int):Int{
-        val stride=tile*3/4
-        return if(n<=tile)0 else (n-tile+stride-1)/stride
-    }
+    fun pixels(w:Int,h:Int):Long=NexusFrameExtent.pixels(w,h)
+    fun encoded(w:Int,h:Int):Long=NexusFrameExtent.encoded(w,h)
+    fun intervals(n:Int,tile:Int):Int=NexusFrameExtent.intervals(n,tile)
     data class Plan(val grid:Grid,val width:Int,val height:Int,val edit:Boolean,val artwork:NexusArtworkPlan?=null){
         val area=pixels(width,height)
         val output=encoded(width,height)
@@ -53,12 +44,12 @@ internal object NexusCanvasCapacity {
             require(artwork==null||!edit)
             var count=if(edit)0L else artwork?.candidates?.toLong()?:3L
             while(true){
-                count+=(intervals(w,grid.w)+1L)*(intervals(h,grid.h)+1L)
+                count=Math.addExact(count,Math.multiplyExact(intervals(w,grid.w)+1L,intervals(h,grid.h)+1L))
                 if(edit||(w<=grid.w*2&&h<=grid.h*2))break
-                w=(w+1)/2;h=(h+1)/2
+                w=w/2+w%2;h=h/2+h%2
             }
             if(artwork!=null){
-                val full=(intervals(width,grid.w)+1L)*(intervals(height,grid.h)+1L)
+                val full=Math.multiplyExact(intervals(width,grid.w)+1L,intervals(height,grid.h)+1L)
                 count=Math.addExact(count,Math.multiplyExact(full,4L*artwork.candidates+1L+if(artwork.textureCodecAlternative)1L else 0L))
             }
             if(artwork?.sharedFoundationLattice==true&&artwork.candidates>1)count=Math.addExact(count,4L)
@@ -66,7 +57,9 @@ internal object NexusCanvasCapacity {
             val journal=Math.multiplyExact(count,grid.w*grid.h*4L+NexusCanvasWindowJournal.OVERHEAD)
             // Two alternating rasters, possible repair, base, temporary PNG
             // and retained copy, plus metadata and the initial layout tiles.
-            peak=Math.addExact(journal,(if(artwork==null)16L else if(artwork.textureCodecAlternative)28L else 24L)*area+(if(artwork==null)2L else 3L)*output+(12L shl 20))
+            val rasters=Math.multiplyExact(if(artwork==null)16L else if(artwork.textureCodecAlternative)28L else 24L,area)
+            val encodedCopies=Math.multiplyExact(if(artwork==null)2L else 3L,output)
+            peak=Math.addExact(journal,Math.addExact(Math.addExact(rasters,encodedCopies),12L shl 20))
         }
         fun peakFor(singleCopy:Boolean):Long=if(singleCopy)peak-output else peak
         fun admit(dir:File,additional:Long,singleCopy:Boolean=false){

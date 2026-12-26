@@ -123,8 +123,7 @@ internal object NexusArtworkLibraryPreferenceCollector {
             val dimensions=BitmapFactory.Options().apply{inJustDecodeBounds=true;inScaled=false}
             BitmapFactory.decodeFile(file.path,dimensions)
             val (w,h)=(dimensions.outWidth to dimensions.outHeight)
-            if(w<16||h<16||w.toLong()*h>Int.MAX_VALUE/4)return null
-            val bytes=NexusCanvasCapacity.pixels(w,h)*4
+            val bytes=runCatching{Math.multiplyExact(NexusCanvasCapacity.pixels(w,h),4L)}.getOrNull()?:return null
             if(bytes>NexusPhoneBudget.spendable(directory))return null
             try{NexusProgressiveCanvas.decodeArtworkOriginal(file,raw,w,h,signal)}
             catch(cancel:android.os.OperationCanceledException){throw cancel}

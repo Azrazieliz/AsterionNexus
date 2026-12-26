@@ -742,6 +742,13 @@ internal class NexusNativeSurface(
                 setOnClickListener{chooseOperativeMethodology(surface,receiver,"K05")}
             })
         }
+        if(integratedExecutable&&privateReview?.profile=="E06"){
+            val receiver=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Use an Artist voice";isAllCaps=false
+                setOnClickListener{chooseArtistVoice(surface,receiver)}
+            })
+        }
         if(integratedExecutable&&privateReview?.profile=="E04"){
             val receiver=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{
@@ -998,6 +1005,47 @@ internal class NexusNativeSurface(
                     }
                     builder.show()
                 },onFailure={status.text=it.message?:"Methodology library could not be read"})
+            }
+        }
+    }
+
+    /** Reuse the exact native Artist vocal route from the shared Voice
+     * workspace. A K05 voice must not be passed through a K01 Character
+     * envelope or reduced to the E05 spectral contrast metadata. */
+    private fun chooseArtistVoice(surface:PackageView,producer:NexusPrivateReviewSource.Binding){
+        if(busy||disposed.get()||view!==surface)return
+        selectionSignal?.cancel()
+        val cancellation=CancellationSignal().also{selectionSignal=it}
+        val project=productionProject.orEmpty()
+        io.execute{
+            val choices=runCatching{NexusKnowledgeFiles.entries(applicationContext,cancellation).filter{NexusVoiceArtists.accepts(it,project)}}
+            runOnUiThread{
+                if(disposed.get()||view!==surface||cancellation.isCanceled)return@runOnUiThread
+                choices.fold(onSuccess={rows->
+                    val builder=AlertDialog.Builder(activity).setTitle("Artist voice · native Voice workspace").setNegativeButton("Cancel",null)
+                    if(rows.isEmpty())builder.setMessage("No retained Artist with an owned vocal operation is available.")
+                    else builder.setItems(rows.map(NexusVisualKnowledge::label).toTypedArray()){_,index->
+                        val selected=rows[index]
+                        selectionSignal?.cancel()
+                        val access=CancellationSignal().also{selectionSignal=it}
+                        status.text="Reopening the selected Artist voice and Voice edition…"
+                        io.execute{
+                            val exact=runCatching{
+                                val artist=NexusVoiceArtists.exact(applicationContext,selected,project,access)
+                                require(NexusVoiceArtists.compatible(applicationContext,producer,access)){"This Voice edition does not declare the actual Artist vocal cooperation role."}
+                                Intent(activity,NexusNativeAsterionActivity::class.java)
+                                    .setData(NexusPrivateReviewSource.uri(applicationContext,producer))
+                                    .putExtra(NexusVoiceArtists.EXTRA,NexusPrivateReviewSource.uri(applicationContext,artist).toString())
+                                    .putExtra("project",project).putExtra("title","Voice · "+selected.optString("title"))
+                            }
+                            runOnUiThread launch@{
+                                if(disposed.get()||view!==surface||access.isCanceled)return@launch
+                                exact.fold(onSuccess={activity.startActivity(it)},onFailure={status.text=it.message?:"Artist voice could not be reopened"})
+                            }
+                        }
+                    }
+                    builder.show()
+                },onFailure={status.text=it.message?:"Artist Knowledge could not be read"})
             }
         }
     }

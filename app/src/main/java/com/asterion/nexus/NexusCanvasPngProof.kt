@@ -22,9 +22,9 @@ internal object NexusCanvasPngProof {
     private val p=NexusCorpusProtocol
     private val signature=byteArrayOf(137.toByte(),80,78,71,13,10,26,10)
     private class Pixels(w:Int,h:Int,val capture:((ByteArray,Int,Int)->Unit)?){
-        private val line=w*4+1
+        private val line=NexusFrameExtent.scanlineBytes(w)
         private var at=0
-        private var left=line.toLong()*h
+        private var left=Math.multiplyExact(line.toLong(),h.toLong())
         private val sha=MessageDigest.getInstance("SHA-256")
         fun take(source:ByteArray,count:Int){
             require(count<=left){"Too many decoded PNG scanlines"}
@@ -74,7 +74,7 @@ internal object NexusCanvasPngProof {
         decode(input,width,height,null,check)
 
     fun decode(input:DataInputStream,width:Int,height:Int,capture:((ByteArray,Int,Int)->Unit)?,check:()->Unit):String{
-        require(width>0&&height>0&&width.toLong()*height<=Int.MAX_VALUE/4)
+        NexusCanvasCapacity.pixels(width,height)
         val pixels=Pixels(width,height,capture)
         val source=ByteArray(BLOCK);val dest=ByteArray(BLOCK)
         val type=ByteArray(4)

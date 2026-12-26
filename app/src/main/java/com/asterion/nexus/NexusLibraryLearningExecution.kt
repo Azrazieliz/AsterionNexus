@@ -25,7 +25,6 @@ internal object NexusLibraryLearningExecution {
     private val p = NexusCorpusProtocol
     private const val VERSION = "nexus-library-native-component/1"
     private const val SIDE = NexusVisualStill.LIBRARY_COMPONENT_SIDE
-    private const val MAX_IMAGE_PIXELS = 128_000_000L
 
     private class ImageProblem(val explanation: String) : IllegalArgumentException(explanation)
     internal class UnreadableOriginal(val locationId:Long,message:String): IllegalStateException(message)
@@ -274,7 +273,7 @@ internal object NexusLibraryLearningExecution {
     /** Bounded native-resolution windows distributed in original coordinates.
      * Each window is direct observed detail, not a crop chosen for the user or a dense full-image model. */
     internal fun tiles(width: Int, height: Int, count: Int): List<List<Int>> {
-        require(width >= SIDE && height >= SIDE && width.toLong() * height <= MAX_IMAGE_PIXELS &&
+        require(width >= SIDE && height >= SIDE &&
             count in 1..NexusCreatorCurriculum.STEPS)
         val columns = ceil(sqrt(count.toDouble() * width / height)).toInt().coerceIn(1, count)
         val rows = (count + columns - 1) / columns
@@ -304,8 +303,6 @@ internal object NexusLibraryLearningExecution {
         return try {
             if (decoder.width < SIDE || decoder.height < SIDE)
                 throw ImageProblem("is smaller than the ${SIDE}×${SIDE} original-pixel window")
-            if (decoder.width.toLong() * decoder.height > MAX_IMAGE_PIXELS)
-                throw ImageProblem("exceeds the supported image dimensions")
             tiles(decoder.width, decoder.height, count).map { (left, top, right, bottom) ->
                 signal.throwIfCanceled()
                 val bitmap = decode {

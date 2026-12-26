@@ -107,7 +107,7 @@ internal object NexusVisualStill {
                     val fields = ByteBuffer.wrap(scratch)
                     val width = fields.int
                     val height = fields.int
-                    if (width < minimumSide || height < minimumSide || width.toLong() * height > Int.MAX_VALUE / 4)
+                    if (width < minimumSide || height < minimumSide)
                         throw Problem(pngExtentMessage(minimumSide))
                     depth = fields.get().toInt()
                     color = fields.get().toInt()

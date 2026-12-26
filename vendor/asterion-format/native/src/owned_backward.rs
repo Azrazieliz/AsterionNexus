@@ -189,10 +189,11 @@ pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],at
                     probability.fill(f64::NEG_INFINITY);dp.fill(0.0);
                     let qstart=(batch*queries+row)*width+head*d;
                     let kstart=batch*keys*width+head*d;
+                    let shared=mask.filter(|v|v.shape==[1,1,1,keys]);let query=&q.values[qstart..qstart+d];
                     for column in 0..columns{
-                        if mask.is_some_and(|mask|mask.values[broadcast_index(&[batch,head,row,column],&mask.shape)]==0.0){continue;}
+                        if shared.is_some_and(|v|v.values[column]==0.0)||shared.is_none()&&mask.is_some_and(|mask|mask.values[broadcast_index(&[batch,head,row,column],&mask.shape)]==0.0){continue;}
                         let key=kstart+column*width;
-                        let mut dot=0.0;for i in 0..d{dot+=q.values[qstart+i]as f64*k.values[key+i]as f64;}
+                        let mut dot=0.0;for(&a,&z)in query.iter().zip(&k.values[key..key+d]){dot+=a as f64*z as f64;}
                         probability[column]=dot*scale;
                     }
                     let maximum=probability.iter().copied().fold(f64::NEG_INFINITY,f64::max);if maximum==f64::NEG_INFINITY{continue;}

@@ -289,8 +289,11 @@ impl NativeSession{
             let transport=q["maximumWireBytes"].as_u64().unwrap_or(b.limits.output_bytes).min(b.limits.output_bytes);
             let target=q.get("artworkTarget").map(|v|->Result<(u64,u64)>{
                 let dims=v.as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: Artwork frame selection")?;
-                let (w,h)=(axis(&dims[0],i32::MAX as usize/4)? as u64,axis(&dims[1],i32::MAX as usize/4)? as u64);
-                if w.checked_mul(h).is_none_or(|v|v>i32::MAX as u64/4){return Err("E_LIMIT: Artwork frame extent".into())}
+                let (w,h)=(axis(&dims[0],(i32::MAX as usize-1)/4)? as u64,axis(&dims[1],i32::MAX as usize)? as u64);
+                // Global frame coordinates do not allocate a whole-image
+                // tensor. Native tiles and the host's measured storage and
+                // scanline grants bound the actual work instead.
+                if w.checked_mul(h).and_then(|v|v.checked_mul(4)).is_none_or(|v|v>i64::MAX as u64){return Err("E_LIMIT: Artwork frame byte address".into())}
                 Ok((w,h))
             }).transpose()?;
             if target.is_some()&&q["mode"]!="inspect"{return Err("E_SCOPE: Artwork target only selects a native head".into())}
@@ -461,9 +464,8 @@ impl NativeSession{
                 frame["window"]!=json!([w,h])||frame["revision"]!=self.source.revision(){
                 return Err("E_SCOPE: progressive frame requires exact tile and producer".into())
             }
-            let limit=i32::MAX as usize/4;
-            let (fw,fh)=(axis(&frame["width"],limit)?,axis(&frame["height"],limit)?);
-            if fw.checked_mul(fh).is_none_or(|v|v>limit){return Err("E_LIMIT: decoded RGBA address extent".into())}
+            let (fw,fh)=(axis(&frame["width"],(i32::MAX as usize-1)/4)?,axis(&frame["height"],i32::MAX as usize)?);
+            if (fw as u64).checked_mul(fh as u64).and_then(|n|n.checked_mul(4)).is_none_or(|v|v>i64::MAX as u64){return Err("E_LIMIT: decoded RGBA byte address".into())}
             (axis(&q["width"],fw)?,axis(&q["height"],fh)?)
         }else{(axis(&q["width"],8192)?,axis(&q["height"],8192)?)};
         let x=q["x"].as_u64().filter(|n|*n<cw as u64).ok_or("E_FRAME: window x")? as usize;

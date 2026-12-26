@@ -1,12 +1,14 @@
 package com.asterion.nexus
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -63,13 +65,12 @@ import kotlinx.coroutines.withContext
 /** Entry point only for implemented Library component learners. No report,
  * approval preview, or signed receipt is treated as completed learning. */
 internal object NexusLibraryLearningPresentation {
-    private const val PRIVATE_LIMIT = 128L shl 20
 
     internal data class Budget(val originals: Int, val bytes: Long)
 
     fun budget(spendable: Long): Budget? {
-        val safe = minOf(spendable, PRIVATE_LIMIT)
-        if (safe < NexusCreatorSpans.MIN_BYTES) return null
+        if (spendable < NexusCreatorSpans.MIN_BYTES) return null
+        val safe = NexusPhoneBudget.automaticStudyMaximumFrom(spendable)
         return Budget(minOf(NexusLibraryLearningApproval.MAX_ORIGINALS,
             NexusLibraryLearningApproval.BATCH_SIZE), safe)
     }
@@ -81,78 +82,36 @@ internal object NexusLibraryLearningPresentation {
         project.isNullOrEmpty() && NexusLibraryLearningApproval.supports(profile) && storedLearningAvailable(profile)
 }
 
-/** Direct Library entry. This discovers installed study capabilities only;
- * the existing study screen still owns exact review, approval and Start. */
+/** Ordinary Library training opens the profile's real executable workflow.
+ * Historical signed component studies remain readable but are not the new
+ * Library Train entry, which previously asked for at most 16 originals. */
 @Composable
 internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var closed by remember(host, lifecycle) { mutableStateOf(false) }
-    var startFailed by remember(host, lifecycle) { mutableStateOf(false) }
-    var chooseCloud by remember(host, lifecycle) { mutableStateOf(false) }
-    var profiles by remember(host) { mutableStateOf<List<NexusLibraryLearningApproval.Profile>?>(null) }
-    DisposableEffect(host, lifecycle) { onDispose { closed = true } }
-    fun close() {
-        if (closed) return
-        closed = true
-        onClose()
-    }
-    fun open(option: NexusLibraryLearningApproval.Profile) {
-        if (closed || host.isFinishing || host.isDestroyed ||
-            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-        // Claim the foreground click before Android dispatches startActivity.
-        // Another queued tap, or a stale callback from the previous route,
-        // must not open a second review Activity.
-        closed = true
-        startFailed = false
-        try {
-            host.startActivity(NexusExecutableLearningActivity.libraryStudy(host, option.code))
-        } catch (failure: RuntimeException) {
-            if (failure !is ActivityNotFoundException && failure !is SecurityException) throw failure
-            closed = false
-            startFailed = true
-            return
-        }
-        onClose()
-    }
-    LaunchedEffect(host) {
-        profiles = withContext(Dispatchers.IO) {
-            NexusLibraryLearningApproval.Profile.entries.filter { option ->
-                NexusLibraryLearningPresentation.supports(option.code, null)
+    var closed by remember(host,lifecycle){mutableStateOf(false)}
+    var chooseCloud by remember(host,lifecycle){mutableStateOf(false)}
+    var selected by remember(host,lifecycle){mutableStateOf<String?>(null)}
+    var profiles by remember(host){mutableStateOf<List<String>?>(null)}
+    DisposableEffect(host,lifecycle){onDispose{closed=true}}
+    fun close(){if(!closed){closed=true;onClose()}}
+    fun ready()=!closed&&!host.isFinishing&&!host.isDestroyed&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    LaunchedEffect(host){profiles=withContext(Dispatchers.IO){NexusIntegratedExecutables.profiles.sorted().filter(NexusExecutableTraining::supports)}}
+    if(chooseCloud){NexusLibraryNativeTrainingChoice(host, "", ::close);return}
+    selected?.let{profile->NexusExecutableTrainingChoice(host,profile,onClose=::close);return}
+    AlertDialog(onDismissRequest=::close,title={Text("Train from Library")},text={
+        Column(Modifier.heightIn(max=450.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedButton(onClick={if(ready())chooseCloud=true},enabled=!closed,modifier=Modifier.fillMaxWidth()){Text("Train from TeraBox")}
+            Text("Select the executable. Its native training workflow uses the relevant Library or independent laboratory sources.")
+            val available=profiles
+            when{
+                available==null->Text("Checking available tools…")
+                available.isEmpty()->Text("No native training tools are available on this installation.")
+                else->available.forEach{profile->OutlinedButton(onClick={if(ready()&&selected==null)selected=profile},enabled=!closed,modifier=Modifier.fillMaxWidth()){
+                    Text(NexusInitialBaselines.profiles.getValue(profile))
+                }}
             }
         }
-    }
-    if (chooseCloud) {
-        NexusLibraryNativeTrainingChoice(host, "", ::close)
-        return
-    }
-    AlertDialog(
-        onDismissRequest = ::close,
-        title = { Text("Train from Library") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    if (!closed && !host.isFinishing && !host.isDestroyed &&
-                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) chooseCloud = true
-                }, enabled = !closed, modifier = Modifier.fillMaxWidth()) { Text("Train from TeraBox") }
-                Text("Study originals already on this phone", style = MaterialTheme.typography.titleSmall)
-                Text("Cloud-only originals aren’t supported by this on-device study. Use Train from TeraBox if your originals are in the cloud.")
-                if (startFailed) Text("Couldn’t open this review. Try again.")
-                val ready = profiles
-                when {
-                    ready == null -> Text("Checking available tools…")
-                    ready.isEmpty() -> Text("No Library training tools are available on this installation.")
-                    else -> ready.forEach { option ->
-                        OutlinedButton(
-                            onClick = { open(option) },
-                            enabled = !closed,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(option.label) }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = ::close) { Text("Cancel") } }
-    )
+    },confirmButton={TextButton(onClick=::close){Text("Cancel")}})
 }
 
 /** Keeps the existing single-study form reachable without enrolling anything. */

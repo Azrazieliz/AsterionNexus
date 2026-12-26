@@ -283,7 +283,9 @@ internal fun NexusFirstUsePanel(
         }
     }
     fun learn(role: String) {
-        activity.startActivity(NexusExecutableLearningActivity.intent(activity, role).putExtra("project", project))
+        val opening=if(NexusExecutableTraining.supports(role))NexusExecutableLearningActivity.training(activity,role,project)
+            else NexusExecutableLearningActivity.intent(activity,role).putExtra("project",project)
+        activity.startActivity(opening)
     }
     val observed = saved
     val free = idle && active == null
