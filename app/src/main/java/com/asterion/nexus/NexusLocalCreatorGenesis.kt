@@ -143,7 +143,8 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
             val owner=population.getString("owner")
             require(hash(NexusExecutableKeys.retainedOperator().encoded)==owner){"Local Creator approval key changed."}
             val approval=NexusCreatorApproval.read(p.utf8(population.getString("envelope")),owner,System.currentTimeMillis(),envelopeCapacity())
-            val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=population.optJSONObject("fullPair"),graph=graph)
+            val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=population.optJSONObject("fullPair"),graph=graph,
+                checkpoint=approval.checkpoint)
             require(p.digest(prepared.signed)==approval.scopeSha&&approval.graph==graph)
             val pin=NexusCreatorIntake.inspect(prepared.media,approval)
             return NexusLocalCreatorGenesis(population,prepared,approval,pin)

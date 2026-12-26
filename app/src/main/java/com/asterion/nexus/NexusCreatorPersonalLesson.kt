@@ -161,7 +161,9 @@ internal object NexusCreatorPersonalLesson {
     }
 
     internal fun prepare(r:Recipe, frames:List<IntArray>, audio:ByteArray, owner:String, analyticLaboratory:Boolean=false,
-                         fullPair:JSONObject?=null,graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY):Prepared {
+                         fullPair:JSONObject?=null,graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY,
+                         checkpoint:Int=if(graph==NexusCreatorIntake.Graph.DETAIL)1 else 4):Prepared {
+        require(checkpoint==4||checkpoint==1&&graph==NexusCreatorIntake.Graph.DETAIL)
         require(fullPair==null||analyticLaboratory)
         require(frames.size==4 && audio.size==NexusCreatorIntake.bytes(1,graph)&&r.width>=graph.side&&r.height>=graph.side)
         require(p.sha.matches(owner))
@@ -263,7 +265,7 @@ internal object NexusCreatorPersonalLesson {
             .put("ownerSpkiPin",owner).put("scope","unsealed-private-creator-construction-and-study-retention")
             .put("template",graph.sha).put("selection",selection).put("lessons",JSONObject(literals))
             .put("heldOut",JSONArray().put(held)).put("notBeforeUtcMs",r.start).put("expiresAtUtcMs",r.end)
-            .put("boundaries",if(analyticLaboratory)"Independently authored analytic motion warm-up; exact generated raster, signal and coordinate observations. No general Creator quality established." else LIMITS).put("steps",16).put("checkpoint",4).put("maximumStorageBytes",r.maximum)
+            .put("boundaries",if(analyticLaboratory)"Independently authored analytic motion warm-up; exact generated raster, signal and coordinate observations. No general Creator quality established." else LIMITS).put("steps",16).put("checkpoint",checkpoint).put("maximumStorageBytes",r.maximum)
         return Prepared(literal(request),media)
     }
 }

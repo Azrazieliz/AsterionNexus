@@ -155,8 +155,25 @@ internal object NexusCreatorTraining {
         private val dir = File(base, id)
         private val prefix = KEY + "." + id + "."
         val spans = File(dir, "spans")
-        private val cadence = full?.slice ?: if (fullWriting) NexusGenesisWriting.SLICE else SLICE
-        private val steps = 0..(full?.steps ?: if (fullWriting) NexusGenesisWriting.STEPS else STEPS) step cadence
+        private val fullRoute=full
+        private val defaultCadence=full?.slice ?: if (fullWriting) NexusGenesisWriting.SLICE else SLICE
+        private val terminal=full?.steps ?: if (fullWriting) NexusGenesisWriting.STEPS else STEPS
+        private var authenticatedCadence:Int?=null
+        private val cadence:Int get(){
+            val route=fullRoute?.takeIf{it.profile=="E09"}?:return defaultCadence
+            authenticatedCadence?.let{return it}
+            // The step-zero signed request (including an unconfirmed atomic
+            // stage) decides the only valid cadence. Never infer it from
+            // numbered files or regenerate it from a new graph version.
+            val file=AtomicFile(File(dir,"0.signed"))
+            if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return defaultCadence
+            val signed=readSigned(file,0)
+            val row=signed.json()
+            NexusFullAcquisition.admit(row,route,id,true)
+            return NexusFullAcquisition.cadence(row,route).also{authenticatedCadence=it}
+        }
+        private val steps get()=0..terminal step cadence
+        fun slice()=cadence
         init {
             require(p.uuid.matches(id) && dir.canonicalFile == dir && (dir.isDirectory || dir.mkdirs() || dir.isDirectory))
         }
@@ -252,7 +269,17 @@ internal object NexusCreatorTraining {
         // access grants. No automatic recreation from a stale local backup.
         fun head(): Int? {
             val ks = store()
-            val marks = steps.filter { ks.containsAlias(prefix + it) }
+            val expected=steps
+            if(fullRoute?.profile=="E09"){
+                for(step in 1..terminal){
+                    if(step in expected)continue
+                    val file=File(dir,step.toString()+".signed")
+                    require(!ks.containsAlias(prefix+step)&&!file.exists()&&!File(file.path+".bak").exists()){
+                        "Checkpoint outside the signed Creator cadence"
+                    }
+                }
+            }
+            val marks = expected.filter { ks.containsAlias(prefix + it) }
             if (marks.isEmpty()) {
                 require(steps.drop(1).none { present(it) }) { "Missing device enrollment" }
                 return null
@@ -1114,7 +1141,8 @@ internal object NexusCreatorTraining {
         val signer = sha(journal.publicKey().encoded)
         var previous: Signed? = null
         val matrices=NexusMatrixDeviceCheck.Ledger()
-        for (step in route.slice..latest step route.slice) {
+        val slice=NexusFullAcquisition.cadence(request,route)
+        for (step in slice..latest step slice) {
             signal.throwIfCanceled()
             val signed = journal.read(step)
             NexusFullAcquisition.checkpoint(route, request, signed.json(), step, requestSha, signer, previous?.let { sha(it.raw) },matrices)
@@ -1281,7 +1309,7 @@ internal object NexusCreatorTraining {
                 else journal.recovery().also{require(it==null)}
             if(resumed==null)NexusCreatorSpans.admit(base,id,maximum,signal)
             val signedRequest=journal.staged(0)
-            if(creatorStart!=null)require((journal.head()?:0)==0&&journal.staged(route.slice)==null&&
+            if(creatorStart!=null)require((journal.head()?:0)==0&&journal.staged(journal.slice())==null&&
                 (signedRequest==null||sha(signedRequest.raw)==creatorStart.getString("request")))
             if(backgroundCampaign!=null)require(journal.head()!=null&&signedRequest!=null&&
                 sha(signedRequest.raw)==backgroundRequest){"A charging worker cannot open a new learning request."}
@@ -1382,13 +1410,14 @@ internal object NexusCreatorTraining {
                 require(window!=null&&step==0&&requestSha==creatorStart.getString("request"))
                 return@refinement JSONObject().put("requestSha256",requestSha).put("step",0)
             }
-            val until=if(backgroundCampaign==null)route.steps else minOf(route.steps,step+route.slice)
+            val slice=NexusFullAcquisition.cadence(head.request,route)
+            val until=if(backgroundCampaign==null)route.steps else minOf(route.steps,step+slice)
             while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
-                val next = step + route.slice
+                val next = step + slice
                 authorize()
                 val pending = journal.staged(next)
                 progress(if(resumed!=null && pending!=null) "Confirming saved Creator checkpoint · step $next of ${route.steps}"
-                    else if (route.slice == 1) "Learning on this phone · step $next of ${route.steps}"
+                    else if (slice == 1) "Learning on this phone · step $next of ${route.steps}"
                     else "Learning on this phone · steps ${step + 1}–$next of ${route.steps}")
                 val bytes = storedSlice(pending?.raw,
                     {resumed?.let{it.verifyRetained(base,id,maximum,signal);authorize()}},

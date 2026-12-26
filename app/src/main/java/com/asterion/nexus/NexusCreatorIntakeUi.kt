@@ -355,7 +355,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                             result.get("approvalBinding") == approved.pin.binding && result.get("packageCreated") == false &&
                             result.get("qualityVerified") == false && result.get("accepted") == false)
                         val step = result.get("step") as Int
-                        require(step in 4..16 && step % 4 == 0 && result.get("complete") == (step == 16))
+                        require(step in 1..16 && result.get("complete") == (step == 16))
                         val detail = if (step < 16) "Paused at step $step of 16. Review the same lessons to resume."
                         else {
                             intake.retained(app, result, signal)

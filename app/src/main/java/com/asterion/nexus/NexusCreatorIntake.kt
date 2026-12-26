@@ -249,7 +249,7 @@ internal object NexusCreatorIntake {
         // each of the seven other independently owned roles. Earlier signed
         // lessons retain the exact historical equal-weight schedule.
         if(blueprint)stages.getJSONObject(0).put("weight",16-(roles.size-1))
-        val plan = JSONObject().put("steps", 16).put("checkpoint_every", 4)
+        val plan = JSONObject().put("steps", 16).put("checkpoint_every", approval.checkpoint)
             .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
             .put("weight_decay", 0.01).put("gradient_clip", 1.0).put("maximum_sample_bytes", 1 shl 20)
             .put("device", "cpu").put("stages", stages)

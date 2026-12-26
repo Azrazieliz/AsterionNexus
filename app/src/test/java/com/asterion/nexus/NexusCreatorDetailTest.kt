@@ -22,6 +22,7 @@ class NexusCreatorDetailTest {
         val signature=Signature.getInstance("SHA256withECDSA").run{initSign(keys.private);update(p.utf8(lesson.signed));sign()}
         val auth=NexusCreatorApproval.read(lesson.envelope(keys.public.encoded,signature),owner,r.start,1 shl 20)
         assertEquals(graph,auth.graph)
+        assertEquals(1,auth.checkpoint)
         val pin=NexusCreatorIntake.inspect(lesson.media,auth)
         val root=listOf(java.io.File("src/main/assets"),java.io.File("app/src/main/assets")).first{it.isDirectory}
         val asset=java.io.File(root,graph.asset).readBytes()
@@ -33,5 +34,21 @@ class NexusCreatorDetailTest {
         assertEquals(1024,NexusCreatorIntake.bytes(0))
         assertTrue(runCatching{NexusCreatorIntake.inspect(lesson.media.mapIndexed{i,s->if(i==0)s.copy(raw=s.raw.copyOf(1024)) else s},auth)}.isFailure)
         assertEquals(graph.id,request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject("creatorProfile").getString("id"))
+        val route=checkNotNull(NexusFullAcquisition.route("E09"))
+        assertEquals(1,NexusFullAcquisition.cadence(request,route))
+        assertEquals(16,request.getJSONObject("proposal").getJSONObject("acquisition").getInt("steps"))
+        NexusFullAcquisition.admit(request,route,pin.job,false,pin.binding)
+        // Historical signed DETAIL approvals must still reconstruct their
+        // exact previous four-step journal instead of changing its identity.
+        val old=NexusCreatorPersonalLesson.prepare(r,frames,audio,owner,true,graph=graph,checkpoint=4)
+        val oldProof=Signature.getInstance("SHA256withECDSA").run{initSign(keys.private);update(p.utf8(old.signed));sign()}
+        val oldAuth=NexusCreatorApproval.read(old.envelope(keys.public.encoded,oldProof),owner,r.start,1 shl 20)
+        assertEquals(4,oldAuth.checkpoint)
+        val oldPin=NexusCreatorIntake.inspect(old.media,oldAuth)
+        val oldRequest=NexusCreatorIntake.request(asset,old.media,oldAuth,oldPin)
+        assertEquals(4,NexusFullAcquisition.cadence(oldRequest,route))
+        assertEquals(16,oldRequest.getJSONObject("proposal").getJSONObject("acquisition").getInt("steps"))
+        NexusFullAcquisition.admit(oldRequest,route,oldPin.job,false,oldPin.binding)
+        assertNotEquals(pin.binding,oldPin.binding)
     }
 }

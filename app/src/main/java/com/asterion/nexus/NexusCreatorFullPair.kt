@@ -107,7 +107,16 @@ internal object NexusCreatorFullPair {
         // merely because the owner has no previously created Knowledge.
         val authored=authoredSources(bank)
         val effectiveLearned=if(heldOut)learned else learned+authored.filter(excluded)
+        // Every trial still uses its actual signed size and live working
+        // admission. Reuse an exact observation within this selection only;
+        // the finally enrolled request is independently checked again.
+        val measured=mutableMapOf<String,Boolean>()
+        val admit=fits?.let{check->{candidate:JSONObject->
+            val pin=listOf("sourceSha256","workSha256","receiptSha256").joinToString(":"){candidate.getString(it)}
+            measured.getOrPut(pin){try{check(candidate)}catch(_:NexusResidentBudget.MemoryPressure){false}}
+        }}
         val tested=mutableListOf<JSONObject>()
+        var single:JSONObject?=null
         var remaining=false
         if(!heldOut)for(kind in profiles){
             // Search the actual specialty until an eligible exact example
@@ -127,8 +136,12 @@ internal object NexusCreatorFullPair {
                     val wrapped=wrap(raw,row.getString("fileSha256"),p.digest(row.getString("namespace")),row.getString("observationSha256"))
                     if(profile(wrapped)!=kind)return@choose false
                     // Fit the complete, escaped bundle against the real signed
-                    // transport, not a fictional share of its bytes.
-                    fits==null||fits(curriculum(bank,id,false,effectiveLearned,tested+wrapped))
+                    // transport. An exact work that would overflow a combined
+                    // course can still be learned in its own existing native
+                    // constructor lesson, with the matching independent holdout.
+                    val combined=admit==null||admit(curriculum(bank,id,false,effectiveLearned,tested+wrapped))
+                    if(!combined&&single==null&&admit?.invoke(wrapped)==true)single=wrapped
+                    combined
                 },optimal={row->
                     // The input is sorted by unlearned status, rating and
                     // hash; a fresh operation-tested pair is optimal here.
@@ -141,10 +154,28 @@ internal object NexusCreatorFullPair {
             }
         }
         val bundle=curriculum(bank,id,heldOut,effectiveLearned,tested)
-        val selected=learnedSources(bundle)
+        val course=if(heldOut||admit==null)bundle else fitCourse(bundle,tested.isNotEmpty(),single,effectiveLearned,admit)
+        val selected=learnedSources(course)
         if(!heldOut&&remainingAuthored(bank,effectiveLearned+selected))remaining=true
-        selection(selected.intersect(tested.map{it.getString("sourceSha256")}.toSet()),remaining)
-        return bundle
+        // Every remaining exact pair will be reconsidered under its own
+        // signed course. A single-pair lesson is not a reduction in the
+        // six-specialty curriculum or a substitute for a later specialty.
+        if(!heldOut&&(course!==bundle||single!=null))remaining=true
+        val nativeSources=(tested+listOfNotNull(single)).map{it.getString("sourceSha256")}.toSet()
+        selection(selected.intersect(nativeSources),remaining)
+        return course
+    }
+
+    internal fun fitCourse(bundle:JSONObject,hasNative:Boolean,individual:JSONObject?,learned:Set<String>,
+                           fits:(JSONObject)->Boolean):JSONObject{
+        if(!hasNative&&individual!=null)return individual
+        if(fits(bundle))return bundle
+        if(individual!=null)return individual
+        // Independently authored courses also use the actual resource
+        // admission. Prefer unconsumed exact works if a combined lesson
+        // no longer fits the phone, rather than silently shrinking evidence.
+        return rows(bundle).sortedBy{it.getString("sourceSha256") in learned}.firstOrNull(fits)
+            ?:throw NexusResidentBudget.MemoryPressure()
     }
 
     fun select(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet()):JSONObject{
@@ -156,10 +187,9 @@ internal object NexusCreatorFullPair {
             val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:continue
             val source=row.getString("fileSha256")
             require(p.digest(raw)==row.getString("trainingPairSha256"))
-            // Existing signed owner-lesson envelope is 256 KiB. Choose an
-            // independently authored exercise if a retained pair cannot fit
-            // its existing envelope; never truncate, rewrite or claim it was learned.
-            if(p.utf8(raw).size>NexusCreatorApproval.MAX_BYTES/3)continue
+            // Retain the exact source. The signed course builder measures
+            // its actual envelope; never reject a pair on a guessed share
+            // of a historical approval size.
             return wrap(raw,source,p.digest(row.getString("namespace")),row.getString("observationSha256"))
         }
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject

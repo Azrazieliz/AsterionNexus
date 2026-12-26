@@ -8,7 +8,7 @@ import org.json.JSONObject
 internal class NexusCreatorApproval private constructor(
     val scopeSha: String, val sheetSha: String, val limits: String, val start: Long, val end: Long,
     val roots: Map<String, String>, val lessons: Map<String, String>, val heldCount: Int,
-    val maximumStorageBytes: Long, val graph:NexusCreatorIntake.Graph,
+    val maximumStorageBytes: Long, val graph:NexusCreatorIntake.Graph, val checkpoint:Int,
     // Keep the signed parent, work and identity pins as exclusions. They
     // are not additional training roots or a grant to open held examples.
     val teachingLineage: Set<String>, val heldLineage: Set<String>
@@ -62,7 +62,8 @@ internal class NexusCreatorApproval private constructor(
             val graph=NexusCreatorIntake.Graph.entries.singleOrNull{it.sha==q.digest("template")}
                 ?:error("Unknown exact signed Creator graph template")
             p.integer(q, "steps", 16, 16)
-            p.integer(q, "checkpoint", 4, 4)
+            val checkpoint=p.integer(q,"checkpoint",1,4).toInt()
+            require(checkpoint==4||checkpoint==1&&graph==NexusCreatorIntake.Graph.DETAIL)
             val maximum = NexusCreatorSpans.scopeMaximum(q)
             val start = p.integer(q, "notBeforeUtcMs", 1, 9007199254740991L)
             val end = p.integer(q, "expiresAtUtcMs", 1, 9007199254740991L)
@@ -116,7 +117,7 @@ internal class NexusCreatorApproval private constructor(
             }
             require(protected.distinct() == protected && train.none { it in excluded })
             return NexusCreatorApproval(p.digest(signed), p.digest(text), limits, start, end,
-                hashes.toMap(), observations, protected.size, maximum, graph, train.toSet(), excluded.toSet())
+                hashes.toMap(), observations, protected.size, maximum, graph, checkpoint, train.toSet(), excluded.toSet())
         }
     }
 }

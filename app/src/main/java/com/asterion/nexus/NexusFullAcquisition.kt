@@ -27,6 +27,18 @@ internal object NexusFullAcquisition {
         route("E09",16,4,*NexusCreatorIntake.roles.toTypedArray())
     ).associateBy { it.profile }
     fun route(profile: String): Route? = routes[profile]
+    /** Old signed four-step DETAIL journals remain readable. Fresh DETAIL
+     * courses use one-step durable checkpoints; the total and stage weights
+     * are unchanged. Only the exact owned graph admits the new cadence. */
+    fun cadence(request:JSONObject,route:Route):Int{
+        val proposal=request.getJSONObject("proposal")
+        val plan=proposal.getJSONObject("acquisition")
+        val slice=p.integer(plan,"checkpoint_every",1,route.slice.toLong()).toInt()
+        val detail=route.profile=="E09"&&proposal.getJSONObject("architecture").getJSONObject("source")
+            .optJSONObject("creatorProfile")?.optString("id")==NexusCreatorIntake.Graph.DETAIL.id
+        require(slice==route.slice||detail&&slice==1){"Incompatible exact signed checkpoint cadence"}
+        return slice
+    }
     private fun keys(obj: JSONObject) = obj.keys().asSequence().toSet()
     private fun JSONArray.texts() = (0 until length()).map { get(it) as String }
     private fun hash(id: String) = id.also { require(p.sha.matches(id) && id.any { c -> c != '0' }) }
@@ -97,7 +109,7 @@ internal object NexusFullAcquisition {
         }
         val plan = proposal.getJSONObject("acquisition")
         integer(plan,"steps",route.steps)
-        integer(plan,"checkpoint_every",route.slice)
+        cadence(request,route)
         val stages = plan.getJSONArray("stages")
         val components = source.getJSONArray("acquisitionComponents")
         val samples = request.getJSONArray("samples")
@@ -226,7 +238,8 @@ internal object NexusFullAcquisition {
     fun checkpoint(route: Route, request: JSONObject, row: JSONObject, step: Int,
                    requestSha: String, signer: String, previous: String?,
                    matrices: NexusMatrixDeviceCheck.Ledger = NexusMatrixDeviceCheck.Ledger()) {
-        require(step in route.slice..route.steps && step % route.slice == 0)
+        val slice=if(request.getJSONObject("proposal").has("acquisition"))cadence(request,route) else route.slice
+        require(step in slice..route.steps && step % slice == 0)
         require(row.get("schema") == "asterion.initial-native-progress/2" && row.get("storage") == "native-spans" &&
             row.get("phase") == "private-component-acquisition" && row.get("job") == request.get("job") &&
             row.get("profile") == route.profile && row.get("signerSha256") == signer &&
