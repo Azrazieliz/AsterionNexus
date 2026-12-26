@@ -154,6 +154,10 @@ public final class NexusMediaOperations {
         if("webp".equals(extension))return "image/webp";
         throw new IllegalArgumentException("Unsupported image output");
     }
+    private static void admitOutputBitmap(NexusDerivativePolicy.Size size){
+        Runtime runtime=Runtime.getRuntime();
+        NexusDerivativePolicy.admitWorkingMemory(size.width,size.height,runtime.maxMemory(),runtime.totalMemory()-runtime.freeMemory());
+    }
     public static synchronized NexusRegistry.Item derive(Context context,NexusRegistry.Item item,
             String operation,int maxSide,String format,int quality,long timestampUs)throws Exception{
         require("resize".equals(operation)||"poster".equals(operation),"Unsupported operation");
@@ -183,6 +187,7 @@ public final class NexusMediaOperations {
                 bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(source),(decoder,info,src)->{
                     if(info.isAnimated())throw new IllegalArgumentException("Animated image conversion would discard frames");
                     NexusDerivativePolicy.Size s=NexusDerivativePolicy.fit(info.getSize().getWidth(),info.getSize().getHeight(),maxSide);
+                    admitOutputBitmap(s);
                     decoder.setTargetSize(s.width,s.height);decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                     decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
                     decoder.setOnPartialImageListener(error->false);
@@ -197,6 +202,7 @@ public final class NexusMediaOperations {
                     int w=(int)parse(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
                     int h=(int)parse(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
                     NexusDerivativePolicy.Size s=NexusDerivativePolicy.fit(w,h,maxSide);
+                    admitOutputBitmap(s);
                     bitmap=r.getScaledFrameAtTime(timestampUs,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,s.width,s.height);
                     require(bitmap!=null,"No decoded frame");
                     journal.put("frame_selection","closest sync frame; not exact timestamp");
@@ -204,8 +210,7 @@ public final class NexusMediaOperations {
             }
             checkStop();
             require(bitmap!=null&&bitmap.getWidth()>0&&bitmap.getHeight()>0,"Decoded bitmap unavailable");
-            require((long)bitmap.getWidth()*bitmap.getHeight()<=NexusDerivativePolicy.MAX_PIXELS
-                &&Math.max(bitmap.getWidth(),bitmap.getHeight())<=maxSide,"Decoded image exceeds output bounds");
+            require(Math.max(bitmap.getWidth(),bitmap.getHeight())<=maxSide,"Decoded image exceeds requested output bounds");
             require(!"jpg".equals(format)||!bitmap.hasAlpha(),"JPEG could lose transparency; select PNG or WebP");
             Bitmap.CompressFormat encoder="png".equals(format)?Bitmap.CompressFormat.PNG:
                 "webp".equals(format)?Bitmap.CompressFormat.WEBP_LOSSLESS:Bitmap.CompressFormat.JPEG;
@@ -215,7 +220,10 @@ public final class NexusMediaOperations {
             }
             int width=bitmap.getWidth(),height=bitmap.getHeight();
             bitmap.recycle();bitmap=null;
-            require(output.length()>0&&output.length()<=128L*1024*1024,"Unexpected encoded size");
+            require(output.length()>0,"Encoded image is empty");
+            long usable=context.getFilesDir().getUsableSpace();
+            long reserve=Math.max(64L<<20,usable/20);
+            require(output.length()<=Math.max(0L,usable-reserve),"Insufficient actual storage to retain the complete verified output");
             registry.job(identity,"BYTES_COMPLETE",output.length(),null);
             BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
             BitmapFactory.decodeFile(output.getAbsolutePath(),bounds);

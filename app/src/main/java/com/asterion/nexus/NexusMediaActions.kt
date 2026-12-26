@@ -158,8 +158,9 @@ object NexusMediaActions {
         fun choices(values:List<String>)=Spinner(activity).apply{
             adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,values)
         }
-        val sizes=listOf("1024","2048","4096")
-        val size=choices(sizes).apply{setSelection(1)}
+        val size=EditText(activity).apply{
+            hint="Blank = original resolution";inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText("2048")
+        }
         val formats=listOf("PNG","WebP (lossless)","JPEG")
         val format=choices(formats)
         val time=EditText(activity).apply{hint="Frame position (seconds)";inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText("0")}
@@ -192,7 +193,9 @@ object NexusMediaActions {
                     time.error="Enter a valid time";return@setOnClickListener
                 }
                 val extension=listOf("png","webp","jpg")[format.selectedItemPosition]
-                val max=sizes[size.selectedItemPosition].toInt()
+                val entered=size.text.toString().trim()
+                val max=if(entered.isEmpty())Int.MAX_VALUE else entered.toIntOrNull()
+                if(max==null||max<=0){size.error="Enter a positive dimension or leave blank for original resolution";return@setOnClickListener}
                 val q=if(extension=="jpg")quality.progress+1 else 100
                 dialog.dismiss()
                 operation(activity,"Creating verified output","Original will remain unchanged",work={
