@@ -765,6 +765,53 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let mut experiment=Value::Null;let mut response_loss=0.0f64;let mut matched=0u64;
         let investigate=paired.is_some()&&batch.is_some()&&storage.is_some();
         if investigate{b.reserve(8192)?;}
+        // The schedule selects actual computational components, not every
+        // tensor stored in the shared catalog. Compute the unique incidence
+        // roster per stage before executing it; dormant siblings retain
+        // their exact parameter values and optimizer clocks.
+        let mut stage_update_rosters=BTreeMap::<String,BTreeSet<String>>::new();
+        let mut capacity=Value::Null;
+        if program["policy"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE{
+            let mut counts=BTreeMap::<String,u64>::new();
+            for (key,descriptor) in declarations{
+                b.charge(1,c)?;
+                let n=extent(&integers(&descriptor["shape"])?)? as u64;
+                b.reserve(key.len()as u64+128)?;
+                counts.insert(key.clone(),n);
+            }
+            let sum=|keys:&BTreeSet<String>|->Result<u64>{
+                keys.iter().try_fold(0u64,|total,key|total.checked_add(*counts.get(key).ok_or("E_MODEL: admitted specialist identity")?).ok_or_else(||"E_LIMIT: specialist capacity extent".into()))
+            };
+            let total=counts.values().try_fold(0u64,|a,n|a.checked_add(*n).ok_or("E_LIMIT: total specialist capacity"))?;
+            let trainable_elements=sum(&trainable)?;
+            let mut stages_capacity=serde_json::Map::new();
+            for (_,stage,graph,_,_) in &schedule{
+                let name=field(stage,"name")?;
+                let mut incident=BTreeSet::new();
+                for descriptor in graph["parameters"].as_object().ok_or("E_MODEL: actual specialist graph parameters")?.values(){
+                    let key=field(descriptor,"acquisitionKey")?;
+                    if incident.insert(key.to_owned()){b.reserve(key.len()as u64+96)?;}
+                    b.charge(1,c)?;
+                }
+                let active=sum(&incident)?;
+                let selected=incident.intersection(updates).cloned().collect::<BTreeSet<_>>();
+                let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"]&&
+                    !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]));
+                let selected=if frozen{BTreeSet::new()}else{selected};
+                for key in &selected{b.reserve(key.len()as u64+96)?;}
+                let elements=sum(&selected)?;
+                stage_update_rosters.insert(name.to_owned(),selected);
+                stages_capacity.insert(name.to_owned(),json!({"activeElements":active,"trainableElements":elements,
+                    "dormantElements":total.checked_sub(active).ok_or("E_MODEL: active specialist outside capacity")?}));
+            }
+            // Parameter capacity is distinct from live allocator accounting
+            // and is not evidence that the bank is learned or professional.
+            capacity=json!({"schema":"asterion.specialist-capacity/1","declaredElements":total,
+                "selectedTrainableElements":trainable_elements,"stages":stages_capacity,
+                "masterF32Bytes":total.checked_mul(4).ok_or("E_LIMIT: logical master byte extent")?,
+                "optimizerF64Bytes":trainable_elements.checked_mul(16).ok_or("E_LIMIT: logical optimizer extent")?,
+                "learnedCompetenceEstablished":false});
+        }
         let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
         for step in start..end{
             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
@@ -776,7 +823,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"]&&
                 !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]));
             let none=BTreeSet::new();
-            let active=if frozen{&none}else{updates};
+            let active=if frozen{&none}else{stage_update_rosters.get(name).unwrap_or(updates)};
             if let Some(disk)=disk.as_mut(){
                 let mut policy=[rate,decay,beta1,beta2,epsilon,clipping];
                 let mut consulted=None;
@@ -915,6 +962,11 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             "changedParameters":changed,"last":last,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false,
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
             "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
+        if !capacity.is_null(){
+            capacity["measuredNumericalPeakBytes"]=json!(b.peak_bytes);
+            capacity["residentParameterElementsKnown"]=json!(false);
+            output["specialistCapacity"]=capacity;
+        }
         output["checkpoint"]=checkpoint;
         if let Some(spec)=transfer{
             if !response_loss.is_finite(){return Err("E_NUMERIC: activation transfer total".into())}

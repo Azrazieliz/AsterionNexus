@@ -1431,7 +1431,19 @@ impl NativeSession{
         let limit=self.available_memory()?.min(b.limits.memory_bytes);
         b.with_memory_cap(limit,|b|{
             let (parents,_parent_residency)=self.corpus_parents(profile,proposal,b)?;
-            crate::owned_graph::admit(proposal,enrollment,&configuration["graphAcquisition"],&parents,b)
+            // A new signed host grant opts into actual training dispatch.
+            // Old jobs have no field and retain their original numerical program.
+            if let Some(mode)=configuration["graphAcquisition"].get("trainingAcceleration"){
+                if proposal["acquisition"]["device"]!="native"||proposal["acquisition"].get("acceleration").is_some(){
+                    return Err("E_PERMISSION: exact ordinary native corpus accelerator grant".into());
+                }
+                let mut enrollment=enrollment.clone();
+                enrollment["policy"]["acceleration"]=crate::native_acceleration::training_policy(mode)?;
+        enrollment["policy"]["trainingAcceleration"]=mode.clone();
+                crate::owned_graph::admit(proposal,&enrollment,&configuration["graphAcquisition"],&parents,b)
+            }else{
+                crate::owned_graph::admit(proposal,enrollment,&configuration["graphAcquisition"],&parents,b)
+            }
         })
     }
 

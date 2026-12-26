@@ -21,7 +21,7 @@ internal object NexusLearningExperiment {
     private val pending=MutableStateFlow<Map<String,Long>>(emptyMap())
     private val paired=MutableStateFlow<Map<String,String>>(emptyMap())
     private val matrices=MutableStateFlow<Map<String,String>>(emptyMap())
-    private val settingsKeys=listOf(WORK,FIELD,NexusMatrixDeviceCheck.FIELD)
+    private val settingsKeys=listOf(WORK,FIELD,NexusMatrixDeviceCheck.FIELD,NexusTrainingAcceleration.FIELD)
     /** A foreground Writing review can outlive a recycled lazy-list item.
      * Its controls must not arm a process-wide profile switch, nor be inherited
      * by any other job, campaign, document assignment or storage allowance. */
@@ -109,7 +109,10 @@ internal object NexusLearningExperiment {
         require(mode==null||mode==NexusMatrixDeviceCheck.GPU||mode==NexusMatrixDeviceCheck.BOTH)
         matrices.value=if(mode==null)matrices.value-profile else matrices.value+(profile to mode)
     }
-    @Synchronized fun campaignSettings(profile:String)=settings(profile).also{matrix(profile,null)}
+    @Synchronized fun campaignSettings(profile:String)=settings(profile).also{
+        if(!it.has(NexusMatrixDeviceCheck.FIELD))it.put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
+        matrix(profile,null)
+    }
     @Synchronized fun settings(profile:String)=JSONObject().apply{
         matrices.value[profile]?.let{put(NexusMatrixDeviceCheck.FIELD,it)}
         paired.value[profile]?.let{put(FIELD,it)}
@@ -126,6 +129,7 @@ internal object NexusLearningExperiment {
             validate(existing)
             for(key in settingsKeys)if(existing.has(key))auth.put(key,existing.get(key))
             NexusMatrixDeviceCheck.bindPlan(request,signed)
+            NexusTrainingAcceleration.bind(request)
             return
         }
         val granted=campaign?:local?:settings(profile)
@@ -139,7 +143,10 @@ internal object NexusLearningExperiment {
             // The user/campaign's explicit narrower work choice wins.
             auth.put(WORK,workLimit(NexusCreatorSpans.scopeMaximum(auth)))
         }
+        if(campaign==null&&!auth.has(NexusMatrixDeviceCheck.FIELD))
+            auth.put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
         NexusMatrixDeviceCheck.bindPlan(request,null)
+        NexusTrainingAcceleration.bind(request)
         if(local==null)matrix(profile,null)
         validate(auth)
         if(local==null){
@@ -149,6 +156,7 @@ internal object NexusLearningExperiment {
     }
     fun validate(auth:JSONObject){
         NexusMatrixDeviceCheck.mode(auth)
+        NexusTrainingAcceleration.validate(auth)
         if(auth.has(FIELD))require(auth.get(FIELD)==MODE||auth.get(FIELD)==COMPONENT)
         if(auth.has(WORK)){
             val maximum=if(auth.has("maximumStorageBytes"))NexusCreatorSpans.scopeMaximum(auth) else NexusCreatorSpans.LEGACY_BYTES
@@ -160,6 +168,7 @@ internal object NexusLearningExperiment {
     }
     fun record(request:JSONObject,step:Int,receipt:JSONObject):JSONObject?{
         val auth=request.getJSONObject("authority")
+        NexusTrainingAcceleration.check(request,receipt)
         if(auth.has(WORK))require(receipt.getLong(WORK)==auth.getLong(WORK)&&receipt.getLong("work") in 0L..auth.getLong(WORK))
         else require(!receipt.has(WORK))
         if(!auth.has(FIELD)){

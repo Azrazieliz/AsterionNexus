@@ -222,6 +222,11 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
             crate::native_acceleration::matrix_trial_policy(mode)?;
             allowed.push("matrixDeviceCheck");
         }
+        if let Some(mode)=authority.get("trainingAcceleration"){
+            if authority.get("matrixDeviceCheck").is_some(){return Err("E_PERMISSION: ordinary training and strict matrix observation are separate policies".into())}
+            crate::native_acceleration::training_policy(mode)?;
+            allowed.push("trainingAcceleration");
+        }
         exact(authority,&allowed)?;
         if authority["maximumStorageBytes"].as_u64() != Some(g.maximum) {
             return Err("E_PERMISSION: private storage grant differs from signed envelope".into());
@@ -353,6 +358,15 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         }
         enrollment["policy"]["acceleration"]=crate::native_acceleration::matrix_trial_policy(mode)?;
         enrollment["policy"]["matrixDeviceCheck"]=mode.clone();
+    }
+    if let Some(mode)=request["authority"].get("trainingAcceleration"){
+        if request["schema"]!=storage::DOMAIN||request["proposal"]["acquisition"]["device"]!="native"||
+            request["proposal"]["architecture"]["source"]["purpose"]!="initial-owned-acquisition"||
+            request["proposal"]["acquisition"].get("acceleration").is_some(){
+            return Err("E_PERMISSION: ordinary accelerator policy requires signed native stored curriculum".into())
+        }
+        enrollment["policy"]["acceleration"]=crate::native_acceleration::training_policy(mode)?;
+        enrollment["policy"]["trainingAcceleration"]=mode.clone();
     }
     let sample_limit=if request["schema"]==storage::DOMAIN&&request["profile"]=="E06"&&
         request["proposal"]["architecture"]["source"]["voiceProfile"]["id"]=="nexus.voice.library48k.v2" {storage::SAMPLE_WIRE}else{REQUEST as u64};
@@ -736,6 +750,13 @@ fn advance_with_recovery(
         if let Some(mode)=request["authority"].get("matrixDeviceCheck"){
             output["matrixDeviceCheck"]=mode.clone();
             crate::native_acceleration::check_matrix_receipt(&request,&output)?;
+        }
+        if let Some(mode)=request["authority"].get("trainingAcceleration"){
+            if output["checkpoint"]["numericalPolicy"]["acceleration"]!=crate::native_acceleration::training_policy(mode)?{
+                return Err("E_INTEGRITY: training numerical policy differs from signed authority".into());
+            }
+            output["trainingAcceleration"]=mode.clone();
+            crate::native_acceleration::check_training_receipt(&request,&output)?;
         }
         if request["authority"].get("maximumSliceWork").is_some(){
             output["maximumSliceWork"]=json!(b.limits.work);

@@ -102,7 +102,7 @@ impl State {
         let matrix_trial=trial::private(program)?;
         let policy=program.get("accelerationPolicy").or_else(||program.get("policy").and_then(|v|v.get("acceleration")));
         let Some(policy)=policy else{
-            if self.matrix_trial { self.rules.clear(); self.matrix_trial=false; }
+            self.rules.clear(); self.matrix_trial=false;
             return Ok(())
         };
         if policy.as_object().is_none_or(|fields|fields.len()!=2||fields.keys().any(|key|!matches!(key.as_str(),"schema"|"operations"))){return Err("E_NUMERIC: exact versioned numerical policy fields".into());}
@@ -136,7 +136,14 @@ impl State {
                 }
                 selected.insert(format!("{op}/{stage}"),Rule{routes,absolute,relative,required:v["required"].as_bool().ok_or("E_NUMERIC: route fallback policy")?,timeout_ns,qualified,boundaries});
             }
-        }self.rules=selected;self.matrix_trial=matrix_trial;Ok(())
+        }
+        if let Some(mode)=program["policy"].get("trainingAcceleration"){
+            if matrix_trial||mode!=TRAINING_MODE{return Err("E_PERMISSION: invalid ordinary training mode".into())}
+            // A non-Android host has no Qualcomm or Adreno driver. Keep the
+            // signed policy, but do not allocate speculative device buffers.
+            #[cfg(not(target_os="android"))] selected.clear();
+        }
+        self.rules=selected;self.matrix_trial=matrix_trial;Ok(())
     }
     pub(crate) fn bind_qualifications(&mut self,configuration:&Value,trust:&crate::neutral::identity::TrustedKeys,subject:Value,now:u64,acquisition:bool)->Result<()> {
         self.parameter_scope=if acquisition{"range-qualified-private-acquisition"}else{"immutable-source"}.to_owned();
@@ -173,6 +180,51 @@ impl State {
 }
 fn backend(x:u32)->&'static str{match x{1=>"vulkan",2=>"qnn-htp",3=>"cpu-neon",_=>"cpu-reference"}}
 fn precision(x:u32)->&'static str{match x{2=>"float16",3=>"int8",_=>"float32"}}
+pub(crate) const TRAINING_MODE:&str="asterion.heterogeneous-training/1";
+/// Ordinary acquisition, distinct from strict one-matrix diagnostics. FP16
+/// is admitted only after comparison to the independently computed reference;
+/// unsupported kernels fall back without changing the model or optimizer.
+pub(crate) fn training_policy(mode:&Value)->Result<Value>{
+    if mode!=TRAINING_MODE{return Err("E_PERMISSION: unknown heterogeneous training policy".into())}
+    let gpu=json!({"backend":"vulkan","precision":"float32"});
+    let npu=json!({"backend":"qnn-htp","precision":"float16"});
+    let rule=|routes:Value,absolute:f64,relative:f64|json!({
+        "routes":routes,"absoluteTolerance":absolute,"relativeTolerance":relative,
+        "verification":"all-output-elements","required":false,"maximumDispatchNanoseconds":2_000_000_000u64
+    });
+    let mut operations=serde_json::Map::new();
+    for op in ["linear","batch_matmul"]{
+        operations.insert(op.into(),json!({
+            "forward":rule(json!([npu,gpu]),0.0001,0.001),
+            "backward":rule(json!([npu,gpu]),0.00001,0.001)}));
+    }
+    for op in ["conv","conv_transpose","attention","rms_norm","group_norm","softmax","bilinear"]{
+        operations.insert(op.into(),json!({
+            "forward":rule(json!([gpu]),0.00001,0.0001),
+            "backward":rule(json!([gpu]),0.00001,0.0001)}));
+    }
+    // GPU proposes an update, while the independent CPU f64 master slots
+    // and rounded master weights remain authoritative.
+    operations.insert("adamw".into(),json!({"update":rule(json!([gpu]),0.000001,0.0001)}));
+    let value=json!({"schema":"asterion.acceleration-policy/1","operations":operations});
+    State::default().configure(&json!({"accelerationPolicy":value}))?;
+    Ok(value)
+}
+pub(crate) fn check_training_receipt(request:&Value,receipt:&Value)->Result<()>{
+    let choice=request["authority"].get("trainingAcceleration");
+    if choice!=receipt.get("trainingAcceleration"){return Err("E_STALE: ordinary training grant changed".into())}
+    if let Some(mode)=choice{
+        let policy=&receipt["checkpoint"]["numericalPolicy"];
+        if policy["reference"]!="native-f32-edges-f64-adjoints-adamw-v1"||
+            policy["acceleration"]!=training_policy(mode)?||
+            receipt["dispatch"]["schema"]!="asterion.actual-dispatch-receipt/1"||
+            receipt["dispatch"]["qnnOptimizer"]!=false||
+            receipt["dispatch"]["productionCompetenceEstablished"]!=false{
+            return Err("E_STALE: altered ordinary training numerical policy".into())
+        }
+    }
+    Ok(())
+}
 fn code(op:&str)->Option<u32>{Some(match op{"add"=>1,"sub"=>2,"mul"=>3,"div"=>4,"relu"=>5,"sigmoid"=>6,"silu"=>7,"tanh"=>8,"exp"=>9,"log"=>10,"sqrt"=>11,"sin"=>12,"cos"=>13,"softplus"=>14,"clamp"=>15,"linear"=>20,"batch_matmul"=>21,"conv"=>22,"conv_transpose"=>23,"rms_norm"=>24,"group_norm"=>25,"softmax"=>26,"attention"=>27,"bilinear"=>28,"adamw"=>40,_=>return None})}
 #[repr(C)]
 #[derive(Clone,Copy)]
@@ -417,6 +469,7 @@ pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&Atom
     if b.acceleration.oracle||!b.acceleration.matrix_available(op){return Ok(None);}let Some(rule)=b.acceleration.rules.get(&format!("{op}/forward")).cloned()else{return Ok(None)};
     let shape=owned_inference::primitive_shape(op,args,attrs)?;let count=extent(&shape)?;let bytes=u64::try_from(count)?.checked_mul(4).ok_or("E_LIMIT: accelerator output scratch")?;
     let baseline=b.live_bytes;
+    if !rule.required&&bytes.checked_mul(2).is_none_or(|n|n>b.max_bytes.saturating_sub(baseline)){return Ok(None)}
     let trial=b.acceleration.private_matrix_trial();
     if trial&&!b.acceleration.begin_matrix(op,args,count,bytes,b.max_bytes.saturating_sub(baseline)){return Ok(None);}
     let result=(||{b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: accelerator/reference coexistence")?)?;let mut reference:Option<Tensor>=None;
@@ -666,9 +719,11 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
     if b.acceleration.oracle{return Ok(None);}let Some(rule)=b.acceleration.rules.get(&format!("{op}/backward")).cloned()else{return Ok(None)};
     if code(op).is_none(){return Ok(None);}let baseline=b.live_bytes;
     if g.iter().any(|v|!(*v as f32).is_finite()){if rule.required{return Err("E_NUMERIC: required device adjoints exceed selected finite precision".into());}return Ok(None);}
+    let entries=args.iter().try_fold(0usize,|n,v|n.checked_add(v.values.len()).ok_or("E_LIMIT: adjoint elements"))?;
+    let scratch=(entries as u64).checked_mul(20).and_then(|n|n.checked_add((g.len()as u64).checked_mul(4)?)).ok_or("E_LIMIT: independent adjoint buffers")?;
+    if !rule.required&&scratch>b.max_bytes.saturating_sub(baseline){return Ok(None)}
     let result=(||{
-        let entries=args.iter().try_fold(0usize,|n,v|n.checked_add(v.values.len()).ok_or("E_LIMIT: adjoint elements"))?;
-        b.reserve((entries as u64).checked_mul(20).and_then(|n|n.checked_add((g.len()as u64).checked_mul(4)?)).ok_or("E_LIMIT: independent adjoint buffers")?)?;
+        b.reserve(scratch)?;
         let gradient=Tensor::new(out.shape.clone(),g.iter().map(|v|finite_cast(*v)).collect::<Result<Vec<_>>>()?)?;
         let works=args.iter().enumerate().map(|(i,t)|work(op,args,attrs,t.values.len(),1,i)).collect::<Result<Vec<_>>>()?;
         let routes=args.iter().enumerate().map(|(i,_)|{
@@ -730,6 +785,7 @@ pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:
         if rule.required{return Err("E_NUMERIC: required device optimizer state exceeds selected finite precision".into());}return Ok(false);
     }
     let baseline=b.live_bytes;
+    if !rule.required&&(n as u64).checked_mul(64).is_none_or(|bytes|bytes>b.max_bytes.saturating_sub(baseline)){return Ok(false)}
     let result=(||{
         b.reserve((n as u64).checked_mul(64).ok_or("E_LIMIT: fused independent optimizer comparison buffers")?)?;
         let input=Tensor::new(vec![n],values.to_vec())?;let grad=Tensor::new(vec![n],gradient.iter().map(|x|finite_cast(*x)).collect::<Result<Vec<_>>>()?)?;

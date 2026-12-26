@@ -37,6 +37,7 @@ internal object NexusGenesisWriting {
             (if(auth.has("maximumSliceWork"))setOf("maximumSliceWork")else emptySet())+
             (if(auth.has("optimizerInvestigation"))setOf("optimizerInvestigation")else emptySet())+
             (if(auth.has(NexusMatrixDeviceCheck.FIELD))setOf(NexusMatrixDeviceCheck.FIELD)else emptySet())+
+            (if(auth.has(NexusTrainingAcceleration.FIELD))setOf(NexusTrainingAcceleration.FIELD)else emptySet())+
             (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet()))
         if(auth.has("refinementFocus"))require(auth.getString("refinementFocus") in focuses)
         require(auth.get("partition")=="construction"&&auth.get("learningAllowed")==true&&auth.get("sealedTruth")==false)

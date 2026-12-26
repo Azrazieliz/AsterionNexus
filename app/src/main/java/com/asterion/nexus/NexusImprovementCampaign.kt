@@ -480,7 +480,7 @@ internal object NexusImprovementCampaign {
             val origin=s.getJSONObject("origin")
             val auth=q.getJSONObject("authority")
             val settings=s.getJSONObject("settings")
-            for(key in listOf("optimizerInvestigation","maximumSliceWork",NexusMatrixDeviceCheck.FIELD))require(auth.opt(key)==settings.opt(key))
+            for(key in listOf("optimizerInvestigation","maximumSliceWork",NexusMatrixDeviceCheck.FIELD,NexusTrainingAcceleration.FIELD))require(auth.opt(key)==settings.opt(key))
             require(s.getString("phase") in setOf("claimed","learning")&&s.getString("job")==q.getString("job")&&
                 s.getString("approval")==q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getString("approvalBinding")&&
                 auth.optString("refinementFocus")==origin.getString("focus")&&s.getLong("storage")==NexusCreatorSpans.maximum(q)&&

@@ -75,6 +75,10 @@ internal object NexusFullAcquisition {
         NexusLearningExperiment.validate(auth)
         NexusMatrixDeviceCheck.validatePlan(request)
         if(auth.has(NexusMatrixDeviceCheck.FIELD))fields.add(NexusMatrixDeviceCheck.FIELD)
+        if(auth.has(NexusTrainingAcceleration.FIELD)){
+            fields.add(NexusTrainingAcceleration.FIELD)
+            require(request.getJSONObject("proposal").getJSONObject("acquisition").getString("device")=="native")
+        }
         if(auth.has("maximumSliceWork"))fields.add("maximumSliceWork")
         if(auth.has("optimizerInvestigation"))fields.add("optimizerInvestigation")
         if(auth.has("refinementFocus")){
