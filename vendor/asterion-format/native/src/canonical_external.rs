@@ -249,7 +249,7 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
             for(parent,ordinal)in def.counter_entries(id)?{
                 if ordinal>catalog.high(store,code,parent)?{return Err("E_IDENTITY: imported canonical identity exceeds admitted allocator history".into());}
             }
-            catalog.put(store,&row,None)?;install_taxonomy_projection(&mut state["taxonomy"],&catalog,&row)?;
+            catalog.put(store,&row,None)?;install_taxonomy_projection(&mut state["taxonomy"],&catalog,&row,&store.budget)?;
             (row,previous.map(|(hash,_)|hash))
         };
         let semantic:SemanticId=operative::field(&row,"id")?.parse()?;

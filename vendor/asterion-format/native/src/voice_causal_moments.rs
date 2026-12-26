@@ -71,8 +71,66 @@ impl VoiceMoments {
         Ok(s)
     }
 }
+/// A short-tail acoustic state complements the existing pooled prefix. Reuse
+/// the exact prior moment filter states for broad spectral colour; no raw PCM
+/// history or second spectral transform is needed. A late phone transition
+/// need not be diluted by the preceding phrase's many earlier phonemes.
+pub(crate) const TAIL_POLICY:&str="asterion.voice-acoustic-short-tail/1";
+#[derive(Clone,Debug)]pub(crate) struct VoiceTail{
+    pub frames:u64,values:[f64;8],alpha:f64,
+}
+impl VoiceTail{
+    pub(crate) fn new(rate:u32)->Result<Self>{
+        if rate==0{return Err("E_CLOCK: causal Voice tail rate".into())}
+        Ok(Self{frames:0,values:[0.;8],alpha:1.-libm::exp(-1./(0.045*rate as f64))})
+    }
+    pub(crate) fn append(&mut self,sample:f64,prior:&VoiceMoments,charge:&dyn Fn(u64)->Result<()>)->Result<()>{
+        if !sample.is_finite()||sample.abs()>1.||prior.frames!=self.frames.checked_add(1).ok_or("E_LIMIT: causal tail clock")?{
+            return Err("E_EVIDENCE: exact causal Voice tail sample".into())}
+        charge(30)?;let mid=prior.middle_state-prior.low_state;let high=sample-prior.middle_state;
+        let current=[sample,sample*sample,sample.abs(),prior.low_state.powi(2),mid*mid,high*high,
+            if self.frames==0{0.}else{(sample-self.values[7]).powi(2)},sample];
+        if self.frames==0{self.values=current;}else{
+            for i in [0,1,3,4,5,6]{self.values[i]+=self.alpha*(current[i]-self.values[i]);}
+            self.values[2]=current[2].max(self.values[2]*(1.-self.alpha));self.values[7]=sample;
+        }
+        self.frames=prior.frames;Ok(())
+    }
+    pub(crate) fn features(&self,prior:&VoiceMoments)->Option<[f64;8]>{
+        if self.frames==0||self.frames!=prior.frames{return None}
+        let v=self.values;let mass=v[3]+v[4]+v[5];let bands=if mass>1e-20{[v[3]/mass,v[4]/mass,v[5]/mass]}else{[0.;3]};
+        let trend=if v[1]+prior.slow_power>1e-20{(v[1]-prior.slow_power)/(v[1]+prior.slow_power)}else{0.};
+        Some([v[1].sqrt().clamp(0.,1.),v[2].clamp(0.,1.),v[0].clamp(-1.,1.),bands[0],bands[1],bands[2],
+            (v[6].sqrt()*0.5).clamp(0.,1.),trend.clamp(-1.,1.)])
+    }
+    pub(crate) fn combined(prior:&VoiceMoments,tail:Option<&Self>)->Option<Vec<f64>>{
+        let mut result=prior.features()?.to_vec();if let Some(tail)=tail{result.extend(tail.features(prior)?);}Some(result)
+    }
+    pub(crate) fn values(&self)->[f64;8]{self.values}
+    pub(crate) fn restore(rate:u32,frames:u64,values:[f64;8])->Result<Self>{
+        if frames==0||values.iter().any(|v|!v.is_finite())||values[0].abs()>1.||values[7].abs()>1.||
+            values[1..3].iter().any(|v|*v<0.||*v>1.)||values[3..7].iter().any(|v|*v<0.||*v>4.){
+            return Err("E_EVIDENCE: exact causal Voice tail state".into())}
+        let mut tail=Self::new(rate)?;tail.frames=frames;tail.values=values;Ok(tail)
+    }
+}
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn short_tail_preserves_recent_acoustic_change_and_exact_resume()->Result<()>{
+        let rate=48000;let charge=|_|Ok(());
+        let(mut a,mut z)=(VoiceMoments::new(rate)?,VoiceMoments::new(rate)?);let(mut tail_a,mut tail_z)=(VoiceTail::new(rate)?,VoiceTail::new(rate)?);
+        let mut resumed=VoiceTail::new(rate)?;
+        for i in 0..19200{
+            let low=0.4*libm::sin(std::f64::consts::TAU*200.*i as f64/rate as f64);
+            let high=0.4*libm::sin(std::f64::consts::TAU*4200.*i as f64/rate as f64);
+            let(x,y)=if i<9600{(low,high)}else{(high,low)};
+            a.append(x,&charge)?;z.append(y,&charge)?;tail_a.append(x,&a,&charge)?;tail_z.append(y,&z,&charge)?;
+            resumed.append(x,&a,&charge)?;if i%173==0{resumed=VoiceTail::restore(rate,resumed.frames,resumed.values())?;}
+        }
+        assert_eq!(tail_a.values().map(f64::to_bits),resumed.values().map(f64::to_bits));
+        let a=VoiceTail::combined(&a,Some(&tail_a)).unwrap();let z=VoiceTail::combined(&z,Some(&tail_z)).unwrap();
+        assert_eq!(a.len(),16);assert!(a[13]>z[13]);assert!(z[11]>a[11]);Ok(())
+    }
     #[test]fn voice_moments_resume_exactly_and_distinguish_color_and_expression()->Result<()>{
         let charge=|_|Ok(());
         let mut low=VoiceMoments::new(48000)?;let mut high=VoiceMoments::new(48000)?;

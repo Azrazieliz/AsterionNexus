@@ -37,7 +37,8 @@ impl NativeRouter{
         let exact=&program["payload"]["body"]["fields"]["condition"]["fields"]["regional"];
         if exact["op"]!="const"{return Ok(unavailable("no-owned-affine-atlas"));}
         let model=&exact["value"];
-        if model["schema"]!="asterion.character-survey/1"||model["chart"].get("affineAtlas").is_none(){
+        if model["schema"]!="asterion.character-survey/1"||
+            (model["chart"].get("affineAtlas").is_none()&&model["chart"].get("articulatedAtlas").is_none()){
             return Ok(unavailable("no-owned-affine-atlas"));
         }
         let sources=model["sources"].as_array().ok_or("E_INTEGRITY: actual affine source roster")?;
@@ -46,8 +47,30 @@ impl NativeRouter{
             .saturating_add(crate::native_program::value_bytes(&program,b.limits.memory_bytes,0)?)
             .saturating_add(crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?);
         let Some(free)=b.limits.memory_bytes.checked_sub(held)else{return Ok(unavailable("resource-pending"));};
-        let Some(witness)=b.with_memory_cap(free,|b|crate::visual_landmarks::affine_evidence(&model["chart"],observed,b))?
-            else{return Ok(unavailable("no-owned-affine-atlas"));};
+        let affine=b.with_memory_cap(free,|b|crate::visual_landmarks::affine_evidence(&model["chart"],observed,b))?;
+        let positive=|value:&Option<Value>|value.as_ref().is_some_and(|v|v["state"]=="positive-geometric-witness");
+        // Preserve the established positive global route exactly. The new
+        // alternative is needed only if global evidence did not support
+        // this source; it cannot change the graph probability.
+        let mut witness=affine;
+        if !positive(&witness)&&model["chart"].get("articulatedAtlas").is_some(){
+            let used=if let Some(value)=&witness{crate::native_program::value_bytes(value,free,0)?}else{0};
+            let reserve=if let Some(value)=&witness{crate::native_program::canonical_extent(value,free,0)?.1.div_ceil(64)+128}else{128};
+            let limit=b.limits.work;
+            if reserve<limit.saturating_sub(b.work){
+                if let Some(remaining)=free.checked_sub(used){
+                    b.limits.work=limit-reserve;
+                    let alternative=b.with_memory_cap(remaining,|b|crate::visual_landmarks::articulated_evidence(&model["chart"],observed,b));
+                    b.limits.work=limit;
+                    let alternative=alternative?;
+                    let fits=alternative.as_ref().is_some_and(|v|crate::native_program::canonical_extent(v,remaining,0)
+                        .is_ok_and(|(_,size)|size.saturating_add(2048)<=b.limits.output_bytes.saturating_sub(b.output_bytes)
+                            &&size.div_ceil(64).saturating_add(128)<=limit.saturating_sub(b.work)));
+                    if fits&&(positive(&alternative)||witness.is_none()){witness=alternative;}
+                }
+            }
+        }
+        let Some(witness)=witness else{return Ok(unavailable("no-owned-affine-atlas"));};
         Ok(json!({"state":witness["state"],"pin":pin,"original":observed["sha256"],"region":observed["region"],
             "witness":witness,"calibrated":false,"identityClaim":false,"canonicalWrite":false}))
     }

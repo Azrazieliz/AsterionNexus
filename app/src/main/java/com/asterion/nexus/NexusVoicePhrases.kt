@@ -234,6 +234,7 @@ internal object NexusVoicePhrases {
                                     causal.getString("sourceWavSha256")==baseline&&causal.getString("candidateWavSha256")==candidate&&
                                     p.sha.matches(causal.getString("conditioningDigest"))&&causal.getLong("observedRows")>0L&&
                                     causal.getBoolean("sameSeed")&&!causal.getBoolean("usesFutureTarget")&&!causal.getBoolean("claimsCanonicalIdentity"))
+                                require(causal.optString("tailPolicy")==it.optString("causalTailProjection"))
                                 require(causal.isNull("candidateObservationDigest")==causal.isNull("meanNormalizedPrefixDrift"))
                                 if(!causal.isNull("candidateObservationDigest"))require(p.sha.matches(causal.getString("candidateObservationDigest"))&&
                                     causal.getDouble("meanNormalizedPrefixDrift").let{n->n.isFinite()&&n>=0.0})
@@ -260,6 +261,7 @@ internal object NexusVoicePhrases {
             // Do not change request identity halfway through an older
             // already-retained work produced without causal state.
             val continuityEnabled=continuityAvailable&&(existingFirst==null||existingFirst.has("voiceContinuity"))
+            val tailEnabled=continuityEnabled&&limits.optString("causalTailProjection")=="asterion.voice-acoustic-short-tail/1"
             var continuityState:JSONObject?=null
             var observedVoiceFrames=0L
             val inventory=NexusVoiceInventory.read(limits,pin.revision)
@@ -381,9 +383,16 @@ internal object NexusVoicePhrases {
                             body.getInt("rate")==rate&&body.getLong("observedFrames")==observedVoiceFrames&&
                             body.getString("lastWavSha256")==record.getString("wavSha256")&&p.sha.matches(body.getString("lastPcmSha256"))&&
                             !body.getBoolean("claimsCanonicalIdentity"))
+                        if(tailEnabled){
+                            val tail=body.getJSONObject("recentTail")
+                            require(record.getString("causalTailProjection")=="asterion.voice-acoustic-short-tail/1"&&tail.getString("policy")==record.getString("causalTailProjection")&&
+                                tail.getLong("frames")==n.toLong()&&tail.getString("pcmSha256")==body.getString("lastPcmSha256")&&tail.getJSONArray("values").length()==8)
+                            for(j in 0 until 8)require(tail.getJSONArray("values").getString(j).matches(Regex("[0-9a-f]{16}")))
+                        }else require(!body.has("recentTail"))
                         if(index==0)require(!record.has("continuityConditioning"))
                         else{
                             val binding=record.getJSONObject("continuityConditioning")
+                            require(binding.optString("tailPolicy")==record.optString("causalTailProjection"))
                             require(binding.getString("policy")=="asterion.voice-causal-continuity/1"&&
                                 binding.getString("previousDigest")==checkNotNull(continuityState).getString("digest")&&
                                 binding.getLong("observedFrames")==observedVoiceFrames-n&&p.sha.matches(binding.getString("conditionDigest"))&&

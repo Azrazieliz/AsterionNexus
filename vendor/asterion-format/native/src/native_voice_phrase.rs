@@ -306,7 +306,7 @@ impl NativeSession{
         let workspace=(samples as u64).checked_mul(64).and_then(|v|v.checked_add(classes.checked_mul(extent.div_ceil(stride)as u64)?.checked_mul(64)?)).ok_or("E_LIMIT: Voice alignment readback workspace")?;
         // An optional observer must never consume the ordinary output or
         // retained causal receipt's remaining resource grant.
-        let required_work=workspace.div_ceil(16).saturating_add((frames as u64).saturating_mul(100+channels as u64*8));
+        let required_work=workspace.div_ceil(16).saturating_add((frames as u64).saturating_mul((if config["causalTailProjection"]==causal_moments::TAIL_POLICY{132}else{100})+channels as u64*8));
         if workspace>b.limits.memory_bytes/3||required_work>=b.limits.work.saturating_sub(b.work){return Ok(None)}
         let Ok(_hold)=self.reserve_external(workspace)else{return Ok(None)};
         let mut media=vec![0f32;samples];
@@ -342,6 +342,7 @@ impl NativeSession{
         // Deliberate fixed-seed review and actual selected identity routes
         // retain their exact prior meaning. A free vocal phrase may attempt
         // one independently compared retake, not an exhaustive search.
+        let tail_enabled=baseline["causalTailProjection"]==causal_moments::TAIL_POLICY;
         let refinement_capacity=baseline["intraPhraseCausalCapacity"].as_u64().and_then(|n|usize::try_from(n).ok())
             .filter(|_|baseline["intraPhraseCausalPolicy"]==intra::POLICY&&baseline["timeline"]["segments"].as_array().is_some_and(|v|v.len()>1));
         let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04||refinement_capacity.is_some()||
@@ -355,7 +356,7 @@ impl NativeSession{
             let (_,wire)=crate::native_program::canonical_extent(&baseline,b.limits.memory_bytes,0)?;
             let reserve=wire.saturating_add(4096);
             let continuity_work=if baseline["continuityPolicy"]==continuity::POLICY{
-                baseline["timeline"]["end"].as_u64().unwrap_or(0).saturating_mul(64+baseline["channels"].as_u64().unwrap_or(1)*4)
+                baseline["timeline"]["end"].as_u64().unwrap_or(0).saturating_mul((if tail_enabled{112}else{64})+baseline["channels"].as_u64().unwrap_or(1)*4)
             }else{0};
             let work_reserve=reserve.div_ceil(64).saturating_add(continuity_work);
             if held<=b.limits.memory_bytes/3&&b.limits.output_bytes.saturating_sub(b.output_bytes)>reserve
@@ -368,7 +369,7 @@ impl NativeSession{
                 let mut next=q.clone();
                 let measured_rows=if let Some(capacity)=refinement_capacity{
                     let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
-                    let rows=intra::measure(&baseline,capacity,&|w|{b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: causal Voice refinement work")?;
+                    let rows=intra::measure_tail(&baseline,capacity,tail_enabled,&|w|{b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: causal Voice refinement work")?;
                         if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal Voice refinement".into());}used.set(next);Ok(())});
                     b.charge(used.get(),0)?;match rows{Ok(v)=>v,Err(e) if e.to_string().contains("E_RESOURCE_EXHAUSTED")=>None,Err(e)=>return Err(e)}
                 }else{None};
@@ -384,7 +385,7 @@ impl NativeSession{
                 let observed_candidate=if let (Ok(candidate),Some(rows),Some(capacity))=(&alternative,&measured_rows,refinement_capacity){
                     if candidate["timeline"]==baseline["timeline"]{
                         let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
-                        let actual=intra::measure(candidate,capacity,&|w|{b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: causal Voice candidate work")?;
+                        let actual=intra::measure_tail(candidate,capacity,tail_enabled,&|w|{b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: causal Voice candidate work")?;
                             if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal Voice candidate observation".into());}used.set(next);Ok(())});
                         b.charge(used.get(),0)?;match actual{Ok(Some(actual))=>Some((operative::digest("voice-intra-phrase-rows",&actual["rows"])?,intra::drift(rows,&actual)?)),
                             Ok(None)=>None,Err(e) if e.to_string().contains("E_RESOURCE_EXHAUSTED")=>None,Err(e)=>return Err(e)}
@@ -409,6 +410,7 @@ impl NativeSession{
                                 "observedRows":rows["observedRows"],"sourceWavSha256":baseline["wavSha256"],"candidateWavSha256":candidate["wavSha256"],
                                 "candidateObservationDigest":observed_candidate.as_ref().map(|v|&v.0),"meanNormalizedPrefixDrift":observed_candidate.as_ref().map(|v|v.1),
                                 "sameSeed":true,"usesFutureTarget":false,"claimsCanonicalIdentity":false});
+                            if tail_enabled{proof["causalRefinement"]["tailPolicy"]=json!(causal_moments::TAIL_POLICY);}
                         }
                         if selected{baseline=candidate;}
                         baseline["performanceRetake"]=proof;
@@ -425,7 +427,7 @@ impl NativeSession{
             }
         }
         if baseline["continuityPolicy"]==continuity::POLICY{
-            if let Some(state)=continuity::State::open(q,self.source.revision(),u32::try_from(baseline["sampleRate"].as_u64().ok_or("E_CLOCK: causal Voice output rate")?)?)?{
+            if let Some(state)=continuity::State::open(q,self.source.revision(),u32::try_from(baseline["sampleRate"].as_u64().ok_or("E_CLOCK: causal Voice output rate")?)?,tail_enabled)?{
                 let proof=state.condition_receipt()?;
                 if proof.as_ref()!=baseline.get("continuityConditioning"){return Err("E_INTEGRITY: causal Voice selected conditioning changed".into());}
                 baseline["voiceContinuity"]=state.delivered(&baseline,b)?;
@@ -482,7 +484,8 @@ impl NativeSession{
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
-            if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none(){result["continuityPolicy"]=json!(continuity::POLICY);}
+            if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none(){result["continuityPolicy"]=json!(continuity::POLICY);
+                if config["causalTailProjection"]==causal_moments::TAIL_POLICY{result["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}}
             if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
             if q["chooseSpecialistRoute"]==true&&condition.is_none()&&q["reviewTransition"]!=true{
                 if let Some(route)=self.voice_specialist_plan(config,b)?{result["audioSpecialistRoute"]=route;}
@@ -544,8 +547,9 @@ impl NativeSession{
             if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
             b.output(&output)?;return Ok(output)
         }
+        let tail_enabled=config["causalTailProjection"]==causal_moments::TAIL_POLICY&&condition.is_none()&&q["reviewTransition"]!=true;
         let causal=if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none()&&q["reviewTransition"]!=true{
-            continuity::State::open(q,self.source.revision(),u32::try_from(rate)?)?
+            continuity::State::open(q,self.source.revision(),u32::try_from(rate)?,tail_enabled)?
         }else{None};
         let features=causal.as_ref().and_then(continuity::State::features);
         let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
@@ -553,7 +557,7 @@ impl NativeSession{
         if let Some(features)=&features{input["voiceContinuity"]=features.clone();}
         let intra_available=config["intraPhraseCausalPolicy"]==intra::POLICY&&condition.is_none()&&q["reviewTransition"]!=true;
         if let Some(rows)=refinement{
-            if !intra_available||rows["policy"]!=intra::POLICY||rows["rows"].as_array().is_none_or(|v|v.len()!=capacity){return Err("E_SCOPE: actual native causal Voice refinement rows".into())}
+            if !intra_available||rows["policy"]!=intra::POLICY||rows["rows"].as_array().is_none_or(|v|v.len()!=capacity)||tail_enabled!=(rows["tailPolicy"]==causal_moments::TAIL_POLICY){return Err("E_SCOPE: actual native causal Voice refinement rows".into())}
             input["voiceCausalRows"]=rows["rows"].clone();
         }
         if let Some(route)=learned_route{input["audioSpecialistRoute"]=route.clone();}
@@ -629,7 +633,7 @@ impl NativeSession{
         let spectral=config["prosodySpectralProjection"]==prosody::SPECTRAL_POLICY;
         let fit=if measured{
             let limit=b.limits.work;
-            let reserve=(end as u64).saturating_mul(80+channels as u64*8).saturating_add(16384);
+            let reserve=(end as u64).saturating_mul((if tail_enabled{112}else{80})+channels as u64*8).saturating_add(16384);
             let observed=if pitch_contour&&reserve>=limit.saturating_sub(b.work){Ok(None)}else{
                 if pitch_contour{b.limits.work=limit-reserve;}
                 performance_fit(&payload["performance"],&pcm,channels,segments,saturated,config["prosodyProjection"]=="asterion.voice-prosody-hierarchy/1",pitch_policy,spectral,rate,b)
@@ -660,6 +664,7 @@ impl NativeSession{
         if review{output["saturated"]=json!(saturated);}
         if let Some(fit)=fit{output["performanceFit"]=fit;}
         if let Some(observation)=articulation_fit{output["articulationFit"]=observation;}
+        if tail_enabled{output["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}
         if intra_available{
             output["intraPhraseCausalPolicy"]=json!(intra::POLICY);output["intraPhraseCausalCapacity"]=json!(capacity);
             if let Some(rows)=refinement{output["intraPhraseConditioningDigest"]=json!(operative::digest("voice-intra-phrase-rows",&rows["rows"])?) }

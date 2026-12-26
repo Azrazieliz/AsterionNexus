@@ -14,11 +14,13 @@ use std::{collections::BTreeMap,sync::Arc};
 /// coordinates to actual preceding source samples. Current articulation and
 /// signed current performance supervision remain separate and unchanged.
 fn causal_identity_projection(request:&Value,row:&Value,media:&Tensor,b:&mut Budget<'_>)->Result<(Value,Value)>{
-    use crate::native_session::voice_phrase::causal_moments::VoiceMoments;
+    use crate::native_session::voice_phrase::causal_moments::{VoiceMoments,VoiceTail,TAIL_POLICY};
     let source=&request["proposal"]["architecture"]["source"];
     let rate=u32::try_from(source["ownedArchitecture"]["sample_rate"].as_u64().ok_or("E_CLOCK: causal Voice source rate")?)?;
     let width=source["ownedArchitecture"]["context_width"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v>=8)
         .ok_or("E_MODEL: causal Voice conditioning width")?;
+    let tail_enabled=source["voiceCausalTail"]==TAIL_POLICY;
+    if tail_enabled&&width<16{return Err("E_MODEL: observed Voice tail conditioning width".into())}
     let phones=source["voiceProfile"]["phone_capacity"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_MODEL: causal Voice phone capacity")?;
     let hop=source["ownedAssets"]["acoustic_hop_samples"].as_f64().filter(|v|*v>0.).ok_or("E_CLOCK: causal Voice acoustic hop")?;
     let [1,channels,frames]=media.shape.as_slice()else{return Err("E_SHAPE: causal Voice observed audio".into());};
@@ -28,6 +30,7 @@ fn causal_identity_projection(request:&Value,row:&Value,media:&Tensor,b:&mut Bud
     if identity.shape!=vec![1,phones,width]{return Err("E_MODEL: causal Voice identity conditioning shape".into());}
     let mut values=identity.values;
     let mut observed=VoiceMoments::new(rate)?;
+    let mut tail=if tail_enabled{Some(VoiceTail::new(rate)?)}else{None};
     let mut position=0usize;let mut clocks=vec![None;phones];let mut fitted=0usize;
     let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
     let charge=|w|{
@@ -42,17 +45,18 @@ fn causal_identity_projection(request:&Value,row:&Value,media:&Tensor,b:&mut Bud
         let at=start.round() as usize;
         if at<position{return Err("E_CLOCK: causal source phone order".into());}
         // No current or future articulated sample contributes to this row.
-        for t in position..at{observed.append(media.values[t] as f64,&charge)?;}
+        for t in position..at{let sample=media.values[t] as f64;observed.append(sample,&charge)?;if let Some(state)=&mut tail{state.append(sample,&observed,&charge)?;}}
         position=at;
-        if let Some(feature)=observed.features(){
+        if let Some(feature)=VoiceTail::combined(&observed,tail.as_ref()){
             for(j,v)in feature.into_iter().enumerate(){values[phone*width+j]=v as f32;}
             clocks[phone]=Some(position);fitted+=1;
         }
     }
     b.charge(work.get(),0)?;
-    Ok((json!({"shape":[1,phones,width],"dtype":"f32le","values":values}),
-        json!({"schema":"asterion.voice-causal-continuity/1","prefixFrames":clocks,"observedRows":fitted,
-            "originalIdentityEvidenceRetained":true,"claimsCanonicalIdentity":false,"usesFutureTarget":false})))
+    let mut receipt=json!({"schema":"asterion.voice-causal-continuity/1","prefixFrames":clocks,"observedRows":fitted,
+            "originalIdentityEvidenceRetained":true,"claimsCanonicalIdentity":false,"usesFutureTarget":false});
+    if tail_enabled{receipt["tailPolicy"]=json!(TAIL_POLICY);}
+    Ok((json!({"shape":[1,phones,width],"dtype":"f32le","values":values}),receipt))
 }
 pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,store:&dyn CheckpointStorage,
     samples:&mut SampleBatch,b:&mut Budget<'_>)->Result<()> {

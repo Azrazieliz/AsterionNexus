@@ -352,7 +352,9 @@ fn window(
     }
     if causal_continuity{
         let width=dimension(&spec["context_width"])?;
-        causal_program::bind(&mut program,usize::try_from(cap)?,usize::try_from(width)?)?;
+        if src["voiceCausalTail"]=="asterion.voice-acoustic-short-tail/1"{
+            causal_program::bind_width(&mut program,usize::try_from(cap)?,usize::try_from(width)?,16)?;
+        }else{causal_program::bind(&mut program,usize::try_from(cap)?,usize::try_from(width)?)?;}
         templates["productionContract"]["inputs"]["voiceContinuity"]=super::finish::contract("e06","produce/voice",&["voiceContinuity"],&[])["inputs"]["voiceContinuity"].clone();
         templates["productionContract"]["inputs"]["voiceCausalRows"]=super::finish::contract("e06","produce/voice",&["voiceCausalRows"],&[])["inputs"]["voiceCausalRows"].clone();
     }
@@ -416,6 +418,7 @@ fn window(
     if causal_continuity{
         production_card["causalContinuityPolicy"]=json!("asterion.voice-causal-continuity/1");
         production_card["intraPhraseCausalPolicy"]=json!("asterion.voice-intra-phrase-causal-refinement/1");
+        if src["voiceCausalTail"]=="asterion.voice-acoustic-short-tail/1"{production_card["causalTailProjection"]=src["voiceCausalTail"].clone();}
     }
     if measured_performance{
         // Signed proof that the learned acoustic columns correspond to the

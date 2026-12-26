@@ -216,7 +216,56 @@ fn joint_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Re
         let size=crate::native_program::value_bytes(&item,b.max_bytes,0)?;b.reserve(size.checked_add(256).ok_or("E_LIMIT: Creator joint source diagnosis")?)?;result.push(item);
     }Ok(result)
 }
-fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+/// Verify only explicitly reproduced acquired bridge witnesses. Re-derive
+/// both exact source-local records from original observations, not the
+/// supplied cross-source index or the decoder's copied representation.
+fn cross_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    if context["task"]["crossOriginalRelationHypotheses"]["schema"]!="asterion.creator-cross-original-relations/1"{return Ok(Vec::new())}
+    fn collect<'a>(v:&'a Value,path:&str,out:&mut Vec<(String,&'a Value)>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(path.len()as u64+1,c)?;
+        if v["basis"]=="same-exact-literal-in-separate-acquired-joint-records"&&v["literal"].is_string()&&
+            ["leftRecord","rightRecord"].iter().all(|side|v[*side]["sourceRoot"].is_string()&&v[*side]["recordIndex"].is_u64()&&v[*side]["anchorField"].is_string()){
+            b.reserve(path.len()as u64+64)?;out.push((path.to_owned(),v));return Ok(())
+        }
+        match v{Value::Object(m)=>for(k,v)in m{collect(v,&format!("{path}/{}",k.replace('~',"~0").replace('/',"~1")),out,b,c)?;},
+            Value::Array(a)=>for(i,v)in a.iter().enumerate(){collect(v,&format!("{path}/{i}"),out,b,c)?;},_=>{}}
+        Ok(())
+    }
+    let mut claims=Vec::new();collect(candidate,"",&mut claims,b,c)?;if claims.is_empty(){return Ok(Vec::new())}
+    let wanted=claims.iter().flat_map(|(_,v)|["leftRecord","rightRecord"].map(|side|v[side]["sourceRoot"].as_str().unwrap())).collect::<BTreeSet<_>>();
+    let mut graphs=BTreeMap::new();let mut duplicates=BTreeSet::new();
+    for row in context["task"]["evidence"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;let Some(root)=row["root"].as_str()else{continue};if !wanted.contains(root){continue}
+        if graphs.contains_key(root){duplicates.insert(root);continue}
+        graphs.insert(root,crate::native_program::creator_semantics::cross_incidence(row,b,c)?);
+    }
+    graphs.retain(|root,_|!duplicates.contains(root));
+    let find=|address:&Value|->Option<&Value>{
+        let graph=graphs.get(address["sourceRoot"].as_str()?)?.as_ref()?;
+        let i=usize::try_from(address["recordIndex"].as_u64()?).ok()?;
+        let field=address["anchorField"].as_str()?;
+        let record=graph.get(i)?;
+        if record["exactRoleSpans"][field].as_array().is_some_and(|v|!v.is_empty())&&record["jointFields"][field].is_string(){Some(&record["jointFields"][field])}else{None}
+    };
+    let mut results=Vec::new();
+    for(path,claim)in claims{
+        let(left,right)=(&claim["leftRecord"],&claim["rightRecord"]);let literal=&claim["literal"];
+        let scope=|v:&Value|json!({"sourceRoot":v["sourceRoot"],"recordIndex":v["recordIndex"],"anchorField":v["anchorField"]});
+        let (left_scope,right_scope)=(scope(left),scope(right));
+        let (a,z)=(find(left),find(right));
+        let distinct=left["sourceRoot"]!=right["sourceRoot"];
+        let state=if !distinct{"unresolved"}else if let(Some(a),Some(z))=(a,z){if a==z&&a==literal{"supported"}else{"contradicted"}}else{"unresolved"};
+        let digest=|v:&Value,b:&mut Budget|crate::operative::digest_metered("creator-cross-original-record-scope/1",v,&mut|n|b.charge(n,c));
+        let row=json!({"path":path,"sourceRoot":left["sourceRoot"],"left":digest(&left_scope,b)?,"right":digest(&right_scope,b)?,
+            "predicate":"reproduce-acquired-cross-original-bridge","state":state,"metric":Value::Null,
+            "exactSourceContradiction":state=="contradicted","observations":[{"association":"exact-acquired-cross-original-representation",
+                "requestedLiteral":literal,"leftScope":left_scope,"rightScope":right_scope,"leftActualLiteral":a,"rightActualLiteral":z,
+                "representationMatches":state=="supported","semanticTruthEstablished":false,"sameEntityEstablished":false}],"canonicalTruth":false});
+        let n=crate::native_program::value_bytes(&row,b.max_bytes,0)?;b.reserve(n.checked_add(256).ok_or("E_LIMIT: cross-original Creator grounding")?)?;results.push(row);
+    }
+    Ok(results)
+}
+fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,cross_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
     scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
     let sources:BTreeSet<_>=regions.iter().map(|r|r.source.as_str()).collect();
@@ -257,6 +306,7 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
             "exactSourceContradiction":recoverable,"observations":observed,"canonicalTruth":false}));
     }
     rows.extend(joint_claims(candidate,context,b,c)?);
+    if cross_original{rows.extend(cross_claims(candidate,context,b,c)?);}
     rows.extend(crate::native_program::creator_usability::diagnose(candidate,context,b,c)?);
     Ok(json!({"claims":rows,"supported":rows.iter().filter(|r|r["state"]=="supported").count(),
         "contradicted":rows.iter().filter(|r|r["state"]=="contradicted").count(),
@@ -265,6 +315,12 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
         "unresolved":rows.iter().filter(|r|r["state"]=="unresolved").count(),"independentlyAccepted":false}))
 }
 pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    ground_policy(decoded,context,false,b,c)
+}
+pub(crate) fn ground_cross_original(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    ground_policy(decoded,context,true,b,c)
+}
+fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let locations=regions(context,b,c)?;
     let audio=acoustic(context,b,c)?;
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
@@ -296,7 +352,7 @@ pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)-
             out["values"][i]["value"]=tree;
             out["values"][i]["authoredMoleculeEnactment"]=enacted;
         }
-        let report=assess(&candidate,context,&locations,&audio,&texts,b,c)?;
+        let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);
     }
@@ -336,6 +392,8 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-joint-representation"&&
             prior["observations"][0]["requestedBindingDigest"]!=next["observations"][0]["requestedBindingDigest"]{return Ok(original.clone())}
+        if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-cross-original-representation"&&
+            prior["observations"][0]["requestedLiteral"]!=next["observations"][0]["requestedLiteral"]{return Ok(original.clone())}
         if prior["state"]=="supported"&&matches!(prior["observations"][0]["association"].as_str(),Some("exact-catalog-binding"|"exact-catalog-program-contract"))&&
             (prior["observations"][0]["actual"]["requested"]!=next["observations"][0]["actual"]["requested"]||
                 prior["observations"][0]["actual"]["expectedContractDigest"]!=next["observations"][0]["actual"]["expectedContractDigest"]){
@@ -344,7 +402,7 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
             next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),
                 Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
-                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation")))){repaired+=1}
+                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation")))){repaired+=1}
         if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);
@@ -464,6 +522,34 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         assert_eq!(choose(&wrong,&fixed,&mut budget(),&c)?["values"][0]["composition"]["repairedClaims"],1);
         let other_metric=ground(&decoded(relation("less-than","peak"))?,&source,&mut budget(),&c)?;
         assert_eq!(choose(&wrong,&other_metric,&mut budget(),&c)?,wrong);
+        Ok(())
+    }
+
+    #[test]fn cross_original_witness_rederived_and_corrected_at_exact_source_addresses()->Result<()>{
+        use sha2::{Sha256,Digest};
+        let cancel=AtomicBool::new(false);
+        let source=|text:&str,subject:&str,object:&str|{
+            let root=format!("{:x}",Sha256::digest(text.as_bytes()));
+            let field=|key:&str,literal:&str|{let a=text.find(literal).unwrap();json!({"path":format!("/relation/{key}"),"startByte":a,"endByte":a+literal.len()})};
+            json!({"root":root,"sha256":root,"bytes":text.len(),"native":{"observations":[{"selection":{"text":text}}],
+                "learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"text","independentlyAccepted":false,
+                    "windows":[{"complete":true,"scope":{"startByte":0,"endByte":text.len()},"alternatives":[
+                        {"value":{"relation":{"subject":subject,"object":object}},"literalSupport":[field("subject",subject),field("object",object)],
+                        "searchComplete":true,"independentlyAccepted":false}]}]}}})
+        };
+        let one=source("雪 feeds gate","雪","gate");let two=source("gate alters 🌸","gate","🌸");
+        let left=json!({"sourceRoot":one["root"],"recordIndex":0,"anchorField":"object"});let right=json!({"sourceRoot":two["root"],"recordIndex":0,"anchorField":"subject"});
+        let mut b=Budget::new(64*1024*1024,10_000_000);
+        let mut context=crate::native_program::creator_semantics::structure_cross_original(json!({"task":{"evidence":[one,two]}}),&mut b,&cancel)?;
+        // A forged cached bridge graph cannot trick source readback.
+        context["task"]["crossOriginalRelationHypotheses"]["bridgeGroups"]=json!([{"literal":"fiction"}]);
+        let make=|literal:&str|json!({"data":{"witness":{"basis":"same-exact-literal-in-separate-acquired-joint-records","leftRecord":left,"rightRecord":right,"literal":literal}}});
+        let wrong=cross_claims(&make("fiction"),&context,&mut b,&cancel)?;
+        assert_eq!(wrong[0]["state"],"contradicted");assert_eq!(wrong[0]["exactSourceContradiction"],true);
+        let right=cross_claims(&make("gate"),&context,&mut b,&cancel)?;
+        assert_eq!(right[0]["state"],"supported");assert_eq!(right[0]["observations"][0]["sameEntityEstablished"],false);
+        let report=|claims:Vec<Value>,bad:u64|json!({"complete":true,"values":[{"value":{}}],"bounded_search":{"sourceGrounding":{"claims":claims,"recoverableContradicted":bad,"conflicting":0}}});
+        assert_eq!(choose(&report(wrong,1),&report(right,0),&mut b,&cancel)?["values"][0]["composition"]["repairedClaims"],1);
         Ok(())
     }
 

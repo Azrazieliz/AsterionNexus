@@ -6,7 +6,7 @@
 //! signed original; unobserved padding is explicitly identified.
 use crate::Result;
 use serde_json::{json,Value};
-use crate::native_session::voice_phrase::causal_moments::VoiceMoments;
+use crate::native_session::voice_phrase::causal_moments::{VoiceMoments,VoiceTail,TAIL_POLICY};
 pub(super) const POLICY:&str="asterion.voice-observed-suffix-continuation/1";
 pub(super) struct Projection{pub media:Vec<f32>,pub fields:Value,pub receipt:Value}
 
@@ -29,6 +29,8 @@ pub(super) fn project(source:&Value,fields:&Value,media:&[f32],channels:usize,fr
     let rate=u32::try_from(source["ownedArchitecture"]["sample_rate"].as_u64().ok_or("E_CLOCK: observed Voice suffix rate")?)?;
     let hop=source["ownedAssets"]["acoustic_hop_samples"].as_f64().filter(|v|*v>0.).ok_or("E_CLOCK: observed Voice suffix hop")?;
     let width=usize::try_from(source["ownedArchitecture"]["context_width"].as_u64().filter(|n|*n>=8).ok_or("E_MODEL: observed Voice suffix width")?)?;
+    let tail_enabled=source["voiceCausalTail"]==TAIL_POLICY;
+    if tail_enabled&&width<16{return Err("E_MODEL: causal Voice suffix tail width".into())}
     let capacity=usize::try_from(profile["phone_capacity"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: observed Voice suffix phones")?)?;
     let context=usize::try_from(profile["context_capacity"].as_u64().filter(|n|*n>2).ok_or("E_MODEL: observed Voice suffix context")?)?;
     if media.len()!=frames||fields["phones"]["shape"]!=json!([1,capacity])||fields["identity"]["shape"]!=json!([1,capacity,width])||
@@ -83,8 +85,9 @@ pub(super) fn project(source:&Value,fields:&Value,media:&[f32],channels:usize,fr
     if brief.len()+2>context{return Ok(None)}
     let mut tokens=Vec::with_capacity(context);tokens.push(1u64);tokens.extend(brief.bytes().map(|b|u64::from(b)+8));tokens.push(2);tokens.resize(context,0);
     let mut prior=VoiceMoments::new(rate)?;
-    for &v in &media[..start]{prior.append(v as f64,charge)?;}
-    let Some(features)=prior.features()else{return Ok(None)};
+    let mut tail=if tail_enabled{Some(VoiceTail::new(rate)?)}else{None};
+    for &v in &media[..start]{prior.append(v as f64,charge)?;if let Some(state)=&mut tail{state.append(v as f64,&prior,charge)?;}}
+    let Some(features)=VoiceTail::combined(&prior,tail.as_ref())else{return Ok(None)};
     let mut cropped=vec![0f32;frames];cropped[..frames-start].copy_from_slice(&media[start..]);charge(frames as u64*4)?;
     let mut rows=vec![json!(0.);capacity*width];let mut new_phones=vec![json!(0);capacity];let mut new_start=vec![0.;capacity];let mut new_end=vec![0.;capacity];
     for (i,j) in (cut..active).enumerate(){
@@ -96,9 +99,11 @@ pub(super) fn project(source:&Value,fields:&Value,media:&[f32],channels:usize,fr
     let out=json!({"phones":{"shape":[1,capacity],"dtype":"int32","values":new_phones},
         "start":{"shape":[1,capacity],"dtype":"f32le","values":new_start},"end":{"shape":[1,capacity],"dtype":"f32le","values":new_end},
         "identity":{"shape":[1,capacity,width],"dtype":"f32le","values":rows},"brief_tokens":{"shape":[1,context],"dtype":"int32","values":tokens}});
-    Ok(Some(Projection{media:cropped,fields:out,receipt:json!({"policy":POLICY,"observedPhonologySha256":phonology_digest,"sourceStartFrame":start,
+    let mut receipt=json!({"policy":POLICY,"observedPhonologySha256":phonology_digest,"sourceStartFrame":start,
         "sourceEndFrame":frames,"precedingObservedFrames":start,"originalPhoneStart":cut,"observedSuffixPhones":active-cut,
-        "targetPaddingFrames":start,"paddingClaimedObserved":false,"broadcastActualPrior":true,"usesFutureTarget":false,"claimsCanonicalIdentity":false})}))
+        "targetPaddingFrames":start,"paddingClaimedObserved":false,"broadcastActualPrior":true,"usesFutureTarget":false,"claimsCanonicalIdentity":false});
+    if tail_enabled{receipt["tailPolicy"]=json!(TAIL_POLICY);}
+    Ok(Some(Projection{media:cropped,fields:out,receipt}))
 }
 
 #[cfg(test)]mod tests{
@@ -119,6 +124,12 @@ pub(super) fn project(source:&Value,fields:&Value,media:&[f32],channels:usize,fr
     assert!(a.media[40..].iter().all(|v|*v==0.));assert_eq!(a.receipt["sourceStartFrame"],20);assert_eq!(a.receipt["paddingClaimedObserved"],false);
     assert!(project(&source,&fields,&data,1,60,1,&|_|Ok(()))?.is_none());
     let support=coverage(60,40,2,6)?;assert_eq!(support,vec![1.,1.,1.,1.,0.,0.,1.,1.,1.,1.,0.,0.]);
-    assert_eq!(coverage(60,35,1,6)?,vec![1.,1.,1.,0.5,0.,0.]);Ok(())
+    assert_eq!(coverage(60,35,1,6)?,vec![1.,1.,1.,0.5,0.,0.]);
+    let mut expanded=source.clone();expanded["voiceCausalTail"]=json!(TAIL_POLICY);expanded["ownedArchitecture"]["context_width"]=json!(16);
+    let mut wider=fields.clone();wider["identity"]=json!({"shape":[1,4,16],"values":vec![0.1;64]});
+    let x=project(&expanded,&wider,&data,1,60,0,&|_|Ok(()))?.unwrap();data[20..].fill(0.9);
+    let y=project(&expanded,&wider,&data,1,60,0,&|_|Ok(()))?.unwrap();
+    assert_eq!(x.fields,y.fields);assert_eq!(x.receipt["tailPolicy"],TAIL_POLICY);
+    assert_eq!(&x.fields["identity"]["values"].as_array().unwrap()[..16],&x.fields["identity"]["values"].as_array().unwrap()[16..32]);Ok(())
  }
 }

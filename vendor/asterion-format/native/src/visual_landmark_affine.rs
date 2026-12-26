@@ -6,6 +6,9 @@ use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 use std::collections::BTreeSet;
 
+#[path="visual_landmark_articulated.rs"]mod articulated;
+pub(super) fn learn_articulated(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{articulated::learn(rows,distinct,b)}
+pub(super) fn compare_articulated(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{articulated::compare(atlas,query,b)}
 const SCHEMA:&str="asterion.character-affine-view-atlas/1";
 type Pair=(usize,usize);
 #[derive(Clone,Copy)]

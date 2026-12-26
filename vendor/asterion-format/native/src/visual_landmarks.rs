@@ -300,6 +300,28 @@ pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Resu
             model["affineAtlas"]=addition;
         }
     }
+    // Articulated local support is an optional additional view family,
+    // never a replacement for existing rigid/affine chart evidence.
+    let used=crate::native_program::value_bytes(&model,b.limits.memory_bytes,0)?;
+    let limit=b.limits.work;
+    let existing_output=crate::native_program::canonical_extent(&model,b.limits.memory_bytes,0)?.1;
+    let reserve=existing_output.div_ceil(64).saturating_add(128);
+    if let Some(free)=b.limits.memory_bytes.checked_sub(used){
+        if reserve<limit.saturating_sub(b.work){
+            b.limits.work=limit-reserve;
+            let addition=b.with_memory_cap(free,|b|affine::learn_articulated(rows,distinct,b));
+            b.limits.work=limit;
+            if let Some(addition)=addition?{
+                if let Ok((_,extent))=crate::native_program::canonical_extent(&addition,free,0){
+                    if extent.div_ceil(64).saturating_add(reserve)<=limit.saturating_sub(b.work)&&
+                        existing_output.saturating_add(extent).saturating_add(128)<=b.limits.output_bytes.saturating_sub(b.output_bytes){
+                        if model.is_null(){model=json!({"reference":Value::Null,"landmarks":[],"deformation":[]});}
+                        model["articulatedAtlas"]=addition;
+                    }
+                }
+            }
+        }
+    }
     Ok(model)
 }
 pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -312,6 +334,24 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
         if let Some(free)=b.limits.memory_bytes.checked_sub(used){
             result["affineEvidence"]=b.with_memory_cap(free,|b|affine::compare(atlas,query,b))?;
         }else{result["affineEvidence"]=json!({"state":"resource-pending","identityClaim":false});}
+    }
+    if let Some(atlas)=model.get("articulatedAtlas"){
+        let used=crate::native_program::value_bytes(model,b.limits.memory_bytes,0)?
+            .saturating_add(crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?);
+        let existing_output=crate::native_program::canonical_extent(&result,b.limits.memory_bytes,0)?.1;
+        let reserve=existing_output.div_ceil(64).saturating_add(128);
+        let limit=b.limits.work;
+        if let Some(free)=b.limits.memory_bytes.checked_sub(used).filter(|_|reserve<limit.saturating_sub(b.work)){
+            b.limits.work=limit-reserve;
+            let evidence=b.with_memory_cap(free,|b|affine::compare_articulated(atlas,query,b));
+            b.limits.work=limit;
+            let evidence=evidence?;
+            if crate::native_program::canonical_extent(&evidence,free,0).is_ok_and(|(_,size)|
+                size.div_ceil(64).saturating_add(reserve)<=limit.saturating_sub(b.work)&&
+                existing_output.saturating_add(size).saturating_add(128)<=b.limits.output_bytes.saturating_sub(b.output_bytes)){
+                result["articulatedEvidence"]=evidence;
+            }
+        }
     }
     Ok(result)
 }
@@ -342,6 +382,9 @@ pub(crate) fn rigid_correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)-
 }
 pub(crate) fn affine_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("affineAtlas"){Ok(Some(affine::compare(atlas,query,b)?))}else{Ok(None)}
+}
+pub(crate) fn articulated_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if let Some(atlas)=model.get("articulatedAtlas"){Ok(Some(affine::compare_articulated(atlas,query,b)?))}else{Ok(None)}
 }
 fn root_from_chart(chart:&Value)->Result<&str>{
     let value=crate::operative::field(chart,"reference")?;let _:crate::neutral::Digest=value.parse()?;Ok(value)

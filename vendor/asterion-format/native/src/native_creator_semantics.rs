@@ -254,7 +254,106 @@ fn relational_context(index:BTreeMap<RelationKey,Vec<RelationCandidate>>,root:&s
             "scopeFields":["sourceRoot","role","anchorField","originalByteSpan"],"copyOneAlternativeFields":["jointFields","bindingDigest"],
             "epistemic":"provisional-acquired-representation-not-semantic-truth"}}))
 }
+/// Preserve each actually acquired joint record as one hyperedge, but only
+/// if at least two different field roles are anchored to distinct literal
+/// spans in that exact source and alternative. This prevents leaf marginal
+/// agreement from fabricating links, even when both leaves occur elsewhere.
+fn joint_incidence(index:&BTreeMap<RelationKey,Vec<RelationCandidate>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut grouped=BTreeMap::<(usize,usize,String,Vec<String>),(BTreeMap<String,Value>,BTreeMap<String,BTreeSet<(usize,usize)>>)>::new();
+    for(key,bindings)in index{for binding in bindings{
+        b.charge(1,c)?;if !binding.complete{continue}
+        let identity=(binding.window,binding.alternative,binding.object_path.clone(),key.role.clone());
+        if !grouped.contains_key(&identity){
+            let fields=crate::native_program::value_bytes(&json!(binding.fields),b.max_bytes,0)?;
+            b.reserve(fields.checked_add(binding.object_path.len()as u64+key.role.iter().map(|p|p.len()as u64+32).sum::<u64>()+256)
+                .ok_or("E_LIMIT: source joint incidence arena")?)?;
+        }
+        let entry=grouped.entry(identity).or_insert_with(||(binding.fields.clone(),BTreeMap::new()));
+        if entry.0!=binding.fields{return Err("E_INTEGRITY: conflicting exact Creator source record".into())}
+        b.reserve(key.anchor_field.len()as u64+64)?;
+        entry.1.entry(key.anchor_field.clone()).or_default().insert((key.start,key.end));
+    }}
+    let mut records=Vec::new();
+    for((window,alternative,path,role),(fields,positions))in grouped{
+        b.charge(positions.len()as u64+1,c)?;
+        if positions.len()<2{continue}
+        // Different roles must have separate byte evidence. If a single
+        // repeated name supports both roles, do not claim a linked record.
+        let mut minima=Vec::new();let mut maxima=Vec::new();
+        for(field,spans)in &positions{
+            b.charge(spans.len()as u64+1,c)?;
+            if let Some(end)=spans.iter().map(|(_,z)|*z).min(){minima.push((end,field.clone()));}
+            if let Some(start)=spans.iter().map(|(a,_)|*a).max(){maxima.push((start,field.clone()));}
+        }
+        let width=positions.len()as u64;
+        b.charge(width.saturating_mul(width.checked_ilog2().unwrap_or(0)as u64+1).saturating_mul(2),c)?;
+        minima.sort_unstable();maxima.sort_unstable_by(|a,z|z.cmp(a));
+        let positions=positions.into_iter().filter_map(|(field,spans)|{
+            let end=minima.iter().find(|(_,f)|f!=&field).map(|(n,_)|*n);
+            let start=maxima.iter().find(|(_,f)|f!=&field).map(|(n,_)|*n);
+            let distinct=spans.into_iter().filter(|(a,z)|end.is_some_and(|n|n<=*a)||start.is_some_and(|n|*z<=n)).collect::<BTreeSet<_>>();
+            (!distinct.is_empty()).then_some((field,distinct))
+        }).collect::<BTreeMap<_,_>>();
+        if positions.len()<2{continue}
+        let item=json!({"window":format!("w/{window}"),"alternative":alternative,"objectPointer":path,"role":role,
+            "jointFields":fields,"exactRoleSpans":positions,"semanticTruthEstablished":false});
+        let extent=crate::native_program::value_bytes(&item,b.max_bytes,0)?;
+        b.reserve(extent.checked_add(192).ok_or("E_LIMIT: source joint incidence record")?)?;
+        records.push(item);
+    }
+    Ok(json!(records))
+}
+/// Compact cross-original relational incidence: each bridge names an exact
+/// literal and source-local record addresses. It is an index over candidate
+/// learned links, not a Cartesian product of speculative relations, not a
+/// shared entity identity, and never an inferred transitive causal claim.
+fn source_bridges(rows:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut roots=BTreeMap::<&str,usize>::new();for row in rows{
+        if let Some(root)=row["root"].as_str(){*roots.entry(root).or_default()+=1;}
+    }
+    let mut groups=BTreeMap::<String,(String,BTreeMap<String,Vec<Value>>)>::new();
+    for row in rows{
+        b.charge(1,c)?;let Some(root)=row["root"].as_str()else{continue};
+        if roots.get(root)!=Some(&1){continue}
+        let records=&row["native"]["semanticRelations"]["textual"]["jointSourceIncidence"];
+        for(i,record)in records.as_array().into_iter().flatten().enumerate(){
+            let Some(positions)=record["exactRoleSpans"].as_object()else{continue};
+            for(field,spans)in positions{
+                b.charge(1,c)?;let Some(literal)=record["jointFields"][field].as_str()else{continue};
+                let digest=format!("{:x}",Sha256::digest(literal.as_bytes()));
+                let address=json!({"sourceRoot":root,"recordIndex":i,"anchorField":field,"originalByteSpans":spans,
+                    "role":record["role"],"window":record["window"],"alternative":record["alternative"],"objectPointer":record["objectPointer"],
+                    "jointFields":record["jointFields"],"distinctlyAnchoredFields":record["exactRoleSpans"]});
+                let extent=crate::native_program::value_bytes(&address,b.max_bytes,0)?;
+                b.reserve(extent.checked_add(literal.len()as u64+192).ok_or("E_LIMIT: cross-original role bridge")?)?;
+                let group=groups.entry(digest).or_insert_with(||(literal.to_owned(),BTreeMap::new()));
+                if group.0!=literal{return Err("E_INTEGRITY: cross-original role literal digest collision".into())}
+                group.1.entry(root.to_owned()).or_default().push(address);
+            }
+        }
+    }
+    let bridges=groups.into_iter().filter_map(|(digest,(literal,incidence))|{
+        if incidence.len()<2{return None}
+        Some(json!({"literal":literal,"literalSha256":digest,"originals":incidence,
+            "basis":"same-exact-literal-in-separate-acquired-joint-records","sameEntityEstablished":false,"transitiveCausationEstablished":false}))
+    }).collect::<Vec<_>>();
+    let graph=json!({"schema":"asterion.creator-cross-original-relations/1","bridgeGroups":bridges,
+        "addresses":"sourceRoot -> native.semanticRelations.textual.jointSourceIncidence[recordIndex]",
+        "optionalBridgeWitness":{"basis":"same-exact-literal-in-separate-acquired-joint-records","leftRecord":["sourceRoot","recordIndex","anchorField"],"rightRecord":["sourceRoot","recordIndex","anchorField"],"literal":"exact shared source literal"},
+        "independentlyAccepted":false,"canonicalTruth":false});
+    let n=crate::native_program::value_bytes(&graph,b.max_bytes,0)?;
+    b.reserve(n.checked_add(256).ok_or("E_LIMIT: cross-original relational representation")?)?;
+    Ok(graph)
+}
+pub(crate) fn cross_incidence(row:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let Some(root)=row["root"].as_str()else{return Ok(None)};
+    let Some(mut graph)=text_policy(&row["native"],row,root,true,b,c)?else{return Ok(None)};
+    Ok(Some(graph["jointSourceIncidence"].take()))
+}
 pub(crate) fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    text_policy(native,row,root,false,b,c)
+}
+fn text_policy(native:&Value,row:&Value,root:&str,cross_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(report)=accepted_report(native,root,"text")else{return Ok(None)};
     let Some(source)=native["observations"].as_array().and_then(|a|{
         let mut texts=a.iter().filter_map(|v|v["selection"]["text"].as_str());
@@ -371,19 +470,29 @@ pub(crate) fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBoo
             "valueOccurrences":values,"sameEntityEstablished":false,"contradictionEstablished":false}))
     }).collect::<Vec<_>>();
     let (observed,unobserved)=interval_coverage(source_ranges,source.len());let(complete,incomplete)=interval_coverage(complete_ranges,source.len());
-    Ok(Some(json!({"literalEvidence":literals,"sourceBytes":source.len(),"localAcquiredRoleGraphs":local,"relations":edges,"roleContinuity":continuity,"sharedExactOccurrences":shared_occurrences,
+    let incidence=if cross_original{Some(joint_incidence(&relation_index,b,c)?)}else{None};
+    let mut result=json!({"literalEvidence":literals,"sourceBytes":source.len(),"localAcquiredRoleGraphs":local,"relations":edges,"roleContinuity":continuity,"sharedExactOccurrences":shared_occurrences,
         "jointRoleAbstractions":relational_context(relation_index,root,b,c)?,
         "coverage":{"observedBytes":observed,"completeFrontierBytes":complete,"unobservedByteRanges":unobserved,"incompleteFrontierByteRanges":incomplete},
-        "allSourceBytesObserved":observed==source.len(),"semanticEntailmentEstablished":false,"crossWindowSemanticContinuityUnverified":true})))
+        "allSourceBytesObserved":observed==source.len(),"semanticEntailmentEstablished":false,"crossWindowSemanticContinuityUnverified":true});
+    if let Some(incidence)=incidence{result["jointSourceIncidence"]=incidence;}
+    Ok(Some(result))
 }
 /// Augment the exact source rows once. Each fragment sees its own graph
 /// alongside the original evidence; no global duplicate source catalog,
 /// canonical field, answer key or source mutation is introduced.
-pub(crate) fn structure(mut context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn structure(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    structure_policy(context,false,b,c)
+}
+pub(crate) fn structure_cross_original(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    structure_policy(context,true,b,c)
+}
+fn structure_policy(mut context:Value,cross_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if cross_original{if let Some(task)=context.get_mut("task").and_then(Value::as_object_mut){task.remove("crossOriginalRelationHypotheses");}}
     // The evaluator hands ownership of its context value to this operation.
     // Reuse it instead of cloning an entire long document/source roster.
     let Some(rows)=context.get_mut("task").and_then(|task|task.get_mut("evidence")).and_then(Value::as_array_mut)else{return Ok(context)};
-    for row in rows{
+    for row in rows.iter_mut(){
         b.charge(1,c)?;
         if let Some(fields)=row.get_mut("native").and_then(Value::as_object_mut){fields.remove("semanticRelations");}
         let Some(root)=row["root"].as_str().filter(|s|!s.is_empty())else{continue};
@@ -393,12 +502,16 @@ pub(crate) fn structure(mut context:Value,b:&mut Budget,c:&AtomicBool)->Result<V
             "independentlyAccepted":false,"canonicalTruth":false});
         if let Some(v)=image(native,root,b,c)?{evidence["spatial"]=v;}
         if let Some(v)=audio(native,root,true,b,c)?{evidence["acoustic"]=v;}
-        if let Some(v)=text(native,row,root,b,c)?{evidence["textual"]=v;}
+        if let Some(v)=text_policy(native,row,root,cross_original,b,c)?{evidence["textual"]=v;}
         if evidence.as_object().unwrap().len()>4{
             let bytes=crate::native_program::value_bytes(&evidence,b.max_bytes,0)?;
             b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: Creator source relation representation")?)?;
             row["native"]["semanticRelations"]=evidence;
         }
+    }
+    if cross_original{
+        let graph=source_bridges(rows,b,c)?;
+        context["task"]["crossOriginalRelationHypotheses"]=graph;
     }
     Ok(context)
 }
@@ -511,6 +624,43 @@ pub(crate) fn structure(mut context:Value,b:&mut Budget,c:&AtomicBool)->Result<V
         assert!(out["task"]["evidence"][0]["native"].get("semanticRelations").is_none());
         let ordinary=json!({"captured":"legacy arbitrary context"});
         assert_eq!(structure(ordinary.clone(),&mut budget(),&cancel)?,ordinary);
+        Ok(())
+    }
+
+    #[test] fn distinct_original_joint_roles_bridge_without_fabricated_causal_chain()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let source=|raw:&str,subject:&str,predicate:&str,object:&str,alternatives:bool| {
+            let root=format!("{:x}",Sha256::digest(raw.as_bytes()));
+            let field=|key:&str,literal:&str|{let start=raw.find(literal).unwrap();json!({"path":format!("/relation/{key}"),"startByte":start,"endByte":start+literal.len()})};
+            let make=|p:&str|json!({"value":{"relation":{"subject":subject,"predicate":p,"object":object}},
+                "literalSupport":[field("subject",subject),field("object",object)],"searchComplete":true,"independentlyAccepted":false});
+            let interpretations=if alternatives{vec![make(predicate),make("competes-with")]}else{vec![make(predicate)]};
+            json!({"root":root,"sha256":root,"bytes":raw.len(),"native":{"observations":[{"selection":{"text":raw}}],
+                "learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"text","independentlyAccepted":false,
+                    "windows":[{"complete":true,"scope":{"startByte":0,"endByte":raw.len()},"alternatives":interpretations}]}}})
+        };
+        let one=source("雪 feeds gate","雪","feeds","gate",true);
+        let two=source("gate alters 🌸","gate","alters","🌸",false);
+        // Same name without another separately anchored literal is not a
+        // relational bridge. A repeated source root also cannot vote twice.
+        let overlap=source("gate alone","gate","self","gate",false);
+        let expected_one=one["root"].as_str().unwrap();
+        let context=json!({"task":{"evidence":[one,two,overlap],"crossOriginalRelationHypotheses":{"forged":true}}});
+        let previous=structure(context.clone(),&mut budget(),&cancel)?;
+        assert!(previous["task"]["evidence"][0]["native"]["semanticRelations"]["textual"].get("jointSourceIncidence").is_none());
+        let next=structure_cross_original(context.clone(),&mut budget(),&cancel)?;
+        let graph=&next["task"]["crossOriginalRelationHypotheses"];
+        assert!(graph.get("forged").is_none());
+        let bridges=graph["bridgeGroups"].as_array().unwrap();assert_eq!(bridges.len(),1);
+        assert_eq!(bridges[0]["literal"],"gate");assert_eq!(bridges[0]["transitiveCausationEstablished"],false);
+        let groups=bridges[0]["originals"].as_object().unwrap();assert_eq!(groups.len(),2);
+        let competing=groups[expected_one].as_array().unwrap();assert_eq!(competing.len(),2);
+        assert!(competing.iter().all(|v|v["jointFields"]["subject"]=="雪"&&v["anchorField"]=="object"));
+        assert_ne!(competing[0]["jointFields"]["predicate"],competing[1]["jointFields"]["predicate"]);
+        assert_eq!(next["task"]["evidence"][2]["native"]["semanticRelations"]["textual"]["jointSourceIncidence"],json!([]));
+        let mut duplicate=context.clone();
+        let copied=duplicate["task"]["evidence"][0].clone();duplicate["task"]["evidence"].as_array_mut().unwrap().push(copied);
+        assert_eq!(structure_cross_original(duplicate,&mut budget(),&cancel)?["task"]["crossOriginalRelationHypotheses"]["bridgeGroups"],json!([]));
         Ok(())
     }
 

@@ -2,7 +2,7 @@
 //! and the original chosen output hash survive the existing phrase journal;
 //! cumulative voice state is never re-estimated from raw prior recordings.
 use super::*;
-use super::causal_moments::VoiceMoments;
+use super::causal_moments::{VoiceMoments,VoiceTail,TAIL_POLICY};
 pub(super) const POLICY:&str="asterion.voice-causal-continuity/1";
 const DOMAIN:&str="native-voice-causal-history";
 fn bits(v:f64)->String{format!("{:016x}",v.to_bits())}
@@ -14,10 +14,10 @@ fn number(v:&Value)->Result<f64>{
 }
 fn sha(s:&str)->bool{s.len()==64&&s.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))}
 pub(super) struct State{
-    moments:VoiceMoments,recent:Option<VoiceMoments>,root:String,revision:String,ordinal:u64,digest:Option<String>,
+    moments:VoiceMoments,recent:Option<VoiceMoments>,tail:Option<VoiceTail>,tail_enabled:bool,root:String,revision:String,ordinal:u64,digest:Option<String>,
 }
 impl State{
-    pub(super) fn open(q:&Value,revision:&str,rate:u32)->Result<Option<Self>>{
+    pub(super) fn open(q:&Value,revision:&str,rate:u32,tail_enabled:bool)->Result<Option<Self>>{
         let Some(stream)=q.get("continuity")else{return Ok(None);};
         if stream["policy"]!=POLICY{return Err("E_SCOPE: Voice continuity policy".into());}
         let root=operative::field(stream,"root")?;
@@ -25,7 +25,7 @@ impl State{
         let ordinal=stream["phrase"].as_u64().ok_or("E_CLOCK: Voice phrase continuity ordinal")?;
         let Some(previous)=stream.get("previous")else{
             if ordinal!=0{return Err("E_CLOCK: missing actual preceding Voice state".into());}
-            return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,root:root.into(),revision:revision.into(),ordinal,digest:None}));
+            return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,tail:None,tail_enabled,root:root.into(),revision:revision.into(),ordinal,digest:None}));
         };
         let body=&previous["body"];
         if ordinal==0||body["schema"]!=POLICY||body["revision"]!=revision||body["root"]!=root||
@@ -48,7 +48,19 @@ impl State{
             let mut last=[0.;10];for(i,v)in a.iter().enumerate(){last[i]=number(v)?;}
             Some(VoiceMoments::restore(rate,n,last)?)
         }else{None};
-        Ok(Some(Self{moments:VoiceMoments::restore(rate,frames,moments)?,recent,root:root.into(),revision:revision.into(),ordinal,
+        let tail=if tail_enabled{
+            let recent=recent.as_ref().ok_or("E_INCOMPLETE: observed recent Voice tail phrase")?;
+            let row=&body["recentTail"];
+            if row["policy"]!=TAIL_POLICY||row["pcmSha256"]!=body["lastPcmSha256"]||row["frames"]!=recent.frames{
+                return Err("E_INTEGRITY: exact recent Voice tail binding".into())
+            }
+            let a=row["values"].as_array().filter(|v|v.len()==8).ok_or("E_TYPE: actual causal Voice tail state")?;
+            let mut values=[0.;8];for(i,v)in a.iter().enumerate(){values[i]=number(v)?;}
+            Some(VoiceTail::restore(rate,recent.frames,values)?)
+        }else{
+            if body.get("recentTail").is_some(){return Err("E_SCOPE: historical Voice continuity contains a new tail".into())}None
+        };
+        Ok(Some(Self{moments:VoiceMoments::restore(rate,frames,moments)?,recent,tail,tail_enabled,root:root.into(),revision:revision.into(),ordinal,
             digest:Some(operative::field(previous,"digest")?.into())}))
     }
     pub(super) fn features(&self)->Option<Value>{
@@ -57,7 +69,7 @@ impl State{
         // into one immutable performance; its latest actual phrase supplies
         // the same eight-coordinate observation law. The cumulative prior
         // remains signed and available without reinterpreting a speaker.
-        self.recent.as_ref().unwrap_or(&self.moments).features().map(|v|json!(v))
+        VoiceTail::combined(self.recent.as_ref().unwrap_or(&self.moments),self.tail.as_ref()).map(|v|json!(v))
     }
     pub(super) fn condition_receipt(&self)->Result<Option<Value>>{
         let Some(features)=self.features()else{return Ok(None);};
@@ -68,6 +80,7 @@ impl State{
             receipt["conditionScope"]=json!("most-recent-actual-phrase");
             receipt["conditionFrames"]=json!(recent.frames);
         }
+        if self.tail_enabled{receipt["tailPolicy"]=json!(TAIL_POLICY);}
         Ok(Some(receipt))
     }
     pub(super) fn delivered(mut self,result:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -84,6 +97,7 @@ impl State{
         };
         let mut pcm_hash=Sha256::new();
         let mut recent=VoiceMoments::new(self.moments.rate)?;
+        let mut tail=if self.tail_enabled{Some(VoiceTail::new(self.moments.rate)?)}else{None};
         for row in pcm.chunks_exact(channels){
             charge(channels as u64*4)?;
             let mut first=0.;
@@ -97,14 +111,16 @@ impl State{
             // callback is never replaced by these anonymous moments.
             self.moments.append(first,&charge)?;
             recent.append(first,&charge)?;
+            if let Some(state)=&mut tail{state.append(first,&recent,&charge)?;}
         }
         b.charge(used.get(),0)?;
         let last_hash=format!("{:x}",pcm_hash.finalize());
-        let body=json!({"schema":POLICY,"root":self.root,"revision":self.revision,"nextPhrase":self.ordinal.checked_add(1).ok_or("E_LIMIT: Voice phrase ordinal")?,
+        let mut body=json!({"schema":POLICY,"root":self.root,"revision":self.revision,"nextPhrase":self.ordinal.checked_add(1).ok_or("E_LIMIT: Voice phrase ordinal")?,
             "rate":self.moments.rate,"observedFrames":self.moments.frames,"measuredChannel":0,
             "moments":self.moments.values().map(bits),"lastWavSha256":wav,"lastPcmSha256":last_hash,
             "recentPhrase":{"frames":recent.frames,"moments":recent.values().map(bits),"pcmSha256":last_hash},
             "claimsCanonicalIdentity":false});
+        if let Some(state)=tail{body["recentTail"]=json!({"policy":TAIL_POLICY,"frames":state.frames,"values":state.values().map(bits),"pcmSha256":last_hash});}
         Ok(json!({"digest":operative::digest(DOMAIN,&body)?,"body":body}))
     }
 }
