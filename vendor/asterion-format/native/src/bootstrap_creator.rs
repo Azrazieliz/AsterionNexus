@@ -333,7 +333,7 @@ fn creator_diagnostic_context(base:Value,unresolved:Value)->Value{
     let task=json!({"op":"get","value":base.clone(),"path":"/task"});
     let diagnostic=record(json!({"schema":constant(json!("asterion.creator-structural-correction/1")),
         "epistemic":constant(json!("unaccepted-proposal-deficiency")),"observation":unresolved,
-        "direction":constant(json!("Resolve the observed structural deficiency using the original evidence. The proposal conflict is not a canonical fact."))}));
+        "direction":constant(json!("Resolve the observed structural deficiency using the original evidence and actual competing typed proposal alternatives. Preserve coherent disjoint source material where applicable; no competing proposal is a canonical fact."))}));
     merge(base,record(json!({"task":merge(task,record(json!({"compositionDiagnostics":diagnostic})))})))
 }
 fn creator_grounding_context(base:Value,observation:Value)->Value{
@@ -419,14 +419,14 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             let fallback_search=merge(get(variable("fallback"),"/bounded_search"),record(json!({"compositionAttempt":unresolved})));
             let correction=creator_diagnostic_context(input.clone(),get(variable("composed"),"/bounded_search/composition"));
             let fallback=json!({"op":"let","bindings":[{"name":"fallback","value":call("decode-one",vec![correction])}],
-                "body":merge(variable("fallback"),record(json!({"bounded_search":fallback_search,"values":fallback_values})))});
+                "body":{"op":"creator.reconcile-proposals","original":variable("composed"),"revised":merge(variable("fallback"),record(json!({"bounded_search":fallback_search,"values":fallback_values})))}});
             json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "functions":{"decode-one":{"parameters":["context"],"body":one(variable("context"))}},
                 "body":{"op":"let","bindings":[{"name":"partition","value":{"op":"creator.partition-context","context":input,
                     "tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
                     "body":{"op":"if","condition":get(variable("partition"),"/partitioned"),
                         "then":{"op":"let","bindings":[{"name":"fragments","value":fragments},
-                            {"name":"composed","value":{"op":"creator.compose-proposals","fragments":variable("fragments"),
+                            {"name":"composed","value":{"op":"creator.compose-proposals-v2","fragments":variable("fragments"),
                                 "roots":get(variable("partition"),"/sourceRoots")}}],
                             "body":{"op":"if","condition":get(variable("composed"),"/complete"),"then":variable("composed"),"else":fallback}},
                         "else":whole}}})
@@ -479,12 +479,13 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // The authored heavy-atom hierarchy is a source-bound native
             // operation on an already exact proposal. Do not relabel its
             // deterministic output as the decoder's own training target.
-            pair.insert("tree".into(),json!({"op":"get","value":variable("choice"),"path":"/preEnactmentTree",
-                "default":get(variable("choice"),"/value")}));
+            pair.insert("tree".into(),json!({"op":"get","value":variable("choice"),"path":"/preReconciliationTree",
+                "default":{"op":"get","value":variable("choice"),"path":"/preEnactmentTree","default":get(variable("choice"),"/value")}}));
             let state=json!({"op":"get","value":variable("choice"),"path":"/composition/state","default":constant(Value::Null)});
             let correction=creator_diagnostic_context(variable("captured_context"),get(variable("choice"),"/composition/unresolvedAttempt"));
             let source_correction=creator_grounding_context(variable("captured_context"),get(variable("choice"),"/composition/unresolvedAttempt"));
-            pair.insert("context".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[state.clone(),constant(json!("whole-context-recovery"))]},
+            pair.insert("context".into(),json!({"op":"if","condition":{"op":"or","args":[{"op":"compare","operator":"eq","args":[state.clone(),constant(json!("whole-context-recovery"))]},
+                    {"op":"compare","operator":"eq","args":[state.clone(),constant(json!("whole-context-recovery-with-disjoint-source-preservation"))]}]},
                 "then":correction,"else":{"op":"if","condition":{"op":"compare","operator":"eq","args":[state,constant(json!("source-grounding-recovery"))]},
                     "then":source_correction,"else":variable("captured_context")}}));
         }

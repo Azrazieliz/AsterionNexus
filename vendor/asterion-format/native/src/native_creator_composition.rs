@@ -202,10 +202,172 @@ impl Merge<'_>{
     }
 }
 
+// A conflict inventory is computed from all completed original partitions,
+// not only the first mismatch. A typed subtree stays intact when its shape
+// or ordered sequence disagrees. We never synthesize a field-wise mixture
+// of two alternative arrays, nor choose one value as an established fact.
+struct Alternatives<'a>{roots:&'a[Vec<Value>],conflicts:Vec<Value>,blocked:BTreeSet<String>,support:BTreeMap<String,Value>,b:&'a mut Budget,c:&'a AtomicBool}
+impl Alternatives<'_>{
+    fn dispute(&mut self,path:&str,values:&[(usize,&Value)])->Result<Option<Value>>{
+        let mut variants=BTreeMap::<String,(Value,BTreeSet<usize>)>::new();
+        for (index,value) in values{
+            let digest=crate::operative::digest_metered("creator-composition-alternative/1",value,&mut|n|self.b.charge(n,self.c))?;
+            if !variants.contains_key(&digest){let extent=crate::native_program::value_bytes(value,self.b.max_bytes,0)?;self.b.reserve(extent.checked_add(192).ok_or("E_LIMIT: actual Creator conflict alternative")?)?;}
+            let entry=variants.entry(digest).or_insert_with(||((*value).clone(),BTreeSet::new()));
+            if entry.0!=**value{return Err("E_INTEGRITY: Creator composition alternative digest collision".into())}entry.1.insert(*index);
+        }
+        let item=json!({"path":path,"alternatives":variants.into_iter().map(|(digest,(value,origins))|json!({"valueDigest":digest,"value":value,
+            "sourceGroups":origins.into_iter().map(|i|self.roots[i].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "epistemic":"competing-complete-learned-proposals","canonicalTruth":false});
+        let extent=crate::native_program::value_bytes(&item,self.b.max_bytes,0)?;self.b.reserve(extent.checked_add(path.len()as u64+256).ok_or("E_LIMIT: actual Creator conflict inventory")?)?;
+        self.blocked.insert(path.to_owned());self.conflicts.push(item);Ok(None)
+    }
+    fn partial(&mut self,values:&[(usize,&Value)],path:&str,depth:usize,rule_set:bool)->Result<Option<Value>>{
+        if values.is_empty(){return Ok(None)}self.b.charge(path.len()as u64+values.len()as u64+1,self.c)?;
+        if depth>128{return Err("E_RESOURCE_EXHAUSTED: Creator conflict inventory depth".into())}
+        let first=values[0].1;
+        for(_,value)in values{let bytes=crate::native_program::value_bytes(value,self.b.max_bytes,0)?;self.b.charge(bytes.div_ceil(16)+1,self.c)?;}
+        if values.iter().all(|(_,v)|*v==first){
+            let extent=crate::native_program::value_bytes(first,self.b.max_bytes,0)?;self.b.reserve(extent.checked_add(path.len()as u64+128).ok_or("E_LIMIT: actual coherent Creator proposal")?)?;
+            let digest=crate::operative::digest_metered("creator-composition-alternative/1",first,&mut|n|self.b.charge(n,self.c))?;
+            let origin=json!({"valueDigest":digest,"sourceGroups":values.iter().map(|(i,_)|self.roots[*i].clone()).collect::<Vec<_>>()});
+            let size=crate::native_program::value_bytes(&origin,self.b.max_bytes,0)?;self.b.reserve(size.checked_add(128).ok_or("E_LIMIT: coherent source provenance")?)?;
+            self.support.insert(path.to_owned(),origin);return Ok(Some(first.clone()));}
+        if values.iter().all(|(_,v)|v.is_object()){
+            let mut keys=BTreeMap::<&str,Vec<(usize,&Value)>>::new();
+            for (index,value)in values{for(k,v)in value.as_object().unwrap(){self.b.charge(1,self.c)?;keys.entry(k).or_default().push((*index,v));}}
+            let written=path==WRITTEN_POLICY&&values.iter().all(|(_,v)|v["source"].is_string()&&v["source"]==first["source"]&&v["schema"]==first["schema"]);
+            let mut result=serde_json::Map::new();for(key,entries)in keys{if let Some(value)=self.partial(&entries,&path_to(path,key),depth+1,written&&key=="rules")?{result.insert(key.into(),value);}}
+            return Ok(Some(Value::Object(result)))
+        }
+        if values.iter().all(|(_,v)|v.is_array())&&(root_collection(path)||rule_set){
+            if path=="/uncertainty"{
+                let mut unique=BTreeMap::<String,Value>::new();for(_,value)in values{for row in value.as_array().unwrap(){
+                    let digest=crate::operative::digest_metered("creator-composition-uncertainty/1",row,&mut|n|self.b.charge(n,self.c))?;
+                    if unique.get(&digest).is_some_and(|v|v!=row){return Err("E_INTEGRITY: Creator uncertainty digest collision".into())}
+                    unique.entry(digest).or_insert_with(||row.clone());}}
+                return Ok(Some(json!(unique.into_values().collect::<Vec<_>>())))
+            }
+            let mut index=BTreeMap::<String,Vec<(usize,&Value)>>::new();let mut order=Vec::new();
+            for(source,value)in values{let mut seen=BTreeSet::new();for row in value.as_array().unwrap(){
+                let Some(id)=keyed(row)else{return self.dispute(path,values)};
+                if !seen.insert(id){return self.dispute(path,values)}self.b.charge(1,self.c)?;
+                if !index.contains_key(id){order.push(id.to_owned());}index.entry(id.to_owned()).or_default().push((*source,row));}}
+            let mut result=Vec::new();for key in order{if let Some(value)=self.partial(&index[&key],&path_to(path,&key),depth+1,false)?{result.push(value);}}
+            return Ok(Some(Value::Array(result)))
+        }
+        self.dispute(path,values)
+    }
+}
+fn inventory(values:&[Value],roots:&[Vec<Value>],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let rows=values.iter().enumerate().collect::<Vec<_>>();let mut work=Alternatives{roots,conflicts:Vec::new(),blocked:BTreeSet::new(),support:BTreeMap::new(),b,c};
+    let partial=work.partial(&rows,"",0,false)?.ok_or("E_INTEGRITY: no coherent Creator proposal roots")?;
+    Ok(json!({"schema":"asterion.creator-composition-reconciliation/1","coherentPartial":partial,
+        "conflicts":work.conflicts,"blockedPaths":work.blocked,"sourceSupport":work.support,"sourceGroups":roots,"canonicalTruth":false,"independentlyAccepted":false}))
+}
+fn contains_dispute(blocked:&BTreeSet<String>,path:&str)->bool{
+    if blocked.contains(path){return true}let prefix=format!("{path}/");blocked.range(prefix.clone()..).next().is_some_and(|p|p.starts_with(&prefix))
+}
+// Preserve complete learned fallback values. Where the fallback omitted a
+// disjoint source-supported fragment, append only the exact coherent subtree
+// and retain its path. An unresolved partial object is never installed.
+fn augment(candidate:&mut Value,partial:&Value,path:&str,blocked:&BTreeSet<String>,added:&mut Vec<String>,retained:&mut Vec<String>,b:&mut Budget,c:&AtomicBool,depth:usize,rule_set:bool)->Result<()>{
+    b.charge(path.len()as u64+1,c)?;if depth>128{return Err("E_RESOURCE_EXHAUSTED: Creator reconciliation depth".into())}
+    if blocked.contains(path){retained.push(path.to_owned());return Ok(())}
+    let extent=crate::native_program::value_bytes(partial,b.max_bytes,0)?;b.charge(extent.div_ceil(16)+1,c)?;
+    if *candidate==*partial{return Ok(())}
+    match (candidate,partial){
+        (Value::Object(a),Value::Object(z))=>{
+            let written=same_written_source(path,a,z);
+            for(key,value)in z{let next=path_to(path,key);
+                if let Some(prior)=a.get_mut(key){augment(prior,value,&next,blocked,added,retained,b,c,depth+1,written&&key=="rules")?;}
+                else if !contains_dispute(blocked,&next){let extent=crate::native_program::value_bytes(value,b.max_bytes,0)?;b.reserve(extent+next.len()as u64+64)?;a.insert(key.clone(),value.clone());added.push(next);}}
+        },
+        (Value::Array(a),Value::Array(z))if root_records(path)||rule_set=>{
+            let mut index=BTreeMap::new();for(i,row)in a.iter().enumerate(){let Some(id)=keyed(row)else{retained.push(path.to_owned());return Ok(())};if index.insert(id.to_owned(),i).is_some(){retained.push(path.to_owned());return Ok(())}}
+            for row in z{let Some(id)=keyed(row)else{retained.push(path.to_owned());return Ok(())};let next=path_to(path,id);
+                if let Some(&i)=index.get(id){augment(&mut a[i],row,&next,blocked,added,retained,b,c,depth+1,false)?;}
+                else if !contains_dispute(blocked,&next){let extent=crate::native_program::value_bytes(row,b.max_bytes,0)?;b.reserve(extent+next.len()as u64+64)?;index.insert(id.into(),a.len());a.push(row.clone());added.push(next);}}
+        },
+        _=>retained.push(path.to_owned())
+    }Ok(())
+}
+fn candidate_at<'a>(candidate:&'a Value,path:&str)->Option<&'a Value>{
+    let mut at=candidate;let mut parent=String::new();
+    if path.is_empty(){return Some(at)}
+    for encoded in path.strip_prefix('/')?.split('/'){
+        let key=encoded.replace("~1","/").replace("~0","~");
+        at=if at.is_array()&&(root_records(&parent)||parent==format!("{WRITTEN_POLICY}/rules")){
+            let mut rows=at.as_array()?.iter().filter(|row|keyed(row)==Some(key.as_str()));let row=rows.next()?;if rows.next().is_some(){return None}row
+        }else{at.get(&key)?};
+        parent=path_to(&parent,&key);
+    }Some(at)
+}
+fn added_provenance(evidence:&Value,added:&[String],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let support=evidence["sourceSupport"].as_object().ok_or("E_INTEGRITY: Creator coherent source provenance")?;
+    let index=support.iter().map(|(key,value)|(key.as_str(),value)).collect::<BTreeMap<_,_>>();b.reserve((index.len()as u64).checked_mul(96).ok_or("E_LIMIT: source preservation lookup")?)?;
+    let mut result=Vec::new();
+    for path in added{
+        let mut witnesses=Vec::new();let mut ancestor=path.as_str();
+        // If a whole exact source subtree was retained, an added child
+        // inherits that source witness. A native union instead reports its
+        // individually originated subtrees, not a fictional joint witness.
+        loop{b.charge(1,c)?;if let Some(row)=index.get(ancestor){witnesses.push(json!({"exactSourcePath":ancestor,"proof":row}));break}
+            if let Some((parent,_))=ancestor.rsplit_once('/') {ancestor=parent;}else{break}}
+        if witnesses.is_empty(){let prefix=format!("{path}/");
+            for (p,row)in index.range(prefix.as_str()..).take_while(|(p,_)|p.starts_with(&prefix)){b.charge(1,c)?;witnesses.push(json!({"exactSourcePath":p,"proof":row}));}}
+        if witnesses.is_empty(){return Err("E_INTEGRITY: missing disjoint source preservation witness".into())}
+        let item=json!({"addedPath":path,"exactSourceWitnesses":witnesses,"nativeStructuralPreservation":true,"semanticTruthEstablished":false});
+        let size=crate::native_program::value_bytes(&item,b.max_bytes,0)?;b.reserve(size+128)?;result.push(item);
+    }Ok(result)
+}
+fn dispute_readback(candidate:&Value,evidence:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let mut result=Vec::new();for row in evidence["conflicts"].as_array().ok_or("E_INTEGRITY: actual Creator conflict alternatives")?{
+        let path=row["path"].as_str().ok_or("E_TYPE: actual Creator conflict path")?;
+        let observed=candidate_at(candidate,path);let matched=if let Some(value)=observed{row["alternatives"].as_array().into_iter().flatten().find(|r|r["value"]==*value)}else{None};
+        let digest=observed.map(|value|crate::operative::digest_metered("creator-composition-alternative/1",value,&mut|n|b.charge(n,c))).transpose()?;
+        let item=json!({"path":path,"state":if matched.is_some(){"fallback-retained-source-alternative"}else if observed.is_some(){"fallback-proposed-new-reconciliation"}else{"unresolved-omitted"},
+            "valueDigest":digest,"matchingSourceGroups":matched.map(|m|&m["sourceGroups"]),"semanticTruthEstablished":false});
+        let size=crate::native_program::value_bytes(&item,b.max_bytes,0)?;b.reserve(size+128)?;result.push(item);
+    }Ok(result)
+}
+/// A second actual learned decode resolves the conflict, not a native choice
+/// among its unknown facts. Recover complete disjoint source fragments that
+/// were omitted by the whole-context decoder without overriding any of its
+/// chosen values. Keep the original fallback if structural typing fails.
+pub(crate) fn reconcile(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let attempt=&original["bounded_search"]["composition"];
+    let evidence=&attempt["reconciliation"];
+    if evidence["schema"]!="asterion.creator-composition-reconciliation/1"||evidence["canonicalTruth"]!=false||evidence["independentlyAccepted"]!=false||
+        revised["complete"]!=true||revised["values"].as_array().is_none_or(|v|v.len()!=1){return Ok(revised.clone())}
+    let tree=&revised["values"][0]["value"];
+    let Ok(mut candidate)=creator_tree::materialize_proposal(tree)else{return Ok(revised.clone())};
+    let partial=&evidence["coherentPartial"];
+    if candidate["derivative"]!=partial["derivative"]{return Ok(revised.clone())}
+    let blocked=evidence["blockedPaths"].as_array().ok_or("E_INTEGRITY: Creator actual unresolved paths")?.iter().map(|r|r.as_str().map(str::to_owned).ok_or("E_TYPE: Creator disputed path")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+    let mut added=Vec::new();let mut retained=Vec::new();
+    augment(&mut candidate,partial,"",&blocked,&mut added,&mut retained,b,c,0,false)?;
+    if candidate["derivative"]=="K02"&&candidate["data"]["methodology"]["writtenPolicy"]["source"].is_string(){
+        let mut metering_fault=false;
+        if let Err(error)=written_rules::evaluate(&candidate["data"]["methodology"]["writtenPolicy"],&Value::Null,&Value::Null,|cost|{let charge=b.charge(cost,c);metering_fault|=charge.is_err();charge}){
+            if metering_fault||error.to_string().starts_with("E_RESOURCE"){return Err(error)}return Ok(revised.clone())
+        }
+    }
+    let size=crate::native_program::value_bytes(&candidate,b.max_bytes,0)?;b.reserve(size.checked_mul(6).ok_or("E_LIMIT: reconciled Creator proposal")?)?;
+    let provenance=added_provenance(evidence,&added,b,c)?;let conflict_resolution=dispute_readback(&candidate,evidence,b,c)?;
+    let Ok(typed)=creator_tree::type_proposal(&candidate)else{return Ok(revised.clone())};
+    let learned_tree_digest=crate::operative::digest_metered("creator-source-fragment/1",tree,&mut|n|b.charge(n,c))?;
+    let mut result=revised.clone();result["values"][0]["preReconciliationTree"]=tree.clone();result["values"][0]["value"]=typed;
+    result["values"][0]["composition"]=json!({"state":"whole-context-recovery-with-disjoint-source-preservation","unresolvedAttempt":attempt,"learnedFallbackTreeDigest":learned_tree_digest,
+        "addedExactSourcePaths":added,"nativeSourcePreservation":provenance,"conflictResolutionReadback":conflict_resolution,"retainedFallbackDifferences":retained,"independentlyAccepted":false,"canonicalWrite":false});
+    result["bounded_search"]["compositionAttempt"]=result["values"][0]["composition"].clone();Ok(result)
+}
 /// The exact fragments are outputs of the existing learned constructor on
 /// source-disjoint groups; this is only their structural algebra. It accepts
 /// no facts from an answer key and cannot mutate or approve any Knowledge.
-pub(crate) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{compose_impl(fragments,expected,b,c,false)}
+pub(crate) fn compose_repairable(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{compose_impl(fragments,expected,b,c,true)}
+fn compose_impl(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBool,repairable:bool)->Result<Value>{
     let fragments=rows(fragments)?;let expected=rows(expected)?;
     let mut slots=BTreeSet::new();for pin in expected{if !slots.insert(root(pin)?){return Err("E_EVIDENCE: repeated expected composition root".into());}}
     if slots.len()<2||fragments.len()<2{return Err("E_EVIDENCE: independent Creator fragments and originals required".into());}
@@ -217,7 +379,7 @@ pub(crate) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBo
         origins.push(claims);
     }
     if covered!=slots{return Err("E_EVIDENCE: incomplete exact original composition coverage".into());}
-    let mut result=None;let mut derivative=None;let mut receipts=Vec::new();
+    let mut result=None;let mut derivative=None;let mut receipts=Vec::new();let mut materialized=Vec::new();
     let mut merger=Merge{origins:BTreeMap::from([(String::new(),0)]),current:0,b,c};
     for(i,row)in fragments.iter().enumerate(){
         let decoded=&row["decoded"];
@@ -235,12 +397,25 @@ pub(crate) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBo
             return Ok(miss("incompatible-fragment-derivative-structure",json!({"roots":origins[i]})));}
         receipts.push(json!({"roots":origins[i],"typedProposalDigest":crate::operative::digest("creator-source-fragment/1",tree)?,
             "decodePolicy":decoded["decode_policy"]}));
-        derivative=Some(target.to_owned());merger.current=i;
-        if let Some(prior)=result.as_mut(){
-            if let Some(conflict)=merger.merge(prior,value,"",0,false)?{
-                return Ok(miss("conflicting-exact-proposal-content",json!({"path":conflict.path,
+        derivative=Some(target.to_owned());
+        if repairable{materialized.push(value);}
+        else{
+            merger.current=i;
+            if let Some(prior)=result.as_mut(){
+                if let Some(conflict)=merger.merge(prior,value,"",0,false)?{return Ok(miss("conflicting-exact-proposal-content",json!({"path":conflict.path,
                     "leftRoots":origins[conflict.left],"rightRoots":origins[conflict.right]})));}
-        }else{result=Some(value);}
+            }else{result=Some(value);}
+        }
+    }
+    for (i,value) in materialized.iter().enumerate(){
+        merger.current=i;
+        if let Some(prior)=result.as_mut(){
+            if let Some(conflict)=merger.merge(prior,value.clone(),"",0,false)?{
+                let source_groups=origins.iter().map(|v|(**v).clone()).collect::<Vec<_>>();
+                let reconciliation=inventory(&materialized,&source_groups,merger.b,merger.c)?;
+                let mut unresolved=miss("conflicting-exact-proposal-content",json!({"path":conflict.path,"leftRoots":origins[conflict.left],"rightRoots":origins[conflict.right]}));
+                unresolved["bounded_search"]["composition"]["reconciliation"]=reconciliation;return Ok(unresolved);}
+        }else{result=Some(value.clone());}
     }
     let candidate=result.ok_or("E_INCOMPLETE: no Creator fragments")?;
     // Written rules are independently executable only against their exact
@@ -293,6 +468,39 @@ pub(crate) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBo
         let arch=objects.iter().find(|row|row["key"]=="arch").unwrap();
         assert_eq!(arch["payload"],json!({"height":3,"material":"stone"}));
         assert_eq!(merged["bounded_search"]["composition"]["canonicalWrite"],false);Ok(())
+    }
+    #[test]fn complete_multi_source_conflicts_retain_exact_disjoint_material_with_provenance()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let a=fragment("source-a",candidate(json!({"systems":{"arch":{"material":"stone","height":3},"onlyA":{"shape":"round"}}}),
+            json!([{"key":"shared","type":"spatial","payload":{"shape":"arch","width":3}}]))?);
+        let z=fragment("source-b",candidate(json!({"systems":{"arch":{"material":"wood","height":4},"onlyB":{"shape":"square"}}}),
+            json!([{"key":"shared","type":"spatial","payload":{"shape":"arch","width":5}}]))?);
+        let t=fragment("source-c",candidate(json!({"systems":{"bridge":{"span":12},"arch":{"lighting":"soft"}}}),json!([]))?);
+        let roots=json!(["source-a","source-b","source-c"]);let fragments=json!([a,z,t]);
+        let legacy=compose(&fragments,&roots,&mut b,&c)?;assert!(legacy["bounded_search"]["composition"].get("reconciliation").is_none());
+        let report=compose_repairable(&fragments,&roots,&mut b,&c)?;assert_eq!(report["complete"],false);
+        let graph=&report["bounded_search"]["composition"]["reconciliation"];
+        assert_eq!(graph["conflicts"].as_array().unwrap().len(),3);
+        assert!(graph["coherentPartial"]["data"]["theme"]["systems"]["arch"].get("height").is_none());
+        assert_eq!(graph["coherentPartial"]["data"]["theme"]["systems"]["arch"]["lighting"],"soft");
+        let fallback=json!({"complete":true,"values":[{"value":candidate(json!({"systems":{"arch":{"material":"wood","height":7}}}),json!([]))?}]});
+        let repaired=reconcile(&report,&fallback,&mut b,&c)?;
+        let actual=creator_tree::materialize_proposal(&repaired["values"][0]["value"])?;
+        assert_eq!(actual["data"]["theme"]["systems"]["arch"],json!({"material":"wood","height":7,"lighting":"soft"}));
+        assert_eq!(actual["data"]["theme"]["systems"]["onlyA"]["shape"],"round");
+        assert_eq!(actual["data"]["theme"]["systems"]["onlyB"]["shape"],"square");
+        assert_eq!(actual["data"]["theme"]["systems"]["bridge"]["span"],12);
+        assert_eq!(actual["objects"],json!([])); // disputed missing record never reconstructed
+        assert_eq!(repaired["values"][0]["preReconciliationTree"],fallback["values"][0]["value"]);
+        let receipt=&repaired["values"][0]["composition"];
+        assert_eq!(receipt["independentlyAccepted"],false);
+        let witnesses=receipt["nativeSourcePreservation"].as_array().unwrap();
+        assert!(witnesses.iter().any(|r|r["addedPath"]=="/data/theme/systems/bridge"&&r["exactSourceWitnesses"][0]["proof"]["sourceGroups"]==json!([["source-c"]])));
+        let resolved=receipt["conflictResolutionReadback"].as_array().unwrap();
+        assert!(resolved.iter().any(|r|r["path"]=="/data/theme/systems/arch/material"&&r["state"]=="fallback-retained-source-alternative"&&r["matchingSourceGroups"]==json!([["source-b"]])));
+        assert!(resolved.iter().any(|r|r["path"]=="/data/theme/systems/arch/height"&&r["state"]=="fallback-proposed-new-reconciliation"));
+        assert!(resolved.iter().any(|r|r["path"]=="/objects/shared/payload/width"&&r["state"]=="unresolved-omitted"));
+        Ok(())
     }
     #[test]fn conflicting_facts_ordered_sequences_and_incomplete_sources_remain_unresolved()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);

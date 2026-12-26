@@ -31,7 +31,8 @@ class NexusCapacityGrowthPlannerTest {
         assertTrue(p.attentionHeads>0&&p.attentionRank>0&&p.depth>=2)
         assertEquals(0,p.attentionRank%p.attentionHeads)
         val ordinary=NexusCapacityGrowthPlanner.deepParameters(384,p.width.toLong(),p.depth.toLong())
-        assertEquals(ordinary+4L*p.width*p.attentionRank*(p.depth-1),p.newParameters)
+        val reduction=if(p.hiddenRank>0)(p.width.toLong()*p.width-2L*p.width*p.hiddenRank)*(p.depth-1)else 0L
+        assertEquals(ordinary-reduction+4L*p.width*p.attentionRank*(p.depth-1),p.newParameters)
         assertTrue(p.reserveForRetainedAndCandidate<=grant.additionalStorageBytes)
         assertTrue(p.activationWorkspaceEstimate<=grant.activeWorkspaceBytes)
         assertTrue(p.operationEstimate<=grant.sliceWork)

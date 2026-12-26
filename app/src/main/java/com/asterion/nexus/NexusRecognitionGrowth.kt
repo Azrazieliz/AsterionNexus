@@ -84,7 +84,9 @@ internal object NexusRecognitionGrowth {
     fun estimate(role:Role,width:Int,depth:Int,heads:Int=0):Estimate{
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         val w=width.toLong();val d=depth.toLong();val channels=role.channels;val positions=role.positions
-        val lifts=Math.multiplyExact(channels,w);val hidden=Math.multiplyExact(w,w)
+        val lifts=Math.multiplyExact(channels,w)
+        val factor=if(heads>0&&depth>1)NexusCapacityGrowthPlanner.compactHiddenRank(w)else 0L
+        val hidden=if(factor>0)Math.multiplyExact(Math.multiplyExact(2L,w),factor)else Math.multiplyExact(w,w)
         val rank=if(heads>0&&depth>1)NexusCapacityGrowthPlanner.attentionRank(w,heads) else 0L
         val projection=Math.multiplyExact(Math.multiplyExact(4L,w),rank)
         val count=Math.addExact(Math.addExact(channels,Math.multiplyExact(lifts,2L)),
@@ -94,8 +96,8 @@ internal object NexusRecognitionGrowth {
         // Largest operator and retained activation history have different
         // residency from cumulative learned capacity; the actual scheduler
         // may stream/recompute these, but its proof must come from native.
-        val largest=Math.multiplyExact(maxOf(lifts,if(depth>1)hidden else 0L),20L)
-        val activation=Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,Math.addExact(w,rank)),d),32L)
+        val largest=Math.multiplyExact(maxOf(lifts,if(depth>1&&factor>0)Math.multiplyExact(w,maxOf(factor,rank)) else if(depth>1)hidden else 0L),20L)
+        val activation=Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,Math.addExact(Math.addExact(w,rank),factor)),d),32L)
         return Estimate(count,Math.multiplyExact(count,4L),Math.multiplyExact(count,16L),Math.multiplyExact(count,40L),largest,activation,work)
     }
     fun component(role:Role,width:Int,depth:Int,heads:Int=0,id:String=UUID.randomUUID().toString()):JSONObject{
@@ -105,6 +107,7 @@ internal object NexusRecognitionGrowth {
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",role.causal)
             .put("deepResidual",true).put("optionalSpecialist",true).put("mirrors",JSONArray(role.mirrors.map(Anchor::wire))).also{
                 if(heads>0&&depth>1)it.put("attentionRank",NexusCapacityGrowthPlanner.attentionRank(width.toLong(),heads))
+                    .put("hiddenRank",NexusCapacityGrowthPlanner.compactHiddenRank(width.toLong()))
             }
     }
     fun plan(role:Role,width:Int,depth:Int,heads:Int=0,grant:Grant?=null,id:String=UUID.randomUUID().toString()):JSONObject{

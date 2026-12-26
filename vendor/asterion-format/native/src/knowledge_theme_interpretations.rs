@@ -33,12 +33,100 @@ fn matching(atom:&Value,requirements:&Value,b:&mut Budget<'_>)->Result<bool>{
     }
     Ok(true)
 }
+/// Relation compatibility is authored on actual port attributes and the
+/// selected construction circumstances. It never changes the roulette or
+/// makes missing evidence into a match. Partial checks prune only when all
+/// involved role bindings are known (or a known operand is absent).
+enum Operand<'a>{Port(&'a str,&'a str),Context(&'a str,&'a str),Literal(&'a Value)}
+struct Condition<'a>{left:Operand<'a>,right:Operand<'a>,operation:&'a str}
+fn operand<'a>(v:&'a Value,ports:&serde_json::Map<String,Value>)->Result<Operand<'a>>{
+    let row=v.as_object().ok_or("E_TYPE: Theme relation comparison operand")?;
+    if let Some(value)=row.get("literal"){
+        if row.len()!=1{return Err("E_TYPE: distinct Theme literal operand".into());}
+        return Ok(Operand::Literal(value));
+    }
+    let path=operative::field(v,"path")?;
+    if !path.starts_with('/')||path=="/"||row.len()!=2{return Err("E_TYPE: exact Theme relation comparison path".into());}
+    if let Some(role)=row.get("port"){
+        let role=role.as_str().filter(|v|ports.contains_key(*v)).ok_or("E_REFERENT: authored comparison port")?;
+        Ok(Operand::Port(role,path))
+    }else{
+        let context=operative::field(v,"context")?;
+        if !matches!(context,"scores"|"constraints"){return Err("E_SCOPE: authored comparison construction context".into());}
+        Ok(Operand::Context(context,path))
+    }
+}
+enum Observed<'a>{Pending,Missing,Value(&'a Value)}
+impl<'s> Operand<'s>{
+    fn observed<'a>(&'a self,bound:&BTreeMap<String,String>,atoms:&BTreeMap<&str,&'a Value>,context:&'a Value)->Observed<'a>{
+        let v=match self{
+            Operand::Literal(v)=>Some(*v),
+            Operand::Context(key,path)=>context[*key].pointer(path),
+            Operand::Port(role,path)=>{
+                let Some(id)=bound.get(*role)else{return Observed::Pending;};
+                let atom=*atoms.get(id.as_str()).unwrap();atom["native"].pointer(path)
+            }
+        };
+        v.filter(|v|!v.is_null()).map_or(Observed::Missing,Observed::Value)
+    }
+}
+fn conditions<'a>(rule:&'a Value,ports:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<Vec<Condition<'a>>>{
+    let Some(rows)=rule.get("when")else{return Ok(Vec::new());};
+    let rows=rows.as_array().ok_or("E_TYPE: authored relation applicability comparisons")?;
+    let mut result=Vec::new();
+    for row in rows{
+        b.branch()?;
+        let op=operative::field(row,"op")?;
+        if !matches!(op,"eq"|"ne"|"lt"|"le"|"gt"|"ge"|"contains"|"overlaps"){return Err("E_TYPE: typed Theme relation comparison".into());}
+        result.push(Condition{left:operand(&row["left"],ports)?,right:operand(&row["right"],ports)?,operation:op});
+    }
+    Ok(result)
+}
+fn applicable(conditions:&[Condition<'_>],bound:&BTreeMap<String,String>,atoms:&BTreeMap<&str,&Value>,context:&Value,b:&mut Budget<'_>)->Result<bool>{
+    for row in conditions{
+        b.branch()?;
+        let x=row.left.observed(bound,atoms,context);let y=row.right.observed(bound,atoms,context);
+        let (x,y)=match (x,y){
+            (Observed::Missing,_)|(_,Observed::Missing)=>return Ok(false),
+            (Observed::Pending,_)|(_,Observed::Pending)=>continue,
+            (Observed::Value(x),Observed::Value(y))=>(x,y),
+        };
+        let ok=match row.operation{
+            "eq"|"ne"=>{
+                let amount=crate::native_program::value_bytes(x,b.limits.memory_bytes,0)?.checked_add(
+                    crate::native_program::value_bytes(y,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: relation value comparison")?;
+                b.charge(amount.div_ceil(16)+1,0)?;
+                if row.operation=="eq"{x==y}else{x!=y}
+            },
+            "lt"|"le"|"gt"|"ge"=>x.as_f64().zip(y.as_f64()).filter(|(x,y)|x.is_finite()&&y.is_finite()).is_some_and(|(x,y)|
+                match row.operation{"lt"=>x<y,"le"=>x<=y,"gt"=>x>y,_=>x>=y}),
+            "contains"=>{
+                let Some(v)=x.as_array()else{return Ok(false);};
+                let mut matched=false;
+                for child in v{b.charge(crate::native_program::value_bytes(child,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
+                    if child==y{matched=true;break;}}
+                matched
+            },
+            "overlaps"=>{
+                let Some(a)=x.as_array()else{return Ok(false);};let Some(z)=y.as_array()else{return Ok(false);};
+                let mut matched=false;
+                'cross:for p in a{for q in z{
+                    b.charge(crate::native_program::value_bytes(p,b.limits.memory_bytes,0)?.max(crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?).div_ceil(16)+1,0)?;
+                    if p==q{matched=true;break 'cross;}
+                }}matched
+            },
+            _=>false,
+        };
+        if !ok{return Ok(false);}
+    }Ok(true)
+}
 fn enumerate(
     declaration:&str,semantic:&str,kind:&str,options:&[(String,Vec<String>)],orders:&[(String,String,String)],
-    rule:&Value,atoms:&BTreeMap<&str,&Value>,i:usize,bound:&mut BTreeMap<String,String>,used:&mut BTreeSet<String>,instances:&mut Vec<Instance>,
+    rule:&Value,conditions:&[Condition<'_>],context:&Value,atoms:&BTreeMap<&str,&Value>,i:usize,bound:&mut BTreeMap<String,String>,used:&mut BTreeSet<String>,instances:&mut Vec<Instance>,
     seen:&mut BTreeSet<String>,held:&mut u64,b:&mut Budget<'_>
 )->Result<()>{
     b.branch()?;
+    if !applicable(conditions,bound,atoms,context,b)?{return Ok(());}
     if i==options.len(){
         let directed=orders.iter().map(|(axis,from,to)|Ok((axis.clone(),bound.get(from).ok_or("E_REFERENT: relation order source")?.clone(),
             bound.get(to).ok_or("E_REFERENT: relation order target")?.clone()))).collect::<Result<Vec<_>>>()?;
@@ -59,12 +147,12 @@ fn enumerate(
         b.check()?;
         if !used.insert(atom.clone()){continue;}
         bound.insert(role.clone(),atom.clone());
-        enumerate(declaration,semantic,kind,options,orders,rule,atoms,i+1,bound,used,instances,seen,held,b)?;
+        enumerate(declaration,semantic,kind,options,orders,rule,conditions,context,atoms,i+1,bound,used,instances,seen,held,b)?;
         bound.remove(role);used.remove(atom);
     }
     Ok(())
 }
-fn instances(authority:&Value,atoms:&BTreeMap<&str,&Value>,b:&mut Budget<'_>)->Result<Vec<Instance>>{
+fn instances(authority:&Value,atoms:&BTreeMap<&str,&Value>,context:&Value,b:&mut Budget<'_>)->Result<Vec<Instance>>{
     let declarations=map(&authority["relations"],b)?;
     let mut result=Vec::new();let mut seen=BTreeSet::new();let mut held=0;
     for (id,rule) in declarations{
@@ -72,6 +160,7 @@ fn instances(authority:&Value,atoms:&BTreeMap<&str,&Value>,b:&mut Budget<'_>)->R
         let semantic=operative::field(rule,"semantic")?;
         let kind=operative::field(rule,"type")?;
         let ports=rule["ports"].as_object().filter(|rows|rows.len()>=2).ok_or("E_TYPE: typed Theme relation roles")?;
+        let applicability=conditions(rule,ports,b)?;
         if ports.len()as u32>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: Theme role binding depth".into());}
         let mut options=Vec::new();
         for (role,predicate) in ports{
@@ -82,7 +171,7 @@ fn instances(authority:&Value,atoms:&BTreeMap<&str,&Value>,b:&mut Budget<'_>)->R
             }
             options.push((role.clone(),candidates));
         }
-        if options.iter().any(|(_,v)|v.is_empty()){continue;}
+        if options.iter().any(|(_,v)|v.is_empty())||!applicable(&applicability,&BTreeMap::new(),atoms,context,b)?{continue;}
         // Bind the smallest domain first to discard impossible branches
         // early. This changes neither authored semantics nor the atom pool.
         options.sort_by(|a,z|a.1.len().cmp(&z.1.len()).then_with(||a.0.cmp(&z.0)));
@@ -101,7 +190,7 @@ fn instances(authority:&Value,atoms:&BTreeMap<&str,&Value>,b:&mut Budget<'_>)->R
             return Err("E_TYPE: ordered spatial interpretation needs its authored spatial axis".into());
         }
         orders.sort();orders.dedup();
-        enumerate(id,semantic,kind,&options,&orders,rule,atoms,0,&mut BTreeMap::new(),&mut BTreeSet::new(),&mut result,&mut seen,&mut held,b)?;
+        enumerate(id,semantic,kind,&options,&orders,rule,&applicability,context,atoms,0,&mut BTreeMap::new(),&mut BTreeSet::new(),&mut result,&mut seen,&mut held,b)?;
     }
     result.sort_by(|a,z|a.signature.cmp(&z.signature));Ok(result)
 }
@@ -287,7 +376,11 @@ fn refine(authority:&Value,all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,d
     }
     Ok(results)
 }
+#[cfg(test)]
 pub(super) fn interpretations(method:&Value,selection:&Value,count:usize,b:&mut Budget<'_>)->Result<Option<Vec<Value>>>{
+    contextual_interpretations(method,selection,&Value::Null,count,b)
+}
+pub(super) fn contextual_interpretations(method:&Value,selection:&Value,context:&Value,count:usize,b:&mut Budget<'_>)->Result<Option<Vec<Value>>>{
     let authority=&method["themeInterpretation"];
     if authority.is_null(){return Ok(None);}
     if authority["schema"]!="asterion.theme-interpretation-authority/1"{return Err("E_TYPE: authored Theme interpretation authority".into());}
@@ -299,7 +392,7 @@ pub(super) fn interpretations(method:&Value,selection:&Value,count:usize,b:&mut 
         if !declarations.contains_key(id){return Err("E_REFERENT: required Theme relation declaration".into());}
         Ok(id.to_owned())
     }).collect::<Result<BTreeSet<_>>>()?;
-    let instances=instances(authority,&atoms,b)?;
+    let instances=instances(authority,&atoms,context,b)?;
     let atoms=atoms.keys().copied().collect::<Vec<_>>();
     let mut seeds=Vec::new();let mut held=0;
     skeletons(&instances,&atoms,&required,0,&mut Vec::new(),count,&mut seeds,&mut held,b)?;

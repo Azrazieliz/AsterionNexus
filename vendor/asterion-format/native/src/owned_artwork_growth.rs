@@ -167,16 +167,20 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget
         measured.insert(declared("lift.weight",json!([w,c]),false)?);
         measured.insert(declared("project.weight",json!([c,w]),true)?);
         let rank=if component.get("attentionRank").is_some(){crate::owned_contextual_growth::rank(component,w)?.unwrap_or(0)}else{0};
+        let hidden_rank=crate::owned_contextual_growth::hidden_rank(component,w)?.unwrap_or(0);
         for layer in 0..d-1{
             b.branch()?;measured.insert(declared(&format!("block.{layer}.norm"),json!([w]),false)?);
-            measured.insert(declared(&format!("block.{layer}.weight"),json!([w,w]),false)?);
+            if hidden_rank>0{
+                measured.insert(declared(&format!("block.{layer}.factor.down.weight"),json!([hidden_rank,w]),false)?);
+                measured.insert(declared(&format!("block.{layer}.factor.up.weight"),json!([w,hidden_rank]),false)?);
+            }else{measured.insert(declared(&format!("block.{layer}.weight"),json!([w,w]),false)?);}
             if rank>0{
                 for port in ["query","key","value"]{measured.insert(declared(&format!("block.{layer}.attention.{port}.weight"),json!([rank,w]),false)?);}
                 measured.insert(declared(&format!("block.{layer}.attention.output.weight"),json!([w,rank]),false)?);
             }
         }
         let ends=c.checked_mul(w).and_then(|v|v.checked_mul(2)).and_then(|v|v.checked_add(c)).ok_or("E_LIMIT: Artwork deep feature projections")?;
-        let hidden=crate::owned_contextual_growth::layer_elements(w,rank)?.checked_mul(d-1).ok_or("E_LIMIT: Artwork actual hidden matrix capacity")?;
+        let hidden=crate::owned_contextual_growth::layer_elements(w,rank,hidden_rank)?.checked_mul(d-1).ok_or("E_LIMIT: Artwork actual hidden matrix capacity")?;
         total=total.checked_add(ends).and_then(|v|v.checked_add(hidden)).ok_or("E_LIMIT: actual deep Artwork learned capacity")?;
     }
     if measured!=extra||record["newLearnedParameters"]!=total{return Err("E_MODEL: actual deep Artwork branch capacity differs from signed numerical declaration".into());}

@@ -92,6 +92,7 @@ internal object NexusTextSpecialistGrowth {
         val component=JSONObject().put("id","specialist-"+identity.take(80)).put("graph",primary.graph).put("edge",primary.edge)
             .put("width",capacity.width).put("depth",capacity.depth).put("attentionHeads",capacity.attentionHeads).put("causal",true).put("deepResidual",true).put("optionalSpecialist",true)
         if(capacity.attentionRank>0)component.put("attentionRank",capacity.attentionRank)
+        if(capacity.hiddenRank>0)component.put("hiddenRank",capacity.hiddenRank)
         val mirrors=actual.drop(1)
         if(mirrors.isNotEmpty())component.put("mirrors",JSONArray(mirrors.map{JSONObject().put("graph",it.graph).put("edge",it.edge)}))
         val plan=JSONObject().put("schema","asterion.native-component-expansion-plan/1").put("components",JSONArray().put(component))

@@ -1934,7 +1934,8 @@ impl NativeSession{
         let expansion=libm::sqrt(target as f64/current as f64).max(2.);
         let depth_goal=(base["architecture"]["source"]["ownedArchitecture"]["depth"].as_u64().unwrap_or(1)as f64*expansion).max(2.);
         let width=((2.*channels as f64*expansion)as u64).max(libm::sqrt(cap as f64/depth_goal)as u64);
-        let width=width.min(width_by_storage).min(width_by_memory).min(width_by_write).min(libm::sqrt((cap/2)as f64)as u64);
+        let requested_width=width.min(width_by_storage).min(width_by_memory).min(width_by_write);
+        let width=requested_width.min(libm::sqrt((cap/2)as f64)as u64);
         if width==0{return Ok((retained(),retention,None,deferred()));}
         let base_count=channels+2*channels*width;
         let layer=width.checked_mul(width).and_then(|n|n.checked_add(width)).ok_or("E_LIMIT: real hidden layer dimensions")?;
@@ -1943,7 +1944,7 @@ impl NativeSession{
         // pointwise hidden branch if native positions and actual grant allow.
         // Packed pixel-specialist history remains distinct and exact.
         let contextual=if !packed_growth&&positions>1{
-            crate::owned_contextual_growth::choose(width,depth_goal as u64,channels,positions,cap,available,work_limit)
+            crate::owned_contextual_growth::choose(requested_width,depth_goal as u64,channels,positions,cap,available,work_limit)
         }else{None};
         let (width,depth,parameter_estimate,activation_estimate,operation_estimate)=if let Some(choice)=&contextual{
             (choice.width,choice.depth,choice.parameters,choice.activation,choice.work)
@@ -1958,6 +1959,7 @@ impl NativeSession{
         let mut specs=json!([{"id":id,"width":width,"depth":depth}]);
         if let Some(choice)=&contextual{
             specs[0]["attentionHeads"]=json!(choice.heads);specs[0]["attentionRank"]=json!(choice.rank);
+            if choice.hidden_rank>0{specs[0]["hiddenRank"]=json!(choice.hidden_rank);}
         }
         let plan=if let Some(factor)=packed_factor{json!([{"id":id,"factor":factor,"width":width,"depth":depth}])}
             else if let Some(family)=&family{domain_growth::plan(&base,family,&specs,b)?}

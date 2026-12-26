@@ -8,10 +8,11 @@ pub(super) struct Branch{
     pub nodes:Vec<Value>,pub parameters:serde_json::Map<String,Value>,pub output:String
 }
 pub(super) fn build(id:&str,attachment:&str,dimensions:&[usize],width:usize,depth:usize,heads:usize,
-    causal:bool,attention_rank:Option<usize>,optional:&Value,b:&mut Budget<'_>)->Result<Branch>{
+    causal:bool,attention_rank:Option<usize>,hidden_rank:Option<usize>,optional:&Value,b:&mut Budget<'_>)->Result<Branch>{
     if !matches!(dimensions.len(),2|3)||width==0||depth==0||dimensions.iter().any(|n|*n==0)||
         heads>0&&(dimensions.len()!=3||width%heads!=0)||
-        attention_rank.is_some_and(|rank|heads==0||depth<2||rank==0||rank>width||rank%heads!=0){
+        attention_rank.is_some_and(|rank|heads==0||depth<2||rank==0||rank>width||rank%heads!=0)||
+        hidden_rank.is_some_and(|rank|depth<2||rank==0||rank>width){
         return Err("E_SHAPE: independent deep sequence specialist extent".into());
     }
     let channels=*dimensions.last().ok_or("E_SHAPE: specialist attachment channels")?;
@@ -36,12 +37,28 @@ pub(super) fn build(id:&str,attachment:&str,dimensions:&[usize],width:usize,dept
     for index in 0..depth-1{
         let stem=format!("block.{index}");
         let norm=parameter(&format!("{stem}.norm"),json!([width]),json!({"kind":"constant","value":1.0}))?;
-        let matrix=parameter(&format!("{stem}.weight"),json!([width,width]),json!({"kind":"normal","mean":0.0,
-            "standard_deviation":1.0/libm::sqrt(width as f64*depth as f64)}))?;
         let at=format!("{prefix}.{stem}.normalized");let projected=format!("{prefix}.{stem}.projected");
         let activation=format!("{prefix}.{stem}.activated");let next=format!("{prefix}.{stem}.hidden");
         nodes.push(json!({"id":at,"op":"rms_norm","inputs":[last,norm],"shape":hidden,"attrs":{"epsilon":1e-6}}));
-        nodes.push(json!({"id":projected,"op":"linear","inputs":[at,matrix],"shape":hidden,"attrs":{}}));
+        if let Some(rank)=hidden_rank{
+            // A learned nonlinear bottleneck, not a rank label or frozen
+            // approximation of an unlearned dense matrix. Wide residual
+            // state is preserved while most hidden arithmetic occurs at rank.
+            let mut shape=lifted_shape.clone();*shape.last_mut().unwrap()=rank;
+            let compact=json!(shape);
+            let down=parameter(&format!("{stem}.factor.down.weight"),json!([rank,width]),json!({"kind":"normal","mean":0.0,
+                "standard_deviation":1.0/libm::sqrt(width as f64)}))?;
+            let up=parameter(&format!("{stem}.factor.up.weight"),json!([width,rank]),json!({"kind":"normal","mean":0.0,
+                "standard_deviation":1.0/libm::sqrt(rank as f64*depth as f64)}))?;
+            let reduced=format!("{prefix}.{stem}.factor.reduced");let mixed=format!("{prefix}.{stem}.factor.mixed");
+            nodes.push(json!({"id":reduced,"op":"linear","inputs":[at,down],"shape":compact,"attrs":{}}));
+            nodes.push(json!({"id":mixed,"op":"silu","inputs":[reduced],"shape":compact,"attrs":{}}));
+            nodes.push(json!({"id":projected,"op":"linear","inputs":[mixed,up],"shape":hidden,"attrs":{}}));
+        }else{
+            let matrix=parameter(&format!("{stem}.weight"),json!([width,width]),json!({"kind":"normal","mean":0.0,
+                "standard_deviation":1.0/libm::sqrt(width as f64*depth as f64)}))?;
+            nodes.push(json!({"id":projected,"op":"linear","inputs":[at,matrix],"shape":hidden,"attrs":{}}));
+        }
         nodes.push(json!({"id":activation,"op":"silu","inputs":[projected],"shape":hidden,"attrs":{}}));
         let value=if heads>0{
             let attended=format!("{prefix}.{stem}.attended");
@@ -91,7 +108,7 @@ mod tests{
     fn actual_hidden_width_capacity_and_neutral_terminal()->Result<()>{
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(Limits{work:1_000_000,read_bytes:1_000_000,memory_bytes:16<<20,depth:64,output_bytes:1_000_000,branches:10_000},&cancel);
-        let branch=build("wider","base",&[1,3,4],16,3,0,false,None,&json!({"optionalSpecialist":"wider"}),&mut b)?;
+        let branch=build("wider","base",&[1,3,4],16,3,0,false,None,None,&json!({"optionalSpecialist":"wider"}),&mut b)?;
         // Use the actual declared operator dimensions, not a capacity label.
         let count=branch.parameters.values().map(|p|p["shape"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).product::<u64>()).sum::<u64>();
         assert_eq!(count,4+2*4*16+2*(16*16+16));
@@ -105,8 +122,8 @@ mod tests{
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(Limits{work:1_000_000,read_bytes:1_000_000,memory_bytes:16<<20,depth:64,output_bytes:1_000_000,branches:10_000},&cancel);
         let tag=json!({"optionalSpecialist":"context"});
-        let historic=build("context","base",&[1,6,12],64,3,4,true,None,&tag,&mut b)?;
-        let contextual=build("context","base",&[1,6,12],64,3,4,true,Some(16),&tag,&mut b)?;
+        let historic=build("context","base",&[1,6,12],64,3,4,true,None,None,&tag,&mut b)?;
+        let contextual=build("context","base",&[1,6,12],64,3,4,true,Some(16),None,&tag,&mut b)?;
         assert!(historic.parameters.iter().all(|(k,v)|contextual.parameters.get(k)==Some(v)));
         let extra=contextual.parameters.iter().filter(|(k,_)|!historic.parameters.contains_key(*k))
             .map(|(_,v)|v["shape"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()).product::<u64>()).sum::<u64>();
@@ -119,7 +136,23 @@ mod tests{
         }
         assert_eq!(contextual.nodes.last().unwrap()["attrs"],tag);
         assert_eq!(contextual.parameters["parameter/evolution.context.deep.project.weight"]["initializer"]["value"],0.0);
-        assert!(build("bad","base",&[1,6,12],64,3,4,true,Some(15),&tag,&mut b).is_err());
+        assert!(build("bad","base",&[1,6,12],64,3,4,true,Some(15),None,&tag,&mut b).is_err());
+        Ok(())
+    }
+
+    #[test]fn compact_hidden_layers_keep_wide_state_and_use_real_trainable_factors()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:1_000_000,read_bytes:1_000_000,memory_bytes:16<<20,depth:64,output_bytes:1_000_000,branches:10_000},&cancel);
+        let tag=json!({"optionalSpecialist":"compact"});
+        let normal=build("compact","base",&[1,6,12],64,4,4,false,Some(16),None,&tag,&mut b)?;
+        let compact=build("compact","base",&[1,6,12],64,4,4,false,Some(16),Some(8),&tag,&mut b)?;
+        let count=|branch:&Branch|branch.parameters.values().map(|p|p["shape"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).product::<u64>()).sum::<u64>();
+        assert_eq!(count(&normal)-count(&compact),3*(64*64-2*64*8));
+        assert_eq!(compact.parameters["parameter/evolution.compact.deep.block.0.factor.down.weight"]["shape"],json!([8,64]));
+        assert_eq!(compact.parameters["parameter/evolution.compact.deep.block.0.factor.up.weight"]["shape"],json!([64,8]));
+        assert_eq!(compact.nodes.iter().find(|r|r["id"]=="evolution.compact.deep.block.0.factor.mixed").unwrap()["shape"],json!([1,6,8]));
+        assert_eq!(compact.nodes.last().unwrap()["shape"],json!([1,6,12]));
+        assert_eq!(compact.parameters["parameter/evolution.compact.deep.project.weight"]["initializer"]["value"],0.0);
         Ok(())
     }
 

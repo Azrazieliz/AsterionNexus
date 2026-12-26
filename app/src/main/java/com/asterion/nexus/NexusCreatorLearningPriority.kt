@@ -50,6 +50,17 @@ internal object NexusCreatorLearningPriority {
         if(ordered.size<2||ordered[0].value<=0.0||ordered[0].value-ordered[1].value<=1e-8)return null
         return ordered[0].key
     }
+    /** New run/branch identifiers do not make a failed experiment novel.
+     * Compare the actual structural intervention; a wider/contextual branch
+     * is meaningful, an identical component with another UUID is not. */
+    fun sameStructuralExperiment(a:JSONObject?,z:JSONObject?):Boolean{
+        if(a==null||z==null)return a==z
+        fun body(plan:JSONObject):JSONObject=JSONObject(plan.toString()).also{copy->
+            val components=copy.optJSONArray("components")?:return@also
+            for(i in 0 until components.length())components.getJSONObject(i).remove("id")
+        }
+        return NexusCorpusProtocol.same(body(a),body(z))
+    }
     fun independent(request:JSONObject,roles:List<String>,focus:String):Boolean{
         val architecture=request.getJSONObject("proposal").getJSONObject("architecture")
         val programs=architecture.getJSONObject("programs")

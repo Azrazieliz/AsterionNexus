@@ -71,7 +71,7 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         // Even a single requested interpretation must follow the actual
         // authored relation authority when it exists. Multiple variants
         // reuse the same draw instead of activating a different ontology.
-        let variants=interpretations::interpretations(method,&selection,interpretation_count,b)?;
+        let variants=interpretations::contextual_interpretations(method,&selection,&json!({"scores":scores,"constraints":constraints}),interpretation_count,b)?;
         let native=variants.is_some();
         let authored=variants.as_ref().map_or(0,Vec::len);
         // Missing optional affordance data is not a permanent constraint
@@ -303,4 +303,39 @@ mod tests{
         }
         assert_eq!(out["scores"],q["scores"]);
     }
+    #[test]fn scores_and_circumstances_select_compatible_actual_relations_without_redrawing_atoms(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let port=|role:&str,path:&str|json!({"port":role,"path":path});
+        let context=|group:&str,path:&str|json!({"context":group,"path":path});
+        let compare=|op:&str,left:Value,right:Value|json!({"op":op,"left":left,"right":right});
+        let rule=|type_:&str,floor:f64,place:&str|json!({"semantic":"material-response","type":type_,
+            "ports":{"source":{"requires":{"/fragment/role":"prop"}},"target":{"requires":{"/fragment/role":"prop"}}},
+            "when":[compare("gt",port("source","/fragment/energy"),port("target","/fragment/energy")),
+                compare("overlaps",port("source","/fragment/bands"),port("target","/fragment/bands")),
+                compare("ge",context("scores","/D"),json!({"literal":floor})),
+                compare("eq",context("constraints","/environment"),json!({"literal":place}))]});
+        let snapshot=json!({"namespace":"method","revision":"r1","data":{"methodology":{"taxonomy":{
+            "roots":["pool"],"nodes":{"pool":{"children":[],"leaves":["a","z"]}},"entries":{
+                "a":{"name":"lantern","fragment":{"role":"prop","energy":9,"bands":["amber"]}},
+                "z":{"name":"water","fragment":{"role":"prop","energy":2,"bands":["amber","blue"]}}}},
+            "themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{
+                "reflection":rule("reflects",7.,"waterfront"),"scattering":rule("scatters",2.,"mist")}}}}});
+        let mut q=json!({"expected":"r1","count":1,"atomCount":2,"seed":5,"scores":{"D":9},
+            "constraints":{"environment":"waterfront"},"interpretationCount":1});
+        let first=plan(&snapshot,&q,&mut b).unwrap();let rel=&first["candidates"][0]["interpretation"]["relations"][0];
+        assert_eq!(rel["type"],"reflects");assert_eq!(rel["ports"]["source"],"a");assert_eq!(rel["ports"]["target"],"z");
+        q["scores"]["D"]=json!(4);q["constraints"]["environment"]=json!("mist");
+        let second=plan(&snapshot,&q,&mut b).unwrap();let rel=&second["candidates"][0]["interpretation"]["relations"][0];
+        assert_eq!(rel["type"],"scatters");assert_eq!(rel["ports"]["source"],"a");
+        assert_eq!(first["candidates"][0]["selectionDigest"],second["candidates"][0]["selectionDigest"]);
+        assert_ne!(first["candidates"][0]["interpretation"]["relationshipDigest"],second["candidates"][0]["interpretation"]["relationshipDigest"]);
+        q["constraints"].as_object_mut().unwrap().remove("environment");
+        let missing=plan(&snapshot,&q,&mut b).unwrap();
+        assert_eq!(missing["candidates"][0]["interpretation"]["state"],"requires-owned-learned-construction");
+        let mut incompatible=snapshot.clone();
+        incompatible["data"]["methodology"]["taxonomy"]["entries"]["z"]["fragment"]["bands"]=json!(["blue"]);
+        q["constraints"]["environment"]=json!("mist");
+        assert_eq!(plan(&incompatible,&q,&mut b).unwrap()["candidates"][0]["interpretation"]["state"],"requires-owned-learned-construction");
+    }
+
 }

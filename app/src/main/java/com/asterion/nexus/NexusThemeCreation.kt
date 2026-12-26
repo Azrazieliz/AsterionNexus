@@ -35,21 +35,58 @@ internal object NexusThemeCreation {
         require(p.digest(state.getJSONObject("plan"))==id)
         NexusPhoneReview.save(stateFile(c,project,id),state,NexusJournalWire.residentLimit(8))
     }
+    data class CircumstanceOption(val label:String,val value:Any)
+    data class Circumstance(val id:String,val label:String,val options:List<CircumstanceOption>)
+    /** Only context controls actually authored by the selected signed K02.
+     * No invented universal scene list and no JSON exposed to the owner. */
+    fun circumstances(c:Context,selected:JSONObject,signal:CancellationSignal):List<Circumstance>{
+        val pin=NexusKnowledgeFiles.binding(selected)
+        require(pin.profile=="K02")
+        return NexusVisualKnowledge.read(c,pin,signal){native->
+            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                .put("namespace",pin.namespace).put("revision",pin.revision)
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",selected.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K02")
+            val id=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            val result=JSONObject(native.request(query("get").put("kind","objects").put("id",id)
+                .put("pointer","/payload/data/methodology/themeInterpretation/contextChoices").put("limit",1).toString()))
+            val records=result.getJSONArray("records")
+            require(result.getBoolean("complete")&&records.length()==1&&records.getJSONObject(0).getString("id")==id)
+            val record=records.getJSONObject(0)
+            if(!record.getBoolean("present")||record.isNull("value"))return@read emptyList<Circumstance>()
+            val fields=record.getJSONObject("value")
+            fields.keys().asSequence().map{key->
+                require(key.isNotBlank())
+                val row=fields.getJSONObject(key);val label=row.getString("label")
+                require(label.isNotBlank())
+                val choices=row.getJSONArray("choices")
+                val options=(0 until choices.length()).map{index->
+                    val choice=choices.getJSONObject(index)
+                    val title=choice.getString("label");val value=choice.get("value")
+                    require(title.isNotBlank()&&value!=JSONObject.NULL)
+                    CircumstanceOption(title,value)
+                }
+                require(options.isNotEmpty())
+                Circumstance(key,label,options)
+            }.toList()
+        }
+    }
     fun plan(c:Context,selected:JSONObject,producer:NexusPrivateReviewSource.Binding?,project:String,seed:Long,atoms:Int,
-             count:Int,scores:JSONObject,keywords:List<String>,signal:CancellationSignal,interpretations:Int=1):JSONObject{
+             count:Int,scores:JSONObject,keywords:List<String>,signal:CancellationSignal,interpretations:Int=1,constraints:JSONObject=JSONObject()):JSONObject{
         val method=NexusKnowledgeFiles.binding(selected)
         require(method.profile=="K02"&&method.kind=="knowledge"&&atoms>0&&count>0&&interpretations>0&&seed>=0)
         NexusKnowledgeFiles.requireStudySelection(c,selected)
         val native=NexusVisualKnowledge.read(c,method,signal){reader->
             val result=JSONObject(reader.request(JSONObject().put("method","themeCreationPlan").put("expected",method.revision)
                 .put("seed",seed).put("atomCount",atoms).put("count",count).put("interpretationCount",interpretations).put("scores",scores)
-                .put("keywords",JSONArray(keywords)).put("constraints",JSONObject()).toString()))
+                .put("keywords",JSONArray(keywords)).put("constraints",constraints).toString()))
             require(result.getString("schema")=="asterion.theme-creation-plan/1"&&
                 result.getJSONObject("methodology").getString("namespace")==method.namespace&&
                 result.getJSONObject("methodology").getString("revision")==method.revision&&
                 result.getLong("seed")==seed&&result.getInt("atomCount")==atoms&&result.optInt("atomicPopulation",result.getInt("population"))==count&&
                 result.optInt("interpretationsPerSelection",1)==interpretations&&
                 !result.getBoolean("keywordsInfluencedRoulette")&&p.same(result.getJSONObject("scores"),scores)&&
+                p.same(result.getJSONObject("constraints"),constraints)&&
                 result.getJSONArray("candidates").length()==result.getInt("population")&&
                 result.getInt("population").toLong()<=count.toLong()*interpretations)
             result
@@ -77,6 +114,7 @@ internal object NexusThemeCreation {
             require(saved.getString("planSha256")==state.getString("id")&&saved.getString("selectionDigest")==selected.getString("selectionDigest")&&
                 p.same(saved.getJSONObject("selection"),selected.getJSONObject("selection"))&&
                 p.same(saved.getJSONObject("scores"),plan.getJSONObject("scores"))&&
+                p.same(saved.getJSONObject("constraints"),plan.getJSONObject("constraints"))&&
                 p.same(saved.getJSONObject("interpretation"),selected.getJSONObject("interpretation")))
             return creator to p.copy(saved)
         }

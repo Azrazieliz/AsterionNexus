@@ -5,6 +5,8 @@
 use crate::Result;
 #[path="voice_pitch_contour.rs"]mod pitch;
 pub(crate) const PITCH_POLICY:&str="asterion.voice-observed-pitch-contour/1";
+pub(crate) const RELATIVE_PITCH_POLICY:&str="asterion.voice-observed-relative-pitch-contour/1";
+pub(crate) fn pitch_policy(value:&str)->bool{matches!(value,PITCH_POLICY|RELATIVE_PITCH_POLICY)}
 pub(crate) const PITCH_START:usize=64;
 pub(crate) const PERIODICITY_START:usize=PITCH_START+pitch::SLOTS;
 pub(crate) const PITCH_END:usize=PERIODICITY_START+pitch::SLOTS;
@@ -17,6 +19,31 @@ pub(crate) fn project_pitch(samples:&[f64],width:usize,rate:u32,voiced:bool,char
     let observed=pitch::project(samples,rate,voiced,charge)?;
     result[PITCH_START-8..PITCH_END-8].copy_from_slice(&observed);
     Ok(result)
+}
+
+/// Relative expression is independent of the selected pitch center. Use only a
+/// genuinely resolved center selected from actual time-resolved windows; a
+/// single supported sample cannot establish a trajectory. Nonlinear bounded
+/// encoding keeps subtle semitone-scale deviations visible without a fixed
+/// pitch-excursion cutoff. The learned scalar Hz head owns the center.
+pub(crate) fn project_relative_pitch(samples:&[f64],width:usize,rate:u32,voiced:bool,charge:&dyn Fn(u64)->Result<()>)->Result<(Vec<Option<f64>>,Option<f64>,Option<f64>)>{
+    let mut features=project_pitch(samples,width,rate,voiced,charge)?;
+    let a=PITCH_START-8;let z=PERIODICITY_START-8;
+    let mut points=features[a..z].iter().flatten().copied().collect::<Vec<_>>();
+    let observed=features[z..PITCH_END-8].iter().flatten().count();
+    if points.len()<2||points.len()*2<observed{
+        features[a..z].fill(None);return Ok((features,None,None));
+    }
+    points.sort_by(f64::total_cmp);
+    // Pick an actual observed center, never interpolate a fabricated pitch.
+    let center=points[(points.len()-1)/2];
+    let log_range=(1200.0f64/45.).ln();
+    let center_hz=45.*libm::exp(center*log_range);
+    let semitones=12.*log_range/std::f64::consts::LN_2;
+    let encode=|delta:f64|libm::atan(delta*semitones)/std::f64::consts::PI+0.5;
+    for value in features[a..z].iter_mut().flatten(){*value=encode(*value-center);}
+    let span=encode(points.last().unwrap()-points[0]);
+    Ok((features,Some(center_hz),Some((span-0.5)*2.)))
 }
 
 pub(crate) fn project(samples:&[f64],width:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Vec<Option<f64>>>{
@@ -66,6 +93,18 @@ pub(crate) fn project(samples:&[f64],width:usize,charge:&dyn Fn(u64)->Result<()>
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn relative_pitch_retains_expression_across_independent_transposition()->Result<()>{
+        let source=|base:f64|{let mut phase=0.;(0..24000).map(|i|{let t=i as f64/48000.;
+            phase+=std::f64::consts::TAU*base*libm::exp(0.055*(std::f64::consts::TAU*4.*t).sin())/48000.;0.45*phase.sin()}).collect::<Vec<_>>()};
+        let a=project_relative_pitch(&source(180.),128,48000,true,&|_|Ok(()))?;
+        let z=project_relative_pitch(&source(270.),128,48000,true,&|_|Ok(()))?;
+        assert!((z.1.unwrap()/a.1.unwrap()-1.5).abs()<0.03);
+        let pairs=a.0[PITCH_START-8..PERIODICITY_START-8].iter().zip(&z.0[PITCH_START-8..PERIODICITY_START-8]).filter_map(|(a,z)|a.zip(*z)).collect::<Vec<_>>();
+        assert!(pairs.len()>6&&pairs.iter().map(|(a,z)|(a-z).abs()).sum::<f64>()/(pairs.len() as f64)<0.08);
+        assert!(a.2.unwrap()>0.0&&z.2.unwrap()>0.0);
+        let short=project_relative_pitch(&source(180.)[..2400],128,48000,true,&|_|Ok(()))?;
+        assert!(short.1.is_none()&&short.2.is_none());assert!(short.0[PITCH_START-8..PERIODICITY_START-8].iter().all(Option::is_none));Ok(())
+    }
     #[test]fn versioned_pitch_bank_does_not_reinterpret_existing_envelope_coordinates()->Result<()>{
         let source=(0..4800).map(|i|0.4*(std::f64::consts::TAU*200.*i as f64/48000.).sin()).collect::<Vec<_>>();
         let old=project(&source,128,&|_|Ok(()))?;let current=project_pitch(&source,128,48000,true,&|_|Ok(()))?;

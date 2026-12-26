@@ -114,6 +114,7 @@ internal object NexusArchitectureEvolution {
             require(!replace&&edge.matrix==null);component.put("optionalSpecialist",true)
             if(heads>0&&depth>1&&!edge.spatial&&!gated&&!lowRankAdapter){
                 component.put("deepResidual",true).put("attentionRank",NexusCapacityGrowthPlanner.attentionRank(width.toLong(),heads))
+                    .put("hiddenRank",NexusCapacityGrowthPlanner.compactHiddenRank(width.toLong()))
             }
         }
         if(gated)component.put("gate","sigmoid-projection/1")

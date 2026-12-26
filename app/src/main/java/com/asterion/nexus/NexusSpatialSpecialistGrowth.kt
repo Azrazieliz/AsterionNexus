@@ -142,7 +142,8 @@ internal object NexusSpatialSpecialistGrowth {
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",false).put("optionalSpecialist",true)
         if(choice.spatial)spec.put("spatialKernel",3)
         else {spec.put("deepResidual",true)
-            if(heads>0&&depth>1)spec.put("attentionRank",NexusCapacityGrowthPlanner.attentionRank(width,heads))}
+            if(heads>0&&depth>1)spec.put("attentionRank",NexusCapacityGrowthPlanner.attentionRank(width,heads))
+                .put("hiddenRank",NexusCapacityGrowthPlanner.compactHiddenRank(width))}
         if(choice.targets.size>1)spec.put("mirrors",JSONArray().apply{
             for(m in choice.targets.drop(1))put(JSONObject().put("graph",m.graph).put("edge",m.edge))
         })

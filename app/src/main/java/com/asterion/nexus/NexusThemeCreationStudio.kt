@@ -25,6 +25,10 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
     var history by remember{mutableStateOf<List<String>>(emptyList())}
     var method by remember{mutableStateOf<JSONObject?>(null)}
     var choosing by remember{mutableStateOf(false)}
+    var circumstances by remember{mutableStateOf<List<NexusThemeCreation.Circumstance>>(emptyList())}
+    var circumstanceSelection by remember{mutableStateOf<Map<String,Int>>(emptyMap())}
+    var circumstanceMenu by remember{mutableStateOf<String?>(null)}
+    var circumstanceLoading by remember{mutableStateOf(false)}
     var scoreB by rememberSaveable{mutableStateOf("")}
     var scoreE by rememberSaveable{mutableStateOf("")}
     var scoreD by rememberSaveable{mutableStateOf("")}
@@ -51,6 +55,17 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             }
         }catch(e:CancellationException){throw e}
         catch(e:Exception){status=e.message?:"Saved Methodologies unavailable."}
+    }
+    LaunchedEffect(method?.optString("sha256")){
+        circumstances=emptyList();circumstanceSelection=emptyMap();circumstanceMenu=null
+        val selected=method?:return@LaunchedEffect
+        val signal=CancellationSignal()
+        circumstanceLoading=true
+        try{
+            circumstances=withContext(Dispatchers.IO){NexusThemeCreation.circumstances(app,selected,signal)}
+        }catch(e:CancellationException){signal.cancel();throw e}
+        catch(e:Exception){status=e.message?:"Authored Theme circumstances unavailable."}
+        finally{circumstanceLoading=false}
     }
     fun launchWork(action:suspend(CancellationSignal)->Unit){
         if(running!=null)return
@@ -123,17 +138,36 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                 }
                 OutlinedTextField(interpretations,{interpretations=it},label={Text("Interpretations per atom set")},
                     modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=running==null)
+                if(circumstances.isNotEmpty()){
+                    Text("Circumstances",style=MaterialTheme.typography.titleSmall)
+                    for(field in circumstances){
+                        Box{
+                            val chosen=circumstanceSelection[field.id]?.let{field.options.getOrNull(it)}
+                            OutlinedButton(enabled=running==null,onClick={circumstanceMenu=field.id}){
+                                Text(field.label+": "+(chosen?.label?:"Unspecified"))
+                            }
+                            DropdownMenu(expanded=circumstanceMenu==field.id,onDismissRequest={circumstanceMenu=null}){
+                                DropdownMenuItem(text={Text("Unspecified")},onClick={circumstanceSelection=circumstanceSelection-field.id;circumstanceMenu=null})
+                                field.options.forEachIndexed{index,choice->
+                                    DropdownMenuItem(text={Text(choice.label)},onClick={circumstanceSelection=circumstanceSelection+(field.id to index);circumstanceMenu=null})
+                                }
+                            }
+                        }
+                    }
+                }
                 val numeric=mapOf("B" to scoreB,"E" to scoreE,"D" to scoreD)
                 val valid=numeric.values.all{it.isBlank()||it.toDoubleOrNull()?.isFinite()==true}&&
                     atomCount.toIntOrNull()?.let{it>0}==true&&population.toIntOrNull()?.let{it>0}==true&&interpretations.toIntOrNull()?.let{it>0}==true
-                Button(enabled=method!=null&&valid&&running==null,onClick={
+                Button(enabled=method!=null&&valid&&running==null&&!circumstanceLoading,onClick={
                     val selected=checkNotNull(method);val scores=JSONObject()
                     numeric.filterValues{it.isNotBlank()}.forEach{(id,value)->scores.put(id,value.toDouble())}
+                    val constraints=JSONObject()
+                    circumstances.forEach{field->circumstanceSelection[field.id]?.let{index->constraints.put(field.id,field.options[index].value)}}
                     val seed=java.security.SecureRandom().nextLong().ushr(12)
                     launchWork{signal->
                         status="Drawing independently from the Methodology…"
                         state=withContext(Dispatchers.IO){NexusThemeCreation.plan(app,selected,producer,project,seed,
-                            atomCount.toInt(),population.toInt(),scores,keywords.split(',').map(String::trim).filter(String::isNotEmpty),signal,interpretations.toInt())}
+                            atomCount.toInt(),population.toInt(),scores,keywords.split(',').map(String::trim).filter(String::isNotEmpty),signal,interpretations.toInt(),constraints)}
                         history=withContext(Dispatchers.IO){NexusThemeCreation.stored(app,project)}
                         status="Atomic selections frozen. Develop the textual themes without changing the source atoms."
                     }

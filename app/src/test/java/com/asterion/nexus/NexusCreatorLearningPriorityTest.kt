@@ -24,6 +24,13 @@ class NexusCreatorLearningPriorityTest {
         assertNull(NexusCreatorLearningPriority.weakestProgress(roles,samples(0,1),
             JSONArray(listOf(2.0,4.0)),JSONArray(listOf(1.0,2.0))))
     }
+    @Test fun anotherIdentityDoesNotMakeAnUnsuccessfulInterventionNew(){
+        fun plan(id:String,width:Int)=JSONObject().put("schema","asterion.native-component-expansion-plan/1")
+            .put("components",JSONArray().put(JSONObject().put("id",id).put("graph","source-text").put("edge","feature").put("width",width)))
+        assertTrue(NexusCreatorLearningPriority.sameStructuralExperiment(plan("one",512),plan("two",512)))
+        assertFalse(NexusCreatorLearningPriority.sameStructuralExperiment(plan("one",512),plan("one",1024)))
+        assertTrue(NexusCreatorLearningPriority.sameStructuralExperiment(null,null))
+    }
     @Test fun actualCreatorGraphsHaveExclusiveParametersAndNewCourseKeepsExactStageRoster(){
         val file=listOf(File("src/main/assets/asterion/creator-graphs-v4.json"),File("app/src/main/assets/asterion/creator-graphs-v4.json")).first{it.isFile}
         val seed=JSONObject(file.readText())

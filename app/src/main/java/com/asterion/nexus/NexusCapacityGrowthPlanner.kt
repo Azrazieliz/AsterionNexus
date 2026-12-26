@@ -15,12 +15,12 @@ internal object NexusCapacityGrowthPlanner {
         val current:Long,val target:Long,val width:Int,val depth:Int,val newParameters:Long,
         val branchStorageWithMoments:Long,val reserveForRetainedAndCandidate:Long,
         val activationWorkspaceEstimate:Long,val operationEstimate:Long,val branchesToTarget:Long,
-        val attentionHeads:Int=0,val attentionRank:Int=0
+        val attentionHeads:Int=0,val attentionRank:Int=0,val hiddenRank:Int=0
     ){
         fun receipt()=JSONObject().put("schema","nexus.progressive-specialist-capacity/1")
             .put("currentDeclaredParameters",current).put("engineeringTarget",target)
             .put("nextActualNewParameters",newParameters).put("newWidth",width).put("newDepth",depth)
-            .put("attentionHeads",attentionHeads).put("attentionRank",attentionRank)
+            .put("attentionHeads",attentionHeads).put("attentionRank",attentionRank).put("hiddenRank",hiddenRank)
             .put("newMasterAndMomentBytes",branchStorageWithMoments).put("trialStorageEstimate",reserveForRetainedAndCandidate)
             .put("activeActivationWorkspaceEstimate",activationWorkspaceEstimate).put("trainingOperationEstimate",operationEstimate)
             .put("similarlySizedIndependentBranchesToTargetEstimate",branchesToTarget)
@@ -59,37 +59,50 @@ internal object NexusCapacityGrowthPlanner {
         while(b>0){val r=a%b;a=b;b=r}
         return a
     }
+    fun compactHiddenRank(width:Long):Long{require(width>0);return maxOf(1L,width/8L)}
     fun nextContextual(current:Long,target:Long,channels:Long,positions:Long,baseDepth:Long,grant:Grant):Branch?{
         val basic=next(current,target,channels,positions,baseDepth,grant)?:return null
-        // Search a feasible width/depth without watering down an existing
-        // model. If the grant cannot afford even one contextual layer, retain
-        // the independently trainable pointwise specialist alternative.
-        var width=basic.width
-        while(width>0){
-            val w=width.toLong();val heads=autoHeads(width);val rank=attentionRank(w,heads)
-            val actual=runCatching{
-                val base=deepParameters(channels,w,1)
-                val layer=Math.addExact(Math.addExact(Math.multiplyExact(w,w),w),Math.multiplyExact(Math.multiplyExact(4L,w),rank))
-                val workPer=Math.multiplyExact(positions,8L)
-                val attentionWork=Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,positions),rank),8L)
-                val layerWork=Math.addExact(Math.multiplyExact(layer,workPer),attentionWork)
-                val params=minOf(target-current,grant.additionalStorageBytes/40)
-                val depth=minOf(basic.depth.toLong(),1+(params-base)/layer,
-                    1+(grant.sliceWork-Math.multiplyExact(base,workPer))/layerWork)
-                val activation=Math.multiplyExact(Math.multiplyExact(positions,Math.addExact(w,rank)),32L)
-                if(base>params||depth<2||activation>grant.activeWorkspaceBytes)null else{
-                    val added=Math.addExact(base,Math.multiplyExact(depth-1,layer))
-                    val work=Math.addExact(Math.multiplyExact(base,workPer),Math.multiplyExact(depth-1,layerWork))
-                    val left=target-current
-                    Branch(current,target,width,depth.toInt(),added,Math.multiplyExact(added,20L),
-                        Math.multiplyExact(added,40L),activation,work,left/added+if(left%added==0L)0 else 1,
-                        heads,rank.toInt())
-                }
-            }.getOrNull()
-            if(actual!=null)return actual
-            width/=2
+        val parameterBudget=minOf(target-current,grant.additionalStorageBytes/40,grant.sliceWork/Math.multiplyExact(positions,8L))
+        val desired=(2.0*channels*sqrt(target.toDouble()/current).coerceAtLeast(2.0)).toLong().coerceAtLeast(channels)
+        val widthBound=minOf((parameterBudget-channels)/Math.multiplyExact(2L,channels),grant.activeWorkspaceBytes/Math.multiplyExact(positions,32L),desired,Int.MAX_VALUE.toLong())
+        val proposedWidth=maxOf(basic.width,widthBound.toInt())
+        val desiredDepth=(baseDepth.toDouble()*sqrt(target.toDouble()/current).coerceAtLeast(2.0)).toLong().coerceIn(2L,Int.MAX_VALUE.toLong())
+        fun candidate(compact:Boolean):Branch?{
+            var width=proposedWidth
+            while(width>0){
+                val w=width.toLong();val heads=autoHeads(width)
+                val rank=if(compact)maxOf(heads.toLong(),w/8/heads*heads)else attentionRank(w,heads)
+                val hidden=if(compact)compactHiddenRank(w)else 0L
+                val actual=runCatching{
+                    val base=deepParameters(channels,w,1)
+                    val ff=if(hidden>0)Math.multiplyExact(Math.multiplyExact(2L,w),hidden)else Math.multiplyExact(w,w)
+                    val layer=Math.addExact(Math.addExact(ff,w),Math.multiplyExact(Math.multiplyExact(4L,w),rank))
+                    val workPer=Math.multiplyExact(positions,8L)
+                    val attentionWork=Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,positions),rank),8L)
+                    val layerWork=Math.addExact(Math.multiplyExact(layer,workPer),attentionWork)
+                    val params=minOf(target-current,grant.additionalStorageBytes/40)
+                    val depth=minOf(desiredDepth,1+(params-base)/layer,
+                        1+(grant.sliceWork-Math.multiplyExact(base,workPer))/layerWork)
+                    val activation=Math.multiplyExact(Math.multiplyExact(positions,Math.addExact(Math.addExact(w,rank),hidden)),32L)
+                    if(base>params||depth<2||activation>grant.activeWorkspaceBytes)null else{
+                        val added=Math.addExact(base,Math.multiplyExact(depth-1,layer))
+                        val work=Math.addExact(Math.multiplyExact(base,workPer),Math.multiplyExact(depth-1,layerWork))
+                        val left=target-current
+                        Branch(current,target,width,depth.toInt(),added,Math.multiplyExact(added,20L),
+                            Math.multiplyExact(added,40L),activation,work,left/added+if(left%added==0L)0 else 1,
+                            heads,rank.toInt(),hidden.toInt())
+                    }
+                }.getOrNull()
+                if(actual!=null)return actual
+                width/=2
+            }
+            return null
         }
-        return basic
+        val dense=candidate(false)
+        if(dense!=null&&dense.width==proposedWidth&&dense.depth.toLong()==desiredDepth)return dense
+        val compact=candidate(true)
+        return if(dense==null)compact?:basic else if(compact!=null&&compact.width>=dense.width&&compact.depth>=dense.depth&&
+            (compact.width>dense.width||compact.depth>dense.depth))compact else dense
     }
     // Native admission will measure actual kernels; the estimates merely
     // choose a feasible initial proposal, not substitute for performance.

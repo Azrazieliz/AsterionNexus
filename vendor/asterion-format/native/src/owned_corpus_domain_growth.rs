@@ -151,15 +151,19 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget
                 zero&&!(row["initializer"]["kind"]=="constant"&&row["initializer"]["value"].as_f64()==Some(0.)){return Err("E_MODEL: actual learned domain shape or neutral terminal".into())}Ok(k)};
         measured.insert(slot("base.norm",json!([c]),false)?);measured.insert(slot("lift.weight",json!([w,c]),false)?);measured.insert(slot("project.weight",json!([c,w]),true)?);
         let rank=if component.get("attentionRank").is_some(){crate::owned_contextual_growth::rank(component,w)?.unwrap_or(0)}else{0};
+        let hidden_rank=crate::owned_contextual_growth::hidden_rank(component,w)?.unwrap_or(0);
         for layer in 0..d-1{
-            b.branch()?;measured.insert(slot(&format!("block.{layer}.norm"),json!([w]),false)?);measured.insert(slot(&format!("block.{layer}.weight"),json!([w,w]),false)?);
+            b.branch()?;measured.insert(slot(&format!("block.{layer}.norm"),json!([w]),false)?);if hidden_rank>0{
+                measured.insert(slot(&format!("block.{layer}.factor.down.weight"),json!([hidden_rank,w]),false)?);
+                measured.insert(slot(&format!("block.{layer}.factor.up.weight"),json!([w,hidden_rank]),false)?);
+            }else{measured.insert(slot(&format!("block.{layer}.weight"),json!([w,w]),false)?);}
             if rank>0{
                 for port in ["query","key","value"]{measured.insert(slot(&format!("block.{layer}.attention.{port}.weight"),json!([rank,w]),false)?);}
                 measured.insert(slot(&format!("block.{layer}.attention.output.weight"),json!([w,rank]),false)?);
             }
         }
         let base=c.checked_mul(w).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(c)).ok_or("E_LIMIT: domain branch endpoint parameters")?;
-        let hidden=crate::owned_contextual_growth::layer_elements(w,rank)?.checked_mul(d-1).ok_or("E_LIMIT: domain branch hidden parameters")?;
+        let hidden=crate::owned_contextual_growth::layer_elements(w,rank,hidden_rank)?.checked_mul(d-1).ok_or("E_LIMIT: domain branch hidden parameters")?;
         capacity=capacity.checked_add(base).and_then(|n|n.checked_add(hidden)).ok_or("E_LIMIT: actual new learned domain capacity")?;
     }
     if measured!=extra||record["newLearnedParameters"]!=capacity{return Err("E_MODEL: exact domain capacity differs from native graph slots".into())}

@@ -121,23 +121,29 @@ pub(in super::super) fn derive(request:&Value,sample:&mut Value,media:&Value,b:&
         if a>=z||z>frames{return Err("E_EVIDENCE: observed Voice interval outside original".into())}
         let span=((z-a) as u64).checked_mul(16).and_then(|v|v.checked_add((width as u64).checked_mul(16)?)).and_then(|v|v.checked_add(8192))
             .ok_or("E_LIMIT: voiced measurement workspace")?;
-        let (values,pitch,extra)=b.with_memory_cap(b.limits.memory_bytes.checked_sub(span).and_then(|v|v.checked_sub(memory)).ok_or("E_RESOURCE_EXHAUSTED: performance measure")?,|b|{
+        let (values,pitch,extra,range_valid)=b.with_memory_cap(b.limits.memory_bytes.checked_sub(span).and_then(|v|v.checked_sub(memory)).ok_or("E_RESOURCE_EXHAUSTED: performance measure")?,|b|{
             let pcm=data[a..z].iter().map(|v|v.as_f64().ok_or("E_EVIDENCE: actual Voice scalar")).collect::<std::result::Result<Vec<_>,_>>()?;
-            let (values,pitch)=acoustic(&pcm,rate,b)?;
+            let (mut values,mut pitch)=acoustic(&pcm,rate,b)?;
             let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
             let charge=|work|{
                 b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: acquired Voice prosody work")?;
                 if next>remaining{return Err("E_RESOURCE_EXHAUSTED: acquired Voice prosody".into());}used.set(next);Ok(())
             };
             use crate::native_session::voice_phrase::prosody;
-            let extra=if source["voicePitchContour"]==prosody::PITCH_POLICY{
+            let relative=source["voicePitchContour"]==prosody::RELATIVE_PITCH_POLICY;
+            let mut range_valid=true;
+            let extra=if relative{
+                let (features,center,range)=prosody::project_relative_pitch(&pcm,width,rate as u32,read("voiced",i)?==1.0,&charge)?;
+                if center.is_some(){pitch=center;}
+                values[7]=range.unwrap_or(0.);range_valid=range.is_some();Ok(features)
+            }else if source["voicePitchContour"]==prosody::PITCH_POLICY{
                 prosody::project_pitch(&pcm,width,rate as u32,read("voiced",i)?==1.0,&charge)
             }else{prosody::project(&pcm,width,&charge)};
-            b.charge(used.get(),0)?;Ok((values,pitch,extra?))
+            b.charge(used.get(),0)?;Ok((values,pitch,extra?,range_valid))
         })?;
         valid[i]=1.0;duration[i]=((z-a) as f64/hop).ln();
         features[i*width..i*width+8].copy_from_slice(&values);mask[i*width..i*width+8].fill(1.0);
-        if pitch.is_none(){mask[i*width+7]=0.0;}
+        if pitch.is_none()||!range_valid{mask[i*width+7]=0.0;}
         for(j,v)in extra.into_iter().enumerate(){if let Some(value)=v{features[i*width+8+j]=value;mask[i*width+8+j]=1.0;}}
         if read("voiced",i)?==1.0{
             // Very short articulated intervals need not contain enough

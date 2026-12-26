@@ -87,6 +87,9 @@ internal class NexusVoiceForeground private constructor(
                 NexusVoiceIntake.studioPitch->NexusVoiceTopologyTransition.STUDIO_PITCH
                 NexusVoiceIntake.concertPitch->NexusVoiceTopologyTransition.CONCERT_PITCH
                 NexusVoiceIntake.symphonicPitch->NexusVoiceTopologyTransition.SYMPHONIC_PITCH
+                NexusVoiceIntake.studioRelativePitch->NexusVoiceTopologyTransition.STUDIO_RELATIVE_PITCH
+                NexusVoiceIntake.concertRelativePitch->NexusVoiceTopologyTransition.CONCERT_RELATIVE_PITCH
+                NexusVoiceIntake.symphonicRelativePitch->NexusVoiceTopologyTransition.SYMPHONIC_RELATIVE_PITCH
                 else->NexusVoiceTopologyTransition.LIBRARY
             }
             val previous=NexusIntegratedExecutables.operationalJournal(c,"E06")

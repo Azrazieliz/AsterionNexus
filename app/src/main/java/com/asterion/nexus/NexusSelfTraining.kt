@@ -293,7 +293,17 @@ internal object NexusSelfTraining {
                         .onFailure{s.throwIfCanceled()}.getOrNull()}
                     if(!isolated)row.put("sharedRoleWeakness",JSONObject().put("role",role)
                         .put("comparisonSha256",comparison).put("reason","no independently trainable parameter incidence"))
-                    if(isolated||growth!=null&&admission!=null){
+                    val priorExperiment=frozen.optJSONObject("correctiveFocus")
+                    val sameRoleFailed=priorExperiment?.optString("role")==role
+                    val actualGrowth=growth?.takeIf{admission!=null}
+                    // A distinct source round may still strengthen the
+                    // shared model. Do not retry an identical failed isolated
+                    // intervention merely under a different branch ID.
+                    val repeated=sameRoleFailed&&(actualGrowth==null||NexusCreatorLearningPriority.sameStructuralExperiment(
+                        priorExperiment?.optJSONObject("plan"),actualGrowth))
+                    if(repeated)row.put("stagnatedRole",JSONObject().put("role",role).put("comparisonSha256",comparison)
+                        .put("reason","same measured corrective structure did not improve; return to the independent construction curriculum"))
+                    if(!repeated&&(isolated||actualGrowth!=null)){
                         val next=JSONObject().put("role",role).put("parentRequest",previous.getString("requestSha256"))
                             .put("comparisonSha256",comparison)
                             .put("sealedSources",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("sourceSha256")}))
