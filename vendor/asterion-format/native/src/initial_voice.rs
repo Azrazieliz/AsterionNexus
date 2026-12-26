@@ -5,7 +5,7 @@
 use super::{check_fields, exact, json, operative, parse, Budget, Result, Value};
 use crate::native_session::audio_resource;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap,BTreeSet};
 
 #[path = "initial_voice_flow.rs"]
 pub(super) mod flow;
@@ -168,7 +168,74 @@ fn transcript(
     Ok(raw)
 }
 
-fn observe(request: &Value, corpus: &str, sample: &Value, b: &mut Budget<'_>) -> Result<Value> {
+/// A short-lived decoded source bank belongs to exactly one authenticated
+/// Voice sample window (or one complete readback). It is never a cross-job
+/// source capability. The original bytes and SHA are still verified for
+/// every stage, including hits, with labels independently checked below.
+#[derive(Default)]
+pub(super) struct ObservationMemo{
+    rows:BTreeMap<(String,usize,usize,u64,usize),(Value,usize)>,
+    capacity:u64,used:u64,
+    #[cfg(test)] misses:u64,
+    #[cfg(test)] hits:u64,
+}
+impl ObservationMemo{
+    pub(super) fn reserve(request:&Value,b:&mut Budget<'_>)->Result<Self>{
+        if !recording(request){return Ok(Self::default())}
+        let source=&request["proposal"]["architecture"]["source"];
+        let frames=extent(&source["voiceProfile"]["extent"][0])?;
+        let channels=extent(&source["ownedArchitecture"]["input_channels"])?;
+        // Two independent recorded windows can feed several compatible
+        // actual roles. Reserve only their conservative JSON ownership and
+        // an available fraction of the current native resource grant.
+        let elements=(frames as u64).checked_mul(channels as u64).ok_or("E_LIMIT: decoded Voice memo extent")?;
+        let useful=elements.checked_mul(128).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: decoded Voice memo extent")?;
+        let capacity=useful.min(b.limits.memory_bytes/16);
+        let capacity=if capacity<elements.saturating_mul(32) {0}else{capacity};
+        b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(capacity).ok_or("E_RESOURCE_EXHAUSTED: exact Voice memo reservation")?;
+        Ok(Self{capacity,..Self::default()})
+    }
+    pub(super) fn release(self,b:&mut Budget<'_>)->Result<()>{let capacity=self.capacity;drop(self);
+        b.limits.memory_bytes=b.limits.memory_bytes.checked_add(capacity).ok_or("E_LIMIT: decoded Voice memo release")?;Ok(())}
+    fn decode(&mut self,raw:&[u8],pin:&str,channels:usize,frames:usize,rate:u64,maximum:usize,codec:bool,remaining:u64,b:&mut Budget<'_>)->Result<(Value,usize)>{
+        let key=(pin.to_owned(),channels,frames,rate,maximum);
+        if let Some((media,actual))=self.rows.get(&key){
+            // Live source authority and exact verified byte digest were
+            // checked by the caller. A full codec must still reject a short
+            // speech recording even if its other observation was cached.
+            if codec&&*actual!=frames{return Err("E_EVIDENCE: original Voice channel or sample clock differs".into())}
+            let bytes=crate::native_program::value_bytes(media,remaining,0)?;b.charge(bytes.div_ceil(8),0)?;
+            #[cfg(test)]{self.hits+=1;}
+            return Ok((media.clone(),*actual));
+        }
+        #[cfg(test)]{self.misses+=1;}
+        let q=json!({"mode":"window","origin":[0,0],"conditioningExtent":[channels,frames],"track":0,
+            "maximumSourceBytes":maximum,"maximumFrames":frames,"maximumChannels":channels,"maximumPacketFrames":4096});
+        let info=json!({"size":raw.len(),"sha256":pin,"mime":"audio/wav"});
+        let mut decoded=b.with_memory_cap(remaining,|b|audio_resource::condition(&q,&info,b,|a,z,b|{
+            b.charge(z-a,z-a)?;Ok(raw.get(usize::try_from(a)?..usize::try_from(z)?).ok_or("E_INTEGRITY: retained waveform interval")?.to_vec())
+        }))?;
+        let actual=extent(&decoded["native"]["sourceShape"][2])?;
+        if actual>frames||(codec&&actual!=frames)||decoded["native"]["sourceShape"]!=json!([1,channels,actual])||
+            decoded["sampleRate"]!=rate||decoded["native"]["conditioning"]["validExtent"]!=json!([channels,actual]){
+            return Err("E_EVIDENCE: original Voice channel or sample clock differs".into());
+        }
+        let mut media=decoded["audio"].take();media["dtype"]=json!("f32le");drop(decoded);
+        // Allocation is optional: exact original decoding remains the
+        // fallback when a device has insufficient scratch or work grant.
+        let free=self.capacity.saturating_sub(self.used);
+        if let Ok(bytes)=crate::native_program::value_bytes(&media,free.saturating_sub(512),0){
+            if bytes.div_ceil(8)<=b.limits.work.saturating_sub(b.work){
+                b.charge(bytes.div_ceil(8),0)?;
+                self.used=self.used.checked_add(bytes+512).ok_or("E_LIMIT: decoded Voice memo footprint")?;
+                self.rows.insert(key,(media.clone(),actual));
+            }
+        }
+        Ok((media,actual))
+    }
+}
+
+fn observe(request: &Value, corpus: &str, sample: &Value, memo:&mut ObservationMemo,b: &mut Budget<'_>) -> Result<Value> {
     exact(sample, &["stage", "evidence", "voice"])?;
     let source = &request["proposal"]["architecture"]["source"];
     let topology = &source["ownedArchitecture"];
@@ -236,31 +303,9 @@ fn observe(request: &Value, corpus: &str, sample: &Value, b: &mut Budget<'_>) ->
     {
         return Err("E_INTEGRITY: recording differs from enrolled Voice source".into());
     }
-    let q = json!({"mode":"window", "origin":[0,0], "conditioningExtent":[channels,frames], "track":0,
-        "maximumSourceBytes":maximum, "maximumFrames":frames, "maximumChannels":channels,
-        "maximumPacketFrames":4096});
-    let info = json!({"size":raw.len(), "sha256":pin, "mime":"audio/wav"});
-    let mut decoded = b.with_memory_cap(remaining, |b| {
-        audio_resource::condition(&q, &info, b, |a, z, b| {
-            b.charge(z - a, z - a)?;
-            Ok(raw
-                .get(usize::try_from(a)?..usize::try_from(z)?)
-                .ok_or("E_INTEGRITY: retained waveform interval")?
-                .to_vec())
-        })
-    })?;
-    let actual = extent(&decoded["native"]["sourceShape"][2])?;
-    if actual > frames
-        || (codec && actual != frames)
-        || decoded["native"]["sourceShape"] != json!([1, channels, actual])
-        || decoded["sampleRate"] != topology["sample_rate"]
-        || decoded["native"]["conditioning"]["validExtent"] != json!([channels, actual])
-    {
-        return Err("E_EVIDENCE: original Voice channel or sample clock differs".into());
-    }
-    let mut fields = json!({});
-    fields["media"] = decoded["audio"].take();
-    fields["media"]["dtype"] = json!("f32le");
+    let rate=topology["sample_rate"].as_u64().ok_or("E_MODEL: observed Voice source clock")?;
+    let (media,actual)=memo.decode(&raw,&pin,channels,frames,rate,maximum,codec,remaining,b)?;
+    let mut fields=json!({"media":media});
     if codec {
         return Ok(fields);
     }
@@ -332,6 +377,9 @@ pub(super) fn project(
     sample: &mut Value,
     b: &mut Budget<'_>,
 ) -> Result<()> {
+    project_cached(request,corpus,sample,&mut ObservationMemo::default(),b)
+}
+pub(super) fn project_cached(request:&Value,corpus:&str,sample:&mut Value,memo:&mut ObservationMemo,b:&mut Budget<'_>)->Result<()> {
     if !recording(request) {
         return Ok(());
     }
@@ -347,7 +395,7 @@ pub(super) fn project(
         }
         return Ok(());
     }
-    let fields = observe(request, corpus, sample, b)?;
+    let fields = observe(request, corpus, sample, memo,b)?;
     let held = crate::native_program::value_bytes(&fields, b.limits.memory_bytes, 0)?;
     b.limits.memory_bytes = b
         .limits
@@ -365,6 +413,9 @@ pub(super) fn project(
 // Reproduce the same observation on every read-only reopen. A hash-valid
 // numeric page from another study is not proof of measured acoustic support.
 pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_>) -> Result<()> {
+    verify_cached(request,row,raw,&mut ObservationMemo::default(),b)
+}
+pub(super) fn verify_cached(request:&Value,row:&Value,raw:&[u8],memo:&mut ObservationMemo,b:&mut Budget<'_>)->Result<()> {
     if !recording(request) {
         return Ok(());
     }
@@ -388,8 +439,34 @@ pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_
         if sample["stage"] != stage || sample["evidence"] != row["evidence"] {
             return Err("E_INTEGRITY: reopened Voice page index".into());
         }
-        project(request, corpus, &mut sample, b)?;
+        project_cached(request, corpus, &mut sample, memo,b)?;
         let maximum = extent(&request["proposal"]["acquisition"]["maximum_sample_bytes"])?;
         check_fields(&sample, maximum as u64, b)
     })
+}
+
+#[cfg(test)]
+mod observation_memo_tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    fn pcm(frames:usize)->Vec<u8>{
+        let n=(frames*2)as u32;let mut wav=Vec::new();
+        wav.extend_from_slice(b"RIFF");wav.extend_from_slice(&(36+n).to_le_bytes());wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());wav.extend_from_slice(&16000u32.to_le_bytes());wav.extend_from_slice(&2u16.to_le_bytes());wav.extend_from_slice(&16u16.to_le_bytes());wav.extend_from_slice(b"data");wav.extend_from_slice(&n.to_le_bytes());
+        for i in 0..frames{wav.extend_from_slice(&((i as i16%13-6)*100).to_le_bytes());}wav
+    }
+    #[test]fn one_original_clock_feeds_several_exact_voice_roles()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let req=json!({"profile":"E06","proposal":{"architecture":{"source":{"purpose":"initial-owned-acquisition","voiceProfile":{"extent":[512]},"ownedArchitecture":{"input_channels":1}}}}});
+        let original=b.limits.memory_bytes;let mut memo=ObservationMemo::reserve(&req,&mut b)?;
+        let wav=pcm(512);let pin=digest(&wav);let cap=b.limits.memory_bytes;
+        let (first,actual)=memo.decode(&wav,&pin,1,512,8000,4096,true,cap,&mut b)?;
+        let (again,next)=memo.decode(&wav,&pin,1,512,8000,4096,false,cap,&mut b)?;
+        assert_eq!((actual,next,memo.hits,memo.misses),(512,512,1,1));assert_eq!(first,again);
+        let short=pcm(256);let key=digest(&short);
+        let (_,got)=memo.decode(&short,&key,1,512,8000,4096,false,cap,&mut b)?;assert_eq!(got,256);
+        assert!(memo.decode(&short,&key,1,512,8000,4096,true,cap,&mut b).is_err());
+        assert_eq!(memo.misses,2);memo.release(&mut b)?;assert_eq!(b.limits.memory_bytes,original);Ok(())
+    }
 }

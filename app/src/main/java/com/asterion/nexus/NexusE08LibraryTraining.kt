@@ -36,22 +36,27 @@ internal object NexusE08LibraryTraining {
         db(c).edit().putBoolean(key(ref,"running"),false).putString(key(ref,"message"),"Paused; exact learning cursor retained.").commit()
         WorkManager.getInstance(c).cancelUniqueWork(name(ref))
     }
-    fun schedule(c:Context,ref:CoreOwnerArtworkAnalysis.Ref,continuation:Boolean){
+    fun schedule(c:Context,ref:CoreOwnerArtworkAnalysis.Ref,continuation:Boolean,notBefore:Long?=null){
         val job=OneTimeWorkRequestBuilder<NexusE08LibraryTrainingWorker>()
             .setInputData(workDataOf("edition" to ref.edition,"authority" to ref.authority))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
-                .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+                .setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .apply{if(notBefore!=null)setInitialDelay((notBefore-System.currentTimeMillis()).coerceAtLeast(0L),java.util.concurrent.TimeUnit.MILLISECONDS)}
+            .build()
         WorkManager.getInstance(c).enqueueUniqueWork(name(ref),if(continuation)ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,job)
     }
     fun run(c:Context,ref:CoreOwnerArtworkAnalysis.Ref):StandaloneRuntime.E08LearningSlice?{
         val p=db(c);if(!p.getBoolean(key(ref,"running"),false))return null
         // The current edition and immutable Library source are independently
         // reopened by Core on every slice.
-        val next=StandaloneRuntime.trainE08LibrarySlice(ref,p.getLong(key(ref,"order"),-1L),p.getInt(key(ref,"image"),0))
+        val next=StandaloneRuntime.trainE08LibrarySlice(ref,p.getLong(key(ref,"order"),-1L),p.getInt(key(ref,"image"),0),
+            p.getBoolean(key(ref,"preferDeferred"),true))
         if(!p.getBoolean(key(ref,"running"),false))return null
         check(p.edit().putLong(key(ref,"order"),next.order).putInt(key(ref,"image"),next.imageId)
             .putString(key(ref,"message"),next.message)
-            .putBoolean(key(ref,"running"),!next.complete&&(next.retry||next.order!=p.getLong(key(ref,"order"),-1L)||next.imageId!=p.getInt(key(ref,"image"),0))).commit())
+            .putBoolean(key(ref,"preferDeferred"),!next.deferredProgress)
+            .putBoolean(key(ref,"running"),!next.complete&&(next.retry||next.deferredProgress||next.nextRetryAt!=null||
+                next.order!=p.getLong(key(ref,"order"),-1L)||next.imageId!=p.getInt(key(ref,"image"),0))).commit())
         return next
     }
 }
@@ -64,7 +69,7 @@ class NexusE08LibraryTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             if(isStopped)return Result.success()
             if(next.retry)return Result.retry()
             if(!next.complete&&NexusE08LibraryTraining.status(applicationContext,ref).running)
-                NexusE08LibraryTraining.schedule(applicationContext,ref,true)
+                NexusE08LibraryTraining.schedule(applicationContext,ref,true,next.nextRetryAt)
             Result.success()
         }catch(e:InterruptedException){Thread.currentThread().interrupt();Result.retry()}
         catch(_:Exception){Result.retry()}

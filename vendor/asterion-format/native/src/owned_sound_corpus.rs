@@ -12,6 +12,7 @@ use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_arrangement_language.rs"]pub(crate) mod arrangement_language;
 #[path="sound_rhythmic_clock.rs"]pub(crate) mod rhythmic_clock;
 #[path="sound_macro_language.rs"]pub(crate) mod macro_language;
+#[path="sound_observation_cache.rs"]mod observation_cache;
 pub(crate) use hierarchy::{contour_distance as acoustic_contour_distance,CausalHistory,Cell as SoundHistoryCell};
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E05"&&a["source"]["purpose"]=="owned-sound-corpus-acquisition"}
@@ -147,12 +148,56 @@ fn spectral_observation(media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>
     }}
     Ok(json!({"bandsPermille":if sum>0.{bands.map(|v|(1000.*v/sum).round()as u32)}else{[0;8]},"centroidHz":if sum>0.{(centroid/sum).round()as u32}else{0},"measuredWindows":windows,"positiveSpectralFluxPermille":if transitions>0{flux.map(|v|(1000.*v/transitions as f64).round()as u32)}else{[0;8]},"observedTransitions":transitions,"sourceOnly":true}))
 }
-fn observed_terms(row:&Value,source:&Value,projection:&Value,media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<(String,String,Value)>{
+fn numerical_observation(media:&Tensor,valid:&Tensor,rate:usize,mono:bool,b:&mut Budget<'_>)->Result<Value>{
     let n=dimensions(media)?.1;let mut bins=Vec::new();let mut overall=0.;let mut total=0usize;
     for i in 0..8{let a=i*n/8;let z=(i+1)*n/8;let mut energy=0.;let mut peak=0f32;let mut crossings=0;let mut count=0;
         for ch in 0..2{for t in a..z{b.charge(8,0)?;if valid.values[ch*n+t]==0.{continue;}let v=media.values[ch*n+t];energy+=(v as f64).powi(2);peak=peak.max(v.abs());count+=1;if t>a&&valid.values[ch*n+t-1]>0.&&v.signum()!=media.values[ch*n+t-1].signum(){crossings+=1;}}}
         overall+=energy;total+=count;bins.push(if count>0{json!([((energy/count as f64).sqrt()*1000.).round() as u32,(peak*1000.).round() as u32,crossings])}else{Value::Null});
     }
+    let spectrum=spectral_observation(media,valid,rate,b)?;
+    let(mut left,mut right,mut joint,mut paired)=(0f64,0f64,0f64,0usize);
+    for t in 0..n{
+        b.charge(12,0)?;
+        if valid.values[t]==0.||valid.values[n+t]==0.{continue;}
+        let l=media.values[t] as f64;let r=media.values[n+t] as f64;
+        left+=l*l;right+=r*r;joint+=l*r;paired+=1;
+    }
+    let stereo=if mono||paired==0||left+right<=1e-20{Value::Null}else{
+        json!({"pairedSamples":paired,"coherenceMilli":if left*right>1e-20{Some((1000.*joint/(left*right).sqrt()).round()as i64)}else{None},
+            "sideEnergyPermille":(1000.*(left+right-2.*joint).max(0.)/(2.*(left+right))).round()as u32})
+    };
+    Ok(json!({"bins":bins,"spectrum":spectrum,"stereo":stereo,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.}}))
+}
+fn reusable_numerical_observation(row:&Value,source:&Value,media:&Tensor,valid:&Tensor,rate:usize,mono:bool,b:&mut Budget<'_>)->Result<Value>{
+    let root=operative::field(source,"sha256")?;
+    let rights=&row["memoryRights"];
+    // A cached feature grants no reading or training access. The caller
+    // has already re-established the exact original/corpus capability.
+    // Missing or withdrawn remember/learn authority cannot use this cache.
+    if rights["remember"]!=true||rights["learn"]!=true{
+        observation_cache::revoke(root);return numerical_observation(media,valid,rate,mono,b);
+    }
+    let (Some(grant),Some(right),Some(sample),Some(revision))=(row["rightsReceipt"].as_str(),rights["rightsReceipt"].as_str(),row["sampleDigest"].as_str(),row["sourceRevision"].as_str())else{
+        return numerical_observation(media,valid,rate,mono,b);
+    };
+    if grant.is_empty()||right.is_empty()||sample.is_empty()||revision.is_empty(){return numerical_observation(media,valid,rate,mono,b)}
+    let maximum=b.limits.memory_bytes/128;
+    let hash_work=media.values.len().saturating_add(valid.values.len())as u64+4096;
+    if maximum<4096||hash_work>b.limits.work.saturating_sub(b.work)/4{return numerical_observation(media,valid,rate,mono,b)}
+    let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+    let key=observation_cache::key(&[root,grant,right,sample,revision],&media.shape,rate,mono,&media.values,&valid.values,&|work|{
+        b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: Sound exact acoustic observation key")?;
+        if next>remaining{return Err("E_RESOURCE_EXHAUSTED: exact acoustic observation key".into());}used.set(next);Ok(())
+    })?;b.charge(used.get(),0)?;
+    if let Some((value,bytes))=observation_cache::get(&key,maximum){b.charge(bytes.div_ceil(8),0)?;return Ok(value)}
+    let value=numerical_observation(media,valid,rate,mono,b)?;
+    if let Ok(bytes)=crate::native_program::value_bytes(&value,maximum,0){
+        if bytes.div_ceil(8)<=b.limits.work.saturating_sub(b.work){b.charge(bytes.div_ceil(8),0)?;observation_cache::insert(key,root,&value,bytes,maximum)?;}
+    }
+    Ok(value)
+}
+fn observed_terms(row:&Value,source:&Value,projection:&Value,media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<(String,String,Value)>{
+    let n=dimensions(media)?.1;
     let mut literal=String::new();let mut known=serde_json::Map::new();if let Some(meta)=row["fields"].get("sound_metadata"){
         let s=&meta["payload"]["source"];let receipts=row["preparation"].as_array().into_iter().flatten().filter(|r|r["operation"]=="acquire/prepare/native-record"&&r["fields"]["sound_metadata"]=="/native").count();
         if receipts!=1||meta["type"]!="acquisition:source-metadata"||meta["payload"]["schema"]!="asterion.nexus-source-metadata/1"||meta["payload"]["epistemic"]!="observed"||meta["payload"]["claimsCanonicalTruth"]!=false||s["contract"]!="asterion.nexus-corpus/1"||s["originalSha256"]!=source["sha256"]{return Err("E_EVIDENCE: Sound metadata belongs to another original".into());}
@@ -163,19 +208,12 @@ fn observed_terms(row:&Value,source:&Value,projection:&Value,media:&Tensor,valid
     let window_start=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: original Sound window start")?;
     let first=window_start.checked_add(projection["sourceStart"].as_u64().ok_or("E_CLOCK: original Sound subwindow start")?).filter(|v|*v<original_frames).ok_or("E_CLOCK: exact observed Sound subwindow")?;
     let channel=source["window"]["start"][0].as_u64().ok_or("E_CLOCK: original Sound channel start")?;
-    let spectrum=spectral_observation(media,valid,rate,b)?;
-    let(mut left,mut right,mut joint,mut paired)=(0f64,0f64,0f64,0usize);
-    for t in 0..n{
-        b.charge(12,0)?;
-        if valid.values[t]==0.||valid.values[n+t]==0.{continue;}
-        let l=media.values[t] as f64;let r=media.values[n+t] as f64;
-        left+=l*l;right+=r*r;joint+=l*r;paired+=1;
-    }
-    let stereo=if projection["sourceMonoMirrored"]!=false||paired==0||left+right<=1e-20{Value::Null}else{
-        json!({"pairedSamples":paired,"coherenceMilli":if left*right>1e-20{Some((1000.*joint/(left*right).sqrt()).round()as i64)}else{None},
-            "sideEnergyPermille":(1000.*(left+right-2.*joint).max(0.)/(2.*(left+right))).round()as u32})
-    };
-    let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"originalFrames":original_frames,"originalRate":source_rate,"sourceWindowStart":first,"sourceChannelOffset":channel,"sourceMetadata":known,"bins":bins,"spectrum":spectrum,"stereo":stereo,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.},"semanticScoreObserved":false,"metadataIsObservedNotInferred":true});
+    // Metadata and scope stay freshly verified, separately from the tiny
+    // reusable numeric acoustic summary. No role-specific future target or
+    // artistic assessment is stored by this observation cache.
+    let mut numeric=reusable_numerical_observation(row,source,media,valid,rate,projection["sourceMonoMirrored"]!=false,b)?;
+    let bins=numeric["bins"].take();let spectrum=numeric["spectrum"].take();let stereo=numeric["stereo"].take();
+    let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"originalFrames":original_frames,"originalRate":source_rate,"sourceWindowStart":first,"sourceChannelOffset":channel,"sourceMetadata":known,"bins":bins,"spectrum":spectrum,"stereo":stereo,"observedSamples":numeric["observedSamples"],"rmsMilli":numeric["rmsMilli"],"semanticScoreObserved":false,"metadataIsObservedNotInferred":true});
     let compact=serde_json::to_string(&json!([first,original_frames,source_rate,channel,bins,spectrum["bandsPermille"],spectrum["centroidHz"]]))?;let brief=format!("{literal}Sound with measured relative envelope and timing; {n} samples at {rate} Hz, observed window within original of {original_frames} samples at {source_rate} Hz");
     Ok((brief,compact,observation))
 }
@@ -620,6 +658,19 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn repeated_authorized_acoustic_summary_is_exact_and_avoids_fft_work()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let n=8192usize;let raw=(0..n*2).map(|i|if i%17==0{0.25}else if i%7==0{-0.05}else{0.}).collect();
+        let media=Tensor::new(vec![1,2,n],raw)?;let valid=Tensor::new(vec![1,2,n],vec![1.;n*2])?;
+        let source=json!({"sha256":"sound-independent-numeric-cache-fixture"});
+        let mut row=json!({"memoryRights":{"remember":true,"learn":true,"rightsReceipt":"original-scope"},"rightsReceipt":"course-scope","sampleDigest":"sample","sourceRevision":"revision"});
+        observation_cache::revoke(source["sha256"].as_str().unwrap());
+        let before=b.work;let first=reusable_numerical_observation(&row,&source,&media,&valid,48000,false,&mut b)?;let miss=b.work-before;
+        let before=b.work;let second=reusable_numerical_observation(&row,&source,&media,&valid,48000,false,&mut b)?;let hit=b.work-before;
+        assert_eq!(first,second);assert!(hit<miss);row["memoryRights"]["remember"]=json!(false);
+        let before=b.work;let revoked=reusable_numerical_observation(&row,&source,&media,&valid,48000,false,&mut b)?;assert_eq!(first,revoked);assert!(b.work-before>hit);Ok(())
+    }
     #[test]
     fn causal_continuation_does_not_observe_novel_future_samples()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);

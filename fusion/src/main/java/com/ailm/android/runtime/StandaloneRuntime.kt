@@ -1421,80 +1421,154 @@ object StandaloneRuntime {
     }
 
     data class E08LearningSlice(val order:Long,val imageId:Int,val complete:Boolean,
-                                val retry:Boolean,val learned:Boolean,val message:String)
+                                val retry:Boolean,val learned:Boolean,val message:String,
+                                val deferredProgress:Boolean=false,val nextRetryAt:Long?=null)
 
-    /** Read only the *existing* Library catalogue, with a retained keyset
-     * cursor. A training pass is never an automation filing pass. Exact
-     * repeated originals and already analyzed source revisions are skipped. */
-    fun trainE08LibrarySlice(ref:CoreOwnerArtworkAnalysis.Ref,afterOrder:Long,afterId:Int):E08LearningSlice{
+    /** Read only the existing Library catalogue with an exact keyset cursor.
+     * Individually blocked sources have a persistent due queue; a retained
+     * source failure cannot pin an entire overnight acquisition pass. */
+    fun trainE08LibrarySlice(ref:CoreOwnerArtworkAnalysis.Ref,afterOrder:Long,afterId:Int,
+                             preferDeferred:Boolean=true):E08LearningSlice{
         ensureInitialized()
         val port=ownerArtworkAnalysis
         if(port==null||port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref)||!port.usesNativeRecognition(ref))
             return E08LearningSlice(afterOrder,afterId,false,false,false,"The selected native E08 edition is no longer available.")
-        val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
-        if(batch.isEmpty())return E08LearningSlice(afterOrder,afterId,true,false,false,"Current Library visual evidence acquired.")
         var order=afterOrder;var id=afterId
-        for(item in batch){
+        fun editionCurrent()=port.selected()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)
+        fun clear(image:Int){database.writableDatabase.transaction(exclusive=false){
+            CoreOwnerArtworkEvidence.clearDeferred(this,ref,image)
+        }}
+        fun process(item:AutomationImageCandidate,deferred:Boolean):E08LearningSlice{
+            fun progress(learned:Boolean,message:String)=E08LearningSlice(
+                if(deferred)order else item.importedOrder,if(deferred)id else item.imageId,false,false,learned,message,deferred)
+            fun delay(priority:Int,message:String,providerRetry:Long?=null):E08LearningSlice{
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                if(!editionCurrent())return E08LearningSlice(order,id,false,false,false,"Identification edition changed.")
+                val latest=nexusRatingSource(item.imageId)
+                if(latest==null){clear(item.imageId);return progress(false,"The former Library source is no longer present.")}
+                database.writableDatabase.transaction(exclusive=false){
+                    CoreOwnerArtworkEvidence.deferLearning(this,ref,item.imageId,CoreE08DeferredLearning.key(item.imageId,latest),
+                        priority,System.currentTimeMillis(),providerRetry)
+                }
+                return progress(false,message)
+            }
             val revision=ReviewProcessing.revision(item.imageId,item.original)
             if(CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,revision,item.original.sha256)){
-                order=item.importedOrder;id=item.imageId;continue
+                clear(item.imageId);return progress(false,"Reused an already verified Library observation.")
             }
             autonomousImageGate.lockInterruptibly()
             try{
-                if(port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref))
-                    return E08LearningSlice(order,id,false,false,false,"Identification edition changed.")
-                // Existing completed native source evidence can repair a
-                // missing feature projection without restaging the artwork
-                // or rerunning the whole identity/catalogue traversal.
+                if(!editionCurrent())return E08LearningSlice(order,id,false,false,false,"Identification edition changed.")
+                if(nexusArtworkCatalogStore().hasSourceConflict(item.imageId))
+                    return delay(CoreE08DeferredLearning.ORIGINAL,"Current source binding conflicts; deferred without acquiring a label.")
                 val retained=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,item.imageId,revision)
                 if(retained!=null&&revision!=null){
                     val signal=android.os.CancellationSignal()
                     fun current(){
                         signal.throwIfCanceled()
-                        if(Thread.currentThread().isInterrupted||port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref)||
+                        if(Thread.currentThread().isInterrupted||!editionCurrent()||
                             ReviewProcessing.revision(item.imageId,nexusRatingSource(item.imageId))!=revision||
                             nexusArtworkCatalogStore().hasSourceConflict(item.imageId))throw android.os.OperationCanceledException()
                     }
                     val recovered=try{current();port.recoverNativeLearning(ref,retained,signal,::current)}
-                    catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(cancel:android.os.OperationCanceledException){
+                        if(Thread.currentThread().isInterrupted||!editionCurrent())throw cancel
+                        return delay(CoreE08DeferredLearning.RETAINED,"Retained source changed; recheck deferred.")
+                    }
                     catch(failure:Exception){
-                        current()
-                        return E08LearningSlice(order,id,false,true,false,"Retained native feature recovery is pending; original was not downloaded again.")
+                        if(Thread.currentThread().isInterrupted||!editionCurrent())throw failure
+                        return delay(CoreE08DeferredLearning.RETAINED,"Retained feature recovery deferred; no original downloaded again.")
                     }
                     if(recovered!=null){
-                        current()
-                        val changed=database.writableDatabase.transaction(exclusive=false){
+                        val changed=try{
                             current()
-                            CoreOwnerArtworkEvidence.retainRecoveredLearning(this,ref,item.imageId,revision,retained,recovered)
+                            database.writableDatabase.transaction(exclusive=false){
+                                current()
+                                CoreOwnerArtworkEvidence.retainRecoveredLearning(this,ref,item.imageId,revision,retained,recovered)
+                            }
+                        }catch(cancel:android.os.OperationCanceledException){
+                            if(Thread.currentThread().isInterrupted||!editionCurrent())throw cancel
+                            return delay(CoreE08DeferredLearning.RETAINED,"Source changed before retained feature publication; recheck deferred.")
                         }
                         val allowed=JSONObject(recovered).getJSONObject("features").optBoolean("learningAllowed")
-                        if(allowed&&!CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,revision,item.original.sha256)){
-                            return E08LearningSlice(order,id,false,true,false,"Retained feature projection exists but population acquisition remains pending.")
-                        }
-                        return E08LearningSlice(item.importedOrder,item.imageId,false,false,changed,
-                            if(changed)"Acquired visual learning from the exact retained observation; no original transfer."
+                        if(allowed&&!CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,revision,item.original.sha256))
+                            return delay(CoreE08DeferredLearning.RETAINED,"Retained feature projection exists; remaining acquisition deferred.")
+                        clear(item.imageId)
+                        return progress(changed,if(changed)"Acquired visual learning from the exact retained observation; no original transfer."
                             else "Retained observation checked; no new eligible visual features.")
                     }
                 }
-                val outcome=runOwnerArtworkAnalysis(item.imageId,item.original,null,null,ref)
-                if(outcome["ok"]!=true)return E08LearningSlice(order,id,false,
-                    outcome["status"]!=CoreArtworkFallbackPolicy.HOLD,false,
-                    outcome["message"]?.toString()?.take(240)?:"Original unavailable; retry retained.")
+                val outcome=try{runOwnerArtworkAnalysis(item.imageId,item.original,null,null,ref,trainingOnly=true)}
+                catch(failure:Exception){
+                    if(failure is android.database.sqlite.SQLiteException||Thread.currentThread().isInterrupted||!editionCurrent())throw failure
+                    val live=nexusRatingSource(item.imageId)
+                    val pending=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,item.imageId,ReviewProcessing.revision(item.imageId,live))
+                    return delay(if(pending!=null)CoreE08DeferredLearning.RETAINED else CoreE08DeferredLearning.ORIGINAL,
+                        "Exact acquisition deferred; continuing independent Library work.")
+                }
+                if(outcome["status"]=="corrupt_review_pending"||outcome["native_acquisition_status"]=="unsupported-original-format"){
+                    clear(item.imageId)
+                    return progress(false,"The original requires a technical source correction; no learned sample recorded.")
+                }
+                if(outcome["ok"]!=true){
+                    if(outcome["status"]==CoreArtworkFallbackPolicy.HOLD)
+                        return E08LearningSlice(order,id,false,false,false,outcome["message"]?.toString()?.take(240)?:"Selected Identification edition is unavailable.")
+                    return delay(CoreE08DeferredLearning.ORIGINAL,outcome["message"]?.toString()?.take(240)
+                        ?:"Original unavailable; retry deferred without blocking other sources.",(outcome["source_retry_at_ms"] as? Number)?.toLong())
+                }
                 val updated=nexusRatingSource(item.imageId)
                 val updatedRevision=ReviewProcessing.revision(item.imageId,updated)
-                val learned=CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,updatedRevision,updated?.sha256)
-                if(!learned){
+                val complete=CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,updatedRevision,updated?.sha256)
+                if(!complete){
                     val pending=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,item.imageId,updatedRevision)
-                    if(pending!=null&&JSONObject(pending.evidence).optJSONObject("learnedFeatures")?.optBoolean("learningAllowed")!=false){
-                        return E08LearningSlice(order,id,false,true,false,"Native observation retained; actual visual acquisition is pending.")
+                    if(pending!=null&&JSONObject(pending.evidence).optJSONObject("learnedFeatures")?.optBoolean("learningAllowed")!=false)
+                        return delay(CoreE08DeferredLearning.RETAINED,"Native observation retained; actual visual acquisition deferred.")
+                    if(pending==null){
+                        // No recognition/feature receipt is not a successful
+                        // learned sample. Technical referrals remain eligible
+                        // after the exact source or selected edition changes.
+                        return delay(CoreE08DeferredLearning.ORIGINAL,"No eligible visual acquisition retained; source deferred.")
                     }
                 }
-                return E08LearningSlice(item.importedOrder,item.imageId,false,false,learned,
-                    if(learned)"Verified an exact Library original's native visual acquisition."
-                    else "Original retained without new eligible visual acquisition.")
+                clear(item.imageId)
+                val acquired=outcome["native_population_acquired"]==true
+                return progress(acquired,if(acquired)"Acquired a new verified Library original's visual features."
+                    else "Original checked without new eligible visual acquisition.")
             }finally{autonomousImageGate.unlock()}
         }
-        return E08LearningSlice(order,id,false,false,false,"Reused previously verified Library observations.")
+        fun due():E08LearningSlice?{
+            val row=CoreOwnerArtworkEvidence.deferredDue(database.readableDatabase,ref,System.currentTimeMillis())?:return null
+            val source=nexusRatingSource(row.imageId)
+            if(source==null){
+                clear(row.imageId)
+                return E08LearningSlice(order,id,false,false,false,"Removed an unavailable former source from deferred work.",true)
+            }
+            // Reopen the current eligible source, not a stale saved locator.
+            // A changed source resets its exact retry key; old recognition
+            // proof is never joined to it.
+            return process(AutomationImageCandidate(row.imageId,order,source),true)
+        }
+        if(preferDeferred)due()?.let{return it}
+        val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
+        for(item in batch){
+            val revision=ReviewProcessing.revision(item.imageId,item.original)
+            if(CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,revision,item.original.sha256)){
+                if(CoreOwnerArtworkEvidence.deferredCurrent(database.readableDatabase,ref,item.imageId,CoreE08DeferredLearning.key(item.imageId,item.original)))clear(item.imageId)
+                order=item.importedOrder;id=item.imageId;continue
+            }
+            // A process death between durable defer and preference cursor
+            // publication cannot retry the same exact source immediately.
+            if(CoreOwnerArtworkEvidence.deferredCurrent(database.readableDatabase,ref,item.imageId,CoreE08DeferredLearning.key(item.imageId,item.original))){
+                order=item.importedOrder;id=item.imageId;continue
+            }
+            return process(item,false)
+        }
+        if(batch.isNotEmpty())return E08LearningSlice(order,id,false,false,false,"Reused or deferred earlier Library observations.")
+        due()?.let{return it}
+        val retryAt=CoreOwnerArtworkEvidence.nextDeferredAt(database.readableDatabase,ref)
+        return if(retryAt!=null)E08LearningSlice(order,id,false,false,false,
+            "Current Library pass reached its end; deferred exact sources will retry when due.",nextRetryAt=retryAt)
+        else E08LearningSlice(order,id,true,false,false,"Current Library visual evidence acquired.")
     }
 
     /** Initial E08 visual learning uses the same verified catalogue and exact
@@ -3696,6 +3770,7 @@ object StandaloneRuntime {
     private fun automationImagePreflight(
         imageId: Int, expected: NexusRatingSource, stagedRemote: File?,
         stagedSha256: String?, duplicatePass: DuplicatePreflightPass?,
+        trainingOnly:Boolean=false,
         publish: (() -> AutomationImagePreflight) -> AutomationImagePreflight?,
     ): AutomationImagePreflight {
         fun displaced() = AutomationImagePreflight.Terminal(automationFingerprintSourceChanged())
@@ -3732,7 +3807,7 @@ object StandaloneRuntime {
                     (fingerprint == null && current == selected)
                 if (!selected.matchesRevision(current) || !sameBytes ||
                     nexusArtworkCatalogStore().hasSourceConflict(imageId)) return@transaction displaced()
-                val outcome = applyAutomationImageInspection(imageId, record, current, inspection) { peerId, notice ->
+                val outcome = applyAutomationImageInspection(imageId, record, current, inspection,trainingOnly) { peerId, notice ->
                     val pass = duplicatePass ?: return@applyAutomationImageInspection
                     check(pass.step.imageId == imageId)
                     val owner = completionPassOwner(pass.generation,remember=true)
@@ -3763,6 +3838,7 @@ object StandaloneRuntime {
         record: LocalRepository.ImageRecord,
         selected: NexusRatingSource,
         inspection: ImageFingerprintInspection,
+        trainingOnly:Boolean=false,
         saveDuplicateReferral: (Int, ExactNotice) -> Unit,
     ): Map<String, Any>? {
         if (inspection.status == "unreadable") {
@@ -3819,8 +3895,11 @@ object StandaloneRuntime {
                     setOf("source_open","decode"),emptyMap(),"Original decoded."))
             }
         }
-        val exact = resolutionStore.findExactDuplicate(imageId, fingerprint.sha256)
-        val visual = if (exact == null) {
+        // Train acquires each actual SHA once; it is not the Core
+        // duplicate/visual-variant organization pass. Do not make a human
+        // referral from merely selecting a training original.
+        val exact = if(trainingOnly)null else resolutionStore.findExactDuplicate(imageId, fingerprint.sha256)
+        val visual = if (!trainingOnly&&exact == null) {
             resolutionStore
                 .perceptualDuplicateCandidates(
                     imageId = imageId,
@@ -3955,7 +4034,9 @@ object StandaloneRuntime {
         imageId: Int, selected: NexusRatingSource?, generation: Long?,
         completionStep: AutomationSourcePolicy.CompletionStep?, ref: CoreOwnerArtworkAnalysis.Ref,
         retryReview: OwnerReviewTicket? = null,
+        trainingOnly:Boolean=false,
     ): Map<String, Any> {
+        require(!trainingOnly||(generation==null&&completionStep==null&&retryReview==null))
         val port = ownerArtworkAnalysis ?: return holdForSelectedOwnerAnalysis()
         if (withOwnerArtworkAnalysis(ref,generation, remember = true) { true } != true)
             return holdForSelectedOwnerAnalysis()
@@ -4021,7 +4102,7 @@ object StandaloneRuntime {
 
             val duplicatePass = if (generation != null && completionStep != null)
                 DuplicatePreflightPass(generation,completionStep,CoreAutomationCompletionStore.duplicateProducer(ref)) else null
-            val input = when (val preflight = automationImagePreflight(imageId,admission,temporary,staged?.sha256,duplicatePass) {
+            val input = when (val preflight = automationImagePreflight(imageId,admission,temporary,staged?.sha256,duplicatePass,trainingOnly) {
                     publish -> withOwnerArtworkAnalysis(ref,generation,action = publish)
                 }) {
                 is AutomationImagePreflight.Ready -> preflight.original
@@ -4033,6 +4114,10 @@ object StandaloneRuntime {
                 ?.path?.let(::File) ?: return mapOf("ok" to false,"status" to "verified_stage_unavailable")
             val sha = input.sha256 ?: return automationFingerprintSourceChanged()
             val bytes = input.bytes?.takeIf { it > 0L } ?: return automationFingerprintSourceChanged()
+            if(trainingOnly&&CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,imageId,
+                    ReviewProcessing.revision(imageId,input),sha))return mapOf("ok" to true,
+                "status" to "native_learning_duplicate","native_population_acquired" to false,
+                "message" to "Exact original visual acquisition already retained.")
             val mime = android.graphics.BitmapFactory.Options().also {
                 it.inJustDecodeBounds = true
                 android.graphics.BitmapFactory.decodeFile(file.path,it)
@@ -4062,7 +4147,8 @@ object StandaloneRuntime {
                         if (pass != null && completionStep != null)
                             CoreAutomationCompletionStore.save(this,pass,completionStep,
                                 CoreAutomationCompletionStore.bindUnsupportedOwnerOriginal(revision,ref))
-                        ownerArtworkReview("Selected original has no supported Analysis format.")
+                        ownerArtworkReview("Selected original has no supported Analysis format.")+
+                            mapOf("native_acquisition_status" to "unsupported-original-format")
                     }
                 } ?: interruptedAutomationResult()
             }
@@ -4113,6 +4199,7 @@ object StandaloneRuntime {
             val committed = move != null && FusionOrganizationReceipt.committed(move) &&
                 !move["move_id"]?.toString().isNullOrBlank()
             var alreadyFiled = false
+            var populationAcquired=false
             val saved = withOwnerArtworkAnalysis(ref,generation) {
                 if (Thread.currentThread().isInterrupted || signal.isCanceled) return@withOwnerArtworkAnalysis false
                 val pass = if (generation != null && completionStep != null)
@@ -4136,7 +4223,7 @@ object StandaloneRuntime {
                     val labels = if(output.nativeRecognition!=null) CoreOwnerArtworkEvidence.nativeSuggestions(output.nativeRecognition) else output.tags.filter { it.confidence.isFinite() && it.confidence in 0.65..1.0 }
                         .mapNotNull { fusionTaxonomy.tagById(it.id)?.takeUnless { tag -> tag.family == "RT" }?.name }
                         .distinct().take(64)
-                    CoreOwnerArtworkEvidence.save(this,imageId,revision,ref,output,labels,pass,completionStep)
+                    populationAcquired=CoreOwnerArtworkEvidence.save(this,imageId,revision,ref,output,labels,pass,completionStep)
                     // An explicit retry refreshes only the still-current notice;
                     // ordinary selected-image analysis only saves observations.
                     if (generation != null || retryReview != null) {
@@ -4174,6 +4261,7 @@ object StandaloneRuntime {
                 "ok" to true, "status" to "owner_analysis_retained",
                 "automation_state" to if (alreadyFiled) "complete" else "observation_saved",
                 "workflow" to mapOf("queued_for_review" to false),
+                "native_population_acquired" to populationAcquired,
                 "message" to if (output.abstained) "Analysis abstained. Original retained."
                     else "Analysis saved. Existing filing retained.")
             return ownerArtworkReview(if (output.abstained) "Asterion Analysis had insufficient evidence for this original."

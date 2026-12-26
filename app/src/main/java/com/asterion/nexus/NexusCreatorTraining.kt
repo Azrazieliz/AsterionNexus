@@ -1006,12 +1006,23 @@ internal object NexusCreatorTraining {
         }
     }
 
+    /** The first refinement admission verifies the parent's actual payload.
+     * Subsequent committed child slices reauthenticate the same terminal
+     * parent metadata and native lineage; they do not consume its tensors
+     * again, so a bulk host reverify before every child step is redundant. */
+    private fun continuedFullParent(c:Context,id:String,profile:String,signal:CancellationSignal):NexusGenesisInput{
+        val journal=Journal(c,id,fullWriting=profile=="E07",full=NexusFullAcquisition.route(profile),signal=signal)
+        val request=journal.read(0);val step=checkNotNull(NexusGenesisInput.terminal(request.json(),id,profile))
+        require(journal.head()==step);val complete=journal.enrolledTerminal(step)
+        return NexusGenesisInput(request.raw,request.proof,complete.raw,complete.proof,journal.publicKey(),journal.spans).also{it.requireTerminal(id,profile,step)}
+    }
     private fun <T> refinement(c:Context,journal:Journal,profile:String,signal:CancellationSignal,
                                operation:(NexusGenesisInput?)->T):T{
         val selected=journal.refinement(c,profile)?:return operation(null)
         val id=selected.getString("job");require(p.uuid.matches(id))
         return NexusCreatorDrafts(c,id).exclusive{
             val parent=if(selected.optBoolean("weightsOnly"))weightParent(c,id,profile,null,signal)
+                else if((journal.head()?:0)>0)continuedFullParent(c,id,profile,signal)
                 else checkNotNull(fullTerminal(c,id,profile,signal)){"Refinement parent is incomplete"}
             require(parent.requestSha==selected.getString("requestSha256")&&
                 parent.checkpointSha==selected.getString("checkpointSha256")){"Refinement parent changed"}
@@ -2152,6 +2163,25 @@ internal object NexusCreatorTraining {
             .apply{request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
                 .optJSONObject("componentAcousticParent")?.let{put("parent",it)}}
     }
+    private data class ComponentParentFrames(val journal:Journal,val request:Signed,val checkpoint:Signed,val summary:JSONObject)
+    /** Only after a child has an actual committed checkpoint. The exact
+     * parent pins, enrolled signatures, role topology and native continuation
+     * checks still apply; no numerical claim comes from metadata alone. */
+    private fun continuedComponentParent(c:Context,id:String,profile:String,signal:CancellationSignal):ComponentParentFrames{
+        val parent=Journal(c,id,signal=signal);require(parent.head()==STEPS)
+        val request=parent.read(0);val terminal=parent.enrolledTerminal(STEPS);val q=request.json();val state=terminal.json()
+        require(q.getString("profile")==profile&&q.getString("schema")==NexusCreatorSpans.SCHEMA&&
+            state.getString("schema")=="asterion.initial-native-progress/2"&&state.getString("storage")=="native-spans"&&
+            state.getString("job")==id&&state.getString("profile")==profile&&state.getBoolean("complete")&&state.getBoolean("acquisitionPerformed")&&
+            state.getString("requestSha256")==sha(request.raw)&&state.getString("sourceRevision")==sha(request.raw)&&
+            state.getString("signerSha256")==sha(parent.publicKey().encoded)&&state.getLong("maximumStorageBytes")==NexusCreatorSpans.maximum(q)&&
+            state.getJSONObject("checkpoint").getInt("step")==STEPS&&state.getJSONObject("last").getInt("step")==STEPS)
+        for(flag in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))require(!state.getBoolean(flag))
+        val topology=when(profile){"E06"->acousticTopology(q);"E07"->writingTopology(q);"E08"->visualTopology(q);"E09"->creatorStructureTopology(q);else->error("Unknown component parent")}
+        val summary=JSONObject().put("topology",topology).put("job",id).put("requestSha256",sha(request.raw)).put("checkpointSha256",sha(terminal.raw))
+        if(profile=="E08")q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject(NexusE08PairedGrowth.FIELD)?.let{summary.put(NexusE08PairedGrowth.FIELD,p.copy(it))}
+        return ComponentParentFrames(parent,request,terminal,summary)
+    }
     private fun advanceAcousticParent(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal,
                                       fullVoice:Boolean=false):ByteArray{
         val source=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
@@ -2160,11 +2190,12 @@ internal object NexusCreatorTraining {
             source.getJSONObject("voiceProfile").getString("id")=="nexus.voice.library48k.v2")
         val parentId=wanted.getString("job");require(p.uuid.matches(parentId)&&parentId!=approved.getString("job"))
         return NexusCreatorDrafts(c,parentId).exclusive{
-            val actual=acousticTerminal(c,parentId,signal)
+            val continued=if(previous!=null)continuedComponentParent(c,parentId,"E06",signal)else null
+            val actual=continued?.summary?:acousticTerminal(c,parentId,signal)
             if(!fullVoice)acousticTopology(approved) // Native verifies any exact local window migration.
             require(actual.getString("requestSha256")==wanted.getString("requestSha256")&&
                 actual.getString("checkpointSha256")==wanted.getString("checkpointSha256")){"The completed acoustic component parent changed."}
-            val parent=Journal(c,parentId,signal=signal);val sourceRequest=parent.read(0);val checkpoint=parent.read(STEPS)
+            val parent=continued?.journal?:Journal(c,parentId,signal=signal);val sourceRequest=continued?.request?:parent.read(0);val checkpoint=continued?.checkpoint?:parent.read(STEPS)
             signal.throwIfCanceled()
             org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,
                 journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(approved),sourceRequest.raw,sourceRequest.proof,checkpoint.raw,checkpoint.proof,parent.spans)
@@ -2189,10 +2220,11 @@ internal object NexusCreatorTraining {
         val wanted=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject("componentCreatorParent")
         val id=wanted.getString("job");require(id!=approved.getString("job"))
         return NexusCreatorDrafts(c,id).exclusive{
-            val actual=creatorStructureTerminal(c,id,signal)
+            val continued=if(previous!=null)continuedComponentParent(c,id,"E09",signal)else null
+            val actual=continued?.summary?:creatorStructureTerminal(c,id,signal)
             require(actual.getString("topology")==creatorStructureTopology(approved)&&
                 actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256"))
-            val parent=Journal(c,id,signal=signal);val source=parent.read(0);val checkpoint=parent.read(STEPS)
+            val parent=continued?.journal?:Journal(c,id,signal=signal);val source=continued?.request?:parent.read(0);val checkpoint=continued?.checkpoint?:parent.read(STEPS)
             org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,
                 journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(approved),source.raw,source.proof,checkpoint.raw,checkpoint.proof,parent.spans)
         }
@@ -2219,9 +2251,10 @@ internal object NexusCreatorTraining {
         val wanted=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject(if(full)"componentWritingInitialization" else "componentWritingParent")
         val id=wanted.getString("job");require(id!=approved.getString("job"))
         return NexusCreatorDrafts(c,id).exclusive{
-            val actual=writingTerminal(c,id,signal)
+            val continued=if(previous!=null)continuedComponentParent(c,id,"E07",signal)else null
+            val actual=continued?.summary?:writingTerminal(c,id,signal)
             require((full||actual.getString("topology")==writingTopology(approved))&&actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256"))
-            val parent=Journal(c,id,signal=signal);val source=parent.read(0);val checkpoint=parent.read(STEPS)
+            val parent=continued?.journal?:Journal(c,id,signal=signal);val source=continued?.request?:parent.read(0);val checkpoint=continued?.checkpoint?:parent.read(STEPS)
             org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,
                 journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(approved),source.raw,source.proof,checkpoint.raw,checkpoint.proof,parent.spans)
         }
@@ -2248,12 +2281,13 @@ internal object NexusCreatorTraining {
         if(full)require(approved.getString("profile")=="E08"&&source.getJSONObject("recognitionProfile").getString("id")=="visual-regions-64-v2")
         val id=wanted.getString("job");require(id!=approved.getString("job")&&p.uuid.matches(id))
         return NexusCreatorDrafts(c,id).exclusive{
-            val actual=visualTerminal(c,id,signal)
+            val continued=if(previous!=null)continuedComponentParent(c,id,"E08",signal)else null
+            val actual=continued?.summary?:visualTerminal(c,id,signal)
             require((full||actual.getString("topology")==visualTopology(approved)||NexusE08PairedGrowth.compatibleParent(actual.optJSONObject(NexusE08PairedGrowth.FIELD),source.optJSONObject(NexusE08PairedGrowth.FIELD)))&&
                 actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256")){
                 "The completed visual component parent changed."
             }
-            val parent=Journal(c,id,signal=signal);val initial=parent.read(0);val checkpoint=parent.read(STEPS)
+            val parent=continued?.journal?:Journal(c,id,signal=signal);val initial=continued?.request?:parent.read(0);val checkpoint=continued?.checkpoint?:parent.read(STEPS)
             org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,
                 journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(approved),initial.raw,initial.proof,checkpoint.raw,checkpoint.proof,parent.spans)
         }

@@ -62,12 +62,21 @@ internal object CoreOwnerArtworkEvidence {
             image_required INTEGER NOT NULL,subject_required INTEGER NOT NULL,
             PRIMARY KEY(image_id,source_revision,edition,authority)
         )""")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS fusion_e08_projection_original
+            ON fusion_e08_feature_projection_state(edition,authority,source_sha)""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_feature_recovery (
             image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
             source_revision TEXT NOT NULL,edition TEXT NOT NULL,authority INTEGER NOT NULL,
             prior_proof TEXT NOT NULL,source_sha TEXT NOT NULL,features TEXT NOT NULL,
             PRIMARY KEY(image_id,source_revision,edition,authority)
         )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_deferred_learning (
+            edition TEXT NOT NULL,authority INTEGER NOT NULL,image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            source_key TEXT NOT NULL,priority INTEGER NOT NULL,attempts INTEGER NOT NULL,next_attempt_ms INTEGER NOT NULL,
+            PRIMARY KEY(edition,authority,image_id)
+        )""")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS fusion_e08_deferred_due
+            ON fusion_e08_deferred_learning(edition,authority,next_attempt_ms,priority,image_id)""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_originals (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,scope TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,scope)
@@ -367,13 +376,61 @@ internal object CoreOwnerArtworkEvidence {
         // Historical receipts have no compact projection state yet. Reopen
         // only that exact retained record, not Library bytes.
         val retained=retainedLearning(db,ref,imageId,revision)
-        if(retained==null)return imageKnown
+        if(retained==null){
+            // Image-only acquisition is not proof that the subject scope
+            // finished. A byte-identical Library alias can reuse a complete
+            // proof-bound projection from another location, including a
+            // verified scenery/zero-vector result, without decoding again.
+            if(sha==null)return false
+            val subjectKnown=acquired(sha,"subject")
+            return db.rawQuery("""SELECT s.learning_allowed,s.image_required,s.subject_required
+                FROM fusion_e08_feature_projection_state s JOIN fusion_native_recognition_evidence n
+                  ON n.image_id=s.image_id AND n.source_revision=s.source_revision AND n.edition=s.edition AND n.authority=s.authority AND n.proof=s.prior_proof
+                WHERE s.edition=? AND s.authority=? AND s.source_sha=?""",
+                arrayOf(ref.edition,ref.authority.toString(),sha)).use{r->
+                var done=false
+                while(r.moveToNext()&&!done)done=CoreE08LearningRecovery.Requirements(r.getInt(0)==1,r.getInt(1)==1,r.getInt(2)==1).complete(imageKnown,subjectKnown)
+                done
+            }
+        }
         val evidence=JSONObject(retained.evidence)
         val source=evidence.optJSONObject("original")?.optString("sha256")
         if(sha!=null&&source!=sha)return false
         val projected=if(revision!=null)recoveredFeatures(db,ref,imageId,revision,retained.proof)
             ?:evidence.optJSONObject("learnedFeatures") else null
         return CoreE08LearningRecovery.complete(projected,acquired(source,"image"),acquired(source,"subject"),true)
+    }
+
+    data class DeferredLearning(val imageId:Int,val sourceKey:String,val priority:Int,val attempts:Long)
+    fun deferredDue(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,now:Long):DeferredLearning?=
+        db.rawQuery("""SELECT image_id,source_key,priority,attempts FROM fusion_e08_deferred_learning
+            WHERE edition=? AND authority=? AND next_attempt_ms<=?
+            ORDER BY priority DESC,next_attempt_ms ASC,image_id ASC LIMIT 1""",
+            arrayOf(ref.edition,ref.authority.toString(),now.toString())).use{
+            if(it.moveToFirst())DeferredLearning(it.getInt(0),it.getString(1),it.getInt(2),it.getLong(3))else null
+        }
+    fun nextDeferredAt(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref):Long?=
+        db.rawQuery("""SELECT MIN(next_attempt_ms) FROM fusion_e08_deferred_learning WHERE edition=? AND authority=?""",
+            arrayOf(ref.edition,ref.authority.toString())).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
+    fun deferredCurrent(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,image:Int,sourceKey:String):Boolean=
+        db.rawQuery("""SELECT 1 FROM fusion_e08_deferred_learning WHERE edition=? AND authority=? AND image_id=? AND source_key=?""",
+            arrayOf(ref.edition,ref.authority.toString(),image.toString(),sourceKey)).use{it.moveToFirst()}
+    fun clearDeferred(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,image:Int){
+        check(db.inTransaction())
+        db.delete("fusion_e08_deferred_learning","edition=? AND authority=? AND image_id=?",
+            arrayOf(ref.edition,ref.authority.toString(),image.toString()))
+    }
+    fun deferLearning(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,image:Int,sourceKey:String,priority:Int,now:Long,providerRetry:Long?){
+        check(db.inTransaction())
+        require(priority in setOf(CoreE08DeferredLearning.ORIGINAL,CoreE08DeferredLearning.RETAINED)&&sourceKey.matches(Regex("[a-f0-9]{64}")))
+        val previous=db.rawQuery("""SELECT attempts FROM fusion_e08_deferred_learning WHERE edition=? AND authority=? AND image_id=? AND source_key=?""",
+            arrayOf(ref.edition,ref.authority.toString(),image.toString(),sourceKey)).use{if(it.moveToFirst())it.getLong(0)else 0L}
+        val attempts=previous.coerceAtMost(Long.MAX_VALUE-1)+1
+        upsert(db,"fusion_e08_deferred_learning",ContentValues().apply{
+            put("edition",ref.edition);put("authority",ref.authority);put("image_id",image);put("source_key",sourceKey)
+            put("priority",priority);put("attempts",attempts)
+            put("next_attempt_ms",CoreE08DeferredLearning.nextAttempt(now,attempts,providerRetry,priority==CoreE08DeferredLearning.RETAINED))
+        })
     }
 
     /** Persist a projection separately from the original signed recognition
@@ -458,8 +515,9 @@ internal object CoreOwnerArtworkEvidence {
 
     fun save(db: SQLiteDatabase, imageId: Int, sourceRevision: String, ref: CoreOwnerArtworkAnalysis.Ref,
              result: CoreOwnerArtworkAnalysis.Result, suggestions: List<String>,
-             passOwner: Long?, step: AutomationSourcePolicy.CompletionStep?) {
+             passOwner: Long?, step: AutomationSourcePolicy.CompletionStep?):Boolean {
         check(db.inTransaction())
+        var populationAcquired=false
         require(result.edition == ref.edition && sourceRevision.matches(Regex("[a-f0-9]{64}")) &&
             result.receiptSha.matches(Regex("[a-f0-9]{64}")) && (result.aesthetic == null || result.aesthetic in 0.0..100.0) &&
             (!result.abstained || result.aesthetic == null))
@@ -479,9 +537,9 @@ internal object CoreOwnerArtworkEvidence {
             })
             projectNative(db,imageId,evidence)
             evidence.optJSONObject("learnedFeatures")?.let{markProjection(db,ref,imageId,sourceRevision,result.receiptSha,result.sourceSha,it)}
-            observePopulation(db,ref,evidence)
+            populationAcquired=observePopulation(db,ref,evidence)
         }
-        if (passOwner == null || step == null) return
+        if (passOwner == null || step == null) return populationAcquired
         require(step.imageId == imageId)
         upsert(db, "fusion_owner_analysis_review_receipt", ContentValues().apply {
             put("slot", 1); put("pass_owner", passOwner)
@@ -493,6 +551,7 @@ internal object CoreOwnerArtworkEvidence {
             }
             cursor("before",step.before); cursor("after",step.after)
         })
+        return populationAcquired
     }
 
     fun read(db: SQLiteDatabase, imageId: Int, revision: String, ref: CoreOwnerArtworkAnalysis.Ref): Saved? =

@@ -447,18 +447,20 @@ pub(super) fn verify(
     if saved.is_null() {
         return Err("E_PERMISSION: signed progress required for readback".into());
     }
+    let mut voice_observations=voice::ObservationMemo::reserve(request,b)?;
     for row in request["samples"]
         .as_array()
         .ok_or("E_TYPE: signed sample index")?
     {
         let raw = read(work, row, b)?;
         geometry::verify(request, row, &raw, b)?;
-        voice::verify(request, row, &raw, b)?;
+        voice::verify_cached(request, row, &raw, &mut voice_observations,b)?;
         animation::verify(request, row, &raw, b)?;
         recognition::verify(request, row, &raw, b)?;
         creator_text::verify(request, row, &raw, b)?;
         image::verify(request, row, &raw, b)?;
     }
+    voice_observations.release(b)?;
     verify_retained_checkpoint(&work.root, saved, b)
 }
 
@@ -512,6 +514,7 @@ impl Window {
         let maximum = request["proposal"]["acquisition"]["maximum_sample_bytes"]
             .as_u64()
             .ok_or("E_TYPE: prepared extent")?;
+        let mut voice_observations=voice::ObservationMemo::reserve(request,b)?;
         for (stage, ordinal) in wanted {
             b.branch()?;
             let (corpus, refs) = stage_map.get(stage.as_str()).ok_or("E_TYPE: stage")?;
@@ -520,7 +523,7 @@ impl Window {
                 .ok_or("E_TYPE: sample ordinal")?;
             let mut sample = read_parsed(&work,item,b)?;
             geometry::project(request, corpus, &mut sample, b)?;
-            voice::project(request, corpus, &mut sample, b)?;
+            voice::project_cached(request, corpus, &mut sample, &mut voice_observations,b)?;
             if matches!(*corpus,"waveform-flow"|"performance"){
                 if let Some(wave)=voice::compact_source_wave(request,corpus,&sample,b)?{
                     // Read the same independently enrolled original used by
@@ -530,7 +533,7 @@ impl Window {
                     let candidates=codec.1.iter().filter(|row|row["evidence"]==json!([wave])).collect::<Vec<_>>();
                     if candidates.len()!=1{return Err("E_EVIDENCE: exact compact Voice source is ambiguous".into())}
                     let mut original=read_parsed(&work,candidates[0],b)?;
-                    voice::project(request,"waveform-codec",&mut original,b)?;
+                    voice::project_cached(request,"waveform-codec",&mut original,&mut voice_observations,b)?;
                     if *corpus=="performance"{
                         voice::performance::derive(request,&mut sample,&original["fields"]["media"],b)?;
                     }else{sample["fields"]["media"]=original["fields"]["media"].take();}
@@ -553,6 +556,7 @@ impl Window {
             fields.insert("ordinal".into(), json!(ordinal));
             rows.insert((stage, ordinal), Arc::new(sample));
         }
+        voice_observations.release(b)?;
         let mut samples = SampleBatch {
             identity: json!({"schema":DOMAIN,"requestSha256":revision}),
             counts,

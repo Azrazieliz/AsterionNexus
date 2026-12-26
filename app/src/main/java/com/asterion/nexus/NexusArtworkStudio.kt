@@ -184,6 +184,10 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                             Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 Text("Learned Artwork candidate",style=MaterialTheme.typography.titleMedium)
                                 Text("Private file ready for independent review · ${candidate.bytes/1048576} MiB",style=MaterialTheme.typography.bodySmall)
+                                val detail by produceState<String?>(null,candidate.job){
+                                    while(true){value=withContext(Dispatchers.IO){NexusArtworkPackedHeldoutTrial.status(app,candidate.job)?.optString("message")};delay(2000)}
+                                }
+                                detail?.takeIf{it.isNotBlank()}?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                                 Button(enabled=idle,onClick={
                                     val signal=CancellationSignal();busy=signal
                                     scope.launch{try{
