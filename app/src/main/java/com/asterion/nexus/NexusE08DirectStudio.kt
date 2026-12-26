@@ -43,13 +43,23 @@ internal object NexusE08DirectEvidence {
         try{out.write(p.utf8(record.toString()));file.finishWrite(out)}catch(t:Throwable){file.failWrite(out);throw t}
         return record
     }
-    fun recent(c:Context):List<JSONObject> = root(c).listFiles().orEmpty().filter{
-        it.name.matches(Regex("[a-f0-9]{64}\\.json"))&&it.canonicalFile==it.absoluteFile
-    }.sortedByDescending{it.lastModified()}.take(40).mapNotNull{file->
-        runCatching{JSONObject(file.readText()).also{r->
-            require(r.getString("schema")=="nexus.e08-direct-receipt/1"&&r.getString("receipt")+".json"==file.name&&
-                p.digest(r.getJSONObject("evidence"))==r.getString("receipt"))
-        }}.getOrNull()
+    fun history(c:Context,after:NexusE08ReceiptHistory.Cursor?=null):NexusE08ReceiptHistory.Page<JSONObject>{
+        val dir=root(c)
+        return java.nio.file.Files.newDirectoryStream(dir.toPath(),"*.json").use{paths->
+            val files=paths.asSequence().map{it.toFile()}.filter{
+                it.name.matches(Regex("[a-f0-9]{64}\\.json"))&&it.canonicalFile==it.absoluteFile
+            }.map{NexusE08ReceiptHistory.Cursor(it.lastModified(),it.name)}
+            NexusE08ReceiptHistory.page(files,after,40){entry->
+                val file=File(dir,entry.name)
+                runCatching{
+                    require(file.canonicalFile==file.absoluteFile&&file.lastModified()==entry.modified)
+                    JSONObject(file.readText()).also{r->
+                        require(r.getString("schema")=="nexus.e08-direct-receipt/1"&&r.getString("receipt")+".json"==file.name&&
+                            p.digest(r.getJSONObject("evidence"))==r.getString("receipt"))
+                    }
+                }.getOrNull()
+            }
+        }
     }
     fun analyze(c:Context,uri:Uri,name:String,signal:CancellationSignal):JSONObject{
         val engine=NexusCoreRecognitionNative(c)
@@ -136,13 +146,26 @@ internal fun NexusE08DirectStudio(host:Activity,project:String,onSigned:()->Unit
     var name by remember{mutableStateOf("Selected image")}
     var signal by remember{mutableStateOf<CancellationSignal?>(null)}
     var message by remember{mutableStateOf("")}
-    var history by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+    var history by remember{mutableStateOf(NexusE08ReceiptHistory.Page<JSONObject>(emptyList(),null))}
+    var older by remember{mutableStateOf(false)}
+    var historyBusy by remember{mutableStateOf(false)}
+    fun loadHistory(after:NexusE08ReceiptHistory.Cursor?){
+        historyBusy=true
+        scope.launch{
+            try{
+                history=withContext(Dispatchers.IO){NexusE08DirectEvidence.history(host.applicationContext,after)}
+                older=after!=null
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){message=e.message?:"Saved analyses could not be opened."}
+            finally{historyBusy=false}
+        }
+    }
     var opened by remember{mutableStateOf<JSONObject?>(null)}
     var library by remember{mutableStateOf(false)}
     val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){
         if(it!=null){selected=it;name="Selected image";message="";opened=null}
     }
-    LaunchedEffect(Unit){history=withContext(Dispatchers.IO){NexusE08DirectEvidence.recent(host.applicationContext)}}
+    LaunchedEffect(Unit){loadHistory(null)}
     DisposableEffect(Unit){onDispose{signal?.cancel()}}
     BackHandler(enabled=signal!=null){signal?.cancel()}
     if(library)NexusVisualLessonLibraryPicker({library=false}){uri,label->
@@ -155,13 +178,14 @@ internal fun NexusE08DirectStudio(host:Activity,project:String,onSigned:()->Unit
         OutlinedButton(enabled=signal==null,onClick={library=true}){Text("Choose from Library")}
         TextButton(enabled=signal==null,onClick={launcher.launch(arrayOf("image/png","image/jpeg","image/webp"))}){Text("Choose device image")}
         selected?.let{Text(name)}
-        Button(enabled=selected!=null&&signal==null,onClick={
+        Button(enabled=selected!=null&&signal==null&&!historyBusy,onClick={
             val uri=checkNotNull(selected);val label=name;val active=CancellationSignal();signal=active
             message="Analyzing the exact original…"
             scope.launch{
                 try{
                     opened=withContext(Dispatchers.IO){NexusE08DirectEvidence.analyze(host.applicationContext,uri,label,active)}
-                    history=withContext(Dispatchers.IO){NexusE08DirectEvidence.recent(host.applicationContext)}
+                    history=withContext(Dispatchers.IO){NexusE08DirectEvidence.history(host.applicationContext)}
+                    older=false
                     message="Analysis saved."
                 }catch(e:CancellationException){active.cancel();throw e}
                 catch(_:OperationCanceledException){message="Analysis stopped."}
@@ -175,9 +199,12 @@ internal fun NexusE08DirectStudio(host:Activity,project:String,onSigned:()->Unit
             Text(result.getString("name"),style=MaterialTheme.typography.titleMedium)
             NexusE08DirectEvidence.lines(result).forEach{Text(it)}
         }
-        if(history.isNotEmpty()){
+        if(history.rows.isNotEmpty()||history.next!=null||older||historyBusy){
             Text("Saved analyses",style=MaterialTheme.typography.titleMedium)
-            history.forEach{item->TextButton(enabled=signal==null,onClick={opened=item}){Text(item.getString("name"))}}
+            history.rows.forEach{item->TextButton(enabled=signal==null,onClick={opened=item}){Text(item.getString("name"))}}
+            if(historyBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(history.next!=null)TextButton(enabled=signal==null&&!historyBusy,onClick={loadHistory(checkNotNull(history.next))}){Text("Older analyses")}
+            if(older)TextButton(enabled=signal==null&&!historyBusy,onClick={loadHistory(null)}){Text("Newest analyses")}
         }
         TextButton(enabled=signal==null,onClick=onSigned){Text("Open existing signed identification task")}
         TextButton(enabled=signal==null,onClick={host.startActivity(NexusExecutableResultsActivity.intent(host,"E08",project))}){Text("Other saved native evidence")}
