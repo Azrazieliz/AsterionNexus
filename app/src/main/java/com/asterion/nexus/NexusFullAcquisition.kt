@@ -82,7 +82,7 @@ internal object NexusFullAcquisition {
         if(auth.has("maximumSliceWork"))fields.add("maximumSliceWork")
         if(auth.has("optimizerInvestigation"))fields.add("optimizerInvestigation")
         if(auth.has("adapterFocus")){
-            require(auth.getString("adapterFocus")=="adapter-only/1"&&!auth.has("refinementFocus"))
+            require(auth.getString("adapterFocus") in setOf("adapter-only/1","new-components-only/1")&&!auth.has("refinementFocus"))
             fields.add("adapterFocus")
         }
         if(auth.has("refinementFocus")){
@@ -307,12 +307,12 @@ internal object NexusFullAcquisition {
             names.all { p.sha.matches(tensor.getString(it)) } && moved.distinct() == moved && changed.distinct() == changed &&
             names.containsAll(moved) && names.containsAll(changed) && row.get("gradientMovement") == moved.isNotEmpty())
         if (step == route.steps) require(moved.isNotEmpty() && changed.toSet() == names)
-        if(request.getJSONObject("authority").optString("adapterFocus")=="adapter-only/1"){
+        if(request.getJSONObject("authority").optString("adapterFocus") in setOf("adapter-only/1","new-components-only/1")){
             val growth=row.getJSONObject("refinementBase").getJSONObject("capacityMigration")
             val fresh=growth.getJSONArray("newParameters").texts().toSet()
             val actual=row.getJSONArray("refinementMovedParameters").texts().toSet()
             require(fresh.isNotEmpty()&&fresh.containsAll(actual))
-            if(step==route.steps)require(actual.isNotEmpty()){"The selected low-rank adapter did not learn"}
+            if(step==route.steps)require(actual.isNotEmpty()){"The selected new component did not learn"}
         }
         val focus=request.getJSONObject("authority").optString("refinementFocus")
         if(focus.isNotEmpty()){

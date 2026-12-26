@@ -642,3 +642,6 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
         "wav":op(&wav_name,"media.encode",json!({"schema":"asterion.codec/1","format":"wav","layout":"NCT","sampleDomain":"signed-unit","sampleRate":spec["sample_rate"],"bitDepth":24,"input":"media"}),contract(&wav_name,&["media"],&["bytes","mime","sha256","format"]),vec![],"deterministic"),
         "producer":op("produce/sound","native.program",window,boundary,roles.iter().map(|k|format!("{prefix}{k}")).collect(),"creative")}))
 }
+
+/// Reuse the production head recovery before a proposed spatial growth.
+pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}

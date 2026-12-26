@@ -405,3 +405,6 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
             &["objects","artifacts","outputs","construction","state"]),deps,"creative")
     }))
 }
+
+/// Reuse the production head recovery before a proposed spatial growth.
+pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}

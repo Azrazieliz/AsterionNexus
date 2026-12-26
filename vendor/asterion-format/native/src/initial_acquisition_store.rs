@@ -356,7 +356,7 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
             if row["step"]!=prior["step"]||row["acquisition"]!=prior["acquisition"]||
                 row["tensor"]["sha256"]!=prior["tensorSha256"]||row["first"]["sha256"]!=prior["firstSha256"]||
                 row["second"]["sha256"]!=prior["secondSha256"]{
-                return Err("E_INTEGRITY: selective adapter modified preserved parent weights or optimizer history".into());
+                return Err("E_INTEGRITY: selective component modified preserved parent weights or optimizer history".into());
             }
         }
         if row["tensor"]["sha256"] != receipt["tensorSha256"][name]

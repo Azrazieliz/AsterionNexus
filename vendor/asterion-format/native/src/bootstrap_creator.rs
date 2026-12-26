@@ -518,3 +518,6 @@ pub(super) fn compile_direct(
     let (studies,roots)=retain(&mut em,observed,&ids,b)?;
     finish::direct_creator(em,epoch,&catalog,&pin,studies,roots,&assets["initialCreator"]["declaredBoundaries"],b,c)
 }
+
+/// Reuse the production head recovery before a proposed spatial growth.
+pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}

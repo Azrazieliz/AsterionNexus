@@ -45,11 +45,11 @@ fn spatial_feature(graph:&Value,edge:&str,b:&mut Budget<'_>)->Result<bool>{
     for node in graph["nodes"].as_array().ok_or("E_MODEL: spatial graph nodes")?{
         b.branch()?;let id=operative::field(node,"id")?;
         let shape=&node["shape"];
-        let rank4=shape.as_array().is_some_and(|axes|axes.len()==4);
+        let spatial_rank=shape.as_array().is_some_and(|axes|(3..=5).contains(&axes.len()));
         let inputs=node["inputs"].as_array().ok_or("E_MODEL: spatial graph operands")?;
         let first=inputs.first().and_then(Value::as_str).and_then(|key|spatial.get(key));
         let same=first.is_some_and(|before|before==shape);
-        let feature=rank4&&match operative::field(node,"op")?{
+        let feature=spatial_rank&&match operative::field(node,"op")?{
             "conv"|"conv_transpose"=>true,
             "group_norm"|"silu"|"sigmoid"|"tanh"|"relu"|"softplus"|"clamp"=>same,
             "add"|"sub"|"mul"|"div"=>inputs.iter().any(|key|key.as_str().and_then(|key|spatial.get(key)).is_some_and(|before|before==shape)),
@@ -149,29 +149,32 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             input["shape"].clone()
         };
         let dimensions:Vec<usize>=serde_json::from_value(shape.clone())?;
-        if !(2..=4).contains(&dimensions.len())||dimensions.contains(&0)||heads>0&&(dimensions.len()!=3||width%heads!=0){
+        if !(2..=5).contains(&dimensions.len())||dimensions.contains(&0)||heads>0&&(dimensions.len()!=3||width%heads!=0){
             return Err("E_SHAPE: feature branch rank or attention head partition".into())
         }
-        let is_spatial=dimensions.len()==4;
+        // A rank-three sequence is not automatically a 1D convolution.
+        // The explicit kernel and recovered spatial provenance distinguish
+        // it from historical linear feature plans. Native convolution
+        // primitives already support one, two and three spatial dimensions.
+        let is_spatial=dimensions.len()>=4||spec.get("spatialKernel").is_some();
+        let spatial_axes=if is_spatial{dimensions.len().checked_sub(2).ok_or("E_SHAPE: convolution feature rank")?}else{0};
         let kernel=if is_spatial{
-            if causal||!matches!(result["architecture"]["profile"].as_str(),Some("E01"|"E02"))||
-                !matches!(graph.as_str(),"codec"|"image-flow"|"realistic-image-flow"|"native-conditioning"|"edit-localization"|"radiometric-construction"|"radiometric-inverse")||
-                !spatial_feature(&original,&edge,b)?{
-                return Err("E_INCOMPATIBLE: spatial growth requires an acquired E01/E02 NCHW feature and no spatial attention".into())
+            if causal||heads!=0||!(1..=3).contains(&spatial_axes)||!spatial_feature(&original,&edge,b)?{
+                return Err("E_INCOMPATIBLE: spatial growth requires a recovered native convolution feature and no spatial attention".into())
             }
+            // Every selected offset must have a possible path to the
+            // acquired grid, including a real volume or temporal signal.
             let kernel=if spec.get("spatialKernel").is_some(){positive(spec,"spatialKernel")?}else{3};
-            // A larger square kernel would introduce weights whose offsets
-            // never visit the admitted image grid. Every selected coefficient
-            // must have a possible path to a genuine observed pixel.
-            let maximum=dimensions[2].min(dimensions[3]).checked_mul(2).and_then(|n|n.checked_sub(1)).ok_or("E_LIMIT: spatial receptive extent")?;
+            let maximum=dimensions[2..].iter().copied().min().ok_or("E_SHAPE: spatial extent")?.checked_mul(2).and_then(|n|n.checked_sub(1)).ok_or("E_LIMIT: spatial receptive extent")?;
             if kernel%2==0||kernel>maximum{return Err("E_SHAPE: odd spatial kernel must have observable support on this feature grid".into())}
             spatial=true;kernel
-        }else{
-            if spec.get("spatialKernel").is_some(){return Err("E_TYPE: spatial kernel requires a rank-four NCHW feature".into())}1
-        };
+        }else{1};
         if adapter&&is_spatial&&kernel!=1{return Err("E_SHAPE: spatial low-rank adapter is a pointwise projection".into());}
         let channel_axis=if is_spatial{1}else{dimensions.len()-1};let channels=dimensions[channel_axis];
-        let fan=channels.checked_mul(kernel).and_then(|n|n.checked_mul(kernel)).ok_or("E_LIMIT: spatial parameter fan-in")?;
+        let fan=(0..spatial_axes).try_fold(channels,|n,_|n.checked_mul(kernel).ok_or("E_LIMIT: spatial parameter fan-in"))?;
+        let up_shape=if is_spatial{let mut shape=vec![width,channels];shape.resize(2+spatial_axes,kernel);shape}else{vec![]};
+        let down_shape=if is_spatial{let mut shape=vec![channels,width];shape.resize(2+spatial_axes,1);shape}else{vec![]};
+        let spatial_stride=vec![1usize;spatial_axes];let spatial_padding=vec![kernel/2;spatial_axes];let point_padding=vec![0usize;spatial_axes];
         let node_bound=depth.checked_mul((if is_spatial{4}else if heads==0{5}else{6})+if gated{3}else{0}).ok_or("E_LIMIT: expansion depth")?;
         let predicted=value_bytes(&result,b.limits.memory_bytes,0)?.checked_add((node_bound as u64).checked_mul(2048).ok_or("E_LIMIT: topology bytes")?)
             .ok_or("E_LIMIT: expanded topology metadata")?;
@@ -244,8 +247,8 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             b.branch()?;let prefix=format!("evolution.{id}.{layer}");
             let norm=format!("parameter/{prefix}.norm");let up=format!("parameter/{prefix}.up");let down=format!("parameter/{prefix}.down");
             let mut parameters=vec![
-                (up.clone(),if is_spatial{json!([width,channels,kernel,kernel])}else{json!([width,input_channels])},json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(if factor{input_channels as f64}else{fan as f64})})),
-                (down.clone(),if is_spatial{json!([channels,width,1,1])}else{json!([channels,width])},
+                (up.clone(),if is_spatial{json!(up_shape)}else{json!([width,input_channels])},json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(if factor{input_channels as f64}else{fan as f64})})),
+                (down.clone(),if is_spatial{json!(down_shape)}else{json!([channels,width])},
                     if replace{json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(width as f64)})}
                     else{json!({"kind":"constant","value":0.0})}),
             ];
@@ -274,8 +277,8 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 // initialization. The acquired feature path and its existing
                 // optimizer slots are retained in the authenticated parent.
                 if is_spatial{
-                    new_nodes.push(json!({"id":lifted,"op":"conv","inputs":[last,up],"shape":hidden,"attrs":{"stride":[1,1],"padding":[0,0]}}));
-                    new_nodes.push(json!({"id":projected,"op":"conv","inputs":[lifted,down],"shape":shape,"attrs":{"stride":[1,1],"padding":[0,0]}}));
+                    new_nodes.push(json!({"id":lifted,"op":"conv","inputs":[last,up],"shape":hidden,"attrs":{"stride":spatial_stride,"padding":point_padding}}));
+                    new_nodes.push(json!({"id":projected,"op":"conv","inputs":[lifted,down],"shape":shape,"attrs":{"stride":spatial_stride,"padding":point_padding}}));
                 }else{
                     new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[last,up],"shape":hidden,"attrs":{}}));
                     new_nodes.push(json!({"id":projected,"op":"linear","inputs":[lifted,down],"shape":shape,"attrs":{}}));
@@ -293,7 +296,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 continue;
             }
             if is_spatial{
-                new_nodes.push(json!({"id":lifted,"op":"conv","inputs":[last,up],"shape":hidden,"attrs":{"stride":[1,1],"padding":[kernel/2,kernel/2]}}));
+                new_nodes.push(json!({"id":lifted,"op":"conv","inputs":[last,up],"shape":hidden,"attrs":{"stride":spatial_stride,"padding":spatial_padding}}));
             }else{
                 new_nodes.push(json!({"id":normalized,"op":"rms_norm","inputs":[last,norm],"shape":shape,"attrs":{"epsilon":1e-6}}));
                 new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[normalized,up],"shape":hidden,"attrs":{}}));
@@ -303,7 +306,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 let logits=format!("{prefix}.gate-logits");let mask=format!("{prefix}.gate-mask");
                 let product=format!("{prefix}.gated");
                 if is_spatial{
-                    new_nodes.push(json!({"id":logits,"op":"conv","inputs":[last,gate],"shape":hidden,"attrs":{"stride":[1,1],"padding":[kernel/2,kernel/2]}}));
+                    new_nodes.push(json!({"id":logits,"op":"conv","inputs":[last,gate],"shape":hidden,"attrs":{"stride":spatial_stride,"padding":spatial_padding}}));
                 }else{
                     new_nodes.push(json!({"id":logits,"op":"linear","inputs":[normalized,gate],"shape":hidden,"attrs":{}}));
                 }
@@ -317,7 +320,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 attended
             }else{nonlinear};
             if is_spatial{
-                new_nodes.push(json!({"id":projected,"op":"conv","inputs":[transformed,down],"shape":shape,"attrs":{"stride":[1,1],"padding":[0,0]}}));
+                new_nodes.push(json!({"id":projected,"op":"conv","inputs":[transformed,down],"shape":shape,"attrs":{"stride":spatial_stride,"padding":point_padding}}));
             }else{
                 new_nodes.push(json!({"id":projected,"op":"linear","inputs":[transformed,down],"shape":shape,"attrs":{}}));
             }
@@ -396,7 +399,8 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     // This is the actual production extractor, including E02's view-batched
     // shared encoder and the protected endpoint's exact decoder. It rejects
     // unsupported cut crossings and missing mirrors before any acquisition.
-    if spatial||replaced&&matches!(arch["profile"].as_str(),Some("E01"|"E02")){super::bootstrap_lower::validate_visual_architecture(arch,b)?;}
+    if spatial{super::bootstrap_lower::validate_spatial_expansion(arch,b)?;}
+    else if replaced&&matches!(arch["profile"].as_str(),Some("E01"|"E02")){super::bootstrap_lower::validate_visual_architecture(arch,b)?;}
     Ok(result)
 }
 
@@ -428,13 +432,15 @@ pub(super) fn transition(source:&Value,request:&Value,b:&mut Budget<'_>)->Result
 }
 
 pub(super) fn adapter_roster(request:&Value)->Result<BTreeSet<String>>{
-    if request["authority"]["adapterFocus"]!="adapter-only/1"||request["authority"].get("refinementFocus").is_some(){
-        return Err("E_PERMISSION: exact dedicated adapter acquisition selection".into());
+    let mode=request["authority"]["adapterFocus"].as_str().ok_or("E_PERMISSION: isolated growth learning selection")?;
+    if !matches!(mode,"adapter-only/1"|"new-components-only/1")||request["authority"].get("refinementFocus").is_some(){
+        return Err("E_PERMISSION: exact dedicated growth acquisition selection".into());
     }
     let record=&request["proposal"]["architecture"]["source"]["nativeEvolution"];
     if record["schema"]!=RECORD||record["plan"]["components"].as_array().is_none_or(|rows|rows.is_empty()||
-        rows.iter().any(|row|row["adapter"]!=true)){
-        return Err("E_INCOMPATIBLE: adapter-only learning requires the actual neutral projection growth".into());
+        rows.iter().any(|row|row.get("representation").is_some()||mode=="adapter-only/1"&&row["adapter"]!=true))||
+        record["behaviorAtInitialization"]!="residual-identity-over-finite-operands"{
+        return Err("E_INCOMPATIBLE: isolated component learning requires neutral additive growth, not a replaced parent path".into());
     }
     let mut migration=record.clone();migration["qualityEvaluated"]=json!(false);
     check_record(&migration,request)
@@ -458,4 +464,44 @@ pub(super) fn check_record(growth:&Value,request:&Value)->Result<BTreeSet<String
     }
     if growth["newLearnedParameters"]!=total{return Err("E_INTEGRITY: expanded parameter count".into())}
     Ok(names)
+}
+
+#[cfg(test)]
+mod spatial_specialist_growth {
+    use super::*;
+    #[test]
+    fn neutral_acquisition_roster_covers_real_spatial_ranks_independently(){
+        let cancelled=AtomicBool::new(false);
+        for rank in 1..=3{
+            let mut shape=vec![1,4];shape.resize(rank+2,5);
+            let mut original_weights=vec![4,4];original_weights.resize(rank+2,1);
+            let mut up=vec![8,4];up.resize(rank+2,3);
+            let mut down=vec![4,8];down.resize(rank+2,1);
+            let predecessor=json!({"architecture":{"profile":"E07",
+                "source":{"parameterNames":{"parameter/old":"old"}},"limits":{},
+                "parameters":{"parameter/old":{"shape":original_weights,"dtype":"f32le","trainable":true}},
+                "programs":{"teaching":{"inputs":{"x":{"shape":shape,"dtype":"f32le"}},
+                    "parameters":{"parameter/old":{"shape":original_weights,"dtype":"f32le","owned_name":"old"}},
+                    "nodes":[{"id":"feature","op":"conv","inputs":["x","parameter/old"],"shape":shape,
+                        "attrs":{"stride":vec![1;rank],"padding":vec![0;rank]}}],"outputs":{"value":"feature"}}}}});
+            let plan=json!({"schema":PLAN,"components":[{"id":"specialist","graph":"teaching","edge":"feature",
+                "width":8,"depth":2,"attentionHeads":0,"causal":false,"spatialKernel":3}]});
+            let mut budget=Budget::new(Limits::default(),&cancelled);
+            let expanded=construct(&predecessor,&plan,&mut budget).unwrap();
+            let parameters=&expanded["architecture"]["parameters"];
+            assert_eq!(parameters["parameter/evolution.specialist.0.up"]["shape"],json!(up));
+            assert_eq!(parameters["parameter/evolution.specialist.1.down"]["shape"],json!(down));
+            assert_eq!(parameters["parameter/old"],predecessor["architecture"]["parameters"]["parameter/old"]);
+            let req=json!({"authority":{"adapterFocus":"new-components-only/1"},"proposal":expanded});
+            let names=adapter_roster(&req).unwrap();assert_eq!(names.len(),4);assert!(!names.contains("parameter/old"));
+            let graph=&req["proposal"]["architecture"]["programs"]["teaching"];
+            let mut shapes=std::collections::BTreeMap::<String,Vec<usize>>::new();
+            for field in ["inputs","parameters"]{for(name,row)in graph[field].as_object().unwrap(){shapes.insert(name.clone(),serde_json::from_value(row["shape"].clone()).unwrap());}}
+            for node in graph["nodes"].as_array().unwrap(){
+                let operands=node["inputs"].as_array().unwrap().iter().map(|name|shapes[name.as_str().unwrap()].as_slice()).collect::<Vec<_>>();
+                let actual=crate::owned_inference::primitive_shape_only(node["op"].as_str().unwrap(),&operands,&node["attrs"]).unwrap();
+                assert_eq!(json!(actual),node["shape"]);shapes.insert(node["id"].as_str().unwrap().into(),actual);
+            }
+        }
+    }
 }

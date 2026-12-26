@@ -307,3 +307,6 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
         "producer":op("produce/animation","native.program",controller,boundary,["context","flow","decode","export"].iter().map(|k|format!("{prefix}{k}")).collect(),"creative")
     }))
 }
+
+/// Reuse the production head recovery before a proposed spatial growth.
+pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}

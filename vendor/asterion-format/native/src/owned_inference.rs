@@ -591,14 +591,19 @@ pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn Parame
     }
     execute_resident(program,inputs,source,budget,cancelled)
 }
-pub(crate) fn flow_needs_spill(program:&Value,state:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+pub(crate) fn flow_resident_requirement(program:&Value,state:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<u64>{
     let state_peak=state.bytes()?.checked_mul(5).ok_or("E_LIMIT: flow state workspace")?;
-    if state_peak>b.max_bytes.saturating_sub(b.live_bytes)/2{return Ok(true);}
-    b.with_live_scope(|b|{b.reserve(state_peak)?;paged::needs_spill(program,b,c)})
+    let state_min=state_peak.checked_mul(2).ok_or("E_LIMIT: flow state requirement")?;
+    if state_min>b.max_bytes.saturating_sub(b.live_bytes){return Ok(state_min);}
+    let graph=paged::needed_bytes(program,b,c)?;
+    Ok(state_min.max(state_peak.checked_add(graph).ok_or("E_LIMIT: resident flow requirement")?))
+}
+pub(crate) fn flow_needs_spill(program:&Value,state:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    Ok(flow_resident_requirement(program,state,b,c)?>b.max_bytes.saturating_sub(b.live_bytes))
 }
 pub(crate) fn integrate_paged(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,&[],None,false,b,c)
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,&[],None,true,b,c)
 }
 pub(crate) fn integrate_paged_artwork(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],global:Option<(&Tensor,f32)>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{

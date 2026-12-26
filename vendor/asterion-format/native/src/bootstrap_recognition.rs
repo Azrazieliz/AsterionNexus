@@ -433,3 +433,6 @@ mod supervision_tests {
         Ok(())
     }
 }
+
+/// Reuse the production head recovery before a proposed spatial growth.
+pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}

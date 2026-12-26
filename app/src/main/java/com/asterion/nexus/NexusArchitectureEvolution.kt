@@ -14,12 +14,15 @@ internal object NexusArchitectureEvolution {
     private val p=NexusCorpusProtocol
     data class Edge(val graph:String,val id:String,val channels:Int,val positions:Long,val rank:Int,
                     val spatialHeight:Int=0,val spatialWidth:Int=0,val operator:String="",
-                    val matrix:String?=null,val inputChannels:Int=0) {
+                    val matrix:String?=null,val inputChannels:Int=0,val spatialAxes:List<Int> = emptyList()) {
+        val spatial get()=spatialAxes.isNotEmpty()
         val maximumRank get()=if(matrix==null)0 else ((channels.toLong()*inputChannels-1)/(channels.toLong()+inputChannels)).toInt()
         val label get()=graph.replace('-',' ')+" · "+channels+" features · "+
-            if(matrix!=null)"reduce $inputChannels → $channels" else if(rank==4)"$spatialWidth × $spatialHeight" else "$positions positions"
+            if(matrix!=null)"reduce $inputChannels → $channels" else if(spatial)spatialAxes.joinToString(" × ") else "$positions positions"
     }
     private fun copy(value:JSONObject)=JSONObject(NexusSymbolicRequest.value(value).toString(Charsets.UTF_8))
+
+    private fun sameShape(a:JSONArray,b:JSONArray)=a.length()==b.length()&&(0 until a.length()).all{a.getLong(it)==b.getLong(it)}
 
     fun edges(parent:JSONObject,serving:Boolean=false):List<Edge>{
         val programs=parent.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs")
@@ -50,10 +53,19 @@ internal object NexusArchitectureEvolution {
             // own. A native migration must retain every production boundary.
             if((name in setOf("request-encoder","request-decoder"))!=serving)continue
             val nodes=programs.getJSONObject(name).getJSONArray("nodes")
+            val spatialFeatures=mutableMapOf<String,JSONArray>()
             for(i in 0 until nodes.length()){
                 val node=nodes.getJSONObject(i);val shape=node.getJSONArray("shape")
-                val spatial=shape.length()==4&&parent.getString("profile") in setOf("E01","E02")&&
-                    node.optString("op") in setOf("conv","conv_transpose")
+                val inputs=node.getJSONArray("inputs")
+                val first=spatialFeatures[inputs.optString(0)]
+                val spatial=shape.length() in 3..5&&when(node.optString("op")){
+                    "conv","conv_transpose" -> true
+                    "group_norm","silu","sigmoid","tanh","relu","softplus","clamp" -> first!=null&&sameShape(first,shape)
+                    "add","sub","mul","div" -> (0 until inputs.length()).any{n->spatialFeatures[inputs.getString(n)]?.let{sameShape(it,shape)}==true}
+                    "slice","pad","bilinear" -> first!=null&&first.getInt(0)==shape.getInt(0)&&first.getInt(1)==shape.getInt(1)
+                    else -> false
+                }
+                if(spatial)spatialFeatures[node.getString("id")]=shape
                 if(!serving&&name in teaching&&shape.length() in 2..3&&node.optString("op")=="linear"){
                     val args=node.getJSONArray("inputs")
                     val key=args.optString(1)
@@ -74,14 +86,15 @@ internal object NexusArchitectureEvolution {
                 for(axis in 0 until shape.length())if(axis!=if(spatial)1 else shape.length()-1)
                     positions=Math.multiplyExact(positions,shape.getLong(axis))
                 if(channels>0&&positions>0)result.add(Edge(name,node.getString("id"),channels,positions,shape.length(),
-                    if(spatial)shape.getInt(2)else 0,if(spatial)shape.getInt(3)else 0,node.getString("op")))
+                    if(spatial)shape.getInt(2)else 0,if(spatial)shape.getInt(shape.length()-1)else 0,node.getString("op"),
+                    spatialAxes=if(spatial)(2 until shape.length()).map{shape.getInt(it)}else emptyList()))
             }
         }
         return result+factors.sortedByDescending{it.channels.toLong()*it.inputChannels}
     }
 
     fun mirrorEdges(parent:JSONObject,edge:Edge):List<Edge> = (edges(parent)+edges(parent,true))
-        .filter{edge.matrix==null&&it.matrix==null&&it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
+        .filter{edge.matrix==null&&it.matrix==null&&it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank&&it.spatial==edge.spatial}
 
     fun select(c:Context,profile:String,origin:NexusCreatorTraining.ArchitectureSource,edge:Edge,width:Int,depth:Int,heads:Int,
                mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false,matchResponse:Boolean=false,gated:Boolean=false,
@@ -92,7 +105,7 @@ internal object NexusArchitectureEvolution {
         require(mirrors.all{it in mirrorEdges(parent,edge)}&&
             mirrors.map{it.graph}.distinct().size==mirrors.size)
         val component=JSONObject().put("id",UUID.randomUUID().toString()).put("graph",edge.graph).put("edge",edge.id)
-            .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",edge.rank!=4)
+            .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",!edge.spatial)
         if(lowRankAdapter){
             require(edge.matrix==null&&!gated&&!replace&&!matchResponse&&depth==1&&heads==0)
             component.put("adapter",true)
@@ -109,10 +122,10 @@ internal object NexusArchitectureEvolution {
             component.put("matchResponse",edge.operator)
         }
         if(replace){
-            require((mirrors+edge).all{it.rank in 2..3&&it.operator in setOf("silu","relu","softplus","sigmoid","tanh")})
+            require((mirrors+edge).all{!it.spatial&&it.rank in 2..3&&it.operator in setOf("silu","relu","softplus","sigmoid","tanh")})
             component.put("representation","replace-activation/1")
         }
-        if(edge.rank==4){require(heads==0&&spatialKernel>0&&spatialKernel%2==1);component.put("spatialKernel",if(lowRankAdapter)1 else spatialKernel)}
+        if(edge.spatial){require(heads==0&&spatialKernel>0&&spatialKernel%2==1);component.put("spatialKernel",if(lowRankAdapter)1 else spatialKernel)}
         if(mirrors.isNotEmpty())component.put("mirrors",JSONArray().apply{
             for(mirror in mirrors)put(JSONObject().put("graph",mirror.graph).put("edge",mirror.id))
         })
@@ -178,12 +191,17 @@ internal object NexusArchitectureEvolution {
         architecture.put("source",current)
         reviewed.getJSONObject("proposal").put("architecture",architecture)
         val authority=reviewed.getJSONObject("authority")
-        if(signed!=null&&signed.getJSONObject("authority").optString("adapterFocus")=="adapter-only/1")
-            authority.put("adapterFocus","adapter-only/1")
+        val retainedFocus=signed?.getJSONObject("authority")?.optString("adapterFocus")
+        if(retainedFocus in setOf("adapter-only/1","new-components-only/1"))
+            authority.put("adapterFocus",retainedFocus)
         else if(selected!=null){
             val components=selected.getJSONObject("plan").getJSONArray("components")
-            if((0 until components.length()).all{components.getJSONObject(it).optBoolean("adapter")})
-                authority.put("adapterFocus","adapter-only/1")
+            val rows=(0 until components.length()).map{components.getJSONObject(it)}
+            // Every neutral residual branch can learn independently, not
+            // only small low-rank adapters. Keep the acquired foundation's
+            // signed tensors and optimizer history unchanged during growth.
+            if(rows.all{it.optBoolean("adapter")})authority.put("adapterFocus","adapter-only/1")
+            else if(rows.all{!it.has("representation")})authority.put("adapterFocus","new-components-only/1")
         }
         if(signed==null)NexusLearningDiagnosis.requirePrepared(c,profile,reviewed,prior)
     }

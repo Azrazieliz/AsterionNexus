@@ -40,7 +40,7 @@ internal object NexusGenesisWriting {
             (if(auth.has(NexusTrainingAcceleration.FIELD))setOf(NexusTrainingAcceleration.FIELD)else emptySet())+
             (if(auth.has("adapterFocus"))setOf("adapterFocus")else emptySet())+
             (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet()))
-        if(auth.has("adapterFocus"))require(auth.getString("adapterFocus")=="adapter-only/1"&&!auth.has("refinementFocus"))
+        if(auth.has("adapterFocus"))require(auth.getString("adapterFocus") in setOf("adapter-only/1","new-components-only/1")&&!auth.has("refinementFocus"))
         if(auth.has("refinementFocus"))require(auth.getString("refinementFocus") in focuses)
         require(auth.get("partition")=="construction"&&auth.get("learningAllowed")==true&&auth.get("sealedTruth")==false)
         if(stored)NexusCreatorSpans.maximum(request)else NexusCreatorSpans.approvedMaximum(request)

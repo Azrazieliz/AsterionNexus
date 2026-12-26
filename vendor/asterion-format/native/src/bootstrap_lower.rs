@@ -189,6 +189,26 @@ pub(super) fn validate_visual_architecture(arch:&Value,b:&mut Budget<'_>)->Resul
 }
 
 // Called only after independently authenticated Creator gate validation.
+/// Spatial branches are available to every profile with a genuine
+/// convolution feature. The profile's actual production extractor must
+/// admit the transformed graph before training, rather than assuming a
+/// compatible-looking training tensor implies a usable executable.
+pub(super) fn validate_spatial_expansion(arch:&Value,b:&mut Budget<'_>)->Result<()>{
+    match arch["profile"].as_str(){
+        Some("E01"|"E02")=>validate_visual_architecture(arch,b),
+        Some("E03")=>geometry::validate_growth(arch,b),
+        Some("E04")=>animation::validate_growth(arch,b),
+        Some("E05")=>sound::validate_growth(arch,b),
+        Some("E06")=>voice::validate_growth(arch,b),
+        // Writing exports its actual acquired graph bodies without a
+        // visual head cut; ordinary graph admission checks operators.
+        Some("E07")=>Ok(()),
+        Some("E08")=>recognition::validate_growth(arch,b),
+        Some("E09")=>creator::validate_growth(arch,b),
+        _=>Err("E_MODEL: executable spatial profile".into()),
+    }
+}
+
 pub(super) fn compile_creator(
     target: Acquired<'_>,
     resolver: Acquired<'_>,

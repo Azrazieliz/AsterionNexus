@@ -419,7 +419,7 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         }
         if group.is_empty(){return Err("E_MODEL: independently trainable adapter has no teaching stage".into())}
         checked.recipe["exclusiveParameters"]=json!(selected);
-        checked.recipe["refinementFocus"]=json!("adapter-only/1");
+        checked.recipe["refinementFocus"]=request["authority"]["adapterFocus"].clone();
         checked.recipe["refinementGroup"]=json!(group);
     }
     Ok(checked)
@@ -809,7 +809,7 @@ fn advance_with_recovery(
         if request["authority"].get("adapterFocus").is_some(){
             let adapters=architecture_growth::adapter_roster(&request)?;
             if changed.iter().any(|name|!adapters.contains(name))||output["complete"]==true&&changed.is_empty(){
-                return Err("E_EVIDENCE: selected low-rank adapter did not produce an isolated learned change".into());
+                return Err("E_EVIDENCE: selected new component did not produce an isolated learned change".into());
             }
         }
         output["refinementMovedParameters"]=json!(changed);

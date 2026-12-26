@@ -37,7 +37,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         try{
             val source=withContext(Dispatchers.IO){NexusCreatorTraining.architectureSelectionSource(c,profile)}
             parent=source;edges=NexusArchitectureEvolution.edges(source.request)
-            edge=edges.firstOrNull();edge?.let{width=(if(it.matrix!=null)it.maximumRank else it.channels).toString();spatialKernel=if(it.rank==4&&minOf(it.spatialWidth,it.spatialHeight)==1)"1" else "3"}
+            edge=edges.firstOrNull();edge?.let{width=(if(it.matrix!=null)it.maximumRank else it.channels).toString();spatialKernel=if(it.spatial&&it.spatialAxes.minOrNull()==1)"1" else "3"}
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){parent=null}
     }
@@ -47,21 +47,21 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     }
     TextButton(onClick={expanded=!expanded}){Text(if(selected==null)"Change learned architecture" else "Successor selected")}
     if(!expanded)return
-    Text("Choose a learned branch, replace an activation or reduce a private matrix. The selected width, depth and attention must fit the native resource grant. A learned successor requires independent qualification before activation.")
+    Text("Choose a learned branch, replace an activation or reduce a private matrix. Neutral branches learn without changing their existing foundation. Width, depth and attention follow actual resources. A learned successor requires independent qualification before activation.")
     selected?.let{Text("${it.getLong("parametersAdded")} new parameters · ${it.getString("description")}")}
     Box{
         TextButton(onClick={menu=true},enabled=!busy){Text(edge?.label?:"No eligible learned feature edge")}
         DropdownMenu(expanded=menu,onDismissRequest={menu=false},modifier=Modifier.heightIn(max=300.dp)){
             for(item in edges)DropdownMenuItem(text={Text(item.label+" · "+item.id)},onClick={
                 edge=item;adapter=false;replace=false;matchResponse=false;gated=false;depth="1";width=(if(item.matrix!=null)item.maximumRank else item.channels).toString();heads="0";mirrors=emptyList();menu=false
-                spatialKernel=if(item.rank==4&&minOf(item.spatialWidth,item.spatialHeight)==1)"1" else "3"
+                spatialKernel=if(item.spatial&&item.spatialAxes.minOrNull()==1)"1" else "3"
             })
         }
     }
     val factor=edge?.matrix!=null
     OutlinedTextField(width,{width=it},label={Text(if(factor)"Factor rank" else "Branch width")},singleLine=true,enabled=!busy)
     if(!factor)OutlinedTextField(depth,{depth=it},label={Text("Layers")},singleLine=true,enabled=!busy)
-    if(edge?.rank==4)OutlinedTextField(spatialKernel,{spatialKernel=it},label={Text("Spatial kernel · positive odd size")},singleLine=true,enabled=!busy)
+    if(edge?.spatial==true)OutlinedTextField(spatialKernel,{spatialKernel=it},label={Text("Spatial kernel · positive odd size")},singleLine=true,enabled=!busy)
     else if(!factor)OutlinedTextField(heads,{heads=it},label={Text("Attention heads · 0 disables attention")},singleLine=true,enabled=!busy)
     val current=edge
     if(current!=null){
@@ -82,7 +82,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
             }
         }
         val nonlinear=setOf("silu","relu","softplus","sigmoid","tanh")
-        if(current.operator in nonlinear){
+        if(!current.spatial&&current.operator in nonlinear){
             Row{
                 Checkbox(replace,{replace=it;matchResponse=false;mirrors=emptyList()},enabled=!busy&&!adapter)
                 Text("Replace the "+current.operator+" representation")

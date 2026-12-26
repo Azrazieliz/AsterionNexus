@@ -31,8 +31,9 @@ fn topology(program:&Value)->Result<(&[Value],&Rows,&Rows,&Rows)>{
 /// Conservative last-use simulation, including a complete active operator's
 /// arrays and the independent reference workspace. It does not sum every
 /// parameter in a sequential graph as if all were simultaneously resident.
-pub(super) fn needs_spill(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+pub(super) fn needed_bytes(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<u64>{
     let(nodes,inputs,parameters,outputs)=topology(program)?;
+    let base=b.live_bytes;
     b.with_live_scope(|b|{
         let mut ready=ReadyGraph::new(nodes,inputs,parameters,b,c)?;
         let mut refs=references(nodes,outputs)?;let mut live=BTreeMap::<String,u64>::new();let mut total=0u64;let mut peak=0u64;
@@ -58,8 +59,11 @@ pub(super) fn needs_spill(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<bo
             ready.complete(idx)?;
         }
         ready.finish()?;
-        Ok(peak.checked_add(4<<20).is_none_or(|n|n>b.max_bytes.saturating_sub(b.live_bytes)))
+        peak.checked_add(4<<20).and_then(|n|n.checked_add(b.live_bytes-base)).ok_or_else(||"E_LIMIT: inference resident requirement".into())
     })
+}
+pub(super) fn needs_spill(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    Ok(needed_bytes(program,b,c)?>b.max_bytes.saturating_sub(b.live_bytes))
 }
 fn ensure(store:&dyn CheckpointStorage,name:&str,records:&mut Records,parameters:&Rows,source:&dyn ParameterSource,cached:&Records,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if records.contains_key(name){return Ok(());}
@@ -217,32 +221,46 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
             let saved=b.with_live_scope(|b|store.save_f32(view,b,c))?;
             b.reserve(metadata(&saved,b)?)?;Some((saved,weight))
         }else{None};
-        // The acquired field weights are immutable across Heun steps and
-        // context pages. If the real remaining private disk/index allowance
-        // can hold them, import each exact hashed descriptor once. A large
-        // model that cannot fit still follows the prior streaming path.
+        // A large specialist can exceed local scratch capacity without
+        // forfeiting all reuse. Reserve a deterministic subset of its
+        // actually used immutable descriptors under the real disk, write,
+        // metadata and entry grants; stream every other weight at use.
+        // Prefer the largest avoided transfers that fit. No signed topology
+        // or numeric representation changes when a parameter is not cached.
         let mut cached=Records::new();
         if cache_parameters{
-            let (_,_,parameters,_)=topology(program)?;
+            let (nodes,_,parameters,outputs)=topology(program)?;
             let (disk,index,entries)=store.inference_cache_budget();
-            let(mut total,mut spans,mut metadata_bytes)=(0u64,0u64,0u64);
-            for (name,row) in parameters{
-                b.charge(1,c)?;let n=bytes(&integers(&row["shape"])?,4)?;
-                if row["bytes"].as_u64()!=Some(n){return Err("E_INTEGRITY: Artwork disk parameter extent".into());}
-                let pages=n.div_ceil(1<<20);
-                total=total.checked_add(n).ok_or("E_LIMIT: Artwork private parameter cache")?;
-                spans=spans.checked_add(pages).ok_or("E_LIMIT: Artwork private parameter cache index")?;
-                metadata_bytes=metadata_bytes.checked_add(pages.checked_mul(4096).ok_or("E_LIMIT: Artwork cache metadata")?)
-                    .and_then(|v|v.checked_add(name.len()as u64+2048)).ok_or("E_LIMIT: Artwork cache metadata")?;
-            }
-            if total>0&&total<=disk&&spans<=entries&&metadata_bytes<=index&&metadata_bytes<=b.max_bytes.saturating_sub(b.live_bytes)/8{
-                for(name,row)in parameters{
-                    let record=b.with_live_scope(|b|store.import_parameter(source,name,row,b,c))?;
-                    if record["sha256"]!=row["sha256"]||record["bytes"]!=row["bytes"]||record["shape"]!=row["shape"]{
-                        return Err("E_INTEGRITY: Artwork private cache source descriptor".into());
+            if disk>0&&index>0&&entries>0{
+                let planning=((parameters.len()+nodes.len()+outputs.len())as u64).checked_mul(192).ok_or("E_LIMIT: field cache planning metadata")?;
+                if planning<=b.max_bytes.saturating_sub(b.live_bytes)/8{
+                    b.reserve(planning)?;
+                    let refs=references(nodes,outputs)?;
+                    let mut candidates=Vec::new();candidates.try_reserve_exact(parameters.len())?;
+                    let memory_limit=index.min(b.max_bytes.saturating_sub(b.live_bytes)/8);
+                    for (name,row) in parameters{
+                        b.charge(1,c)?;let n=bytes(&integers(&row["shape"])?,4)?;
+                        if row["bytes"].as_u64()!=Some(n){return Err("E_INTEGRITY: field disk parameter extent".into());}
+                        if !refs.contains_key(name){continue;}
+                        let pages=n.div_ceil(1<<20);
+                        let metadata_bytes=pages.checked_mul(4096).and_then(|v|v.checked_add(name.len()as u64+2048)).ok_or("E_LIMIT: field cache metadata")?;
+                        if n<=disk&&pages<=entries&&metadata_bytes<=memory_limit{candidates.push((n,pages,metadata_bytes,name,row));}
                     }
-                    put(&mut cached,name.clone(),record,b)?;
-                    b.acceleration.record_paged("immutable-parameter","artwork-cache-import");
+                    candidates.sort_unstable_by(|a,z|z.0.cmp(&a.0).then_with(||a.3.cmp(z.3)));
+                    let(mut total,mut spans,mut metadata_bytes)=(0u64,0u64,0u64);
+                    for (n,pages,meta,name,row) in candidates{
+                        b.charge(1,c)?;
+                        let (Some(next),Some(next_spans),Some(next_meta))=(total.checked_add(n),spans.checked_add(pages),metadata_bytes.checked_add(meta))else{continue};
+                        if next>disk||next_spans>entries||next_meta>memory_limit{continue;}
+                        let record=b.with_live_scope(|b|store.import_parameter(source,name,row,b,c))?;
+                        if record["sha256"]!=row["sha256"]||record["bytes"]!=row["bytes"]||record["shape"]!=row["shape"]{
+                            return Err("E_INTEGRITY: field private cache source descriptor".into());
+                        }
+                        put(&mut cached,name.clone(),record,b)?;
+                        (total,spans,metadata_bytes)=(next,next_spans,next_meta);
+                        b.acceleration.record_paged("immutable-parameter","artwork-cache-import");
+                    }
+                    b.release(planning);
                 }
             }
         }

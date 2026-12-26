@@ -448,3 +448,6 @@ pub(super) fn compile_direct<'a>(target:Acquired<'a>,namespace:&str,epoch:u64,ma
     let catalog=window(&mut em,arch,namespace,refs,&mut templates,b)?;
     finish::direct_voice(em,epoch,&catalog,&token_pin,studies,roots,&assets["initialVoice"]["declaredBoundaries"],b,c)
 }
+
+/// Reuse the production head recovery before a proposed spatial growth.
+pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}

@@ -115,22 +115,23 @@ impl NativeParameters<'_>{
     fn clear_flow_cache(&self,b:&mut owned_inference::Budget){
         self.flow_cache.borrow_mut().clear();self.cache_used.set(0);b.release(self.cache_capacity.replace(0));
     }
-    fn enable_artwork_flow_cache(&self,field:&Value,state:&Tensor,argument_bytes:u64,b:&mut owned_inference::Budget,c:&AtomicBool)->Result<()> {
-        let descriptors=field["parameters"].as_object().ok_or("E_MODEL: Artwork flow parameter inventory")?;
+    fn enable_flow_cache(&self,field:&Value,state:&Tensor,argument_bytes:u64,b:&mut owned_inference::Budget,c:&AtomicBool)->Result<()> {
+        let descriptors=field["parameters"].as_object().ok_or("E_MODEL: native flow parameter inventory")?;
         let mut capacity=0u64;
         for (name,row) in descriptors{b.charge(1,c)?;
             let shape=shape(&row["shape"])?;let bytes=u64::try_from(owned_inference::extent(&shape)?)?.checked_mul(4).ok_or("E_LIMIT: cached Artwork parameter extent")?;
-            if row["bytes"].as_u64()!=Some(bytes){return Err("E_INTEGRITY: Artwork parameter descriptor bytes".into());}
+            if row["bytes"].as_u64()!=Some(bytes){return Err("E_INTEGRITY: native flow parameter descriptor bytes".into());}
             capacity=capacity.checked_add(bytes).and_then(|n|n.checked_add(name.len()as u64+512)).ok_or("E_LIMIT: Artwork parameter residency")?;
         }
-        if capacity==0||capacity>b.max_bytes.saturating_sub(b.live_bytes){return Ok(());}
-        // Prefer normal paged execution when the complete acquired model will
-        // not fit together with the actual step's operands. The trial leaves
-        // decoder workspace and never changes the signed topology or weights.
-        let trial=b.with_live_scope(|b|{b.reserve(capacity.checked_add(argument_bytes).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Artwork cache workspace")?)?;
-            owned_inference::flow_needs_spill(field,state,b,c)});
-        match trial{Ok(false)=>{b.reserve(capacity)?;self.cache_capacity.set(capacity);},Ok(true)=>{},
-            Err(e) if e.to_string().contains("E_BUDGET")||e.to_string().contains("E_RESOURCE_EXHAUSTED")=>{},Err(e)=>return Err(e)}
+        if capacity==0{return Ok(());}
+        // A single liveness traversal measures the actual graph workspace.
+        // Reserve only the remaining memory for persistent hot weights,
+        // whether it admits the whole bank or just a useful subset.
+        let requirement=owned_inference::flow_resident_requirement(field,state,b,c)?;
+        let room=b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(requirement)
+            .saturating_sub(argument_bytes).saturating_sub(1<<20);
+        let candidate=capacity.min(room);
+        if candidate>0{b.reserve(candidate)?;self.cache_capacity.set(candidate);}
         Ok(())
     }
 }
@@ -633,9 +634,6 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 if q["inputs"]["controls"].get("artworkGlobalWeight").is_some(){return Err("E_TYPE: Artwork global weight has no actual view".into());}
                 None
             };
-            if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
-                parameters.enable_artwork_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;
-            }
             // Exact velocity observation for one global Artwork lattice
             // stage. The caller integrates all intersecting signed field
             // windows together; this is not a completed local flow result.
@@ -645,6 +643,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             if animation_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(4))||inputs.contains_key("source")||global_source.is_some()){
                 return Err("E_SCOPE: Animation detail velocity requires the signed unconditional temporal field".into());}
             let velocity_probe=artwork_probe||animation_probe;
+            if !velocity_probe{parameters.enable_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;}
             if artwork_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1))||
                 inputs.contains_key("source")||global_source.is_some()){
                 return Err("E_SCOPE: shared foundation velocity requires the signed unconditional Artwork field".into());
