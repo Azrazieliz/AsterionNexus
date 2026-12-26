@@ -29,25 +29,86 @@ import kotlinx.coroutines.launch
  * No signing, research, training or generation operation is exposed here. */
 class NexusKnowledgeQuestionsActivity:ComponentActivity(){
     companion object{
+        private const val CURRENT_K07="nexus.current-k07-browser"
         internal fun intent(c:Context,pin:NexusPrivateReviewSource.Binding)=Intent(c,NexusKnowledgeQuestionsActivity::class.java)
             .setData(NexusPrivateReviewSource.uri(c,pin))
-
+        internal fun catalogHome(c:Context)=Intent(c,NexusKnowledgeQuestionsActivity::class.java).putExtra(CURRENT_K07,true)
     }
     private var running:CancellationSignal?=null
     private data class Turn(val text:String,val answer:NexusKnowledgeQuestions.Answer?=null,val error:String="")
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        if(intent.getBooleanExtra(CURRENT_K07,false)&&intent.data==null){
+            setContent{NexusSkin{Catalogs()}};return
+        }
         val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}.getOrNull()
             ?.takeIf{it.kind in setOf("knowledge","first")&&it.profile.matches(Regex("K0[1-7]"))}
             ?:run{finish();return}
         setContent{NexusSkin{Questions(pin)}}
     }
     override fun onDestroy(){running?.cancel();super.onDestroy()}
+    @Composable private fun Catalogs(){
+        var rows by remember{mutableStateOf<List<org.json.JSONObject>>(emptyList())}
+        var selected by remember{mutableStateOf<NexusPrivateReviewSource.Binding?>(null)}
+        var busy by remember{mutableStateOf(true)}
+        var error by remember{mutableStateOf("")}
+        var refresh by remember{mutableIntStateOf(0)}
+        LaunchedEffect(refresh){
+            val signal=CancellationSignal();running=signal;busy=true;error=""
+            try{
+                rows=runInterruptible(Dispatchers.IO){NexusK07Transfer.catalogs(applicationContext,signal)}
+                selected=NexusKnowledgeQuestions.preferredCatalog(rows)?.let(NexusFirstFiles::binding)
+            }catch(cancel:CancellationException){signal.cancel();throw cancel}
+            catch(e:Exception){error=e.message?:"The retained Identification index could not be opened."}
+            finally{if(running===signal)running=null;busy=false}
+        }
+        selected?.let{Questions(it);return}
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={running?.cancel();finish()}){Text("Back")}
+            Text("Identification index",style=MaterialTheme.typography.headlineSmall)
+            Text("Browse the retained signed characters, series and tags. Reading never changes the index.")
+            when{
+                busy->LinearProgressIndicator(Modifier.fillMaxWidth())
+                error.isNotBlank()->{Text(error,color=MaterialTheme.colorScheme.error);TextButton(onClick={refresh++}){Text("Retry")}}
+                rows.isEmpty()->Text("No saved Identification index is available.")
+                else->for(row in rows)TextButton(onClick={selected=NexusFirstFiles.binding(row)}){
+                    Text((if(row.optBoolean("workingK07"))"Active index" else "Saved read-only reference")+
+                        " · "+row.getString("revision").take(12))
+                }
+            }
+            if(!busy)TextButton(onClick={startActivity(Intent(this@NexusKnowledgeQuestionsActivity,NexusNativeMigrationActivity::class.java))}){
+                Text("Identification setup and tag maintenance")
+            }
+        }
+    }
     @Composable private fun Questions(pin:NexusPrivateReviewSource.Binding){
         var input by rememberSaveable{mutableStateOf("")}
         val turns=remember{mutableStateListOf<Turn>()}
         var busy by remember{mutableStateOf(false)}
+        var linkMessage by remember{mutableStateOf("")}
+        var openingLink by remember{mutableStateOf(false)}
         val scope=rememberCoroutineScope()
+        fun openCharacter(character:NexusKnowledgeQuestions.CatalogCharacter){
+            val link=character.link
+            if(link==null){
+                val series=character.series?:return
+                startActivity(NexusKnowledgeCreationActivity.catalogCharacter(this@NexusKnowledgeQuestionsActivity,
+                    character.name,series,character.id))
+                return
+            }
+            if(openingLink)return
+            openingLink=true;linkMessage=""
+            val signal=CancellationSignal()
+            scope.launch{
+                try{
+                    val row=runInterruptible(Dispatchers.IO){NexusKnowledgeFiles.resolveAssociatedCharacter(applicationContext,link,signal)}
+                    if(row==null)linkMessage="This exact linked Character revision is not retained."
+                    else startActivity(NexusKnowledgeFiles.opening(this@NexusKnowledgeQuestionsActivity,row))
+                }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                catch(_:Exception){linkMessage="The exact associated Character could not be opened."}
+                finally{openingLink=false}
+            }
+        }
         val list=rememberLazyListState()
         fun ask(){
             val question=input.trim()
@@ -110,6 +171,11 @@ class NexusKnowledgeQuestionsActivity:ComponentActivity(){
                                     if(source)SelectionContainer{Text(fact.source+"\n"+fact.path,style=MaterialTheme.typography.bodySmall)}
                                 }
                             }
+                            for(character in answer.characters)TextButton(enabled=!openingLink,onClick={openCharacter(character)}){
+                                Text(if(character.link!=null)"Open "+character.name+" · Character Knowledge"
+                                    else "Create "+character.name+" · "+character.series.orEmpty())
+                            }
+                            if(linkMessage.isNotBlank())Text(linkMessage,color=MaterialTheme.colorScheme.error)
                             if(answer.matched>answer.facts.size)Text("Showing "+answer.facts.size+" most relevant of "+answer.matched+" matching fields.",style=MaterialTheme.typography.bodySmall)
                             if(!answer.complete)Text("The search was incomplete within the native read budget. A narrower question may help.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                         }else if(turn.error.isNotBlank())Text(turn.error,color=MaterialTheme.colorScheme.error)

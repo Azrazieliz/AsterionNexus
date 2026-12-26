@@ -57,8 +57,15 @@ private fun JSONObject.dependencies():List<Link>{
         opening=true;feedback=""
         scope.launch {
             try{
-                val ref=runInterruptible(Dispatchers.IO){link.resolve(app)}
-                host.startActivity(NexusExecutableResultsActivity.focus(host,ref))
+                val intent=runInterruptible(Dispatchers.IO){
+                    if(link.profile=="K07"){
+                        val row=NexusK07Transfer.resolve(app,link.namespace,link.sha)
+                        val pin=NexusFirstFiles.binding(row)
+                        require(pin.namespace==link.namespace&&pin.profile=="K07"&&pin.sha==link.sha&&pin.revision==link.revision)
+                        NexusKnowledgeQuestionsActivity.intent(host,pin)
+                    }else NexusExecutableResultsActivity.focus(host,link.resolve(app))
+                }
+                host.startActivity(intent)
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){feedback="The pinned revision is not available. The current edition was not substituted."}
             finally{opening=false}
@@ -95,8 +102,7 @@ private fun JSONObject.dependencies():List<Link>{
             if(pin==null){Text("Reference unavailable",color=NexusVisual.error);continue}
             val link=Link(pin.optString("namespace"),pin.optString("profile"),pin.optString("sha256"),pin.optString("revision"))
             val label=link.profile+" · "+(NexusInitialBaselines.profiles[link.profile]?:"Reference")+" · "+link.revision.take(12)
-            if(link.profile=="K07")Text(label+" · machine interface",style=MaterialTheme.typography.bodySmall)
-            else TextButton(enabled=enabled&&!opening,onClick={open(link)}){Text("Inspect "+label)}
+            TextButton(enabled=enabled&&!opening,onClick={open(link)}){Text("Inspect "+label)}
         }
         if(count>6)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             TextButton(enabled=first>0,onClick={first=(first-6).coerceAtLeast(0)}){Text("Previous")}

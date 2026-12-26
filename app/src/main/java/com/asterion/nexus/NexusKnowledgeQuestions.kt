@@ -8,8 +8,11 @@ import org.json.JSONArray
 import java.util.Locale
 
 internal object NexusKnowledgeQuestions {
+    data class CharacterLink(val namespace:String,val revision:String,val manifest:String)
+    data class CatalogCharacter(val id:String,val name:String,val series:String?,val link:CharacterLink?)
     data class Answer(val heading:String,val facts:List<NexusKnowledgeQuestionSearch.Fact>,
-                      val complete:Boolean,val note:String="",val matched:Int=facts.size)
+                      val complete:Boolean,val note:String="",val matched:Int=facts.size,
+                      val characters:List<CatalogCharacter> = emptyList())
     private val p=NexusCorpusProtocol
     private val profiles=(1..7).map{"K0$it"}.toSet()
     private fun query(pin:NexusPrivateReviewSource.Binding,operation:String)=JSONObject().put("method","nativeQuery")
@@ -149,6 +152,26 @@ internal object NexusKnowledgeQuestions {
             if(matches.isEmpty())"Try a more specific term or the name of a field in this Knowledge file."
             else "These are retrieved passages, not generated conclusions.",index.matched)
     }
+    internal fun preferredCatalog(rows:List<JSONObject>):JSONObject?{
+        val active=rows.filter{it.optBoolean("workingK07")}
+        return if(active.isNotEmpty())active.singleOrNull() else rows.singleOrNull()
+    }
+    /** Only the actual signed association can open an existing K01. No
+     * similarly named file or newer revision may be substituted. */
+    internal fun characterLink(row:JSONObject):CharacterLink?{
+        if(row.optString("canonicalNamespace")!="CH"||row.optString("associationStatus")!="associated"||row.optString("lifecycle")=="retired")return null
+        val source=row.optJSONObject("character")?:return null
+        val namespace=source.optString("namespace");val revision=source.optString("revision");val manifest=source.optString("manifestChunk")
+        return if(p.uuid.matches(namespace)&&p.sha.matches(revision)&&p.sha.matches(manifest))
+            CharacterLink(namespace,revision,manifest) else null
+    }
+    internal fun seriesIds(row:JSONObject):List<String>{
+        val relationships=row.optJSONArray("relationships")?:JSONArray()
+        return (listOf(row.optString("scope"),row.optString("series_code"),row.optString("series"))+
+            (0 until relationships.length()).mapNotNull{relationships.optJSONObject(it)?.optJSONObject("target")
+                ?.takeIf{it.optString("canonicalNamespace")=="SE"}?.optString("canonicalId")})
+            .filter{it.matches(Regex("SE[0-9]+"))}.distinct()
+    }
     private fun catalog(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{
         fun call(mode:String,configure:(JSONObject)->Unit={}):JSONObject{
             s.throwIfCanceled()
@@ -254,7 +277,27 @@ internal object NexusKnowledgeQuestions {
             local.record(JSONObject().put("id",source).put("type",label).put("payload",row),"catalog")
             facts.addAll(local.facts().filter{it.path!="/payload/canonicalId"&&it.path!="/payload/canonicalName"})
         }
+        val characters=mutableListOf<CatalogCharacter>()
+        if(!countQuestion)for(row in found.values){
+            if(row.optString("canonicalNamespace")!="CH"||row.optString("lifecycle")=="retired")continue
+            val id=row.optString("canonicalId");val name=row.optString("canonicalName",row.optString("name"))
+            if(!id.matches(Regex("CH[0-9]+"))||name.isBlank())continue
+            val link=characterLink(row)
+            if(link!=null){characters+=CatalogCharacter(id,name,null,link);continue}
+            // A K07 entry can precede its K01. Resolve the actual signed
+            // series identity so the ordinary Creator can revalidate it.
+            if(row.optString("associationStatus") !in setOf("unassociated","unknown"))continue
+            for(code in seriesIds(row)){
+                val work=try{call("get"){q->q.put("canonicalNamespace","SE").put("canonicalId",code)}}
+                    catch(e:Exception){s.throwIfCanceled();complete=false;continue}
+                val options=work.getJSONArray("entries")
+                val matches=(0 until options.length()).map(options::getJSONObject).filter{it.optString("canonicalId")==code}
+                val series=matches.singleOrNull()?.let{it.optString("canonicalName",it.optString("name"))}?.takeIf{it.isNotBlank()}
+                if(series!=null)characters+=CatalogCharacter(id,name,series,null)
+            }
+        }
         return Answer(if(countQuestion)"Count unavailable · related catalog evidence" else if(found.size>1)"Matching catalog entries" else "Catalog entry",
-            facts,complete,if(countQuestion)countNote else "Entries and associations come from the selected signed K07 revision.")
+            facts,complete,if(countQuestion)countNote else "Entries and associations come from the selected signed K07 revision.",
+            characters=characters.distinct())
     }
 }

@@ -26,6 +26,10 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         private const val STUDIES="nexus.explicit-creator-studies"
         private const val DEVELOP="nexus.independent-knowledge-study"
         private const val ORDINARY_REFERENCE="nexus.ordinary-reference-study"
+        private const val CATALOG_CHARACTER="nexus.catalog-character"
+        internal fun catalogCharacter(c:Context,name:String,series:String,canonicalId:String)=
+            Intent(c,NexusKnowledgeCreationActivity::class.java).putExtra(CATALOG_CHARACTER,canonicalId)
+                .putExtra("characterName",name).putExtra("characterSeries",series)
         internal fun references(c:Context,type:String,project:String)=intent(c,type)
             .putExtra(ORDINARY_REFERENCE,true).putExtra(STUDIES,true).putExtra("project",project)
         internal fun develop(c:Context,row:org.json.JSONObject):Intent{
@@ -52,6 +56,15 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val requested=intent.getStringExtra(TYPE)
+        if(intent.hasExtra(CATALOG_CHARACTER)){
+            val id=intent.getStringExtra(CATALOG_CHARACTER).orEmpty()
+            val name=intent.getStringExtra("characterName").orEmpty()
+            val series=intent.getStringExtra("characterSeries").orEmpty()
+            if(!id.matches(Regex("CH[0-9]+"))||name.isBlank()||series.isBlank()||intent.data!=null){finish();return}
+            setContent{NexusSkin{NexusDirectCharacterScreen(this@NexusKnowledgeCreationActivity,null,
+                intent.getStringExtra("project").orEmpty(),name,series,id){finish()}}}
+            return
+        }
         if (intent.hasExtra(REVIEW)) {
             val pin = runCatching { NexusPrivateReviewSource.parse(this, checkNotNull(intent.data)) }.getOrNull()
             val manifest = intent.getStringExtra(REVIEW)

@@ -103,6 +103,27 @@ internal object NexusKnowledgeFiles {
         return selected(c,directory)?.getString("sha256")!=sha
     }
 
+    /** Resolve just one signed K07 association against K01 history. A newer
+     * head or a same-named Character cannot silently replace the revision. */
+    internal fun resolveAssociatedCharacter(c:Context,link:NexusKnowledgeQuestions.CharacterLink,
+                                            signal:CancellationSignal):JSONObject?{
+        require(p.uuid.matches(link.namespace)&&p.sha.matches(link.revision)&&p.sha.matches(link.manifest))
+        val directory=File(root(c),p.digest(link.namespace))
+        if(!directory.isDirectory||directory.canonicalFile!=directory)return null
+        fun matches(row:JSONObject)=row.optString("namespace")==link.namespace&&row.optString("profile")=="K01"&&
+            row.optString("revision")==link.revision&&row.optString("manifestChunk")==link.manifest
+        val selected=selected(c,directory)
+        if(selected!=null&&matches(selected)){file(c,binding(selected));return selected}
+        for(entry in directory.listFiles().orEmpty()){
+            signal.throwIfCanceled()
+            if(!entry.isFile||entry.canonicalFile!=entry||!entry.name.endsWith(".json")||
+                !p.sha.matches(entry.name.removeSuffix(".json")))continue
+            val row=read(entry)
+            if(matches(row)){val exact=metadata(c,binding(row));file(c,binding(exact));return exact}
+        }
+        return null
+    }
+
     /** Only explicit choices in the study form must still be selected.
      * Inherited dependencies are historical pins and may be off the head. */
     fun requireStudySelection(c:Context,row:JSONObject):NexusPrivateReviewSource.Binding{

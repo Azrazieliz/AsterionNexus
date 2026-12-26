@@ -126,6 +126,9 @@ internal fun NexusTaxonomyActions(activity: Activity, close: () -> Unit = {}) {
         Text("K07  " + NexusAstraExecutables.knowledge.getValue("K07"), style = type.titleMedium)
         Text("Identification uses this shared taxonomy. Reviewing a reference does not change canonical identities.",
             style = type.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick={open(NexusKnowledgeQuestionsActivity.catalogHome(activity))}){
+            Text("Open Identification index")
+        }
         TextButton(onClick = { open(NexusCreatorActivity.forType(activity, "K07")) }) {
             Text("Review E08 reference pairs")
         }

@@ -76,4 +76,35 @@ class NexusKnowledgeQuestionsTest {
         assertTrue(query.facts().any{it.value=="0.8"})
         assertFalse(query.facts().any{it.path.contains("weights")})
     }
+    @Test fun activeCatalogIsPreferredOnlyWhenUnambiguous(){
+        val historic=JSONObject().put("revision","old")
+        val current=JSONObject().put("revision","new").put("workingK07",true)
+        val other=JSONObject().put("workingK07",true)
+        assertSame(current,NexusKnowledgeQuestions.preferredCatalog(listOf(historic,current)))
+        assertSame(historic,NexusKnowledgeQuestions.preferredCatalog(listOf(historic)))
+        assertNull(NexusKnowledgeQuestions.preferredCatalog(listOf(historic,JSONObject())))
+        assertNull(NexusKnowledgeQuestions.preferredCatalog(listOf(current,other)))
+    }
+    @Test fun characterLinkRequiresExactSignedActiveAssociation(){
+        val ns="4a502d1e-2449-40d0-9c48-ebf95d098318"
+        val revision="a".repeat(64);val manifest="b".repeat(64)
+        val pointer=JSONObject().put("namespace",ns).put("revision",revision).put("manifestChunk",manifest)
+        val row=JSONObject().put("canonicalNamespace","CH").put("associationStatus","associated")
+            .put("lifecycle","active").put("character",pointer)
+        assertEquals(NexusKnowledgeQuestions.CharacterLink(ns,revision,manifest),NexusKnowledgeQuestions.characterLink(row))
+        for(status in listOf("unassociated","unknown","conflicted")){
+            row.put("associationStatus",status);assertNull(NexusKnowledgeQuestions.characterLink(row))
+        }
+        row.put("associationStatus","associated").put("lifecycle","retired")
+        assertNull(NexusKnowledgeQuestions.characterLink(row))
+        row.put("lifecycle","active");pointer.put("manifestChunk","not-a-digest")
+        assertNull(NexusKnowledgeQuestions.characterLink(row))
+    }
+    @Test fun seriesLinksComeOnlyFromExactCanonicalSeriesFields(){
+        val row=JSONObject("""{"scope":"SE1000","series_code":"SE1000","series":"A title","relationships":[
+            {"target":{"canonicalNamespace":"SE","canonicalId":"SE1001"}},
+            {"target":{"canonicalNamespace":"CH","canonicalId":"SE9999"}},
+            {"target":{"canonicalNamespace":"SE","canonicalId":"invalid"}}]}""")
+        assertEquals(listOf("SE1000","SE1001"),NexusKnowledgeQuestions.seriesIds(row))
+    }
 }

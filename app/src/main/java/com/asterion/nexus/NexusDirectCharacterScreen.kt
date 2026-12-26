@@ -13,9 +13,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-@Composable internal fun NexusDirectCharacterScreen(activity:NexusKnowledgeCreationActivity,pin:NexusPrivateReviewSource.Binding?,project:String,onBack:()->Unit){
-    var name by rememberSaveable{mutableStateOf("")}
-    var series by rememberSaveable{mutableStateOf("")}
+@Composable internal fun NexusDirectCharacterScreen(activity:NexusKnowledgeCreationActivity,pin:NexusPrivateReviewSource.Binding?,project:String,
+    initialName:String="",initialSeries:String="",canonicalId:String?=null,onBack:()->Unit){
+    var name by rememberSaveable{mutableStateOf(initialName)}
+    var series by rememberSaveable{mutableStateOf(initialSeries)}
+    var selectedIdentity by rememberSaveable{mutableStateOf(canonicalId)}
     var running by remember{mutableStateOf<CancellationSignal?>(null)}
     var matches by remember{mutableStateOf<List<NexusDirectCharacterLookup.Member>>(emptyList())}
     var message by remember{mutableStateOf("")}
@@ -30,14 +32,14 @@ import kotlinx.coroutines.*
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={if(running!=null)running?.cancel()else onBack()}){Text("‹  Back")}
             Text("Create a Character",style=MaterialTheme.typography.headlineSmall)
-            OutlinedTextField(name,{name=it;matches=emptyList()},label={Text("Character name")},enabled=running==null,modifier=Modifier.fillMaxWidth(),singleLine=true)
-            OutlinedTextField(series,{series=it;matches=emptyList()},label={Text("Series")},enabled=running==null,modifier=Modifier.fillMaxWidth(),singleLine=true)
+            OutlinedTextField(name,{name=it;selectedIdentity=null;matches=emptyList()},label={Text("Character name")},enabled=running==null,modifier=Modifier.fillMaxWidth(),singleLine=true)
+            OutlinedTextField(series,{series=it;selectedIdentity=null;matches=emptyList()},label={Text("Series")},enabled=running==null,modifier=Modifier.fillMaxWidth(),singleLine=true)
             Button(enabled=running==null&&name.isNotBlank()&&series.isNotBlank(),onClick={
-                val requestedName=name.trim();val work=series.trim();val signal=CancellationSignal()
+                val requestedName=name.trim();val work=series.trim();val exactIdentity=selectedIdentity;val signal=CancellationSignal()
                 running=signal;matches=emptyList();message="Checking the living index and original identity…"
                 scope.launch{
                     try{
-                        val result=withContext(Dispatchers.IO){NexusDirectCharacterLookup.find(activity.applicationContext,requestedName,work,signal)}
+                        val result=withContext(Dispatchers.IO){NexusDirectCharacterLookup.find(activity.applicationContext,requestedName,work,signal,exactIdentity)}
                         matches=result.matches
                         message=if(matches.isEmpty())"No verified match in the selected series." else "Verified identity matches"
                     }catch(stop:CancellationException){signal.cancel();throw stop}

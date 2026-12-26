@@ -120,6 +120,9 @@ internal class NexusAsterionShelf(
         }
         search.hint=hint
         commands.addView(UI.text(host,label,13f,UI.secondary))
+        if(section==Section.KNOWLEDGE)commands.addView(UI.action(host,"K07 · Identification index"){
+            host.startActivity(NexusKnowledgeQuestionsActivity.catalogHome(host))
+        })
     }
     fun close(){scope.cancel()}
     fun refresh()=load(false)
