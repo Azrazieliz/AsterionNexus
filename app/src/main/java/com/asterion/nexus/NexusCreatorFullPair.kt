@@ -92,21 +92,35 @@ internal object NexusCreatorFullPair {
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         return exercise(bank,id,true,profile=profile(training))
     }
-    fun selectCurriculum(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet()):JSONObject{
+    fun selectCurriculum(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet(),
+                         fits:((JSONObject)->Boolean)?=null):JSONObject{
         s.throwIfCanceled()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         val tested=mutableListOf<JSONObject>()
-        if(!heldOut)for(kind in profiles)for(row in NexusCreatorLabFeedback.testedConstructions(c,s,4,learned,profile=kind)
-            .sortedWith(compareBy<JSONObject>{it.getString("fileSha256") in learned}
-                .thenByDescending{it.optBoolean("operationalTestPassed")}.thenByDescending{it.getInt("ownerRating")})){
-            val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:continue
-            require(p.digest(raw)==row.getString("trainingPairSha256"))
-            // Six exact examples must fit the existing signed lesson envelope.
-            // Overlarge retained candidates stay intact for a separate larger
-            // authorized course; never truncate or rewrite them.
-            if(p.utf8(raw).size>NexusCreatorApproval.MAX_BYTES/18)continue
-            val wrapped=wrap(raw,row.getString("fileSha256"),p.digest(row.getString("namespace")),row.getString("observationSha256"))
-            if(profile(wrapped)==kind&&tested.none{profile(it)==profile(wrapped)})tested+=wrapped
+        if(!heldOut)for(kind in profiles){
+            // Search the actual specialty until an eligible exact example
+            // exists. An early oversized or missing pair must not hide a
+            // usable fifth, eighth, or later Library entry.
+            val priority=compareBy<JSONObject>{it.getString("fileSha256") in learned}
+                .thenByDescending{it.optBoolean("operationalTestPassed")}.thenByDescending{it.getInt("ownerRating")}
+                .thenBy{it.getString("fileSha256")}
+            val chosen=NexusCreatorCandidateSearch.choose(
+                NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned,profile=kind),priority,
+                eligible={row->
+                    val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:return@choose false
+                    require(p.digest(raw)==row.getString("trainingPairSha256"))
+                    val wrapped=wrap(raw,row.getString("fileSha256"),p.digest(row.getString("namespace")),row.getString("observationSha256"))
+                    if(profile(wrapped)!=kind)return@choose false
+                    // Fit the complete, escaped bundle against the real signed
+                    // transport, not a fictional share of its bytes.
+                    fits==null||fits(curriculum(bank,id,false,learned,tested+wrapped))
+                },optimal={row->
+                    // The input is sorted by unlearned status, rating and
+                    // hash; a fresh operation-tested pair is optimal here.
+                    row.getString("fileSha256") !in learned&&row.optBoolean("operationalTestPassed")
+                })
+            chosen?.let{row->tested+=wrap(row.getString("trainingPair"),row.getString("fileSha256"),
+                p.digest(row.getString("namespace")),row.getString("observationSha256"))}
         }
         return curriculum(bank,id,heldOut,learned,tested)
     }
@@ -116,7 +130,7 @@ internal object NexusCreatorFullPair {
         // The sealed exercises are never candidates for training. A successful
         // locally issued file can teach the actual constructor without manual
         // exports, prompts, JSON entry, or loading the sealed examples.
-        if(!heldOut)for(row in NexusCreatorLabFeedback.testedConstructions(c,s,8,learned)){
+        if(!heldOut)for(row in NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned)){
             val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:continue
             val source=row.getString("fileSha256")
             require(p.digest(raw)==row.getString("trainingPairSha256"))

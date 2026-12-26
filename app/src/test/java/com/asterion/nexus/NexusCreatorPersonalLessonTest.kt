@@ -65,6 +65,27 @@ class NexusCreatorPersonalLessonTest {
         assertTrue(runCatching { NexusCreatorApproval.read(other.envelope(keys.public.encoded,proof),owner,r.start) }.isFailure)
     }
 
+    @Test fun largeLocallyAdmittedConstructorEnvelopeIsNotTruncated(){
+        val assets=listOf(java.io.File("src/main/assets/asterion"),java.io.File("app/src/main/assets/asterion")).first{it.isDirectory}
+        val bank=JSONObject(java.io.File(assets,"creator-construction-pairs-v1.json").readText())
+        val pair=bank.getJSONArray("construction").getJSONObject(0).getJSONObject("pair")
+        val context=pair.getJSONObject("context")
+        context.put("largeAuthoredFixture","x".repeat(300_000))
+        val exact=pair.toString()
+        val training=NexusCreatorFullPair.wrap(exact,p.digest(exact),p.digest("large-work"),p.digest("large-receipt"))
+        val keys=KeyPairGenerator.getInstance("EC").apply{initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
+        val owner=NexusCreatorIntake.hash(keys.public.encoded)
+        val lesson=personal.prepare(r,frames,audio,owner,true,training)
+        val proof=Signature.getInstance("SHA256withECDSA").run{initSign(keys.private);update(p.utf8(lesson.signed));sign()}
+        val envelope=lesson.envelope(keys.public.encoded,proof)
+        assertTrue(envelope.size>NexusCreatorApproval.MAX_BYTES)
+        assertTrue(runCatching{NexusCreatorApproval.read(envelope,owner,r.start)}.isFailure)
+        val admitted=NexusCreatorApproval.read(envelope,owner,r.start,1 shl 20)
+        val retained=JSONObject(admitted.lessons.getValue("native-construction"))
+        assertEquals(context.getString("largeAuthoredFixture"),JSONObject(retained.getString("brief")).getString("largeAuthoredFixture"))
+        assertTrue(runCatching{NexusCreatorApproval.read(envelope,p.digest("other key"),r.start,1 shl 20)}.isFailure)
+    }
+
     @Test fun fullConstructorPairEntersTheActualSignedEightRoleRequestWithoutHostTokens() {
         val assets=listOf(java.io.File("src/main/assets/asterion"),java.io.File("app/src/main/assets/asterion")).first{it.isDirectory}
         val bank=kotlinx.serialization.json.Json.parseToJsonElement(java.io.File(assets,"creator-construction-pairs-v1.json").readText())

@@ -151,6 +151,10 @@ internal object NexusCreatorLabFeedback {
     fun testedConstructions(c:Context,s:CancellationSignal,maximum:Int,learned:Set<String> = emptySet(),
                             profile:String?=null):List<JSONObject>{
         require(maximum>0)
+        return testedConstructionSequence(c,s,learned,profile).take(maximum).toList()
+    }
+    fun testedConstructionSequence(c:Context,s:CancellationSignal,learned:Set<String> = emptySet(),
+                                   profile:String?=null):Sequence<JSONObject>{
         // Rank exact independent constructions from the current store;
         // unrated verified outputs remain eligible. No owner rating is a
         // target or factual label. A damaged revision does not block others.
@@ -179,7 +183,7 @@ internal object NexusCreatorLabFeedback {
                             require(p.digest(pair)==full.getString("trainingPairSha256"))
                             put("trainingPair",pair).put("trainingPairSha256",full.getString("trainingPairSha256"))
                         }}}
-            }.distinctBy{it.getString("namespace")}.take(maximum).toList()
+            }.distinctBy{it.getString("namespace")}
     }
     fun ranked(c:Context,s:CancellationSignal):List<JSONObject>{
         // Scores are read from the same authoritative rating store each time;

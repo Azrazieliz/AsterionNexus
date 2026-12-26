@@ -60,6 +60,15 @@ fn settle_wire_work(router:&NativeRouter,budget:&mut Budget<'_>,read_start:u64,c
     router.settle_observed_call(budget,read_start,work)
 }
 
+/// Split explicitly granted durable numerical writes from the response
+/// envelope. Historical callers without a distinct write grant retain the
+/// original split; neither role can exceed the total opening allowance.
+fn acquisition_output_split(available:u64,requested:Option<u64>)->Result<(u64,u64)>{
+    let retained=requested.unwrap_or(available/2);
+    if retained==0||retained>=available{return Err("E_RESOURCE_EXHAUSTED: acquisition disk and response grants".into());}
+    Ok((retained,available-retained))
+}
+
 impl NativeSession{
     fn router_copy_extent(&self)->Result<u64>{
         let mut bytes=16384u64;
@@ -134,7 +143,16 @@ impl NativeSession{
         let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
         if let Some((mechanism,storage))=&acquisition{
             router.acquisition_scope=Some((self.source.namespace().into(),self.source.revision().into(),(*mechanism).into()));
-            let retained=router.resources.output_bytes/2;router.resources.output_bytes-=retained;
+            let requested=if context.is_some(){
+                self.task_runtime.as_ref().and_then(|runtime|runtime.get("retainedAcquisitionWriteBytes")).map(|value|{
+                    let requested=value.as_u64().filter(|n|*n>0).ok_or("E_TYPE: explicit retained acquisition write grant")?;
+                    let maximum=self.task_runtime.as_ref().and_then(|v|v["acquisition"]["maximumJournalBytes"].as_u64()).ok_or("E_PERMISSION: private acquisition journal grant")?;
+                    if requested>maximum{return Err("E_PERMISSION: acquisition write grant exceeds private journal authority".into());}
+                    Ok::<u64,Box<dyn std::error::Error>>(requested)
+                }).transpose()?
+            }else{None};
+            let (retained,response)=acquisition_output_split(router.resources.output_bytes,requested)?;
+            router.resources.output_bytes=response;
             storage.grant(router.reads.clone(),retained)?;router.acquisition_storage=Some(storage.clone());
             router.acquisition_context=context;
         }
@@ -158,5 +176,17 @@ impl NativeSession{
         budget.output(&result)?;
         result.as_object_mut().ok_or("E_TYPE: native host invocation result")?.insert("budget".into(),budget.receipt());
         Ok(result)
+    }
+}
+
+
+#[cfg(test)]
+mod acquisition_output_tests{
+    use super::*;
+    #[test]
+    fn separate_disk_capacity_does_not_consume_original_control_response(){
+        assert_eq!(acquisition_output_split(3<<30,Some(2<<30)).unwrap(),(2<<30,1<<30));
+        assert_eq!(acquisition_output_split(256<<20,None).unwrap(),(128<<20,128<<20));
+        assert!(acquisition_output_split(256<<20,Some(256<<20)).is_err());
     }
 }

@@ -312,9 +312,14 @@ internal object NexusPhoneReview {
         val dir=android.system.Os.open(checkNotNull(file.baseFile.parent),android.system.OsConstants.O_RDONLY,0)
         try{android.system.Os.fsync(dir)}finally{android.system.Os.close(dir)}
     }
-    internal fun load(file:AtomicFile):JSONObject?{
+    internal fun load(file:AtomicFile,maximumBytes:Long=9*MIB,checkCapacity:Boolean=false):JSONObject?{
         if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
-        val bytes=file.openRead().use{require(it.channel.size() in 1..(9*MIB));it.readBytes()}
+        val bytes=file.openRead().use{
+            val size=it.channel.size()
+            require(size in 1..maximumBytes&&size<=Int.MAX_VALUE)
+            if(checkCapacity)NexusJournalWire.admit(size.toInt(),maximumBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),8)
+            it.readBytes()
+        }
         val split=bytes.indexOf(10.toByte())
         require(split in 1..256)
         val proof=Base64.decode(bytes.copyOfRange(0,split),Base64.NO_WRAP)

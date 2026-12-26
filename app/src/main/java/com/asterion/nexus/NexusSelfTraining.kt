@@ -26,7 +26,9 @@ internal object NexusSelfTraining {
     private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
     private fun accepted(c:Context,profile:String)=AtomicFile(File(root(c),"$profile-accepted.signed"))
     private fun directory(c:Context,id:String)=File(root(c),id).also{require(p.uuid.matches(id)&&it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
-    fun status(c:Context,profile:String)=NexusPhoneReview.load(file(c,profile))
+    fun status(c:Context,profile:String)=NexusPhoneReview.load(file(c,profile),
+        maximumBytes=if(profile=="E09")maxOf(9L shl 20,4L*NexusJournalWire.request)else 9L shl 20,
+        checkCapacity=profile=="E09")
     private fun save(c:Context,profile:String,row:JSONObject){require(row.getString("profile")==profile);NexusPhoneReview.save(file(c,profile),row)}
     private fun name(id:String)="nexus-self-training-$id"
     private fun schedule(c:Context,row:JSONObject){
@@ -166,8 +168,17 @@ internal object NexusSelfTraining {
                 // it or change a frozen/signed run's scope.
                 val fullMaximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
                 NexusCreatorSpans.range(fullMaximum)
-                NexusLocalCreatorGenesis.freeze(id,System.currentTimeMillis(),fullMaximum,s,
-                    fullPair=NexusCreatorFullPair.selectCurriculum(c,id,false,s,fullSeen),graph=graph).also{
+                val at=System.currentTimeMillis()
+                val pair=NexusCreatorFullPair.selectCurriculum(c,id,false,s,fullSeen){candidate->
+                    val measured=NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=candidate,graph=graph,measureEnvelope=true)
+                        .getInt("envelopeBytes")
+                    if(measured>NexusLocalCreatorGenesis.envelopeCapacity())false else{
+                        val frozenCandidate=NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=candidate,graph=graph)
+                        val actual=NexusLocalCreatorGenesis.restore(frozenCandidate,s).prepare(c,s)
+                        p.utf8(actual.toString()).size<=NexusJournalWire.request
+                    }
+                }
+                NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=pair,graph=graph).also{
                     row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing eight Creator roles, including the complete captured-context constructor pair.",s)
                 }
             }

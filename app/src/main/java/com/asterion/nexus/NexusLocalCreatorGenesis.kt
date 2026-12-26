@@ -44,7 +44,7 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
         require(hash(operator)==owner)
         val resealed=lesson.prepare(recipe,evidence.frames,evidence.audio,owner,true,population.optJSONObject("fullPair"),graph)
         val envelope=resealed.envelope(operator,NexusExecutableKeys.sign(p.utf8(resealed.signed)))
-        val exact=NexusCreatorApproval.read(envelope,owner,System.currentTimeMillis())
+        val exact=NexusCreatorApproval.read(envelope,owner,System.currentTimeMillis(),envelopeCapacity())
         return NexusCreatorIntake.request(raw,resealed.media,exact,NexusCreatorIntake.inspect(resealed.media,exact))
     }
     override fun prepare(c:Context,signal:CancellationSignal):JSONObject{
@@ -64,6 +64,10 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
         private val p=NexusCorpusProtocol
         private val lesson=NexusCreatorPersonalLesson
         private fun hash(raw:ByteArray)=NexusCreatorIntake.hash(raw)
+        // The local full curriculum is not an imported short exercise.
+        // Match the native signed request transport derived from the actual
+        // process heap; native validates the model and exact working grant.
+        fun envelopeCapacity():Int=NexusJournalWire.request
         private fun imageBytes(frame:IntArray):ByteArray=ByteBuffer.allocate(frame.size*4).order(ByteOrder.LITTLE_ENDIAN).apply{
             frame.forEach{putInt(it)}
         }.array()
@@ -85,7 +89,7 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
             return Fixture(frames,audio,points,cycles,amplitude)
         }
         fun freeze(id:String,at:Long,maximum:Long,signal:CancellationSignal,heldOut:Boolean=false,fullPair:JSONObject?=null,
-                   graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY):JSONObject{
+                   graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY,measureEnvelope:Boolean=false):JSONObject{
             signal.throwIfCanceled();require(p.uuid.matches(id));NexusCreatorSpans.range(maximum)
             val actual=fixture(id,heldOut);val held=fixture(id,!heldOut)
             val roots=actual.frames.map{hash(imageBytes(it))}+hash(actual.audio)
@@ -101,6 +105,13 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
                 "$mark moves one pixel $direction per frame on row ${first.y}",at,maximum,p.digest("local-creator-genesis:$id"))
             val operator=NexusExecutableKeys.operator().encoded;val owner=hash(operator)
             val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=fullPair,graph=graph)
+            if(measureEnvelope){
+                // P-256 DER signatures occupy at most 72 bytes. Size the real
+                // escaped signed envelope, including all six pairs and their
+                // lineage, without requesting a signature or starting work.
+                val envelopeBytes=prepared.envelope(operator,ByteArray(72)).size
+                return JSONObject().put("envelopeBytes",envelopeBytes)
+            }
             val envelope=prepared.envelope(operator,NexusExecutableKeys.sign(p.utf8(prepared.signed)))
             val frozen=JSONObject().put("schema","nexus.local-creator-laboratory/1").put("id",id)
                 .put("recipe",recipe.wire()).put("owner",owner).put("heldOut",heldOut).put("envelope",envelope.toString(Charsets.UTF_8))
@@ -120,7 +131,7 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
                 recipe.reserved==hash(lesson.planes(held.frames)))
             val owner=population.getString("owner")
             require(hash(NexusExecutableKeys.retainedOperator().encoded)==owner){"Local Creator approval key changed."}
-            val approval=NexusCreatorApproval.read(p.utf8(population.getString("envelope")),owner,System.currentTimeMillis())
+            val approval=NexusCreatorApproval.read(p.utf8(population.getString("envelope")),owner,System.currentTimeMillis(),envelopeCapacity())
             val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=population.optJSONObject("fullPair"),graph=graph)
             require(p.digest(prepared.signed)==approval.scopeSha&&approval.graph==graph)
             val pin=NexusCreatorIntake.inspect(prepared.media,approval)

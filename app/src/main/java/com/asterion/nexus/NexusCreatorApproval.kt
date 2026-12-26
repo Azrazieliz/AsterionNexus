@@ -41,8 +41,8 @@ internal class NexusCreatorApproval private constructor(
             return JSONObject(raw)
         }
 
-        fun read(bytes: ByteArray, independentOwnerPin: String, now: Long): NexusCreatorApproval {
-            require(bytes.size in 1..MAX_BYTES)
+        fun read(bytes: ByteArray, independentOwnerPin: String, now: Long, maximumBytes:Int=MAX_BYTES): NexusCreatorApproval {
+            require(maximumBytes>0&&bytes.size in 1..maximumBytes)
             val text = bytes.toString(Charsets.UTF_8)
             require(p.utf8(text).contentEquals(bytes))
             val envelope = document(text)
@@ -101,7 +101,7 @@ internal class NexusCreatorApproval private constructor(
                 val raw = lessons.get(role) as String
                 val lesson = document(raw)
                 val full=role=="native-construction"&&(lesson.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE))
-                require(p.utf8(raw).size in 1..(if(full)MAX_BYTES else 65536) && p.digest(raw) == hashes.getValue(role))
+                require(p.utf8(raw).size in 1..(if(full)maximumBytes else 65536) && p.digest(raw) == hashes.getValue(role))
                 require((full||lesson.get("schema") == "asterion.creator-lesson/1") && lesson.get("role") == role)
                 if (role == "source-text") require(p.digest(lesson.get("brief") as String) == hashes.getValue("text"))
                 if (role == "source-geometry") require(p.digest(lesson.get("source") as String) == hashes.getValue("geometry"))

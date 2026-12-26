@@ -357,11 +357,21 @@ internal object NexusNativeAcquisition {
             val work=File(c.noBackupFilesDir,"asterion-native-acquisition-work/"+g.revision).canonicalFile
             check(work.isDirectory||work.mkdirs()||work.isDirectory)
             val config=JSONObject(g.configuration.toString()).put("journal",work.path)
-            val runtimeOptions=NexusNativeTaskOptions.durable(c,g.revision,g.trust)
+            // Separately admitted private numerical write capacity already
+            // exists for every automatic standalone source. Preserve the
+            // authored job/configuration/signature and the original response
+            // budget; fix only how the opening host meters disk scratch.
+            val writes=if(g.sourceProfile=="E09")null else NexusCorpusWriteBudget.plan(
+                g.trust.resources.getLong("output_bytes"),g.trust.maximumScratchWriteBytes,
+                config.getLong("maximumJournalBytes"))
+            val opening=if(writes==null)g.trust else g.trust.copy(resources=JSONObject(g.trust.resources.toString())
+                .put("output_bytes",writes.totalOutput))
+            val runtimeOptions=NexusNativeTaskOptions.durable(c,g.revision,opening)
                 .put("taskGrant",false).put("executionAuthorized",false).put("acquisition",config)
+            writes?.let{runtimeOptions.put("retainedAcquisitionWriteBytes",it.retainedWrites)}
             val options=JSONObject(g.trust.trust.toString()).put("compute",true).put("edit",true)
                 .put("revision",g.revision).put("signingKeyFile",keyPath.path).put("taskRuntime",runtimeOptions)
-            NexusNativeHost.configureTrustedCompute(c,options,g.trust)
+            NexusNativeHost.configureTrustedCompute(c,options,opening)
             NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
                 if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
                 NexusCorpusClient.embedded(c).use{client->

@@ -40,7 +40,8 @@ internal object NexusCreatorStructureLab {
     fun population(c:Context,s:CancellationSignal,learned:Set<String> = emptySet()):JSONObject{
         val training=fixtures(false).toMutableList()
         val sealed=fixtures(true)
-        for(item in NexusCreatorLabFeedback.testedConstructions(c,s,NexusCreatorCurriculum.STEPS-training.size,learned)){
+        for(item in NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned)){
+            if(training.size==NexusCreatorCurriculum.STEPS)break
             s.throwIfCanceled()
             val row=testedSample(item)?:continue
             if(training.none{it.getString("sha256")==row.getString("sha256")}&&sealed.none{it.getString("sha256")==row.getString("sha256")})training+=row
