@@ -4,6 +4,7 @@ use crate::{neutral::{self,cbor,ChunkRead,ChunkWrite,ChunkKind,
     container::{Reader,Writer,ReadLimits,AuthorityState},identity::{Digest,SemanticId,NamespaceId,TrustedKeys,Profile,SignedManifest,AuthorityScope},
     merkle::{MerkleMap,RangeCursor},closure::ChunkRef},operative::{self,Budget,Limits,Snapshot},Result};
 use serde_json::{json,Value};
+use unicode_normalization::UnicodeNormalization;
 use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::FromStr,
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 #[path="native_edit.rs"]mod edit;
@@ -228,27 +229,37 @@ pub fn recognizes(path:&Path)->Result<bool>{
     let mut f=std::fs::File::open(path)?;let mut head=[0;32];
     let n=f.read(&mut head)?;Ok(neutral::container::is_neutral_header(&head[..n]))
 }
-pub fn projection(value:&cbor::Value)->Result<Value>{
+// Exact literal text is a transient native-call wire value, never a new
+// canonical package record type. Text in signed package CBOR stays NFC.
+const LITERAL_UTF8_CALL_TAG:u64=60_004;
+pub fn projection(value:&cbor::Value)->Result<Value>{projection_mode(value,false)}
+fn projection_mode(value:&cbor::Value,literal_call:bool)->Result<Value>{
     Ok(match value {
+        cbor::Value::Tag(LITERAL_UTF8_CALL_TAG,inner) if literal_call=>{
+            let text=std::str::from_utf8(inner.bytes()?)?;
+            if text.nfc().eq(text.chars()){return Err("E_ENCODING: noncanonical literal UTF8 call tag".into());}
+            Value::String(text.to_owned())
+        },
         cbor::Value::Tag(neutral::identity::SEMANTIC_ID_TAG,_)=>Value::String(SemanticId::from_value(value)?.to_string()),
         cbor::Value::Tag(neutral::identity::NAMESPACE_TAG,_)=>Value::String(NamespaceId::from_value(value)?.to_string()),
         cbor::Value::Tag(neutral::identity::DIGEST_TAG,_)=>Value::String(Digest::from_value(value)?.to_string()),
         cbor::Value::Tag(neutral::closure::CHUNK_REF_TAG,_)=>{
             let r=ChunkRef::from_value(value)?;let mut fields=serde_json::Map::new();fields.insert("chunk".into(),Value::String(r.digest.to_string()));fields.insert("kind".into(),json!(r.kind.0));fields.insert("bytes".into(),json!(r.raw_bytes));Value::Object(fields)
         }
-        cbor::Value::Tag(tag,inner)=>{let mut fields=serde_json::Map::new();fields.insert("nativeTag".into(),json!(tag));fields.insert("value".into(),projection(inner)?);Value::Object(fields)},
+        cbor::Value::Tag(tag,inner)=>{let mut fields=serde_json::Map::new();fields.insert("nativeTag".into(),json!(tag));fields.insert("value".into(),projection_mode(inner,literal_call)?);Value::Object(fields)},
         cbor::Value::Bytes(bytes)=>json!({"nativeBytes":bytes}),
-        cbor::Value::Array(a)=>Value::Array(a.iter().map(projection).collect::<Result<_>>()?),
+        cbor::Value::Array(a)=>Value::Array(a.iter().map(|v|projection_mode(v,literal_call)).collect::<Result<_>>()?),
         cbor::Value::Map(m)=>{
             let mut out=serde_json::Map::new();
             for (k,v) in m {
-                let k=k.string()?.to_owned();if out.insert(k,projection(v)?).is_some(){return Err("E_ENCODING: duplicate map key".into());}
+                let k=k.string()?.to_owned();if out.insert(k,projection_mode(v,literal_call)?).is_some(){return Err("E_ENCODING: duplicate map key".into());}
             }Value::Object(out)
         }
         _=>value.to_json()?,
     })
 }
-fn projected_bytes(value:&cbor::Value,maximum:u64,depth:u32)->Result<u64>{
+fn projected_bytes(value:&cbor::Value,maximum:u64,depth:u32)->Result<u64>{projected_bytes_mode(value,maximum,depth,false)}
+fn projected_bytes_mode(value:&cbor::Value,maximum:u64,depth:u32,literal_call:bool)->Result<u64>{
     if depth>128{return Err("E_RESOURCE_EXHAUSTED: native projection depth".into());}
     let unit=std::mem::size_of::<Value>()as u64;
     let sum=|a:u64,b:u64|a.checked_add(b).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: native projection memory");
@@ -257,11 +268,12 @@ fn projected_bytes(value:&cbor::Value,maximum:u64,depth:u32)->Result<u64>{
         cbor::Value::Tag(neutral::identity::NAMESPACE_TAG,_)=>sum(unit,36)?,
         cbor::Value::Tag(neutral::identity::DIGEST_TAG,_)=>sum(unit,64)?,
         cbor::Value::Tag(neutral::closure::CHUNK_REF_TAG,_)=>sum(unit,1024+3*256+14+64)?,
-        cbor::Value::Tag(_,inner)=>sum(unit+1024+2*256+14,projected_bytes(inner,maximum,depth+1)?.saturating_sub(unit))?,
+        cbor::Value::Tag(LITERAL_UTF8_CALL_TAG,inner) if literal_call=>sum(unit,inner.bytes()?.len()as u64)?,
+        cbor::Value::Tag(_,inner)=>sum(unit+1024+2*256+14,projected_bytes_mode(inner,maximum,depth+1,literal_call)?.saturating_sub(unit))?,
         cbor::Value::Bytes(bytes)=>sum(unit+1024+256+11,(bytes.len()as u64).checked_mul(unit).ok_or("E_LIMIT: native byte projection")?)?,
         cbor::Value::Text(text)=>sum(unit,text.len()as u64)?,
-        cbor::Value::Array(values)=>{let mut total=sum(unit,(values.len()as u64).checked_mul(unit).ok_or("E_LIMIT: native projected array")?)?;for value in values{total=sum(total,projected_bytes(value,maximum,depth+1)?.saturating_sub(unit))?;}total},
-        cbor::Value::Map(values)=>{let mut total=sum(unit+if values.is_empty(){0}else{1024},(values.len()as u64).checked_mul(256).ok_or("E_LIMIT: native projected map")?)?;for(key,value)in values{total=sum(total,key.string()?.len()as u64)?;total=sum(total,projected_bytes(value,maximum,depth+1)?.saturating_sub(unit))?;}total},
+        cbor::Value::Array(values)=>{let mut total=sum(unit,(values.len()as u64).checked_mul(unit).ok_or("E_LIMIT: native projected array")?)?;for value in values{total=sum(total,projected_bytes_mode(value,maximum,depth+1,literal_call)?.saturating_sub(unit))?;}total},
+        cbor::Value::Map(values)=>{let mut total=sum(unit+if values.is_empty(){0}else{1024},(values.len()as u64).checked_mul(256).ok_or("E_LIMIT: native projected map")?)?;for(key,value)in values{total=sum(total,key.string()?.len()as u64)?;total=sum(total,projected_bytes_mode(value,maximum,depth+1,literal_call)?.saturating_sub(unit))?;}total},
         _=>unit,
     };if size>maximum{return Err("E_RESOURCE_EXHAUSTED: native projection memory".into());}Ok(size)
 }
@@ -304,15 +316,26 @@ impl NativeSession{
 /// Input, decoded native tree and host projection share this one live-memory
 /// grant. In particular a byte string cannot expand to millions of JSON number
 /// slots before the host notices its decoded size.
-pub(crate) fn decode_projection(bytes:&[u8],maximum:u64)->Result<Value>{
+pub(crate) fn decode_projection(bytes:&[u8],maximum:u64)->Result<Value>{decode_projection_mode(bytes,maximum,false)}
+pub(crate) fn decode_literal_call_projection(bytes:&[u8],maximum:u64)->Result<Value>{decode_projection_mode(bytes,maximum,true)}
+fn decode_projection_mode(bytes:&[u8],maximum:u64,literal_call:bool)->Result<Value>{
     let available=maximum.checked_sub(bytes.len()as u64).ok_or("E_RESOURCE_EXHAUSTED: native decode input memory")?;
     let native=cbor::decode_bounded(bytes,cbor::Limits::default(),usize::try_from(available)?)?;
     let remaining=available.checked_sub(cbor::value_bytes(&native,available)?).ok_or("E_RESOURCE_EXHAUSTED: native decode/projection memory")?;
-    projection_bounded(&native,remaining)
+    projected_bytes_mode(&native,remaining,0,literal_call)?;projection_mode(&native,literal_call)
 }
 /// Reverse the explicit host projection without turning arbitrary digest text
 /// into dependencies. Only the typed chunk wrapper becomes a closure reference.
-pub fn native_value(value:&Value)->Result<cbor::Value>{
+pub fn native_value(value:&Value)->Result<cbor::Value>{native_value_mode(value,false)}
+pub(crate) fn native_call_value(value:&Value)->Result<cbor::Value>{native_value_mode(value,true)}
+fn native_value_mode(value:&Value,literal_call:bool)->Result<cbor::Value>{
+    if literal_call {
+        if let Some(text)=value.as_str(){
+            if !text.is_ascii()&&!text.nfc().eq(text.chars()){
+                return Ok(cbor::Value::Tag(LITERAL_UTF8_CALL_TAG,Box::new(cbor::Value::Bytes(text.as_bytes().to_vec()))));
+            }
+        }
+    }
     if let Some(o)=value.as_object(){
         if o.len()==3 && o.contains_key("chunk")&&o.contains_key("kind")&&o.contains_key("bytes") {
             return Ok(ChunkRef{digest:Digest::from_str(operative::field(value,"chunk")?)?,
@@ -325,18 +348,31 @@ pub fn native_value(value:&Value)->Result<cbor::Value>{
             return Ok(cbor::Value::Bytes(bytes));
         }
         if o.len()==2&&o.contains_key("nativeTag")&&o.contains_key("value") {
-            return Ok(cbor::Value::Tag(value["nativeTag"].as_u64().ok_or("E_TYPE: native tag")?,Box::new(native_value(&value["value"])?)));
+            let tag=value["nativeTag"].as_u64().ok_or("E_TYPE: native tag")?;
+            if literal_call&&tag==LITERAL_UTF8_CALL_TAG{return Err("E_TYPE: reserved native literal call tag".into());}
+            return Ok(cbor::Value::Tag(tag,Box::new(native_value_mode(&value["value"],literal_call)?)));
         }
         return Ok(cbor::Value::Map(o.iter().map(|(k,v)|{
             // These are semantic positions in the host projection, rather
             // than an inference that every digest-looking string is a link.
             let value=if k=="id"&&v.as_str().is_some_and(|s|SemanticId::from_str(s).is_ok()) {
                 SemanticId::from_str(v.as_str().ok_or("E_TYPE: semantic ID")?)?.value()
-            }else{native_value(v)?};Ok((cbor::Value::text(k),value))
+            }else{native_value_mode(v,literal_call)?};
+            if literal_call&&!k.is_ascii()&&!k.nfc().eq(k.chars()){return Err("E_ENCODING: non-NFC native call field key".into());}
+            Ok((cbor::Value::text(k),value))
         }).collect::<Result<_>>()?));
     }
-    if let Some(a)=value.as_array(){return Ok(cbor::Value::Array(a.iter().map(native_value).collect::<Result<_>>()?));}
+    if let Some(a)=value.as_array(){return Ok(cbor::Value::Array(a.iter().map(|v|native_value_mode(v,literal_call)).collect::<Result<_>>()?));}
     cbor::Value::from_json(value)
+}
+pub(super) fn contains_noncanonical_literal(value:&Value,b:&mut Budget<'_>)->Result<bool>{
+    b.check()?;b.charge(1,0)?;
+    match value{
+        Value::String(text)=>{b.charge(text.len()as u64,0)?;Ok(!text.is_ascii()&&!text.nfc().eq(text.chars()))},
+        Value::Array(values)=>{for item in values{if contains_noncanonical_literal(item,b)?{return Ok(true);}}Ok(false)},
+        Value::Object(values)=>{for(key,item)in values{b.charge(key.len()as u64,0)?;if (!key.is_ascii()&&!key.nfc().eq(key.chars()))||contains_noncanonical_literal(item,b)?{return Ok(true);}}Ok(false)},
+        _=>Ok(false)
+    }
 }
 /// Preserve native tag and byte distinctions on unchanged portions of an edit.
 /// Human projections cannot silently erase a type just by round-tripping JSON.
@@ -3198,7 +3234,7 @@ fn encode_native_call_return(result:&Value,available:u64,codec:cbor::Limits,b:&m
     }
     b.charge(output.checked_mul(4).ok_or("E_LIMIT: native wire return work")?,0)?;
     b.output(result)?;
-    let bytes=cbor::encode(&native_value(result)?,codec)?;
+    let bytes=cbor::encode(&native_call_value(result)?,codec)?;
     b.check()?;Ok(bytes)
 }
 impl operative::sandbox::NativeCalls for NativeRouter {
@@ -3221,7 +3257,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         if input.len()>size/8{return Err("E_RESOURCE_EXHAUSTED: nested request decoding reservation".into());}
         let codec=cbor::Limits{bytes:(32<<20).min(size/8),items:1_000_000.min(size/1024),depth:128};
         b.charge(decoding_work,0)?;
-        let mut q=decode_projection(input,maximum_memory)?;
+        let mut q=decode_literal_call_projection(input,maximum_memory)?;
         let decoded=crate::native_program::value_bytes(&q,maximum_memory,0)?.checked_add(input.len() as u64).ok_or("E_RESOURCE_EXHAUSTED: nested projection extent")?;
         let mut available=maximum_memory.checked_sub(decoded).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested projection memory")?;
         let namespace=q["namespace"].as_str().unwrap_or(&self.root).to_owned();
@@ -3609,5 +3645,30 @@ mod authored_recognition_character_profile_scope{
         q["pointer"]=json!("");
         q["lease_epoch"]=json!("1");
         assert!(recognition_character_profile_read(&q,0,receiver,true).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod literal_call_tests{
+    use super::*;
+    #[test]fn exact_literal_utf8_is_wire_only_and_keeps_canonical_records_unchanged()->Result<()>{
+        let literal=json!({"text":"Áda 雪","nested":["é",{"nativeBytes":[0,1,255]}]});
+        assert!(native_value(&literal).is_err());
+        let wire=native_call_value(&literal)?;
+        let bytes=cbor::encode(&wire,Default::default())?;
+        assert_eq!(decode_literal_call_projection(&bytes,1<<20)?,literal);
+        assert_ne!(decode_projection(&bytes,1<<20)?,literal);
+        let canonical=json!({"text":"Áda 雪"});
+        assert_eq!(native_call_value(&canonical)?,native_value(&canonical)?);
+        let malformed=cbor::encode(&cbor::Value::Tag(LITERAL_UTF8_CALL_TAG,Box::new(cbor::Value::Bytes(vec![255]))),Default::default())?;
+        assert!(decode_literal_call_projection(&malformed,1<<20).is_err());
+        assert!(native_call_value(&json!({"nativeTag":LITERAL_UTF8_CALL_TAG,"value":{"nativeBytes":[65]}})).is_err());
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        assert!(contains_noncanonical_literal(&literal,&mut b)?);
+        assert!(!contains_noncanonical_literal(&canonical,&mut b)?);
+        let (__,extent)=crate::native_program::canonical_extent(&literal,1<<20,0)?;
+        assert!(extent>=serde_json::to_vec(&literal)?.len()as u64);
+        Ok(())
     }
 }

@@ -295,13 +295,15 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
         },_=>{},
     }Ok(())
 }
-/// Return a conservative normalized JSON tree allocation and exact canonical
-/// encoded byte count without allocating a second tree or string buffer.
+/// Return a conservative JSON tree allocation and an encoded byte bound.
+/// NFC inputs retain the original exact canonical count; literal non-NFC
+/// input/output also accounts for its unchanged UTF-8 extent.
 pub(crate) fn canonical_extent(value:&Value,limit:u64,depth:u32)->Result<(u64,u64)>{
     if depth>128{return Err("E_RESOURCE_EXHAUSTED: canonical value nesting".into());}
     let add=|a:u64,b:u64|a.checked_add(b).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: canonical value extent");
     let string=|s:&str|->Result<(u64,u64)>{let mut native=0u64;let mut encoded=2u64;for c in s.nfc(){native=add(native,c.len_utf8()as u64)?;
-        encoded=add(encoded,match c{'"'|'\\'|'\n'|'\r'|'\t'|'\u{8}'|'\u{c}'=>2,c if c<'\u{20}'=>6,c=>c.len_utf8()as u64})?;}Ok((native.checked_mul(2).ok_or("E_LIMIT: normalized string")?,encoded))};
+        encoded=add(encoded,match c{'"'|'\\'|'\n'|'\r'|'\t'|'\u{8}'|'\u{c}'=>2,c if c<'\u{20}'=>6,c=>c.len_utf8()as u64})?;}let raw=s.len()as u64;let extra=raw.saturating_sub(native);
+        Ok((native.max(raw).checked_mul(2).ok_or("E_LIMIT: literal string")?,add(encoded,extra)?))};
     Ok(match value{
         Value::String(s)=>{let(n,e)=string(s)?;(add(VALUE_BYTES,n)?,e)},
         Value::Array(values)=>{let mut native=add(VALUE_BYTES,(values.len()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: canonical array")?)?;let mut encoded=2u64;

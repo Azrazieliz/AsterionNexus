@@ -10,7 +10,6 @@ from __future__ import annotations
 from hashlib import sha256
 import math
 
-import torch
 
 from .contracts import OwnedFault, canonical, digest
 from .document_revision import apply_revision, revision_schema, revision_limits, protected_spans
@@ -155,6 +154,7 @@ def parser_probability(proposal, calibration):
 
 
 def parse_document(model, tokenizer, text, memory, native, *, assets, request, budget, retention):
+    import torch  # Only the optional host learned-model path needs PyTorch.
     limits = semantic_limits(assets.get("semantic_limits"))
     calibration = parser_calibration(assets.get("semantic_parser_calibration"))
     policy_record = assets.get("semantic_parser_policy")
@@ -235,6 +235,7 @@ def rebase_spans(spans, correspondence):
 
 def correct_document(model, tokenizer, text, memory, native, *, assets, request, budget, retention):
     """Bounded acquired revision, retaining each actual counterexample/recheck."""
+    import torch  # Only the optional host learned-model path needs PyTorch.
     limits = semantic_limits(assets.get("semantic_limits"))
     revision_bounds = revision_limits(assets.get("revision_limits"))
     references = sorted(set(memory["entities"]) | set(memory["assertions"]) | set(memory["events"]))

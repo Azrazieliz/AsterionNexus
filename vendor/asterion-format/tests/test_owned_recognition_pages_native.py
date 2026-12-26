@@ -15,6 +15,7 @@ import uuid
 import pytest
 
 from asterion.knowledge_providers import Assembly, Program, ordinary_contract
+from test_knowledge_portable import native_fixture_budget
 from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.creator import WorkItem
@@ -28,7 +29,7 @@ class NativeRecognitionReductionTests(unittest.TestCase):
     # Reuse only source-built library setup; these are numerical policy cases.
     setUp = _document_fixture.NativeDocumentContinuationTests.setUp
     def invoke(self, expression, limits=None, extra_functions=None):
-        item = WorkItem("authored-ranking-regression", "E08", "original", None, (), self.namespace,
+        item = WorkItem("authored-ranking-regression", "K07", "original", None, (), self.namespace,
             "local-test-fixture", ("numeric-ranking-only",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
         assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
         policy = {"minimum_identity_probability": 0.9, "minimum_margin": 0.1, "maximum_unknown_probability": 0.2, "revision": "numeric-policy-only"}
@@ -36,12 +37,14 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         functions.pop("evidence.page")
         functions.update(extra_functions or {})
         assembly.program("numeric-ranking", Program(record(value=expression), functions), ordinary_contract("numeric-ranking", "scalar-policy", [], ["value"]))
+        profile=assembly.object("asterion.profile","asterion:profile",{"content":{},"data":{"taxonomy":{"families":{},"terms":{},"candidates":{}}},"operations":assembly.operations})
         native = assembly.finish()
+        native["exports"]["asterion.profile"]={**native["profile_export"],"object":profile}
         path = self.root / (str(uuid.uuid4()) + ".asterion")
-        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace, "profile": "E08",
+        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace, "profile": "K07", "budget": native_fixture_budget(),
             "signingKeyFile": str(self.key), "trustedKeys": self.trust, "records": native["records"], "chunks": native["chunks"],
             "exports": native["exports"], "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
-        with self.library.open(path, trustedKeys=self.trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=self.trust, compute=True, budget=native_fixture_budget()) as session:
             return session.request({"method": "nativeInvoke", "operation": "numeric-ranking", "inputs": {}})["result"]["value"]
 
     def test_decision_reduction_is_invariant_to_page_boundaries_and_retains_exact_best_evidence(self):
@@ -91,7 +94,7 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         scan = empty_scan()
         scan.update(complete=True, pages=[{"resource": "actual-retained-page"}], summary={"count": 2, "scored": 1, "missing": 1,
             "best": {"identity": "numeric-case", "probability": 0.999}, "runner": None})
-        subject = {"identity": "actual-observed-subject", "knownness": {"permitsIdentity": True, "openSetUnknown": False}}
+        subject = {"identity": "actual-observed-subject", "knownness": {"permitsIdentity": True, "openSetUnknown": False, "supported": True, "probability": .99, "calibration": "fixture"}}
         actual = self.invoke(call("identity.paged-decision", const(scan), const(subject), const({"revision": "actual-taxonomy-pin"})))
         self.assertIsNone(actual["identity"])
         self.assertFalse(actual["complete"])

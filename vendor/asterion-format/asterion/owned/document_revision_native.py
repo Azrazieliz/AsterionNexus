@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .document_revision import revision_limits
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function, schema_object
-from .production_native import length, integer, native_invocation, resource_functions
+from .production_native import length, integer, native_invocation, resource_functions, scoped_request
 from .identification_native import all_, filter_, keys
 
 

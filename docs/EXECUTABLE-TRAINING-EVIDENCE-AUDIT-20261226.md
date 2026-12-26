@@ -180,3 +180,50 @@ production. The 112-case run reached 110 passing; its two failures were the
 stale four-argument Character fixture and unsupplied JavaScript runtime.
 After the actual fixture fix and providing the installed JavaScript
 runtime, both exact cases passed on the same native binary.
+
+### Ordinary Writing, animation-file output and recognition continuation
+
+A second native production pass found that E07's variation builder and exact
+revision builder referenced helpers they had not imported. Pure portable
+semantic/revision builders also unnecessarily imported the optional Python
+host tensor library. These defects were corrected without changing the model
+or application content scope. The native semantic whitespace roster now stores
+a serializable canonical vocabulary and compares canonical-equivalent individual
+whitespace scalars rather than normalizing the manuscript.
+
+The actual invocation boundary rejected decomposed Unicode even though the
+interpreter's scalar operations preserve it. Native call wire projection now
+has a narrowly scoped exact UTF-8 literal representation for non-NFC strings:
+signed package CBOR and existing normalized wire representations do not change.
+The normalized pure-call cache is not used for a non-NFC input/result; the
+output budget includes the literal byte extent. No text is silently normalized.
+The full native host library was rebuilt. Exact original combining scalar,
+CJK text, CRLF/selection, reordering and scoped correction regressions now pass,
+including invalid-selection and deleted/changed protected-piece counterexamples.
+
+Actual native tests verified the E07 document continuation, E08 ranking reduction,
+conventional document export/reopening and GIF/APNG/animation format selection.
+The 23-case batch had 22 passing and one stale negative fixture which embedded a
+decomposed constant in signed canonical package metadata rather than providing
+it as runtime input. Correcting that fixture made the exact negative case pass.
+A separate 17-case E07 structural/continuation run then passed in full. These
+are analytic, retained-source and conventional-output tests, not demonstrations
+of acquired literary, image generation or character identification quality.
+
+### Ordinary Knowledge interaction
+
+Saved K07 entries now open the exact read-only catalog directly; associated K01
+entries open the signed linked revision, while unassociated exact identities
+prefill Character creation. K01 facts and original K02 writing have direct
+access from the opened file. Written Methodology export reads the exact signed
+source and original fingerprint and verifies the user-selected text output.
+Direct E09 lowering now retains the original-source digest card rather than
+duplicating the source throughout the hierarchy.
+
+Android sources compiled, including the native Java viewer. Twelve focused
+retrieval/navigation/byte-exact writing checks passed; eight native written
+construction lowering and full-pair checks passed. The native viewer now uses
+normal Android touch slop, retains the frame while scrubbing/choosing, and
+clears canceled or superseded pointers. Accessibility actions report actual
+submission instead of reporting clicks while the view is busy. Real device
+touch and export qualification is still outstanding; no APK was produced.

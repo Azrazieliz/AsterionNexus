@@ -3,7 +3,7 @@ from .construction_native import fold
 from .identification_native import filter_, keys, object_
 from .narrative_native import rational, without
 from .production_native import length
-from .resolver_native import at, bind, branch, call, compare, concat, const, function, get, map_, merge, record, require, var
+from .resolver_native import array, at, bind, branch, call, compare, concat, const, function, get, map_, merge, record, require, var
 
 
 def writing_variation_functions():

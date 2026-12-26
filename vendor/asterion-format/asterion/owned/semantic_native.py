@@ -1,6 +1,8 @@
 """Portable owned duplex parsing, exact commitments and local text repair."""
 from __future__ import annotations
 
+import unicodedata
+
 from .semantic import WHITE_SPACE, semantic_limits, parser_calibration
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function, schema_object
 from .production_native import length, integer, arithmetic, native_invocation
@@ -24,7 +26,7 @@ def when(condition, value):
 def semantic_source_functions(calibration):
     """Shared literal-coverage and calibrated reading mechanics."""
     f = {}
-    f["semantic.blank"] = function(["text"], all_({"op": "text.chars", "value": var("text")}, "character", compare("in", var("character"), const(list(WHITE_SPACE)))))
+    f["semantic.blank"] = function(["text"], all_({"op": "text.chars", "value": var("text")}, "character", compare("in", {"op":"normalize","value":var("character")}, const(list(dict.fromkeys(unicodedata.normalize("NFC",char) for char in WHITE_SPACE))))))
     f["semantic.span"] = function(["text", "span"], branch(both(compare("ge", get(var("span"), "/start"), const(0)), compare("le", get(var("span"), "/start"), get(var("span"), "/end")),
         compare("le", get(var("span"), "/end"), length(var("text")))), compare("eq", get(var("span"), "/text"), text_slice(var("text"), get(var("span"), "/start"), get(var("span"), "/end"))), const(False)))
     f["semantic.actual-span"] = function(["text", "start", "end"], record(start=var("start"), end=var("end"), text=text_slice(var("text"), var("start"), var("end"))))

@@ -151,7 +151,7 @@ impl NativeSession{
         let mut contract:operative::contracts::Contract=serde_json::from_value(mechanism["contract"].clone())?;
         if !contract.effects.is_empty()||contract.numeric_policy!="strict-reference-v1"{return Ok(None);}
         let small=crate::native_program::value_bytes(inputs,b.limits.memory_bytes,0)?;
-        if small>b.limits.memory_bytes/16||b.limits.memory_bytes<16<<20{return Ok(None);}
+        if small>b.limits.memory_bytes/16||b.limits.memory_bytes<16<<20||contains_noncanonical_literal(inputs,b)?{return Ok(None);}
         let contract_reference=source.reference(export.contract)?;b.charge(contract_reference.raw_bytes.div_ceil(32)+1,contract_reference.raw_bytes)?;
         let encoded_contract=source.get_bounded(export.contract,b.limits.memory_bytes/8,b.cancellation())?;
         if encoded_contract.kind!=ChunkKind::NATIVE||decode_projection(&encoded_contract.bytes,b.limits.memory_bytes/4)?!=mechanism["contract"]{return Err("E_INTEGRITY: export contract differs from actual mechanism contract".into());}drop(encoded_contract);
@@ -208,7 +208,7 @@ impl NativeSession{
         let result=(||->Result<Option<String>>{
             if invocation["receipt"]["kind"]=="retained-pure-result"||invocation["validatedPure"]!=true||
                 !invocation["dependencies"].as_array().is_some_and(Vec::is_empty){return Ok(None);}
-            if crate::native_program::value_bytes(invocation,b.limits.memory_bytes,0)?>b.limits.memory_bytes/16{return Ok(None);}
+            if crate::native_program::value_bytes(invocation,b.limits.memory_bytes,0)?>b.limits.memory_bytes/16||contains_noncanonical_literal(&invocation["result"],b)?{return Ok(None);}
             let Some(proof)=self.task_cache_proof(host,call,inputs,calls,b)? else{return Ok(None)};
             if invocation["namespace"]!=call.spec.entry.namespace||invocation["revision"]!=call.spec.entry.revision||invocation["mechanism"]!=call.spec.entry.mechanism||
                 invocation["receipt"]["body"]!=proof.body||invocation["receipt"]["entry"]!=proof.entry{return Err("E_INTEGRITY: cache insertion execution scope".into());}

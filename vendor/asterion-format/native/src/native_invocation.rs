@@ -116,7 +116,7 @@ impl NativeRouter{
             return Err("E_RESOURCE_EXHAUSTED: actual native input encoding workspace".into());
         }
         budget.charge(inputs_memory.div_ceil(16)+1,0)?;
-        let input=cbor::encode(&native_value(inputs)?,Default::default())?;
+        let input=cbor::encode(&native_call_value(inputs)?,Default::default())?;
         let imports=mechanism["imports"].as_array().ok_or("E_TYPE: mechanism import list")?;
         if imports.len()>operative::sandbox::IMPORTS.len(){return Err("E_PERMISSION: portable mechanism import set".into());}
         let imports=imports.iter().map(|value|{
@@ -167,7 +167,7 @@ impl NativeRouter{
         let receipt_memory=crate::native_program::value_bytes(&result.receipt,post_maximum,0)?;
         let decoding=subtract(post_maximum,add(receipt_memory,result.bytes.capacity()as u64)?)?;
         budget.charge((result.bytes.len()as u64).checked_mul(8).ok_or("E_LIMIT: actual native return decode work")?,0)?;
-        let raw=std::mem::take(&mut result.bytes);let value=decode_projection(&raw,decoding)?;drop(raw);
+        let raw=std::mem::take(&mut result.bytes);let value=decode_literal_call_projection(&raw,decoding)?;drop(raw);
         let value_memory=crate::native_program::value_bytes(&value,post_maximum,0)?;
         let scratch=subtract(post_maximum,add(value_memory,receipt_memory)?)?;
         budget.limits.memory_bytes=scratch;

@@ -15,7 +15,7 @@ from asterion.owned.conformance import decode_document
 from asterion.owned.contracts import Budget
 from asterion.owned.document_exports import selected_export
 from asterion.owned.resolver_native import record
-from test_knowledge_portable import PortableKnowledgeTests
+from test_knowledge_portable import PortableKnowledgeTests, native_fixture_budget
 
 
 def input_(path=""):
@@ -43,7 +43,7 @@ class NativeDocumentOutput(unittest.TestCase):
             ordinary_contract("regression", "selected-document", ["text", "outputFormat", "passages"], ["encoded"], nullable=["passages"]),
             dependencies=list(entries.values()))
         path, trust = self.write_fixture(assembly=assembly)
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget={**native_fixture_budget(),"depth":256}) as session:
             value = session.request({"method": "nativeInvoke", "operation": "regression", "inputs": {"text": text, "outputFormat": selected, "passages": passages},
                 "budget": {"work": 500_000_000, "read_bytes": 64 << 20, "memory_bytes": 512 << 20,
                     "output_bytes": 64 << 20, "depth": 256, "branches": 1_000_000}})["result"]["encoded"]

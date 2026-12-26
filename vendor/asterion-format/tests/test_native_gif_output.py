@@ -16,7 +16,7 @@ from asterion.knowledge_providers import Assembly, C, I, R, Program, ordinary_co
 from asterion.owned.animation_exports import selected_export
 from asterion.owned.contracts import Budget
 from asterion.owned.gif_export import encode as reference_gif
-from test_knowledge_portable import PortableKnowledgeTests
+from test_knowledge_portable import PortableKnowledgeTests, native_fixture_budget
 
 
 EXACT = {"schema": "asterion.gif-export/1", "palette": "exact", "maximumColors": 256,
@@ -122,9 +122,9 @@ class NativeGifOutput(unittest.TestCase):
         request = {"method": "nativeInvoke", "operation": "regression", "inputs": {"outputFormat": selected,
             "media": {"width": width, "height": height, "frames": [{"nativeBytes": list(frame.tobytes())} for frame in frames]},
             "durations": [{"numerator": value.numerator, "denominator": value.denominator} for value in map(Fraction, durations)]},
-            "budget": limits or {"work": 200_000_000, "read_bytes": 64 << 20, "memory_bytes": 512 << 20,
+            "budget": limits or {"work": 900_000_000, "read_bytes": 64 << 20, "memory_bytes": 512 << 20,
                 "output_bytes": 64 << 20, "depth": 256, "branches": 1_000_000}}
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget={**native_fixture_budget(),"depth":256}) as session:
             result = session.request(request)["result"]["encoded"]
         data = bytes(result["bytes"]["nativeBytes"])
         self.assertEqual(sha256(data).hexdigest(), result["sha256"])

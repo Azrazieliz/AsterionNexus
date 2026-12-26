@@ -16,6 +16,7 @@ from asterion.owned.creator import WorkItem
 from asterion.owned.document_continuation_native import document_functions
 from asterion.owned.resolver_native import call, const, get, record
 from asterion.knowledge_providers import Assembly, Program, ordinary_contract
+from test_knowledge_portable import native_fixture_budget
 
 
 LIMITS = dict(maximum_units=8, maximum_obligations=8, maximum_references=32,
@@ -38,8 +39,8 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
         self.trust = {self.namespace: ["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
 
-    def invoke(self, expression, limits=None, extra_functions=None):
-        item = WorkItem("authored-document-regression", "E07", "original", None, (), self.namespace,
+    def invoke(self, expression, limits=None, extra_functions=None, inputs=None):
+        item = WorkItem("authored-document-regression", "K07", "original", None, (), self.namespace,
             "local-test-fixture", ("native-mathematical-regression",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
         assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
         functions = document_functions(limits or LIMITS)
@@ -48,15 +49,17 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         functions.pop("document.recheck")
         functions.update(extra_functions or {})
         assembly.program("regression", Program(record(value=expression), functions),
-            ordinary_contract("regression", "document-state", [], ["value"]))
+            ordinary_contract("regression", "document-state", list((inputs or {}).keys()), ["value"]))
+        profile=assembly.object("asterion.profile","asterion:profile",{"content":{},"data":{"taxonomy":{"families":{},"terms":{},"candidates":{}}},"operations":assembly.operations})
         native = assembly.finish()
+        native["exports"]["asterion.profile"]={**native["profile_export"],"object":profile}
         path = self.root / (str(uuid.uuid4()) + ".asterion")
         self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
-            "profile": "E07", "signingKeyFile": str(self.key), "trustedKeys": self.trust,
+            "profile": "K07", "budget": native_fixture_budget(), "signingKeyFile": str(self.key), "trustedKeys": self.trust,
             "records": native["records"], "chunks": native["chunks"], "exports": native["exports"],
             "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
-        with self.library.open(path, trustedKeys=self.trust, compute=True) as session:
-            return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": {}})["result"]["value"]
+        with self.library.open(path, trustedKeys=self.trust, compute=True, budget=native_fixture_budget()) as session:
+            return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs or {}})["result"]["value"]
 
     def memory(self):
         def event(identity, who):
@@ -96,10 +99,10 @@ class NativeDocumentContinuationTests(unittest.TestCase):
                     {"id": "middle", "index": 1, "text": "Unselected passage."},
                     {"id": "previous", "index": 2, "text": "The preceding passage."}]
         unit = {"dependsOn": ["first"], "parent": None}
-        result = self.invoke(call("document.context-passages", const(passages), const(unit)))
+        result = self.invoke(call("document.context-passages", {"op":"input","path":"/passages"}, const(unit)),inputs={"passages":passages})
         self.assertEqual(result, [passages[0], passages[2]])
         with self.assertRaises(Exception) as failed:
-            self.invoke(call("document.context-passages", const(passages), const(unit)), {**LIMITS, "maximum_context_bytes": 5})
+            self.invoke(call("document.context-passages", {"op":"input","path":"/passages"}, const(unit)), {**LIMITS, "maximum_context_bytes": 5},inputs={"passages":passages})
         self.assertIn("all-required-literal-context-must-fit-without-truncation", str(failed.exception))
 
     def test_outline_rejects_forward_dependencies_and_missing_native_obligation_evidence(self):
@@ -222,17 +225,17 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         edit={"start":5,"end":6,"source":"雪","replacement":"風雨","references":[]}
         outside={"start":0,"end":0,"source":"","replacement":"changed ","references":[]}
         result=self.invoke(bind([
-            ("scope",call("revision.selection",const(original),const(spans))),
-            ("revised",call("revision.apply",const(original),const({"edits":[edit]}),const([]),get(var("scope"),"/guards"))),
+            ("scope",call("revision.selection",{"op":"input","path":"/literal"},const(spans))),
+            ("revised",call("revision.apply",{"op":"input","path":"/literal"},const({"edits":[edit]}),const([]),get(var("scope"),"/guards"))),
         ],record(
             outside=call("revision.in-selection",const({"edits":[outside]}),const(spans)),
             text=get(var("revised"),"/text"),
-            shifted=call("revision.shift-selection",const(spans),var("revised")))),extra_functions=functions)
+            shifted=call("revision.shift-selection",const(spans),var("revised")))),extra_functions=functions,inputs={"literal":original})
         self.assertEqual(result["text"],"Áda 風雨 stayed.")
         self.assertEqual(result["shifted"],[{"start":5,"end":7,"source":"風雨"}])
         self.assertFalse(result["outside"])
         with self.assertRaises(Exception) as failed:
-            self.invoke(call("revision.selection",const(original),const([{**spans[0],"source":"wrong"}])),extra_functions=functions)
+            self.invoke(call("revision.selection",{"op":"input","path":"/literal"},const([{**spans[0],"source":"wrong"}])),extra_functions=functions,inputs={"literal":original})
         self.assertIn("fresh-exact-selected-text",str(failed.exception))
 
     def test_explicit_locale_does_not_borrow_another_languages_default(self):
@@ -270,11 +273,11 @@ class NativeDocumentContinuationTests(unittest.TestCase):
 
 class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     """Independent literal/correspondence checks; not literary acceptance."""
-    def structure(self, expression):
+    def structure(self, expression, state):
         from asterion.owned.document_structural_native import structural_functions
         all_functions=structural_functions(self.namespace,{"document_continuation":LIMITS},{"document_outline":"authored-unused-outline"})
         pure={name:all_functions[name] for name in ("structure.pack","structure.local-guards","structure.guard-pieces","structure.protected")}
-        return self.invoke(expression,extra_functions=pure)
+        return self.invoke(expression,extra_functions=pure,inputs={"state":state})
 
     def document(self, *, moved=False, cross=False):
         first="A\u0301da.";second="雪."
@@ -297,8 +300,8 @@ class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     def test_move_preserves_exact_unicode_source_and_rebases_protected_scalar_range(self):
         from asterion.owned.resolver_native import bind,var
         state=self.document(moved=True)
-        result=self.structure(bind([("packed",call("structure.pack",const(state)))],record(
-            document=var("packed"),protected=call("structure.protected",const(state),var("packed")))))
+        result=self.structure(bind([("packed",call("structure.pack",{"op":"input","path":"/state"}))],record(
+            document=var("packed"),protected=call("structure.protected",{"op":"input","path":"/state"},var("packed")))),state)
         self.assertEqual(result["document"]["text"],"雪.\n\nA\u0301da.")
         self.assertEqual((result["protected"][0]["start"],result["protected"][0]["end"]),(4,6))
         self.assertEqual(result["document"]["passages"][1]["originSpan"],[0,5])
@@ -306,22 +309,22 @@ class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     def test_protected_range_across_two_passages_includes_exact_original_separator(self):
         from asterion.owned.resolver_native import bind,var
         state=self.document(cross=True)
-        result=self.structure(bind([("packed",call("structure.pack",const(state)))],call("structure.protected",const(state),var("packed"))))
+        result=self.structure(bind([("packed",call("structure.pack",{"op":"input","path":"/state"}))],call("structure.protected",{"op":"input","path":"/state"},var("packed"))),state)
         self.assertEqual(result[0]["source"],"a.\n\n雪")
         self.assertEqual((result[0]["start"],result[0]["end"]),(3,8))
         moved=self.document(moved=True,cross=True)
         with self.assertRaises(Exception):
-            self.structure(bind([("packed",call("structure.pack",const(moved)))],call("structure.protected",const(moved),var("packed"))))
+            self.structure(bind([("packed",call("structure.pack",{"op":"input","path":"/state"}))],call("structure.protected",{"op":"input","path":"/state"},var("packed"))),moved)
 
     def test_deleting_a_protected_passage_cannot_succeed_through_repacking(self):
         from asterion.owned.resolver_native import bind,var
         state=self.document();state["outline"]["units"]=state["outline"]["units"][1:]
         with self.assertRaises(Exception) as failed:
-            self.structure(bind([("packed",call("structure.pack",const(state)))],call("structure.protected",const(state),var("packed"))))
+            self.structure(bind([("packed",call("structure.pack",{"op":"input","path":"/state"}))],call("structure.protected",{"op":"input","path":"/state"},var("packed"))),state)
         self.assertIn("protected-source-span-was-removed",str(failed.exception))
 
     def test_retained_protected_piece_must_match_the_actual_revised_text(self):
         from asterion.owned.resolver_native import bind,var
         state=self.document();state["passages"][0]["text"]="Ada changed."
         with self.assertRaises(Exception):
-            self.structure(bind([("packed",call("structure.pack",const(state)))],call("structure.protected",const(state),var("packed"))))
+            self.structure(bind([("packed",call("structure.pack",{"op":"input","path":"/state"}))],call("structure.protected",{"op":"input","path":"/state"},var("packed"))),state)

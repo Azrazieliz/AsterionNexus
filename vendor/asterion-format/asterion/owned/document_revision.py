@@ -12,7 +12,6 @@ from hashlib import sha256
 import math
 import random
 
-import torch
 
 from .contracts import OwnedFault, canonical
 from .resolver import object_schema
@@ -74,6 +73,7 @@ def source_context(model, tokenizer, source, native, memory, *, assets, request,
     The resource frontier is explicit. No suffix of the document or protected
     native obligation is dropped to make a bounded shape appear successful.
     """
+    import torch  # Only the optional host learned-model path needs PyTorch.
     limits = revision_limits(request.get("revision_limits", assets.get("revision_limits")))
     revision_schema(source, sorted(set(memory.entities) | set(memory.assertions) | set(memory.events)), limits)
     captured = {"instruction": request.get("brief", ""), "sourceText": source, "nativeMemory": memory.record(),
@@ -147,6 +147,7 @@ def apply_revision(source, value, *, references, protected, limits, budget, rete
 
 
 def revise_document(model, tokenizer, source, native, memory, planning, *, assets, request, budget, retention):
+    import torch  # Only the optional host learned-model path needs PyTorch.
     limits = revision_limits(request.get("revision_limits", assets.get("revision_limits")))
     references = actual_references(memory, planning["plan"])
     schema = revision_schema(source, references, limits)
