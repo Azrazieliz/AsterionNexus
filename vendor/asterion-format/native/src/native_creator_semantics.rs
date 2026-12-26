@@ -345,6 +345,149 @@ fn source_bridges(rows:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.reserve(n.checked_add(256).ok_or("E_LIMIT: cross-original relational representation")?)?;
     Ok(graph)
 }
+// Compare a typed acquired textual spatial hypothesis to independent
+// acquired image labels and actual encoded-raster coordinates. These are
+// conditional multimodal alternatives, never an assertion that two
+// originals depict the same scene, identity, pose or physical depth.
+#[derive(Clone)]
+struct VisualLabel{region:String,rect:[u64;4],pointer:String,role_paths:BTreeSet<String>}
+fn image_labels(native:&Value,graph:&Value,needed:&BTreeSet<String>,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<String,Vec<VisualLabel>>>{
+    let mut labels=BTreeMap::<String,Vec<VisualLabel>>::new();
+    for region in graph["regions"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;let(Some(id),Some(path))=(region["region"].as_str(),region["evidencePointer"].as_str())else{continue};
+        let Some(r)=native.pointer(path).and_then(rect)else{continue};
+        let mut local=BTreeMap::<String,BTreeSet<String>>::new();
+        for field in region["hypotheses"].as_array().into_iter().flatten(){
+            b.charge(1,c)?;
+            if let(Some(value),Some(role))=(field["value"].as_str(),field["path"].as_str()){
+                if needed.contains(value){b.reserve(value.len()as u64+role.len()as u64+96)?;local.entry(value.into()).or_default().insert(role.into());}
+            }
+        }
+        for(value,role_paths)in local{
+            b.reserve(id.len()as u64+path.len()as u64+value.len()as u64+128)?;
+            labels.entry(value).or_default().push(VisualLabel{region:id.into(),rect:r,pointer:path.into(),role_paths});
+        }
+    }Ok(labels)
+}
+fn distinct_label<'a>(candidates:&'a[VisualLabel],b:&mut Budget,c:&AtomicBool)->Result<Option<&'a VisualLabel>>{
+    b.charge(candidates.len()as u64+1,c)?;
+    let Some(narrow)=candidates.iter().min_by_key(|r|(r.rect[2]-r.rect[0])as u128*(r.rect[3]-r.rect[1])as u128)else{return Ok(None)};
+    // A genuine hierarchy can localize a repeated nested hypothesis. Two
+    // incomparable locations or identical boxes with independent IDs are
+    // not resolved by a convenient first match.
+    Ok(candidates.iter().all(|other|other.region==narrow.region||contains(other.rect,narrow.rect)).then_some(narrow))
+}
+fn projection_comparison(predicate:&str,a:[u64;4],z:[u64;4])->Option<bool>{
+    let disjoint=|a:[u64;4],z:[u64;4]|a[2]<=z[0]||z[2]<=a[0]||a[3]<=z[1]||z[3]<=a[1];
+    let inclusive=|a:[u64;4],z:[u64;4]|a[0]<=z[0]&&a[1]<=z[1]&&a[2]>=z[2]&&a[3]>=z[3];
+    match predicate{
+        "left-of"=>if a[2]<=z[0]{Some(true)}else if z[2]<=a[0]{Some(false)}else{None},
+        "right-of"=>if z[2]<=a[0]{Some(true)}else if a[2]<=z[0]{Some(false)}else{None},
+        "above"=>if a[3]<=z[1]{Some(true)}else if z[3]<=a[1]{Some(false)}else{None},
+        "below"=>if z[3]<=a[1]{Some(true)}else if a[3]<=z[1]{Some(false)}else{None},
+        "inside"=>if inclusive(z,a){Some(true)}else if disjoint(a,z){Some(false)}else{None},
+        "contains"=>if inclusive(a,z){Some(true)}else if disjoint(a,z){Some(false)}else{None},
+        "disjoint"=>if disjoint(a,z){Some(true)}else{None},
+        _=>None
+    }
+}
+#[derive(Clone)]
+struct TextualSpatial{root:String,index:usize,left_field:String,right_field:String,left:String,right:String,predicate:String,record:Value}
+fn spatial_record(root:&str,index:usize,record:&Value)->Option<TextualSpatial>{
+    let fields=record["jointFields"].as_object()?;let anchors=record["exactRoleSpans"].as_object()?;
+    // Only the acquired recognizer's already-typed spatial relations are
+    // compared. Unknown predicates, aliases and creative descriptions
+    // remain in their exact original context, not lexical classifications.
+    let p=["predicate","relationship","relation"].iter().find_map(|k|fields.get(*k).and_then(Value::as_str))?;
+    if !matches!(p,"left-of"|"right-of"|"above"|"below"|"inside"|"contains"|"disjoint"){return None}
+    let role=|keys:&[&str]|{
+        let mut values=keys.iter().filter_map(|k|anchors.get(*k).and_then(Value::as_array).filter(|a|!a.is_empty())
+            .and_then(|_|fields.get(*k).and_then(Value::as_str)).map(|v|((*k).to_owned(),v.to_owned())));
+        let one=values.next()?;if values.next().is_some(){None}else{Some(one)}
+    };
+    let(left_field,left)=role(&["subject","from","source"])?;let(right_field,right)=role(&["object","to","target"])?;
+    if left==right{return None}
+    let extremes=|field:&str|->Option<(u64,u64)>{
+        let spans=anchors.get(field)?.as_array()?;
+        Some((spans.iter().filter_map(|s|s[1].as_u64()).min()?,spans.iter().filter_map(|s|s[0].as_u64()).max()?))
+    };
+    let(a,z)=(extremes(&left_field)?,extremes(&right_field)?);
+    if a.0>z.1&&z.0>a.1{return None}
+    Some(TextualSpatial{root:root.into(),index,left_field,right_field,left,right,predicate:p.into(),record:record.clone()})
+}
+fn matched_image(text:&TextualSpatial,root:&str,labels:&BTreeMap<String,Vec<VisualLabel>>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let(Some(left),Some(right))=(labels.get(&text.left),labels.get(&text.right))else{return Ok(None)};
+    let(a,z)=(distinct_label(left,b,c)?,distinct_label(right,b,c)?);
+    let measure=match(a,z){(Some(a),Some(z))if a.region!=z.region=>projection_comparison(&text.predicate,a.rect,z.rect),_=>None};
+    let read=|r:Option<&VisualLabel>|r.map(|r|json!({"region":r.region,"encodedRasterRect":r.rect,"scopePointer":r.pointer,"acquiredLabelRolePaths":r.role_paths}));
+    let observation=json!({"imageSourceRoot":root,"leftRegion":read(a),"rightRegion":read(z),"leftRegionCandidates":left.len(),"rightRegionCandidates":right.len(),
+        "comparison":match measure{Some(true)=>"compatible-projection",Some(false)=>"opposite-projection",None=>"unresolved-projection"},
+        "basis":"conditional-acquired-label-association-and-measured-raster-geometry","sameSceneEstablished":false,"sameEntityEstablished":false});
+    let extent=crate::native_program::value_bytes(&observation,b.max_bytes,0)?;
+    b.reserve(extent.checked_add(192).ok_or("E_LIMIT: cross-modal projection evidence")?)?;
+    Ok(Some(observation))
+}
+/// Source rows may either carry just-built local representations or require
+/// a re-read of original observations. In the latter mode only explicitly
+/// requested roots are considered, and no cached semantic graph is trusted.
+pub(crate) fn multimodal_graph(rows:&[Value],recompute:bool,wanted:Option<&BTreeSet<&str>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut counts=BTreeMap::<&str,usize>::new();for row in rows{
+        if let Some(root)=row["root"].as_str(){b.charge(1,c)?;*counts.entry(root).or_default()+=1;}
+    }
+    let eligible=|row:&Value|row["root"].as_str().is_some_and(|root|counts.get(root)==Some(&1)&&wanted.is_none_or(|roots|roots.contains(root)));
+    let mut textual=Vec::new();let mut needed=BTreeSet::new();
+    for row in rows.iter().filter(|row|eligible(row)){
+        b.charge(1,c)?;let root=row["root"].as_str().unwrap();
+        let reread;if recompute{reread=cross_incidence(row,b,c)?;}else{reread=None;}
+        let records=if recompute{reread.as_ref()}else{Some(&row["native"]["semanticRelations"]["textual"]["jointSourceIncidence"])};
+        for(i,record)in records.and_then(Value::as_array).into_iter().flatten().enumerate(){
+            let n=crate::native_program::value_bytes(record,b.max_bytes,0)?;
+            b.charge(n.div_ceil(8)+1,c)?;
+            if let Some(item)=spatial_record(root,i,record){
+                let n=crate::native_program::value_bytes(record,b.max_bytes,0)?;
+                b.reserve(n.checked_add(item.left.len()as u64+item.right.len()as u64+root.len()as u64+384).ok_or("E_LIMIT: multimodal textual hypothesis")?)?;
+                needed.insert(item.left.clone());needed.insert(item.right.clone());textual.push(item);
+            }
+        }
+    }
+    let mut visuals=BTreeMap::<String,BTreeMap<String,Vec<VisualLabel>>>::new();
+    let mut visual_presence=BTreeMap::<String,BTreeSet<String>>::new();
+    if !needed.is_empty(){for row in rows.iter().filter(|row|eligible(row)){
+        let root=row["root"].as_str().unwrap();let native=&row["native"];
+        let reread;if recompute{reread=image(native,root,b,c)?;}else{reread=None;}
+        let graph=if recompute{reread.as_ref()}else{Some(&native["semanticRelations"]["spatial"])};
+        if let Some(graph)=graph{
+            let labels=image_labels(native,graph,&needed,b,c)?;
+            if labels.is_empty(){continue}
+            for label in labels.keys(){b.reserve(label.len()as u64+root.len()as u64+96)?;visual_presence.entry(label.clone()).or_default().insert(root.to_owned());}
+            visuals.insert(root.to_owned(),labels);
+        }
+    }}
+    let mut claims=Vec::new();
+    for relation in textual{
+        b.charge(1,c)?;let mut evidence=Vec::new();
+        if let(Some(left),Some(right))=(visual_presence.get(&relation.left),visual_presence.get(&relation.right)){
+            b.charge(left.len()as u64+right.len()as u64+1,c)?;
+            for root in left.intersection(right){
+                if root==&relation.root{continue}
+                if let Some(obs)=matched_image(&relation,root,&visuals[root],b,c)?{evidence.push(obs);}
+            }
+        }
+        if evidence.is_empty(){continue}
+        let compatible=evidence.iter().any(|e|e["comparison"]=="compatible-projection");
+        let opposite=evidence.iter().any(|e|e["comparison"]=="opposite-projection");
+        let state=if compatible&&opposite{"conflicting-projections"}else if compatible{"some-compatible-projections"}else if opposite{"some-opposite-projections"}else{"unresolved-projections"};
+        let item=json!({"textSourceRoot":relation.root,"textRecordIndex":relation.index,"subjectField":relation.left_field,"objectField":relation.right_field,
+            "subjectLiteral":relation.left,"objectLiteral":relation.right,"predicate":relation.predicate,"textualJointRecord":relation.record,
+            "imageComparisons":evidence,"state":state,"semanticAgreementEstablished":false,"canonicalTruth":false});
+        let n=crate::native_program::value_bytes(&item,b.max_bytes,0)?;
+        b.reserve(n.checked_add(256).ok_or("E_LIMIT: multimodal joint hypothesis")?)?;
+        claims.push(item);
+    }
+    Ok(json!({"schema":"asterion.creator-multimodal-spatial-synthesis/1","relations":claims,"canonicalTruth":false,
+        "optionalComparisonWitness":{"basis":"conditional-acquired-label-association-and-measured-raster-geometry","textSourceRoot":"exact source","textRecordIndex":"exact joint record","imageSourceRoot":"exact original",
+            "comparison":"compatible-projection | opposite-projection | unresolved-projection"}}))
+}
 pub(crate) fn cross_incidence(row:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(root)=row["root"].as_str()else{return Ok(None)};
     let Some(mut graph)=text_policy(&row["native"],row,root,true,b,c)?else{return Ok(None)};
@@ -486,6 +629,17 @@ pub(crate) fn structure(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value
 }
 pub(crate) fn structure_cross_original(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     structure_policy(context,true,b,c)
+}
+pub(crate) fn structure_multimodal(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut context=structure_policy(context,true,b,c)?;
+    if let Some(task)=context.get_mut("task").and_then(Value::as_object_mut){
+        task.remove("multimodalSpatialHypotheses");
+        if let Some(rows)=task.get("evidence").and_then(Value::as_array){
+            let graph=multimodal_graph(rows,false,None,b,c)?;
+            task.insert("multimodalSpatialHypotheses".into(),graph);
+        }
+    }
+    Ok(context)
 }
 fn structure_policy(mut context:Value,cross_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if cross_original{if let Some(task)=context.get_mut("task").and_then(Value::as_object_mut){task.remove("crossOriginalRelationHypotheses");}}

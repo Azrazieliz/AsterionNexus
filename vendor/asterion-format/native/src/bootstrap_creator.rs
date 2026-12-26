@@ -345,7 +345,7 @@ fn creator_grounding_context(base:Value,observation:Value)->Value{
         "schema":constant(json!("asterion.creator-source-correction/1")),
         "epistemic":constant(json!("conditional-source-local-observation")),
         "observation":observation,
-        "direction":constant(json!("Resolve measured source-interval contradictions and mismatched explicitly attributed acquired joint bindings using the original evidence. Preserve the same source scope and existing supported relationships. Copy a complete observed alternative rather than combining its fields with another. Source interpretations are hypotheses, not canonical facts; original text order is not story event order. Mark unresolved evidence."))
+        "direction":constant(json!("Resolve measured source-interval contradictions and mismatched explicitly attributed acquired joint bindings using the original evidence. Preserve the same source scope and existing supported relationships. Copy a complete observed alternative rather than combining its fields with another. Source interpretations are hypotheses, not canonical facts; original text order is not story event order. If reproducing a cross-original or cross-modal witness, preserve its exact source record addresses and actual comparison, including ambiguous or conflicting projection. Do not equate independent scenes, identities or causal conclusions. Mark unresolved evidence."))
     }));
     merge(base,record(json!({"task":merge(task,record(json!({"sourceGroundingDiagnostics":diagnostic})))})))
 }
@@ -436,7 +436,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":"creator.ground-proposals-v2","decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":"creator.ground-proposals-v3","decoded":decoded,"context":context});
             let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
             let correction=creator_grounding_context(input.clone(),report.clone());
             let corrected=grounded(call("decode-one",vec![correction]),input.clone());
@@ -461,7 +461,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             let binding=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator context binding")?
                 .iter_mut().find(|row|row["name"]=="captured_context").ok_or("E_MODEL: Creator captured context")?;
             let context=binding["value"].take();
-            binding["value"]=json!({"op":"creator.structure-evidence-v2","context":context});
+            binding["value"]=json!({"op":"creator.structure-evidence-v3","context":context});
             // Store measured composition provenance beside, not inside, the
             // exact signed training-pair wire. Reopened downstream review can
             // distinguish composed teaching from a single learned decode.

@@ -62,7 +62,7 @@ internal object NexusCapacityGrowthPlanner {
     fun compactHiddenRank(width:Long):Long{require(width>0);return maxOf(1L,width/8L)}
     fun nextContextual(current:Long,target:Long,channels:Long,positions:Long,baseDepth:Long,grant:Grant):Branch?{
         val basic=next(current,target,channels,positions,baseDepth,grant)?:return null
-        val parameterBudget=minOf(target-current,grant.additionalStorageBytes/40,grant.sliceWork/Math.multiplyExact(positions,8L))
+        val parameterBudget=minOf(grant.additionalStorageBytes/40,grant.sliceWork/Math.multiplyExact(positions,8L))
         val desired=(2.0*channels*sqrt(target.toDouble()/current).coerceAtLeast(2.0)).toLong().coerceAtLeast(channels)
         val widthBound=minOf((parameterBudget-channels)/Math.multiplyExact(2L,channels),grant.activeWorkspaceBytes/Math.multiplyExact(positions,32L),desired,Int.MAX_VALUE.toLong())
         val proposedWidth=maxOf(basic.width,widthBound.toInt())
@@ -80,7 +80,7 @@ internal object NexusCapacityGrowthPlanner {
                     val workPer=Math.multiplyExact(positions,8L)
                     val attentionWork=Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,positions),rank),8L)
                     val layerWork=Math.addExact(Math.multiplyExact(layer,workPer),attentionWork)
-                    val params=minOf(target-current,grant.additionalStorageBytes/40)
+                    val params=grant.additionalStorageBytes/40
                     val depth=minOf(desiredDepth,1+(params-base)/layer,
                         1+(grant.sliceWork-Math.multiplyExact(base,workPer))/layerWork)
                     val activation=Math.multiplyExact(Math.multiplyExact(positions,Math.addExact(Math.addExact(w,rank),hidden)),32L)
@@ -112,7 +112,10 @@ internal object NexusCapacityGrowthPlanner {
         val activationPerWidth=Math.multiplyExact(positions,32L)
         // Retain the old usable state and room for the new independent
         // checkpoint, including f32 master + f64 first and second moments.
-        val parameterBudget=minOf(target-current,grant.additionalStorageBytes/40,grant.sliceWork/workPerParameter)
+        // Milestone distance is not a resource ceiling. A model one
+        // parameter short of a target must not become unable to expand.
+        // Width/depth preferences still follow the engineering target.
+        val parameterBudget=minOf(grant.additionalStorageBytes/40,grant.sliceWork/workPerParameter)
         if(parameterBudget<=channels)return null
         val widthBudget=minOf((parameterBudget-channels)/Math.multiplyExact(2L,channels),grant.activeWorkspaceBytes/activationPerWidth,Int.MAX_VALUE.toLong())
         if(widthBudget<=0)return null

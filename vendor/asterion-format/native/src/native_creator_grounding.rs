@@ -265,7 +265,47 @@ fn cross_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Re
     }
     Ok(results)
 }
-fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,cross_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+/// A submitted multimodal witness reproduces a conditional image-vs-text
+/// observation, not the underlying identity or semantic relation. Re-read
+/// both exact originals and independently compute the same comparison.
+fn multimodal_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    if context["task"]["multimodalSpatialHypotheses"]["schema"]!="asterion.creator-multimodal-spatial-synthesis/1"{return Ok(Vec::new())}
+    fn collect<'a>(v:&'a Value,path:&str,out:&mut Vec<(String,&'a Value)>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(path.len()as u64+1,c)?;
+        if v["basis"]=="conditional-acquired-label-association-and-measured-raster-geometry"&&v["textSourceRoot"].is_string()&&
+            v["textRecordIndex"].is_u64()&&v["imageSourceRoot"].is_string()&&v["comparison"].is_string(){
+            b.reserve(path.len()as u64+64)?;out.push((path.to_owned(),v));return Ok(())
+        }
+        match v{Value::Object(m)=>for(k,v)in m{collect(v,&format!("{path}/{}",k.replace('~',"~0").replace('/',"~1")),out,b,c)?;},
+            Value::Array(a)=>for(i,v)in a.iter().enumerate(){collect(v,&format!("{path}/{i}"),out,b,c)?;},_=>{}}
+        Ok(())
+    }
+    let mut claims=Vec::new();collect(candidate,"",&mut claims,b,c)?;if claims.is_empty(){return Ok(Vec::new())}
+    let wanted=claims.iter().flat_map(|(_,v)|["textSourceRoot","imageSourceRoot"].map(|side|v[side].as_str().unwrap())).collect::<BTreeSet<_>>();
+    let Some(rows)=context["task"]["evidence"].as_array()else{return Ok(Vec::new())};
+    let actual=crate::native_program::creator_semantics::multimodal_graph(rows,true,Some(&wanted),b,c)?;
+    let mut index=BTreeMap::new();
+    for relation in actual["relations"].as_array().into_iter().flatten(){
+        for observation in relation["imageComparisons"].as_array().into_iter().flatten(){
+            b.charge(1,c)?;
+            let key=(relation["textSourceRoot"].as_str(),relation["textRecordIndex"].as_u64(),observation["imageSourceRoot"].as_str());
+            if index.insert(key,observation).is_some(){return Err("E_INTEGRITY: duplicate multimodal Creator witnesses".into())}
+        }
+    }
+    let mut result=Vec::new();
+    for(path,claim)in claims{
+        let key=(claim["textSourceRoot"].as_str(),claim["textRecordIndex"].as_u64(),claim["imageSourceRoot"].as_str());
+        let observation=index.get(&key);
+        let state=if let Some(obs)=observation{if (*obs)["comparison"]==claim["comparison"]{"supported"}else{"contradicted"}}else{"unresolved"};
+        let row=json!({"path":path,"sourceRoot":claim["textSourceRoot"],"left":format!("text-record/{}",claim["textRecordIndex"]),"right":claim["imageSourceRoot"],
+            "predicate":"reproduce-conditional-cross-modal-projection","metric":Value::Null,"state":state,"exactSourceContradiction":state=="contradicted",
+            "observations":[{"association":"exact-acquired-cross-modal-projection-representation","requestedComparison":claim["comparison"],
+                "actualComparison":observation,"representationMatches":state=="supported","semanticTruthEstablished":false,"sameSceneEstablished":false}],"canonicalTruth":false});
+        let n=crate::native_program::value_bytes(&row,b.max_bytes,0)?;
+        b.reserve(n.checked_add(256).ok_or("E_LIMIT: multimodal Creator grounding receipt")?)?;result.push(row);
+    }Ok(result)
+}
+fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,cross_original:bool,multimodal:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
     scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
     let sources:BTreeSet<_>=regions.iter().map(|r|r.source.as_str()).collect();
@@ -307,6 +347,7 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
     }
     rows.extend(joint_claims(candidate,context,b,c)?);
     if cross_original{rows.extend(cross_claims(candidate,context,b,c)?);}
+    if multimodal{rows.extend(multimodal_claims(candidate,context,b,c)?);}
     rows.extend(crate::native_program::creator_usability::diagnose(candidate,context,b,c)?);
     Ok(json!({"claims":rows,"supported":rows.iter().filter(|r|r["state"]=="supported").count(),
         "contradicted":rows.iter().filter(|r|r["state"]=="contradicted").count(),
@@ -315,12 +356,15 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
         "unresolved":rows.iter().filter(|r|r["state"]=="unresolved").count(),"independentlyAccepted":false}))
 }
 pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,false,b,c)
+    ground_policy(decoded,context,false,false,b,c)
 }
 pub(crate) fn ground_cross_original(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,b,c)
+    ground_policy(decoded,context,true,false,b,c)
 }
-fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn ground_multimodal(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    ground_policy(decoded,context,true,true,b,c)
+}
+fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let locations=regions(context,b,c)?;
     let audio=acoustic(context,b,c)?;
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
@@ -352,7 +396,7 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,b:&mut Budget
             out["values"][i]["value"]=tree;
             out["values"][i]["authoredMoleculeEnactment"]=enacted;
         }
-        let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,b,c)?;
+        let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);
     }
@@ -392,6 +436,8 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-joint-representation"&&
             prior["observations"][0]["requestedBindingDigest"]!=next["observations"][0]["requestedBindingDigest"]{return Ok(original.clone())}
+        if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-cross-modal-projection-representation"&&
+            prior["observations"][0]["requestedComparison"]!=next["observations"][0]["requestedComparison"]{return Ok(original.clone())}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-cross-original-representation"&&
             prior["observations"][0]["requestedLiteral"]!=next["observations"][0]["requestedLiteral"]{return Ok(original.clone())}
         if prior["state"]=="supported"&&matches!(prior["observations"][0]["association"].as_str(),Some("exact-catalog-binding"|"exact-catalog-program-contract"))&&
@@ -402,7 +448,7 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
             next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),
                 Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
-                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation")))){repaired+=1}
+                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation")))){repaired+=1}
         if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);
@@ -548,6 +594,52 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         assert_eq!(wrong[0]["state"],"contradicted");assert_eq!(wrong[0]["exactSourceContradiction"],true);
         let right=cross_claims(&make("gate"),&context,&mut b,&cancel)?;
         assert_eq!(right[0]["state"],"supported");assert_eq!(right[0]["observations"][0]["sameEntityEstablished"],false);
+        let report=|claims:Vec<Value>,bad:u64|json!({"complete":true,"values":[{"value":{}}],"bounded_search":{"sourceGrounding":{"claims":claims,"recoverableContradicted":bad,"conflicting":0}}});
+        assert_eq!(choose(&report(wrong,1),&report(right,0),&mut b,&cancel)?["values"][0]["composition"]["repairedClaims"],1);
+        Ok(())
+    }
+
+    #[test]fn multimodal_actual_projection_conflict_and_repair_without_identity_assumption()->Result<()>{
+        use sha2::{Sha256,Digest};
+        let cancel=AtomicBool::new(false);let raw="雪 stands left of gate";
+        let root=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        let gate=raw.find("gate").unwrap();
+        let text=json!({"root":root,"sha256":root,"bytes":raw.len(),"native":{"observations":[{"selection":{"text":raw}}],
+            "learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"text","independentlyAccepted":false,
+                "windows":[{"complete":true,"scope":{"startByte":0,"endByte":raw.len()},"alternatives":[
+                    {"value":{"subject":"雪","predicate":"left-of","object":"gate"},
+                    "literalSupport":[{"path":"/subject","startByte":0,"endByte":3},{"path":"/object","startByte":gate,"endByte":gate+4}],
+                    "searchComplete":true,"independentlyAccepted":false}]}]}}});
+        let image=|root:&str,reverse:bool,ambiguous:bool|{
+            let region=|id:&str,rect:[u64;4],label:&str|json!({"complete":true,"scope":{"regionId":id,"encodedRasterRect":rect,"sourceWidth":100,"sourceHeight":80},
+                "alternatives":[{"value":{"entity":label},"searchComplete":true,"independentlyAccepted":false}]});
+            let a=[0,5,20,20];let z=[70,5,90,20];
+            let mut windows=vec![region("r/0",if reverse{z}else{a},"雪"),region("r/1",if reverse{a}else{z},"gate")];
+            if ambiguous{windows.push(region("r/2",[30,40,44,55],"雪"));}
+            json!({"root":root,"native":{"observations":[{"width":100,"height":80}],
+                "learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"image","independentlyAccepted":false,"windows":windows}}})
+        };
+        let mut b=Budget::new(64*1024*1024,10_000_000);
+        let context=json!({"task":{"evidence":[text,image("view-a",false,false),image("view-b",true,false),image("view-c",false,true)]}});
+        let old=crate::native_program::creator_semantics::structure_cross_original(context.clone(),&mut b,&cancel)?;
+        assert!(old["task"].get("multimodalSpatialHypotheses").is_none());
+        let mut new=crate::native_program::creator_semantics::structure_multimodal(context,&mut b,&cancel)?;
+        let graph=&new["task"]["multimodalSpatialHypotheses"]["relations"];
+        assert_eq!(graph.as_array().unwrap().len(),1);assert_eq!(graph[0]["state"],"conflicting-projections");
+        let observations=graph[0]["imageComparisons"].as_array().unwrap();
+        assert_eq!(observations.len(),3);
+        assert_eq!(observations[0]["comparison"],"compatible-projection");
+        assert_eq!(observations[1]["comparison"],"opposite-projection");
+        assert_eq!(observations[2]["comparison"],"unresolved-projection");
+        assert!(observations.iter().all(|o|o["sameSceneEstablished"]==false));
+        // Forgery of the derived context cannot contaminate readback.
+        new["task"]["multimodalSpatialHypotheses"]["relations"][0]["imageComparisons"][1]["comparison"]=json!("compatible-projection");
+        let make=|comparison:&str|json!({"data":{"witness":{"basis":"conditional-acquired-label-association-and-measured-raster-geometry",
+            "textSourceRoot":root,"textRecordIndex":0,"imageSourceRoot":"view-b","comparison":comparison}}});
+        let wrong=multimodal_claims(&make("compatible-projection"),&new,&mut b,&cancel)?;
+        assert_eq!(wrong[0]["state"],"contradicted");
+        let right=multimodal_claims(&make("opposite-projection"),&new,&mut b,&cancel)?;
+        assert_eq!(right[0]["state"],"supported");
         let report=|claims:Vec<Value>,bad:u64|json!({"complete":true,"values":[{"value":{}}],"bounded_search":{"sourceGrounding":{"claims":claims,"recoverableContradicted":bad,"conflicting":0}}});
         assert_eq!(choose(&report(wrong,1),&report(right,0),&mut b,&cancel)?["values"][0]["composition"]["repairedClaims"],1);
         Ok(())

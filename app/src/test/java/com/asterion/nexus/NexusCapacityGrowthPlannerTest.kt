@@ -38,4 +38,16 @@ class NexusCapacityGrowthPlannerTest {
         assertTrue(p.operationEstimate<=grant.sliceWork)
     }
 
+    @Test fun almostReachedMilestoneCannotPreventActualSpecialistExpansion(){
+        val grant=NexusCapacityGrowthPlanner.Grant(4_000_000_000L,512L shl 20,800_000_000_000L)
+        val current=599_999_999L
+        val goal=NexusCapacityGrowthPlanner.nextTarget(current)
+        assertEquals(600_000_000L,goal)
+        val next=checkNotNull(NexusCapacityGrowthPlanner.nextContextual(current,goal,384,512,12,grant))
+        assertTrue(next.newParameters>1_000_000L)
+        assertTrue(current+next.newParameters>goal)
+        assertTrue(next.reserveForRetainedAndCandidate<=grant.additionalStorageBytes)
+        assertTrue(next.activationWorkspaceEstimate<=grant.activeWorkspaceBytes)
+        assertTrue(next.operationEstimate<=grant.sliceWork)
+    }
 }

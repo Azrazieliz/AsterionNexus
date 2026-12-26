@@ -2005,7 +2005,10 @@ impl NativeSession{
         let available=self.available_memory()?.min(b.limits.memory_bytes)/2;
         let operations_per_parameter=positions.checked_mul(8).ok_or("E_LIMIT: actual specialist training work estimate")?;
         let activation_per_width=positions.checked_mul(32).ok_or("E_LIMIT: actual specialist activation estimate")?;
-        let cap=(target-current).min(additional/40).min(work_limit/operations_per_parameter);
+        // A milestone guides the desired branch geometry, not an upper
+        // bound on learned tensor count. Crossing a rung needs no separate
+        // intermediate training course; only actual resources bound growth.
+        let cap=(additional/40).min(work_limit/operations_per_parameter);
         let deferred=||Some("Actual storage/work/activation grant cannot yet admit a new independent deep specialist".to_owned());
         if cap<=channels||available==0{return Ok((retained(),retention,None,deferred()));}
         let width_by_storage=(cap-channels)/(2*channels);
