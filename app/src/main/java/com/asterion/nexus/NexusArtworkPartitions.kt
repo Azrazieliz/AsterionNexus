@@ -234,7 +234,8 @@ internal object NexusArtworkPartitions {
     private val absentGeometryEvidence=listOf("original model has no active geometry window for", "original active model has no supported embedded base-color texture",
         "original UV observation missing", "original static world-surface label not established", "selected geometry span has no visible source-derived study support",
         "original renderer exposed no complete supported reference correspondence target", "original surface boundary topology unresolved",
-        "original skin weights do not establish normalized support", "selected geometry normal unresolved")
+        "original skin weights do not establish normalized support", "selected geometry normal unresolved",
+        "original rig ", "actual original rig ancestor palette", "complete original rig surface target")
     /** Work grouping is shared across curriculum-specific original admissions. */
     @Synchronized fun advanceGeometry(c:Context,parentJob:JSONObject,seed:NexusIndependentGeometrySeed.Edition,signal:CancellationSignal):GeometryProgress{
         require(parentJob.optBoolean("geometryOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))

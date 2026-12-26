@@ -4,6 +4,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
+#[path="owned_spatial_corpus_rig_surface.rs"]mod rig;
 
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual source surface field".into())}
 fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or("E_TYPE: signed surface extent")?)?)}
@@ -78,9 +79,12 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let mut patch_policy=patch_policy;patch_policy["maximumFaces"]=json!(cap(&patch_policy,"maximumFaces")?.min(max_faces));
         let patch=crate::owned_spatial_corpus_patch::extract(decoded,selection,&patch_policy,b,c)?;
         let vertices=count_mask(&patch,"positionValid")?;let faces=count_mask(&patch,"faceValid")?;
-        // A rigged original's bind accessor is not world coordinates or a
-        // recovered posed surface. Its event/rig observations are separate.
-        if patch["source"]["frame"]!="original-active-world-metres"{return Err("E_EVIDENCE: original static world-surface label not established; use original rig event curriculum".into());}
+        // Legacy signed recipes remain static-only: a bind accessor is
+        // neither the current world pose nor a measured posed surface.
+        // The new explicit surface-uv curriculum rebases a real original
+        // skin to an internally consistent editable bind-world model.
+        let rigged=patch["source"]["frame"]=="original-accessor"&&selection["role"]=="surface-uv";
+        if !rigged&&patch["source"]["frame"]!="original-active-world-metres"{return Err("E_EVIDENCE: original static world-surface label not established; use original rig event curriculum".into());}
         if count_mask(&patch,"texcoordValid")?!=vertices{return Err("E_EVIDENCE: original UV observation missing; do not invent a trained texture chart".into());}
         b.reserve((vertices as u64).checked_mul(512).and_then(|n|n.checked_add((faces as u64).checked_mul(1024)?))
             .and_then(|n|n.checked_add((t as u64).checked_mul(128)?)).ok_or("E_LIMIT: actual surface teaching workspace")?)?;
@@ -119,14 +123,26 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let mut material=json!({"id":"m","base_color":color,"metallic":metallic,"roughness":roughness,"native_controls":[0.,0.,0.,0.,0.,0.]});
         if let Some(value)=mat.get("doubleSided"){material["doubleSided"]=value.clone();}
         if let Some(value)=mat.get("emissiveFactor"){material["emissive"]=value.clone();}
-        let target=json!({"lengthUnit":"m","frame":"world","matrixConvention":"row-major","componentCoordinates":"bind-world","skinConvention":"world-joint-times-inverse-bind",
+        let mut target=json!({"lengthUnit":"m","frame":"world","matrixConvention":"row-major","componentCoordinates":"bind-world","skinConvention":"world-joint-times-inverse-bind",
             "components":[{"id":"c","vertices":positions,"triangles":triangles,"normals":normals,"uv":uv,"material":0,"weights":[],"joint_indices":[]}],
             "materials":[material],"joints":[],"inverse_bind_matrices":[],
             "surfaceConstruction":{"components":[{"component":"c","faceLabels":(0..faces).map(|i|format!("f{i}")).collect::<Vec<_>>(),
                 "protectedVertices":[],"featureEdges":[],"targetEdgeLength":edge,"connectedComponents":components,"boundaryLoops":boundary,"genusSum":genus,"uvMode":"preserve"}]},
             "solidReconstruction":null});
+        let mut rig_receipt=None;
+        if rigged{
+            let learned=rig::prepare(decoded,&patch,cap(events,"jointCapacity")?,b,c)?;
+            target["joints"]=learned["joints"].clone();target["inverse_bind_matrices"]=learned["inverse_bind_matrices"].clone();
+            target["components"][0]["weights"]=learned["weights"].clone();
+            target["components"][0]["joint_indices"]=learned["joint_indices"].clone();
+            // The sequence uses all actual source vertex attributes,
+            // represented in the source GLB binary32 round-trip precision.
+            rig_receipt=Some(learned["receipt"].clone());
+        }
         let wire=serde_json::to_string(&target)?;
-        if wire.len().checked_add(1).is_none_or(|x|x>t){return Err("E_LIMIT: exact original native surface JSON exceeds the signed sequence capacity; enlarge actual topology or use finer complete windows".into());}
+        if wire.len().checked_add(1).is_none_or(|x|x>t){
+            if rigged{return Err("E_EVIDENCE: complete original rig surface target exceeds actual signed sequence capacity".into());}
+            return Err("E_LIMIT: exact original native surface JSON exceeds the signed sequence capacity; enlarge actual topology or use finer complete windows".into());}
         let mut tokens=vec![0;t];let mut targets=vec![-100;t];tokens[0]=1;
         for (i,v) in wire.as_bytes().iter().enumerate(){targets[i]=8+*v as i64;tokens[i+1]=8+*v as i64;}
         targets[wire.len()]=2;
@@ -156,10 +172,12 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
             let typed=result?;
             for (name,value) in typed.as_object().ok_or("E_INTEGRITY: actual Geometry typed fields")?{fields[name]=value.clone();}
         }
-        Ok(json!({"fields":fields,
+        let mut result=json!({"fields":fields,
             "source":{"schema":"asterion.e03-original-native-surface-sequence/1","originalSha256":decoded["sourceSha256"],"patch":patch["source"],
                 "localSurfaceStudy":true,"surfaceJson":target,"actualAuthoredUVs":true,"derivedNormalCount":derived,"typedConstruction":construction,
-                "neutralNativeControlsUnobserved":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}}))
+                "neutralNativeControlsUnobserved":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}});
+        if let Some(receipt)=rig_receipt{result["source"]["originalRigBindSurface"]=receipt;}
+        Ok(result)
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
 }
 
@@ -186,4 +204,32 @@ mod tests{
         assert_eq!(actual["source"]["derivedNormalCount"],3);
         assert_eq!(actual["source"]["independentEvaluation"],false);
     }
+    #[test]fn real_rigged_glb_surface_teacher_keeps_editable_bind_skin()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let source=json!({"lengthUnit":"m","frame":"world","componentCoordinates":"bind-world","matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "components":[{"id":"cloth","vertices":[[0.,0.,0.],[2.,0.,0.],[1.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uv":[[0.,0.],[1.,0.],[0.5,1.]],"material":0,
+                "joint_indices":[[0],[1],[0,1]],"weights":[[1.],[1.],[0.25,0.75]]}],
+            "joints":[{"id":"root","parent":null,"translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]},
+                {"id":"tip","parent":0,"translation":[2.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}],
+            "inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]],
+                [[1.,0.,0.,-2.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]],
+            "materials":[{"id":"cloth","base_color":[1.,1.,1.,1.],"metallic":0.,"roughness":1.}]});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":source}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&cancel)?;
+        let policy=json!({"events":{"maximumVertices":3,"maximumFaces":2,"maximumNodes":16,"tokenCapacity":4096,"jointCapacity":8,"briefCapacity":32}});
+        let selection=json!({"schema":"asterion.original-spatial-patch-auto/1","window":0,"role":"surface-uv"});
+        let actual=prepare(&decoded,&selection,&policy,&mut b,&cancel)?;
+        let target=&actual["source"]["surfaceJson"];
+        assert_eq!(target["joints"].as_array().unwrap().len(),2);
+        assert_eq!(target["components"][0]["weights"],source["components"][0]["weights"]);
+        assert_eq!(target["components"][0]["joint_indices"],source["components"][0]["joint_indices"]);
+        assert_eq!(actual["source"]["originalRigBindSurface"]["verifiedBindIdentityResidual"],0.);
+        let reopened=crate::owned_codec::encode(&program,&json!({"media":target}),&mut b,&cancel)?;
+        let rendered=crate::owned_codec::decode(&program,&json!({"bytes":reopened["bytes"]}),&mut b,&cancel)?;
+        assert_eq!(rendered["skins"][0]["joints"].as_array().unwrap().len(),2);
+        Ok(())
+    }
+
 }

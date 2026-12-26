@@ -169,6 +169,29 @@ fn lower_local(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         _=>Ok(value.clone()),
     }
 }
+/// Source-bound deterministic enactment of heavy atom hierarchy on an
+/// already exact learned flat Theme molecule. The same independently
+/// retained source check is used by subsequent normal usability diagnosis.
+pub(crate) fn materialize_theme_molecules(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if candidate["derivative"]!="K03"{return Ok(Value::Null);}
+    let Some(source)=frozen(context,b,c)?else{return Ok(Value::Null);};
+    if source.plan["interpretation"]["molecularConstruction"].is_null(){return Ok(Value::Null);}
+    let Some(versions)=candidate["data"]["theme"]["versions"].as_object_mut()else{return Ok(Value::Null);};
+    let mut applied=Vec::new();
+    for(id,version)in versions{
+        b.charge(1,c)?;
+        let result=verify(b,c,|meter|crate::knowledge_native::theme_creation::materialize_authored_molecule(
+            &version["composition"],&source.plan["selection"],&source.plan["scores"],&source.plan["interpretation"],meter))?;
+        if let Ok(Some(value))=result{
+            let extent=crate::native_program::value_bytes(&value,b.max_bytes,0)?;
+            b.reserve(extent.checked_add(512).ok_or("E_LIMIT: authored molecular realization")?)?;
+            version["composition"]=value;applied.push(id.clone());
+        }
+    }
+    Ok(if applied.is_empty(){Value::Null}else{json!({"state":"source-authored-hierarchy-enacted-on-exact-learned-molecule",
+        "sourceRoot":source.root,"versions":applied,"learnedRelationsPreserved":true,
+        "artisticQualityVerified":false,"canonicalWrite":false})})
+}
 fn theme(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let mut out=Vec::new();
     if candidate["derivative"]!="K03"{return Ok(out)}
@@ -289,6 +312,44 @@ pub(crate) fn diagnose(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBo
         let good=theme(&candidate,&json!({}),&mut b,&c).unwrap();
         assert_eq!(good[0]["state"],"supported", "{good:?}");
         assert_eq!(good[0]["observations"][0]["actual"]["resolvedRules"],1);
+    }
+    #[test]
+    fn actual_source_bound_theme_enactment_groups_only_the_exact_learned_flat_molecule(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(32*1024*1024,10_000_000);
+        let mut meter=crate::operative::Budget::new(crate::operative::Limits::default(),&c);
+        let relation=|kind:&str,a:&str,z:&str,axis:&str|json!({
+            "semantic":if axis=="time"{"causal"}else{"spatial"},"type":kind,
+            "ports":{"source":{"requires":{"/role":a}},"target":{"requires":{"/role":z}}},
+            "orders":[{"axis":axis,"before":"source","after":"target"}]});
+        let snapshot=json!({"namespace":"method","revision":"r1","data":{"methodology":{
+            "taxonomy":{"roots":["pool"],"nodes":{"pool":{"children":[],"leaves":["a","b","c"]}},
+                "entries":{"a":{"name":"light","role":"light"},"b":{"name":"wall","role":"support"},"c":{"name":"water","role":"liquid"}}},
+            "themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","requiredRelations":["mount","shine"],
+                "relations":{"mount":relation("mounted","light","support","horizontal"),"shine":relation("illuminates","light","liquid","time")},
+                "heavyAtomRules":{"fixture":{"type":"mounted-light-fixture","requiresRelations":["mount"]}}}
+        }}});
+        let planned=crate::knowledge_native::theme_creation::plan(&snapshot,&json!({"expected":"r1","atomCount":3,"count":1,"seed":5,"scores":{"D":6}}),&mut meter).unwrap();
+        let row=&planned["candidates"][0];
+        let plan=json!({"schema":"asterion.theme-creation-draft/1","selection":row["selection"],"selectionDigest":row["selectionDigest"],
+            "scores":planned["scores"],"interpretation":row["interpretation"]});
+        let text=serde_json::to_string(&plan).unwrap();let root=format!("{:x}",Sha256::digest(text.as_bytes()));
+        let context=json!({"task":{"objective":{"goals":{"themeCreation":plan}},"evidence":[{"root":root,"sha256":root,"bytes":text.len(),
+            "native":{"themeCreation":plan,"observations":[{"selection":{"text":text}}]}}]}});
+        let mut candidate=json!({"derivative":"K03","data":{"theme":{"versions":{"v":{"composition":{"atoms":row["selection"]["atoms"],
+            "scores":planned["scores"],"heavyAtoms":{},"molecule":{"components":["a","b","c"],"relations":row["interpretation"]["relations"]}}}}}}});
+        let before=candidate.clone();
+        let mut wrong=context.clone();wrong["task"]["evidence"][0]["sha256"]=json!("unbound");
+        assert!(materialize_theme_molecules(&mut candidate,&wrong,&mut b,&c).unwrap().is_null());
+        assert_eq!(candidate,before);
+        let receipt=materialize_theme_molecules(&mut candidate,&context,&mut b,&c).unwrap();
+        assert_eq!(receipt["state"],"source-authored-hierarchy-enacted-on-exact-learned-molecule");
+        assert_eq!(receipt["sourceRoot"],root);
+        let composition=&candidate["data"]["theme"]["versions"]["v"]["composition"];
+        assert_eq!(composition["heavyAtoms"].as_object().unwrap().len(),1);
+        assert_eq!(composition["molecule"]["components"].as_array().unwrap().len(),2);
+        let witness=crate::knowledge_native::theme_creation::interpretation_witness(composition,&row["interpretation"],&mut meter).unwrap();
+        assert_eq!(witness["authoredMolecularConstructionPreserved"],true);
+        assert_eq!(receipt["artisticQualityVerified"],false);
     }
     #[test]
     fn byte_exact_frozen_k02_atoms_and_owner_scores_are_independently_recovered(){

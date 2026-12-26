@@ -236,6 +236,9 @@ fn descriptor(profile: &str, c: &str, record: &Value) -> Result<Triple> {
 // JSON pointer. Accepting prior_plan -> /brief_tokens, for example, would let
 // an ordinary plan exercise stand in for the revision operation.
 fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> {
+    observed_fields_versioned(profile,component,stage,false)
+}
+fn observed_fields_versioned(profile: &str, component: &str, stage: &Value, voice_suffix:bool) -> Result<()> {
     if !matches!(profile, "E05" | "E06" | "E07") {
         return Ok(());
     }
@@ -254,6 +257,7 @@ fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> 
             let (target, validity) = match (component, text(loss, "output")?) {
                 ("acoustic-alignment", "logits") => ("/ctcLabels", None),
                 ("waveform-codec", "reconstruction") => ("/media", None),
+                ("waveform-flow", "velocity") if voice_suffix => ("/target_velocity", Some("/latent_valid")),
                 ("waveform-flow", "velocity") => ("/target_velocity", None),
                 ("performance", "duration") => ("/log_duration", Some("/phone_valid")),
                 ("performance", "hz") if loss["validity"]=="/pitch_valid" => ("/log_hz", Some("/pitch_valid")),
@@ -295,6 +299,7 @@ fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> 
 struct Model<'a> {
     profile: &'a str,
     recognition_2d: bool,
+    voice_suffix:bool,
     spec: &'a Value,
     image_profile: &'a Value,
     creator_obligations: u64,
@@ -309,6 +314,9 @@ impl<'a> Model<'a> {
         required(profile)?;
         let src = &arch["source"];
         let recognition_2d = super::recognition_supervision::two_dimensional(src)?;
+        let voice_suffix=profile=="E06"&&src["voiceDeployableContinuation"]=="asterion.voice-observed-suffix-continuation/1"&&
+            matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v4"|"nexus.voice.concert48k.v2"|"nexus.voice.symphonic48k.v2"));
+        if src.get("voiceDeployableContinuation").is_some()&&!voice_suffix{return Err("E_MODEL: exact observed Voice suffix curriculum edition".into());}
         let spec = &src["ownedArchitecture"];
         if src["author"] != "asterion-developed"
             || src["purpose"] != "initial-owned-acquisition"
@@ -381,6 +389,7 @@ impl<'a> Model<'a> {
         Ok(Self {
             profile,
             recognition_2d,
+            voice_suffix,
             spec,
             image_profile:&src["imageProfile"],
             creator_obligations:if profile=="E09"{
@@ -612,7 +621,7 @@ impl<'a> Graph<'a, '_> {
         let m = self.model;
         let g = self.program;
         let (objective, root, media) = plan;
-        observed_fields(m.profile, c, self.stage)?;
+        observed_fields_versioned(m.profile,c,self.stage,m.voice_suffix)?;
         let entry = match objective {
             "flow" => "media.velocity",
             "edit-localization" => "visual.edit-localization",
@@ -1353,6 +1362,12 @@ mod tests {
         let mut pitch = json!({"inputs":{"phones":"/phones"},"objectives":[
             {"output":"hz","kind":"l1","target":"/log_hz","validity":"/voiced"}]});
         observed_fields("E06", "performance", &pitch)?;
+        let old_flow=json!({"inputs":{"state":"/state"},"objectives":[{"output":"velocity","kind":"mse","target":"/target_velocity"}]});
+        let mut new_flow=old_flow.clone();new_flow["objectives"][0]["validity"]=json!("/latent_valid");
+        observed_fields("E06","waveform-flow",&old_flow)?;
+        observed_fields_versioned("E06","waveform-flow",&new_flow,true)?;
+        assert!(observed_fields("E06","waveform-flow",&new_flow).is_err());
+        assert!(observed_fields_versioned("E06","waveform-flow",&old_flow,true).is_err());
         pitch["objectives"][0]["validity"] = json!("/phone_valid");
         assert!(observed_fields("E06", "performance", &pitch).is_err());
         observed_fields("E05", "audio-codec", &codec)?;
@@ -1368,6 +1383,7 @@ mod tests {
         let model = Model {
             profile: "E08",
             recognition_2d: false,
+            voice_suffix:false,
             spec: &Value::Null,
             image_profile: &Value::Null,
             creator_obligations:0,

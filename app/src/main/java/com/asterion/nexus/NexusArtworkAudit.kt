@@ -23,13 +23,14 @@ internal object NexusArtworkAudit {
         }
         return result
     }
-    fun inspect(file:File,w:Int,h:Int,tw:Int,th:Int,signal:CancellationSignal,includeTexture:Boolean=false):JSONObject{
+    fun inspect(file:File,w:Int,h:Int,tw:Int,th:Int,signal:CancellationSignal,includeTexture:Boolean=false,includeStyleRank:Boolean=false):JSONObject{
         val n=NexusCanvasCapacity.pixels(w,h)
         check(file.isFile&&file.canonicalFile==file.absoluteFile&&file.length()==n*4)
         val hash=MessageDigest.getInstance("SHA-256")
         val row=ByteArray(w*4);val previous=ByteArray(w*4)
         val vertical=boundaries(w,tw);val horizontal=boundaries(h,th)
         val texture=if(includeTexture)NexusArtworkTextureEvidence(w,h,vertical,horizontal)else null
+        val style=if(includeStyleRank)NexusArtworkStyleRank.Collector()else null
         var visible=0L;var translucent=0L;var opaque=0L
         var clipped=0L;var anyRgb=0L;var edge=0L;var seams=0L;var seamEdges=0L;var interior=0L;var interiorEdges=0L
         var left=0
@@ -41,7 +42,7 @@ internal object NexusArtworkAudit {
                 signal.throwIfCanceled();input.readFully(row);hash.update(row)
                 texture?.append(row)
                 for(x in 0 until w){
-                    val at=x*4;val alpha=row[at+3].toInt() and 255
+                    val at=x*4;style?.pixel(row,at);val alpha=row[at+3].toInt() and 255
                     if(alpha>0){
                         visible++;if(alpha==255)opaque++ else translucent++
                         if((0..2).any{val v=row[at+it].toInt() and 255;v==0||v==255})clipped++
@@ -57,14 +58,15 @@ internal object NexusArtworkAudit {
         }
         val seamMean=if(seamEdges==0L)0.0 else seams.toDouble()/seamEdges/255.0
         val interiorMean=if(interiorEdges==0L)0.0 else interior.toDouble()/interiorEdges/255.0
+        val digest=NexusCorpusProtocol.hex(hash.digest())
         return JSONObject().put("schema","nexus.artwork-full-raster-audit/1").put("width",w).put("height",h)
             .put("pixels",n).put("visible",visible).put("opaque",opaque).put("translucent",translucent)
-            .put("rgbaSha256",NexusCorpusProtocol.hex(hash.digest())).put("observedEdges",anyRgb)
+            .put("rgbaSha256",digest).put("observedEdges",anyRgb)
             .put("meanEdge",if(anyRgb==0L)0.0 else edge.toDouble()/anyRgb/255.0)
             .put("clippedVisibleFraction",if(visible==0L)0.0 else clipped.toDouble()/visible)
             .put("boundaryEdges",seamEdges).put("boundaryMean",seamMean).put("interiorEdges",interiorEdges)
             .put("interiorMean",interiorMean).put("boundaryExcess",if(seamEdges>0&&interiorEdges>0)max(0.0,seamMean-interiorMean) else JSONObject.NULL)
-            .put("artisticAcceptance","unreviewed").also{result->texture?.let{result.put("textureEvidence",it.receipt())}}
+            .put("artisticAcceptance","unreviewed").also{result->texture?.let{result.put("textureEvidence",it.receipt())};style?.observation(w,h,digest)?.let{result.put("styleRankObservation",it.wire())}}
     }
     /** Compare coherent fine detail only in the enhancement stage. Ordinary
      * foundation/material ranking must not favor sharper edges for their own

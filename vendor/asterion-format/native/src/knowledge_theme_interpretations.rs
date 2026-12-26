@@ -196,7 +196,7 @@ fn skeletons<'a>(
     }
     Ok(())
 }
-fn emit_graph(all:&[Instance],atoms:&[&str],edges:&[usize],depth:usize,results:&mut Vec<Value>,held:&mut u64,b:&mut Budget<'_>)->Result<()> {
+fn emit_graph(authority:&Value,all:&[Instance],atoms:&[&str],edges:&[usize],depth:usize,results:&mut Vec<Value>,held:&mut u64,b:&mut Budget<'_>)->Result<()> {
     let relations=edges.iter().map(|&i|all[i].row()).collect::<Vec<_>>();
     let signature=operative::digest_metered("theme-interpretation-graph/1",&json!(relations),&mut |n|b.charge(n,0))?;
     let scene=super::scene::manifest(&relations,b)?;
@@ -204,6 +204,7 @@ fn emit_graph(all:&[Instance],atoms:&[&str],edges:&[usize],depth:usize,results:&
         "components":atoms,"relations":relations,"strictOrdersConsistent":true,"connected":true,
         "expressiveRefinementDepth":depth,"artisticQualityVerified":false});
     if let Some(scene)=scene{row["sceneRealization"]=scene;}
+    if let Some(hierarchy)=super::heavy::plan(authority,atoms,&relations,b)?{row["molecularConstruction"]=hierarchy;}
     *held=held.checked_add(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?+512)
         .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: Theme interpretation graphs")?;
     results.push(row);Ok(())
@@ -213,7 +214,7 @@ fn emit_graph(all:&[Instance],atoms:&[&str],edges:&[usize],depth:usize,results:&
 /// different signed relation instance, not a local object name or a shuffle.
 /// Interleave connected skeletons and their refinements so a dense first
 /// skeleton cannot consume all requested interpretations.
-fn refine(all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,desired:usize,b:&mut Budget<'_>)->Result<Vec<Value>>{
+fn refine(authority:&Value,all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,desired:usize,b:&mut Budget<'_>)->Result<Vec<Value>>{
     use std::collections::VecDeque;
     let mut results=Vec::new();let mut seen=BTreeSet::<Vec<usize>>::new();let mut pending=VecDeque::<(Vec<usize>,usize,usize)>::new();
     let mut held=0u64;let mut frontier=0u64;
@@ -228,7 +229,7 @@ fn refine(all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,desired:usize,b:&m
                 let size=seed.len()as u64*8+192;
                 frontier=frontier.checked_add(size*2).filter(|n|*n<=b.limits.memory_bytes/4)
                     .ok_or("E_RESOURCE_EXHAUSTED: Theme interpretation frontier")?;
-                emit_graph(all,atoms,&seed,0,&mut results,&mut held,b)?;
+                emit_graph(authority,all,atoms,&seed,0,&mut results,&mut held,b)?;
                 pending.push_back((seed,0,0));advanced=true;
             }
         }
@@ -249,7 +250,7 @@ fn refine(all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,desired:usize,b:&m
                 frontier=frontier.checked_add(size*2).filter(|n|*n<=b.limits.memory_bytes/4)
                     .ok_or("E_RESOURCE_EXHAUSTED: Theme expressive relation frontier")?;
                 seen.insert(next.clone());
-                emit_graph(all,atoms,&next,depth+1,&mut results,&mut held,b)?;
+                emit_graph(authority,all,atoms,&next,depth+1,&mut results,&mut held,b)?;
                 pending.push_back((next,depth+1,0));advanced=true;break;
             }
             if at<all.len()&&(graph.len()as u32)<b.limits.depth{
@@ -278,7 +279,7 @@ pub(super) fn interpretations(method:&Value,selection:&Value,count:usize,b:&mut 
     let atoms=atoms.keys().copied().collect::<Vec<_>>();
     let mut seeds=Vec::new();let mut held=0;
     skeletons(&instances,&atoms,&required,0,&mut Vec::new(),count,&mut seeds,&mut held,b)?;
-    Ok(Some(refine(&instances,&atoms,seeds,count,b)?))
+    Ok(Some(refine(authority,&instances,&atoms,seeds,count,b)?))
 }
 
 // Resolve molecule ports to their exact frozen atoms. Local heavy-atom
@@ -315,8 +316,20 @@ fn semantic_role(role:&str)->Option<&'static str>{
     }
 }
 pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let members=component_atoms(value,b)?;
-    let rows=value["molecule"]["relations"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let hierarchy=super::heavy::expanded(value,b)?;
+    let planned_hierarchy=expected.get("molecularConstruction");
+    if let Some(planned)=planned_hierarchy{
+        // Reconstruct rather than compare local component identifiers. The
+        // exact semantic group and internal atom roles must be preserved.
+        let planned_value=json!({"atoms":value["atoms"],"heavyAtoms":planned["heavyAtoms"],"molecule":planned["molecule"]});
+        let planned=super::heavy::expanded(&planned_value,b)?.ok_or("E_INTEGRITY: planned molecular hierarchy")?;
+        if hierarchy.as_ref().is_none_or(|actual|actual.groups!=planned.groups){
+            return Err("E_INCOMPLETE: Theme realization lost its exact authored heavy atom construction".into());
+        }
+    }
+    let members=if hierarchy.is_some(){map(&value["atoms"],b)?.keys().map(|id|((*id).to_owned(),BTreeSet::from([(*id).to_owned()]))).collect()}
+        else{component_atoms(value,b)?};
+    let rows=if let Some(h)=&hierarchy{h.rows.as_slice()}else{value["molecule"]["relations"].as_array().map(Vec::as_slice).unwrap_or(&[])};
     let mut semantic=Vec::new();let mut structural=BTreeSet::<String>::new();
     let mut connectivity=Vec::<BTreeSet<String>>::new();
     for relation in rows{
@@ -405,6 +418,8 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
         "authoredTypedDigest":if typed{json!(operative::digest_metered("theme-authored-typed-meaning/1",&json!(witnessed_typed),&mut|n|b.charge(n,0))?)}else{Value::Null},"connected":connected,"authoredInterpretationPreserved":typed,
         "authoredRelationshipDigest":if typed{expected["relationshipDigest"].clone()}else{Value::Null},
         "authoredSceneEffectsPreserved":typed&&expected["sceneRealization"].is_object()&&expected["sceneRealization"]==value["sceneRealization"],
+        "authoredMolecularConstructionPreserved":planned_hierarchy.is_some()&&hierarchy.is_some(),
+        "heavyAtomMeanings":hierarchy.as_ref().map(|actual|&actual.groups),
         "sceneExecutionVerified":false,"artisticQualityVerified":false}))
 }
 

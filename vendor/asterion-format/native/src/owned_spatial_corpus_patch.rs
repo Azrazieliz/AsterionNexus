@@ -83,7 +83,7 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
         if nv<3||nf==0||nn==0||nv>16_777_216{return Err("E_LIMIT: actual spatial patch shape".into());}
         let requested=selection["window"].as_u64().ok_or("E_TYPE: automatic geometry source window")?;
         let role=selection["role"].as_str().unwrap_or("all");
-        if !matches!(role,"all"|"rigged"|"static-uv"){return Err("E_TYPE: signed geometry curriculum role".into());}
+        if !matches!(role,"all"|"rigged"|"static-uv"|"surface-uv"){return Err("E_TYPE: signed geometry curriculum role".into());}
         let active=source_scene(decoded,nn,b,c)?;
         let nodes=decoded["nodes"].as_array().ok_or("E_SHAPE: decoded active source nodes")?;
         let parts=decoded["parts"].as_array().ok_or("E_SHAPE: decoded actual mesh primitives")?;
@@ -118,6 +118,21 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
                     &&part["morphWeights"].is_null()&&part["morphTargets"].as_array().is_some_and(Vec::is_empty);
                 let uv=part["uv"].as_array().is_some_and(|v|v.len()==positions.len());
                 if role=="static-uv"&&(!static_geometry||!uv){continue;}
+                if role=="surface-uv"{
+                    if !uv{continue;}
+                    // Direct bind teaching needs an actual skin and exact
+                    // original bind matrices. Corrective morph targets have
+                    // a separate source role until the editable surface
+                    // sequence can preserve their full independent basis.
+                    if !static_geometry{
+                        let Some(skin)=nodes[node_id]["skin"].as_u64().and_then(|i|decoded["skins"].get(i as usize))else{continue;};
+                        if skin["inverseBindMatrices"].as_array().is_none_or(|v|v.is_empty())||
+                            part["morphTargets"].as_array().is_none_or(|v|!v.is_empty()){continue;}
+                        let (Some(joint_sets),Some(weight_sets))=(part["jointSets"].as_object(),part["weightSets"].as_object())else{continue;};
+                        if joint_sets.is_empty()||!joint_sets.keys().eq(weight_sets.keys())||
+                            joint_sets.values().chain(weight_sets.values()).any(|v|v.as_array().is_none_or(|a|a.len()!=positions.len())){continue;}
+                    }
+                }
                 if role=="rigged"{
                     let Some(skin)=nodes[node_id]["skin"].as_u64().and_then(|i|decoded["skins"].get(i as usize)) else{continue};
                     let maximum=cap(&policy["maximumJoints"])?;

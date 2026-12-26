@@ -3,6 +3,7 @@
 use crate::{operative::Budget, Result};
 use serde_json::{json,Value};
 use std::collections::BTreeSet;
+#[path="visual_style_rank.rs"] pub(crate) mod style_rank;
 
 pub(crate) type Rgb = [f64;3];
 #[derive(serde::Serialize,serde::Deserialize,Clone)]
@@ -51,7 +52,10 @@ impl Transfer {
 pub(crate) fn apply(tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     apply_in_frame(tensor,models,true,b)
 }
-pub(crate) fn apply_in_frame(mut tensor:Value,models:&Value,whole:bool,b:&mut Budget<'_>)->Result<Value>{
+pub(crate) fn apply_in_frame(tensor:Value,models:&Value,whole:bool,b:&mut Budget<'_>)->Result<Value>{
+    apply_in_artwork_frame(tensor,models,whole,None,b)
+}
+pub(crate) fn apply_in_artwork_frame(mut tensor:Value,models:&Value,whole:bool,global:Option<&style_rank::GlobalToneRanks>,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
     let ops=models.as_array().filter(|v|v.len()<=4).ok_or("E_LIMIT: visual operator roster")?;
     if ops.is_empty(){return Ok(tensor)}
@@ -70,9 +74,9 @@ pub(crate) fn apply_in_frame(mut tensor:Value,models:&Value,whole:bool,b:&mut Bu
             if ops[1..].iter().any(|r|r["model"]["kind"]=="Tone"&&r["strength"].as_f64().is_some_and(|x|x>0.)){
                 let mut conditioned=tensor.clone();
                 crate::knowledge_appearance::constrain(&tensor,&mut conditioned,&ops[0],b)?;
-                return apply_in_frame(conditioned,&remainder,whole,b);
+                return apply_in_artwork_frame(conditioned,&remainder,whole,global,b);
             }
-            let mut out=apply_in_frame(tensor.clone(),&remainder,whole,b)?;
+            let mut out=apply_in_artwork_frame(tensor.clone(),&remainder,whole,global,b)?;
             crate::knowledge_appearance::constrain(&tensor,&mut out,&ops[0],b)?;
             Ok(out)
         })
@@ -130,6 +134,8 @@ pub(crate) fn apply_in_frame(mut tensor:Value,models:&Value,whole:bool,b:&mut Bu
         let mut ranks=[[0.;256];3];
         let bin=|v:f64|(v*255.).round() as usize;
         if matches!(model,Transfer::Tone{..}){
+            if let Some(global)=global{ranks=global.ranks;}
+            else{
             let mut count=0usize;
             for i in 0..n {
                 if i%2048==0{b.check()?}
@@ -141,6 +147,7 @@ pub(crate) fn apply_in_frame(mut tensor:Value,models:&Value,whole:bool,b:&mut Bu
             for channel in &mut ranks{
                 let mut start=0.;
                 for r in channel{let old=*r;*r=(start+old*0.5)/(count as f64);start+=old;}
+            }
             }
         }
         for i in 0..n {

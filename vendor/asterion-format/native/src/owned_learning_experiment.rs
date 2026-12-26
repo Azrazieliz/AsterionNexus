@@ -16,7 +16,7 @@ impl Parameters<'_> {
             b.with_live_scope(|b|{
                 b.reserve(self.held)?;
                 b.charge(self.held.div_ceil(16)+1,c)?;
-                let mut trial=Parameters{store:self.store,rows:self.rows.clone(),held:self.held,protected:Some(&self.rows),transfer:self.transfer};
+                let mut trial=Parameters{store:self.store,rows:self.rows.clone(),held:self.held,protected:Some(&self.rows),transfer:self.transfer,deferred_optimizer:self.deferred_optimizer};
                 let mut lineage=LineageBatch::default();
                 let mut changed=BTreeSet::new();
                 let mut policy=controls;

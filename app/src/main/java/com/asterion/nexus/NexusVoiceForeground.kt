@@ -81,6 +81,9 @@ internal class NexusVoiceForeground private constructor(
                 NexusVoiceIntake.concert->NexusVoiceTopologyTransition.CONCERT
                 NexusVoiceIntake.symphonic->NexusVoiceTopologyTransition.SYMPHONIC
                 NexusVoiceIntake.studio->NexusVoiceTopologyTransition.STUDIO
+                NexusVoiceIntake.studioSuffix->NexusVoiceTopologyTransition.STUDIO_SUFFIX
+                NexusVoiceIntake.concertSuffix->NexusVoiceTopologyTransition.CONCERT_SUFFIX
+                NexusVoiceIntake.symphonicSuffix->NexusVoiceTopologyTransition.SYMPHONIC_SUFFIX
                 else->NexusVoiceTopologyTransition.LIBRARY
             }
             val previous=NexusIntegratedExecutables.operationalJournal(c,"E06")
@@ -135,7 +138,8 @@ internal class NexusVoiceForeground private constructor(
     override fun prepare(c: Context, signal: CancellationSignal): JSONObject {
         val (current, sources) = reopen(c, signal)
         val graphs = ByteArray(current.topology.graphBytes)
-        DataInputStream(c.assets.open(current.topology.asset)).use {
+        val stream=c.assets.open(current.topology.asset)
+        DataInputStream(if(current.topology.asset.endsWith(".gz"))java.util.zip.GZIPInputStream(stream)else stream).use {
             it.readFully(graphs)
             require(it.read() == -1)
         }

@@ -4,7 +4,7 @@ from pathlib import Path
 from asterion.owned.contracts import Architecture
 from asterion.owned.bootstrap_voice import voice_template
 
-def build(tier=None):
+def build(tier=None,deployable_suffix=False):
     # Physical waveform and independently owned lexical/performance networks
     # grow along distinct axes while sharing a stable acquired context clock.
     spec=Architecture("E06",width=384,depth=12,heads=8,codec_widths=(32,64,96,128,192),
@@ -28,16 +28,28 @@ def build(tier=None):
         limits={**limits,"maximum_total_elements":4096<<20 if tier=="symphonic" else 2048<<20}
         profile={**profile,"graph_limits":limits}
         edition="nexus.voice."+tier+"48k.v1"
-    return voice_template(spec,profile,limits=limits,specialist_dimensions=roots,capacity_edition=edition)
+    if deployable_suffix:edition="nexus.voice.studio48k.v4" if tier is None else "nexus.voice."+tier+"48k.v2"
+    template=voice_template(spec,profile,limits=limits,specialist_dimensions=roots,capacity_edition=edition)
+    if deployable_suffix:
+        template["architecture"]["source"]["voiceDeployableContinuation"]="asterion.voice-observed-suffix-continuation/1"
+        stage=next(s for s in template["stages"] if s["entry"]=="waveform-flow")
+        objective=next(o for o in stage["objectives"] if o["output"]=="velocity")
+        objective["validity"]="latent_valid"
+    return template
 
 if __name__=="__main__":
     import argparse
     parser=argparse.ArgumentParser()
     parser.add_argument("--tier",choices=("concert","symphonic"))
+    parser.add_argument("--deployable-suffix",action="store_true")
     args=parser.parse_args()
     file="voice-graphs-studio48k-v3.json" if args.tier is None else "voice-graphs-"+args.tier+"48k-v1.json"
+    if args.deployable_suffix:file="voice-graphs-studio48k-v4.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v2.json.gz"
     out=Path(__file__).resolve().parents[3]/"app/src/main/assets/asterion"/file
-    data=json.dumps(build(args.tier),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
-    out.write_bytes(data)
+    data=json.dumps(build(args.tier,args.deployable_suffix),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    if args.deployable_suffix:
+        import gzip
+        out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
+    else:out.write_bytes(data)
     import hashlib
     print("Source-only E06 studio:",len(data),"bytes",hashlib.sha256(data).hexdigest())

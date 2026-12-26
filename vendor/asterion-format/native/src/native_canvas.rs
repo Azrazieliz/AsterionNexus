@@ -803,7 +803,11 @@ impl NativeSession{
             decoded["outputs"]["media"].take()
         };
         if raw["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual decoded region".into())}
-        let planned=crate::visual_transfer::apply_in_frame(raw,&q["knowledge"],overview,b)?;
+        let global_style=if let Some(frame)=q.get("artworkStyleRankFrame"){
+            if !studio||!creative_coverage||!(stage=="refine"||lattice_decode)||artwork.is_none(){return Err("E_SCOPE: global K04 rank belongs to actual progressive Artwork or shared foundation decode".into());}
+            Some(crate::visual_transfer::style_rank::GlobalToneRanks::parse(frame,&q["knowledge"],b)?)
+        }else{None};
+        let planned=crate::visual_transfer::apply_in_artwork_frame(raw,&q["knowledge"],overview,global_style.as_ref(),b)?;
         let v=planned["values"].as_array().filter(|v|v.len()==channels*n).ok_or("E_SHAPE: decoded region samples")?;
         // Lift the parent in its original spatial frame using a K04
         // predictor admitted on distinct works. Never synthesize a tile
@@ -915,6 +919,7 @@ impl NativeSession{
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
         if !executed_packed_route.is_null(){answer["artworkTextureSpecialistRouting"]=executed_packed_route;}
+        if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{let aligned=q["artworkOverview"]["schema"]=="asterion.artwork-parent-overview/2";
             answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true,

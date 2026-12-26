@@ -227,7 +227,7 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
             super::lineage_roots(evidence)?;fields.push("priorEvidence");
         }
         if let Some(growth)=base.get("capacityMigration"){
-            if growth["schema"]!=super::architecture_growth::RECORD&&growth["schema"]!=super::refinement::VOICE_TRANSFER&&growth["schema"]!=super::refinement::WRITING_TRANSFER&&growth["schema"]!=super::visual_pretraining::TRANSFER&&growth["schema"]!=super::paired_visual_growth::RECORD&&growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
+            if growth["schema"]!=super::architecture_growth::RECORD&&growth["schema"]!=super::refinement::VOICE_TRANSFER&&growth["schema"]!=super::refinement::WRITING_TRANSFER&&growth["schema"]!=super::visual_pretraining::TRANSFER&&growth["schema"]!=super::paired_visual_growth::RECORD&&growth["schema"]!=super::text_foundation::SCHEMA&&growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
             match growth["schema"].as_str(){
                 Some(super::architecture_growth::RECORD)=>{
                     fresh=super::architecture_growth::check_record(growth,request)?;
@@ -243,6 +243,10 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                     if growth["source"]["requestSha256"]!=base["requestSha256"]||growth["source"]["checkpointSha256"]!=base["checkpointSha256"]{
                         return Err("E_INTEGRITY: Writing initialization parent receipt changed".into());
                     }
+                },
+                Some(super::text_foundation::SCHEMA)=>{
+                    fresh=super::text_foundation::check_record_roster(growth,request)?;
+                    if growth["source"]["requestSha256"]!=base["requestSha256"]||growth["source"]["checkpointSha256"]!=base["checkpointSha256"]{return Err("E_INTEGRITY: exact signed text transfer ancestor".into());}
                 },
                 Some(super::visual_pretraining::TRANSFER)=>{
                     fresh=super::visual_pretraining::check_transfer(growth,request)?;
@@ -312,8 +316,10 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
         if let Some(origin)=base.get("optimizerRestart"){
             let resets=base["parameters"].as_object().ok_or("E_TYPE: optimizer restart catalog")?.values()
                 .filter(|row|row.get("priorUpdates").is_some()).count();
-            let expected=if resets==catalog.len(){"authenticated-weights-missing-moments/1"}else{"component-moment-restart/1"};
-            if resets==0||origin!=expected||base.get("capacityMigration").is_some()||
+            let text=base["capacityMigration"]["schema"]==super::text_foundation::SCHEMA;
+            let expected=if text{"cross-profile-foundation-new-moments/1"}else if resets==catalog.len(){"authenticated-weights-missing-moments/1"}else{"component-moment-restart/1"};
+            if resets==0||origin!=expected||(!text&&base.get("capacityMigration").is_some())||
+                (text&&(resets!=33||catalog.keys().any(|name|base["parameters"][name].get("priorUpdates").is_some()==fresh.contains(name))))||
                 request["authority"].get("refinementFocus").is_some(){return Err("E_INTEGRITY: incompatible restart".into())}
             fields.push("optimizerRestart");
         }
@@ -340,6 +346,7 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
             let prior=&base["parameters"][name];
             if base.get("optimizerRestart").is_some()&&prior.get("priorUpdates").is_some(){
                 if prior["step"]!=0||prior["acquisition"]["updates"]!=0||prior["priorUpdates"].as_u64().unwrap_or(0)==0||
+                    (base["capacityMigration"]["schema"]==super::text_foundation::SCHEMA&&prior["acquisition"]!=json!({"updates":0,"evidence":[],"objectives":[]}))||
                     operative::field(prior,"tensorSha256")?.parse::<Digest>()?==Digest::default(){
                     return Err("E_INTEGRITY: missing restart provenance".into())
                 }

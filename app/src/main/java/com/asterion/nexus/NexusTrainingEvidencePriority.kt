@@ -138,6 +138,28 @@ internal object NexusTrainingEvidencePriority {
         }}.getOrNull()
         return if(policy!=null)JSONObject(base.toString()).put(FIELD,policy)else base
     }
+    /** One explicit targeted course when the Library has not changed. Its
+     * size follows the actual objective-specific observed source population
+     * and prioritizes the above-average cases. No fixed corpus/image ceiling,
+     * no automatic repeated exhaustive passes. */
+    fun targetedReplayCount(c:Context,job:String,available:Long):Long?{
+        if(available<=0)return null
+        return runCatching{Database(c).use{h->
+            val db=h.readableDatabase;val lineage=bank(db,job)?:return@use null
+            val population="SELECT e.sha,MAX(e.priority) AS priority FROM objective_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? GROUP BY e.sha"
+            val baseline=db.rawQuery("SELECT COUNT(*),AVG(priority) FROM ($population)",arrayOf(lineage)).use{
+                if(!it.moveToFirst()||it.getLong(0)==0L||it.isNull(1))return@use null
+                it.getLong(0) to it.getDouble(1)
+            }?:return@use null
+            if(!baseline.second.isFinite())return@use null
+            val priority=db.rawQuery("SELECT COUNT(*) FROM ($population) WHERE priority>CAST(? AS REAL)",arrayOf(lineage,baseline.second.toString())).use{
+                require(it.moveToFirst());it.getLong(0)
+            }
+            // Even a tied observed slate permits one explicitly requested
+            // fresh viewpoint. The exact signed ordering breaks ties.
+            minOf(available,priority.coerceAtLeast(1L))
+        }}.getOrNull()
+    }
     class Reader(c:Context,private val job:String,policy:String=LEGACY_POLICY):java.io.Closeable {
         private val helper=Database(c)
         private val adaptiveBank=if(policy==POLICY)bank(helper.readableDatabase,job)else null

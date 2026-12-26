@@ -45,6 +45,8 @@ mod storage;
 pub(crate) use storage::{visual_fields,visual_field_pages,visual_selected_page,typed_geometry};
 #[path = "initial_refinement.rs"]
 mod refinement;
+#[path = "initial_text_foundation.rs"]
+mod text_foundation;
 #[path = "initial_architecture_growth.rs"]
 mod architecture_growth;
 /// Rebuild a requested growth from the actual authenticated predecessor;
@@ -218,6 +220,7 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
     let authority = &request["authority"];
     let domain = if let Some(g) = grant {
         let mut allowed=vec!["partition","learningAllowed","sealedTruth","originals","maximumStorageBytes"];
+        if text_foundation::selected(request){text_foundation::authorize(request)?;allowed.push("textFoundationTransfer");}
         if authority.get("refinementFocus").is_some(){
             operative::field(authority,"refinementFocus")?;
             allowed.push("refinementFocus");
@@ -653,7 +656,7 @@ fn advance_with_recovery(
     let mut request = parse(bytes, &mut b)?;
     authorize(&request, grant, &mut b)?;
     if let Some(g)=grant{b.limits.work=private_work(&request,g)?;}
-    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some())&&parent.is_none(){
+    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some()||text_foundation::selected(&request)&&!grant.is_some_and(|g|g.verify))&&parent.is_none(){
         return Err("E_PERMISSION: targeted acquisition requires an authenticated predecessor".into())
     }
     let revision = format!("{:x}", Sha256::digest(bytes));

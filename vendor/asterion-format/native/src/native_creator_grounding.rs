@@ -281,7 +281,21 @@ pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)-
     let mut out=decoded.clone();
     let mut diagnoses=Vec::new();
     for(i,row)in values.iter().enumerate(){
-        let Ok(candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
+        let Ok(mut candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
+        let mut enacted=crate::native_program::creator_usability::materialize_theme_molecules(&mut candidate,context,b,c)?;
+        if enacted.is_object(){
+            let bytes=crate::native_program::value_bytes(&candidate,b.max_bytes,0)?;
+            b.reserve(bytes.checked_mul(6).ok_or("E_LIMIT: materialized authored K03 molecular proposal")?)?;
+            b.charge(bytes.div_ceil(8)+1,c)?;
+            let raw=out["values"][i]["value"].take();
+            let tree=creator_tree::type_proposal(&candidate)?;
+            enacted["preEnactmentTreeDigest"]=json!(crate::operative::digest("creator-pre-authored-molecular-tree/1",&raw)?);
+            enacted["enactedTreeDigest"]=json!(crate::operative::digest("creator-authored-molecular-tree/1",&tree)?);
+            enacted["preEnactmentTreeOnlyTrainingPair"]=json!(true);
+            out["values"][i]["preEnactmentTree"]=raw;
+            out["values"][i]["value"]=tree;
+            out["values"][i]["authoredMoleculeEnactment"]=enacted;
+        }
         let report=assess(&candidate,context,&locations,&audio,&texts,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);

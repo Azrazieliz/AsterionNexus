@@ -244,7 +244,7 @@ fn verify_role_scale(row:&Value,role:&str,hash:&str,ordinal:u64)->Result<()> {
             (expected=="overview"&&observed["selectedWindow"]!=0){
             return Err("E_INTEGRITY: Artwork role did not observe its declared original scale".into());
         }
-        Ok(())
+        return Ok(());
     }
     Err("E_EVIDENCE: Artwork role did not retain its original preparation".into())
 }

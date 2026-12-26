@@ -478,10 +478,14 @@ internal object NexusProgressiveCanvas {
             // Identity and absolute theme position belong to the whole frame.
             if(r.getString("profile") in setOf("K02","K04"))regional.put(r)
         }
+        val globalStyleRule=if(artwork?.renderingProtocol=="coverage-native/2")
+            (0 until regional.length()).map(regional::getJSONObject).singleOrNull{it.optString("profile")=="K04"&&it.optJSONObject("model")?.optString("kind")=="Tone"&&it.optDouble("strength",0.0)>0.0}
+            else null
         val record=JSONObject().put("schema","nexus.progressive-canvas/6").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
         if(artwork!=null){
+            globalStyleRule?.let{record.put("artworkStyleTransportProtocol",NexusArtworkStyleRank.SCHEMA).put("artworkStyleTransportSource",NexusArtworkStyleRank.pin(it))}
             record.put("artworkPlan",artwork.wire())
             record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
             val nativePlan=checkNotNull(nativeArtwork)
@@ -719,8 +723,8 @@ internal object NexusProgressiveCanvas {
                         }
                         return audit
                     }
-                    fun auditArtwork(layer:Layer,forRanking:Boolean):JSONObject{
-                        val result=NexusArtworkAudit.inspect(layer.file,layer.w,layer.h,tw,th,signal,includeTexture=!forRanking)
+                    fun auditArtwork(layer:Layer,forRanking:Boolean,captureStyle:Boolean=false):JSONObject{
+                        val result=NexusArtworkAudit.inspect(layer.file,layer.w,layer.h,tw,th,signal,includeTexture=!forRanking,includeStyleRank=captureStyle)
                         return if(forRanking&&NexusArtworkPreference.wantsLatent(artwork?.preference,pin.revision,spec.optString("artworkHead")))preferenceObservation(layer,result) else result
                     }
                     var layoutSeed=record.getString("seed")
@@ -730,6 +734,9 @@ internal object NexusProgressiveCanvas {
                     var textureCodec=false;var packedTexture=false
                     var packedRoute:NexusArtworkPackedRoute.Selection?=null
                     var contextWindows=0L
+                    var styleFrame:JSONObject?=null
+                    var styleWindows=0L
+                    fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
                     fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?,overview:WiderView?=null):ByteArray{
                         signal.throwIfCanceled()
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
@@ -751,6 +758,7 @@ internal object NexusProgressiveCanvas {
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
                         }
                         if(src!=null){
+                            styleFrame?.let{q.put("artworkStyleRankFrame",it)}
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
                         }
@@ -769,6 +777,7 @@ internal object NexusProgressiveCanvas {
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
                             if(textureCodec&&packedTexture)packedRoute?.observe(r.getJSONObject("artworkTextureSpecialistRouting"))
+                            q.optJSONObject("artworkStyleRankFrame")?.let{NexusArtworkStyleRank.verify(it,r.getJSONObject("artworkStyleTransport"))}
                             if(q.has("artworkOverview"))require(r.getJSONObject("artworkContextFusion").getString("schema")=="asterion.artwork-local-global-field/1"&&
                                 r.getJSONObject("artworkContextFusion").getBoolean("sameStateAndTime")&&r.getJSONObject("artworkContextFusion").getBoolean("coordinateAligned"))
                             rgba(r.getString("rgba"))
@@ -784,6 +793,7 @@ internal object NexusProgressiveCanvas {
                             q.remove("artworkOverview");execute()
                         }
                         if(q.has("artworkOverview"))contextWindows++
+                        if(q.has("artworkStyleRankFrame"))styleWindows++
                         return result
                     }
                     RandomAccessFile(windows,"rw").use{f->
@@ -904,6 +914,7 @@ internal object NexusProgressiveCanvas {
                                     .put("knowledge",if(kind=="decode")regional else rules).put("artworkPhase","foundation").put("artworkCompositor","coverage-native/2")
                                     .put("artworkLattice",scope).put("artworkSteps",steps)
                                 nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
+                                if(kind=="decode")styleFrame?.let{q.put("artworkStyleRankFrame",it)}
                                 // The latent receptive frame may be padded for a portrait crop.
                                 // Its exact dimensions are independently bound, not the final raster.
                                 q.put("progressiveFrame",JSONObject().put("schema","asterion.progressive-frame/1")
@@ -932,13 +943,17 @@ internal object NexusProgressiveCanvas {
                                 require(receipt.getDouble("time").toFloat()==time)
                                 NexusArtworkLattice.parse(receipt.getString("velocity"),g.nativeCount)
                             }
+                            styleWindows=0
                             val pixels=NexusArtworkLattice.decode(g,final.values,signal::throwIfCanceled){tile,state->
                                 val (q,hash)=observation(tile,state,"decode")
-                                journal.next(q.toString()){wire->
+                                val pixels=journal.next(q.toString()){wire->
                                     val answer=JSONObject(native.request(wire));checked(answer,hash,"decode")
                                     require(answer.getInt("width")==tw&&answer.getInt("height")==th&&answer.getInt("artworkSteps")==0)
+                                    q.optJSONObject("artworkStyleRankFrame")?.let{NexusArtworkStyleRank.verify(it,answer.getJSONObject("artworkStyleTransport"))}
                                     rgba(answer.getString("rgba"))
                                 }
+                                if(q.has("artworkStyleRankFrame"))styleWindows++
+                                pixels
                             }
                             val target=File(dir,"artwork-lattice-foundation.rgba")
                             val trial=File(dir,"artwork-frame-trial.rgba")
@@ -960,7 +975,8 @@ internal object NexusProgressiveCanvas {
                                     .put("schema","nexus.artwork-shared-heun/1").put("globalLatent",JSONArray(listOf(1,g.channels,g.h,g.w)))
                                     .put("nativeLatent",JSONArray(listOf(1,g.channels,g.th,g.tw))).put("completedSteps",final.step)
                                     .put("fieldWindows",g.tiles.size).put("decodedWindows",g.tiles.size)
-                                    .put("sameStateAndTime",true).put("latentSha256",NexusArtworkLattice.digest(final.values))))
+                                    .put("sameStateAndTime",true).put("latentSha256",NexusArtworkLattice.digest(final.values))
+                                    .also{row->styleUse()?.let{row.put("globalStyleRank",it)}}))
                         }
                         fun analyticFoundation(seed:String,previous:JSONObject):Foundation?{
                             if(artwork?.analyticFoundation!=true||artwork.renderingProtocol!="coverage-native/2"||
@@ -1018,8 +1034,12 @@ internal object NexusProgressiveCanvas {
                         var layer=foundation.layer
                         var observation=foundation.observed
                         var selectedFrame=foundation.framing
+                        val foundationStyle=if(source==null&&artwork?.sharedFoundationLattice==true)globalStyleRule?.let{
+                            NexusArtworkStyleRank.scan(layer.file,layer.w,layer.h,signal::throwIfCanceled)
+                        }else null
+                        styleFrame=globalStyleRule?.let{foundationStyle?.observation?.frame(it)}
                         retainedSpecialistWinner=if(source==null&&currentSpecialistCandidate?.requested!=null)
-                            finishSpecialistCandidate(layoutSeed,rasterDigest(layer,signal)) else null
+                            finishSpecialistCandidate(layoutSeed,foundationStyle?.rasterSha256?:rasterDigest(layer,signal)) else null
                         val solutions=JSONArray().put(JSONObject().put("seed",layoutSeed).put("observation",observation)
                             .also{row->selectedFrame?.let{row.put("framing",it)}
                                 retainedSpecialistWinner?.let{row.put("specialistMaterialization",it.receipt())}})
@@ -1144,7 +1164,9 @@ internal object NexusProgressiveCanvas {
                             for(phase in NexusArtworkPlan.Phase.entries.drop(1)){
                                 currentPhase=phase
                                 val parent=layer
-                                val parentSha=rasterDigest(parent,signal)
+                                val styleScan=globalStyleRule?.let{NexusArtworkStyleRank.scan(parent.file,parent.w,parent.h,signal::throwIfCanceled)}
+                                val parentSha=styleScan?.rasterSha256?:rasterDigest(parent,signal)
+                                styleFrame=globalStyleRule?.let{styleScan?.observation?.frame(it)}
                                 val parentObservation=observation
                                 val trial=coverLayer(File(dir,"artwork-candidate.rgba"),width,height)
                                 val winner=coverLayer(File(dir,"artwork-winner-${phase.ordinal}.rgba"),width,height)
@@ -1158,7 +1180,7 @@ internal object NexusProgressiveCanvas {
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+attempt+"/"+parentSha)
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
-                                    contextWindows=0
+                                    contextWindows=0;styleWindows=0
                                     val contextScale=if(artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&
                                         phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))if(attempt%2==1)1.5 else 2.0 else null
                                     val overlap=if(artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null
@@ -1173,7 +1195,7 @@ internal object NexusProgressiveCanvas {
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
                                         .also{row->contextScale?.let{row.put("widerParentScale",it).put("actualFusedWindows",contextWindows)}
-                                            specialist?.let{row.put("specialistMaterialization",it.receipt())}})
+                                            specialist?.let{row.put("specialistMaterialization",it.receipt())};styleUse()?.let{row.put("globalStyleRank",it)}})
                                     val currentBest=best
                                     if(currentBest==null||artwork.compare(phase,currentBest,measured)||
                                         (!artwork.compare(phase,measured,currentBest)&&(NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit)||
@@ -1201,7 +1223,10 @@ internal object NexusProgressiveCanvas {
                                     .also{row->retainedSpecialistWinner?.takeIf{it.rasterSha256==row.getString("winnerRasterSha256")}?.let{row.put("specialistWinner",it.receipt())}})
                             }
                             // Keep the genuine five-phase raw result independently reopenable.
-                            val rawAudit=auditArtwork(layer,false)
+                            val rawAudit=auditArtwork(layer,false,captureStyle=globalStyleRule!=null)
+                            val rawStyle=rawAudit.optJSONObject("styleRankObservation")?.let{NexusArtworkStyleRank.from(it)}
+                            rawAudit.remove("styleRankObservation")
+                            styleFrame=globalStyleRule?.let{rawStyle?.frame(it)}
                             val rawWinner=File(dir,"artwork-raw-winner.png")
                             val rawSha=png(layer,rawWinner,signal,NexusCanvasCapacity.encoded(width,height))
                             record.put("artworkRawWinner",JSONObject().put("sha256",rawSha).put("bytes",rawWinner.length())
@@ -1211,6 +1236,7 @@ internal object NexusProgressiveCanvas {
                             val enhanced=coverLayer(File(dir,"artwork-enhanced.rgba"),width,height)
                             layoutSeed=p.digest(record.getString("seed")+"/enhancement/"+rawSha)
                             progress("Comparing native texture enhancement with the raw artwork")
+                            styleWindows=0
                             refine(raw,enhanced,tw,th,journal,null,signal,progress,artwork.renderingProtocol=="coverage-native/2"){x,y,data,view->
                                 generate(journal,"refine",width,height,x,y,data,view)
                             }
@@ -1222,7 +1248,8 @@ internal object NexusProgressiveCanvas {
                                 NexusArtworkAudit.textureNonRegression(rawAudit,enhancedAudit)&&
                                 (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,rawObservation,refined)||NexusArtworkAudit.preferableTexture(rawAudit,enhancedAudit))
                             record.put("artworkEnhancement",JSONObject().put("rawSha256",rawSha).put("observation",refined)
-                                .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted))
+                                .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted)
+                                .also{row->styleUse()?.let{row.put("globalStyleRank",it)}})
                             if(accepted){layer=enhanced;observation=refined}else enhanced.file.delete()
                             var selectedAudit=if(accepted)enhancedAudit else rawAudit
                             if(artwork.textureCodecAlternative&&artwork.renderingProtocol=="coverage-native/2"&&spec.optBoolean("artworkTextureCodec")){
@@ -1243,6 +1270,7 @@ internal object NexusProgressiveCanvas {
                                         .put("schema","nexus.artwork-packed-specialist-proof/1").put("work",workId).put("revision",pin.revision).put("selection",selected.plan()))
                                 }
                                 val firstWindow=journal.index
+                                styleWindows=0
                                 layoutSeed=p.digest(record.getString("seed")+if(packed)"/acquired-packed-texture/$rawSha" else "/acquired-texture/$rawSha")
                                 progress(if(packed)"Comparing acquired multilevel packed detail" else "Comparing acquired same-original texture reconstruction")
                                 fun replaceTextureWinner(next:Layer,seen:JSONObject,audit:JSONObject,reason:String){
@@ -1268,6 +1296,7 @@ internal object NexusProgressiveCanvas {
                                         (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured)||NexusArtworkAudit.preferableTexture(selectedAudit,measuredAudit))
                                     val textureReceipt=JSONObject().put("rawSha256",rawSha).put("observation",measured)
                                         .put("fullRaster",measuredAudit).put("selected",choose).put("unanchoredSelected",choose).put("acquired",true)
+                                        .also{row->styleUse()?.let{row.put("globalStyleRank",it)}}
                                     packedRoute?.let{selected->
                                         val previous=priorPackedProof?.optJSONObject("materialization")
                                         val routeReceipt=selected.recover(previous,measuredAudit.getString("rgbaSha256"),journal.index-firstWindow)

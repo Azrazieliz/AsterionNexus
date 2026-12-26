@@ -15,14 +15,15 @@ internal object NexusSpatialSeedTier{
         val retainedRollbackBytes get()=Math.multiplyExact(denseStateBytes,2)
     }
     fun options(profile:String):List<Source> = when(profile){
-        "E03"->listOf(Source("large-reference-v1",3_864_586_808L,512*MIB),Source("professional-reference-v1",627_367_224L,320*MIB))
+        "E03"->listOf(Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB))
         "E04"->listOf(Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB))
         else->error("Unsupported native spatial source profile")
     }
     /** Exact historical source identifiers are valid only when reopened,
      * never selected by a new E03 initialization. */
     private fun retainedOptions(profile:String):List<Source> = if(profile=="E03")
-        options(profile)+listOf(Source("large",3_864_586_808L,512*MIB),Source("professional",627_367_224L,256*MIB))
+        options(profile)+listOf(Source("large-reference-v1",3_864_586_808L,512*MIB),Source("professional-reference-v1",627_367_224L,320*MIB),
+            Source("large",3_864_586_808L,512*MIB),Source("professional",627_367_224L,256*MIB))
         else options(profile)
     fun choose(profile:String,sourceMemory:Long,storage:Long):Source=
         options(profile).firstOrNull{sourceMemory>=it.sourceMemory&&storage>=it.retainedRollbackBytes}
@@ -34,6 +35,8 @@ internal object NexusSpatialSeedTier{
         }
         val tier=marker.getJSONObject("sourceTier")
         val selected=retainedOptions(profile).single{it.key==expected}
+        if(expected.endsWith("-rig-reference-v2"))require(tier.getString("derivedFromSourceTier")==expected.replace("-rig-reference-v2","-reference-v1")&&
+            tier.getString("nativeRigSurfaceCurriculum")=="actual-original-bind-palette/2")
         require(tier.getString("id")==selected.key&&tier.getLong("declaredTrainableParameters")==selected.parameters&&
             tier.getLong("physicalBytesForFullRetainedAndRollbackBanks")==selected.retainedRollbackBytes&&
             tier.getString("state")=="unacquired-native-source"&&!tier.getBoolean("learnedQualityEstablished"))

@@ -145,6 +145,21 @@ public final class InitialAcquisition {
         }
     }
 
+    /** Explicitly owner-enroll a fresh E07↔E09 shared text foundation.
+     * The signed target must contain its matching textFoundationTransfer
+     * authority and source binding; native admission checks the complete
+     * learned parent topology, exact compatible masters and fresh target
+     * optimizer. This never installs a donor dependency or copies media. */
+    public static byte[] advanceTextFoundationStored(byte[] requestUtf8, byte[] requestSignature,
+            byte[] previousUtf8, byte[] previousSignature, PublicKey pinnedLocalKey,
+            File privateRoot, long maximumBytes, byte[] parentRequestUtf8,
+            byte[] parentRequestSignature, byte[] parentProgressUtf8, byte[] parentProgressSignature,
+            File parentRoot) throws IOException {
+        return advanceRefinedStored(requestUtf8, requestSignature, previousUtf8, previousSignature,
+                pinnedLocalKey, privateRoot, maximumBytes, parentRequestUtf8, parentRequestSignature,
+                parentProgressUtf8, parentProgressSignature, parentRoot);
+    }
+
     /** Start a new learning history from parameters independently recovered
      * from an authenticated embedded edition. The receipt is signed by the
      * enrolled host after native recovery; it cannot invent optimizer history

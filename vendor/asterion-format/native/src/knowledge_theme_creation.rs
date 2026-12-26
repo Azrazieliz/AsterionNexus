@@ -5,6 +5,7 @@ use super::*;
 use crate::operative::{self,Budget};
 #[path="knowledge_theme_interpretations.rs"]mod interpretations;
 #[path="knowledge_theme_scene.rs"]mod scene;
+#[path="knowledge_theme_heavy_atoms.rs"]mod heavy;
 
 /// Select independently from the authored lexical atom pool. User scores and
 /// binding keywords are carried forward but never influence the roulette.
@@ -175,6 +176,7 @@ pub(crate) fn validate(value:&Value,b:&mut Budget<'_>)->Result<()>{
         }
     }
     if let Some(scores)=value.get("scores"){check_scores(scores,b)?;}
+    if value["sceneRealization"].is_null(){let _=heavy::expanded(value,b)?;}
     scene::validate(value,b)?;
     Ok(())
 }
@@ -188,6 +190,81 @@ pub(crate) fn validate_frozen(value:&Value,selection:&Value,scores:&Value,b:&mut
     check_scores(scores,b)?;
     if value["scores"]!=*scores{return Err("E_CONFLICT: constructed Theme changed the owner-authored scores".into());}
     Ok(())
+}
+
+/// Enact an already authored group plan on a learned, *exact flat*
+/// molecular construction. This is a deterministic application of signed
+/// source relationships, not an invented creative result. Never discard an
+/// extra/conflicting learned relation, change the frozen atoms or scores, or
+/// remove local learned relation properties when grouping its endpoints.
+pub(crate) fn materialize_authored_molecule(value:&Value,selection:&Value,scores:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let Some(hierarchy)=expected.get("molecularConstruction")else{return Ok(None);};
+    if !value["molecule"]["hierarchySchema"].is_null(){return Ok(None);}
+    if value["heavyAtoms"].as_object().is_some_and(|v|!v.is_empty())||
+        value["heavyAtoms"].as_array().is_some_and(|v|!v.is_empty()){return Ok(None);}
+    let candidate_bytes=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+    let plan_bytes=crate::native_program::value_bytes(expected,b.limits.memory_bytes,0)?;
+    if candidate_bytes.saturating_mul(3).saturating_add(plan_bytes.saturating_mul(2))>b.limits.memory_bytes{
+        return Err("E_RESOURCE_EXHAUSTED: exact molecular construction workspace".into());
+    }
+    b.charge(candidate_bytes.div_ceil(16)+plan_bytes.div_ceil(16)+1,0)?;
+    validate_frozen(value,selection,scores,b)?;
+    let mut flat_expected=expected.clone();
+    flat_expected.as_object_mut().ok_or("E_TYPE: actual authored Theme plan")?.remove("molecularConstruction");
+    interpretations::witness(value,&flat_expected,b)?;
+    let actual=value["molecule"]["relations"].as_array().ok_or("E_TYPE: exact flat molecule relationships")?;
+    let planned=expected["relations"].as_array().ok_or("E_TYPE: authored native Theme relations")?;
+    if actual.len()!=planned.len(){return Ok(None);}
+    // Preserve every independently proposed field not owned by the exact
+    // authored relation. If it contradicts a signed property, do not
+    // transform that proposal.
+    let mut chosen=BTreeSet::<usize>::new();
+    let mut merged=Vec::new();
+    for row in planned{
+        b.branch()?;
+        let hits=actual.iter().enumerate().filter(|(_,r)|
+            (r["type"]==row["type"]||r["kind"]==row["type"])&&r["ports"]==row["ports"]).collect::<Vec<_>>();
+        let [(index,original)]=hits.as_slice()else{return Ok(None);};
+        if !chosen.insert(*index){return Ok(None);}
+        let mut next=row.clone();
+        for (key,item) in original.as_object().ok_or("E_TYPE: learned molecular relation")?{
+            if key=="ports"{continue;}
+            if key=="atomPorts"{
+                if item!=&row["ports"]{return Ok(None);}
+                continue;
+            }
+            if let Some(exact)=next.get(key){
+                if exact!=item{return Ok(None);}
+            }else{next[key]=item.clone();}
+        }
+        merged.push(next);
+    }
+    let mut out=value.clone();
+    out["heavyAtoms"]=hierarchy["heavyAtoms"].clone();
+    let molecule=out["molecule"].as_object_mut().ok_or("E_TYPE: actual molecule")?;
+    molecule.insert("hierarchySchema".into(),hierarchy["molecule"]["hierarchySchema"].clone());
+    molecule.insert("components".into(),hierarchy["molecule"]["components"].clone());
+    molecule.insert("relations".into(),hierarchy["molecule"]["relations"].clone());
+    let preserved=|row:&Value,atom_ports:&Value|->Result<Value>{
+        let mut matching=merged.iter().filter(|v|v["type"]==row["type"]&&v["ports"]==*atom_ports);
+        let source=matching.next().ok_or("E_INTEGRITY: original learned molecular relationship")?;
+        if matching.next().is_some(){return Err("E_INTEGRITY: ambiguous learned molecular relationship".into());}
+        let mut next=source.clone();
+        for (key,item) in row.as_object().ok_or("E_TYPE: authored molecular relationship")?{next[key]=item.clone();}
+        Ok(next)
+    };
+    for row in out["heavyAtoms"].as_object_mut().ok_or("E_TYPE: actual authored heavy atoms")?.values_mut(){
+        for internal in row["internalRelations"].as_array_mut().ok_or("E_TYPE: internal heavy atom relationships")?{
+            *internal=preserved(internal,&internal["ports"])?;
+        }
+    }
+    for outer in out["molecule"]["relations"].as_array_mut().ok_or("E_TYPE: external molecule relationships")?{
+        *outer=preserved(outer,&outer["atomPorts"])?;
+    }
+    validate_frozen(&out,selection,scores,b)?;
+    let actual=interpretations::witness(&out,expected,b)?;
+    if actual["authoredMolecularConstructionPreserved"]!=true{return Err("E_INTEGRITY: actual authored molecular construction".into());}
+    Ok(Some(out))
 }
 
 /// Inspect the actual constructed molecule, ignoring renamed local IDs,

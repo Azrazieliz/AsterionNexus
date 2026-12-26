@@ -320,7 +320,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val exactScope=NexusLibraryNativeTraining.exactSource(source,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
             val exactCatalogue=exactScope?.let{NexusLibraryInventory.preparedObservation(c,it.id)}?.takeIf{it.capture!=null}
             val previous=if(exactScope!=null&&exactCatalogue!=null)NexusArtworkTrainingSetup.prior(c,exactScope.account,
-                NexusLibraryPreparedTraining.capture(exactScope,exactCatalogue).capturePin,signal,profile)else null
+                NexusLibraryPreparedTraining.capture(exactScope,exactCatalogue).capturePin,signal,profile,includeCurrent=NexusArtworkLearning.explicitTrain(c,profile))else null
             var prepared=available.prepared.filter{choice->
                 // A legacy saved new-initialization draft must never replace
                 // a genuinely completed cumulative Artwork history.

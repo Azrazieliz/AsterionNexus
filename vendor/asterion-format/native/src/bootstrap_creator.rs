@@ -470,11 +470,17 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             if fields.contains_key("composition"){return Err("E_MODEL: duplicate Creator composition receipt".into());}
             fields.insert("composition".into(),json!({"op":"get","value":variable("choice"),"path":"/composition","default":constant(Value::Null)}));
             fields.insert("sourceGrounding".into(),json!({"op":"get","value":variable("choice"),"path":"/sourceGrounding","default":constant(Value::Null)}));
+            fields.insert("authoredMoleculeEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredMoleculeEnactment","default":constant(Value::Null)}));
             // Preserve the actual corrected context for subsequent learning.
             // Ordinary and successfully composed candidates keep the full
             // original context; no held-out result or generated answer enters it.
             let pair=fields.get_mut("trainingPair").and_then(|value|value["fields"].as_object_mut())
                 .ok_or("E_MODEL: actual Creator training context receipt")?;
+            // The authored heavy-atom hierarchy is a source-bound native
+            // operation on an already exact proposal. Do not relabel its
+            // deterministic output as the decoder's own training target.
+            pair.insert("tree".into(),json!({"op":"get","value":variable("choice"),"path":"/preEnactmentTree",
+                "default":get(variable("choice"),"/value")}));
             let state=json!({"op":"get","value":variable("choice"),"path":"/composition/state","default":constant(Value::Null)});
             let correction=creator_diagnostic_context(variable("captured_context"),get(variable("choice"),"/composition/unresolvedAttempt"));
             let source_correction=creator_grounding_context(variable("captured_context"),get(variable("choice"),"/composition/unresolvedAttempt"));

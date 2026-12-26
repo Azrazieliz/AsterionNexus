@@ -497,7 +497,7 @@ fn transfer_name(name:&str)->bool{
     name.starts_with("parameter/waveform.codec.")||matches!(name,"parameter/alignment_features.0.weight"|"parameter/alignment_features.0.bias"|"parameter/transcription_context.weight"|"parameter/transcription_context.bias")
 }
 fn studio_target(request:&Value)->bool{
-    matches!(request["proposal"]["architecture"]["source"]["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v3"|"nexus.voice.concert48k.v1"|"nexus.voice.symphonic48k.v1"))
+    matches!(request["proposal"]["architecture"]["source"]["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v3"|"nexus.voice.concert48k.v1"|"nexus.voice.symphonic48k.v1"|"nexus.voice.studio48k.v4"|"nexus.voice.concert48k.v2"|"nexus.voice.symphonic48k.v2"))
 }
 fn target_transfer_name(name:&str,studio:bool)->bool{
     if studio {name.starts_with("parameter/waveform.")||name.starts_with("parameter/alignment_features.")||name.starts_with("parameter/transcription_context.")}
@@ -605,7 +605,10 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     let mut proof=parse(parent.progress,b)?;
     let saved=checkpoint(&mut proof,&source,&format!("{:x}",Sha256::digest(parent.request)),&key.to_string(),Some(&inherited))?;
     proof["checkpoint"]=saved;
-    if source["profile"]!=request["profile"]||source["job"]==request["job"]||proof["complete"]!=true{
+    let text_transfer=text_foundation::selected(request);
+    // Only the distinct signed owner transfer grant may cross profiles;
+    // ordinary cumulative refinement retains its same-intelligence boundary.
+    if (!text_transfer&&source["profile"]!=request["profile"])||source["job"]==request["job"]||proof["complete"]!=true{
         return Err("E_PERMISSION: distinct completed acquisition of the same intelligence required".into());
     }
     let mut prior=admit(&source,b)?;
@@ -621,8 +624,9 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     let voice_transfer=raw_voice_component(&source)&&full_voice_target(request);
     let writing_transfer=raw_writing_component(&source)&&full_writing_target(request);
     let visual_transfer=visual_pretraining::selected(&source)&&visual_pretraining::target(request);
-    let transfer=voice_transfer||writing_transfer||visual_transfer;
-    let (migration,fresh,mut discarded)=if voice_transfer{voice_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
+    let transfer=voice_transfer||writing_transfer||visual_transfer||text_transfer;
+    let (migration,fresh,mut discarded)=if text_transfer{text_foundation::transfer(&source,request,&acoustic_parent_pin(&source,parent),b)?}
+    else if voice_transfer{voice_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
     else if writing_transfer{writing_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
     else if visual_transfer{visual_pretraining::transfer(&source,request,&acoustic_parent_pin(&source,parent),&proof,&prior.parameters,&checked.parameters,b)?}
     else if let Some((migration,fresh))=super::paired_visual_growth::transition(&source,request,b)?{(migration,fresh,BTreeSet::new())}
@@ -651,10 +655,11 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     if old_catalog.len().checked_sub(discarded.len()).and_then(|n|n.checked_add(fresh.len()))!=Some(new_catalog.len())||
         (!transfer&&old_catalog.iter().any(|(name,desc)|!discarded.contains(name)&&(new_catalog.get(name)!=Some(desc)||fresh.contains(name))))||
         fresh.iter().any(|name|!new_catalog.contains_key(name))||
-        !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
+        (!text_transfer&&!same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"])){
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
     }
-    if voice_transfer{check_voice_transfer_record(&migration,request)?;}
+    if text_transfer{text_foundation::check_record(&migration,request,b)?;bootstrap_component_admission::admit_checked(&source,&proof,b,&prior.recipe)?;}
+    else if voice_transfer{check_voice_transfer_record(&migration,request)?;}
     else if writing_transfer{check_writing_transfer_record(&migration,request)?;}
     else if visual_transfer{visual_pretraining::check_transfer(&migration,request)?;}
     else if visual_pretraining::selected(&source)||visual_pretraining::selected(request){
@@ -675,7 +680,11 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     let work=inherited.open(&source,b)?;
     // Adam moments form a pair at a specific clock. Never pair a surviving
     // old moment with a fresh one. Complete sibling parameters keep both.
-    let restart=select_restarts(&request["profile"],continued,rows,||{
+    let restart=if text_transfer{
+        // Independent target task starts at its own Adam clock, while the
+        // donor's immutable tensor and moments remain untouched.
+        rows.keys().filter(|name|!discarded.contains(*name)).cloned().collect::<BTreeSet<_>>()
+    }else{select_restarts(&request["profile"],continued,rows,||{
         let mut restart=BTreeSet::<String>::new();
         for (parameter,row) in rows{for name in ["first","second"]{
             for span in row[name]["nativeSpans"].as_array().filter(|s|!s.is_empty()).ok_or("E_INTEGRITY: original slot index")?{
@@ -688,10 +697,10 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
             }
         }}
         Ok(restart)
-    })?;
+    })?};
     let absent=!restart.is_empty();
-    if absent&&(raw_voice_component(request)||raw_writing_component(request)||raw_creator_structure(request)||writing_transfer||visual_pretraining::selected(request)||visual_transfer){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
-    if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
+    if absent&&!text_transfer&&(raw_voice_component(request)||raw_writing_component(request)||raw_creator_structure(request)||writing_transfer||visual_pretraining::selected(request)||visual_transfer){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
+    if absent&&!text_transfer&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
         return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
     }
     let mut lineage=serde_json::Map::new();
@@ -702,6 +711,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         if restart.contains(name){
             old["priorUpdates"]=row["step"].clone();
             old["step"]=json!(0);old["acquisition"]["updates"]=json!(0);
+            if text_transfer{old["acquisition"]=json!({"updates":0,"evidence":[],"objectives":[]});}
         }
         if checked.recipe.get("exclusiveParameters").is_some(){
             old["firstSha256"]=row["first"]["sha256"].clone();
@@ -727,19 +737,24 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     if !prior_evidence.is_empty(){base["priorEvidence"]=json!(prior_evidence.into_iter().map(|d|d.to_string()).collect::<Vec<_>>());}
     if !migration.is_null(){base["capacityMigration"]=migration;}
     if absent{
-        base["optimizerRestart"]=json!(if restart.len()==rows.len(){"authenticated-weights-missing-moments/1"}else{"component-moment-restart/1"});
+        base["optimizerRestart"]=json!(if text_transfer{"cross-profile-foundation-new-moments/1"}else if restart.len()==rows.len(){"authenticated-weights-missing-moments/1"}else{"component-moment-restart/1"});
     }
     // Keep rebuilding the full signed lineage with the exact parent
     // request/checkpoint, owner, topology and tensor/warm-slot hashes.
     // The caller compares this to the enrolled child before opening it.
     if continued.is_some(){return Ok((Value::Null,base));}
-    if absent{
-        crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;
-    }else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
+    if !text_transfer{
+        if absent{crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;}
+        else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
+    }
     for name in &discarded{
         proof["checkpoint"]["parameters"].as_object_mut().and_then(|p|p.remove(name))
             .ok_or("E_INTEGRITY: retired projection missing from checkpoint")?;
     }
+    // The full signed donor acquisition/coverage proof was admitted above.
+    // Independently verify only the actual selected masters now; no donor
+    // moment or unrelated tensor must be loaded, copied, or retained.
+    if text_transfer{crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;}
     let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: successor parameter bank")?;
     let mut references=BTreeMap::new();
     for (name,row) in rows{for slot in ["tensor","first","second"]{
@@ -790,6 +805,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         for (name,row) in proof["checkpoint"]["parameters"].as_object_mut().ok_or("E_TYPE: optimizer restart")?{
             if !restart.contains(name){continue}
             row["step"]=json!(0);row["acquisition"]["updates"]=json!(0);
+            if text_transfer{row["acquisition"]=json!({"updates":0,"evidence":[],"objectives":[]});}
             row["first"]=Value::Null;row["second"]=Value::Null;
         }
     }
@@ -801,6 +817,11 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);
         store.grant(reads.clone(),target.storage)?;
         let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
+        if text_transfer{for name in &restart{
+            let shape=crate::owned_inference::integers(&checked.parameters[name]["shape"])?;
+            let zero=numeric.with_live_scope(|numeric|crate::owned_training::CheckpointStorage::zero_f64(&store,&shape,numeric,b.cancellation()))?;
+            let row=&mut proof["checkpoint"]["parameters"][name];row["first"]=zero.clone();row["second"]=zero;
+        }}
         for name in &fresh{
             let row=owned_training::initialize_record(name,&checked.parameters[name],&checked.recipe["seed"],&store,&mut numeric,b.cancellation())?;
             if row["tensor"]["sha256"]!=base["parameters"][name]["tensorSha256"]{

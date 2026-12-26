@@ -20,13 +20,20 @@ class NexusSpatialSeedTierTest{
             for(tier in listOf(large,professional)){
                 val folder=generateSequence(File(System.getProperty("user.dir"))){it.parentFile}
                     .map{File(it,"vendor/asterion-format/native/src")}.first{it.isDirectory}
-                val stream=if(tier.key.endsWith("-reference-v1")){
-                    val label=stem+"_training_seed_"+tier.key.replace("-reference-v1","_reference_v1")+".part"
+                val stream=if(tier.key.endsWith("-rig-reference-v2")){
+                    val label=stem+"_training_seed_"+tier.key.replace("-rig-reference-v2","_reference_v1")+".part"
                     val parts=folder.listFiles().orEmpty().filter{it.name.startsWith(label)}.sortedBy{it.name}
                     assertTrue(parts.isNotEmpty());assertTrue(parts.all{it.length()<=(1L shl 20)})
                     SequenceInputStream(Collections.enumeration(parts.map{it.inputStream()}))
                 }else File(folder,stem+"_training_seed_"+tier.key+".json.gz").inputStream()
                 val descriptor=GZIPInputStream(stream).bufferedReader().use{JSONObject(it.readText())}.getJSONObject("sourceTier")
+                if(tier.key.endsWith("-rig-reference-v2")){
+                    assertEquals(tier.key.replace("-rig-reference-v2","-reference-v1"),descriptor.getString("id"))
+                    NexusSpatialSeedTier.verify(profile,descriptor.getString("id"),JSONObject().put("sourceTier",descriptor))
+                    // Native source fixture proves the exact v2 derivation;
+                    // this host test isolates the selector's declaration check.
+                    descriptor.put("derivedFromSourceTier",descriptor.getString("id")).put("nativeRigSurfaceCurriculum","actual-original-bind-palette/2").put("id",tier.key)
+                }
                 assertEquals(tier.parameters,descriptor.getLong("declaredTrainableParameters"))
                 assertEquals(tier.denseStateBytes,descriptor.getLong("parameterBytesIncludingDenseAdamMasterAndMomentsIfFullyResident"))
                 assertEquals(tier.retainedRollbackBytes,descriptor.getLong("physicalBytesForFullRetainedAndRollbackBanks"))

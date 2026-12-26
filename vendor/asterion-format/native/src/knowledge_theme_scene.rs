@@ -110,8 +110,11 @@ pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
         if binding(source,atom)?.as_ref()!=Some(row)||row["regionId"]!=id.as_str(){return Err("E_INTEGRITY: scene realization changed the frozen atom binding".into());}
     }
     let effects=m["effects"].as_object().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual scene realization effects")?;
-    let members=super::interpretations::component_atoms(composition,b)?;
-    let molecule=composition["molecule"]["relations"].as_array().ok_or("E_TYPE: actual molecular relation roster")?;
+    let hierarchy=super::heavy::expanded(composition,b)?;
+    let members=if hierarchy.is_some(){atoms.keys().map(|id|((*id).to_owned(),std::collections::BTreeSet::from([(*id).to_owned()]))).collect()}
+        else{super::interpretations::component_atoms(composition,b)?};
+    let molecule=if let Some(h)=&hierarchy{&h.rows}
+        else{composition["molecule"]["relations"].as_array().ok_or("E_TYPE: actual molecular relation roster")?};
     for (id,row)in effects{
         b.branch()?;
         if operative::digest_metered("theme-native-scene-effect/1",row,&mut|n|b.charge(n,0))?!=*id{

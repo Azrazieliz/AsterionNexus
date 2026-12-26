@@ -39,13 +39,14 @@ internal object NexusSoundTraining {
         val available=NexusLibraryNativeTraining.available(c,account,signal,"E05")
         val review=NexusNativePreparation.review(c,actual)
         val capture=review.observation?.let{NexusLibraryPreparedTraining.capture(actual,it).capturePin}
+        val parent=if(capture==null)null else NexusArtworkTrainingSetup.prior(c,account,capture,signal,"E05",includeCurrent=true)
+        val canTarget=parent?.let{NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,Long.MAX_VALUE)!=null}==true
         val active=available.started.filter{run->
             val row=NexusNativeAcquisitionJobs.read(c,run.id)
             row==null||row.optString("state")!="boundary"||
                 row.optJSONObject("receipt")?.optString("phase")!="complete"||
-                row.optJSONObject("preparedLibrary")?.optString("capturePin")==capture
+                row.optJSONObject("preparedLibrary")?.optString("capturePin")==capture&&!canTarget
         }
-        val parent=if(capture==null)null else NexusArtworkTrainingSetup.prior(c,account,capture,signal,"E05")
         if(available.prepared.size==1&&available.choices.isEmpty()&&active.isEmpty()&&available.saved.isEmpty()){
             NexusLibraryPreparedTraining.dispatch(c,available.prepared.single(),signal);return Status("Actual native Sound training queued")
         }

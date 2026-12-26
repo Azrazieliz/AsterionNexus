@@ -26,6 +26,8 @@ mod visual_study;
 mod finish;
 #[path = "bootstrap_geometry_seed_bundle.rs"]
 mod geometry_seed_bundle;
+#[path = "bootstrap_geometry_rig_seed.rs"]
+mod geometry_rig_seed;
 #[path = "bootstrap_geometry.rs"]
 mod geometry;
 #[path = "bootstrap_image_genesis.rs"]
@@ -1439,8 +1441,8 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         "legacy"=>(Some(include_bytes!("geometry_training_seed.json.gz").as_slice()),8u64<<20),
         "professional"=>(Some(include_bytes!("geometry_training_seed_professional.json.gz").as_slice()),16u64<<20),
         "large"=>(Some(include_bytes!("geometry_training_seed_large.json.gz").as_slice()),32u64<<20),
-        "professional-reference-v1"=>(None,20u64<<20),
-        "large-reference-v1"=>(None,32u64<<20),
+        "professional-reference-v1"|"professional-rig-reference-v2"=>(None,20u64<<20),
+        "large-reference-v1"|"large-rig-reference-v2"=>(None,32u64<<20),
         _=>return Err("E_TYPE: unknown direct E03 source tier".into())
     };
     let source_memory=b.limits.memory_bytes;
@@ -1450,8 +1452,12 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         flate2::read::GzDecoder::new(bundle).take(limit+1).read_to_end(&mut raw)?;
         if raw.len()as u64>limit{return Err("E_LIMIT: bundled geometry source definition".into());}
         raw
-    }else{geometry_seed_bundle::load(tier,limit,b)?};
+    }else{
+        let base=match tier{"professional-rig-reference-v2"=>"professional-reference-v1","large-rig-reference-v2"=>"large-reference-v1",other=>other};
+        geometry_seed_bundle::load(base,limit,b)?
+    };
     let mut definition=super::parse(&raw,b)?;
+    if tier.ends_with("-rig-reference-v2"){geometry_rig_seed::derive(&mut definition,tier,b)?;}
     if definition["profile"]!="E03"{return Err("E_INTEGRITY: bundled geometry source profile".into());}
     let source_tier=definition.get("sourceTier").cloned();
     if tier=="legacy"&&source_tier.is_some()||tier!="legacy"&&source_tier.as_ref().is_none_or(|m|

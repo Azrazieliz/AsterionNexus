@@ -8,6 +8,7 @@ use crate::{native_kernels::tensor_for,native_program::value_bytes,owned_graph::
     owned_artwork_flow::{VoiceAcquired,voice_encoder,coordinates},
     owned_training::{CheckpointStorage,SampleBatch}};
 use std::{collections::BTreeMap,sync::Arc};
+#[path="voice_suffix_curriculum.rs"]mod suffix;
 
 /// Rebind only the compact acquisition's free realization conditioning
 /// coordinates to actual preceding source samples. Current articulation and
@@ -71,21 +72,40 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         if graph["inputs"]["source"]["shape"]!=*shape{return Err("E_MODEL: Voice source and flow state differ".into())}
         let dims=owned_inference::integers(shape)?;
         let n=owned_inference::extent(&dims)? as u64;
+        let voice_source=&request["proposal"]["architecture"]["source"];
+        let deployable=voice_source["voiceDeployableContinuation"]==suffix::POLICY;
         let maximum=request["proposal"]["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: signed Voice sample extent")?;
-        if n==0||n>maximum.saturating_sub(16384)/12{return Err("E_LIMIT: actual Voice flow coordinates".into())}
-        let held=16384+n*3*(std::mem::size_of::<Value>() as u64+16);
+        if n==0||n>maximum.saturating_sub(16384)/(if deployable{16}else{12}){return Err("E_LIMIT: actual Voice flow coordinates".into())}
+        let held=16384+n*(if deployable{4}else{3})*(std::mem::size_of::<Value>() as u64+16);
         let scratch=value_bytes(codec,b.limits.memory_bytes,0)?.checked_add(maximum+65536).ok_or("E_LIMIT: Voice encoder workspace")?;
         let numeric=b.limits.memory_bytes.checked_sub(scratch+held).ok_or("E_RESOURCE_EXHAUSTED: Voice codec workspace")?;
         let program=voice_encoder(codec,shape)?;
-        let input=tensor_for(&row["fields"]["media"],&program["inputs"]["media"])?;
-        let voice_source=&request["proposal"]["architecture"]["source"];
+        let mut input=tensor_for(&row["fields"]["media"],&program["inputs"]["media"])?;
+        let mut observed_frames=input.shape[2];
         let measured=voice_source["ownedAssets"]["initialVoice"]["observations"].as_object().is_some_and(|observations|observations.values().any(|v|
             v.as_str().is_some_and(|text|text.contains("\"component\":\"performance\"")&&text.contains("\"schema\":\"asterion.voice-performance-source/1\""))));
         let continuity=if measured&&voice_source["voiceProfile"]["id"]=="nexus.voice.library48k.v2"&&
             voice_source["ownedArchitecture"]["context_width"].as_u64().is_some_and(|n|n>=8){
-            let (projection,receipt)=causal_identity_projection(request,row,&input,b)?;
-            row["voiceCausalContinuity"]=receipt;Some(projection)
+            let visit=saved["cursors"][stage.as_str()].as_u64().unwrap_or(0).wrapping_add(*ordinal);
+            let (channels,frames)=(input.shape[1],input.shape[2]);
+            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+            let observed=suffix::project(voice_source,&row["fields"],&input.values,channels,frames,visit,&|w|{
+                b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: actual Voice suffix work")?;
+                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: actual Voice suffix projection".into());}used.set(next);Ok(())})?;
+            b.charge(used.get(),0)?;
+            if let Some(projected)=observed{
+                let start=projected.receipt["sourceStartFrame"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_CLOCK: actual Voice suffix origin")?;
+                observed_frames=observed_frames.checked_sub(start).ok_or("E_CLOCK: actual Voice suffix support")?;
+                input=Tensor::new(input.shape.clone(),projected.media)?;
+                let source_fields=row["fields"].as_object_mut().ok_or("E_EVIDENCE: actual Voice suffix fields")?;
+                for (key,value) in projected.fields.as_object().ok_or("E_MODEL: actual Voice suffix projection")?{source_fields.insert(key.clone(),value.clone());}
+                row["voiceCausalContinuity"]=projected.receipt;None
+            }else{
+                let (projection,receipt)=causal_identity_projection(request,row,&input,b)?;
+                row["voiceCausalContinuity"]=receipt;Some(projection)
+            }
         }else{None};
+        let actual_frames=input.shape[2];
         let cancel=b.cancellation();let mut budget=Numeric::new(numeric,b.limits.work.saturating_sub(b.work));
         let encoder=VoiceAcquired{saved,store};
         let target=crate::owned_artwork_flow::cached_encoder(&program,&input,&encoder,saved,store,&mut budget,cancel)?;
@@ -95,12 +115,20 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         let (state,time,velocity)=coordinates(target,&seed,&mut budget,cancel)?;
         // Source-free fit uses no reference segment; the zero conditioning
         // tensor is internal and is never presented as observed audio.
-        let source=Tensor::new(dims,vec![0.0;n as usize])?;
+        let source=Tensor::new(dims.clone(),vec![0.0;n as usize])?;
         b.record_observed(budget.work,0,false)?;
         b.limits.memory_bytes-=held;
         let fields=row["fields"].as_object_mut().ok_or("E_MODEL: Voice fields")?;
         fields.remove("media");
         if let Some(continuity)=continuity{fields.insert("identity".into(),continuity);}
+        if deployable{
+            let [1,channels,latent_frames]=dims.as_slice()else{return Err("E_MODEL: observed Voice latent clock".into())};
+            // Weight only actual source-clock support at each latent position.
+            // This is a logical sample coverage mask, not a claim that the
+            // acquired codec's normalization/receptive field ignores padding.
+            let coverage=suffix::coverage(actual_frames,observed_frames,*channels,*latent_frames)?;
+            fields.insert("latent_valid".into(),json!({"shape":dims,"dtype":"f32le","values":coverage}));
+        }
         for (name,t) in [("state",state),("source",source),("target_velocity",velocity)]{
             fields.insert(name.into(),json!({"shape":t.shape,"dtype":"f32le","values":t.values}));
         }

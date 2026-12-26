@@ -362,4 +362,28 @@ mod specialist_growth_tests{
         }
         Ok(())
     }
+    #[test]
+    fn rigged_native_surface_v2_derivation_keeps_numerical_book_and_v1_identity()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:2<<30,..Default::default()},&cancel);
+        let raw=super::super::super::geometry_seed_bundle::load("professional-reference-v1",20<<20,&mut b)?;
+        let mut definition:Value=serde_json::from_slice(&raw)?;
+        let extract=|v:&Value,name:&str|v["programs"].as_array().unwrap().iter().find(|row|row["operation"]==v["architecture"]).unwrap()["program"]["body"]["bindings"].as_array().unwrap().iter().find(|row|row["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+        let graph=extract(&definition,"architecture");
+        let before=definition["sourceTier"].clone();
+        super::super::super::geometry_rig_seed::derive(&mut definition,"professional-rig-reference-v2",&mut b)?;
+        assert_eq!(extract(&definition,"architecture"),graph);
+        assert_eq!(definition["sourceTier"]["declaredTrainableParameters"],before["declaredTrainableParameters"]);
+        assert_eq!(definition["sourceTier"]["physicalBytesForFullRetainedAndRollbackBanks"],before["physicalBytesForFullRetainedAndRollbackBanks"]);
+        assert_eq!(definition["sourceTier"]["id"],"professional-rig-reference-v2");
+        assert_eq!(definition["sourceTier"]["derivedFromSourceTier"],"professional-reference-v1");
+        assert_eq!(definition["geometryRolePreparations"]["native-surface"][0]["selection"]["geometryViewStudy"]["role"],"surface-uv");
+        let source=extract(&definition,"source");
+        assert_eq!(source["nativeRiggedSurfaceTraining"],"actual-original-bind-palette/2");
+        let required=source["geometryProduction"]["schema"]["properties"]["joints"]["items"]["required"].as_array().unwrap();
+        assert!(!required.contains(&json!("axis"))&&!required.contains(&json!("limits")));
+        assert!(required.contains(&json!("rotation"))&&required.contains(&json!("parent")));
+        Ok(())
+    }
+
 }

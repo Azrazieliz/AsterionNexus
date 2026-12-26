@@ -722,7 +722,8 @@ public final class NexusCorpusStore implements Closeable {
             JSONObject parent=requireObservedAdmission(client,inventory,parentSnapshot);
             NexusCorpusClient.require(parent.optJSONObject("artworkPartition")==null,"E_SCOPE: partition the complete verified parent, not another partition");
             JSONObject observed=observedProgress(inventory);long total=parent.getLong("count");String parentDigest=parent.getString("digest");
-            final boolean ranked=incremental!=null&&sourceSelection!=null&&"observed-objective-difficulty/1".equals(sourceSelection.optString("replayOrdering"));
+            final String ordering=sourceSelection==null?"":sourceSelection.optString("replayOrdering");
+            final boolean ranked=incremental!=null&&("observed-objective-difficulty/1".equals(ordering)||"observed-objective-learning-progress/2".equals(ordering));
             NexusCorpusClient.require(!ranked||priority!=null,"E_SCOPE: frozen difficulty ordering requires actual owner observation lookup");
             final long transferTotal=incremental==null?total:Math.multiplyExact(total,2L);
             long replayOffset=0;

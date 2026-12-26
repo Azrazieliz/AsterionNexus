@@ -11,7 +11,10 @@ internal object NexusVoiceTopologyTransition {
     const val STUDIO="nexus.voice.studio48k.v3"
     const val CONCERT="nexus.voice.concert48k.v1"
     const val SYMPHONIC="nexus.voice.symphonic48k.v1"
-    private val targets=setOf(LIBRARY,STUDIO,CONCERT,SYMPHONIC)
+    const val STUDIO_SUFFIX="nexus.voice.studio48k.v4"
+    const val CONCERT_SUFFIX="nexus.voice.concert48k.v2"
+    const val SYMPHONIC_SUFFIX="nexus.voice.symphonic48k.v2"
+    private val targets=setOf(LIBRARY,STUDIO,CONCERT,SYMPHONIC,STUDIO_SUFFIX,CONCERT_SUFFIX,SYMPHONIC_SUFFIX)
     // Keep the 48 kHz observation law separate from learned capacity.
     // The new studio edition changes actual tensor shapes, so it is an
     // independent candidate, never a refinement of incompatible weights.

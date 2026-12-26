@@ -109,7 +109,8 @@ class NexusArtworkTrainingSetupTest {
         assertEquals(1234L,goals.getJSONObject("stageWeights").getLong("codec"))
         assertEquals(1234L*5,actual.configuration.getJSONObject("graphAcquisition").getLong("maximumScheduleWeight"))
         val selected=declaration.getJSONArray("preparations").getJSONObject(0).getJSONObject("selection")
-        assertEquals("role-scale-rotation/1",selected.getString("artworkVisitSchedule"))
+        assertEquals("role-scale-rotation/2",selected.getString("artworkVisitSchedule"))
+        assertEquals("mixed",selected.getJSONObject("artworkRoleScales").getString("native-conditioning"))
         assertEquals("[\"codec\"]",selected.getJSONArray("artworkTextureRoles").toString())
         assertEquals("overview",selected.getJSONObject("artworkRoleScales").getString("image-flow"))
         assertEquals("detail",selected.getJSONObject("artworkRoleScales").getString("codec"))
@@ -131,6 +132,12 @@ class NexusArtworkTrainingSetupTest {
         assertEquals(125L*5,g.request.getJSONObject("architectureObjective").getJSONObject("goals").getLong("steps"))
         val initial=g.request.getJSONArray("evidence");for(i in 0 until initial.length())assertTrue(initial.getJSONObject(i).getLong("ordinal")<100)
         assertTrue(runCatching{NexusArtworkTrainingSetup.plan(source,trust,creator,digest,target,"artwork-next","owner",1000L,bound,321L,prior,0L)}.isFailure)
+        val targeted=NexusNativeAcquisition.parse(NexusArtworkTrainingSetup.plan(source,trust,creator,digest,target,"artwork-refine","owner",1000L,bound,321L,prior,0L,targetedReplay=37L).toString())
+        assertEquals(37L*5,targeted.request.getJSONObject("architectureObjective").getJSONObject("goals").getLong("steps"))
+        val references=targeted.request.getJSONArray("evidence")
+        assertTrue(references.length()>0)
+        for(i in 0 until references.length())assertTrue(references.getJSONObject(i).getLong("ordinal")<37)
+
     }
     @Test fun metadataDirectionOnlyChangesForActualLearnedTerms(){
         val a=JSONObject().put("canonicalAssociations",JSONArray()).put("observations",JSONArray())

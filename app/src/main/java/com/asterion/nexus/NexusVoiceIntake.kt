@@ -36,7 +36,16 @@ internal object NexusVoiceIntake {
         1626302,48000,1,48000,32,1024,2048,128,16,1500,4 shl 20,3 shl 20)
     val symphonic=Topology("asterion/voice-graphs-symphonic48k-v1.json","a93b44866d44f254c25f0d2472ae9f5ac76b65874c1a0503711c5d476535ecd2",
         1865092,48000,1,48000,32,1024,2048,128,16,1500,4 shl 20,3 shl 20)
-    val studioTiers=listOf(studio,concert,symphonic)
+    // Fresh deployable suffix source editions keep the same exact graph and
+    // trainable tensor catalogue, but add an explicit observed-validity
+    // objective. Approval pins are SHA-256 of decompressed canonical bytes.
+    val studioSuffix=studio.copy(asset="asterion/voice-graphs-studio48k-v4.json.gz",
+        sha="a6f859612d8d86ba1c2974298c46d2b67099ecdebaf3a3aaad21b58976032b21",graphBytes=1235857)
+    val concertSuffix=concert.copy(asset="asterion/voice-graphs-concert48k-v2.json.gz",
+        sha="20b7b53e0ab41d3f5f3d396ee606b7e937e05c493e901689e265e68263fe21d2",graphBytes=1626406)
+    val symphonicSuffix=symphonic.copy(asset="asterion/voice-graphs-symphonic48k-v2.json.gz",
+        sha="90432b136ac8d68d4c6bc04cd9ccdc0a5b828e3e07541cc435728afecc1ea139",graphBytes=1865196)
+    val studioTiers=listOf(studio,concert,symphonic,studioSuffix,concertSuffix,symphonicSuffix)
     val modernTiers=listOf(library)+studioTiers
     data class Capacity(val parameters:Long,val minimumWorkspace:Long){
         val checkpointBytes get()=Math.multiplyExact(parameters,20L)
@@ -44,11 +53,11 @@ internal object NexusVoiceIntake {
         fun fits(storage:Long,memory:Long)=storage>=Math.addExact(checkpointBytes,additionalRollbackBytes)&&memory>=minimumWorkspace
     }
     fun capacity(top:Topology):Capacity?=when(top){
-        concert->Capacity(1_061_282_126L,512L shl 20)
-        symphonic->Capacity(2_208_910_414L,768L shl 20)
+        concert,concertSuffix->Capacity(1_061_282_126L,512L shl 20)
+        symphonic,symphonicSuffix->Capacity(2_208_910_414L,768L shl 20)
         else->null
     }
-    fun directTier(storage:Long,memory:Long)=studioTiers.reversed().firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studio
+    fun directTier(storage:Long,memory:Long)=listOf(symphonicSuffix,concertSuffix).firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studioSuffix
 
     fun topology(sha:String)=(listOf(legacy)+modernTiers).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
     const val STEPS = 16
