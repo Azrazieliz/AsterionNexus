@@ -309,4 +309,28 @@ mod specialist_growth_tests{
         }
         Ok(())
     }
+
+    #[test]
+    fn actual_direct_source_tiers_extract_every_production_head()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        for (bytes,expected) in [
+            (include_bytes!("geometry_training_seed_professional.json.gz").as_slice(),627367224u64),
+            (include_bytes!("geometry_training_seed_large.json.gz").as_slice(),3864586808u64),
+        ]{
+            let mut raw=Vec::new();flate2::read::GzDecoder::new(bytes).read_to_end(&mut raw)?;
+            let seed:Value=serde_json::from_slice(&raw)?;
+            let program=&seed["programs"].as_array().unwrap().iter().find(|row|row["operation"]==seed["architecture"]).unwrap()["program"];
+            let bindings=program["body"]["bindings"].as_array().unwrap();
+            let constant=|name:&str|bindings.iter().find(|row|row["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+            let mut architecture=constant("architecture");architecture["source"]=constant("source");
+            let count=architecture["parameters"].as_object().unwrap().values().filter(|row|row["trainable"]==true)
+                .map(|r|r["shape"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()).product::<u64>()).sum::<u64>();
+            assert_eq!(count,expected);assert_eq!(seed["sourceTier"]["declaredTrainableParameters"],expected);
+            let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:2<<30,..Default::default()},&cancel);
+            let heads=recover(&architecture,&mut b)?;
+            assert_eq!(heads.len(),13);
+            assert_eq!(seed["sourceTier"]["learnedQualityEstablished"],false);
+        }
+        Ok(())
+    }
 }

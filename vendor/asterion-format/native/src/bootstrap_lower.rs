@@ -1404,14 +1404,28 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         return Err("E_PERMISSION: standalone geometry source owns its actual graph definitions".into());
     }
     let namespace=operative::field(q,"namespace")?;let owner:NamespaceId=namespace.parse()?;
-    let limit=8u64<<20;
+    // Distinct direct source tiers, never replacements for an acquired parent.
+    // The existing source remains the default for older explicit requests.
+    let tier=match q.get("spatialSourceTier"){None=> "legacy",Some(v)=>v.as_str().ok_or("E_TYPE: E03 direct source tier")?};
+    let (bundle,limit):(&[u8],u64)=match tier{
+        "legacy"=>(include_bytes!("geometry_training_seed.json.gz").as_slice(),8u64<<20),
+        "professional"=>(include_bytes!("geometry_training_seed_professional.json.gz").as_slice(),16u64<<20),
+        "large"=>(include_bytes!("geometry_training_seed_large.json.gz").as_slice(),32u64<<20),
+        _=>return Err("E_TYPE: unknown direct E03 source tier".into())
+    };
     let source_memory=b.limits.memory_bytes;
     if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: full geometry definition workspace".into());}
     let mut raw=Vec::new();
-    flate2::read::GzDecoder::new(include_bytes!("geometry_training_seed.json.gz").as_slice()).take(limit+1).read_to_end(&mut raw)?;
+    flate2::read::GzDecoder::new(bundle).take(limit+1).read_to_end(&mut raw)?;
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled geometry source definition".into());}
     let mut definition=super::parse(&raw,b)?;
     if definition["profile"]!="E03"{return Err("E_INTEGRITY: bundled geometry source profile".into());}
+    let source_tier=definition.get("sourceTier").cloned();
+    if tier=="legacy"&&source_tier.is_some()||tier!="legacy"&&source_tier.as_ref().is_none_or(|m|
+            m["id"]!=tier||m["state"]!="unacquired-native-source"||m["learnedQualityEstablished"]!=false||
+            m["declaredTrainableParameters"].as_u64().is_none_or(|n|n==0)){
+        return Err("E_INTEGRITY: bundled direct source tier".into());
+    }
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
     let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
@@ -1443,7 +1457,8 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
                 "derivatives":["E03"],"canonicalWrite":false,"independentReleaseRequired":true}));
         }
     }
-    let marker=json!({"schema":"asterion.standalone-geometry-training-source/1","profile":"E03"});
+    let mut marker=json!({"schema":"asterion.standalone-geometry-training-source/1","profile":"E03"});
+    if let Some(tier)=source_tier{marker["sourceTier"]=tier;}
     let production=em.object("geometry-training","owned:production-interface",json!({
         "title":"Geometry training","status":"untrained-source",
         "actions":{"train":{"operation":"asterion.acquire.architecture","mode":"deterministic"}},
@@ -1480,6 +1495,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         inline.push(json!({"kind":6,"bytes":bytes,"expectedDigest":row["expectedDigest"],"expectedSha256":row["expectedSha256"]}));
     }
     let mut result=q.clone();result.as_object_mut().ok_or("E_TYPE: geometry seed")?.remove("standaloneGeometryTrainingSeed");
+    result.as_object_mut().ok_or("E_TYPE: source tier request")?.remove("spatialSourceTier");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneGeometrySeed":marker});
     // The parsed definition and emitter templates have been replaced by the
@@ -1499,14 +1515,28 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
         return Err("E_PERMISSION: standalone animation source owns its actual graph definitions".into());
     }
     let namespace=operative::field(q,"namespace")?;let owner:NamespaceId=namespace.parse()?;
-    let limit=8u64<<20;
+    // Distinct direct source tiers, never replacements for an acquired parent.
+    // The existing source remains the default for older explicit requests.
+    let tier=match q.get("spatialSourceTier"){None=> "legacy",Some(v)=>v.as_str().ok_or("E_TYPE: E04 direct source tier")?};
+    let (bundle,limit):(&[u8],u64)=match tier{
+        "legacy"=>(include_bytes!("animation_training_seed.json.gz").as_slice(),8u64<<20),
+        "professional"=>(include_bytes!("animation_training_seed_professional.json.gz").as_slice(),8u64<<20),
+        "large"=>(include_bytes!("animation_training_seed_large.json.gz").as_slice(),8u64<<20),
+        _=>return Err("E_TYPE: unknown direct E04 source tier".into())
+    };
     let source_memory=b.limits.memory_bytes;
     if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: full animation definition workspace".into());}
     let mut raw=Vec::new();
-    flate2::read::GzDecoder::new(include_bytes!("animation_training_seed.json.gz").as_slice()).take(limit+1).read_to_end(&mut raw)?;
+    flate2::read::GzDecoder::new(bundle).take(limit+1).read_to_end(&mut raw)?;
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled animation source definition".into());}
     let mut definition=super::parse(&raw,b)?;
     if definition["profile"]!="E04"{return Err("E_INTEGRITY: bundled animation source profile".into());}
+    let source_tier=definition.get("sourceTier").cloned();
+    if tier=="legacy"&&source_tier.is_some()||tier!="legacy"&&source_tier.as_ref().is_none_or(|m|
+            m["id"]!=tier||m["state"]!="unacquired-native-source"||m["learnedQualityEstablished"]!=false||
+            m["declaredTrainableParameters"].as_u64().is_none_or(|n|n==0)){
+        return Err("E_INTEGRITY: bundled direct source tier".into());
+    }
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
     let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
@@ -1538,7 +1568,8 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
                 "derivatives":["E04"],"canonicalWrite":false,"independentReleaseRequired":true}));
         }
     }
-    let marker=json!({"schema":"asterion.standalone-animation-training-source/1","profile":"E04"});
+    let mut marker=json!({"schema":"asterion.standalone-animation-training-source/1","profile":"E04"});
+    if let Some(tier)=source_tier{marker["sourceTier"]=tier;}
     let production=em.object("animation-training","owned:production-interface",json!({
         "title":"Animation training","status":"untrained-source",
         "actions":{"train":{"operation":"asterion.acquire.architecture","mode":"deterministic"}},
@@ -1572,6 +1603,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
         inline.push(json!({"kind":6,"bytes":bytes,"expectedDigest":row["expectedDigest"],"expectedSha256":row["expectedSha256"]}));
     }
     let mut result=q.clone();result.as_object_mut().ok_or("E_TYPE: animation seed")?.remove("standaloneAnimationTrainingSeed");
+    result.as_object_mut().ok_or("E_TYPE: source tier request")?.remove("spatialSourceTier");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneAnimationSeed":marker});
     // The parsed definition and emitter templates have been replaced by the
@@ -1595,10 +1627,21 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     let source_memory=b.limits.memory_bytes;
     if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: full sound definition workspace".into());}
     let mut raw=Vec::new();
-    flate2::read::GzDecoder::new(include_bytes!("sound_training_seed.json.gz").as_slice()).take(limit+1).read_to_end(&mut raw)?;
+    let tier=q.get("soundCapacityEdition").and_then(Value::as_str);
+    let (source,required_storage,required_memory)=match tier{
+        None=>(include_bytes!("sound_training_seed.json.gz").as_slice(),0,0),
+        Some("nexus.sound.concert.v1")=>(include_bytes!("sound_training_seed_concert_v1.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
+        Some("nexus.sound.symphonic.v1")=>(include_bytes!("sound_training_seed_symphonic_v1.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),
+        _=>return Err("E_TYPE: exact owned Sound capacity edition".into()),
+    };
+    if q.get("soundCapacityEdition").is_some()&&tier.is_none(){return Err("E_TYPE: Sound capacity edition".into())}
+    if required_storage>0&&(q["maximumCandidateBytes"].as_u64().unwrap_or(0)<required_storage||source_memory<required_memory){
+        return Err("E_RESOURCE_EXHAUSTED: selected Sound capacity requires its actual checkpoint and rollback storage grant".into())
+    }
+    flate2::read::GzDecoder::new(source).take(limit+1).read_to_end(&mut raw)?;
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled sound source definition".into());}
     let mut definition=super::parse(&raw,b)?;
-    if definition["profile"]!="E05"{return Err("E_INTEGRITY: bundled sound source profile".into());}
+    if definition["profile"]!="E05"||tier.is_some_and(|id|definition["capacityEdition"]!=id){return Err("E_INTEGRITY: bundled sound source profile".into());}
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
     let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
@@ -1630,7 +1673,8 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
                 "derivatives":["E05"],"canonicalWrite":false,"independentReleaseRequired":true}));
         }
     }
-    let marker=json!({"schema":"asterion.standalone-sound-training-source/1","profile":"E05"});
+    let mut marker=json!({"schema":"asterion.standalone-sound-training-source/1","profile":"E05"});
+    if let Some(id)=tier{marker["capacityEdition"]=json!(id);marker["capacityLedger"]=definition["capacityLedger"].clone();}
     let production=em.object("sound-training","owned:production-interface",json!({
         "title":"Sound training","status":"untrained-source",
         "actions":{"train":{"operation":"asterion.acquire.architecture","mode":"deterministic"}},
@@ -1664,6 +1708,7 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
         inline.push(json!({"kind":6,"bytes":bytes,"expectedDigest":row["expectedDigest"],"expectedSha256":row["expectedSha256"]}));
     }
     let mut result=q.clone();result.as_object_mut().ok_or("E_TYPE: sound seed")?.remove("standaloneSoundTrainingSeed");
+    result.as_object_mut().unwrap().remove("soundCapacityEdition");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneSoundSeed":marker});
     // The parsed definition and emitter templates have been replaced by the

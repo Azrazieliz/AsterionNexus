@@ -2,7 +2,7 @@
 import gzip
 import json
 from pathlib import Path
-from asterion.owned.contracts import Architecture
+from spatial_source_tiers import architecture, construction_limits, exact_tier, arguments
 from asterion.owned.tokenization import ByteTokenizer
 from asterion.owned.synthesis_native import geometry_corpus_template, geometry_corpus_architecture_program
 from asterion.owned.preparation_native import source_program, native_record_program, preparation_contract, geometry_role_preparations
@@ -20,13 +20,12 @@ def contract(name, inputs, outputs):
         "fidelity":{},"reference_checks":[],"applicability":"owned-independent-geometry-training"}
 
 
-def geometry_resources():
+def geometry_resources(tier="legacy", **dimensions):
     # A reusable, paged acquisition topology, not a 3/8-vertex strip,
     # retained model, or a claim that one model size establishes quality.
     # Host live memory/work and the signed numerical engine still admit the
     # actual training and production computations.
-    spec=Architecture("E03",width=128,depth=6,heads=8,codec_widths=(32,64,128),
-        input_channels=4,latent_channels=8,context_width=128,vocabulary=264,window=32,memory_slots=16)
+    spec=architecture("E03",tier,**dimensions)
     solid={"maximumSources":4,"maximumDepthPixels":1<<20,"maximumSamples":1<<20,
         "maximumComponents":128,"maximumCells":1<<20,"maximumNodes":1<<21,"maximumTetrahedra":1<<22,
         "maximumNonzeros":1<<24,"maximumStencil":128,"maximumVertices":1<<20,"maximumFaces":1<<21,
@@ -44,17 +43,20 @@ def geometry_resources():
         "vertex_capacity":512,"joint_capacity":128,"construction":{"nodes":64,"label_tokens":128},
         "references":{"extent":[128,128],"maximum_views":4},"depth_conditioning":{"extent":[128,128]},
         "texture":{"height":256,"width":256,"steps":24,"maximum_steps":64},"solid_reconstruction":solid}
-    return {"architecture_limits":{"maximum_nodes":20000,"maximum_parameters":12000,
-                "maximum_tensor_elements":64<<20,"maximum_total_elements":512<<20},
-        "maximum_constructed_input_bytes":32<<20,"geometry_corpus_topology":{"architecture":spec.record(),
+    return {"architecture_limits":({"maximum_nodes":20000,"maximum_parameters":12000,
+                "maximum_tensor_elements":64<<20,"maximum_total_elements":512<<20} if tier=="legacy" else construction_limits()),
+        "maximum_constructed_input_bytes":32<<20 if tier=="legacy" else 64<<20,"geometry_corpus_topology":{"architecture":spec.record(),
             "geometryProfile":resources,"originalPreparation":{"maximumNodes":65536,"maximumFaces":1<<20,
                 "render":{"resourceBytes":512<<20,"decodedBytes":1<<30,"vertices":8_000_000,
                     "triangles":16_000_000,"texturePixels":67_108_864,"fragmentWork":1_000_000_000,"nodes":65536}}}}
 
 
-def build():
-    context=geometry_resources()
+def build(tier="legacy", **dimensions):
+    context=geometry_resources(tier,**dimensions)
     template=geometry_corpus_template(context,ByteTokenizer([]))
+    tier_record=None
+    if tier!="legacy":
+        context["architecture_limits"],tier_record=exact_tier(template,tier)
     source=template["architecture"]["source"]
     name="construct/architecture/E03/main/geometry-corpus"
     prep="acquire/prepare/observe/geometry/main/geometry-corpus"
@@ -95,11 +97,14 @@ def build():
         "geometryProfile":source["geometryProfile"],"geometryCorpusPreparations":source["geometryCorpusPreparations"],
         "geometryRolePreparations":geometry_role_preparations(prep),
         "programs":programs,"profileContract":profile_contract,
-        "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()]}
+        "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()],
+        **({"sourceTier":tier_record} if tier_record is not None else {})}
 
 
 if __name__=="__main__":
-    out=Path(__file__).resolve().parents[1]/"native/src/geometry_training_seed.json.gz"
-    data=json.dumps(build(),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    args=arguments("E03")
+    suffix="" if args.tier=="legacy" else "_"+args.tier
+    out=Path(args.output) if args.output else Path(__file__).resolve().parents[1]/("native/src/geometry_training_seed"+suffix+".json.gz")
+    data=json.dumps(build(args.tier,width=args.width,depth=args.depth,heads=args.heads,codec_widths=args.codec_widths),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
     out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
     print("Source-only E03 geometry curriculum",len(data),"bytes; compressed",out.stat().st_size)

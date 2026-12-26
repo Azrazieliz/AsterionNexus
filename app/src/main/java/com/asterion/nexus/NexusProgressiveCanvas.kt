@@ -521,6 +521,8 @@ internal object NexusProgressiveCanvas {
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
+                    dir.listFiles()?.filter{it.name.matches(Regex("artwork-specialist-[0-9a-f]{64}\\.signed(?:\\.new|\\.bak)?"))}
+                        ?.forEach{if(it.canonicalFile==it&&it.isFile)it.delete()}
                 }
                 val previousPublication=if(measurement==null)NexusPhoneReview.load(publish)else null
                 previousPublication?.let{sealed->
@@ -578,20 +580,51 @@ internal object NexusProgressiveCanvas {
                     "Insufficient working space for the canvas and its journal"
                 }
                 NexusVisualKnowledge.readArtwork(c,pin,signal,privateReview){native->
+                    var activeArtworkRoute=artwork?.activeSpecialists
+                    var currentSpecialistCandidate:NexusArtworkSpecialistCandidates.Candidate?=null
+                    var retainedSpecialistWinner:NexusArtworkSpecialistCandidates.Winner?=null
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision).also{q->
                         if(artworkRouting){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
                             approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}
-                            artwork?.activeSpecialists?.let{q.put("artworkSpecialists",JSONArray(it.sorted()))}}
-                    }
+                            activeArtworkRoute?.let{q.put("artworkSpecialists",JSONArray(it.sorted()))}
+                            if(mode=="inspect"&&artwork!=null&&previousPublication==null)q.put("artworkSpecialistCatalog",true)}}
                     fun requireSpecialistRoute(answer:JSONObject){
-                        artwork?.activeSpecialists?.let{expected->
+                        activeArtworkRoute?.let{expected->
                             val route=answer.getJSONObject("artworkSpecialistRouting")
                             require(route.getString("schema")=="asterion.explicit-specialist-route/1")
                             val actual=route.getJSONArray("active")
                             require((0 until actual.length()).map{actual.getString(it)}.toSet()==expected)
+                            currentSpecialistCandidate?.takeIf{it.requested!=null}?.observe(route)
                         }
                     }
                     val spec=JSONObject(native.request(request("inspect").toString()))
+                    val specialistCatalog=NexusArtworkSpecialistCandidates.Catalog.native(spec.optJSONObject("artworkSpecialistCatalog"))
+                    fun specialistPlan(phase:Int):NexusArtworkSpecialistCandidates.Plan?=artwork?.let{
+                        NexusArtworkSpecialistCandidates.Plan(specialistCatalog.roster,it.candidates,phase,
+                            it.activeSpecialists,retainedSpecialistWinner,specialistCatalog.preferFull)
+                    }
+                    fun beginSpecialistCandidate(phase:Int,attempt:Int,seed:String){
+                        val plan=specialistPlan(phase)?:return
+                        currentSpecialistCandidate=plan.candidate(attempt,seed)
+                        activeArtworkRoute=currentSpecialistCandidate?.requested
+                    }
+                    fun finishSpecialistCandidate(seed:String,sha:String,flow:Boolean=true):NexusArtworkSpecialistCandidates.Winner?{
+                        val candidate=currentSpecialistCandidate?:return null
+                        if(candidate.requested==null||!flow)return null
+                        val request=JSONArray(candidate.requested.sorted())
+                        val observed=candidate.materialize(sha)
+                        val file=AtomicFile(File(dir,"artwork-specialist-${seed}.signed"))
+                        val prior=NexusPhoneReview.load(file)?.takeIf{it.getString("work")==workId&&
+                            it.getString("revision")==pin.revision&&it.getJSONArray("requested").toString()==request.toString()}
+                            ?.getJSONObject("winner")?.let{NexusArtworkSpecialistCandidates.Winner.reopen(it)}
+                            ?.takeIf{it.seed==seed&&it.rasterSha256==sha&&it.active==candidate.requested}
+                        val retained=if(observed.actualNativeFlowReceipts>0)observed else prior?:observed
+                        if(retained.actualNativeFlowReceipts>0)NexusPhoneReview.save(file,JSONObject()
+                            .put("schema","nexus.artwork-specialist-materialization/1").put("work",workId).put("revision",pin.revision)
+                            .put("requested",request).put("winner",retained.receipt()))
+                        return retained
+                    }
+                    if(specialistCatalog.roster.isNotEmpty())record.put("artworkSpecialistCatalog",spec.getJSONObject("artworkSpecialistCatalog"))
                     NexusCanvasRefinement.requireNative(spec)
                     val tw=spec.getInt("width");val th=spec.getInt("height")
                     val fixed=route?.let{
@@ -841,7 +874,7 @@ internal object NexusProgressiveCanvas {
                             if(g.workspace()>available/3||checkpointBytes+g.frameW.toLong()*g.frameH*8>NexusPhoneBudget.spendable(dir))return null
                             val steps=artwork.steps?:spec.getInt("artworkDefaultSteps")
                             require(steps in 1..spec.getInt("artworkMaximumSteps"))
-                            val routeKey=artwork.activeSpecialists?.let{"/specialists/"+p.digest(JSONArray(it.sorted()).toString())}.orEmpty()
+                            val routeKey=activeArtworkRoute?.let{"/specialists/"+p.digest(JSONArray(it.sorted()).toString())}.orEmpty()
                             val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps$routeKey")
                             fun observation(tile:NexusArtworkLattice.Tile,state:FloatArray,kind:String,time:Float?=null):Pair<JSONObject,String>{
                                 val wire=NexusArtworkLattice.wire(state)
@@ -954,6 +987,7 @@ internal object NexusProgressiveCanvas {
                             frame.put("analyticConstruction",summary)
                             return Foundation(selected.layer,selected.observed,frame)
                         }
+                        beginSpecialistCandidate(0,0,layoutSeed)
                         val foundation=if(source==null){
                             progress("Constructing the global composition")
                             materializeFoundation(generate(journal,"layout",width,height,0,0,null),base)
@@ -966,8 +1000,11 @@ internal object NexusProgressiveCanvas {
                         var layer=foundation.layer
                         var observation=foundation.observed
                         var selectedFrame=foundation.framing
+                        retainedSpecialistWinner=if(source==null&&currentSpecialistCandidate?.requested!=null)
+                            finishSpecialistCandidate(layoutSeed,rasterDigest(layer,signal)) else null
                         val solutions=JSONArray().put(JSONObject().put("seed",layoutSeed).put("observation",observation)
-                            .also{row->selectedFrame?.let{row.put("framing",it)}})
+                            .also{row->selectedFrame?.let{row.put("framing",it)}
+                                retainedSpecialistWinner?.let{row.put("specialistMaterialization",it.receipt())}})
                         record.put("options",solutions)
                         if(route==null&&source==null&&(artwork!=null||observation.getJSONObject("errors").length()>0)){
                             val alternateFile=File(dir,"alternative.rgba")
@@ -978,6 +1015,7 @@ internal object NexusProgressiveCanvas {
                                 if(artwork==null&&errors.keys().asSequence().none{errors.getDouble(it)>0.025})break
                                 signal.throwIfCanceled()
                                 layoutSeed=p.digest(record.getString("seed")+"/layout/"+attempt)
+                                beginSpecialistCandidate(0,attempt,layoutSeed)
                                 progress("Comparing materialized layout "+(attempt+1))
                                 val shared=if(attempt==1&&artwork?.sharedFoundationLattice==true)try{latticeFoundation(layoutSeed,observation)}catch(e:Exception){
                                     signal.throwIfCanceled()
@@ -985,6 +1023,7 @@ internal object NexusProgressiveCanvas {
                                     if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")||message.contains("E_UNAVAILABLE")))throw e
                                     record.put("artworkLatticeStatus","temporarily-unavailable");null
                                 }else null
+                                if(shared==null)beginSpecialistCandidate(0,attempt,layoutSeed)
                                 val analytic=if(shared==null&&!analyticAttempted&&artwork?.analyticFoundation==true){
                                     analyticAttempted=true
                                     try{analyticFoundation(layoutSeed,observation)}catch(e:Exception){
@@ -996,6 +1035,8 @@ internal object NexusProgressiveCanvas {
                                 }else null
                                 val proposal=shared?:analytic?:materializeFoundation(generate(journal,"layout",width,height,0,0,null),alternateFile,observation)
                                 val measured=proposal.observed
+                                val specialist=if(currentSpecialistCandidate?.requested!=null)
+                                    finishSpecialistCandidate(layoutSeed,rasterDigest(proposal.layer,signal),analytic==null) else null
                                 val change=NexusSceneGoals.changes(observation,measured)
                                 val evidence=JSONObject().put("seed",layoutSeed).put("against",winner)
                                     .put("observation",measured).put("change",change).also{row->proposal.framing?.let{framing->
@@ -1023,8 +1064,10 @@ internal object NexusProgressiveCanvas {
                                         preference||wider
                                     }
                                 }
+                                specialist?.let{evidence.put("specialistMaterialization",it.receipt())}
                                 solutions.put(evidence)
                                 if(choose){
+                                    retainedSpecialistWinner=specialist
                                     if(shared!=null||analytic!=null){layer=proposal.layer}
                                     else{proposal.layer.file.copyTo(base,overwrite=true);layer=coverLayer(base,proposal.layer.w,proposal.layer.h)}
                                     winner=layoutSeed;observation=measured;selectedFrame=proposal.framing
@@ -1033,6 +1076,8 @@ internal object NexusProgressiveCanvas {
                             layoutSeed=winner
                             alternateFile.delete()
                         }
+                        activeArtworkRoute=artwork?.activeSpecialists?:retainedSpecialistWinner?.active?:specialistPlan(0)?.active(0)
+                        currentSpecialistCandidate=null
                         selectedFrame?.let{record.put("artworkFoundationFrame",it)}
                         record.put("selectedSeed",layoutSeed)
                         val artworkPhases=JSONArray()
@@ -1089,9 +1134,11 @@ internal object NexusProgressiveCanvas {
                                 var best:JSONObject?=null
                                 var bestAudit:JSONObject?=null
                                 var bestSeed=""
+                                var bestSpecialist:NexusArtworkSpecialistCandidates.Winner?=null
                                 for(attempt in 0 until artwork.candidates){
                                     signal.throwIfCanceled()
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+attempt+"/"+parentSha)
+                                    beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
                                     contextWindows=0
                                     val contextScale=if(artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&
@@ -1104,16 +1151,18 @@ internal object NexusProgressiveCanvas {
                                     val audit=auditArtwork(trial,true)
                                     overlap?.let{audit.put("nativeWindowOverlap",it.receipt())}
                                     val trialSha=audit.getString("rgbaSha256")
+                                    val specialist=finishSpecialistCandidate(layoutSeed,trialSha)
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
-                                        .also{row->contextScale?.let{row.put("widerParentScale",it).put("actualFusedWindows",contextWindows)}})
+                                        .also{row->contextScale?.let{row.put("widerParentScale",it).put("actualFusedWindows",contextWindows)}
+                                            specialist?.let{row.put("specialistMaterialization",it.receipt())}})
                                     val currentBest=best
                                     if(currentBest==null||artwork.compare(phase,currentBest,measured)||
                                         (!artwork.compare(phase,measured,currentBest)&&(NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit)||
                                             (!NexusArtworkAudit.preferable(audit,checkNotNull(bestAudit))&&
                                                 NexusArtworkPreference.prefer(artwork.preference,currentBest,checkNotNull(bestAudit),measured,audit))))){
                                         trial.file.copyTo(winner.file,overwrite=true)
-                                        best=measured;bestAudit=audit;bestSeed=layoutSeed
+                                        best=measured;bestAudit=audit;bestSeed=layoutSeed;bestSpecialist=specialist
                                     }
                                 }
                                 trial.file.delete()
@@ -1122,13 +1171,16 @@ internal object NexusProgressiveCanvas {
                                 // Retain attempted evidence. Do not silently call a degraded candidate
                                 // an improvement or branch from multiple supposed survivors.
                                 val use=!artwork.preserveParent(phase,parentObservation,candidate)&&artwork.defects(candidate).isEmpty()
-                                if(use){layer=winner;observation=candidate;layoutSeed=bestSeed}
+                                if(use){layer=winner;observation=candidate;layoutSeed=bestSeed;retainedSpecialistWinner=bestSpecialist}
                                 else{winner.file.delete();layer=parent;observation=parentObservation}
+                                currentSpecialistCandidate=null
+                                activeArtworkRoute=artwork.activeSpecialists?:retainedSpecialistWinner?.active?:specialistPlan(phase.ordinal)?.active(0)
                                 // The previous layer remains available until the new winner is secured.
                                 if(use && parent.file.name.startsWith("artwork-winner"))parent.file.delete()
                                 artworkPhases.put(JSONObject().put("phase",phase.wire).put("parentRasterSha256",parentSha)
                                     .put("candidates",candidates).put("selection",if(use)"candidate" else "retained-parent")
-                                    .put("winnerSeed",if(use)bestSeed else JSONObject.NULL).put("winnerRasterSha256",rasterDigest(layer,signal)))
+                                    .put("winnerSeed",if(use)bestSeed else JSONObject.NULL).put("winnerRasterSha256",rasterDigest(layer,signal))
+                                    .also{row->retainedSpecialistWinner?.takeIf{it.rasterSha256==row.getString("winnerRasterSha256")}?.let{row.put("specialistWinner",it.receipt())}})
                             }
                             // Keep the genuine five-phase raw result independently reopenable.
                             val rawAudit=auditArtwork(layer,false)

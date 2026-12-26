@@ -43,14 +43,26 @@ internal object NexusIndependentSoundSeed {
         return JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(key))).put("resources",resources)
             .put("maximumStoreBytes",store).put("maximumScratchStorageBytes",store).put("maximumScratchWriteBytes",store)
     }
+    /** Pick a direct candidate only for a newly initialized source. Existing
+     * source rows keep their exact graph and learning origin. Checkpoint and
+     * possible rollback copies are separate from active memory; native
+     * runtime grants still decide actual feasible computation. */
+    internal fun directTier(storage:Long,memory:Long):String?=when{
+        storage>=40L*2_187_258_626L&&memory>=768L*MIB -> "nexus.sound.symphonic.v1"
+        storage>=40L*767_780_610L&&memory>=512L*MIB -> "nexus.sound.concert.v1"
+        else -> null
+    }
     @Synchronized fun open(c:Context,signal:CancellationSignal):Edition{
         NexusNativeHost.initialize(c);signal.throwIfCanceled()
         val f=record(c)
         val row=read(f)?:run{
             val namespace=UUID.randomUUID().toString();val key=NexusExecutableKeys.publicKey(c)
+            val grant=admission(c,namespace,key)
             JSONObject().put("schema","nexus.independent-sound-training-source/1")
                 .put("namespace",namespace).put("publicKey",key).put("authorityEpoch",System.currentTimeMillis())
-                .put("admission",admission(c,namespace,key)).also{write(f,it)}
+                .put("admission",grant).apply{
+                    directTier(grant.getLong("maximumStoreBytes"),minOf(NexusResidentBudget.unclaimed(c),grant.getJSONObject("resources").getLong("memory_bytes")))?.let{put("capacityEdition",it)}
+                }.also{write(f,it)}
         }
         require(row.getString("schema")=="nexus.independent-sound-training-source/1"&&
             row.getString("publicKey")==NexusExecutableKeys.retainedPublicKey(c))
@@ -72,19 +84,19 @@ internal object NexusIndependentSoundSeed {
                 val request=p.copy(trust.trust).put("construct",true).put("edit",true)
                     .put("namespace",namespace).put("profile","E05").put("authorityEpoch",row.getLong("authorityEpoch"))
                     .put("maximumCandidateBytes",limit).put("budget",budget).put("path",target.path).put("stagingPath",stage.path)
-                    .put("standaloneSoundTrainingSeed",true)
+                    .put("standaloneSoundTrainingSeed",true).apply{if(row.has("capacityEdition"))put("soundCapacityEdition",row.getString("capacityEdition"))}
                 NexusExecutableKeys.withSigner(c){signer->
                     val actual=NexusFirstFiles.constructIntegrated(request.put("signingKeyFile",signer.path).toString(),signal)
                     require(actual.getBoolean("nativeProfileValid")&&actual.getBoolean("closureVerified")&&!actual.getBoolean("published")&&
                         actual.getString("namespace")==namespace&&actual.getString("profile")=="E05")
                 }
             }
-            val inspected=inspect(c,stage,namespace,trust,signal)
+            val inspected=inspect(c,stage,namespace,trust,signal,row.optString("capacityEdition").takeIf{it.isNotEmpty()})
             val committed=NexusNativeMigration.commitSoundSeed(c,stage,namespace,inspected.first,trust,signal)
             row.put("revision",inspected.first).put("sha",inspected.second);write(f,row)
             committed
         }
-        val checked=inspect(c,file,namespace,trust,signal)
+        val checked=inspect(c,file,namespace,trust,signal,row.optString("capacityEdition").takeIf{it.isNotEmpty()})
         require(checked.first==row.getString("revision")&&checked.second==row.getString("sha"))
         // Only retire the separate stage after reopening the exact durable
         // working source and saving its signed identity.
@@ -92,7 +104,7 @@ internal object NexusIndependentSoundSeed {
             stage.delete()
         return Edition(namespace,checked.first,checked.second,file,NexusNativeTaskOptions.refreshAutomaticStorage(c,trust),checked.third)
     }
-    private fun inspect(c:Context,file:File,namespace:String,trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):Triple<String,String,JSONObject>{
+    private fun inspect(c:Context,file:File,namespace:String,trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal,tier:String?):Triple<String,String,JSONObject>{
         NexusCorpusClient.embedded(c).use{client->
             NativePackage.openEmbedded(file,trust.trust.toString(),client).use{native->
                 signal.setOnCancelListener(native::cancel)
@@ -109,7 +121,9 @@ internal object NexusIndependentSoundSeed {
                     val values=JSONObject(native.request(query("get").put("kind","objects").put("id",root).put("limit",1).toString())).getJSONArray("records")
                     require(values.length()==1&&values.getJSONObject(0).getString("id")==root)
                     val data=values.getJSONObject(0).getJSONObject("payload").getJSONObject("data")
-                    require(data.getString("ownedModelState")=="untrained-source"&&data.getJSONObject("standaloneSoundSeed").getString("profile")=="E05")
+                    val marker=data.getJSONObject("standaloneSoundSeed")
+                    require(data.getString("ownedModelState")=="untrained-source"&&marker.getString("profile")=="E05")
+                    require(marker.optString("capacityEdition").takeIf{it.isNotEmpty()}==tier){"The actual signed Sound capacity edition differs from its retained initialization."}
                     val sources=data.getJSONObject("soundCorpusTrainingProfiles")
                     require(sources.length()==1)
                     val operation=sources.keys().next()

@@ -40,7 +40,7 @@ def architecture_program(template,name):
             state=const("unaccepted-owned-architecture"),canonicalWrite=const(False),acquisitionPerformed=const(False),
             requiredVerification=const(["actual-optimize","reopen-closure","independent-sound-quality-evaluation"])))}
 
-def build(studio=True):
+def build(studio=True,tier=None):
     # Fresh sources use directly authored higher-capacity specialists. The
     # historical exact seed is reproducible only on explicit request; no
     # retained approved study is silently assigned a new graph.
@@ -52,9 +52,17 @@ def build(studio=True):
         spec=Architecture("E05",width=64,depth=4,heads=4,codec_widths=(16,32,64,96,128),input_channels=2,latent_channels=8,context_width=64,vocabulary=264,window=32,memory_slots=32,sample_rate=48000)
         specialists=None
         limits={"maximum_nodes":20000,"maximum_parameters":12000,"maximum_tensor_elements":32<<20,"maximum_total_elements":256<<20}
+    if tier is not None:
+        if not studio or tier not in ('concert','symphonic'):raise ValueError("Exact direct Sound tier")
+        width,depth=(1024,24) if tier=='concert' else (1536,32)
+        specialists={r:dict(width=width,depth=depth,heads=16) for r in ("structure","long_form")}
+        limits={"maximum_nodes":50000,"maximum_parameters":50000,"maximum_tensor_elements":64<<20,
+                "maximum_total_elements":2048<<20 if tier=='concert' else 4096<<20}
     profile={"id":"sound-corpus-stereo-48k","extent":[16384],"context_capacity":256,"token_capacity":384,
         "construction":{"nodes":32,"label_tokens":128},"long_form":{"formTokenCapacity":512,"prefixSamples":4096},"steps":24,"maximum_steps":64}
     template=sound_template(spec,profile,architecture_limits=limits,maximum_sample_bytes=32<<20,specialist_dimensions=specialists)
+    if tier is not None:
+        template["architecture"]["source"]["soundCapacityEdition"]="nexus.sound."+tier+".v1"
     template["architecture"]["source"].update(purpose="owned-sound-corpus-acquisition",ownedAssets={"tokenizer":{"merges":[]}})
     for stage in template["stages"]:
         for objective in stage["objectives"]:
@@ -88,7 +96,9 @@ def build(studio=True):
     profile_contract=contract("asterion.e05.profile",[],["native"])
     profile_contract["outputs"]={"native":native_role("asterion:e05/native","E05:native")}
     dispatch=native_dispatch_relocation(max_input_bytes=512<<20,kernel="media.decode")
-    return {"profile":"E05","architecture":name,"construction":construct,"preparation":prep,"metadata":metadata,"decoder":decoder,
+    return {**({"capacityEdition":"nexus.sound."+tier+".v1",
+        "capacityLedger":template["architecture"]["source"]["specialistCapacityLedger"]} if tier else {}),
+        "profile":"E05","architecture":name,"construction":construct,"preparation":prep,"metadata":metadata,"decoder":decoder,
         "soundProfile":profile,"soundSourcePolicy":{"maximumOriginalBytes":original["maximum_source_bytes"],"scope":"actual-original-audio-packet-clock-and-samples"},"programs":programs,"profileContract":profile_contract,
         "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()]}
 if __name__=="__main__":
@@ -96,7 +106,9 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--legacy",action="store_true",help="Reproduce the older small, already-issued source exactly.")
     parser.add_argument("--output",type=Path)
+    parser.add_argument("--tier",choices=("concert","symphonic"))
     args=parser.parse_args()
+    if args.tier and (args.legacy or args.output is None):parser.error("Direct tiers require explicit output and cannot replace a historical seed")
     if args.legacy and args.output is None:parser.error("--legacy requires an explicit --output path; do not overwrite the studio seed")
     out=args.output or Path(__file__).resolve().parents[1]/"native/src/sound_training_seed.json.gz"
     if args.legacy:
@@ -105,6 +117,6 @@ if __name__=="__main__":
         archived=Path(__file__).resolve().parents[1]/"native/src/sound_training_seed_library_v1.json.gz"
         raw=archived.read_bytes();data=gzip.decompress(raw);out.write_bytes(raw)
     else:
-        data=json.dumps(build(),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+        data=json.dumps(build(tier=args.tier),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
         out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
     print("Source-only E05 curriculum",len(data),"bytes; compressed",out.stat().st_size)

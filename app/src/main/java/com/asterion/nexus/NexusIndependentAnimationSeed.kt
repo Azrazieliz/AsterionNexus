@@ -48,13 +48,23 @@ internal object NexusIndependentAnimationSeed {
         val f=record(c)
         val row=read(f)?:run{
             val namespace=UUID.randomUUID().toString();val key=NexusExecutableKeys.publicKey(c)
+            val access=admission(c,namespace,key)
+            val resources=access.getJSONObject("resources")
+            val previous=NexusIntegratedExecutables.hasRetainedState(c,"E04")||NexusIntegratedExecutables.acquisition(c,"E04")!=null
+            // A learned predecessor is not permission to switch its base
+            // shape. Recovery of an older missing source uses the legacy
+            // shape; exact numerical parent compatibility is still checked
+            // by the native acquisition transaction.
+            val tier=if(previous)"legacy" else NexusSpatialSeedTier.choose("E04",minOf(NexusResidentBudget.unclaimed(c),resources.getLong("memory_bytes")),
+                access.getLong("maximumStoreBytes")).key
             JSONObject().put("schema","nexus.independent-animation-training-source/1")
                 .put("namespace",namespace).put("publicKey",key).put("authorityEpoch",System.currentTimeMillis())
-                .put("admission",admission(c,namespace,key)).also{write(f,it)}
+                .put("spatialSourceTier",tier).put("admission",access).also{write(f,it)}
         }
         require(row.getString("schema")=="nexus.independent-animation-training-source/1"&&
             row.getString("publicKey")==NexusExecutableKeys.retainedPublicKey(c))
         val namespace=row.getString("namespace")
+        val tier=row.optString("spatialSourceTier","legacy")
         val trust=NexusNativeTaskOptions.parse(row.getJSONObject("admission").toString())
         val dir=File(c.filesDir,"asterion-documents").canonicalFile.also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
         val stage=File(dir,"animation-seed-"+p.digest(namespace)+".stage").canonicalFile
@@ -72,19 +82,19 @@ internal object NexusIndependentAnimationSeed {
                 val request=p.copy(trust.trust).put("construct",true).put("edit",true)
                     .put("namespace",namespace).put("profile","E04").put("authorityEpoch",row.getLong("authorityEpoch"))
                     .put("maximumCandidateBytes",limit).put("budget",budget).put("path",target.path).put("stagingPath",stage.path)
-                    .put("standaloneAnimationTrainingSeed",true)
+                    .put("standaloneAnimationTrainingSeed",true).put("spatialSourceTier",tier)
                 NexusExecutableKeys.withSigner(c){signer->
                     val actual=NexusFirstFiles.constructIntegrated(request.put("signingKeyFile",signer.path).toString(),signal)
                     require(actual.getBoolean("nativeProfileValid")&&actual.getBoolean("closureVerified")&&!actual.getBoolean("published")&&
                         actual.getString("namespace")==namespace&&actual.getString("profile")=="E04")
                 }
             }
-            val inspected=inspect(c,stage,namespace,trust,signal)
+            val inspected=inspect(c,stage,namespace,trust,tier,signal)
             val committed=NexusNativeMigration.commitAnimationSeed(c,stage,namespace,inspected.first,trust,signal)
             row.put("revision",inspected.first).put("sha",inspected.second);write(f,row)
             committed
         }
-        val checked=inspect(c,file,namespace,trust,signal)
+        val checked=inspect(c,file,namespace,trust,tier,signal)
         require(checked.first==row.getString("revision")&&checked.second==row.getString("sha"))
         // Only retire the separate stage after reopening the exact durable
         // working source and saving its signed identity.
@@ -92,7 +102,7 @@ internal object NexusIndependentAnimationSeed {
             stage.delete()
         return Edition(namespace,checked.first,checked.second,file,NexusNativeTaskOptions.refreshAutomaticStorage(c,trust),checked.third)
     }
-    private fun inspect(c:Context,file:File,namespace:String,trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):Triple<String,String,JSONObject>{
+    private fun inspect(c:Context,file:File,namespace:String,trust:NexusNativeTaskOptions.Admission,tier:String,signal:CancellationSignal):Triple<String,String,JSONObject>{
         NexusCorpusClient.embedded(c).use{client->
             NativePackage.openEmbedded(file,trust.trust.toString(),client).use{native->
                 signal.setOnCancelListener(native::cancel)
@@ -110,10 +120,13 @@ internal object NexusIndependentAnimationSeed {
                     require(values.length()==1&&values.getJSONObject(0).getString("id")==root)
                     val data=values.getJSONObject(0).getJSONObject("payload").getJSONObject("data")
                     require(data.getString("ownedModelState")=="untrained-source"&&data.getJSONObject("standaloneAnimationSeed").getString("profile")=="E04")
+                    val marker=data.getJSONObject("standaloneAnimationSeed")
+                    NexusSpatialSeedTier.verify("E04",tier,marker)
                     val sources=data.getJSONObject("animationCorpusTrainingProfiles")
                     require(sources.length()==1)
                     val operation=sources.keys().next()
                     val profile=JSONObject(sources.getJSONObject(operation).toString())
+                    marker.optJSONObject("sourceTier")?.let{profile.put("sourceTier",it)}
                     val acquisition=NexusStandaloneSeedProgram.resolve("E04",namespace,data,exports){kind,id->
                         val opened=JSONObject(native.request(query("get").put("kind",kind).put("id",id).put("limit",1).toString())).getJSONArray("records")
                         require(opened.length()==1);opened.getJSONObject(0)

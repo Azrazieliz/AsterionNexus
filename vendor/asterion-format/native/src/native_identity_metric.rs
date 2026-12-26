@@ -8,6 +8,8 @@ use super::{Budget,Result,Value,json,normalize,adapt,retain_mode,Mode,vector};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
+#[path="native_identity_descriptor.rs"]mod descriptor;
+
 const SCHEMA:&str="asterion.e08-identity-metric/1";
 
 pub(super) fn identity(term:&str)->bool{
@@ -160,6 +162,7 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
         let mut evaluated_identities=BTreeSet::new();
         let mut duplicates=0usize;let mut unseen=0usize;
         let mut held_vectors=BTreeSet::<(&str,Vec<u64>)>::new();
+        let mut evaluated=Vec::new();
         let mut max_rank=0usize;let mut improved=0usize;let mut regressed=0usize;
         for row in held{
             b.charge(d as u64,c)?;
@@ -176,6 +179,7 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             let baseline=rank(row,&bank,None,population,b,c)?;
             let proposed=rank(row,&bank,Some(&weights),&Value::Null,b,c)?;
             max_rank=max_rank.max(proposed);
+            evaluated.push((row,raw,baseline,proposed));
             tested.entry(row.source).or_default().push((raw,baseline,proposed));
             evaluated_identities.insert(row.identity);
         }
@@ -186,7 +190,7 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             if group.iter().any(|&(raw,old,new)|new>raw||new>old){regressed+=1;}
             else if group.iter().any(|&(_,old,new)|new<old){improved+=1;}
         }
-        let receipt=json!({"schema":SCHEMA,"state":if evaluated_identities.len()>=2&&improved>0&&regressed==0{
+        let mut receipt=json!({"schema":SCHEMA,"state":if evaluated_identities.len()>=2&&improved>0&&regressed==0{
             "qualified-retrieval-priority"}else{"unresolved-retrieval-gain"},
             "fitIdentities":train.len(),"multiViewIdentities":multi,"fitOriginals":training_sources.len(),
             "heldOutOriginals":tested.len(),"heldOutIdentities":evaluated_identities.len(),"improvedOriginals":improved,
@@ -194,6 +198,16 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             "heldOutRecallFrontier":max_rank,"sourceDisjoint":true,"partition":"source-first-hex-nibble-mod4/1",
             "assessment":"local-reviewed-original-rank-not-independent-work-or-open-set-calibration",
             "confidenceCalibrated":false,"qualityAccepted":false,"canonicalWrite":false,"exclusionAuthority":false});
+        // Independently fit and assess the expanded descriptor. The base
+        // metric is retained even if the expanded learned space exceeds
+        // the remaining resource grant, is unsupported, or fails review.
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let expanded=descriptor::fit(&train,&evaluated,&weights,&mut sub,c);
+        b.charge(sub.work,c)?;
+        receipt["descriptor"]=match expanded{
+            Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")=>json!({"state":"descriptor-resource-pending",
+                "confidenceCalibrated":false,"canonicalWrite":false,"exclusionAuthority":false}),
+            Err(e)=>return Err(e)};
         if receipt["state"]=="qualified-retrieval-priority"{
             let mut promoted=receipt;promoted["weights"]=json!(weights);
             // The runtime uses this exact evaluated fit-only CH bank for
@@ -204,6 +218,10 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             Ok(promoted)
         }else{Ok(receipt)}
     })
+}
+
+pub(super) fn descriptor_priority(model:&Value,embedding:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<(String,f64)>>{
+    descriptor::retrieve(&model["identityMetric"]["descriptor"],embedding,b,c)
 }
 
 #[cfg(test)]

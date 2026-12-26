@@ -9,7 +9,9 @@ internal object NexusVoiceTopologyTransition {
     const val SCHEMA="nexus.e06-topology-transition/1"
     const val LIBRARY="nexus.voice.library48k.v2"
     const val STUDIO="nexus.voice.studio48k.v3"
-    private val targets=setOf(LIBRARY,STUDIO)
+    const val CONCERT="nexus.voice.concert48k.v1"
+    const val SYMPHONIC="nexus.voice.symphonic48k.v1"
+    private val targets=setOf(LIBRARY,STUDIO,CONCERT,SYMPHONIC)
     // Keep the 48 kHz observation law separate from learned capacity.
     // The new studio edition changes actual tensor shapes, so it is an
     // independent candidate, never a refinement of incompatible weights.

@@ -75,9 +75,14 @@ internal class NexusVoiceForeground private constructor(
         }
 
         private fun acousticFoundation(c:Context,permission:NexusVoiceApproval,signal:CancellationSignal):NexusVoiceIntake.Parent?{
-            if(permission.topology!=NexusVoiceIntake.library&&permission.topology!=NexusVoiceIntake.studio)return null
-            val studio=permission.topology==NexusVoiceIntake.studio
-            val edition=if(studio)"nexus.voice.studio48k.v3" else "nexus.voice.library48k.v2"
+            if(permission.topology !in NexusVoiceIntake.modernTiers)return null
+            val studio=permission.topology in NexusVoiceIntake.studioTiers
+            val edition=when(permission.topology){
+                NexusVoiceIntake.concert->NexusVoiceTopologyTransition.CONCERT
+                NexusVoiceIntake.symphonic->NexusVoiceTopologyTransition.SYMPHONIC
+                NexusVoiceIntake.studio->NexusVoiceTopologyTransition.STUDIO
+                else->NexusVoiceTopologyTransition.LIBRARY
+            }
             val previous=NexusIntegratedExecutables.operationalJournal(c,"E06")
             if(previous!=null&&NexusCreatorTraining.fullVoiceTopology(c,previous.getString("job"),signal)==edition)return null
             NexusSelfTraining.acousticFoundation(c,signal,studio)?.let{return it}

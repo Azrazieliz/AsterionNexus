@@ -4,7 +4,7 @@ from pathlib import Path
 from asterion.owned.contracts import Architecture
 from asterion.owned.bootstrap_voice import voice_template
 
-def build():
+def build(tier=None):
     # Physical waveform and independently owned lexical/performance networks
     # grow along distinct axes while sharing a stable acquired context clock.
     spec=Architecture("E06",width=384,depth=12,heads=8,codec_widths=(32,64,96,128,192),
@@ -20,11 +20,24 @@ def build():
         "transcription":{"width":512,"depth":16,"heads":8},
         "linguistic":{"width":768,"depth":20,"heads":12},
     }
-    return voice_template(spec,profile,limits=limits,specialist_dimensions=roots,capacity_edition="nexus.voice.studio48k.v3")
+    edition="nexus.voice.studio48k.v3"
+    if tier is not None:
+        if tier not in ("concert","symphonic"):raise ValueError("Exact direct Voice tier")
+        width,depth=(768,20) if tier=="concert" else (1024,24)
+        roots={r:dict(width=width,depth=depth,heads=8) for r in roots}
+        limits={**limits,"maximum_total_elements":4096<<20 if tier=="symphonic" else 2048<<20}
+        profile={**profile,"graph_limits":limits}
+        edition="nexus.voice."+tier+"48k.v1"
+    return voice_template(spec,profile,limits=limits,specialist_dimensions=roots,capacity_edition=edition)
 
 if __name__=="__main__":
-    out=Path(__file__).resolve().parents[3]/"app/src/main/assets/asterion/voice-graphs-studio48k-v3.json"
-    data=json.dumps(build(),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--tier",choices=("concert","symphonic"))
+    args=parser.parse_args()
+    file="voice-graphs-studio48k-v3.json" if args.tier is None else "voice-graphs-"+args.tier+"48k-v1.json"
+    out=Path(__file__).resolve().parents[3]/"app/src/main/assets/asterion"/file
+    data=json.dumps(build(args.tier),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
     out.write_bytes(data)
     import hashlib
     print("Source-only E06 studio:",len(data),"bytes",hashlib.sha256(data).hexdigest())

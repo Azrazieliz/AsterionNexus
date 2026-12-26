@@ -53,4 +53,27 @@ class NexusArtworkSpecialistCandidatesTest {
         assertThrows(IllegalArgumentException::class.java){invalid.observe(native(roster).put("omittedParameterElements",31))}
         assertThrows(IllegalArgumentException::class.java){invalid.observe(native(roster).put("active",JSONArray(listOf("fine-a","fine-a","global-c"))))}
     }
+    @Test fun nonresidentBankExploresActualComponentsInsteadOfFullBank(){
+        val spec=JSONObject().put("schema","asterion.artwork-specialist-catalog/1")
+            .put("shared",JSONArray(roster.sorted())).put("competenceVerified",false)
+            .put("availableWorkingBytes",1000L).put("heads",JSONObject().also { heads->
+                listOf("flow","flow-source").forEach{heads.put(it,JSONObject().put("totalParameterElements",1000L).put("baseParameterElements",100L))}
+            })
+        val catalog=NexusArtworkSpecialistCandidates.Catalog.native(spec)
+        assertFalse(catalog.preferFull)
+        val plan=NexusArtworkSpecialistCandidates.Plan(catalog.roster,3,1,null,null,catalog.preferFull)
+        assertEquals(1,plan.active(0)!!.size)
+        assertEquals(emptySet<String>(),plan.active(1))
+        assertEquals(1,plan.active(2)!!.size)
+        assertNotEquals(plan.active(0),plan.active(2))
+        val candidate=plan.candidate(2,seedA)
+        candidate.observe(native(plan.active(2)!!))
+        val materialized=candidate.materialize(shaA)
+        val reopened=NexusArtworkSpecialistCandidates.Winner.reopen(materialized.receipt())
+        assertEquals(materialized.active,reopened.active)
+        assertEquals(materialized.rasterSha256,reopened.rasterSha256)
+        assertEquals(materialized.actualNativeFlowReceipts,reopened.actualNativeFlowReceipts)
+        val next=NexusArtworkSpecialistCandidates.Plan(roster,3,2,null,reopened,false)
+        assertEquals(reopened.active,next.active(0))
+    }
 }

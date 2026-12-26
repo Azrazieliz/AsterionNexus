@@ -1,7 +1,7 @@
 """Reproducible source-only E04 curriculum, no acquired parameters."""
 import gzip,json
 from pathlib import Path
-from asterion.owned.contracts import Architecture
+from spatial_source_tiers import architecture, construction_limits, exact_tier, arguments
 from asterion.owned.bootstrap_animation import animation_template
 from asterion.owned.preparation_native import source_program,preparation_contract,native_record_program
 from asterion.owned.portable_acquisition import compile_architecture_acquisition
@@ -40,12 +40,15 @@ def architecture_program(template,name):
             state=const("unaccepted-owned-architecture"),canonicalWrite=const(False),acquisitionPerformed=const(False),
             requiredVerification=const(["actual-optimize","reopen-closure","independent-animation-quality-evaluation"])))}
 
-def build():
-    spec=Architecture("E04",width=64,depth=4,heads=4,codec_widths=(16,32,64),input_channels=4,latent_channels=8,context_width=64,vocabulary=264,window=32,memory_slots=16)
+def build(tier="legacy", **dimensions):
+    spec=architecture("E04",tier,**dimensions)
     profile={"id":"animation-corpus-motion-prefix-mobile","extent":[8,128,128],"temporal_downsample_levels":1,"motion_prefix_frames":2,"context_capacity":256,"token_capacity":512,
         "construction":{"nodes":32,"label_tokens":128},"steps":24,"maximum_steps":64}
-    limits={"maximum_nodes":20000,"maximum_parameters":12000,"maximum_tensor_elements":32<<20,"maximum_total_elements":256<<20}
-    template=animation_template(spec,profile,architecture_limits=limits,maximum_proposal_bytes=8<<20)
+    limits={"maximum_nodes":20000,"maximum_parameters":12000,"maximum_tensor_elements":32<<20,"maximum_total_elements":256<<20} if tier=="legacy" else construction_limits()
+    template=animation_template(spec,profile,architecture_limits=limits,maximum_proposal_bytes=8<<20 if tier=="legacy" else 64<<20)
+    tier_record=None
+    if tier!="legacy":
+        limits,tier_record=exact_tier(template,tier)
     template["architecture"]["source"].update(purpose="owned-animation-corpus-acquisition",ownedAssets={"tokenizer":{"merges":[]}})
     for stage in template["stages"]:
         for objective in stage["objectives"]:
@@ -76,9 +79,12 @@ def build():
     dispatch=native_dispatch_relocation(max_input_bytes=512<<20,kernel="media.decode")
     return {"profile":"E04","architecture":name,"construction":construct,"preparation":prep,"metadata":metadata,"decoder":decoder,
         "animationProfile":profile,"animationSourcePolicy":{"maximumOriginalBytes":original["maximum_source_bytes"],"scope":"actual-original-presentation-clock-and-raster"},"programs":programs,"profileContract":profile_contract,
-        "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()]}
+        "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()],
+        **({"sourceTier":tier_record} if tier_record is not None else {})}
 if __name__=="__main__":
-    out=Path(__file__).resolve().parents[1]/"native/src/animation_training_seed.json.gz"
-    data=json.dumps(build(),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    args=arguments("E04")
+    suffix="" if args.tier=="legacy" else "_"+args.tier
+    out=Path(args.output) if args.output else Path(__file__).resolve().parents[1]/("native/src/animation_training_seed"+suffix+".json.gz")
+    data=json.dumps(build(args.tier,width=args.width,depth=args.depth,heads=args.heads,codec_widths=args.codec_widths),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
     out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
     print("Source-only E04 curriculum",len(data),"bytes; compressed",out.stat().st_size)

@@ -340,6 +340,31 @@ impl NativeSession{
         let dim=axis(&inputs["native"]["shape"][2],65536)?;
         let regional_steps=flow["integration"]["steps"].as_u64().ok_or("E_TYPE: image integration steps")?;
         let regional_max=flow["integration"]["maximumSteps"].as_u64().ok_or("E_TYPE: image integration allowance")?;
+        // A regular production caller can inspect the exact optional
+        // flow roster without materializing any learned weights. Only
+        // common identities can be applied across both native flow heads.
+        let specialist_catalog=if studio&&q["mode"]=="inspect"&&q["artworkSpecialistCatalog"]==true{
+            let ordinary=self.canvas_program(&op("flow"),b)?;
+            let roster=|program:&Value|->Result<BTreeSet<String>>{
+                program["field"]["nodes"].as_array().ok_or("E_MODEL: actual Artwork flow nodes")?.iter()
+                    .filter_map(|row|row["attrs"].get("optionalSpecialist"))
+                    .map(|v|v.as_str().map(str::to_owned).ok_or_else(||"E_TYPE: optional Artwork specialist identity".into())).collect()
+            };
+            let shared=roster(&flow)?.intersection(&roster(&ordinary)?).cloned().collect::<BTreeSet<_>>();
+            if shared.is_empty(){Value::Null}else{
+                let mut heads=serde_json::Map::new();
+                for (name,program) in [("flow",&ordinary),("flow-source",&flow)]{
+                    let bytes=self.available_memory()?.min(b.limits.memory_bytes)/2;
+                    let mut numeric=crate::owned_inference::Budget::new(bytes,b.limits.work.saturating_sub(b.work));
+                    let (_,base)=crate::owned_inference::route_specialists(&program["field"],&json!([]),&mut numeric,b.cancellation())?;
+                    b.charge(numeric.work,0)?;
+                    heads.insert(name.to_owned(),json!({"totalParameterElements":base["totalParameterElements"],
+                        "baseParameterElements":base["activeParameterElements"]}));
+                }
+                json!({"schema":"asterion.artwork-specialist-catalog/1","shared":shared,"heads":heads,
+                    "availableWorkingBytes":self.available_memory()?.min(b.limits.memory_bytes)/2,"competenceVerified":false})
+            }
+        }else{Value::Null};
         drop(flow);
         let artwork=ArtworkPhase::parse(q)?;
         let correction=q["artworkCorrection"]==true;
@@ -394,6 +419,7 @@ impl NativeSession{
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
         if studio{
             config["artworkHead"]=json!(label);
+            if !specialist_catalog.is_null(){config["artworkSpecialistCatalog"]=specialist_catalog;}
             if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
             if packed_available{config["artworkPackedTextureDetail"]=json!(true);}
             if manifest.exports.contains_key(&format!("produce/drawing/{label}")){

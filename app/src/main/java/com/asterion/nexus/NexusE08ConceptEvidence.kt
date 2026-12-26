@@ -38,7 +38,10 @@ internal object NexusE08ConceptEvidence {
     /** Re-fit only on actual changed owner supervision or model revision.
      * Durable examples belong to Core's exact review ledger, not the cache. */
     @Synchronized fun fit(native:NativePackage,revision:String,edition:String,examples:String,retryPendingIdentityMetric:Boolean=false):JSONObject{
-        fun retry(value:Cached)=retryPendingIdentityMetric&&value.model.optJSONObject("identityMetric")?.optString("state")=="identity-metric-resource-pending"
+        fun retry(value:Cached)=retryPendingIdentityMetric&&value.model.optJSONObject("identityMetric")?.let{
+            it.optString("state")=="identity-metric-resource-pending"||
+                it.optJSONObject("descriptor")?.optString("state")=="descriptor-resource-pending"
+        }==true
         cached?.takeIf{it.edition==edition&&it.examples==examples&&!retry(it)}?.let{return it.model}
         val data=org.json.JSONTokener(examples).nextValue()
         val input=if(data is JSONObject)NexusCorpusProtocol.copy(data)

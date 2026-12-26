@@ -32,7 +32,25 @@ internal object NexusVoiceIntake {
     // Previously signed v1/v2 sheets still resolve their exact graph bytes.
     val studio=Topology("asterion/voice-graphs-studio48k-v3.json","7e3f9eeb7042d7be23250262ceffb66f147e7945a9d44c445f7e9bcb5b7f0889",
         1235753,48000,1,48000,32,1024,2048,128,16,1500,4 shl 20,3 shl 20)
-    fun topology(sha:String)=listOf(legacy,library,studio).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
+    val concert=Topology("asterion/voice-graphs-concert48k-v1.json","c13c9551d46abd67522236fd9b8c768921a4da50cb6a98378954037641ac4f43",
+        1626302,48000,1,48000,32,1024,2048,128,16,1500,4 shl 20,3 shl 20)
+    val symphonic=Topology("asterion/voice-graphs-symphonic48k-v1.json","a93b44866d44f254c25f0d2472ae9f5ac76b65874c1a0503711c5d476535ecd2",
+        1865092,48000,1,48000,32,1024,2048,128,16,1500,4 shl 20,3 shl 20)
+    val studioTiers=listOf(studio,concert,symphonic)
+    val modernTiers=listOf(library)+studioTiers
+    data class Capacity(val parameters:Long,val minimumWorkspace:Long){
+        val checkpointBytes get()=Math.multiplyExact(parameters,20L)
+        val additionalRollbackBytes get()=checkpointBytes
+        fun fits(storage:Long,memory:Long)=storage>=Math.addExact(checkpointBytes,additionalRollbackBytes)&&memory>=minimumWorkspace
+    }
+    fun capacity(top:Topology):Capacity?=when(top){
+        concert->Capacity(1_061_282_126L,512L shl 20)
+        symphonic->Capacity(2_208_910_414L,768L shl 20)
+        else->null
+    }
+    fun directTier(storage:Long,memory:Long)=studioTiers.reversed().firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studio
+
+    fun topology(sha:String)=(listOf(legacy)+modernTiers).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
     const val STEPS = 16
     const val SLICE = 4
     private val p = NexusCorpusProtocol
@@ -101,8 +119,8 @@ internal object NexusVoiceIntake {
         val derived = doc.get("schema") == "asterion.voice-flow-source/1"
         val measuredPerformance = doc.get("schema") == "asterion.voice-performance-source/1"
         require((doc.get("schema") == "asterion.voice-controls/1" ||
-            (derived && component == "waveform-flow" && top in listOf(library,studio)) ||
-            (measuredPerformance && component == "performance" && top in listOf(library,studio))) &&
+            (derived && component == "waveform-flow" && top in modernTiers) ||
+            (measuredPerformance && component == "performance" && top in modernTiers)) &&
             doc.get("component") == component && doc.get("waveSha256") == wave)
         val measured = doc.getJSONObject("observations")
         val spelling = Json.parseToJsonElement(raw).jsonObject.getValue("observations").jsonObject
@@ -164,7 +182,7 @@ internal object NexusVoiceIntake {
         val speech = inputs[0]
         val sung = inputs[1]
         val top=permit.topology
-        require(parent==null||top==library||top==studio)
+        require(parent==null||top in modernTiers)
         val extent = frames(speech.wave, false,top)
         frames(sung.wave, true,top)
         require(hash(speech.wave) == permit.speech && hash(sung.wave) == permit.singing)

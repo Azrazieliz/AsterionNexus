@@ -264,8 +264,11 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                     Text(if (formats) "Hide recording requirements" else "Which recordings work?")
                 }
                 if(formats){
-                    val topology=preview?.voiceTopology?:NexusVoiceIntake.studio
-                    Text("Selected study topology: ${topology.rate} Hz, ${topology.channels} channel PCM16 WAV. Speech: up to ${topology.frames} actual frames; singing: exactly ${topology.frames}. Use the exact files and performer consent named in the signed sheet. Legacy signed 8 kHz studies remain supported.",style=MaterialTheme.typography.bodySmall)
+                    val recommended=remember(formats){NexusVoiceIntake.directTier(NexusPhoneBudget.spendable(app.filesDir),NexusResidentBudget.unclaimed(app))}
+                    val topology=preview?.voiceTopology?:recommended
+                    val capacity=NexusVoiceIntake.capacity(topology)
+                    if(capacity!=null)Text("Direct capacity: ${capacity.parameters} parameters. Checkpoint ${NexusCreatorSpans.label(capacity.checkpointBytes)}; a full rollback copy needs the same space. Actual native execution remains resource-admitted.",style=MaterialTheme.typography.bodySmall)
+                    Text((if(preview?.voiceTopology==null)"Available candidate for a new signed study: " else "Selected study topology: ")+ " ${topology.rate} Hz, ${topology.channels} channel PCM16 WAV. Speech: up to ${topology.frames} actual frames; singing: exactly ${topology.frames}. Use the exact files and performer consent named in the signed sheet. Legacy signed 8 kHz studies remain supported.",style=MaterialTheme.typography.bodySmall)
                 }
                 if (editor != null) OutlinedButton(enabled = free, onClick = {
                     editor.begin(if(preview?.voiceTopology==NexusVoiceIntake.legacy)NexusAudioExcerpt.Kind.SPEECH else NexusAudioExcerpt.Kind.SPEECH_48K, selected.filterNotNull())

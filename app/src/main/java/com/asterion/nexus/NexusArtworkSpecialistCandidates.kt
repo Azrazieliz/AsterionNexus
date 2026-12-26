@@ -25,6 +25,28 @@ internal object NexusArtworkSpecialistCandidates {
     }
     private fun wire(value:Set<String>?)=value?.let{JSONArray(it.sorted())}?:JSONObject.NULL
 
+    data class Catalog(val roster:Set<String>,val preferFull:Boolean){
+        companion object{
+            fun native(spec:JSONObject?):Catalog{
+                if(spec==null)return Catalog(emptySet(),true)
+                require(spec.getString("schema")=="asterion.artwork-specialist-catalog/1"&&spec.get("competenceVerified")==false)
+                val roster=ids(spec.getJSONArray("shared"))
+                val heads=spec.getJSONObject("heads")
+                val working=spec.getLong("availableWorkingBytes")
+                require(working>=0)
+                val fits=listOf("flow","flow-source").all{name->
+                    val head=heads.getJSONObject(name)
+                    val total=head.getLong("totalParameterElements");val base=head.getLong("baseParameterElements")
+                    require(base in 0..total)
+                    // A resident-route preference, not an admission ceiling:
+                    // explicit and paged routes remain available at any size.
+                    total<=working/4
+                }
+                return Catalog(roster,fits)
+            }
+        }
+    }
+
     /** Roster is the native inspect intersection of the immutable signed
      * source/no-source flow programs. The owner can still request an explicit
      * route exactly as before. No roster or one-candidate legacy runs require
@@ -35,17 +57,29 @@ internal object NexusArtworkSpecialistCandidates {
         private val count:Int,
         private val phase:Int,
         explicit:Set<String>?,
-        previous:Winner?
+        previous:Winner?,
+        private val preferFull:Boolean=true
     ){
         val roster=checked(signedRoster)
         private val explicit=explicit?.let(::checked)
-        private val incumbent=previous?.active?.takeIf{roster.containsAll(it)}?:roster
+        private val prior=previous?.active?.takeIf{roster.containsAll(it)}
+        private val incumbent=prior?:roster
         private val ordered=roster.sorted()
         init{require(count>0&&phase>=0)}
         fun active(attempt:Int):Set<String>?{
             require(attempt in 0 until count)
             explicit?.let{return it}
             if(roster.isEmpty())return null
+            if(!preferFull){
+                // Full bank execution is a poor ordinary default when it
+                // cannot reside within the measured device envelope. Use one
+                // exact component at a time in existing candidate slots,
+                // retaining an observed incumbent when possible. A later
+                // explicit request may select any combination or full bank.
+                if(attempt==0)return prior?.takeIf{it.size<roster.size}?:setOf(ordered[phase%ordered.size])
+                if(attempt==1)return emptySet()
+                return setOf(ordered[((phase.toLong()+attempt-1)%ordered.size).toInt()])
+            }
             // Preserve a fresh one-candidate default exactly. In an existing
             // run, preserve the actually selected predecessor route.
             if(count==1&&incumbent==roster)return null
@@ -100,6 +134,13 @@ internal object NexusArtworkSpecialistCandidates {
     class Winner internal constructor(val seed:String,val rasterSha256:String,val active:Set<String>?,val actualNativeFlowReceipts:Long){
         init{require(digest.matches(seed)&&digest.matches(rasterSha256)&&actualNativeFlowReceipts>=0&&
             ((active!=null)==(actualNativeFlowReceipts>0))&&(active==null||active.all{id.matches(it)}))}
+        companion object{
+            fun reopen(value:JSONObject):Winner{
+                require(value.getString("schema")=="nexus.artwork-specialist-winner/1"&&value.get("competenceVerified")==false)
+                return Winner(value.getString("seed"),value.getString("rasterSha256"),
+                    value.optJSONArray("active")?.let(::ids),value.getLong("actualNativeFlowReceipts"))
+            }
+        }
         fun receipt()=JSONObject().put("schema","nexus.artwork-specialist-winner/1")
             .put("seed",seed).put("rasterSha256",rasterSha256).put("active",wire(active))
             .put("actualNativeFlowReceipts",actualNativeFlowReceipts).put("competenceVerified",false)

@@ -333,6 +333,11 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let identity_x=if let Some(metric)=&metric{
         let mut v=raw.clone();if identity_metric::weighted(&mut v,&metric.weights)?{Some(v)}else{None}
     }else{None};
+    let descriptor_priorities=if sc=="subject"{
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let result=identity_metric::descriptor_priority(model,&raw,&mut sub,c);b.charge(sub.work,c)?;
+        match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")=>Vec::new(),Err(e)=>return Err(e)}
+    }else{Vec::new()};
     let mut x=raw;
     if !adapt(&mut x,&model["population"][sc])?{return Ok(json!([]));}
     if model["dimensions"][sc]!=json!(x.len()) {return Ok(json!([]));}
@@ -394,6 +399,19 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         // candidate; none of these priorities are identity probabilities.
         let cutoff=identity_retrieval.get(metric.frontier.saturating_sub(1)).map(|(score,_)|*score).unwrap_or(f64::NEG_INFINITY);
         proposals.extend(identity_retrieval.into_iter().filter(|(score,_)|*score>=cutoff).map(|(_,value)|value));
+    }
+    for (term,score) in descriptor_priorities{
+        // Never conflate the separately assessed nonlinear similarity
+        // with the old negative prototype geometry. Keep both receipts.
+        if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
+            row["descriptorPrioritySimilarity"]=json!(score);
+        }else if model["concepts"].as_array().is_some_and(|rows|rows.iter().any(|r|r["term"]==term&&r["scope"]==sc
+            &&!r["positiveSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)))
+            &&!r["negativeSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))))){
+            proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
+                "margin":null,"status":"learned-positive-retrieval","calibrated":false,
+                "retrievalBasis":"held-out-reviewed-original-expanded-descriptor","descriptorPrioritySimilarity":score,"exclusionAuthority":false}));
+        }
     }
     Ok(json!(proposals))
 }

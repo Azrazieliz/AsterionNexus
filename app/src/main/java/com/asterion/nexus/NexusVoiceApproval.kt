@@ -64,6 +64,9 @@ internal class NexusVoiceApproval private constructor(
             p.integer(q, "steps", 16, 16)
             p.integer(q, "checkpoint", 4, 4)
             val maximum = NexusCreatorSpans.scopeMaximum(q)
+            NexusVoiceIntake.capacity(topology)?.let{
+                require(maximum>=it.checkpointBytes){"The explicitly selected Voice topology needs its actual checkpoint storage grant. Use a larger grant or independently select another edition; no automatic reduction."}
+            }
             val start = p.integer(q, "notBeforeUtcMs", 1, 9007199254740991L)
             val end = p.integer(q, "expiresAtUtcMs", 1, 9007199254740991L)
             require(now >= start && now < end)

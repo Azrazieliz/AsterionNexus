@@ -645,7 +645,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 }
             }
             let global_source=if let Some(row)=q["inputs"]["controls"].get("artworkGlobalSource"){
-                if source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1)){
+                if !matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
                     return Err("E_SCOPE: wider source context belongs to Artwork".into());
                 }
                 let local=inputs.get("source").ok_or("E_TYPE: wider Artwork context requires actual local source")?;
@@ -669,7 +669,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 return Err("E_SCOPE: Animation detail velocity requires the signed unconditional temporal field".into());}
             let velocity_probe=artwork_probe||animation_probe;
             if !velocity_probe{parameters.enable_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;}
-            if artwork_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1))||
+            if artwork_probe&&(!matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))||
                 inputs.contains_key("source")||global_source.is_some()){
                 return Err("E_SCOPE: shared foundation velocity requires the signed unconditional Artwork field".into());
             }
@@ -719,7 +719,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 if time.values.iter().any(|v|*v!=t){return Err("E_SHAPE: synchronous lattice field time".into());}
                 calculate(original,t,&mut numeric)?
             }else if let Some(storage)=spill{
-                if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1))||!artwork_contexts.is_empty(){
+                if matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))||!artwork_contexts.is_empty(){
                     owned_inference::integrate_paged_artwork(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,global_source.as_ref().map(|(v,g)|(v,*g)),&mut numeric,cancelled)?
                 }else{owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?}
             }else{
@@ -739,7 +739,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     let mut value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
         "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"inferenceScratch":scratch.as_ref().map(|s|json!({"writtenBytes":s.written(),"private":true,"canonicalWrite":false})),"dispatch":numeric.acceleration.receipt()});
     if !specialist_routing.is_null(){value["specialistRouting"]=specialist_routing;}
-    if q["kernel"]=="tensor.flow"&&source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
+    if q["kernel"]=="tensor.flow"&&matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
         value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());
         if q["inputs"]["controls"]["artworkVelocityProbe"]==true{value["artworkVelocityProbe"]=json!(true);}
     }
