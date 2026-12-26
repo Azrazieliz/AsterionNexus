@@ -27,6 +27,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_projection_head.rs"]mod projection_head;
 #[path="native_projection_cache.rs"]mod projection_execution;
 #[path="native_candidate_postings.rs"]mod candidate_postings;
+#[path="native_e08_perception_cache.rs"]mod e08_perception_cache;
 #[path="native_memory.rs"]mod memory;
 #[path="native_registration.rs"]mod registration;
 #[path="native_input_store.rs"]pub(super) mod input_store;
@@ -3524,7 +3525,37 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         // reader as readResource. No host paths or receiver
                         // model mutation enter this generic media projection.
                         let transient_bytes=transient.and_then(|objects|objects.buffers.get(id));
-                        project_original(&snapshot,record,transient_bytes,&q,&mut b,Some((&self.media_scratch,self.media_scratch_limit)))?
+                        // Current task resource selector/lease and immutable
+                        // buffer admission have already been checked above.
+                        // Reuse only owner-local E08 task source computations;
+                        // no K07 conclusion or K01 comparison is cached here.
+                        let cache=self.projection_cache.as_deref().filter(|_|namespace==self.root&&revision==self.root_revision&&
+                            snapshot.reader.authority()==AuthorityState::Authorized&&snapshot.reader.manifest().manifest.profile==Some(Profile::Executable(8))&&
+                            self.task_read.as_ref().is_some_and(|task|task.owned_by(&self.root,&self.root_revision))&&
+                            transient_bytes.is_some_and(|bytes|bytes.len()==size));
+                        let key=if cache.is_some(){projection_execution::with_allowance(&mut b,|b|
+                            e08_perception_cache::resource_key(&self.root,&self.root_revision,&q,info,b))?}else{None};
+                        let cached=if let (Some(cache),Some(key))=(cache,key.as_deref()){
+                            projection_execution::with_allowance(&mut b,|b|cache.recognition_lookup(key,b))?
+                        }else{None};
+                        let cached=if let Some(value)=cached.filter(|value|e08_perception_cache::valid_resource(&q,info,value)){
+                            // Reopen the current actual bytes, not the old
+                            // task's lease, before using an attested result.
+                            // If optional replay verification cannot fit its
+                            // bounded allowance, preserve the cold path.
+                            let verified=projection_execution::with_allowance(&mut b,|b|{
+                                e08_perception_cache::verify_original(transient_bytes.expect("cache requires current buffer"),info,b)?;
+                                Ok(Some(()))
+                            })?.is_some();
+                            verified.then_some(value)
+                        }else{None};
+                        if let Some(value)=cached{value}else{
+                            let value=project_original(&snapshot,record,transient_bytes,&q,&mut b,Some((&self.media_scratch,self.media_scratch_limit)))?;
+                            if let (Some(cache),Some(key))=(cache,key.as_deref()){
+                                projection_execution::with_allowance(&mut b,|b|{cache.recognition_retain(key,&value,b)?;Ok(Some(()))})?;
+                            }
+                            value
+                        }
                     }else{
                         let start=q["start"].as_u64().ok_or("E_TYPE: range start")?;let end=q["end"].as_u64().ok_or("E_TYPE: range end")?;
                         if start>end||end>size||end-start>1<<20{return Err("E_RANGE: native resource slice".into());}
@@ -3649,7 +3680,25 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         namespace==&self.root&&revision==&self.root_revision&&mechanism==&mechanism_id);
                     let storage=if acquisition{self.acquisition_storage.as_deref().map(|storage|storage as &dyn crate::owned_training::CheckpointStorage)}else{None};
                     let context=if acquisition{self.acquisition_context.as_deref()}else{None};
-                    crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b,acquisition,storage,context,self.task_read.as_deref(),&self.acceleration_qualifications,self.inference_scratch.as_deref(),&self.trust,self.observed_authority_time()?)?
+                    let cache=self.projection_cache.as_deref().filter(|_|!acquisition&&self.acceleration_qualifications.is_null()&&
+                        snapshot.reader.authority()==AuthorityState::Authorized&&snapshot.reader.manifest().manifest.profile==Some(Profile::Executable(8))&&
+                        self.task_read.as_ref().is_some_and(|task|task.owned_by(&self.root,&self.root_revision)));
+                    let key=if cache.is_some(){projection_execution::with_allowance(&mut b,|b|
+                        e08_perception_cache::graph_key(&snapshot,&mechanism_id,&q,b))?}else{None};
+                    let cached=if let (Some(cache),Some(key))=(cache,key.as_deref()){
+                        projection_execution::with_allowance(&mut b,|b|cache.recognition_lookup(key,b))?
+                    }else{None};
+                    if let Some(value)=cached.filter(e08_perception_cache::valid_graph){
+                        e08_perception_cache::graph_replay(value,b.work)
+                    }else{
+                        let value=crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b,acquisition,storage,context,self.task_read.as_deref(),&self.acceleration_qualifications,self.inference_scratch.as_deref(),&self.trust,self.observed_authority_time()?)?;
+                        if let (Some(cache),Some(key))=(cache,key.as_deref()){
+                            if e08_perception_cache::valid_graph(&value){
+                                projection_execution::with_allowance(&mut b,|b|{cache.recognition_retain(key,&value,b)?;Ok(Some(()))})?;
+                            }
+                        }
+                        value
+                    }
                 }
             },
             _=>return Err("E_PERMISSION: native call kind".into()),

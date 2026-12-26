@@ -27,6 +27,7 @@ use sha2::{Digest,Sha256};
 #[path="native_singing.rs"]mod singing;
 #[path="native_nasal_fit.rs"]mod nasal_fit;
 #[path="native_recognition_calibration.rs"]mod recognition_calibration;
+#[path="native_recognition_handle_index.rs"]mod recognition_handle_index;
 #[path="native_recognition_relations.rs"]mod recognition_relations;
 #[path="native_joint_identity_calibration.rs"]mod joint_identity_calibration;
 #[path="native_pregraph_identity_likelihood.rs"]mod pregraph_identity_likelihood;
@@ -282,7 +283,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|"statistics.row-correlation"|"statistics.row-path"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"numeric.repeat"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"knowledge.fit-domain"|"knowledge.evaluate-written"|"knowledge.evaluate-control"|"value.map-markers"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.extentMask"|"image.textureCondition"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.reviewed-concept-proposals"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.reference-correspondence-schema"|"geometry.refine-reference-correspondence"|"geometry.diagnose-proposal"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-events"|"geometry.prepare-acquisition-views"|"geometry.prepare-acquisition-surface"|"geometry.prepare-acquisition-texture"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
-                    "creator.partition-context"|"creator.compose-proposals"|"creator.compose-proposals-v2"|"creator.reconcile-proposals"|"creator.ground-proposals"|"creator.ground-proposals-v2"|"creator.ground-proposals-v3"|"creator.ground-proposals-v4"|"creator.ground-proposals-v5"|"creator.ground-proposals-v6"|"creator.ground-proposals-v7"|"creator.choose-grounded"|"creator.structure-evidence"|"creator.structure-evidence-v2"|"creator.structure-evidence-v3"|"creator.structure-evidence-v4"|"creator.structure-evidence-v5"|"creator.structure-evidence-v6"|"image.recognition-relations"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
+                    "creator.partition-context"|"creator.compose-proposals"|"creator.compose-proposals-v2"|"creator.reconcile-proposals"|"creator.ground-proposals"|"creator.ground-proposals-v2"|"creator.ground-proposals-v3"|"creator.ground-proposals-v4"|"creator.ground-proposals-v5"|"creator.ground-proposals-v6"|"creator.ground-proposals-v7"|"creator.choose-grounded"|"creator.structure-evidence"|"creator.structure-evidence-v2"|"creator.structure-evidence-v3"|"creator.structure-evidence-v4"|"creator.structure-evidence-v5"|"creator.structure-evidence-v6"|"image.recognition-relations"|"recognition.select-pinned-handles"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
                 }
@@ -475,6 +476,13 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let rules=markers.as_object().ok_or("E_TYPE: marker rules")?;
                 let item=name(e,"itemName")?;
                 self.map_markers(&value,rules,item,&e["body"],scope,depth+1,0)
+            },
+            "recognition.select-pinned-handles"=>{
+                let handles=self.read_operand(&e["handles"],scope,depth+1)?;
+                let candidates=self.read_operand(&e["candidates"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let limit=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact Character handle index workspace")?;
+                self.budget.with_memory_cap(limit,|b|recognition_handle_index::positions(&handles,&candidates,b))
             },
             "knowledge.evaluate-control"=>{
                 let control=self.read_operand(&e["control"],scope,depth+1)?;
@@ -2870,6 +2878,18 @@ mod tests{
         assert_eq!(grouped[0]["key"],9007199254740992u64);assert_eq!(grouped[1]["items"].as_array().unwrap().len(),2);
         assert_eq!(run(&source,&json!([]),limits(),&AtomicBool::new(false))?,json!([]));
         assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());let mut bounded=limits();bounded.work=50;assert!(run(&source,&input,bounded,&AtomicBool::new(false)).is_err());Ok(())
+    }
+    #[test]
+    fn exact_recognition_page_index_preserves_all_duplicate_pins()->Result<()>{
+        let source=program(json!({"op":"recognition.select-pinned-handles","handles":{"op":"input","path":"/handles"},
+            "candidates":{"op":"input","path":"/candidates"}}));
+        let a=json!({"namespace":"owner","revision":"r","object":"a","lease":"first"});
+        let b=json!({"namespace":"owner","revision":"r","object":"a","lease":"second"});
+        let c=json!({"namespace":"owner","revision":"different","object":"a"});
+        let input=json!({"handles":[a,b,c],"candidates":[{"character":{"namespace":"owner","revision":"r","object":"a"}},
+            {"character":{"namespace":"owner","revision":"different","object":"a"}},{"character":null}]});
+        assert_eq!(run(&source,&input,limits(),&AtomicBool::new(false))?,json!([[0,1],[2],[]]));
+        assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());Ok(())
     }
     #[test]
     fn numeric_sort_orders_exact_signed_values_and_preserves_input_ties()->Result<()>{

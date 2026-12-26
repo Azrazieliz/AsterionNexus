@@ -36,6 +36,7 @@ fn add_bytes(held:&mut u64,n:u64,cap:u64)->Result<()>{
 
 const POSTINGS:&str="postings-";
 const EMBEDDINGS:&str="embeddings-";
+const RECOGNITION:&str="recognition-";
 
 /// The host may grant a private disposable directory. An in-process digest
 /// attestation is installed only after exact derivation. A process restart,
@@ -85,7 +86,7 @@ impl ProjectionCache{
             let name=name.to_str().ok_or("E_TYPE: disposable projection name")?;
             if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected projection cache object".into());}
             if name=="LOCK"{continue;}
-            let kind=[POSTINGS,EMBEDDINGS].into_iter().find(|prefix|
+            let kind=[POSTINGS,EMBEDDINGS,RECOGNITION].into_iter().find(|prefix|
                 name.strip_prefix(*prefix).and_then(|s|s.strip_suffix(".json")).is_some_and(hex_id))
                 .ok_or("E_PERMISSION: unknown object in disposable projection directory")?;
             if class.is_some_and(|wanted|wanted!=kind){continue;}
@@ -141,6 +142,12 @@ impl ProjectionCache{
             "deletedEmbeddingFiles":if remove{files}else{0},"deletedEmbeddingBytes":if remove{bytes}else{0},
             "derivedOnly":true,"canonicalBytesDeleted":0}))
     }
+    pub(super) fn recognition_lookup(&self,key:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        self.lookup(RECOGNITION,key,b.limits.memory_bytes,b)
+    }
+    pub(super) fn recognition_retain(&self,key:&str,result:&Value,b:&mut Budget<'_>)->Result<()>{
+        self.retain(RECOGNITION,key,result,b.limits.memory_bytes,b)
+    }
     fn path(&self,class:&str,key:&str)->Result<PathBuf>{
         if !hex_id(key){return Err("E_TYPE: projection key".into());}Ok(self.root.join(format!("{class}{key}.json")))
     }
@@ -182,16 +189,18 @@ impl ProjectionCache{
                 b.charge(1,0)?;let entry=entry?;let candidate=entry.path();
                 if candidate==path{continue;}
                 let name=entry.file_name();let Some(name)=name.to_str()else{continue};
-                if ![POSTINGS,EMBEDDINGS].iter().any(|prefix|name.strip_prefix(*prefix).and_then(|s|s.strip_suffix(".json")).is_some_and(hex_id)){
-                    continue;
-                }
+                let Some(kind)=[POSTINGS,EMBEDDINGS,RECOGNITION].into_iter().find(|prefix|
+                    name.strip_prefix(*prefix).and_then(|s|s.strip_suffix(".json")).is_some_and(hex_id))else{continue;};
+                // Per-original computations use only spare cache space.
+                // They must never displace the living index/roster postings.
+                if class==RECOGNITION&&kind!=RECOGNITION{continue;}
                 let meta=entry.metadata()?;
                 if !meta.file_type().is_file(){return Ok(())}
                 if add_bytes(&mut held,name.len()as u64+candidate.as_os_str().len()as u64+192,cap/4).is_err(){return Ok(())}
-                candidates.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH),candidate,meta.len(),name.trim_end_matches(".json").to_owned()));
+                candidates.push((kind!=RECOGNITION,meta.modified().unwrap_or(std::time::UNIX_EPOCH),candidate,meta.len(),name.trim_end_matches(".json").to_owned()));
             }
-            candidates.sort_by(|a,z|a.0.cmp(&z.0).then_with(||a.1.cmp(&z.1)));
-            for (_,candidate,length,label) in candidates{
+            candidates.sort_by(|a,z|a.0.cmp(&z.0).then_with(||a.1.cmp(&z.1)).then_with(||a.2.cmp(&z.2)));
+            for (_,_,candidate,length,label) in candidates{
                 if used.checked_add(size).is_some_and(|v|v<=self.maximum){break;}
                 b.check()?;
                 if std::fs::remove_file(candidate).is_err(){return Ok(())}

@@ -468,8 +468,15 @@ def comparison_functions(plan):
                 inputs=record(subject=get(subject,"/identity"),observations=get(subject,"/observations"),candidates=var("entries")))},"/result")),
             ("grouped",branch(compare("eq",carrier,const(None)),const(None),grouped_scores)),
             ("work_order",ranked_indexes),
+            # One exact native join over the captured roster per page, not
+            # one full roster scan per candidate. The selected positions
+            # still undergo the original tuple and signed lease verification.
+            ("handle_positions",{"op":"recognition.select-pinned-handles","handles":var("characters"),
+                "candidates":canonical_candidates}),
             ("compared_graphs",map_(var("work_order"),"sourceIndex",call("compare_character",
-                at(canonical_candidates,var("sourceIndex")),subject,var("characters"),var("work")))),
+                at(canonical_candidates,var("sourceIndex")),subject,
+                map_(at(var("handle_positions"),var("sourceIndex")),"handlePosition",at(var("characters"),var("handlePosition"))),
+                var("work")))),
             ("work_positions",object_(candidate_indexes(length(var("work_order"))),"workIndex",
                 get(at(canonical_candidates,at(var("work_order"),var("workIndex"))),"/identity"),var("workIndex"))),
             ("candidates",map_(candidate_indexes(length(canonical_candidates)),"canonicalIndex",bind([

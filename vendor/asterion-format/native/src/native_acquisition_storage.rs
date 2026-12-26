@@ -157,6 +157,62 @@ fn verified_slot_memo(key:[u8;32],remember:bool,memory:u64)->bool{
     }
     false
 }
+// Physical positive-zero pages are often the vast majority of inactive Adam
+// slots in a growing specialist bank. Verify actual distinct immutable spans
+// once, then reconstruct their exact logical dense SHA without rereading
+// every repeated reference. This is not a virtual tensor or numerical change.
+fn deterministic_zero_hash(bytes:u64,b:&mut Budget<'_>)->Result<[u8;32]>{
+    let capacity=usize::try_from(b.limits.memory_bytes/256/128).unwrap_or(usize::MAX);
+    let memo=ZERO_DIGESTS.get_or_init(||Mutex::new(ZeroDigestMemo::default()));
+    if let Some(value)=memo.lock().ok().and_then(|mut m|m.get(bytes,capacity)){return Ok(value);}
+    let zero=[0u8;65536];let mut remaining=bytes;let mut hash=Sha256::new();
+    while remaining>0{let n=remaining.min(zero.len()as u64);b.charge(n,0)?;hash.update(&zero[..n as usize]);remaining-=n;}
+    let result:[u8;32]=hash.finalize().into();if let Ok(mut m)=memo.lock(){m.remember(bytes,result,capacity);}Ok(result)
+}
+fn digest_text(bytes:[u8;32])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
+#[cfg(unix)]
+fn zero_file_stamp(meta:&std::fs::Metadata,count:u64)->Option<[u64;9]>{
+    use std::os::unix::fs::MetadataExt;
+    if !meta.file_type().is_file()||meta.len()!=count||meta.mode()&0o222!=0{return None;}
+    Some([meta.dev(),meta.ino(),meta.nlink(),meta.size(),meta.mode()as u64,meta.mtime()as u64,meta.mtime_nsec()as u64,meta.ctime()as u64,meta.ctime_nsec()as u64])
+}
+#[cfg(unix)]
+fn verify_repeated_zero_slot(root:&Path,record:&Value,expected:u64,buffer:&mut [u8],b:&mut Budget<'_>)->Result<bool>{
+    let refs=record["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: missing retained zero spans")?;
+    // Ordinary learned weights/moments should not pay for a second
+    // hash pass to discover that their pages were not repeated zeros.
+    if refs.len()<2||refs[0]!=refs[1]{return Ok(false);}
+    let mut total=0u64;let mut known=BTreeMap::<u64,String>::new();let mut unique=BTreeMap::<String,Value>::new();
+    for reference in refs{
+        b.branch()?;let count=size(reference)?;if count%8!=0{return Err("E_INTEGRITY: zero slot alignment".into());}
+        total=total.checked_add(count).filter(|n|*n<=expected).ok_or("E_INTEGRITY: zero slot extent")?;
+        let sha=operative::field(reference,"sha256")?;
+        if !known.contains_key(&count){known.insert(count,digest_text(deterministic_zero_hash(count,b)?));}
+        if known.get(&count).map(String::as_str)!=Some(sha){return Ok(false);}
+        if let Some(prior)=unique.get(sha){if prior!=reference{return Err("E_INTEGRITY: inconsistent repeated zero span".into());}}
+        else{unique.insert(sha.to_owned(),reference.clone());}
+    }
+    if total!=expected{return Err("E_INTEGRITY: complete zero slot extent".into());}
+    if unique.len()==refs.len(){return Ok(false);}
+    if digest_text(deterministic_zero_hash(expected,b)?)!=operative::field(record,"sha256")?{return Err("E_INTEGRITY: complete zero slot digest".into());}
+    let mut verified=Vec::new();
+    for reference in unique.values(){
+        let count=size(reference)?;let path=span_path(root,reference)?;
+        let Some(stamp)=zero_file_stamp(&std::fs::symlink_metadata(&path)?,count)else{return Ok(false);};
+        let mut file=File::open(&path)?;if zero_file_stamp(&file.metadata()?,count)!=Some(stamp){return Err("E_CONFLICT: zero span changed before verification".into());}
+        let mut raw=Sha256::new();let mut native=chunk_hash(count);let mut remaining=count;
+        while remaining>0{let n=remaining.min(buffer.len()as u64)as usize;b.charge((n as u64).checked_mul(4).ok_or("E_LIMIT: zero span hash work")?,n as u64)?;
+            file.read_exact(&mut buffer[..n])?;let bytes=&buffer[..n];if bytes.iter().any(|v|*v!=0){return Err("E_INTEGRITY: nonzero bytes in zero optimizer span".into());}
+            raw.update(bytes);native.update(bytes);remaining-=n as u64;
+        }
+        b.charge(1,1)?;let mut extra=[0u8;1];if file.read(&mut extra)?!=0||format!("{:x}",raw.finalize())!=operative::field(reference,"sha256")?||format!("{:x}",native.finalize())!=operative::field(reference,"nativeDigest")?||zero_file_stamp(&file.metadata()?,count)!=Some(stamp){return Err("E_INTEGRITY: changed repeated zero optimizer span".into());}
+        verified.push((path,count,stamp));
+    }
+    for (path,count,stamp) in verified{b.branch()?;if zero_file_stamp(&std::fs::symlink_metadata(path)?,count)!=Some(stamp){return Err("E_CONFLICT: zero span changed after verification".into());}}
+    Ok(true)
+}
+#[cfg(not(unix))]
+fn verify_repeated_zero_slot(_: &Path,_:&Value,_:u64,_:&mut[u8],_:&mut Budget<'_>)->Result<bool>{Ok(false)}
 /// Only refinement into a different job may discard incomplete slot pairs.
 /// Every surviving source span is still authenticated, even for discarded
 /// pairs. A missing tensor, wrong digest or malformed extent always fails.
@@ -171,9 +227,13 @@ pub(super) fn verify_component_slots(root:&Path,checkpoint:&Value,weights_only:b
         for (slot,width,dtype) in [("tensor",4,"f32le"),("first",8,"f64le"),("second",8,"f64le")]{
             let discard=slot!="tensor"&&restart.contains(parameter);
             if weights_only&&slot!="tensor"||discard&&destination{continue}
+            // Identical immutable optimizer records undergo the stricter
+            // second-moment finiteness/nonnegativity check exactly once.
+            if slot=="first"&&row["first"]==row["second"]{continue;}
             let mut missing=false;
             let record=&row[slot];let expected=(extent(&shape)?as u64).checked_mul(width as u64).ok_or("E_LIMIT: restored optimizer extent")?;
             if record["dtype"]!=dtype||integers(&record["shape"])?!=shape||record["bytes"].as_u64()!=Some(expected){return Err("E_INTEGRITY: restored optimizer representation".into());}
+            if !discard&&width==8&&verify_repeated_zero_slot(root,record,expected,&mut buffer,b)?{continue;}
             let immutable=if discard{None}else{immutable_slot_identity(root,record,slot,width,expected,b)?};
             if immutable.is_some_and(|key|verified_slot_memo(key,false,b.limits.memory_bytes)){continue}
             let mut full=Sha256::new();let mut total=0u64;
@@ -1543,6 +1603,27 @@ mod tests{
         assert!(!storage.retain_inactive_optimizer_record(record,true,&mut b,&c)?);
         assert_eq!(reads.used(),after);
         Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn complete_repeated_zero_slots_verify_actual_pages_once_and_detect_changed_bytes()->Result<()>{
+        use std::os::unix::fs::PermissionsExt;
+        let root=tempfile::tempdir()?;let cancel=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&cancel);let storage=Storage::open(root.path(),64<<20,None,&mut host)?;
+        storage.admit_metadata(4<<20)?;storage.grant(Arc::new(operative::ReadMeter::new(128<<20)),64<<20)?;
+        let mut n=NumericBudget::new(64<<20,2_000_000_000);let shape=[1_048_579usize];
+        let weight=n.with_live_scope(|b|storage.generate_f32(&shape,1,&mut |_|Ok(0.0),b,&cancel))?;
+        let zero=n.with_live_scope(|b|storage.zero_f64(&shape,b,&cancel))?;
+        let checkpoint=json!({"parameters":{"weight":{"tensor":weight,"first":zero,"second":zero,"step":0,"acquisition":{"updates":0,"evidence":[],"objectives":[]}}}});
+        storage.persist_seed(&checkpoint,&mut n,&cancel)?;drop(storage);
+        let zero=&checkpoint["parameters"]["weight"]["second"];
+        let mut b=Budget::new(Limits::default(),&cancel);let mut buffer=[0u8;65536];
+        assert!(verify_repeated_zero_slot(root.path(),zero,shape[0]as u64*8,&mut buffer,&mut b)?);
+        assert!(b.read_bytes<shape[0]as u64*8/2,"actual zero page read instead of logical extent");
+        let path=span_path(root.path(),&zero["nativeSpans"][0])?;
+        let permissions=std::fs::metadata(&path)?.permissions();std::fs::set_permissions(&path,std::fs::Permissions::from_mode(permissions.mode()|0o200))?;
+        let mut file=std::fs::OpenOptions::new().write(true).open(&path)?;file.write_all(&[1])?;file.sync_all()?;drop(file);std::fs::set_permissions(&path,permissions)?;
+        assert!(verify_repeated_zero_slot(root.path(),zero,shape[0]as u64*8,&mut buffer,&mut b).is_err());Ok(())
     }
     #[test]
     fn repeated_zero_moment_extents_reuse_digest_without_changing_dense_bytes()->Result<()>{

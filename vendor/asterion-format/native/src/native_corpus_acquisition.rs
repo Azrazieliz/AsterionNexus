@@ -11,6 +11,7 @@ use super::learning_cycle::Work;
 #[path="native_corpus_consumption.rs"]mod consumption;
 #[path="native_acquisition_schedule.rs"]mod scheduling;
 #[path="owned_corpus_domain_growth.rs"]mod domain_growth;
+#[path="sound_replay_focus.rs"]mod sound_replay_focus;
 
 /// The original file-owned provider result stays intact. A separately
 /// verified host growth/retention proposal, when present, is the operative
@@ -2088,6 +2089,16 @@ impl NativeSession{
 
     pub(super) fn admit_effective_corpus_proposal(&self,configuration:&Value,profile:&Value,enrollment:&Value,state:&Value,b:&mut Budget<'_>)->Result<crate::owned_graph::Checked>{
         let mut checked=self.admit_corpus_proposal(configuration,profile,enrollment,effective_proposal(state),b)?;
+        if sound_replay_focus::validate(&state["request"])?{
+            sound_replay_focus::bind_source(&state["request"],configuration)?;
+            if state.get("specialistGrowthLineage").is_some(){return Err("E_INTEGRITY: Sound replay must preserve its existing topology".into());}
+            let maximum=configuration["graphAcquisition"]["maximumScheduleWeight"].as_u64().ok_or("E_RESOURCE: authorized Sound replay schedule")?;
+            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+            sound_replay_focus::configure(&state["request"],&mut checked.recipe,&checked.graphs,maximum,&|n|{
+                b.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: Sound replay incidence")?;
+                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Sound replay incidence".into())}used.set(next);Ok(())})?;
+            b.charge(used.get(),0)?;
+        }
         if state["request"].get("incrementalParent").is_some(){
             if let Some(growth)=state.get("specialistGrowthLineage"){
                 let selected=growth["newParameters"].as_array().ok_or("E_MODEL: actual acquired specialist growth roster")?.iter()
@@ -2284,10 +2295,11 @@ impl NativeSession{
             let request=&q["request"];let derivative=operative::field(request,"derivative")?;crate::neutral::identity::Profile::parse(derivative)?;
             NamespaceId::from_str(operative::field(request,"namespace")?)?;
             if configuration["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==derivative))||
-                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"))){
+                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"|"soundReplayFocus"))){
                 return Err("E_PERMISSION: complete native acquisition request leaves its host-granted derivative scope".into());
             }
             incremental_parent(request,job)?;
+            sound_replay_focus::bind_source(request,&configuration)?;
             if let Some(growth)=request.get("specialistCapacityGrowth"){
                 let valid=match derivative{
                     "E01"|"E02"=>growth["schema"]=="asterion.progressive-image-specialist/1",

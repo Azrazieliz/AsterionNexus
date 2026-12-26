@@ -795,6 +795,20 @@ impl NativeSession{
             if slot["required"]==true&&selected.is_empty(){return Err("E_INCOMPLETE: required native cooperation is not selected".into());}
             let offered=slot["offers"].as_array().ok_or("E_INTERNAL: actual cooperation offers")?;
             if selected.len()>offered.len()||slot["maximumSelections"].as_u64().is_some_and(|maximum|selected.len()as u64>maximum){return Err("E_SCOPE: native cooperation selection extent".into());}
+            // The signed offer roster is immutable for this validation.
+            // Index actual tuple references, retaining any same-key offers
+            // in source order so the full exact binding check is unchanged.
+            let offer_index=if id=="characters"&&slot["requiredProfile"]=="K01"&&selected.len()>1&&
+                (offered.len()as u64).checked_mul(192).is_some_and(|n|n<=b.limits.memory_bytes/4)&&
+                (offered.len()as u64).checked_mul(128).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work)/4){
+                let mut index=BTreeMap::<(&str,&str,&str),Vec<&Value>>::new();
+                for offer in offered{
+                    let key=(operative::field(offer,"namespace")?,operative::field(offer,"revision")?,operative::field(offer,"operation")?);
+                    b.charge((key.0.len()+key.1.len()+key.2.len())as u64/8+1,0)?;
+                    index.entry(key).or_default().push(offer);
+                }
+                Some(index)
+            }else{None};
             let mut seen=BTreeSet::new();
             for selection in selected{
                 let fields=selection.as_object().ok_or("E_TYPE: native cooperation handle")?;
@@ -804,11 +818,13 @@ impl NativeSession{
                 }
                 let key=(operative::field(selection,"namespace")?,operative::field(selection,"revision")?,operative::field(selection,"operation")?);
                 if !seen.insert(key){return Err("E_IDENTITY: duplicate native cooperation selection".into());}
-                let found=offered.iter().find(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
+                let exact=|offer:&&Value|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
                     .all(|field|selection.get(*field).is_some()&&selection[*field]==offer[*field])&&
                     (slot["profileObject"]!=true||selection.get("object").is_some_and(|object|object==&offer["object"]))&&
                     selection.get("selector").is_none_or(|selector|selector.as_str().is_some_and(|value|value==offer["selector"].as_str().unwrap_or("")))&&
-                    related.into_iter().flatten().all(|(name,_)|selection.get(name).is_some()&&selection[name]==offer[name]));
+                    related.into_iter().flatten().all(|(name,_)|selection.get(name).is_some()&&selection[name]==offer[name]);
+                let found=if let Some(index)=&offer_index{index.get(&key).into_iter().flatten().copied().find(exact)}
+                    else{offered.iter().find(exact)};
                 let found=found.ok_or("E_REVOKED: selected native cooperation is unavailable, stale or not exactly compatible")?;
                 if let Some(drivers)=selection.get("drivers"){
                     if !motion_driver_role(operative::field(&slot,"semanticRole")?){

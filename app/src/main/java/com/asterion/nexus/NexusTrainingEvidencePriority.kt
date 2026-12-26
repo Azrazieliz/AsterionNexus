@@ -200,21 +200,37 @@ internal object NexusTrainingEvidencePriority {
         }}.getOrNull()
         return if(policy!=null)JSONObject(base.toString()).put(FIELD,policy)else base
     }
+    /** All six stages must have exact same-view paired observations. A
+     * codec-dominant or tied course uses ordinary shared supervision. */
+    fun soundFocus(c:Context,job:String):JSONObject?=runCatching{Database(c).use{h->
+        val db=h.readableDatabase;val lineage=bank(db,job)?:return@use null
+        val rows=db.rawQuery("SELECT e.name,e.objective,AVG(e.priority),SUM(e.paired),COUNT(*) FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? GROUP BY e.name,e.objective ORDER BY e.name",arrayOf(lineage)).use{r->
+            buildList{while(r.moveToNext()){
+                val stage=r.getString(0).removePrefix("stage-").toIntOrNull()?:continue
+                if(r.isNull(2)||r.isNull(3)||!protocol.sha.matches(r.getString(1)))continue
+                add(NexusSoundReplayFocus.Evidence(stage,r.getDouble(2),r.getLong(3),r.getLong(4),r.getString(1)))
+            }}
+        }
+        NexusSoundReplayFocus.choose(rows)?.let{NexusSoundReplayFocus.marker(it,rows)}
+    }}.getOrNull()
     /** One explicit targeted course when the Library has not changed. Its
      * size follows the actual objective-specific observed source population
      * and prioritizes the above-average cases. No fixed corpus/image ceiling,
      * no automatic repeated exhaustive passes. */
-    fun targetedReplayCount(c:Context,job:String,available:Long):Long?{
+    fun targetedReplayCount(c:Context,job:String,available:Long,soundGroup:String?=null):Long?{
         if(available<=0)return null
         return runCatching{Database(c).use{h->
             val db=h.readableDatabase;val lineage=bank(db,job)?:return@use null
-            val population="SELECT e.sha,MAX(e.priority) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? GROUP BY e.sha"
-            val baseline=db.rawQuery("SELECT COUNT(*),AVG(priority) FROM ($population)",arrayOf(lineage)).use{
+            val roles=soundGroup?.let{NexusSoundReplayFocus.stages(it)}.orEmpty();require(soundGroup==null||roles.isNotEmpty())
+            val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
+            val args=(listOf(lineage)+roles).toTypedArray()
+            val population="SELECT e.sha,MAX(e.priority) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=?$clause GROUP BY e.sha"
+            val baseline=db.rawQuery("SELECT COUNT(*),AVG(priority) FROM ($population)",args).use{
                 if(!it.moveToFirst()||it.getLong(0)==0L||it.isNull(1))return@use null
                 it.getLong(0) to it.getDouble(1)
             }?:return@use null
             if(!baseline.second.isFinite())return@use null
-            val priority=db.rawQuery("SELECT COUNT(*) FROM ($population) WHERE priority>CAST(? AS REAL)",arrayOf(lineage,baseline.second.toString())).use{
+            val priority=db.rawQuery("SELECT COUNT(*) FROM ($population) WHERE priority>CAST(? AS REAL)",args+baseline.second.toString()).use{
                 require(it.moveToFirst());it.getLong(0)
             }
             // Even a tied observed slate permits one explicitly requested
@@ -222,14 +238,16 @@ internal object NexusTrainingEvidencePriority {
             minOf(available,priority.coerceAtLeast(1L))
         }}.getOrNull()
     }
-    class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY):java.io.Closeable {
+    class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY,private val soundGroup:String?=null):java.io.Closeable {
         private val helper=Database(c)
         private val adaptiveBank=if(policy==POLICY||policy==PREVIOUS_POLICY)bank(helper.readableDatabase,job)else null
         fun score(asset:JSONObject):Double {
             val sha=asset.getString("originalSha256")
             adaptiveBank?.let{lineage->
                 val table=if(policy==POLICY)"exact_view_evidence" else "objective_evidence"
-                val observed=helper.readableDatabase.rawQuery("SELECT MAX(e.priority) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? AND e.sha=?",arrayOf(lineage,sha)).use{
+                val roles=if(policy==POLICY)soundGroup?.let{NexusSoundReplayFocus.stages(it)}.orEmpty()else emptyList()
+                val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
+                val observed=helper.readableDatabase.rawQuery("SELECT MAX(e.priority) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? AND e.sha=?$clause",(listOf(lineage,sha)+roles).toTypedArray()).use{
                     if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else null
                 }
                 return observed?.takeIf{it.isFinite()&&it>=0}?:ln1p(1.0)

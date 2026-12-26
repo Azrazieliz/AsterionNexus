@@ -595,6 +595,9 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.soundSelection(),prior)
+        if(selection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY)prior?.let{
+            NexusTrainingEvidencePriority.soundFocus(c,it.job)?.let{focus->selection.put(NexusSoundReplayFocus.FIELD,focus)}
+        }
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
@@ -675,7 +678,7 @@ internal object NexusArtworkPartitions {
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return SoundProgress("Retaining independent sound populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
                 val priority=prior?.takeIf{NexusTrainingEvidencePriority.supports(roleSelection.optString(NexusTrainingEvidencePriority.FIELD))}
-                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job,roleSelection.optString(NexusTrainingEvidencePriority.FIELD))}
+                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job,roleSelection.optString(NexusTrainingEvidencePriority.FIELD),roleSelection.optJSONObject(NexusSoundReplayFocus.FIELD)?.getString("group"))}
                 priority.use{reader->store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN sound_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
