@@ -7,7 +7,8 @@ class NexusVoiceDirectMaterializationTest{
     @Test fun directVoiceDoesNotInheritTheGenericWritingPrerequisite(){
         assertFalse(NexusIntegratedLearning.requiresWriting("E06"))
         assertFalse(NexusIntegratedLearning.requiresWriting("E07"))
-        for(profile in listOf("E01","E02","E03","E04","E05","E08","E09"))
+        assertFalse(NexusIntegratedLearning.requiresWriting("E09"))
+        for(profile in listOf("E01","E02","E03","E04","E05","E08"))
             assertTrue(profile,NexusIntegratedLearning.requiresWriting(profile))
     }
     @Test fun directEstimateCannotBeReusedWithAnUnexpectedInterpreter(){

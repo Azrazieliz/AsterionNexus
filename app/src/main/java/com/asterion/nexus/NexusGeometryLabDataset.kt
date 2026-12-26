@@ -13,6 +13,7 @@ import java.nio.channels.FileChannel
 internal object NexusGeometryLabDataset {
     private val p=NexusCorpusProtocol
     const val KIND="nexus-geometry-laboratory"
+    const val POPULATION_VERSION=2
     internal fun structurallySound(proof:JSONObject):Boolean=
         proof.optBoolean("independentStructuralReadback")&&proof.optLong("vertices",0)>0&&proof.optLong("triangles",0)>0&&
         proof.optLong("triangles")==proof.optLong("measuredTriangles",-1)&&proof.optLong("zeroAreaTriangles",-1)==0L&&
@@ -62,19 +63,27 @@ internal object NexusGeometryLabDataset {
         // The cold-start source does not require existing artwork, models,
         // voice packages or E09. These local known-shape exercises remain
         // separate from ordinary user outputs and are not presented as art.
-        for(family in NexusGeometryLabModels.families){
-            signal.throwIfCanceled();val authored=NexusGeometryLabModels.build(family,check=signal::throwIfCanceled)
-            val sha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(authored.bytes));val key="parametric-geometry/1/"+family+"/"+sha
+        for(family in NexusGeometryLabModels.families)for(rigged in listOf(true,false)){
+            signal.throwIfCanceled()
+            val authored=if(rigged)NexusGeometryLabModels.build(family,check=signal::throwIfCanceled)
+                else NexusGeometryLabModels.buildStatic(family,check=signal::throwIfCanceled)
+            val sha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(authored.bytes))
+            val key=(if(rigged)"parametric-geometry/1/" else "parametric-geometry-static/1/")+family+"/"+sha
+            val title=if(rigged)"Training geometry · $family.glb" else "Training geometry · $family static.glb"
             val item=registry.findSourceIdentity(KIND,"device",key)?:authored.bytes.inputStream().use{
-                registry.ingest(it,"Training geometry · $family.glb",NexusGeometryRetained.MIME,KIND,"device",key,authored.bytes.size.toLong(),sha)
+                registry.ingest(it,title,NexusGeometryRetained.MIME,KIND,"device",key,authored.bytes.size.toLong(),sha)
             }
             require(item.sha256==sha&&item.length==authored.bytes.size.toLong())
             val proof=observe(c,item,signal)
             require(proof.getLong("vertices")==authored.expectedVertices.toLong()&&proof.getLong("triangles")==authored.expectedTriangles.toLong()&&
-                proof.getInt("uvPrimitives")>0&&proof.getInt("riggedPrimitives")>0&&proof.getInt("embeddedImages")>0)
+                proof.getInt("uvPrimitives")>0&&proof.getInt("riggedPrimitives")== (if(rigged)1 else 0))
+            require(proof.getInt("embeddedImages")>0)
+            // Paired views of one authored shape stay in the same whole-work
+            // partition. They are separate originals, never cross-label a
+            // rigged primitive as static or leak siblings into evaluation.
             remember(item,"analytic-geometry-family:"+family,proof,"authored-independent-exercise",50.0)
         }
-        return JSONObject().put("schema","nexus.geometry-lab-population/1").put("approval",rights)
+        return JSONObject().put("schema","nexus.geometry-lab-population/1").put("curriculumVersion",POPULATION_VERSION).put("approval",rights)
             .put("items",JSONArray(items.values.sortedWith(compareByDescending<JSONObject>{it.getDouble("preference")}.thenBy{it.getString("sha256")})))
     }
 }

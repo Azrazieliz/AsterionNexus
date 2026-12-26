@@ -92,6 +92,16 @@ internal object NexusSelfTraining {
     }
     private fun geometry(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E03";val id=row.getString("id")
+        val previousPopulation=row.optJSONObject("population")
+        if(previousPopulation!=null&&previousPopulation.optInt("curriculumVersion")<NexusGeometryLabDataset.POPULATION_VERSION&&
+            row.optString("nativeJob").isBlank()&&NexusNativeAcquisitionJobs.records(c).none{it.optString("localLab")==id}){
+            // The old population had rigged-only examples and could not
+            // populate the static UV roles. The old preparation remains
+            // immutable; only supersede it before any numerical job exists.
+            val prior=row.optString("preparation");if(prior.isNotBlank())row.put("supersededPreparation",prior)
+            row.remove("preparation");row.remove("population")
+            record(c,row,"preparing","Adding independently authored static and rigged exercises before training.",s)
+        }
         val population=row.optJSONObject("population")?:NexusGeometryLabDataset.prepare(c,row.getJSONObject("approval").getJSONObject("body"),s).also{
             row.put("population",it);record(c,row,"preparing","Verified local model exercises and own outputs retained",s)
         }

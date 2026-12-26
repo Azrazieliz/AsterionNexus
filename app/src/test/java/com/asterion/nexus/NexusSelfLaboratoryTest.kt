@@ -25,6 +25,26 @@ class NexusSelfLaboratoryTest {
         }
         assertEquals(models.size,models.distinct().size)
     }
+    @Test fun eachFamilyContainsGenuineStaticAndRiggedOriginalsWithoutCrossPartitionLeakage() {
+        val masks=NexusGeometryLabModels.families.map { family ->
+            val moving=NexusGeometryLabModels.build(family)
+            val static=NexusGeometryLabModels.buildStatic(family)
+            assertFalse(moving.bytes.contentEquals(static.bytes))
+            assertArrayEquals(static.bytes,NexusGeometryLabModels.buildStatic(family).bytes)
+            val a=NexusGeometryTrialObservation.inspect(ByteBuffer.wrap(moving.bytes),{})
+            val b=NexusGeometryTrialObservation.inspect(ByteBuffer.wrap(static.bytes),{})
+            assertEquals(1,a.getInt("riggedPrimitives"));assertEquals(0,b.getInt("riggedPrimitives"))
+            assertEquals(1,b.getInt("uvPrimitives"));assertEquals(1,b.getInt("embeddedImages"))
+            assertTrue(NexusGeometryLabDataset.structurallySound(b))
+            assertEquals(a.getLong("vertices"),b.getLong("vertices"));assertEquals(a.getLong("triangles"),b.getLong("triangles"))
+            // Actual native eligibility is measured separately; this regression
+            // verifies the source family, not a claimed all-role native pass.
+            NexusGeometryRoleAssignment.Group("analytic-geometry-family:"+family,255,null)
+        }
+        val assignment=checkNotNull(NexusGeometryRoleAssignment.solve(masks) {})
+        assertEquals(masks.size,assignment.size)
+        assertEquals(setOf("construction","development","sealed"),assignment.values.toSet())
+    }
     @Test fun acousticExercisesHaveSeparateFamiliesActualPcmAndNoClipping() {
         val learning=NexusVoiceLabSignals.constructionFamilies
         val testing=NexusVoiceLabSignals.sealedFamilies

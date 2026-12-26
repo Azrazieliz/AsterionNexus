@@ -29,7 +29,9 @@ internal object NexusGeometryLabModels {
             else->error("Unknown authored lab surface")
         }
     }
-    fun build(family:String,detail:Int=32,check:()->Unit={}):Model{
+    fun build(family:String,detail:Int=32,check:()->Unit={}):Model=buildVariant(family,detail,true,check)
+    fun buildStatic(family:String,detail:Int=32,check:()->Unit={}):Model=buildVariant(family,detail,false,check)
+    private fun buildVariant(family:String,detail:Int,rigged:Boolean,check:()->Unit):Model{
         require(family in families&&detail>=16)
         val rings=detail/2;val lon=detail
         val points=ArrayList<DoubleArray>();val tex=ArrayList<DoubleArray>()
@@ -80,21 +82,23 @@ internal object NexusGeometryLabModels {
             (0..2).map{k->points.minOf{it[k]}} to (0..2).map{k->points.maxOf{it[k]}})
         val n=accessor(floats(normals.flatMap{it.toList()}),points.size,"VEC3",5126,34962)
         val uv=accessor(floats(tex.flatMap{it.toList()}),points.size,"VEC2",5126,34962)
-        val joints=ByteBuffer.allocate(points.size*8).order(ByteOrder.LITTLE_ENDIAN)
-        val weights=ArrayList<Double>()
-        for(a in points){
-            val q=((a[1]+1)*1.5).coerceIn(0.0,3.0);val lo=floor(q).toInt();val high=min(3,lo+1);val w=q-lo
-            joints.putShort(lo.toShort()).putShort(high.toShort()).putShort(0).putShort(0)
-            weights.addAll(listOf(1-w,w,0.0,0.0))
-        }
-        val ji=accessor(joints.array(),points.size,"VEC4",5123,34962)
-        val wt=accessor(floats(weights),points.size,"VEC4",5126,34962)
+        val jointAccessors=if(rigged){
+            val joints=ByteBuffer.allocate(points.size*8).order(ByteOrder.LITTLE_ENDIAN)
+            val weights=ArrayList<Double>()
+            for(a in points){
+                val q=((a[1]+1)*1.5).coerceIn(0.0,3.0);val lo=floor(q).toInt();val high=min(3,lo+1);val w=q-lo
+                joints.putShort(lo.toShort()).putShort(high.toShort()).putShort(0).putShort(0)
+                weights.addAll(listOf(1-w,w,0.0,0.0))
+            }
+            accessor(joints.array(),points.size,"VEC4",5123,34962) to accessor(floats(weights),points.size,"VEC4",5126,34962)
+        }else null
         val indices=ByteBuffer.allocate(faces.size*12).order(ByteOrder.LITTLE_ENDIAN)
         faces.forEach{f->f.forEach{indices.putInt(it)}}
         val ix=accessor(indices.array(),faces.size*3,"SCALAR",5125,34963)
-        val binds=ArrayList<Double>()
-        for(j in 0..3){for(k in 0..15)binds.add(when(k){0,5,10,15->1.0;13->1.0-j*2.0/3;else->0.0})}
-        val ib=accessor(floats(binds),4,"MAT4",5126)
+        val ib=if(rigged){val binds=ArrayList<Double>()
+            for(j in 0..3){for(k in 0..15)binds.add(when(k){0,5,10,15->1.0;13->1.0-j*2.0/3;else->0.0})}
+            accessor(floats(binds),4,"MAT4",5126)
+        }else null
         // A self-contained, deterministic lossless texture, independent of
         // Android bitmap implementations and suitable for local test readback.
         val png=ByteArrayOutputStream()
@@ -119,17 +123,19 @@ internal object NexusGeometryLabModels {
         val im=view(png.toByteArray())
         while(binary.size()%4!=0)binary.write(0)
         val data=binary.toByteArray()
-        val nodes=JSONArray().put(JSONObject().put("name","Procedural $family").put("mesh",0).put("skin",0))
-        for(j in 0..3){
+        val nodes=JSONArray().put(JSONObject().put("name","Procedural $family").put("mesh",0).also{if(rigged)it.put("skin",0)})
+        if(rigged)for(j in 0..3){
             val node=JSONObject().put("name","Lab joint $j").put("translation",array(listOf(0.0,if(j==0)-1.0 else 2.0/3,0.0)))
             if(j<3)node.put("children",array(listOf(j+2)));nodes.put(node)
         }
+        val attributes=JSONObject().put("POSITION",p).put("NORMAL",n).put("TEXCOORD_0",uv).also{
+            jointAccessors?.let{(ji,wt)->it.put("JOINTS_0",ji).put("WEIGHTS_0",wt)}
+        }
         val doc=JSONObject().put("asset",JSONObject().put("version","2.0").put("generator","Asterion geometry laboratory"))
-            .put("scene",0).put("scenes",JSONArray().put(JSONObject().put("nodes",array(listOf(0,1)))))
-            .put("nodes",nodes).put("skins",JSONArray().put(JSONObject().put("joints",array(listOf(1,2,3,4))).put("skeleton",1).put("inverseBindMatrices",ib)))
+            .put("scene",0).put("scenes",JSONArray().put(JSONObject().put("nodes",array(if(rigged)listOf(0,1)else listOf(0)))))
+            .put("nodes",nodes).also{if(rigged)it.put("skins",JSONArray().put(JSONObject().put("joints",array(listOf(1,2,3,4))).put("skeleton",1).put("inverseBindMatrices",checkNotNull(ib))))}
             .put("meshes",JSONArray().put(JSONObject().put("primitives",JSONArray().put(JSONObject()
-                .put("attributes",JSONObject().put("POSITION",p).put("NORMAL",n).put("TEXCOORD_0",uv).put("JOINTS_0",ji).put("WEIGHTS_0",wt))
-                .put("indices",ix).put("material",0).put("mode",4)))))
+                .put("attributes",attributes).put("indices",ix).put("material",0).put("mode",4)))))
             .put("materials",JSONArray().put(JSONObject().put("pbrMetallicRoughness",JSONObject().put("baseColorTexture",JSONObject().put("index",0))
                 .put("metallicFactor",0.0).put("roughnessFactor",0.8))))
             .put("textures",JSONArray().put(JSONObject().put("source",0)))
