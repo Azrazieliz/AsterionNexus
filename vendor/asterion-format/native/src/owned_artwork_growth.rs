@@ -192,12 +192,58 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget
     Ok(extra)
 }
 
+/// Independently count the actual dense base source graph before minting a
+/// fresh wider source. Selection is a conservative host resource estimate,
+/// not allocated numeric state or a performance/quality qualification.
+pub(crate) fn validate_fresh_seed(definition:&Value,tier:&str,store_grant:u64,memory_grant:u64,work_grant:u64,b:&mut Budget<'_>)->Result<()>{
+        let capacity=&definition["capacity"];
+        let base=&definition["programs"][0]["program"]["body"]["bindings"][2]["value"]["args"][0]["value"];
+        let actual_limits=super::packed_growth::exact_resource_limits(base,&json!({"maximum_nodes":1,"maximum_parameters":1,"maximum_tensor_elements":1,"maximum_total_elements":1}),b)?;
+        if base["limits"]!=actual_limits||definition["imageProfile"]["architectureLimits"]!=actual_limits{
+            return Err("E_INTEGRITY: fresh image source must declare its exact actual topology extent".into());
+        }
+        let declarations=base["parameters"].as_object().ok_or("E_MODEL: actual fresh image source declarations")?;
+        let mut parameters=0u64;
+        for row in declarations.values(){
+            b.branch()?;
+            let n=row["shape"].as_array().ok_or("E_MODEL: actual fresh image parameter shape")?.iter().try_fold(1u64,|sum,axis|->Result<u64>{
+                sum.checked_mul(axis.as_u64().filter(|v|*v>0).ok_or("E_MODEL: actual fresh image parameter axis")?).ok_or_else(||"E_LIMIT: actual fresh image parameters".into())
+            })?;
+            parameters=parameters.checked_add(n).ok_or("E_LIMIT: actual fresh image parameters")?;
+        }
+        let profile_source=&definition["programs"][0]["program"]["body"]["bindings"][1]["value"]["args"][0]["value"];
+        let widths=profile_source["ownedArchitecture"]["codec_widths"].as_array().ok_or("E_MODEL: actual fresh image codec depth")?.len();
+        let stride=1u64.checked_shl(widths.try_into()?).ok_or("E_LIMIT: actual fresh image codec stride")?;
+        let positions=definition["imageProfile"]["extent"].as_array().filter(|v|v.len()==2).ok_or("E_MODEL: actual fresh image extent")?.iter().try_fold(1u64,|sum,axis|->Result<u64>{
+            sum.checked_mul(axis.as_u64().filter(|v|*v>0).ok_or("E_MODEL: actual fresh image extent axis")?.div_ceil(stride)).ok_or_else(||"E_LIMIT: actual fresh image latent extent".into())
+        })?;
+        let store=parameters.checked_mul(40).ok_or("E_LIMIT: actual fresh image retained model storage")?;
+        let workspace=base["limits"]["maximum_tensor_elements"].as_u64().ok_or("E_MODEL: actual fresh image tensor extent")?.checked_mul(32).ok_or("E_LIMIT: actual fresh image workspace")?;
+        let work=parameters.checked_mul(positions).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: actual fresh image work estimate")?;
+        let expected=json!({"schema":"asterion.image-source-capacity/1","tier":tier,"actualDeclaredParameters":parameters,
+            "minimumTrialStoreBytes":store,"workspaceEstimateBytes":workspace,"workEstimate":work,
+            "actualNativeLatentPositions":positions,"qualityVerified":false,"numericalAllocation":false});
+        if capacity!=&expected{return Err("E_INTEGRITY: actual fresh image source capacity estimate".into());}
+        if store_grant<store||memory_grant<workspace||work_grant<work{
+            return Err("E_RESOURCE_EXHAUSTED: selected fresh image source requires actual model store, workspace and work grant".into());
+        }
+    Ok(())
+}
+
 #[cfg(test)]
-pub(crate) fn seed_fixture(profile:&str)->Result<Value>{
+pub(crate) fn seed_fixture(profile:&str)->Result<Value>{seed_fixture_tier(profile,"historic")}
+#[cfg(test)]
+fn seed_fixture_tier(profile:&str,tier:&str)->Result<Value>{
     // Test the actual source-only embedded architecture, not a toy custom
     // graph. Source/evidence/signature fields are unnecessary for this
     // pure topology qualification; no returned fixture can acquire data.
-    let all:Value=serde_json::from_reader(flate2::read::GzDecoder::new(include_bytes!("image_training_seeds.json.gz").as_slice()))?;
+    let encoded:&[u8]=match tier{
+        "historic"=>include_bytes!("image_training_seeds.json.gz"),
+        "wide"=>include_bytes!("image_training_wide_seeds.json.gz"),
+        "deep"=>include_bytes!("image_training_deep_seeds.json.gz"),
+        _=>return Err("E_MODEL: image seed fixture tier".into())
+    };
+    let all:Value=serde_json::from_reader(flate2::read::GzDecoder::new(encoded))?;
     let bank=&all[profile];let program=&bank["programs"][0]["program"];
     let mut architecture=program["body"]["bindings"][2]["value"]["args"][0]["value"].clone();
     let mut source=program["body"]["bindings"][1]["value"]["args"][0]["value"].clone();
@@ -213,6 +259,28 @@ pub(crate) fn seed_fixture(profile:&str)->Result<Value>{
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn actual_fresh_high_base_source_is_direct_and_resource_bound()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&stop);
+        for(tier,encoded)in[("wide",include_bytes!("image_training_wide_seeds.json.gz").as_slice()),
+            ("deep",include_bytes!("image_training_deep_seeds.json.gz").as_slice())]{
+            let all:Value=serde_json::from_reader(flate2::read::GzDecoder::new(encoded))?;
+            for profile in ["E01","E02"]{
+                let definition=&all[profile];let capacity=&definition["capacity"];
+                let store=capacity["minimumTrialStoreBytes"].as_u64().unwrap();let memory=capacity["workspaceEstimateBytes"].as_u64().unwrap();
+                let work=capacity["workEstimate"].as_u64().unwrap();let count=capacity["actualDeclaredParameters"].as_u64().unwrap();
+                assert!(count>if tier=="wide"{600_000_000}else{1_500_000_000});
+                validate_fresh_seed(definition,tier,store,memory,work,&mut b)?;
+                assert!(validate_fresh_seed(definition,tier,store-1,memory,work,&mut b).is_err());
+                let proposal=seed_fixture_tier(profile,tier)?;let arch=&proposal["architecture"];
+                assert!(arch["parameters"].as_object().unwrap().values().all(|row|matches!(row["initializer"]["kind"].as_str(),Some("normal"|"constant"))));
+                assert_eq!(arch["source"]["imageProfile"]["extent"],json!([512,512]));
+                let common=anchors(&proposal,&mut b)?;assert_eq!(common["shape"][1],1024);
+                crate::native_session::verify_artwork_corpus_heads(arch,&mut b)?;
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn actual_shared_final_feature_preserves_both_exact_flow_boundaries()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);

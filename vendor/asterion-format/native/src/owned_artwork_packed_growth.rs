@@ -135,7 +135,10 @@ pub(crate) fn verify(packing:&Value,graph:&Value,b:&mut Budget<'_>)->Result<()>{
     }
     Ok(())
 }
-fn update_limits(arch:&mut Value,b:&mut Budget<'_>)->Result<()>{
+/// Actual expanded graph counts use the same algebra as neutral generic
+/// growth. An immutable source offer is not an allocation or a claim that
+/// every stored branch can be simultaneously resident.
+pub(crate) fn exact_resource_limits(arch:&Value,base:&Value,b:&mut Budget<'_>)->Result<Value>{
     let (mut max_nodes,mut max_local,mut max_tensor,mut max_total)=(0u64,0u64,0u64,0u64);
     for graph in arch["programs"].as_object().ok_or("E_MODEL: actual Artwork program roster")?.values(){
         let nodes=graph["nodes"].as_array().ok_or("E_MODEL: actual Artwork graph nodes")?;
@@ -147,14 +150,45 @@ fn update_limits(arch:&mut Value,b:&mut Budget<'_>)->Result<()>{
         }max_total=max_total.max(total);
     }
     max_local=max_local.max(arch["parameters"].as_object().ok_or("E_MODEL: actual Artwork parameters")?.len()as u64);
+    let mut limits=Map::new();
     for(key,n)in[("maximum_nodes",max_nodes),("maximum_parameters",max_local),("maximum_tensor_elements",max_tensor),("maximum_total_elements",max_total)]{
-        arch["limits"][key]=json!(n.max(arch["limits"][key].as_u64().unwrap_or(0)));
+        let floor=base[key].as_u64().filter(|v|*v>0).ok_or("E_MODEL: actual signed Artwork base extent")?;
+        limits.insert(key.into(),json!(n.max(floor)));
+    }
+    Ok(Value::Object(limits))
+}
+fn update_limits(arch:&mut Value,b:&mut Budget<'_>)->Result<()>{
+    let limits=exact_resource_limits(arch,&arch["limits"],b)?;
+    arch["limits"]=limits;Ok(())
+}
+
+/// Historical fixed sources remain exact; explicitly neutral accumulated
+/// growth may exceed that source declaration only by the actual graph's
+/// independently recomputed extents. Host/enrollment limits are still
+/// checked by graph admission, and exact migration reconstructs every
+/// changed component from authenticated predecessor parameters.
+pub(crate) fn verify_resource_selection(arch:&Value,base:&Value,b:&mut Budget<'_>)->Result<()>{
+    if arch["limits"]==*base{return Ok(())}
+    let source=&arch["source"];
+    let neutral=|r:&Value,schema:&str|r["schema"]==schema&&r["behaviorAtInitialization"]=="residual-identity-over-finite-operands"&&r["empiricallyQualified"]==false;
+    if source["imageProfile"].get("corpusFlowProjection").is_none()||
+        !(neutral(&source["nativeEvolution"],"asterion.native-component-expansion/1")||neutral(&source["packedTextureEvolution"],SCHEMA))||
+        exact_resource_limits(arch,base,b)?!=arch["limits"]{
+        return Err("E_MODEL: actual Artwork growth extent differs from immutable signed base resource selection".into());
     }
     Ok(())
 }
 /// Pure source expansion over the exact retained, already packed proposal.
 /// No parameter initialization, weight allocation or producer publication.
 pub(crate) fn construct(old:&Value,added:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let existing=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?;
+    let extra=added.as_array().ok_or("E_MODEL: actual packed deep specialist plan")?.iter().try_fold(0u64,|sum,row|->Result<u64>{
+        b.branch()?;let depth=row["depth"].as_u64().filter(|v|*v>=2).ok_or("E_MODEL: packed deep specialist depth")?;
+        sum.checked_add(depth.checked_mul(4096).ok_or("E_LIMIT: packed deep topology metadata")?).ok_or_else(||"E_LIMIT: packed deep topology metadata".into())
+    })?;
+    let projected=existing.checked_mul(4).and_then(|v|v.checked_add(extra)).ok_or("E_LIMIT: actual packed deep topology metadata")?;
+    if projected>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: actual packed deep topology metadata".into());}
+    b.charge(projected.div_ceil(32),0)?;
     let mut result=old.clone();let arch=&mut result["architecture"];
     if !matches!(arch["profile"].as_str(),Some("E01"|"E02"))||arch["source"]["imageProfile"].get("corpusFlowProjection").is_none(){
         return Err("E_MODEL: actual packed Artwork corpus growth only".into());
@@ -245,6 +279,23 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<B
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn historical_limits_remain_exact_and_expansion_is_only_the_actual_extent()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let base=json!({"maximum_nodes":2,"maximum_parameters":2,"maximum_tensor_elements":4,"maximum_total_elements":8});
+        let mut arch=json!({"limits":base,"source":{"imageProfile":{"corpusFlowProjection":{}}},
+            "parameters":{"parameter/a":{"shape":[16]}},
+            "programs":{"codec":{"inputs":{"x":{"shape":[1]}},"parameters":{"parameter/a":{"shape":[16]}},
+             "nodes":[{"shape":[16]}]}}});
+        verify_resource_selection(&arch,&base,&mut b)?;
+        arch["limits"]=exact_resource_limits(&arch,&base,&mut b)?;
+        assert!(verify_resource_selection(&arch,&base,&mut b).is_err());
+        arch["source"]["packedTextureEvolution"]=json!({"schema":SCHEMA,"behaviorAtInitialization":"residual-identity-over-finite-operands","empiricallyQualified":false});
+        verify_resource_selection(&arch,&base,&mut b)?;
+        arch["limits"]["maximum_total_elements"]=json!(1000);
+        assert!(verify_resource_selection(&arch,&base,&mut b).is_err());
+        Ok(())
+    }
     #[test]
     fn exact_odd_packed_detail_branch_has_real_hidden_capacity_and_single_neutral_terminal()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);

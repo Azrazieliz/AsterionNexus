@@ -1003,6 +1003,7 @@ internal object NexusCreatorTraining {
         }
         NexusWritingWindows.adapt(c,reviewed,signed,previousRequest)
         NexusArchitectureEvolution.adapt(c,"E07",reviewed,signed,previousRequest,signal)
+        NexusLearningExperiment.ensureTextCapacityWork(reviewed,signed!=null||recovered!=null||campaign!=null)
         recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
         NexusGenesisWriting.admit(reviewed,false)
         progress(NexusPhoneBudget.estimate(reviewed))

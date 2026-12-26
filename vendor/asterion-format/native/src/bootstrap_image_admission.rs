@@ -355,7 +355,8 @@ pub(super) fn profile(arch: &Value, m: &Model<'_>, b: &mut Budget<'_>) -> Result
     production_windows(m.profile, selected)?;
     let realistic_corpus=m.profile=="E02"&&selected["corpusFlowProjection"]["schema"]=="asterion.e02-native-corpus-codec-flow/1";
     if let Some(limits)=selected.get("architectureLimits"){
-        if (m.profile!="E01"&&!realistic_corpus)||limits!=&arch["limits"]{return Err("E_MODEL: signed Artwork resource selection differs from the native graph grant".into());}
+        if m.profile!="E01"&&!realistic_corpus{return Err("E_MODEL: signed Artwork resource selection differs from the native graph grant".into());}
+        crate::owned_artwork_corpus::packed_growth::verify_resource_selection(arch,limits,b)?;
     }
     if m.profile!="E01"&&!realistic_corpus&&(selected.get("artworkGradientCurriculum").is_some()||selected.get("artworkTextureCurriculum").is_some()){
         return Err("E_SCOPE: Artwork spatial and texture curricula belong to E01".into());

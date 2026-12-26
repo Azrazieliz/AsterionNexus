@@ -50,6 +50,53 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     if(!expanded)return
     Text("Choose a learned branch, replace an activation or reduce a private matrix. Neutral branches learn without changing their existing foundation. Width, depth and attention follow actual resources. A learned successor requires independent qualification before activation.")
     selected?.let{Text("${it.getLong("parametersAdded")} new parameters · ${it.getString("description")}")}
+    val domainChoices=remember(parent,profile){runCatching{
+        NexusDomainSpecialistSelection.available(checkNotNull(parent),profile)
+    }.getOrElse{emptyList()}}
+    var specialty by remember(profile,parent){mutableStateOf<NexusDomainSpecialistSelection.Choice?>(null)}
+    var specialtyMenu by remember(profile){mutableStateOf(false)}
+    if(domainChoices.isNotEmpty()){
+        Box{
+            TextButton(onClick={specialtyMenu=true},enabled=!busy){Text(specialty?.title?:"Choose a specialist family (optional)")}
+            DropdownMenu(expanded=specialtyMenu,onDismissRequest={specialtyMenu=false},modifier=Modifier.heightIn(max=300.dp)){
+                DropdownMenuItem(text={Text("Custom feature branch")},onClick={specialty=null;specialtyMenu=false})
+                for(item in domainChoices)DropdownMenuItem(text={Text(item.title)},onClick={
+                    specialty=item;specialtyMenu=false
+                    if(item.channels>0){width=item.channels.coerceAtLeast(64L).toString();depth="4";heads="0"}
+                })
+            }
+        }
+    }
+    val member=specialty
+    if(member!=null){
+        if(member.build!=null){
+            OutlinedTextField(width,{width=it},label={Text("Specialist width")},singleLine=true,enabled=!busy)
+            OutlinedTextField(depth,{depth=it},label={Text("Specialist depth")},singleLine=true,enabled=!busy)
+            if(member.attention)OutlinedTextField(heads,{heads=it},label={Text("Attention heads · 0 disables attention")},singleLine=true,enabled=!busy)
+        }
+        Text("The previous learned edition remains unchanged. This branch is taught in its actual production graph during the next approved training run.")
+        Button(enabled=!busy,onClick={scope.launch{
+            busy=true;message=""
+            try{
+                withContext(Dispatchers.IO){
+                    NexusDomainSpecialistSelection.select(c,profile,checkNotNull(parent),member,
+                        if(member.build!=null)width.toInt() else 0,if(member.build!=null)depth.toInt() else 0,
+                        if(member.attention)heads.toInt() else 0)
+                }
+                selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.expansion(c,profile)}
+                message="The specialist has been selected for the next approved learning run."
+            }catch(cancel:CancellationException){throw cancel}
+            catch(problem:Exception){message=problem.message?:"The specialist could not be admitted"}
+            finally{busy=false}
+        }}){Text("Use specialist for next learning run")}
+        if(selected!=null)TextButton(enabled=!busy,onClick={scope.launch{
+            try{withContext(Dispatchers.IO){NexusIntegratedExecutables.selectExpansion(c,profile,null)};selected=null}
+            catch(cancel:CancellationException){throw cancel}
+            catch(problem:Exception){message=problem.message?:"Selection cannot change during learning"}
+        }}){Text("Clear selected extension")}
+        if(message.isNotEmpty())Text(message)
+        return
+    }
     Box{
         TextButton(onClick={menu=true},enabled=!busy){Text(edge?.label?:"No eligible learned feature edge")}
         DropdownMenu(expanded=menu,onDismissRequest={menu=false},modifier=Modifier.heightIn(max=300.dp)){

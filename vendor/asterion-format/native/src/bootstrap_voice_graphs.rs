@@ -483,4 +483,40 @@ mod exact_nexus_voice_topology_tests{
         assert_eq!(heads["performance-context"]["inputs"]["phone_mask"]["shape"],json!([1,1,1,32]));
         Ok(())
     }
+    #[test]
+    #[ignore="requires the Nexus application checkout and exact authored Voice asset"]
+    fn actual_deep_voice_specialists_reach_the_production_heads()->Result<()>{
+        use std::{path::Path,sync::atomic::AtomicBool};
+        let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app/src/main/assets/asterion/voice-graphs-studio48k-v3.json");
+        let graph:Value=serde_json::from_slice(&std::fs::read(path)?)?;
+        let a=&graph["architecture"];
+        let plans=[
+            ("linguistic",vec!["performance","waveform-flow"],vec!["performance","singing-performance"],false,8_920_832u64),
+            ("frontend",vec!["phonology"],vec!["phonology"],true,8_134_016u64),
+            ("voice_score",vec!["singing-score"],vec!["singing-score"],true,8_396_288u64),
+        ];
+        for (root,roles,expected,causal,count) in plans{
+            let key=format!("parameter/{root}.norm.weight");
+            let targets=roles.iter().map(|role|{
+                let n=a["programs"][*role]["nodes"].as_array().unwrap().iter().find(|n|n["op"]=="rms_norm"&&n["inputs"][1]==key).unwrap();
+                json!({"graph":role,"edge":n["id"]})
+            }).collect::<Vec<_>>();
+            let mut spec=targets[0].clone();
+            for (field,v) in [("id",json!("voice-specialist")),("width",json!(1024)),("depth",json!(8)),
+                ("attentionHeads",json!(8)),("causal",json!(causal)),("deepResidual",json!(true)),
+                ("optionalSpecialist",json!(true)),("mirrors",json!(&targets[1..]))]{spec[field]=v;}
+            let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:512<<20,..Default::default()},&stop);
+            let plan=json!({"schema":"asterion.native-component-expansion-plan/1","components":[spec]});
+            let expanded=crate::native_session::initial_acquisition::construct_architecture(&json!({"architecture":a}),&plan,&mut b)?;
+            let next=&expanded["architecture"];
+            assert_eq!(next["source"]["nativeEvolution"]["newLearnedParameters"],count);
+            for (name,row) in a["parameters"].as_object().unwrap(){assert_eq!(&next["parameters"][name],row)}
+            let h=recover(next,&mut b)?;assert_eq!(h.len(),15);
+            let added=next["source"]["nativeEvolution"]["newParameters"].as_array().unwrap();
+            for name in expected{assert!(added.iter().all(|v|h[name]["parameters"].get(v.as_str().unwrap()).is_some()));}
+            assert_eq!(next["parameters"]["parameter/evolution.voice-specialist.deep.project.weight"]["initializer"]["value"],0.0);
+        }
+        Ok(())
+    }
+
 }

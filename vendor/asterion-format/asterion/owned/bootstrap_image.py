@@ -213,7 +213,7 @@ def _product(spec, profile, expected):
     return source, heads, s
 
 
-def _template(spec, resource_profile, expected):
+def _template(spec, resource_profile, expected, *, maximum_template_bytes=1<<20):
     """Pure reusable topology; no learned parameters, sample bytes or permissions."""
     source, heads, shapes = _product(spec, resource_profile, expected)
     components, stages, graphs = [], [], {}
@@ -413,16 +413,16 @@ def _template(spec, resource_profile, expected):
     arch = GraphArchitecture(expected, graphs, table, {k: boundary(expected, k, g) for k, g in graphs.items()},
                              lineage, _limits(resource_profile, expected))
     result = dict(architecture=arch.record(), stages=stages)
-    _require(len(canonical(result)) < 1 << 20, 'The image topology cannot fit its signed request')
+    _require(type(maximum_template_bytes) is int and maximum_template_bytes>0 and len(canonical(result)) < maximum_template_bytes, 'The image topology cannot fit its signed source artifact')
     return result
 
 
-def image_template(spec, resource_profile):
-    return _template(spec, resource_profile, 'E01')
+def image_template(spec, resource_profile, *, maximum_template_bytes=1<<20):
+    return _template(spec, resource_profile, 'E01',maximum_template_bytes=maximum_template_bytes)
 
 
-def radiometric_template(spec, resource_profile):
-    return _template(spec, resource_profile, 'E02')
+def radiometric_template(spec, resource_profile, *, maximum_template_bytes=1<<20):
+    return _template(spec, resource_profile, 'E02',maximum_template_bytes=maximum_template_bytes)
 
 
 def _proposal(expected, spec, resource_profile, owned_assets, *, approval_binding, steps, seed,

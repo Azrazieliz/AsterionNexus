@@ -134,15 +134,7 @@ internal object NexusLearningExperiment {
         }
         val granted=campaign?:local?:settings(profile)
         for(key in settingsKeys)if(granted.has(key))auth.put(key,granted.get(key))
-        if(campaign==null&&!auth.has(WORK)&&profile=="E09"&&
-            request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-                .optJSONObject("creatorProfile")?.optString("id") in NexusCreatorIntake.Graph.entries.filter{it.semanticCapacity}.map{it.id}){
-            // A larger real graph must not inherit the 16-billion-unit
-            // default from the four-wide exercise. Use only the ceiling
-            // already derived from this job's authorized storage grant.
-            // The user/campaign's explicit narrower work choice wins.
-            auth.put(WORK,workLimit(NexusCreatorSpans.scopeMaximum(auth)))
-        }
+        ensureTextCapacityWork(request,existing!=null||campaign!=null)
         if(campaign==null&&!auth.has(NexusMatrixDeviceCheck.FIELD))
             auth.put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
         NexusMatrixDeviceCheck.bindPlan(request,null)
@@ -154,6 +146,22 @@ internal object NexusLearningExperiment {
             arm(profile,false)
         }
     }
+    /** A larger admitted text graph must not inherit the 16-billion-unit
+     * tiny-exercise default. Keep the existing storage-derived ceiling and
+     * never replace an explicit, frozen campaign or signed work grant.
+     * E07 also calls this after its exact retained graph adaptation. */
+    internal fun ensureTextCapacityWork(request:JSONObject,frozen:Boolean){
+        val auth=request.getJSONObject("authority")
+        if(frozen||auth.has(WORK))return
+        val largeCreator=request.getString("profile")=="E09"&&request.getJSONObject("proposal").getJSONObject("architecture")
+            .getJSONObject("source").optJSONObject("creatorProfile")?.optString("id") in
+                NexusCreatorIntake.Graph.entries.filter{it.semanticCapacity}.map{it.id}
+        if(largeCreator||NexusTextSpecialistSchedule.needsStorageWork(request)){
+            auth.put(WORK,workLimit(NexusCreatorSpans.approvedMaximum(request)))
+            validate(auth)
+        }
+    }
+
     fun validate(auth:JSONObject){
         NexusMatrixDeviceCheck.mode(auth)
         NexusTrainingAcceleration.validate(auth)

@@ -721,7 +721,7 @@ impl NativeSession{
         if super::artwork_inheritance_pending(state)||self.seed_initialization_pending(state){return Ok((json!({}),None));}
         match state["phase"].as_str(){
             Some("proposal")=>{for row in state["request"]["evidence"].as_array().ok_or("E_TYPE: actual architecture source selections")?{selected.insert((operative::field(row,"corpus")?.to_owned(),row["ordinal"].as_u64().ok_or("E_TYPE: original source ordinal")?));}},
-            Some("acquisition")=>{let(_,enrollment)=self.corpus_enrollment(&profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;let proposal=&state["proposal"]["result"]["architectureProposal"];let checked=self.admit_corpus_proposal(configuration,&profile,&enrollment,proposal,b)?;
+            Some("acquisition")=>{let(_,enrollment)=self.corpus_enrollment(&profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;let checked=self.admit_effective_corpus_proposal(configuration,&profile,&enrollment,state,b)?;
                 let(counts,corpora)=curriculum_bank_counts(&checked.recipe,|corpus,b|{
                     let actual=self.corpus_info(configuration,corpus,b,cancel)?;
                     actual["count"].as_u64().ok_or_else(||"E_TYPE: acquired curriculum corpus extent".into())

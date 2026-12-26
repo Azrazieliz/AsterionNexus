@@ -72,10 +72,13 @@ internal object NexusGenesisWriting {
         val schedule=recipe.getJSONArray("stages")
         val components=source.getJSONArray("acquisitionComponents")
         require(schedule.length()==roles.size&&components.length()==roles.size)
+        val sparse=NexusTextSpecialistSchedule.derive(request,roles,STEPS)
+        val exactWeights=NexusTextSpecialistSchedule.weights(request)
+        require(exactWeights==List(roles.size){1}||sparse!=null&&exactWeights==sparse.weights)
         for((i,role)in roles.withIndex()){
             val stage=schedule.getJSONObject(i)
             require(stage.get("corpus")==role&&stage.get("entry")==role&&components.getJSONObject(i).get("component")==role)
-            p.integer(stage,"weight",1,1)
+            p.integer(stage,"weight",exactWeights[i].toLong(),exactWeights[i].toLong())
         }
         val rows=request.getJSONArray("samples")
         val records=rows.length()/roles.size
@@ -123,7 +126,11 @@ internal object NexusGenesisWriting {
     }
     fun checkpoint(q:JSONObject,row:JSONObject,step:Int,requestSha:String,signer:String,prior:String?,
                    matrices:NexusMatrixDeviceCheck.Ledger=NexusMatrixDeviceCheck.Ledger()){
-        val counts=cursors(step)
+        require(step in SLICE..STEPS&&step%SLICE==0)
+        val schedule=q.getJSONObject("proposal").optJSONObject("acquisition")?.let{
+            NexusTextSpecialistSchedule.cursor(NexusTextSpecialistSchedule.weights(q),step)
+        }
+        val counts=schedule?.counts?:cursors(step)
         require(row.get("schema")=="asterion.initial-native-progress/2"&&row.get("storage")=="native-spans"&&
             row.get("phase")=="private-component-acquisition"&&row.get("profile")=="E07"&&row.get("job")==q.get("job")&&
             row.getLong("maximumStorageBytes")==NexusCreatorSpans.maximum(q)&&row.get("acquisitionPerformed")==true&&
@@ -139,7 +146,7 @@ internal object NexusGenesisWriting {
         p.integer(checkpoint,"step",step.toLong(),step.toLong())
         require(checkpoint.get("sourceRevision")==requestSha&&keys(cursors)==stages.toSet())
         for(i in stages.indices)p.integer(cursors,stages[i],counts[i].toLong(),counts[i].toLong())
-        val index=(step-1)%roles.size
+        val index=schedule?.index?:(step-1)%roles.size
         val samples=q.getJSONArray("samples")
         val stageRows=(0 until samples.length()).map{samples.getJSONObject(it)}.filter{it.get("stage")==stages[index]}
         require(stageRows.isNotEmpty())
@@ -153,5 +160,8 @@ internal object NexusGenesisWriting {
         require(names.isNotEmpty()&&keys(checkpoint.getJSONObject("parameters"))==names&&keys(tensor)==names&&
             names.all{p.sha.matches(tensor.getString(it))}&&moved.all{it in names}&&
             row.getJSONArray("changedParameters").texts().all{it in names}&&row.get("gradientMovement")==moved.isNotEmpty())
+        NexusTextSpecialistSchedule.derive(q,roles,STEPS)?.let{
+            NexusTextSpecialistSchedule.verifyReadback(it,row,index,step==STEPS)
+        }
     }
 }

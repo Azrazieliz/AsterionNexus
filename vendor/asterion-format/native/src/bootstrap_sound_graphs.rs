@@ -506,4 +506,41 @@ mod corpus_tests {
         assert_eq!(admitted.graphs["audio-continuation"]["inputs"]["media"]["shape"],json!([1,2,16384]));
         Ok(())
     }
+    #[test]
+    fn actual_deep_musical_specialists_reach_the_production_heads()->Result<()>{
+        let mut bytes=Vec::new();
+        flate2::read::GzDecoder::new(include_bytes!("sound_training_seed.json.gz").as_slice()).read_to_end(&mut bytes)?;
+        let seed:Value=serde_json::from_slice(&bytes)?;
+        let program=&seed["programs"].as_array().unwrap().iter().find(|r|r["operation"]==seed["architecture"]).unwrap()["program"];
+        let bindings=program["body"]["bindings"].as_array().unwrap();
+        let constant=|name:&str|bindings.iter().find(|r|r["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+        let mut a=constant("architecture");a["source"]=constant("source");
+        let plans=[
+            ("long_form",vec!["long-form-sound"],vec!["long-form"],8_920_832u64),
+            ("structure",vec!["sound-structure","audio-flow","audio-continuation","native-conditioning"],vec!["structure","score-context"],8_396_288u64),
+        ];
+        for (root,roles,expected,count) in plans{
+            let key=format!("parameter/{root}.norm.weight");
+            let targets=roles.iter().map(|role|{
+                let n=a["programs"][*role]["nodes"].as_array().unwrap().iter().find(|n|n["op"]=="rms_norm"&&n["inputs"][1]==key).unwrap();
+                json!({"graph":role,"edge":n["id"]})
+            }).collect::<Vec<_>>();
+            let mut spec=targets[0].clone();
+            for (field,v) in [("id",json!("audio-specialist")),("width",json!(1024)),("depth",json!(8)),
+                ("attentionHeads",json!(8)),("causal",json!(true)),("deepResidual",json!(true)),
+                ("optionalSpecialist",json!(true)),("mirrors",json!(&targets[1..]))]{spec[field]=v;}
+            let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:512<<20,..Default::default()},&stop);
+            let plan=json!({"schema":"asterion.native-component-expansion-plan/1","components":[spec]});
+            let expanded=crate::native_session::initial_acquisition::construct_architecture(&json!({"architecture":a}),&plan,&mut b)?;
+            let next=&expanded["architecture"];
+            assert_eq!(next["source"]["nativeEvolution"]["newLearnedParameters"],count);
+            for (name,row) in a["parameters"].as_object().unwrap(){assert_eq!(&next["parameters"][name],row)}
+            let h=recover(next,&mut b)?;assert_eq!(h.len(),9);
+            let added=next["source"]["nativeEvolution"]["newParameters"].as_array().unwrap();
+            for name in expected{assert!(added.iter().all(|v|h[name]["parameters"].get(v.as_str().unwrap()).is_some()));}
+            assert_eq!(next["parameters"]["parameter/evolution.audio-specialist.deep.project.weight"]["initializer"]["value"],0.0);
+        }
+        Ok(())
+    }
+
 }

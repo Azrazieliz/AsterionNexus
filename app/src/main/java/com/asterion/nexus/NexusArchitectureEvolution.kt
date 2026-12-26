@@ -147,6 +147,34 @@ internal object NexusArchitectureEvolution {
         NexusIntegratedExecutables.selectExpansion(c,profile,selected)
     }
 
+    /** Explicit advanced E07/E09 specialist selection. Native constructs
+     * and independently verifies the exact successor before the next
+     * separately authorized evidence run. No learning is started here. */
+    fun selectTextSpecialist(c:Context,profile:String,origin:NexusCreatorTraining.ArchitectureSource,specialist:String){
+        require(profile in setOf("E07","E09"))
+        NexusNativeHost.initialize(c)
+        val memory=NexusNativeHost.observedProcessMemory()
+        val available=(memory.getLong("maximumBytes")-memory.getLong("liveBytes"))/2
+        val storage=NexusPhoneBudget.spendable(c.noBackupFilesDir)
+        // Preserve an explicit work choice from the retained plan. Otherwise
+        // size this unsigned proposal using the same actual storage-derived
+        // envelope as fresh acquisition; the next signed run admits its own.
+        val availableWork=minOf(NexusCreatorSpans.STORAGE_LIMIT,16_000_000_000L+64L*storage.coerceAtMost(NexusCreatorSpans.STORAGE_LIMIT))
+        val work=origin.request.getJSONObject("authority").optLong("maximumSliceWork",availableWork)
+        val grant=NexusCapacityGrowthPlanner.Grant(storage,available,work)
+        val proposal=checkNotNull(NexusTextSpecialistGrowth.propose(origin.request,profile,specialist,UUID.randomUUID().toString(),grant)){
+            "This specialist has no matching acquired semantic anchor or available learning workspace."
+        }
+        val expanded=JSONObject(InitialAcquisition.expandArchitecture(NexusSymbolicRequest.value(origin.request.getJSONObject("proposal")),
+            NexusSymbolicRequest.value(proposal.plan)).toString(Charsets.UTF_8))
+        NexusTextSpecialistGrowth.verify(origin.request,expanded,proposal)
+        val selected=JSONObject().put("plan",proposal.plan).put("parentRequest",origin.requestSha256)
+            .put("baselineSha256",origin.baselineSha256).put("parametersAdded",proposal.capacity.newParameters)
+            .put("description","Deep "+specialist.replace('-',' ')+" specialist · "+proposal.capacity.depth+" layers")
+            .put("capacityProposal",proposal.capacity.receipt())
+        NexusIntegratedExecutables.selectExpansion(c,profile,selected)
+    }
+
     fun adapt(c:Context,profile:String,reviewed:JSONObject,signed:JSONObject?,parent:JSONObject?,signal:CancellationSignal,
               localGrowth:JSONObject?=null){
         signal.throwIfCanceled()
@@ -210,6 +238,11 @@ internal object NexusArchitectureEvolution {
             // signed tensors and optimizer history unchanged during growth.
             if(rows.all{it.optBoolean("adapter")})authority.put("adapterFocus","adapter-only/1")
             else if(rows.all{!it.has("representation")})authority.put("adapterFocus","new-components-only/1")
+        }
+        when(profile){
+            "E07"->NexusTextSpecialistSchedule.apply(reviewed,NexusTextSpecialistSchedule.writingRoles,NexusGenesisWriting.STEPS,signed)
+            "E09"->NexusTextSpecialistSchedule.apply(reviewed,NexusTextSpecialistSchedule.creatorRoles,
+                checkNotNull(NexusFullAcquisition.route("E09")).steps,signed)
         }
         if(signed==null)NexusLearningDiagnosis.requirePrepared(c,profile,reviewed,prior)
     }

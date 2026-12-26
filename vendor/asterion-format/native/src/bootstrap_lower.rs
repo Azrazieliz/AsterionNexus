@@ -1295,11 +1295,26 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     }
     let namespace=operative::field(q,"namespace")?;
     let owner:NamespaceId=namespace.parse()?;
-    let limit=4u64<<20;let source_memory=b.limits.memory_bytes;
-    if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: image source definition workspace".into());}
+    let tier=match q.get("imageSeedTier"){
+        None=>"historic",Some(value)=>value.as_str().ok_or("E_TYPE: actual image source tier")?
+    };
+    let encoded:&[u8]=match tier{
+        "historic"=>include_bytes!("image_training_seeds.json.gz").as_slice(),
+        "wide"=>include_bytes!("image_training_wide_seeds.json.gz").as_slice(),
+        "deep"=>include_bytes!("image_training_deep_seeds.json.gz").as_slice(),
+        _=>return Err("E_SCOPE: image seed tier is not an owned source definition".into())
+    };
+    let source_memory=b.limits.memory_bytes;
+    // Keep the historic source byte boundary. Higher source-only artifact
+    // construction derives its live metadata grant from actual host memory
+    // and the exact temporary candidate/storage budget, not the old inline
+    // one-MiB proposal boundary.
+    let limit=if tier=="historic"{4u64<<20}else{
+        (source_memory/16).min(q["maximumCandidateBytes"].as_u64().ok_or("E_PERMISSION: actual fresh image source storage grant")?)
+    };
+    if limit==0||source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: image source definition workspace".into());}
     let mut raw=Vec::new();
-    flate2::read::GzDecoder::new(include_bytes!("image_training_seeds.json.gz").as_slice())
-        .take(limit+1).read_to_end(&mut raw)?;
+    flate2::read::GzDecoder::new(encoded).take(limit+1).read_to_end(&mut raw)?;
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled image source definition".into());}
     let mut definitions=super::parse(&raw,b)?;
     let mut definition=definitions[profile].take();
@@ -1308,6 +1323,9 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     let selected_bytes=value_bytes(&definition,source_memory,0)?;drop(definitions);drop(raw);
     b.limits.memory_bytes=source_memory.checked_sub(selected_bytes).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: selected image source workspace")?;
     if definition["profile"]!=profile{return Err("E_INTEGRITY: bundled image source profile".into());}
+    if tier!="historic"{
+        crate::owned_artwork_corpus::growth::validate_fresh_seed(&definition,tier,q["maximumCandidateBytes"].as_u64().unwrap_or(0),source_memory,b.limits.work,b)?;
+    }
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
     let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
@@ -1330,7 +1348,8 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     let construction=nonempty(&definition,"construction")?;
     let prep=nonempty(&definition,"preparation")?;
     let metadata=nonempty(&definition,"metadata")?;
-    let marker=json!({"schema":"asterion.standalone-image-training-source/1","profile":profile});
+    let mut marker=json!({"schema":"asterion.standalone-image-training-source/1","profile":profile});
+    if tier!="historic"{marker["tier"]=json!(tier);marker["sourceCapacity"]=definition["capacity"].clone();}
     let production=em.object("image-training","owned:production-interface",
         json!({"title":"Image training","status":"untrained-source","actions":{"train":{"operation":"asterion.acquire.architecture","mode":"deterministic"}},
             "actionLabels":{"train":"Train"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":true}),b)?;
@@ -1363,6 +1382,7 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     }
     let mut result=q.clone();
     result.as_object_mut().ok_or("E_TYPE: source seed request")?.remove("standaloneImageTrainingSeed");
+    result.as_object_mut().ok_or("E_TYPE: source seed request")?.remove("imageSeedTier");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneImageSeed":marker});
     // Replace dead source/emitter reservations by the actual retained plan.

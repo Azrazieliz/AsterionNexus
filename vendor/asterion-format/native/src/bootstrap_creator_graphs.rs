@@ -40,8 +40,10 @@ fn common_decoder(graph:&Value,b:&mut Budget<'_>)->Result<Value>{
                 else if !name.starts_with("parameter/"){bases.insert(aliases.get(*name).ok_or("E_MODEL: unknown Creator specialist base")?.clone());}
                 else{return Err("E_MODEL: distinct Creator specialist depends on an old private weight".into());}
             }
-            if node["op"]=="add"&&inputs.len()==2&&derived.len()==1&&
-                (node["attrs"]==json!({})||node["attrs"]==json!({"optionalSpecialist":true})){
+            let optional=node["attrs"].as_object().is_some_and(|attrs|attrs.len()==1&&attrs.get("optionalSpecialist")
+                .and_then(Value::as_str).is_some_and(|id|!id.is_empty()&&id.len()<=128&&
+                    id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-'))));
+            if node["op"]=="add"&&inputs.len()==2&&derived.len()==1&&(node["attrs"]==json!({})||optional){
                 let base=inputs.iter().find(|name|!branch.contains_key(**name)).ok_or("E_MODEL: Creator residual base")?;
                 let anchor=aliases.get(*base).ok_or("E_MODEL: Creator residual anchor")?;
                 if !base.starts_with("parameter/")&&bases==BTreeSet::from([anchor.clone()])&&
@@ -338,6 +340,8 @@ mod shared_decoder_specialists{
             json!({"id":"value/00000002","op":"add","inputs":["value/00000000","value/00000001"],"shape":[1,4,8],"attrs":{}})
         ]);
         expanded["outputs"]["logits"]=json!("value/00000002");
+        assert_eq!(common_decoder(&expanded,&mut b).unwrap(),common_decoder(&base,&mut b).unwrap());
+        expanded["nodes"][2]["attrs"]=json!({"optionalSpecialist":"creator-local"});
         assert_eq!(common_decoder(&expanded,&mut b).unwrap(),common_decoder(&base,&mut b).unwrap());
         expanded["nodes"][2]["attrs"]=json!({"scalar":2});
         assert!(common_decoder(&expanded,&mut b).is_err());

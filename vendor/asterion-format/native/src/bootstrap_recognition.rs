@@ -10,6 +10,8 @@ use super::*;
 mod evidence;
 #[path = "bootstrap_recognition_graphs.rs"]
 mod graphs;
+#[path = "bootstrap_recognition_routing.rs"]
+mod routing;
 
 pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
     if request["profile"] != "E08"
@@ -40,15 +42,22 @@ fn heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>) ->
         return Err("E_MODEL: bounded E08 resource identifier".into());
     }
     let mut refs = json!({});
+    let mut declarations=json!({});
     for (key, g) in graphs::recover(arch, b)? {
         let name = format!("owned/{label}/{key}");
         let graph = em.fill(arch, g)?;
         let ports = |k: &str| -> Result<Vec<&str>> {
             Ok(object(&graph, k)?.keys().map(String::as_str).collect())
         };
-        let boundary = contract("e08", &name, &ports("inputs")?, &ports("outputs")?);
+        let mut boundary = contract("e08", &name, &ports("inputs")?, &ports("outputs")?);
+        let declared=routing::declarations(&graph)?;
+        if !declared.is_empty(){
+            routing::routed_boundary(&mut boundary,&ports("inputs")?);
+            declarations[key]=json!(declared);
+        }
         refs[key] = json!(em.mechanism(&name, graph, "tensor.program", boundary, true, b)?);
     }
+    refs["specialistDeclarations"]=declarations;
     if em.primary.len() != 5 {
         return Err("E_MODEL: E08 all acquired heads required".into());
     }
@@ -241,6 +250,10 @@ fn production(
     fields["measurements"]=json!({"op":"record","fields":{"relational":variable("relational")}});
     fields["calibrations"]=json!({"op":"const","value":{"mask_calibration":null}});
     fields["relationalConditioning"]=json!({"op":"const","value":"unavailable-until-compatible-acquired-feature-contract"});
+    let routed=routing::route(&mut program,&refs,b)?;
+    if routed{
+        boundary["inputs"]["activeSpecialists"]=contract("e08",op,&["activeSpecialists"],&[])["inputs"]["activeSpecialists"].clone();
+    }
     let id = em.mechanism(op, program, "native.program", boundary, true, b)?;
     em.records["mechanisms"][&id]["payload"]["mode"] = json!("creative");
     let roots = em.exports[op]["closureRoots"]
@@ -270,8 +283,12 @@ fn production(
         production_fields["supervision"]=json!(supervision::OBSERVED_2D);
         production_fields["unobservedFields"]=json!(supervision::UNOBSERVED);
     }
+    if routed {
+        production_fields["specialistRouting"]=json!({"state":"explicit-route-unqualified","declaredByHead":refs["specialistDeclarations"],
+            "default":"all-acquired","identityAuthority":false});
+    }
     let production=em.object("production","owned:production-interface",production_fields,b)?;
-    em.object("catalog","owned:request-catalog",json!({
+    let mut catalog=json!({
         "namespace":namespace,"records":{"objects":[{"id":production,"label":"Identification"}],
             "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
         "max_query_depth":1,"max_patch_changes":1,"query_pointers":["","/payload"],
@@ -281,7 +298,13 @@ fn production(
                 "instruction":{"type":"string","minLength":1,"maxLength":c},
                 "condition":{"type":"string","maxLength":c/2},
                 "prior":{"type":"string","maxLength":c/2}},
-                "required":["instruction"],"additionalProperties":false},"referents":[production]}}}),b)
+                "required":["instruction"],"additionalProperties":false},"referents":[production]}}});
+    if routed {
+        let ids=refs["specialistDeclarations"].as_object().ok_or("E_MODEL: actual E08 specialist declarations")?.values()
+            .filter_map(Value::as_array).flatten().filter_map(Value::as_str).collect::<BTreeSet<_>>();
+        catalog["creative_operations"][op]["input_schema"]["properties"]["activeSpecialists"]=json!({"type":"array","items":{"enum":ids}});
+    }
+    em.object("catalog","owned:request-catalog",catalog,b)
 }
 
 pub(super) fn compile(

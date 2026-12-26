@@ -11,6 +11,14 @@ use super::learning_cycle::Work;
 #[path="native_corpus_consumption.rs"]mod consumption;
 #[path="native_acquisition_schedule.rs"]mod scheduling;
 
+/// The original file-owned provider result stays intact. A separately
+/// verified host growth/retention proposal, when present, is the operative
+/// graph. It remains in the same authenticated private CURRENT state.
+pub(super) fn effective_proposal(state:&Value)->&Value{
+    state.get("operativeArchitectureProposal").filter(|v|v.is_object())
+        .unwrap_or(&state["proposal"]["result"]["architectureProposal"])
+}
+
 // A pause is a private journal decision, not a phase or an altered curriculum.
 fn acquisition_status(state:&Value)->Result<&'static str>{
     match (operative::field(state,"phase")?,state.get("paused")){
@@ -31,6 +39,12 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "canonicalWrite":false,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
     if let Some(lineage)=state.get("incrementalLineage"){result["incrementalLineage"]=lineage.clone();}
     if let Some(seed)=state.get("seedInitialization"){result["seedInitialization"]=seed.clone();}
+    if let Some(retention)=state.get("topologyRetention"){result["topologyRetention"]=retention.clone();}
+    if let Some(reason)=state.get("specialistCapacityDeferred"){result["specialistCapacityDeferred"]=reason.clone();}
+    if let Some(growth)=state.get("specialistGrowthLineage"){
+        result["specialistCapacityGrowth"]=json!({"actualDeclaredParameters":growth["actualDeclaredParameters"],"previousDeclaredParameters":growth["previousDeclaredParameters"],
+            "target":growth["target"],"branchMasterAndMomentBytes":growth["branchMasterAndMomentBytes"],"branchOperationEstimate":growth["branchOperationEstimate"],"qualityVerified":false});
+    }
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
 
@@ -55,7 +69,7 @@ fn check_parent_identity(previous:&Value,current:&Value,reference:&Value)->Resul
         previous["phase"]!="complete"||previous["request"]["derivative"]!=current["request"]["derivative"]||previous["request"]["namespace"]!=current["request"]["namespace"]||
         previous["request"]["identity"]!=current["request"]["identity"]||previous["request"]["architectureOperation"]!=current["request"]["architectureOperation"]||
         previous["request"]["acquisitionOperation"]!=current["request"]["acquisitionOperation"]||
-        previous["acquisition"]["result"]["complete"]!=true||previous["acquisitionCheckpoint"]["step"]!=previous["proposal"]["result"]["architectureProposal"]["acquisition"]["steps"]||
+        previous["acquisition"]["result"]["complete"]!=true||previous["acquisitionCheckpoint"]["step"]!=effective_proposal(previous)["acquisition"]["steps"]||
         previous["acquisitionCheckpoint"]["step"].as_u64().is_none_or(|n|n==0){return Err("E_EVIDENCE: exact completely acquired Artwork predecessor is unavailable".into());}
     Ok(())
 }
@@ -93,6 +107,47 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
         if old["acquisition"].get(key)!=new["acquisition"].get(key){return Err("E_MODEL: Artwork successor altered its previous operative optimizer or graph objectives".into());}
     }
     Ok(())
+}
+
+/// A higher fresh provider tier must never silently discard the actual
+/// retained architecture. Rebind the same old operational stages to the
+/// newly signed evidence schedule; any tensor/profile migration is separate.
+fn rebind_retained_proposal(old:&Value,fresh:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut next=old.clone();
+    let a=&old["architecture"]["source"];let z=&fresh["architecture"]["source"];
+    if old["architecture"]["profile"]!=fresh["architecture"]["profile"]||
+        ["namespace","revision","operation","author","purpose"].iter().any(|key|a[*key]!=z[*key]){
+        return Err("E_INTEGRITY: retained executable source authority differs".into());
+    }
+    for key in ["evidence","objective","seed"]{if let Some(value)=z.get(key){next["architecture"]["source"][key]=value.clone();}}
+    let old_stages=next["acquisition"]["stages"].as_array_mut().ok_or("E_MODEL: retained teaching stages")?;
+    let new_stages=fresh["acquisition"]["stages"].as_array().ok_or("E_MODEL: new admitted teaching schedule")?;
+    if old_stages.len()!=new_stages.len(){return Err("E_MODEL: retained and new teaching roles differ".into());}
+    for stage in old_stages{
+        b.branch()?;let matches=new_stages.iter().filter(|row|row["entry"]==stage["entry"]&&row["corpus"]==stage["corpus"]).collect::<Vec<_>>();
+        let row=matches.first().filter(|_|matches.len()==1).ok_or("E_MODEL: retained exact teaching role/source binding")?;
+        stage["weight"]=row["weight"].clone();
+    }
+    for key in ["steps","checkpoint_every","seed","maximum_sample_bytes"]{
+        next["acquisition"][key]=fresh["acquisition"][key].clone();
+    }
+    if matches!(old["architecture"]["profile"].as_str(),Some("E01"|"E02")){
+        if let Some(weights)=fresh["architecture"]["source"]["imageProfile"]["corpusFlowProjection"].get("stageWeights"){
+            if next["architecture"]["source"]["imageProfile"]["corpusFlowProjection"].is_object(){
+                next["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["stageWeights"]=weights.clone();
+            }
+        }
+    }
+    check_incremental_topology(old,&next)?;Ok(next)
+}
+fn next_capacity_target(current:u64)->Result<u64>{
+    [600_000_000u64,1_500_000_000,3_000_000_000,5_000_000_000,8_000_000_000,12_000_000_000,20_000_000_000,35_000_000_000,50_000_000_000]
+        .into_iter().find(|n|*n>current).map(Ok).unwrap_or_else(||current.checked_mul(2).ok_or("E_LIMIT: next progressive capacity extent".into()))
+}
+fn declared_parameters(proposal:&Value)->Result<u64>{
+    proposal["architecture"]["parameters"].as_object().ok_or("E_MODEL: actual capacity catalog")?.values().try_fold(0u64,|sum,row|
+        sum.checked_add(crate::owned_inference::extent(&crate::owned_inference::integers(&row["shape"])?)? as u64)
+            .ok_or("E_LIMIT: actual architecture capacity".into()))
 }
 
 /// A role-scale-rotation/1 signed corpus deliberately teaches the image
@@ -157,7 +212,7 @@ fn nexus_index_plan<'a>(configuration:&Value,state:&'a Value,now:u64,b:&mut Budg
     };
     let phase=operative::field(state,"phase")?;
     if phase=="acquisition"{
-        let proposal=&state["proposal"]["result"]["architectureProposal"];
+        let proposal=effective_proposal(state);
         let limit=configuration["graphAcquisition"]["maximumStages"].as_u64().ok_or("E_PERMISSION: exact curriculum stage grant")?;
         let stages=proposal["acquisition"]["stages"].as_array().filter(|rows|!rows.is_empty()&&rows.len()as u64<=limit)
             .ok_or("E_MODEL: bounded phase corpus roster of the actual native architecture proposal")?;
@@ -1629,6 +1684,115 @@ impl NativeSession{
         })
     }
 
+    /// Choose a directly viable actual specialist on the fresh or inherited
+    /// model. The target ladder is an engineering direction, never a claim
+    /// of acquired parameters. A real resource refusal retains the existing
+    /// graph; no user source or acquired tensor is discarded.
+    fn capacity_choice(&self,work:&Work,configuration:&Value,profile:&Value,state:&Value,provider:&Value,b:&mut Budget<'_>)
+        ->Result<(Option<Value>,Option<Value>,Option<Value>,Option<String>)>{
+        let image=matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"));
+        let mut base=provider.clone();let mut retention=None;let mut earlier_fresh=BTreeSet::new();
+        if state["request"].get("incrementalParent").is_some(){
+            let(_,prior)=self.artwork_parent(configuration,state,b)?;
+            let previous=effective_proposal(&prior);
+            if check_incremental_topology(previous,&base).is_err(){
+                let packed=if image{crate::owned_artwork_corpus::exact_packed_successor(previous,&base,b).ok()}else{None};
+                if let Some(fresh)=packed{earlier_fresh=fresh;}
+                else{
+                    base=rebind_retained_proposal(previous,provider,b)?;
+                    retention=Some(json!({"schema":"asterion.retained-executable-topology/1",
+                        "reason":"fresh provider tier differs; exact previous topology retained for this incremental course",
+                        "previousParameters":declared_parameters(previous)?,"candidateParameters":declared_parameters(provider)?}));
+                }
+            }
+        }
+        let override_base=base!=*provider;
+        let retained=||if override_base{Some(base.clone())}else{None};
+        let Some(growth)=state["request"].get("specialistCapacityGrowth") else{return Ok((retained(),retention,None,None));};
+        if !image{return Err("E_PERMISSION: direct Artwork specialty growth profile".into());}
+        let current=declared_parameters(&base)?;let target=next_capacity_target(current)?;
+        let anchor=crate::owned_artwork_corpus::growth::anchors(&base,b)?;
+        let shape=crate::owned_inference::integers(&anchor["shape"])?;
+        let [batch,tokens,channels]:[usize;3]=shape.try_into().map_err(|_|"E_SHAPE: actual latent specialist grid")?;
+        let positions=(batch as u64).checked_mul(tokens as u64).ok_or("E_LIMIT: actual latent positions")?;
+        let channels=channels as u64;
+        let occupied=work.storage_footprint(b)?.bytes;
+        let base_reserve=if state["request"].get("incrementalParent").is_none(){current.checked_mul(40).ok_or("E_LIMIT: direct retained checkpoint and rollback")?}else{0};
+        let additional=work.storage.saturating_sub(occupied).saturating_sub(base_reserve);
+        let work_limit=growth["maximumTrainingWork"].as_u64().ok_or("E_TYPE: actual specialist work grant")?;
+        let available=self.available_memory()?.min(b.limits.memory_bytes)/2;
+        let operations_per_parameter=positions.checked_mul(8).ok_or("E_LIMIT: actual specialist training work estimate")?;
+        let activation_per_width=positions.checked_mul(32).ok_or("E_LIMIT: actual specialist activation estimate")?;
+        let cap=(target-current).min(additional/40).min(work_limit/operations_per_parameter);
+        let deferred=||Some("Actual storage/work/activation grant cannot yet admit a new independent deep specialist".to_owned());
+        if cap<=channels||available==0{return Ok((retained(),retention,None,deferred()));}
+        let width_by_storage=(cap-channels)/(2*channels);
+        let width_by_memory=available/activation_per_width;
+        let width_by_write=self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64())
+            .map(|n|libm::sqrt((n/20)as f64)as u64).unwrap_or(u64::MAX);
+        let expansion=libm::sqrt(target as f64/current as f64).max(2.);
+        let width=(2.*channels as f64*expansion)as u64;
+        let width=width.min(width_by_storage).min(width_by_memory).min(width_by_write).min(libm::sqrt((cap/2)as f64)as u64);
+        if width==0{return Ok((retained(),retention,None,deferred()));}
+        let base_count=channels+2*channels*width;
+        let layer=width.checked_mul(width).and_then(|n|n.checked_add(width)).ok_or("E_LIMIT: real hidden layer dimensions")?;
+        let depth=(1+(cap-base_count)/layer).min((base["architecture"]["source"]["ownedArchitecture"]["depth"].as_u64().unwrap_or(1)as f64*expansion)as u64);
+        if depth<2{return Ok((retained(),retention,None,deferred()));}
+        let id=format!("capacity-{}",operative::field(state,"requestDigest")?.chars().take(24).collect::<String>());
+        let specs=json!([{"id":id,"width":width,"depth":depth}]);
+        let plan=crate::owned_artwork_corpus::growth::plan(&base,&specs,b)?;
+        let expanded=super::initial_acquisition::construct_architecture(&base,&plan,b)?;
+        let new_slots=crate::owned_artwork_corpus::growth::exact_successor(&base,&expanded,&expanded,b)?;
+        let actual=declared_parameters(&expanded)?;
+        let new_parameters=actual.checked_sub(current).ok_or("E_INTEGRITY: positive actual specialist expansion")?;
+        if new_parameters!=base_count+(depth-1)*layer{return Err("E_INTEGRITY: actual deep specialist count differs from its proposed matrix dimensions".into());}
+        // Verify the exact signed native enrollment admits it before changing
+        // the growth job. A real resource mismatch is not a new content gate.
+        let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+        match self.admit_corpus_proposal(configuration,profile,&enrollment,&expanded,b){
+            Ok(_)=>{},
+            Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                return Ok((retained(),retention,None,Some(error.to_string())));
+            }
+            Err(error)=>return Err(error)
+        }
+        let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
+        let record=json!({"schema":"asterion.progressive-image-specialist-growth/1","plan":plan,"baseProposal":base,
+            "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
+            "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":target,
+            "branchMasterAndMomentBytes":new_parameters.checked_mul(20).ok_or("E_LIMIT: logical specialty storage")?,
+            "branchActivationEstimate":width.checked_mul(activation_per_width).ok_or("E_LIMIT: specialty activation estimate")?,
+            "branchOperationEstimate":new_parameters.checked_mul(operations_per_parameter).ok_or("E_LIMIT: specialty work estimate")?,
+            "qualityVerified":false});
+        Ok((Some(expanded),retention,Some(record),None))
+    }
+
+    pub(super) fn admit_effective_corpus_proposal(&self,configuration:&Value,profile:&Value,enrollment:&Value,state:&Value,b:&mut Budget<'_>)->Result<crate::owned_graph::Checked>{
+        let mut checked=self.admit_corpus_proposal(configuration,profile,enrollment,effective_proposal(state),b)?;
+        if state["request"].get("incrementalParent").is_some(){
+            if let Some(growth)=state.get("specialistGrowthLineage"){
+                let selected=growth["newParameters"].as_array().ok_or("E_MODEL: actual acquired specialist growth roster")?.iter()
+                    .map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: actual specialist identity"))
+                    .collect::<std::result::Result<BTreeSet<_>,_>>()?;
+                if selected.is_empty(){return Err("E_MODEL: empty new specialist parameter roster".into());}
+                let mut group=BTreeSet::new();
+                for stage in checked.recipe["stages"].as_array().ok_or("E_MODEL: actual specialist stages")?{
+                    let graph=checked.graphs.get(operative::field(stage,"graph")?).ok_or("E_MODEL: actual specialist teaching graph")?;
+                    if graph["parameters"].as_object().is_some_and(|map|map.values().any(|d|
+                        d["acquisitionKey"].as_str().is_some_and(|k|selected.contains(k)))){
+                        group.insert(operative::field(stage,"corpus")?.to_owned());
+                    }
+                }
+                if group.is_empty(){return Err("E_MODEL: specialist expansion has no actual teaching stage".into());}
+                checked.recipe["exclusiveParameters"]=json!(selected);
+                checked.recipe["refinementFocus"]=json!("new-components-only/1");
+                checked.recipe["refinementGroup"]=json!(group);
+                super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&growth["plan"],b)?;
+            }
+        }
+        Ok(checked)
+    }
+
     /// Revalidate the exact acquisition-to-Creator handoff before creating
     /// new bytes or publishing them. Read only the signed job and the
     /// existing bounded original metadata checks; do not rebuild or train.
@@ -1770,10 +1934,17 @@ impl NativeSession{
             let request=&q["request"];let derivative=operative::field(request,"derivative")?;crate::neutral::identity::Profile::parse(derivative)?;
             NamespaceId::from_str(operative::field(request,"namespace")?)?;
             if configuration["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==derivative))||
-                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"))){
+                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"))){
                 return Err("E_PERMISSION: complete native acquisition request leaves its host-granted derivative scope".into());
             }
             incremental_parent(request,job)?;
+            if let Some(growth)=request.get("specialistCapacityGrowth"){
+                if !matches!(derivative,"E01"|"E02")||request["mode"]!="original"||
+                    growth.as_object().is_none_or(|v|v.len()!=2)||growth["schema"]!="asterion.progressive-image-specialist/1"||
+                    growth["maximumTrainingWork"].as_u64().is_none_or(|n|n==0){
+                    return Err("E_PERMISSION: exact resource-admitted Artwork specialist expansion request".into());
+                }
+            }
             if request["constructionObjective"]["namespace"]!=request["namespace"]||request["constructionObjective"]["identity"]!=request["identity"]||
                 request["identity"].as_str().is_none_or(str::is_empty)||!matches!(request["mode"].as_str(),Some("original"|"reconstruction")){
                 return Err("E_AUTHORITY: actual new independently owned target namespace and source-bound entity identity".into());
@@ -1931,6 +2102,28 @@ impl NativeSession{
         state["pending"]=if cursor==count{Value::Null}else{json!("Preserving the previous Artwork tensors and optimizer state")};
         Ok(())
     }
+    fn verified_incremental_fresh(&self,old:&Value,next:&Value,state:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+        let compatible=|a:&Value,z:&Value,b:&mut Budget<'_>|->Result<BTreeSet<String>>{
+            match check_incremental_topology(a,z){
+                Ok(())=>Ok(BTreeSet::new()),
+                Err(_) if matches!(a["architecture"]["profile"].as_str(),Some("E01"|"E02"))&&
+                    z["architecture"]["source"]["imageProfile"].get("artworkDetailPacking").is_some()=>
+                    crate::owned_artwork_corpus::exact_packed_successor(a,z,b),
+                Err(error)=>Err(error),
+            }
+        };
+        if let Some(growth)=state.get("specialistGrowthLineage").filter(|v|v.is_object()){
+            let base=&growth["baseProposal"];
+            let mut fresh=compatible(old,base,b)?;
+            if json!(fresh)!=growth["packedParameters"]{return Err("E_INTEGRITY: exact packed growth roster".into());}
+            let rebuilt=super::initial_acquisition::construct_architecture(base,&growth["plan"],b)?;
+            let deep=crate::owned_artwork_corpus::growth::exact_successor(base,next,&rebuilt,b)?;
+            if json!(deep)!=growth["deepParameters"]||deep.iter().any(|name|fresh.contains(name)){
+                return Err("E_INTEGRITY: exact deep growth roster".into());
+            }
+            fresh.extend(deep);Ok(fresh)
+        }else{compatible(old,next,b)}
+    }
     fn artwork_warm(&self,work:&Work,configuration:&Value,state:&Value,checked:&crate::owned_graph::Checked,
         b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Option<Value>,Option<Value>)>{
         if state["acquisitionCheckpoint"].is_object()||state["request"].get("incrementalParent").is_none(){return Ok((None,None));}
@@ -1939,20 +2132,9 @@ impl NativeSession{
         let digest=operative::digest_metered("e01-inherited-numerical-checkpoint",checkpoint,&mut |n|b.charge(n,0))?;
         if state["incrementalLineage"]["prepared"]!=true||state["incrementalLineage"]["parentCheckpoint"]!=digest||
             state["incrementalLineage"]["verifiedParameters"]!=state["incrementalLineage"]["parameterCount"]{return Err("E_INTEGRITY: prior Artwork numerical bank was not completely verified".into());}
-        let old=&prior["proposal"]["result"]["architectureProposal"];
-        let next=&state["proposal"]["result"]["architectureProposal"];
-        let fresh=match check_incremental_topology(old,next){
-            Ok(())=>BTreeSet::new(),
-            Err(original) if matches!(old["architecture"]["profile"].as_str(),Some("E01"|"E02"))&&
-                old["architecture"]["source"]["imageProfile"].get("artworkDetailPacking").is_none()&&
-                next["architecture"]["source"]["imageProfile"].get("artworkDetailPacking").is_some()=>{
-                // Independently prove the exact additive packed specialist
-                // topology and every unchanged old objective/parameter.
-                let _=original;
-                crate::owned_artwork_corpus::exact_packed_successor(old,next,b)?
-            },
-            Err(error)=>return Err(error)
-        };
+        let old=effective_proposal(&prior);
+        let next=effective_proposal(state);
+        let fresh=self.verified_incremental_fresh(old,next,state,b)?;
         let mut warm=prior["acquisitionCheckpoint"].take();let mut migration=None;
         if !fresh.is_empty(){
             let declarations=checked.program["parameters"].as_object().ok_or("E_MODEL: packed migration declarations")?;
@@ -2001,17 +2183,17 @@ impl NativeSession{
     /// prefix, never all earlier weights. No optimizer clock, evidence or
     /// acquisition-performed claim is created by this preparation.
     pub(super) fn seed_initialization_pending(&self,state:&Value)->bool{
-        if state["phase"]!="acquisition"||state["request"].get("incrementalParent").is_some()||
+        if state["phase"]!="acquisition"||(state["request"].get("incrementalParent").is_some()&&state.get("specialistGrowthLineage").is_none())||
             !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"|"E03"|"E04"|"E05")){return false;}
         if state.get("seedInitialization").is_some(){
             return state["seedInitialization"]["complete"]!=true;
         }
         if !state["acquisitionCheckpoint"].is_null()||self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64()).is_none(){return false;}
-        state["proposal"]["result"]["architectureProposal"]["architecture"]["parameters"].as_object()
+        effective_proposal(state)["architecture"]["parameters"].as_object()
             .is_some_and(|rows|!rows.is_empty()&&rows.values().filter(|row|row["trainable"]!=false)
                 .all(|row|row["initializer"].is_object()&&!row["chunks"].is_array()))
     }
-    fn prepare_zero_checkpoint(&self,work:&Work,state:&mut Value,checked:&crate::owned_graph::Checked,
+    fn prepare_zero_checkpoint(&self,work:&Work,configuration:&Value,state:&mut Value,checked:&crate::owned_graph::Checked,
         identity:&Value,counts:&BTreeMap<String,u64>,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
         use crate::owned_training::initialize_record;
         let declaration=checked.program["parameters"].as_object().ok_or("E_MODEL: admitted initializer declarations")?;
@@ -2027,22 +2209,41 @@ impl NativeSession{
         let recipe=operative::digest_metered("native-acquisition-recipe",&checked.recipe,&mut |n|b.charge(n,0))?;
         let samples=operative::digest_metered("native-acquisition-samples",&json!({"corpus":identity,"stageCounts":counts}),&mut |n|b.charge(n,0))?;
         let zero_cursors: BTreeMap<_,_>=counts.keys().map(|name|(name.clone(),0u64)).collect();
+        let mut inherited=serde_json::Map::new();
+        let fresh:BTreeSet<String>=if state.get("specialistGrowthLineage").is_some(){
+            let (_,prior)=self.artwork_parent(configuration,state,b)?;
+            let checkpoint=&prior["acquisitionCheckpoint"];
+            let digest=operative::digest_metered("e01-inherited-numerical-checkpoint",checkpoint,&mut |n|b.charge(n,0))?;
+            if state["incrementalLineage"]["prepared"]!=true||state["incrementalLineage"]["parentCheckpoint"]!=digest||
+                state["incrementalLineage"]["verifiedParameters"]!=state["incrementalLineage"]["parameterCount"]{
+                return Err("E_INTEGRITY: prior numerical bank must be completely verified before specialist initialization".into());
+            }
+            inherited=checkpoint["parameters"].as_object().ok_or("E_INTEGRITY: inherited numerical rows")?.clone();
+            let fresh=self.verified_incremental_fresh(effective_proposal(&prior),effective_proposal(state),state,b)?;
+            if inherited.keys().any(|name|fresh.contains(name))||
+                inherited.keys().map(String::as_str).chain(fresh.iter().map(String::as_str)).collect::<BTreeSet<_>>()!=names{
+                return Err("E_INTEGRITY: inherited and fresh specialist parameter partition".into());
+            }
+            fresh
+        }else{names.iter().map(|name|(*name).to_owned()).collect()};
         let checkpoint=&state["acquisitionCheckpoint"];
         let mut next=if checkpoint.is_null(){json!({"schema":"asterion.native-acquisition-checkpoint/1","sourceRevision":self.source.revision(),
             "program":program,"recipe":recipe,"samples":samples,"step":0,"cursors":zero_cursors,
-            "numericalPolicy":{"reference":"native-f32-edges-f64-adjoints-adamw-v1","acceleration":checked.program.get("accelerationPolicy").or_else(||checked.program["policy"].get("acceleration"))},"parameters":{}})
+            "numericalPolicy":{"reference":"native-f32-edges-f64-adjoints-adamw-v1","acceleration":checked.program.get("accelerationPolicy").or_else(||checked.program["policy"].get("acceleration"))},"parameters":inherited})
         }else{
             if checkpoint["schema"]!="asterion.native-acquisition-checkpoint/1"||checkpoint["sourceRevision"]!=self.source.revision()||checkpoint["program"]!=program||checkpoint["recipe"]!=recipe||checkpoint["samples"]!=samples||checkpoint["step"]!=0||
-                checkpoint["cursors"]!=json!(zero_cursors)||checkpoint["parameters"].as_object().is_none_or(|rows|rows.keys().any(|name|!names.contains(name.as_str()))||rows.values().any(|row|row["step"]!=0||row["acquisition"]["updates"]!=0)){
+                checkpoint["cursors"]!=json!(zero_cursors)||checkpoint["parameters"].as_object().is_none_or(|rows|
+                    inherited.iter().any(|(name,row)|rows.get(name)!=Some(row))||
+                    rows.iter().any(|(name,row)|!inherited.contains_key(name)&&(!fresh.contains(name)||row["step"]!=0||row["acquisition"]["updates"]!=0))){
                 return Err("E_INTEGRITY: exact signed step-zero initializer prefix".into());
             }checkpoint.clone()
         };
-        let cursor=next["parameters"].as_object().ok_or("E_INTEGRITY: seed prefix parameter map")?.len();
-        if names.iter().take(cursor).any(|name|next["parameters"].get(*name).is_none()){
+        let cursor=next["parameters"].as_object().ok_or("E_INTEGRITY: seed prefix parameter map")?.len().checked_sub(inherited.len()).ok_or("E_INTEGRITY: missing inherited numerical rows")?;
+        if fresh.iter().take(cursor).any(|name|next["parameters"].get(name).is_none()){
             return Err("E_INTEGRITY: signed initializer prefix order".into());
         }
-        if cursor>=names.len(){return Err("E_INTEGRITY: completed seed must enter actual optimization".into());}
-        let storage=acquisition_storage::Storage::open(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),b)?;
+        if cursor>=fresh.len(){return Err("E_INTEGRITY: completed seed must enter actual optimization".into());}
+        let storage=acquisition_storage::Storage::open(&work.root,work.storage,Some(&next),b)?;
         let metadata=b.limits.memory_bytes/16;let _metadata=self.reserve_external(metadata)?;storage.admit_metadata(metadata)?;
         let reads=b.nested_read_meter(b.limits.read_bytes.saturating_sub(b.read_bytes)/2);
         let write=write_grant.min(b.limits.output_bytes.saturating_sub(b.output_bytes));
@@ -2053,13 +2254,13 @@ impl NativeSession{
         // is still streamed, never resized or rejected due to this slice size.
         let target=available/32;let mut selected=0u64;let mut rows=serde_json::Map::new();
         let result=(||->Result<()>{
-            for name in names.iter().skip(cursor){
-                let d=&declaration[*name];let shape=crate::owned_inference::integers(&d["shape"])?;
+            for name in fresh.iter().skip(cursor){
+                let d=&declaration[name];let shape=crate::owned_inference::integers(&d["shape"])?;
                 let bytes=(crate::owned_inference::extent(&shape)? as u64).checked_mul(20).ok_or("E_LIMIT: streamed seed parameter extent")?;
                 let sum=selected.checked_add(bytes).ok_or("E_LIMIT: streamed initial prefix extent")?;
                 if !rows.is_empty()&&sum>target{break;}
                 let row=numeric.with_live_scope(|budget|initialize_record(name,d,&checked.recipe["seed"],&storage,budget,cancel))?;
-                rows.insert((*name).to_owned(),row);selected=sum;
+                rows.insert(name.clone(),row);selected=sum;
             }
             storage.persist_seed(&json!({"parameters":rows}),&mut numeric,cancel)?;
             Ok(())
@@ -2074,7 +2275,7 @@ impl NativeSession{
         let initialized=next["parameters"].as_object().unwrap().len();
         let complete=initialized==names.len();
         state["acquisitionCheckpoint"]=next;
-        state["seedInitialization"]=json!({"schema":"asterion.native-corpus-seed-prefix/1","initialized":initialized,"total":names.len(),"complete":complete,"optimizerStep":0});
+        state["seedInitialization"]=json!({"schema":"asterion.native-corpus-seed-prefix/1","initialized":initialized,"inherited":inherited.len(),"total":names.len(),"complete":complete,"optimizerStep":0});
         state["pending"]=if complete{Value::Null}else{json!("Initializing native parameter bank; verified prefixes retained")};
         Ok(())
     }
@@ -2191,6 +2392,8 @@ impl NativeSession{
                 if architecture["source"]["namespace"]!=self.source.namespace()||architecture["source"]["revision"]!=self.source.revision()||architecture["source"]["operation"]!=operation||architecture["profile"]!=derivative{
                     return Err("E_INTEGRITY: owned variable topology lost its actual operative producer".into());
                 }
+                let (operative,retention,growth,deferred)=self.capacity_choice(work,configuration,&profile,state,
+                    &outcome["result"]["architectureProposal"],b)?;
                 // Only the derivative-specific fitter (then the private
                 // compiler) sees the calibrated originals and occurrences.
                 // The topology proposal has already consumed ordinary rows.
@@ -2201,6 +2404,10 @@ impl NativeSession{
                     let key=(operative::field(reference,"corpus")?,reference["ordinal"].as_u64().ok_or("E_INTEGRITY: bound source ordinal")?);
                     initial_bindings.remove(&key).ok_or_else(||"E_INTEGRITY: missing bound source occurrence".into())
                 }).collect::<Result<Vec<_>>>()?;
+                if let Some(proposal)=operative{state["operativeArchitectureProposal"]=proposal;}
+                if let Some(record)=retention{state["topologyRetention"]=record;}
+                if let Some(record)=growth{state["specialistGrowthLineage"]=record;}
+                if let Some(reason)=deferred{state["specialistCapacityDeferred"]=json!(reason);}
                 if !metric_exclusion.is_null(){state["characterMetricExclusion"]=metric_exclusion;}
                 state["proposal"]=outcome;state["evidence"]=json!(evidence);state["initialEvidenceBindings"]=json!(bindings);state["proposalCorpora"]=Value::Object(observed);state["mediaAssets"]=Value::Object(media);state["phase"]=json!("acquisition");
             }
@@ -2211,8 +2418,8 @@ impl NativeSession{
                 if enrollment["architectureProviders"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|name|name==architecture_operation)){
                     return Err("E_PERMISSION: actual acquired topology is not owned by this enrollment".into());
                 }
-                let proposal=&state["proposal"]["result"]["architectureProposal"];
-                let checked=self.admit_corpus_proposal(configuration,&profile,&enrollment,proposal,b)?;
+                let proposal=effective_proposal(state);
+                let checked=self.admit_effective_corpus_proposal(configuration,&profile,&enrollment,state,b)?;
                 let mut counts=BTreeMap::new();let mut banks=serde_json::Map::new();let mut stage_corpora=BTreeMap::new();let mut stage_graphs=BTreeMap::new();
                 for stage in checked.recipe["stages"].as_array().ok_or("E_TYPE: actual admitted curriculum")?{
                     let corpus=operative::field(stage,"corpus")?;if !banks.contains_key(corpus){banks.insert(corpus.to_owned(),self.corpus_info(configuration,corpus,b,&cancel)?);}
@@ -2220,7 +2427,7 @@ impl NativeSession{
                 }
                 let identity=json!({"schema":"asterion.immutable-acquisition-corpus/1","preparationOwner":{"namespace":self.source.namespace(),"revision":self.source.revision()},"corpora":banks});
                 if self.seed_initialization_pending(state){
-                    return self.prepare_zero_checkpoint(work,state,&checked,&identity,&counts,b,&cancel);
+                    return self.prepare_zero_checkpoint(work,configuration,state,&checked,&identity,&counts,b,&cancel);
                 }
                 let history_cap=b.limits.memory_bytes/2;
                 let history=if configuration.get("acquisitionRollbackGenerations").is_some(){
@@ -2231,7 +2438,7 @@ impl NativeSession{
                 let checkpoint=&state["acquisitionCheckpoint"];
                 let _warm_residency=warm.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;
                 let inherited_checkpoint=warm.as_ref().unwrap_or(checkpoint);
-                let maximum_sample_bytes=state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"]
+                let maximum_sample_bytes=effective_proposal(state)["acquisition"]["maximum_sample_bytes"]
                     .as_u64().ok_or("E_MODEL: actual owned sample extent")?;
                 let capture=scheduling::capture_ceiling(state)?;
                 let artwork_ceiling=crate::owned_artwork_corpus::slice_ceiling(&proposal["architecture"],&checked.recipe,checkpoint,&counts,b)?;

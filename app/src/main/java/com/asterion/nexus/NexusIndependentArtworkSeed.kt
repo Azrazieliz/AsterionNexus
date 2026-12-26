@@ -57,13 +57,19 @@ internal object NexusIndependentArtworkSeed {
         val row=read(f)?:run{
             val namespace=UUID.randomUUID().toString()
             val key=NexusExecutableKeys.publicKey(c)
+            val initial=initialAdmission(c,namespace,key)
+            val resources=initial.getJSONObject("resources")
+            val tier=NexusImageSeedTiers.select(profile,resources.getLong("memory_bytes"),initial.getLong("maximumStoreBytes"),resources.getLong("work"))
             JSONObject().put("schema","nexus.independent-image-training-source/1").put("profile",profile)
                 .put("namespace",namespace).put("publicKey",key).put("authorityEpoch",System.currentTimeMillis())
-                .put("admission",initialAdmission(c,namespace,key)).also{write(f,it)}
+                .put("imageSeedTier",tier).put("admission",initial).also{write(f,it)}
         }
         require(row.getString("schema")=="nexus.independent-image-training-source/1"&&row.getString("profile")==profile&&
             row.getString("publicKey")==NexusExecutableKeys.retainedPublicKey(c))
         val namespace=row.getString("namespace");val key=row.getString("publicKey")
+        // A retained revision or unfinished historical source must never
+        // change its directly chosen base just because a newer tier exists.
+        val tier=row.optString("imageSeedTier","historic");require(tier in setOf("historic","wide","deep"))
         val admission=NexusNativeTaskOptions.parse(row.getJSONObject("admission").toString())
         val dir=File(c.filesDir,"asterion-documents").canonicalFile.also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
         val file=if(row.has("revision")){
@@ -86,23 +92,24 @@ internal object NexusIndependentArtworkSeed {
                     .put("namespace",namespace).put("profile",profile).put("authorityEpoch",epoch)
                     .put("maximumCandidateBytes",limit).put("budget",budget)
                     .put("path",target.path).put("stagingPath",stage.path).put("standaloneImageTrainingSeed",true)
+                    .also{if(tier!="historic")it.put("imageSeedTier",tier)}
                 NexusExecutableKeys.withSigner(c){signer->
                     val actual=NexusFirstFiles.constructIntegrated(request.put("signingKeyFile",signer.path).toString(),signal)
                     require(actual.getBoolean("nativeProfileValid")&&actual.getBoolean("closureVerified")&&!actual.getBoolean("published")&&
                         actual.getString("namespace")==namespace&&actual.getString("profile")==profile)
                 }
             }
-            val observed=inspect(c,stage,profile,namespace,admission,signal)
+            val observed=inspect(c,stage,profile,namespace,admission,signal,tier)
             val revision=observed.first
             val committed=NexusNativeMigration.commitImageSeed(c,stage,profile,namespace,revision,admission,signal)
             row.put("revision",revision).put("sha",observed.second);write(f,row)
             committed
         }
-        val checked=inspect(c,file,profile,namespace,admission,signal)
+        val checked=inspect(c,file,profile,namespace,admission,signal,tier)
         require(checked.first==row.getString("revision")&&checked.second==row.getString("sha"))
         return Edition(profile,namespace,checked.first,checked.second,NexusNativeTaskOptions.refreshAutomaticStorage(c,admission),key,file,checked.third)
     }
-    private fun inspect(c:Context,file:File,profile:String,namespace:String,admission:NexusNativeTaskOptions.Admission,signal:CancellationSignal):Triple<String,String,NexusArtworkTrainingSetup.Source>{
+    private fun inspect(c:Context,file:File,profile:String,namespace:String,admission:NexusNativeTaskOptions.Admission,signal:CancellationSignal,tier:String):Triple<String,String,NexusArtworkTrainingSetup.Source>{
         NexusCorpusClient.embedded(c).use{client->
             NativePackage.openEmbedded(file,admission.trust.toString(),client).use{native->
                 signal.setOnCancelListener(native::cancel)
@@ -122,7 +129,10 @@ internal object NexusIndependentArtworkSeed {
                         return result.getJSONObject(0).getJSONObject("payload")
                     }
                     val data=payload(exports.getJSONObject("asterion.profile").getString("object")).getJSONObject("data")
-                    require(data.getString("ownedModelState")=="untrained-source"&&data.getJSONObject("standaloneImageSeed").getString("profile")==profile)
+                    val marker=data.getJSONObject("standaloneImageSeed")
+                    require(data.getString("ownedModelState")=="untrained-source"&&marker.getString("profile")==profile&&marker.optString("tier","historic")==tier)
+                    if(tier!="historic")require(marker.getJSONObject("sourceCapacity").getString("tier")==tier&&
+                        !marker.getJSONObject("sourceCapacity").getBoolean("numericalAllocation"))
                     val program=NexusStandaloneSeedProgram.resolve(profile,namespace,data,exports){kind,id->
                         val opened=JSONObject(native.request(query("get").put("kind",kind).put("id",id).put("limit",1).toString())).getJSONArray("records")
                         require(opened.length()==1);opened.getJSONObject(0)

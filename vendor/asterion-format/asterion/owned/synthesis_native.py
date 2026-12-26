@@ -17,7 +17,7 @@ from .construction_native import and_
 from .identification_native import all_, keys
 
 
-def artwork_corpus_template(profile, tokenizer, derivative="E01"):
+def artwork_corpus_template(profile, tokenizer, derivative="E01", *, maximum_template_bytes=1<<20):
     """Select an actual owned E01 topology under the signed E09 envelope.
     This is architecture lowering only, not a pretrained model, test raster,
     learned parameter bank or claim of production competence.
@@ -60,7 +60,7 @@ def artwork_corpus_template(profile, tokenizer, derivative="E01"):
             image={**image,"architectureLimits":deepcopy(limits),
                 "corpusFlowProjection":{"schema":f"asterion.{derivative.lower()}-native-corpus-codec-flow/1","allowUnlabeled":False,
                     "corpora":{role:role for role in roles}}}
-            template=(image_template if derivative=="E01" else radiometric_template)(spec,image)
+            template=(image_template if derivative=="E01" else radiometric_template)(spec,image,maximum_template_bytes=maximum_template_bytes)
             template["architecture"]["source"]["ownedAssets"]={"tokenizer":{"merges":[list(row) for row in tokenizer.merges]}}
             return template
         except (OwnedFault,ValueError,TypeError,OverflowError):

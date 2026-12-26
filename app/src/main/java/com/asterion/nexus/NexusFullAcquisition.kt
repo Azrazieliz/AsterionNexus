@@ -138,9 +138,10 @@ internal object NexusFullAcquisition {
             }?.takeIf{it in route.roles}
         }else null
         val focus=auth.optString("refinementFocus").takeIf{route.profile=="E09"&&it in route.roles}?:growthFocus
+        val sparse=NexusTextSpecialistSchedule.derive(request,route.roles,route.steps)
         val standard=route.roles.mapIndexed{i,_->if(blueprint&&i==0)route.steps-(route.roles.size-1) else 1}
         val exactWeights=(0 until stages.length()).map{stages.getJSONObject(it).getInt("weight")}
-        require(exactWeights==standard||focus!=null&&exactWeights==NexusCreatorLearningPriority.weights(route.roles,route.steps,focus))
+        require(exactWeights==standard||focus!=null&&exactWeights==NexusCreatorLearningPriority.weights(route.roles,route.steps,focus)||sparse!=null&&exactWeights==sparse.weights)
         val observed = mutableSetOf<String>()
         for ((i, role) in route.roles.withIndex()) {
             val stage = stages.getJSONObject(i)
@@ -322,6 +323,9 @@ internal object NexusFullAcquisition {
             val actual=row.getJSONArray("refinementMovedParameters").texts().toSet()
             require(fresh.isNotEmpty()&&fresh.containsAll(actual))
             if(step==route.steps)require(actual.isNotEmpty()){"The selected new component did not learn"}
+        }
+        NexusTextSpecialistSchedule.derive(request,route.roles,route.steps)?.let{
+            NexusTextSpecialistSchedule.verifyReadback(it,row,index,step==route.steps)
         }
         val focus=request.getJSONObject("authority").optString("refinementFocus")
         if(focus.isNotEmpty()){

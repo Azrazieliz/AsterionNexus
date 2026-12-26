@@ -113,7 +113,7 @@ internal object NexusArtworkTrainingSetup {
     }
     data class Source(val architecture:String,val construction:String,val preparation:String,val metadata:String,
                       val limits:JSONObject,val optimizer:JSONObject,val profileContract:JSONObject,val exportPolicy:JSONObject,
-                      val sourceExtent:JSONArray,val dependencyCount:Int=0,val profile:String="E01")
+                      val sourceExtent:JSONArray,val dependencyCount:Int=0,val profile:String="E01",val enrollmentLimits:JSONObject=limits)
     /** Select a genuinely enrolled and exported E01 topology from an exact
      * signed E09 profile, not an arbitrary untrusted filename or a demo graph. */
     internal fun source(data:JSONObject,exports:JSONObject,profile:String="E01",reopenedProgram:JSONObject?=null):Source{
@@ -135,7 +135,7 @@ internal object NexusArtworkTrainingSetup {
             val offered=acquisition.getJSONObject("architectureLimits")
             for(k in listOf("maximum_nodes","maximum_parameters","maximum_tensor_elements","maximum_total_elements"))require(limits.getLong(k)>0&&limits.getLong(k)<=offered.getLong(k))
             Source(op,construct,prep,metadata,p.copy(limits),p.copy(acquisition.getJSONObject("policy").getJSONObject("optimizer")),
-                profileContract(profile),p.copy(exports.getJSONObject("asterion.profile").getJSONObject("policy")),JSONArray(extent.toString()),profile=profile)
+                profileContract(profile),p.copy(exports.getJSONObject("asterion.profile").getJSONObject("policy")),JSONArray(extent.toString()),profile=profile,enrollmentLimits=p.copy(offered))
         }.sortedWith(compareByDescending<Source>{it.sourceExtent.getLong(1)*it.sourceExtent.getLong(2)}.thenBy{it.architecture}).toList()
         return candidates.firstOrNull()?:error("Independent image source does not contain its actual production acquisition profile")
     }
@@ -315,7 +315,7 @@ internal object NexusArtworkTrainingSetup {
         val declaration=JSONObject().put("kind","nexus-snapshot").put("rightsReceipt",receipt).put("purposes",JSONArray().put("train_owned_candidate"))
             .put("notBefore",approvedAt/1000).put("expires",Long.MAX_VALUE).put("preparations",JSONArray().put(original).put(meta))
         fun range(v:Double)=JSONArray().put(v).put(v)
-        val graph=JSONObject().put("architectureLimits",p.copy(s.limits)).put("devices",JSONArray().put("native")).put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
+        val graph=JSONObject().put("architectureLimits",NexusArtworkArchitectureGrant.admitted(s.limits,s.enrollmentLimits,mem,store)).put("devices",JSONArray().put("native")).put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
             .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",steps)
             .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip))
         val configuration=JSONObject().put("executionAuthorized",true).put("acquisitionAuthorized",true).put("constructionGrant",true)
@@ -331,6 +331,8 @@ internal object NexusArtworkTrainingSetup {
                 .put("export_policy",p.copy(s.exportPolicy)).put("goals",JSONObject().put("profile",profile)).put("constraints",JSONObject()).put("nativeInputs",JSONObject()))
             .put("seed",seed).put("evidence",evidence)
         prior?.let{request.put("incrementalParent",it.request())}
+        if(standalone)request.put("specialistCapacityGrowth",JSONObject().put("schema","asterion.progressive-image-specialist/1")
+            .put("maximumTrainingWork",res.getLong("work")))
         return JSONObject().put("trust",trust).put("namespace",namespace).put("revision",revision).put("acquisition",configuration).also{if(standalone)it.put("sourceProfile",profile)}
             .put("preparedBindings",JSONObject().put("artwork",bound.getValue("construction"))).put("job",job).put("request",request)
             .put("pageSize",64).put("sourceChunkBytes",MIB).put("maximumOriginalCacheBytes",store).put("maximumOriginalReadWork",res.getLong("work"))

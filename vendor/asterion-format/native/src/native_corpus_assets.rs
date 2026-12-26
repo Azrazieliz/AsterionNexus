@@ -364,7 +364,7 @@ impl NativeSession{
         let namespace=NamespaceId::from_str(operative::field(state,"inputNamespace")?)?;let owner=namespace.to_string();
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: private acquired-input signing capability")?.clone();
         let mut trust=self.trust.as_ref().clone();trust.keys.entry(namespace).or_default().insert(key.verifying_key().to_bytes());
-        let model=operative::digest("native-owned-acquisition-artifact",&json!({"architecture":state["proposal"]["result"]["architectureProposal"]["architecture"],"checkpoint":state["acquisitionCheckpoint"]}))?;
+        let model=operative::digest("native-owned-acquisition-artifact",&json!({"architecture":super::corpus_acquisition::effective_proposal(state)["architecture"],"checkpoint":state["acquisitionCheckpoint"]}))?;
         let path=work.root.join("acquired-inputs.asterion");let maximum=b.limits.memory_bytes.min(self.available_memory()?)/2;
         let _working=self.reserve_external(maximum)?;
         let reader=if path.exists(){
@@ -439,7 +439,7 @@ impl NativeSession{
             assets.insert(format!("{model}/{name}"),json!({"origin":"asterion-developed","state":"trained_candidate","model":model,"profile":state["request"]["derivative"],
                 "resource":handle,"descriptor":descriptor,"acquisition":acquisition,"lineage":[state["baseline"]],"evidence":acquisition["evidence"],
                 "trainable":parameters[name]["trainable"]==true,
-                "sourceProposal":operative::digest("native-owned-architecture",&state["proposal"]["result"]["architectureProposal"]["architecture"])?,
+                "sourceProposal":operative::digest("native-owned-architecture",&super::corpus_acquisition::effective_proposal(state)["architecture"])?,
                 "inputAuthority":"immutable-host-granted-acquisition-artifact","independentAcceptance":[]}));
         }
         let reader_memory=reader.resident_bytes()?;
@@ -455,7 +455,7 @@ impl NativeSession{
         book.authorize(&lease.id,self.source.namespace(),"query",self.now)?;drop(book);
         self.clips.lock().map_err(|_|"E_INTERNAL: acquired input clip table")?.insert((self.source.namespace().into(),self.source.revision().into(),owner.clone(),revision.clone()),policy);
         self.trust=Arc::new(trust);self.dependencies.insert(owner.clone(),reader.clone());self.pinned_sources.insert((owner.clone(),revision),reader);self.dependency_paths.insert(owner,path);
-        let mut graphs=serde_json::Map::new();let architecture=&state["proposal"]["result"]["architectureProposal"]["architecture"];
+        let mut graphs=serde_json::Map::new();let architecture=&super::corpus_acquisition::effective_proposal(state)["architecture"];
         for(name,source)in architecture["programs"].as_object().ok_or("E_TYPE: actual acquired graph entries")?{
             let mut program=source.clone();for(parameter,value)in program["parameters"].as_object_mut().ok_or("E_TYPE: actual acquired graph parameters")?{*value=json!({"ownedAsset":format!("{model}/{parameter}")});}
             graphs.insert(format!("{model}/{name}"),json!({"program":program,"contract":architecture["boundaries"][name],"model":model,
@@ -739,7 +739,7 @@ impl NativeSession{
         if profile["payload"]["data"]["portableProviderOperations"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|name|name==operation)){
             return Err("E_PERMISSION: actual complete derivative compiler is not owned by File Creator".into());
         }
-        let(_,enrollment)=self.corpus_enrollment(profile,operative::field(request,"acquisitionOperation")?,b)?;let proposal=&state["proposal"]["result"]["architectureProposal"];let checked=self.admit_corpus_proposal(configuration,profile,&enrollment,proposal,b)?;
+        let(_,enrollment)=self.corpus_enrollment(profile,operative::field(request,"acquisitionOperation")?,b)?;let proposal=super::corpus_acquisition::effective_proposal(state);let checked=self.admit_effective_corpus_proposal(configuration,profile,&enrollment,state,b)?;
         if state["acquisitionCheckpoint"]["step"]!=checked.recipe["steps"]||state["acquisition"]["result"]["complete"]!=true{return Err("E_INCOMPLETE: actual acquisition curriculum has not completed".into());}
         let(assets,graphs)=self.acquired_input(work,state,&checked.parameters,b,cancel)?;let mut media=state["mediaAssets"].clone();
         for value in media.as_object_mut().ok_or("E_TYPE: actual original source inputs")?.values_mut(){value["resource"]=scoped(&value["resource"],configuration)?;}
@@ -778,7 +778,7 @@ impl NativeSession{
             if admitted.as_object_mut().ok_or("E_TYPE: actual acquired input catalog")?.insert(name.clone(),value.clone()).is_some(){return Err("E_CONFLICT: original resource and acquired parameter identity collide".into());}
         }
         self.copy_corpus_assets(work,&mut native,&admitted,b,cancel)?;
-        native["architectureAcquisition"]=json!({"sourceProposal":state["proposal"]["result"]["architectureProposal"],"actualGraphInputs":graphs,
+        native["architectureAcquisition"]=json!({"sourceProposal":super::corpus_acquisition::effective_proposal(state),"actualGraphInputs":graphs,
             "nativeSteps":state["acquisitionCheckpoint"]["step"],"evidence":state["acquisitionCheckpoint"]["samples"],"numericalPolicy":state["acquisitionCheckpoint"]["numericalPolicy"],
             "actualCompilerReceipt":output["receipt"],"reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
             "sourceEvidence":inputs["evidence"].take(),"initialEvidenceBindings":state["initialEvidenceBindings"],"independentAcceptance":"pending","canonicalWrite":false});
