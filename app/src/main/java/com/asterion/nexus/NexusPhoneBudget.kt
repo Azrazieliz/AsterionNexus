@@ -54,6 +54,17 @@ internal object NexusPhoneBudget {
     internal fun spendableFrom(usable:Long)=(usable.coerceAtLeast(0L)-reserveFor(usable)).coerceAtLeast(0L)
     fun reserve(base:File)=reserveFor(base.usableSpace)
     fun spendable(base:File)=spendableFrom(base.usableSpace)
+    /** New automatic studies use measured available storage, not the historic
+     * 128 MiB lesson envelope. Keep room for non-span metadata, receipts and
+     * other filesystem overhead in addition to the recovery reserve. The
+     * selected allowance is frozen by each caller before enrollment. */
+    internal fun automaticStudyMaximumFrom(spendable:Long):Long {
+        val available=minOf(spendable,NexusCreatorSpans.STORAGE_LIMIT)
+        if(available<NexusCreatorSpans.MIN_BYTES)throw NexusCreatorSpans.StorageUnavailable()
+        val overhead=minOf(available/8,maxOf(64*MIB,available/20))
+        return NexusCreatorSpans.range(maxOf(NexusCreatorSpans.MIN_BYTES,available-overhead))
+    }
+    fun automaticStudyMaximum(base:File)=automaticStudyMaximumFrom(spendable(base))
     fun samePrivateVolume(c:Context):Boolean=try{
         android.system.Os.stat(c.filesDir.canonicalPath).st_dev==
             android.system.Os.stat(c.noBackupFilesDir.canonicalPath).st_dev

@@ -65,7 +65,7 @@ internal object NexusWritingCloudTraining {
                     .put("inventory",inventory).put("snapshot",snapshot).put("partition",batch.plan).put("original",row).put("projection",projection.sha).put("from",from).put("next",next)
                 val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
                 val prefs=c.getSharedPreferences("nexus-writing-exact-batches",Context.MODE_PRIVATE)
-                val maximum=prefs.getLong(id,0).takeIf{it>0}?:minOf(NexusCreatorSpans.MAX_BYTES,NexusPhoneBudget.spendable(c.noBackupFilesDir)).also{NexusCreatorSpans.range(it);check(prefs.edit().putLong(id,it).commit())}
+                val maximum=prefs.getLong(id,0).takeIf{it>0}?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{NexusCreatorSpans.range(it);check(prefs.edit().putLong(id,it).commit())}
                 fun enrollment(q:JSONObject){NexusLibraryLearningExecution.checkEnrollment(q,id,"E07",binding,maximum,listOf(sha));NexusCreatorTraining.writingTopology(q)}
                 NexusCreatorDrafts(c,id).exclusive draft@{
                     val stored=NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)

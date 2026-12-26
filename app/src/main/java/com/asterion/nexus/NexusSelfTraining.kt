@@ -144,9 +144,7 @@ internal object NexusSelfTraining {
                 // Creator storage limit. Retain the actual available training
                 // grant after the phone's recovery reserve; never preallocate
                 // it or change a frozen/signed run's scope.
-                val fullMaximum=if(graph==NexusCreatorIntake.Graph.SEMANTIC)
-                    minOf(NexusCreatorSpans.STORAGE_LIMIT,NexusPhoneBudget.spendable(c.noBackupFilesDir))
-                    else row.getLong("maximum")
+                val fullMaximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
                 NexusCreatorSpans.range(fullMaximum)
                 NexusLocalCreatorGenesis.freeze(id,System.currentTimeMillis(),fullMaximum,s,
                     fullPair=NexusCreatorFullPair.selectCurriculum(c,id,false,s,fullSeen),graph=graph).also{
@@ -218,7 +216,7 @@ internal object NexusSelfTraining {
         val train=roots(training,"sha256");val hold=roots(evaluation,"sha256")
         require(train.toSet().intersect(hold.toSet()).isEmpty()&&roots(training,"work").toSet().intersect(roots(evaluation,"work").toSet()).isEmpty())
         val binding=p.digest(population)
-        val maximum=row.optLong("maximum").takeIf{it>0}?:minOf(NexusCreatorSpans.MAX_BYTES,NexusPhoneBudget.spendable(c.noBackupFilesDir)).also{
+        val maximum=row.optLong("maximum").takeIf{it>0}?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{
             NexusCreatorSpans.range(it);row.put("maximum",it);record(c,row,"learning","Prepared exact structural study.",s)
         }
         fun live(){current(c,row,s)}
@@ -288,7 +286,7 @@ internal object NexusSelfTraining {
         fun workGroups(a:JSONArray)= (0 until a.length()).map{a.getJSONObject(it).getString("work")}.toSet()
         require(workGroups(training).intersect(workGroups(evaluation)).isEmpty())
         val binding=p.digest(population)
-        val maximum=row.optLong("maximum").takeIf{it>0}?:minOf(NexusCreatorSpans.MAX_BYTES,NexusPhoneBudget.spendable(c.noBackupFilesDir)).also{
+        val maximum=row.optLong("maximum").takeIf{it>0}?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{
             NexusCreatorSpans.range(it);row.put("maximum",it);record(c,row,"learning","Exact acoustic training scope retained",s)
         }
         fun live(){current(c,row,s)}

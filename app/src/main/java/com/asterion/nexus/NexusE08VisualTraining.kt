@@ -108,7 +108,7 @@ internal object NexusE08VisualTraining {
         // If a catalogue revision displaced a partial job, its journal is
         // preserved but never confused with the new exact source selection.
         val maximum=old?.takeIf{it.optString("job")==id}?.getLong("maximum")
-            ?:minOf(NexusCreatorSpans.MAX_BYTES,NexusPhoneBudget.spendable(c.noBackupFilesDir)).also{NexusCreatorSpans.range(it)}
+            ?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{NexusCreatorSpans.range(it)}
         if(file==null&&old?.optString("job")!=id)return null
         store.set(key,"active",JSONObject().put("job",id).put("maximum",maximum).put("binding",binding)
             .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).toString())
