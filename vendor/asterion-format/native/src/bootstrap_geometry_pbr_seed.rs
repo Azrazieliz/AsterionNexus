@@ -50,7 +50,7 @@ fn rewrite(program:&mut Value)->Result<()>{
 }
 
 pub(super) fn derive(definition:&mut Value,tier:&str,b:&mut Budget<'_>)->Result<()>{
-    let base=match tier{"professional-pbr-rig-reference-v3"=>"professional-rig-reference-v2","large-pbr-rig-reference-v3"=>"large-rig-reference-v2",_=>return Err("E_TYPE: actual PBR source edition".into())};
+    let base=match tier{"professional-pbr-rig-reference-v3"=>"professional-rig-reference-v2", "large-pbr-rig-reference-v3"=>"large-rig-reference-v2","studio-pbr-rig-reference-v3"=>"studio-rig-reference-v2",_=>return Err("E_TYPE: actual PBR source edition".into())};
     if definition["profile"]!="E03"||definition["sourceTier"]["id"]!=base{return Err("E_INTEGRITY: exact rigged E03 V2 acquisition source".into());}
     for (role,key) in [("native-surface","geometryViewStudy"),("surface-codec","geometryTextureStudy"),("surface-flow","geometryTextureStudy")]{
         let rows=definition["geometryRolePreparations"][role].as_array_mut().filter(|v|v.len()==1).ok_or("E_MODEL: exact E03 role acquisition recipe")?;

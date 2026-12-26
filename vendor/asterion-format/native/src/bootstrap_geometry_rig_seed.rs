@@ -7,6 +7,7 @@ pub(super) fn derive(definition:&mut Value,tier:&str,b:&mut Budget<'_>)->Result<
     let base=match tier{
         "professional-rig-reference-v2"=>"professional-reference-v1",
         "large-rig-reference-v2"=>"large-reference-v1",
+        "studio-rig-reference-v2"=>"studio-reference-v1",
         _=>return Err("E_TYPE: versioned E03 native rig surface source".into())
     };
     if definition["profile"]!="E03"||definition["sourceTier"]["id"]!=base{return Err("E_INTEGRITY: exact E03 reference V1 source for rig evolution".into());}

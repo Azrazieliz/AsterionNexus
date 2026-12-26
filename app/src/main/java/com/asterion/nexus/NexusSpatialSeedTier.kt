@@ -15,17 +15,17 @@ internal object NexusSpatialSeedTier{
         val retainedRollbackBytes get()=Math.multiplyExact(denseStateBytes,2)
     }
     fun options(profile:String):List<Source> = when(profile){
-        "E03"->listOf(Source("large-pbr-rig-reference-v3",3_864_586_808L,512*MIB),Source("professional-pbr-rig-reference-v3",627_367_224L,320*MIB))
-        "E04"->listOf(Source("large-appearance-memory-v1",4_944_963_605L,128*MIB),Source("professional-appearance-memory-v1",803_216_405L,128*MIB))
+        "E03"->listOf(Source("studio-pbr-rig-reference-v3",10_424_962_616L,768*MIB),Source("large-pbr-rig-reference-v3",3_864_586_808L,512*MIB),Source("professional-pbr-rig-reference-v3",627_367_224L,320*MIB))
+        "E04"->listOf(Source("studio-appearance-memory-v1",13_243_622_421L,128*MIB),Source("large-appearance-memory-v1",4_944_963_605L,128*MIB),Source("professional-appearance-memory-v1",803_216_405L,128*MIB))
         else->error("Unsupported native spatial source profile")
     }
     /** Exact historical source identifiers are valid only when reopened,
      * never selected by a new E03 initialization. */
     private fun retainedOptions(profile:String):List<Source> = if(profile=="E03")
-        options(profile)+listOf(Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB),
+        options(profile)+listOf(Source("studio-rig-reference-v2",10_424_962_616L,768*MIB),Source("studio-reference-v1",10_424_962_616L,768*MIB),Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB),
             Source("large-reference-v1",3_864_586_808L,512*MIB),Source("professional-reference-v1",627_367_224L,320*MIB),
             Source("large",3_864_586_808L,512*MIB),Source("professional",627_367_224L,256*MIB))
-        else if(profile=="E04")options(profile)+listOf(Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB)) else options(profile)
+        else if(profile=="E04")options(profile)+listOf(Source("studio",13_243_622_421L,128*MIB),Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB)) else options(profile)
     fun choose(profile:String,sourceMemory:Long,storage:Long):Source=
         options(profile).firstOrNull{sourceMemory>=it.sourceMemory&&storage>=it.retainedRollbackBytes}
             ?:error("A direct "+profile+" source requires available source-construction memory and at least "+

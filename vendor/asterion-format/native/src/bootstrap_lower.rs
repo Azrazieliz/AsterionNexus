@@ -1447,6 +1447,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         "large"=>(Some(include_bytes!("geometry_training_seed_large.json.gz").as_slice()),32u64<<20),
         "professional-reference-v1"|"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"=>(None,20u64<<20),
         "large-reference-v1"|"large-rig-reference-v2"|"large-pbr-rig-reference-v3"=>(None,32u64<<20),
+        "studio-reference-v1"|"studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"=>(None,48u64<<20),
         _=>return Err("E_TYPE: unknown direct E03 source tier".into())
     };
     let source_memory=b.limits.memory_bytes;
@@ -1457,13 +1458,13 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         if raw.len()as u64>limit{return Err("E_LIMIT: bundled geometry source definition".into());}
         raw
     }else{
-        let base=match tier{"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"=>"professional-reference-v1","large-rig-reference-v2"|"large-pbr-rig-reference-v3"=>"large-reference-v1",other=>other};
+        let base=match tier{"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"=>"professional-reference-v1", "large-rig-reference-v2"|"large-pbr-rig-reference-v3"=>"large-reference-v1","studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"=>"studio-reference-v1",other=>other};
         geometry_seed_bundle::load(base,limit,b)?
     };
     let mut definition=super::parse(&raw,b)?;
     if tier.ends_with("-rig-reference-v2"){geometry_rig_seed::derive(&mut definition,tier,b)?;}
     if tier.ends_with("-pbr-rig-reference-v3"){
-        let base=if tier.starts_with("professional-"){"professional-rig-reference-v2"}else{"large-rig-reference-v2"};
+        let base=if tier.starts_with("professional-"){"professional-rig-reference-v2"}else if tier.starts_with("studio-"){"studio-rig-reference-v2"}else{"large-rig-reference-v2"};
         geometry_rig_seed::derive(&mut definition,base,b)?;
         geometry_pbr_seed::derive(&mut definition,tier,b)?;
     }
@@ -1588,6 +1589,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
         "legacy"=>(include_bytes!("animation_training_seed.json.gz").as_slice(),8u64<<20),
         "professional"|"professional-appearance-memory-v1"=>(include_bytes!("animation_training_seed_professional.json.gz").as_slice(),8u64<<20),
         "large"|"large-appearance-memory-v1"=>(include_bytes!("animation_training_seed_large.json.gz").as_slice(),8u64<<20),
+        "studio"|"studio-appearance-memory-v1"=>(include_bytes!("animation_training_seed_studio.json.gz").as_slice(),8u64<<20),
         _=>return Err("E_TYPE: unknown direct E04 source tier".into())
     };
     let source_memory=b.limits.memory_bytes;

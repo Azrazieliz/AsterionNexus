@@ -14,7 +14,7 @@ mod graphs;
 /// acquired production mechanism whose typed appearance inputs were taught.
 pub(super) fn derive_appearance_memory_seed(definition:&mut Value,tier:&str,b:&mut Budget<'_>)->Result<()>{
     use crate::owned_animation_corpus::appearance_memory::{FAMILY_SUFFIX,MARKER};
-    let base=tier.strip_suffix(FAMILY_SUFFIX).filter(|v|matches!(*v,"professional"|"large")).ok_or("E_TYPE: actual E04 appearance source tier")?;
+    let base=tier.strip_suffix(FAMILY_SUFFIX).filter(|v|matches!(*v,"professional"|"large"|"studio")).ok_or("E_TYPE: actual E04 appearance source tier")?;
     if definition["profile"]!="E04"||definition["sourceTier"]["id"]!=base{return Err("E_INTEGRITY: exact prior E04 source tier".into());}
     let profile=&mut definition["animationProfile"];
     let family=nonempty(profile,"id")?.to_owned();
@@ -354,7 +354,7 @@ mod appearance_source_tests{
         use crate::owned_animation_corpus::appearance_memory::{FAMILY_SUFFIX,MARKER};
         let c=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:2<<30,..Default::default()},&c);
-        for (base,bytes) in [("professional",include_bytes!("animation_training_seed_professional.json.gz").as_slice()),("large",include_bytes!("animation_training_seed_large.json.gz").as_slice())]{
+        for (base,bytes) in [("professional",include_bytes!("animation_training_seed_professional.json.gz").as_slice()),("large",include_bytes!("animation_training_seed_large.json.gz").as_slice()),("studio",include_bytes!("animation_training_seed_studio.json.gz").as_slice())]{
             let mut raw=Vec::new();flate2::read::GzDecoder::new(bytes).read_to_end(&mut raw)?;let mut d:Value=serde_json::from_slice(&raw)?;
             let extract=|v:&Value,name:&str|v["programs"].as_array().unwrap().iter().find(|row|row["operation"]==v["architecture"]).unwrap()["program"]["body"]["bindings"].as_array().unwrap().iter().find(|row|row["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
             let graph=extract(&d,"architecture");let source=extract(&d,"source");let params=d["sourceTier"]["declaredTrainableParameters"].clone();

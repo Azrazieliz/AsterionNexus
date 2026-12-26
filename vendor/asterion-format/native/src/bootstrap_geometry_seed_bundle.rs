@@ -12,6 +12,7 @@ struct Bundle {
 }
 static PROFESSIONAL:Bundle=include!("geometry_training_seed_professional_reference_v1.rs");
 static LARGE:Bundle=include!("geometry_training_seed_large_reference_v1.rs");
+static STUDIO:Bundle=include!("geometry_training_seed_studio_reference_v1.rs");
 
 struct Reader{parts:&'static [Part],part:usize,offset:usize}
 impl Read for Reader{
@@ -31,6 +32,7 @@ pub(super) fn load(tier:&str,limit:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
     let bundle=match tier{
         "professional-reference-v1"=>&PROFESSIONAL,
         "large-reference-v1"=>&LARGE,
+        "studio-reference-v1"=>&STUDIO,
         _=>return Err("E_TYPE: versioned E03 reference source".into()),
     };
     if bundle.raw_length as u64>limit||bundle.parts.is_empty(){

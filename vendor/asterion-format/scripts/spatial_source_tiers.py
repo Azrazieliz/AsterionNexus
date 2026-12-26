@@ -14,6 +14,10 @@ from asterion.owned.contracts import Architecture
 TIERS={
     "professional":{"width":768,"depth":12,"heads":12,"codec":(128,256,512)},
     "large":{"width":1536,"depth":20,"heads":24,"codec":(256,512,1024)},
+    # Increase learned structural/temporal reasoning independently of the
+    # already large source-image codec; real geometry/motion curricula and
+    # their exact serving heads stay distinct and fully connected.
+    "studio":{"width":2048,"depth":32,"heads":32,"codec":(256,512,1024)},
 }
 
 def architecture(profile,tier,*,width=None,depth=None,heads=None,codec_widths=None):

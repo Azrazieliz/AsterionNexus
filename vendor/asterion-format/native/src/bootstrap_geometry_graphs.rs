@@ -328,6 +328,7 @@ mod specialist_growth_tests{
             ("large",32u64<<20,3864586808u64,Some(include_bytes!("geometry_training_seed_large.json.gz").as_slice())),
             ("professional-reference-v1",20u64<<20,627367224u64,None),
             ("large-reference-v1",32u64<<20,3864586808u64,None),
+            ("studio-reference-v1",48u64<<20,10424962616u64,None),
         ]{
             let raw=if let Some(bytes)=bytes{
                 let mut raw=Vec::new();flate2::read::GzDecoder::new(bytes).read_to_end(&mut raw)?;raw

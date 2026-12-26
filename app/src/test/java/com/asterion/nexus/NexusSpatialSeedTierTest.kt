@@ -11,13 +11,14 @@ import java.util.zip.GZIPInputStream
 class NexusSpatialSeedTierTest{
     @Test fun directTierSelectionUsesActualCurrentStorageAndNeverSilentlyCreatesLegacy(){
         for(profile in listOf("E03","E04")){
-            val (large,professional)=NexusSpatialSeedTier.options(profile)
+            val (studio,large,professional)=NexusSpatialSeedTier.options(profile)
+            assertEquals(studio.key,NexusSpatialSeedTier.choose(profile,studio.sourceMemory,studio.retainedRollbackBytes).key)
             assertEquals(large.key,NexusSpatialSeedTier.choose(profile,large.sourceMemory,large.retainedRollbackBytes).key)
             assertEquals(professional.key,NexusSpatialSeedTier.choose(profile,maxOf(large.sourceMemory,professional.sourceMemory),large.retainedRollbackBytes-1).key)
             assertTrue(runCatching{NexusSpatialSeedTier.choose(profile,Long.MAX_VALUE,professional.retainedRollbackBytes-1)}.isFailure)
             assertTrue(runCatching{NexusSpatialSeedTier.choose(profile,professional.sourceMemory-1,Long.MAX_VALUE)}.isFailure)
             val stem=if(profile=="E03")"geometry" else "animation"
-            for(tier in listOf(large,professional)){
+            for(tier in listOf(studio,large,professional)){
                 val folder=generateSequence(File(System.getProperty("user.dir"))){it.parentFile}
                     .map{File(it,"vendor/asterion-format/native/src")}.first{it.isDirectory}
                 val stream=if(tier.key.endsWith("-pbr-rig-reference-v3")){
