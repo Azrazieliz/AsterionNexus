@@ -5,6 +5,7 @@ use super::*;
 #[path="native_subject_support.rs"] mod subject_support;
 #[path="theme_raster_guidance.rs"] mod theme_raster;
 #[path="native_canvas_analytic.rs"] mod analytic;
+#[path="artwork_identity_reference.rs"] mod identity_reference;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
@@ -467,6 +468,45 @@ impl NativeSession{
             }
         }
         if q["mode"]=="inspect"{return Ok(config)}
+        if q["mode"]=="artworkIdentityReferencePlan"{
+            if !studio||artwork.is_some()||correction{return Err("E_SCOPE: acquired K01 visual reference observation".into());}
+            let identity=operative::field(q,"identity")?;let scene=&q["artworkConstruction"]["scene"];
+            let characters=q["artworkConstruction"]["characters"].as_array().ok_or("E_TYPE: actual Artwork reference subjects")?;
+            if characters.iter().filter(|r|r["id"]==identity).count()!=1{return Err("E_SCOPE: actual selected K01 reference subject".into());}
+            let bounds=scene_review::subject_bounds(scene,identity,b)?.ok_or("E_INCONCLUSIVE: no unique authored K01 subject bounds")?;
+            if q["bounds"].as_array().and_then(|v|v.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()).as_deref()!=Some(bounds.as_slice()){
+                return Err("E_STALE: Artwork reference parent crop does not match authored bounds".into());}
+            for row in characters{if scene_review::subject_bounds(scene,operative::field(row,"id")?,b)?.is_none(){return Err("E_INCONCLUSIVE: unbound competing Artwork subjects".into());}}
+            let workspace=(w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(200)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Artwork reference encoder workspace")?;
+            let _held=self.reserve_external(workspace)?;
+            let style=identity_reference::style_pin(&q["knowledge"])?;
+            let style_rules=Value::Array(q["knowledge"].as_array().into_iter().flatten().filter(|r|r["profile"]=="K04"&&r["model"]["kind"]=="Tone").cloned().collect());
+            let observe=|view:&Value,reference:bool,b:&mut Budget<'_>|->Result<identity_reference::Moments>{
+                if view["width"].as_u64().is_some_and(|v|v>w as u64)||view["height"].as_u64().is_some_and(|v|v>h as u64){return Err("E_UNAVAILABLE: actual acquired reference encoder grid smaller than observed projection".into());}
+                let (u,v)=(axis(&view["width"],w)?,axis(&view["height"],h)?);
+                let raw=bytes(operative::field(view,"rgba")?,u*v*4)?;
+                if view["projectionSha256"]!=format!("{:x}",Sha256::digest(&raw)){return Err("E_INTEGRITY: Artwork reference projection bytes changed".into());}
+                let projection=json!({"schema":"asterion.artwork-parent-overview/1","width":u,"height":v,"frame":[0,0,w,h],"rgba":view["rgba"]});
+                let mut media=artwork_overview(&projection,w,h,w,h,4,b)?;
+                if reference&&!style.is_null(){media=crate::visual_transfer::apply_in_frame(media,&style_rules,true,b)?;}
+                let pixels=media["values"].as_array_mut().filter(|v|v.len()==w*h*4).ok_or("E_SHAPE: actual Artwork reference projection")?;
+                let alpha=pixels[3*w*h..].iter().map(|v|Ok(((sample(v)?+1.)*0.5)as f32)).collect::<Result<Vec<_>>>()?;
+                if channels==3{pixels.truncate(w*h*3);media["shape"]=json!([1,channels,h,w]);}
+                let mut result=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":media}}),b,cancel.clone())?;
+                self.check_output_retention(&result["dependencies"],"export",&cancel)?;
+                if result["namespace"]!=self.source.namespace()||result["revision"]!=self.source.revision(){return Err("E_STALE: Artwork reference encoder changed".into());}
+                let latent=result["result"]["outputs"]["latent"].take();
+                if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired K01 reference encoder output".into());}
+                identity_reference::moments(&latent,&alpha,w,h,b)
+            };
+            let rows=q["references"].as_array().filter(|r|r.len()>=2).ok_or("E_INCONCLUSIVE: independent K01 visual references required")?;
+            let mut observed=Vec::new();let mut proofs=Vec::new();
+            for view in rows{b.check()?;observed.push(observe(view,true,b)?);proofs.push(json!({"originalSha256":view["originalSha256"],"projectionSha256":view["projectionSha256"],"width":view["width"],"height":view["height"]}));}
+            let parent=observe(&q["parent"],false,b)?;
+            let delta=identity_reference::direction(&observed,&parent)?;
+            let result=identity_reference::seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,self.source.revision(),label,&style,b)?;
+            b.output(&result)?;return Ok(result);
+        }
         if q["mode"]=="artworkPreferenceObservation"{
             if !studio||artwork.is_some()||correction||q["width"]!=json!(w)||q["height"]!=json!(h){
                 return Err("E_SCOPE: exact acquired Artwork encoder observation".into());
@@ -593,7 +633,9 @@ impl NativeSession{
                 _=>return Err("E_SCOPE: wider context is only an early spatial/material proposal".into()),
             })
         }else{None};
-        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;
+        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;
+        if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(ArtworkPhase::IdentityGeometry)||stage!="refine"||texture_requested||global_weight.is_some()){
+            return Err("E_SCOPE: actual K01 reference-conditioned identity candidate".into());}
         let specialist_selection=q.get("artworkSpecialists");
         let state=if lattice_decode{
             lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?
@@ -761,6 +803,15 @@ impl NativeSession{
             let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
             args["source"]=encoded["outputs"]["latent"].take();
             if args["source"]["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: encoded parent".into())}
+            if let Some(plans)=q.get("artworkIdentityReferencePlans"){
+                if !studio||!creative_coverage||artwork!=Some(ArtworkPhase::IdentityGeometry)||stage!="refine"||global_weight.is_some(){return Err("E_SCOPE: actual K01 reference-conditioned identity candidate".into());}
+                let scene=&q["artworkConstruction"]["scene"];let mut boxes=Vec::new();
+                for row in q["artworkConstruction"]["characters"].as_array().ok_or("E_TYPE: actual Artwork reference subjects")?{
+                    let identity=operative::field(row,"id")?;let bounds=scene_review::subject_bounds(scene,identity,b)?.ok_or("E_INCONCLUSIVE: unbound Artwork competing subject")?;boxes.push((identity.to_owned(),bounds));
+                }
+                let style=identity_reference::style_pin(&q["knowledge"])?;
+                reference_applied=Some(identity_reference::apply(&mut args["source"],&rgba,w,h,x,y,cw,ch,&boxes,plans,self.source.revision(),label,operative::field(q,"artworkIdentityParent")?,&style,b)?);
+            }
             source=Some(rgba);
         }
         // Use the runtime's signed flow integration control, not a
@@ -919,6 +970,8 @@ impl NativeSession{
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
         if !executed_packed_route.is_null(){answer["artworkTextureSpecialistRouting"]=executed_packed_route;}
+        if let Some(actual)=reference_applied{answer["artworkIdentityReference"]=json!({"schema":"asterion.artwork-k01-latent-reference-applied/1","parentRasterSha256":q["artworkIdentityParent"],
+            "planDigests":q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().map(|r|r["digest"].clone()).collect::<Vec<_>>(),"changedLatentCells":actual.cells,"changedLatentCodes":actual.channels,"subjectCells":actual.identities,"identityEstablished":false});}
         if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{let aligned=q["artworkOverview"]["schema"]=="asterion.artwork-parent-overview/2";

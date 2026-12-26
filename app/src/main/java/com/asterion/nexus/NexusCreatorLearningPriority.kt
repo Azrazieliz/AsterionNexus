@@ -28,6 +28,28 @@ internal object NexusCreatorLearningPriority {
         if(ordered.size>1&&ordered[0].value-ordered[1].value<=1e-8)return null
         return ordered.first().key
     }
+    /** All held-out observations can improve and still reveal a capacity
+     * weakness. Rank only matched, same-objective proportional progress,
+     * never compare raw loss units or call a residual literary/art quality. */
+    fun weakestProgress(roles:List<String>,samples:JSONArray,before:JSONArray,after:JSONArray):String?{
+        if(samples.length()==0||samples.length()!=before.length()||samples.length()!=after.length())return null
+        val score=mutableMapOf<String,Double>()
+        for(i in 0 until samples.length()){
+            val stage=samples.getJSONObject(i).optString("stage").removePrefix("stage-").toIntOrNull()?:return null
+            val role=roles.getOrNull(stage)?:return null
+            val a=before.getDouble(i);val z=after.getDouble(i)
+            if(!a.isFinite()||!z.isFinite()||a<0||z<0)return null
+            if(a==0.0&&z==0.0)continue
+            val scale=maxOf(a,z)
+            val remaining=(z/scale)/(a/scale+z/scale)
+            score[role]=max(score[role]?:0.0,remaining)
+        }
+        val ordered=score.entries.sortedByDescending{it.value}
+        // One observation domain or tied relative results do not establish
+        // a reason to redirect the next accumulated learning course.
+        if(ordered.size<2||ordered[0].value<=0.0||ordered[0].value-ordered[1].value<=1e-8)return null
+        return ordered[0].key
+    }
     fun independent(request:JSONObject,roles:List<String>,focus:String):Boolean{
         val architecture=request.getJSONObject("proposal").getJSONObject("architecture")
         val programs=architecture.getJSONObject("programs")

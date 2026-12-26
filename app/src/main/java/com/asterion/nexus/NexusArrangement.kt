@@ -17,6 +17,7 @@ internal object NexusArrangement {
     private val p=NexusCorpusProtocol
     private const val POLICY=NexusSoundWorkIdentity.POLICY
     private const val MACRO_REALIZATION="asterion.sound-macro-realization/1"
+    private const val MACRO_REPRISE="asterion.sound-acoustic-macro-reprise/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
         val bytes=Math.multiplyExact(stride.toLong(),frames.toLong())
@@ -130,7 +131,7 @@ internal object NexusArrangement {
             val causalHistoryAvailable=layout.optString("causalHistoryPolicy")=="asterion.causal-sound-history/1"&&route==null&&approvedTask==null
             val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
             val sidecarAvailable=macroAvailable||learnedRoute!=null
-            val macroRecordMaximum=Math.addExact(2048,learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
+            val macroRecordMaximum=Math.addExact(4096,learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
             val rate=edition.rate;val channels=edition.channels
             val window=edition.window;val prefixFrames=edition.prefix
@@ -238,7 +239,12 @@ internal object NexusArrangement {
             }
             val historical=select(record)
             val macroFeedback=feedbackPossible&&!retained(historical.work)
-            val selected=if(macroFeedback){record.put("macroRealizationPolicy",MACRO_REALIZATION);select(record)}else historical
+            val feedbackWork=if(macroFeedback){record.put("macroRealizationPolicy",MACRO_REALIZATION);select(record)}else historical
+            // Never change a retained ordinary macro feedback journal. New
+            // repeated-section work uses measured acoustic reprise instead
+            // of placing a raw earlier waveform in an untrained future pad.
+            val macroReprise=macroFeedback&&recurrence.any{it>=0}&&!retained(feedbackWork.work)
+            val selected=if(macroReprise){record.put("macroReprisePolicy",MACRO_REPRISE);select(record)}else feedbackWork
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -316,6 +322,56 @@ internal object NexusArrangement {
                             realizedMacros++;if(distance==0L)matchedMacros++;if(row.getBoolean("replanLocally"))replannedMacros++
                             totalMacroDistance=Math.addExact(totalMacroDistance,distance)
                         }
+                        // Only offsets into the already bound durable sidecar
+                        // are retained, never previous waveform arrays or a
+                        // growing collection of full causal history objects.
+                        val referenced=recurrence.filter{it>=0}.toSet()
+                        val repriseIndex=HashMap<Int,java.util.TreeMap<Long,Long>>()
+                        fun actualReprise(value:JSONObject?,section:Int):JSONObject?{
+                            if(!macroReprise||section !in referenced)return null
+                            val witness=value?.optJSONObject("body")?.optJSONObject("macroRepriseWitness")?:return null
+                            val body=witness.getJSONObject("body")
+                            require(body.getString("policy")==MACRO_REPRISE&&body.getString("revision")==pin.revision&&
+                                body.getString("root")==record.getString("seed")&&p.sha.matches(witness.getString("digest"))&&
+                                p.sha.matches(body.getString("lastPcmSha256"))&&!body.getBoolean("independentMusicalQualityAccepted"))
+                            val a=body.getLong("plannedAt");val z=body.getLong("measuredThrough")
+                            require(z-a==macroSpan)
+                            return witness.takeIf{a>=end(section)&&z<=end(section+1)}
+                        }
+                        fun indexReprise(witness:JSONObject?,section:Int,offset:Long){
+                            if(witness==null)return
+                            require(offset>=0&&section in referenced)
+                            val at=witness.getJSONObject("body").getLong("plannedAt")-end(section)
+                            val index=repriseIndex.getOrPut(section){java.util.TreeMap()}
+                            require(index.put(at,offset)==null){"Duplicate observed Sound reprise interval"}
+                        }
+                        fun attachReprise(q:JSONObject,position:Int,section:Int){
+                            if(!macroReprise)return
+                            val first=recurrence[section];if(first<0)return
+                            val phase=position.toLong()-end(section)
+                            val entry=repriseIndex[first]?.floorEntry(phase)?:return
+                            if(phase-entry.key>=macroSpan)return
+                            val file=checkNotNull(macroLog);val current=file.filePointer
+                            val witness=try{
+                                file.seek(entry.value);val size=file.readInt();require(size in 1..macroRecordMaximum)
+                                val raw=ByteArray(size).also{file.readFully(it)}
+                                JSONObject(raw.toString(Charsets.UTF_8)).getJSONObject("repriseWitness")
+                            }finally{file.seek(current)}
+                            val actual=witness.getJSONObject("body")
+                            require(actual.getLong("plannedAt")==end(first)+entry.key&&actual.getLong("measuredThrough")<=end(first+1)&&end(first+1)<=position)
+                            q.put("macroReprise",JSONObject().put("policy",MACRO_REPRISE).put("source",witness)
+                                .put("sourceSectionStart",end(first)).put("sourceSectionEnd",end(first+1))
+                                .put("targetSectionStart",end(section)).put("targetPhase",phase))
+                        }
+                        var repriseDecisions=0L;var repriseMatches=0L;var repriseDistance=0L
+                        fun countReprise(plan:JSONObject?,position:Int){
+                            if(!macroReprise||plan==null||plan.getLong("plannedAt")!=position.toLong())return
+                            val row=plan.optJSONObject("reprise")?:return
+                            require(row.getString("policy")==MACRO_REPRISE&&row.getString("chosenCategory")==plan.getString("category")&&
+                                !row.getBoolean("rawAudioReused")&&!row.getBoolean("independentMusicalQualityAccepted"))
+                            val distance=row.getLong("axisDistance");require(distance in 0L..4L)
+                            repriseDecisions++;if(distance==0L)repriseMatches++;repriseDistance=Math.addExact(repriseDistance,distance)
+                        }
                         var chain=MessageDigest.getInstance("SHA-256").digest(p.utf8(key))
                         fun hash(bytes:ByteArray,proof:ByteArray?,macro:ByteArray?=null):ByteArray{
                             val d=MessageDigest.getInstance("SHA-256");d.update(chain)
@@ -338,6 +394,7 @@ internal object NexusArrangement {
                                 val expected=ByteArray(32);log.readFully(expected)
                                 val data=ByteArray(Math.multiplyExact(stride,n))
                                 pcm.seek(start);pcm.readFully(data)
+                                val macroOffset=macroLog?.filePointer?:-1L
                                 val macroBytes=macroLog?.let{file->
                                     val size=file.readInt();require(size in 1..macroRecordMaximum&&file.length()-file.filePointer>=size)
                                     ByteArray(size).also{file.readFully(it)}
@@ -359,12 +416,19 @@ internal object NexusArrangement {
                                         .put("pcm24Hex",p.hex(data)).put("sha256",digest)
                                     history?.let{observation.put("history",it)}
                                     if(macroFeedback)observation.put("macroRealizationPolicy",MACRO_REALIZATION)
+                                    if(macroReprise)observation.put("macroReprisePolicy",MACRO_REPRISE)
                                     macroRow?.optJSONObject("plan")?.let{
+                                        countReprise(it,position)
                                         observation.put("acousticMacroPlan",it)
                                         if(macroFeedback&&it.getLong("plannedAt")==position.toLong())macroPrior(observation,position)
                                     }
                                     history=observedHistory(invoke(observation).getJSONObject("history"),position+n,digest)
                                     macroOutcome(checkNotNull(history))
+                                    if(macroReprise){
+                                        val actual=actualReprise(history,section);val saved=macroRow?.optJSONObject("repriseWitness")
+                                        require((actual==null&&saved==null)||(actual!=null&&saved!=null&&p.same(actual,saved))){"Recovered Sound reprise evidence differs from its actual journal"}
+                                        indexReprise(actual,section,macroOffset)
+                                    }
                                     if(macroRow!=null)require(history!!.getString("digest")==macroRow.getString("historyDigest")){
                                         "Recovered macro plan differs from its actual journaled history."
                                     }
@@ -391,6 +455,10 @@ internal object NexusArrangement {
                                     // compact exact prior moments across all later calls.
                                     if(position.toLong()>=macroSpan&&(cachedPlan==null||!sameSection))macroPrior(q,position)
                                 }
+                                if(macroReprise){
+                                    q.put("macroReprisePolicy",MACRO_REPRISE)
+                                    if(cachedPlan==null||!sameSection)attachReprise(q,position,section)
+                                }
                                 if(causalHistory&&position>0){
                                     val retained=checkNotNull(history){"The causal Sound history differs from the verified journal."}
                                     require(retained.getJSONObject("body").getInt("position")==position)
@@ -398,7 +466,7 @@ internal object NexusArrangement {
                                 }
                                 if(position>0)q.put("prefix",prefix(pcm,position,prefixFrames,channels))
                                 val first=recurrence[section]
-                                val recall=first>=0&&end(first+1)-end(first)>=prefixFrames&&position>=prefixFrames
+                                val recall=!macroReprise&&first>=0&&end(first+1)-end(first)>=prefixFrames&&position>=prefixFrames
                                 if(recall){
                                     val phase=position-end(section)
                                     val at=end(first)+phase.coerceAtMost(end(first+1)-end(first)-prefixFrames)
@@ -408,6 +476,7 @@ internal object NexusArrangement {
                                 pulse?.attach(q,checkNotNull(span),pcm)
                                 val r=invoke(q)
                                 signal.throwIfCanceled()
+                                countReprise(r.optJSONObject("acousticMacroPlan"),position)
                                 val proof=pulse?.evidence(q,r,checkNotNull(span))
                                 require(r.optBoolean("recalled",false)==recall)
                                 val codes=r.getJSONArray("pcm24")
@@ -441,10 +510,13 @@ internal object NexusArrangement {
                                     }
                                 }
                                 val macroBytes=macroLog?.let{file->
+                                    val offset=file.filePointer
                                     val row=JSONObject().put("ordinal",ordinal).put("position",position).put("frames",n)
                                         .put("pcmSha256",p.hex(MessageDigest.getInstance("SHA-256").digest(data)))
                                         .put("plan",r.optJSONObject("acousticMacroPlan")?:JSONObject.NULL)
                                     history?.let{row.put("historyDigest",it.getString("digest"))}
+                                    val witness=actualReprise(history,section)
+                                    if(witness!=null)row.put("repriseWitness",witness)
                                     if(learnedRoute!=null){
                                         val receipts=r.optJSONObject("specialistRouteReceipts")?:JSONObject()
                                         recordReceipts(receipts);row.put("receipts",receipts)
@@ -454,6 +526,7 @@ internal object NexusArrangement {
                                     // Truncate only the uncommitted tail after replaying every
                                     // earlier main-chain-verified sidecar row.
                                     file.setLength(file.filePointer);file.writeInt(bytes.size);file.write(bytes);file.fd.sync()
+                                    indexReprise(witness,section,offset)
                                     bytes
                                 }
                                 signal.throwIfCanceled()
@@ -487,6 +560,10 @@ internal object NexusArrangement {
                         if(macroFeedback)record.put("macroRealizationSummary",JSONObject().put("policy",MACRO_REALIZATION)
                             .put("completedForecasts",realizedMacros).put("matchedForecasts",matchedMacros)
                             .put("contradictedForecastsRequiringLocalReplan",replannedMacros).put("totalAxisDistance",totalMacroDistance)
+                            .put("independentMusicalQualityAccepted",false))
+                        if(macroReprise)record.put("macroRepriseSummary",JSONObject().put("policy",MACRO_REPRISE)
+                            .put("learnedRepriseDecisions",repriseDecisions).put("exactCategorySelections",repriseMatches)
+                            .put("totalSelectionAxisDistance",repriseDistance).put("rawAudioReused",false)
                             .put("independentMusicalQualityAccepted",false))
                         if(learnedRoute!=null)record.put("actualAudioSpecialistReceipts",executed)
                         record.put("chain",p.hex(chain)).put("windows",ordinal)

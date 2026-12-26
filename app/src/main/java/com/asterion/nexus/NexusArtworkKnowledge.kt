@@ -11,7 +11,7 @@ import org.json.JSONObject
 internal object NexusArtworkKnowledge {
     private val p=NexusCorpusProtocol
     data class Source(val row:JSONObject,val data:JSONObject,val exports:Set<String>,val pin:JSONObject)
-    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray)
+    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray,val visualReferences:JSONArray=JSONArray())
     fun compatible(row:JSONObject)=when(row.optString("profile")){
         "K01","K03","K04"->true
         "K02"->row.optBoolean("visual")
@@ -277,6 +277,15 @@ internal object NexusArtworkKnowledge {
             }
             if(motion.length()>0)context.put("motionKnowledge",motion)
         }
-        return Prepared(rules,context,evidence)
+        val visualReferences=JSONArray()
+        if(profile in setOf("E01","E02")&&NexusArtworkIdentityReference.subjects(context)!=null){
+            for(source in sources.filter{it.pin.getString("profile")=="K01"&&"character.observations" in it.exports}){
+                signal.throwIfCanceled()
+                val identity=source.data.getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
+                val actual=invoke(c,source,"character.observations",JSONObject(),signal).getJSONObject("result").getJSONObject("observations")
+                NexusArtworkIdentityReference.source(identity,source.pin,actual)?.let{visualReferences.put(it)}
+            }
+        }
+        return Prepared(rules,context,evidence,visualReferences)
     }
 }

@@ -394,7 +394,8 @@ impl NativeSession{
                             let score=values.get(token).and_then(Value::as_f64).ok_or("E_MODEL: actual forecast category score")?;
                             candidates.push((label,score));
                         }
-                        let (label,support)=plan::choose(&candidates)?;
+                        let reference=if macro_eligible{state.as_ref().map(|state|state.reprise_reference(q,&context_digest)).transpose()?.flatten()}else{None};
+                        let (label,support)=if let Some(reference)=reference{crate::owned_sound_corpus::macro_reprise::choose(&candidates,reference)?}else{plan::choose(&candidates)?};
                         let next=if macro_eligible{plan::macro_conditioned(history,label,phrase)?}else{plan::conditioned(history,label,phrase)?};
                         let mut proof=json!({"policy":if macro_eligible{plan::MACRO_POLICY}else{plan::POLICY},
                             "category":label.to_string(),"relativeCategorySupport":support,
@@ -402,6 +403,11 @@ impl NativeSession{
                             "prefixDigest":operative::digest("acoustic-forecast-prefix",&json!(prefix))?,
                             "usesFutureTarget":false,"independentQualityAccepted":false});
                         if local_replan{proof["replannedAfterMacroRealization"]=json!(true);}
+                        if let Some(reference)=reference{
+                            proof["reprise"]=json!({"policy":crate::owned_sound_corpus::macro_reprise::POLICY,"request":q["macroReprise"],
+                                "actualCategory":reference.to_string(),"chosenCategory":label.to_string(),"axisDistance":plan::distance(reference,label)?,
+                                "rawAudioReused":false,"independentMusicalQualityAccepted":false});
+                        }
                         if macro_eligible{
                             proof["plannedAt"]=json!(origin);proof["expiresAt"]=json!(origin.checked_add(plan::macro_frames(rate as u64)?).ok_or("E_LIMIT: macro forecast end")?);
                             proof["contextDigest"]=json!(context_digest);proof["reused"]=json!(false);
@@ -432,6 +438,7 @@ impl NativeSession{
         args["state"]=json!({"shape":[1,latent_channels,latent_frames],"values":noise});
         let mut prior=vec![vec![0f64;prefix];channels];
         let continued=q.get("prefix").is_some();let recalled=q.get("motif").is_some();
+        if recalled&&q["macroReprisePolicy"]==crate::owned_sound_corpus::macro_reprise::POLICY{return Err("E_SCOPE: observed macro reprise uses only the acquired zero-tail continuation".into())}
         if recalled&&!continued{return Err("E_TYPE: recurrence requires retained sound".into())}
         if continued{
             let retained=q["prefix"].as_array().filter(|v|v.len()==prefix*channels).ok_or("E_SHAPE: exact retained prefix")?;

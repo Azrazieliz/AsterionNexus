@@ -168,6 +168,16 @@ internal object NexusVoicePhrases {
                         fit.optJSONObject("prosody")?.let{prosody->
                             require(prosody.getString("policy")=="asterion.voice-prosody-hierarchy/1"&&prosody.getLong("observedCoordinates")>=0L)
                             for(key in listOf("extraError","contourError"))require(prosody.isNull(key)||prosody.getDouble(key).let{it.isFinite()&&it>=0.0})
+                            prosody.optJSONObject("pitchContour")?.let{pitch->
+                                require(pitch.getString("policy")=="asterion.voice-observed-pitch-contour/1"&&
+                                    !pitch.getBoolean("claimsIntelligibility")&&!pitch.getBoolean("claimsIdentity"))
+                                for((metric,support) in listOf("pitchError" to "observedPitchSlots","periodicityError" to "observedPeriodicitySlots")){
+                                    val slots=pitch.getJSONArray(support);var last=-1L
+                                    for(i in 0 until slots.length()){val slot=slots.getLong(i);require(slot>last);last=slot}
+                                    require((slots.length()==0)==pitch.isNull(metric))
+                                    if(!pitch.isNull(metric))require(pitch.getDouble(metric).let{n->n.isFinite()&&n>=0.0})
+                                }
+                            }
                         }
                     }
                     fun articulationFit(fit:JSONObject){

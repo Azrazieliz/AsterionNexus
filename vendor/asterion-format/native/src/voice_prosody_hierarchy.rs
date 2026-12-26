@@ -3,6 +3,21 @@
 //! progressively obtained from the same exact observation, never from proxy
 //! labels or a copied waveform. Unresolvable coordinates stay masked.
 use crate::Result;
+#[path="voice_pitch_contour.rs"]mod pitch;
+pub(crate) const PITCH_POLICY:&str="asterion.voice-observed-pitch-contour/1";
+pub(crate) const PITCH_START:usize=64;
+pub(crate) const PERIODICITY_START:usize=PITCH_START+pitch::SLOTS;
+pub(crate) const PITCH_END:usize=PERIODICITY_START+pitch::SLOTS;
+/// Explicit new source edition preserves all prior coordinate meanings
+/// outside the dedicated pitch/periodicity bank. Widening old signed
+/// sources never reinterprets their dyadic envelope values.
+pub(crate) fn project_pitch(samples:&[f64],width:usize,rate:u32,voiced:bool,charge:&dyn Fn(u64)->Result<()>)->Result<Vec<Option<f64>>>{
+    if width<PITCH_END{return Err("E_MODEL: acquired Voice pitch bank width".into())}
+    let mut result=project(samples,width,charge)?;
+    let observed=pitch::project(samples,rate,voiced,charge)?;
+    result[PITCH_START-8..PITCH_END-8].copy_from_slice(&observed);
+    Ok(result)
+}
 
 pub(crate) fn project(samples:&[f64],width:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Vec<Option<f64>>>{
     let extra=width.saturating_sub(8);
@@ -51,6 +66,12 @@ pub(crate) fn project(samples:&[f64],width:usize,charge:&dyn Fn(u64)->Result<()>
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn versioned_pitch_bank_does_not_reinterpret_existing_envelope_coordinates()->Result<()>{
+        let source=(0..4800).map(|i|0.4*(std::f64::consts::TAU*200.*i as f64/48000.).sin()).collect::<Vec<_>>();
+        let old=project(&source,128,&|_|Ok(()))?;let current=project_pitch(&source,128,48000,true,&|_|Ok(()))?;
+        assert_eq!(&old[..PITCH_START-8],&current[..PITCH_START-8]);assert_eq!(&old[PITCH_END-8..],&current[PITCH_END-8..]);
+        assert!(current[PITCH_START-8..PERIODICITY_START-8].iter().any(Option::is_some));Ok(())
+    }
     #[test]fn expressive_centroid_and_attack_reverse_while_existing_coordinates_survive_growth()->Result<()>{
         let charge=|_|Ok(());
         let forward=(0..64).map(|i|if i<32{0.1}else{0.8}).collect::<Vec<_>>();

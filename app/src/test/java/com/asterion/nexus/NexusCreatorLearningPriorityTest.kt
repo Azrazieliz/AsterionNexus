@@ -17,6 +17,13 @@ class NexusCreatorLearningPriorityTest {
         assertNull(NexusCreatorLearningPriority.choose(roles,samples(0,1),JSONArray(listOf(1.0,2.0)),JSONArray(listOf(2.0,4.0))))
         assertNull(NexusCreatorLearningPriority.choose(roles,samples(0,1),JSONArray(listOf(2.0,2.0)),JSONArray(listOf(1.0,2.0))))
     }
+    @Test fun independentRelativePlateauCanProposeGrowthEvenWhenEveryRoleImproves(){
+        val roles=listOf("constructor","image","audio")
+        assertEquals("constructor",NexusCreatorLearningPriority.weakestProgress(roles,samples(0,1,2),
+            JSONArray(listOf(10.0,10000.0,0.001)),JSONArray(listOf(9.8,5000.0,0.0007))))
+        assertNull(NexusCreatorLearningPriority.weakestProgress(roles,samples(0,1),
+            JSONArray(listOf(2.0,4.0)),JSONArray(listOf(1.0,2.0))))
+    }
     @Test fun actualCreatorGraphsHaveExclusiveParametersAndNewCourseKeepsExactStageRoster(){
         val file=listOf(File("src/main/assets/asterion/creator-graphs-v4.json"),File("app/src/main/assets/asterion/creator-graphs-v4.json")).first{it.isFile}
         val seed=JSONObject(file.readText())

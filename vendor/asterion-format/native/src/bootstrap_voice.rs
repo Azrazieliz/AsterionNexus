@@ -424,6 +424,10 @@ fn window(
         // New editions have exact intra-phone dyadic supervision in expanded
         // coordinates, and a macro-contour comparison even at width eight.
         production_card["prosodyProjection"]=json!("asterion.voice-prosody-hierarchy/1");
+        if src["voicePitchContour"]=="asterion.voice-observed-pitch-contour/1"{
+            if dimension(&spec["context_width"])?<96{return Err("E_MODEL: acquired Voice expressive pitch bank extent".into())}
+            production_card["prosodyPitchProjection"]=src["voicePitchContour"].clone();
+        }
         // The acquired acoustic alignment CTC is a separate observer of
         // actual delivered PCM, not a phonology target replay. Sign its
         // precise frame stride and mechanism in newly lowered editions.

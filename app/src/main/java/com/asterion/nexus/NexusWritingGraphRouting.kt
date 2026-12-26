@@ -17,11 +17,12 @@ internal object NexusWritingGraphRouting {
         return NexusWritingGraphProfiles.architecture(JSONObject().put("ownedArchitecture",terminal.getJSONObject("baseArchitecture")))
     }
     fun fresh(c:Context,maximum:Long)=NexusWritingGraphProfiles.fresh(maximum,NexusResidentBudget.capacity(c))
-    fun full(c:Context,maximum:Long,signal:CancellationSignal):NexusWritingGraphProfiles{
+    fun full(c:Context,maximum:Long,signal:CancellationSignal,allowSharedFoundation:Boolean=false):NexusWritingGraphProfiles{
         if(NexusIntegratedExecutables.acquisition(c,"E07")!=null){
             val parent=NexusCreatorTraining.architectureSource(c,"E07")
             return NexusWritingGraphProfiles.architecture(parent.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source"))
         }
+        if(allowSharedFoundation)NexusTextFoundationEnrollment.writing(c,maximum)?.let{return it}
         val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
         val parent=scope?.let{NexusArtworkPartitions.writingHead(c,it.account)}
         return parent?.let{libraryParent(c,it,signal)}?:fresh(c,maximum)

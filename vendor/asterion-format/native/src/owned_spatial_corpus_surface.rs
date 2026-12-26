@@ -123,6 +123,10 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let mut material=json!({"id":"m","base_color":color,"metallic":metallic,"roughness":roughness,"native_controls":[0.,0.,0.,0.,0.,0.]});
         if let Some(value)=mat.get("doubleSided"){material["doubleSided"]=value.clone();}
         if let Some(value)=mat.get("emissiveFactor"){material["emissive"]=value.clone();}
+        if selection["materialMapCurriculum"]=="glTF-PBR-map-role/3"{
+            material["native_controls"]=json!(crate::owned_spatial_corpus_texture::material_map_flags(decoded,&mat));
+        }else if selection.get("materialMapCurriculum").is_some(){return Err("E_TYPE: signed PBR surface role".into());}
+
         let mut target=json!({"lengthUnit":"m","frame":"world","matrixConvention":"row-major","componentCoordinates":"bind-world","skinConvention":"world-joint-times-inverse-bind",
             "components":[{"id":"c","vertices":positions,"triangles":triangles,"normals":normals,"uv":uv,"material":0,"weights":[],"joint_indices":[]}],
             "materials":[material],"joints":[],"inverse_bind_matrices":[],
@@ -177,6 +181,7 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
                 "localSurfaceStudy":true,"surfaceJson":target,"actualAuthoredUVs":true,"derivedNormalCount":derived,"typedConstruction":construction,
                 "neutralNativeControlsUnobserved":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}});
         if let Some(receipt)=rig_receipt{result["source"]["originalRigBindSurface"]=receipt;}
+        if selection["materialMapCurriculum"]=="glTF-PBR-map-role/3"{result["source"]["nativeControlsUnobserved"]=json!(false);result["source"]["materialMapCurriculum"]=selection["materialMapCurriculum"].clone();}
         Ok(result)
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
 }

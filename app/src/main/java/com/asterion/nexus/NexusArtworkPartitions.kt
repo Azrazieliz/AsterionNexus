@@ -539,6 +539,7 @@ internal object NexusArtworkPartitions {
     private fun writingHead(db:SQLiteDatabase,account:String):JSONObject?=db.rawQuery("SELECT job,request,checkpoint FROM writing_library_head WHERE account=?",arrayOf(account)).use{r->
         if(r.moveToFirst())JSONObject().put("job",r.getString(0)).put("requestSha256",r.getString(1)).put("checkpointSha256",r.getString(2))else null}
     @Synchronized fun writingHead(c:Context,account:String):JSONObject?=Database(c).use{helper->val db=helper.writableDatabase;writingHistory(db);writingHead(db,account)}
+    @Synchronized fun hasWritingFoundation(c:Context):Boolean=Database(c).use{helper->val db=helper.writableDatabase;writingHistory(db);db.rawQuery("SELECT 1 FROM writing_library_head LIMIT 1",null).use{it.moveToFirst()}}
     @Synchronized fun writingComplete(c:Context,account:String,sha:String,projection:String,from:Long,next:Long,complete:Boolean,terminal:JSONObject){
         require(p.sha.matches(sha)&&p.sha.matches(projection)&&next>from&&from>=0)
         val head=JSONObject().put("job",terminal.getString("job")).put("requestSha256",terminal.getString("requestSha256")).put("checkpointSha256",terminal.getString("checkpointSha256"))

@@ -367,7 +367,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     }
                     if(showAdvanced){
                         item { Column { NexusEntailmentUi() } }
-                        item { Column { NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
+                        item { Column { NexusTextFoundationChoice("E07");NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
                     }
                 } else {
                     item {

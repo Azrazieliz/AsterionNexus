@@ -15,4 +15,11 @@ class NexusTrainingEvidencePriorityTest {
         assertTrue(NexusTrainingEvidencePriority.supports(NexusTrainingEvidencePriority.LEGACY_POLICY))
         assertTrue(NexusTrainingEvidencePriority.supports(NexusTrainingEvidencePriority.POLICY))
     }
+    @Test fun onlyExactPreparedViewsSupplyPairedLearningChange(){
+        assertNull(NexusTrainingEvidencePriority.pairedChange("view-a","view-b",5.0,1.0))
+        assertNull(NexusTrainingEvidencePriority.pairedChange(null,null,5.0,1.0))
+        assertNull(NexusTrainingEvidencePriority.pairedChange("view-a","view-a",null,1.0))
+        assertEquals(2.0/3.0,checkNotNull(NexusTrainingEvidencePriority.pairedChange("view-a","view-a",5.0,1.0)),1e-10)
+    }
+
 }

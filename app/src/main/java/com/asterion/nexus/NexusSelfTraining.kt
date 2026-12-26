@@ -310,6 +310,38 @@ internal object NexusSelfTraining {
             if(improved){
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"learned","Full Creator analytic holdout improved.",result)
                 NexusIntegratedLearning.completed(c,profile,s)
+                // A modest improvement in every role is not evidence that
+                // those roles have sufficient capacity. When a new course
+                // is already authorized by remaining independent pairs,
+                // allocate the next neutral specialist toward a distinctly
+                // slower held-out trajectory. No extra course solely for
+                // this observation and no repeated focused-only loop.
+                if(!anyFocus&&!automaticCorrection&&row.optBoolean("creatorRemaining")&&
+                    NexusIntegratedExecutables.expansion(c,profile)==null){
+                    val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
+                    val role=NexusCreatorLearningPriority.weakestProgress(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))
+                    val heldPair=held.optJSONObject("fullPair")
+                    val currentParent=NexusIntegratedExecutables.acquisition(c,profile)
+                    if(role!=null&&heldPair!=null&&currentParent?.optString("requestSha256")==tested.getString("requestSha256")){
+                        val comparison=p.digest(tested)
+                        val admitted=runCatching{
+                            val actual=NexusNativeHost.observedProcessMemory()
+                            val available=(actual.getLong("maximumBytes")-actual.getLong("liveBytes"))/2
+                            val storage=NexusPhoneBudget.spendable(c.noBackupFilesDir)
+                            val defaultWork=minOf(NexusCreatorSpans.STORAGE_LIMIT,16_000_000_000L+64L*minOf(storage,NexusCreatorSpans.STORAGE_LIMIT/64L))
+                            val work=actualRequest.getJSONObject("authority").optLong("maximumSliceWork",defaultWork)
+                            val grant=NexusCapacityGrowthPlanner.Grant(storage,available,work)
+                            val plan=NexusCreatorLearningPriority.neutralPlan(actualRequest,role,comparison,grant)?:return@runCatching null
+                            val receipt=NexusCreatorTraining.inspectCreatorGrowth(actualRequest,plan,role,s)
+                            JSONObject().put("role",role).put("parentRequest",tested.getString("requestSha256"))
+                                .put("comparisonSha256",comparison).put("selectionBasis","weakest-matched-relative-progress")
+                                .put("sealedSources",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("sourceSha256")}))
+                                .put("sealedWorks",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("workSha256")}))
+                                .put("plan",plan).put("growthAdmission",receipt).put("parametersAdded",receipt.getLong("parametersAdded"))
+                        }.onFailure{s.throwIfCanceled()}.getOrNull()
+                        if(admitted!=null)row.put("nextCorrectiveFocus",admitted)
+                    }
+                }
                 // Advance the full-pair curriculum only when the independently
                 // tested candidate actually replaces the prior learned state.
                 val pair=frozen.optJSONObject("fullPair")

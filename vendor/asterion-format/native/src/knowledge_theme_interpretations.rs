@@ -148,6 +148,30 @@ fn coherent(edges:&[&Instance],b:&mut Budget<'_>)->Result<bool>{
         }
         if visited!=nodes.len(){return Ok(false);}
     }
+    // Relative visual area is a quantitative relationship, not an
+    // extra arbitrary spatial order. A ratio product greater than one around a cycle
+    // would require a region to be strictly larger than itself. Detect
+    // this before optional relation enrichment, preserving valid reciprocal
+    // and sub-unit ratios, without changing signed authored relation rows.
+    let mut ratios=Vec::new();let mut area=BTreeMap::<&str,f64>::new();
+    for edge in edges{
+        let Some(effect)=&edge.scene_effect else{continue};
+        if effect["kind"]!="larger"{continue;}
+        let minimum=effect["minimum"].as_f64().unwrap_or(0.);
+        if minimum<=0.{continue;}
+        let a=operative::field(&effect["from"],"atom")?;let z=operative::field(&effect["to"],"atom")?;
+        ratios.push((z,a,minimum.ln()));area.entry(a).or_default();area.entry(z).or_default();
+    }
+    for step in 0..area.len(){
+        let mut changed=false;
+        for &(z,a,delta) in &ratios{
+            b.charge(1,0)?;
+            let need=area[z]+delta;
+            if need>area[a]+1e-12{*area.get_mut(a).unwrap()=need;changed=true;}
+        }
+        if !changed{break;}
+        if step+1==area.len(){return Ok(false);}
+    }
     Ok(true)
 }
 

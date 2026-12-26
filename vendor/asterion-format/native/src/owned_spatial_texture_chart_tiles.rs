@@ -33,6 +33,14 @@ pub(super) fn select(decoded:&Value,mesh_roster:&BTreeSet<usize>,material:usize,
     let count=cols.checked_mul(lines).ok_or("E_LIMIT: material texture tile population")?;
     if ordinal>=count{return Err("E_RANGE: actual material tile ordinal".into());}
     let info=&decoded["document"]["materials"][material]["pbrMetallicRoughness"]["baseColorTexture"];
+    select_map(decoded,mesh_roster,material,info,extent,tile,ordinal,b,c)
+}
+pub(super) fn select_map(decoded:&Value,mesh_roster:&BTreeSet<usize>,material:usize,info:&Value,extent:[u32;2],tile:[u32;2],
+    ordinal:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,usize,bool)>>{
+    let cols=extent[0].div_ceil(tile[0])as usize;
+    let lines=extent[1].div_ceil(tile[1])as usize;
+    let count=cols.checked_mul(lines).ok_or("E_LIMIT: material texture tile population")?;
+    if ordinal>=count{return Err("E_RANGE: actual material tile ordinal".into());}
     let extension=&info["extensions"]["KHR_texture_transform"];
     let lane=extension.get("texCoord").or_else(||info.get("texCoord")).and_then(Value::as_u64).unwrap_or(0);
     let Some(offset)=pair(&extension["offset"],[0.;2])else{return Ok(None)};

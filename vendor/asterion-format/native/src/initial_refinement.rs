@@ -497,7 +497,7 @@ fn transfer_name(name:&str)->bool{
     name.starts_with("parameter/waveform.codec.")||matches!(name,"parameter/alignment_features.0.weight"|"parameter/alignment_features.0.bias"|"parameter/transcription_context.weight"|"parameter/transcription_context.bias")
 }
 fn studio_target(request:&Value)->bool{
-    matches!(request["proposal"]["architecture"]["source"]["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v3"|"nexus.voice.concert48k.v1"|"nexus.voice.symphonic48k.v1"|"nexus.voice.studio48k.v4"|"nexus.voice.concert48k.v2"|"nexus.voice.symphonic48k.v2"))
+    matches!(request["proposal"]["architecture"]["source"]["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v3"|"nexus.voice.concert48k.v1"|"nexus.voice.symphonic48k.v1"|"nexus.voice.studio48k.v4"|"nexus.voice.concert48k.v2"|"nexus.voice.symphonic48k.v2"|"nexus.voice.studio48k.v5"|"nexus.voice.concert48k.v3"|"nexus.voice.symphonic48k.v3"))
 }
 fn target_transfer_name(name:&str,studio:bool)->bool{
     if studio {name.starts_with("parameter/waveform.")||name.starts_with("parameter/alignment_features.")||name.starts_with("parameter/transcription_context.")}

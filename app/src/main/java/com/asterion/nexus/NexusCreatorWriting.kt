@@ -88,7 +88,7 @@ internal object NexusCreatorWriting {
         val selected = originals.toList()
         val raw = read(c, selected, signal).map { checkNotNull(it.sample) }
         val pin = NexusWritingIntake.inspect(selected.map { it.toString() }, raw, boundaries,maximumStorageBytes,
-            NexusWritingGraphRouting.full(c,maximumStorageBytes,signal))
+            NexusWritingGraphRouting.full(c,maximumStorageBytes,signal,allowSharedFoundation=true))
         // Inspection may need to reopen an already witnessed checkpoint.
         // Its actual storage is checked there; a promise of future workspace
         // belongs only to fresh enrollment or the next new numerical slice.

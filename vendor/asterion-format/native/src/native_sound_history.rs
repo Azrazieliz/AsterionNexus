@@ -3,7 +3,7 @@
 //! progressively coarsened measured cells. The host can replay exact retained
 //! bytes after interruption. Digests bind the stream/clock, not creative authority.
 use super::*;
-use crate::owned_sound_corpus::{CausalHistory,SoundHistoryCell as Cell,macro_realization as realization};
+use crate::owned_sound_corpus::{CausalHistory,SoundHistoryCell as Cell,macro_realization as realization,macro_reprise as reprise};
 use sha2::{Sha256,Digest as _};
 
 pub(super) const POLICY:&str="asterion.causal-sound-history/1";
@@ -58,9 +58,11 @@ fn validate_macro(row:&Value,position:u64,rate:u64)->Result<Value>{
     for key in ["contextDigest","prefixDigest","historyStateDigest"]{let _=super::super::canvas::bytes(operative::field(row,key)?,32)?;}
     let support=row["relativeCategorySupport"].as_f64().filter(|v|v.is_finite()&&*v>0.&&*v<=1.).ok_or("E_NUMERIC: macro category support")?;
     if row["usesFutureTarget"]!=false{return Err("E_EVIDENCE: macro plan must remain causal".into())}
-    Ok(json!({"policy":plan::MACRO_POLICY,"plannedAt":start,"expiresAt":end,"category":label,
+    let mut result=json!({"policy":plan::MACRO_POLICY,"plannedAt":start,"expiresAt":end,"category":label,
         "contextDigest":row["contextDigest"],"prefixDigest":row["prefixDigest"],"historyStateDigest":row["historyStateDigest"],
-        "relativeCategorySupport":support,"usesFutureTarget":false,"independentQualityAccepted":false}))
+        "relativeCategorySupport":support,"usesFutureTarget":false,"independentQualityAccepted":false});
+    if let Some(reference)=row.get("reprise"){result["reprise"]=reference.clone();}
+    Ok(result)
 }
 #[derive(Clone)]
 pub(super) struct State{
@@ -69,7 +71,7 @@ pub(super) struct State{
     revision:String,
     digest:String,
     macro_plan:Option<Value>,
-    feedback:bool,progress:Option<realization::Progress>,outcome:Option<Value>,
+    feedback:bool,reprise:bool,progress:Option<realization::Progress>,outcome:Option<Value>,
     rate:u64,
 }
 impl State{
@@ -77,13 +79,15 @@ impl State{
         if q.get("stream").is_none(){return Ok(None);}
         let(root,position)=stream(q)?;
         let feedback=q["macroRealizationPolicy"]==realization::POLICY;
+        let reprise=q["macroReprisePolicy"]==reprise::POLICY;
         if q.get("macroRealizationPolicy").is_some()&&!feedback{return Err("E_SCOPE: macro realization policy".into());}
+        if q.get("macroReprisePolicy").is_some()&&(!feedback||!reprise){return Err("E_SCOPE: actual macro reprise policy".into());}
         let mut history=CausalHistory::new(layout.rate as u64,layout.channels,capacity(layout))?;
         let Some(raw)=q.get("history")else{
             // Older host clients remain functional. Only a genuinely new
             // stream can start a complete history; never invent past frames.
             if position!=0{return Ok(None);}
-            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,progress:None,outcome:None,rate:layout.rate as u64}));
+            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,reprise,progress:None,outcome:None,rate:layout.rate as u64}));
         };
         let body=&raw["body"];
         let _=super::super::canvas::bytes(operative::field(body,"lastPcmSha256")?,32)?;
@@ -105,7 +109,14 @@ impl State{
             history.last[ch]=last;
         }
         let macro_plan=body.get("macroPlan").map(|v|validate_macro(v,position,layout.rate as u64)).transpose()?;
-        if feedback!=(body["macroRealizationPolicy"]==realization::POLICY){return Err("E_INTEGRITY: retained macro realization route changed".into())}
+        if feedback!=(body["macroRealizationPolicy"]==realization::POLICY)||reprise!=(body["macroReprisePolicy"]==reprise::POLICY){return Err("E_INTEGRITY: retained macro realization route changed".into())}
+        if let Some(plan)=&macro_plan{
+            if let Some(reference)=plan.get("reprise"){
+                if !reprise{return Err("E_SCOPE: retained Sound reprise requires its actual route".into())}
+                let context=operative::field(plan,"contextDigest")?;
+                reprise::verify_plan(reference,root,revision,context,plan["plannedAt"].as_u64().unwrap(),layout.rate as u64,&plan["category"],&operative::digest)?;
+            }
+        }
         let progress=if feedback {
             match (macro_plan.as_ref(),body.get("macroProgress")){
                 (Some(plan),Some(progress))=>Some(realization::Progress::restore(progress,layout.rate as u64,layout.channels,
@@ -130,7 +141,12 @@ impl State{
             Ok(row.clone())
         }).transpose()?}else{None};
         if body.get("macroRealization").is_some()&&outcome.is_none(){return Err("E_INTEGRITY: actual macro realization receipt".into())}
-        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,progress,outcome,rate:layout.rate as u64}))
+        match (reprise,outcome.as_ref(),body.get("macroRepriseWitness")){
+            (true,Some(outcome),Some(witness))=>reprise::verify_witness(witness,outcome,root,revision,operative::field(body,"lastPcmSha256")?,&operative::digest)?,
+            (true,None,None)|(false,_,None)=>{},
+            _=>return Err("E_INTEGRITY: incomplete actual Sound reprise witness".into()),
+        }
+        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,reprise,progress,outcome,rate:layout.rate as u64}))
     }
     pub(super) fn macro_plan(&self,context:&str,maximum_delivery:u64)->Option<Value>{
         let row=self.macro_plan.as_ref()?;
@@ -142,6 +158,11 @@ impl State{
     // reused as reliable long-span guidance. The next local predictor sees
     // the actual updated history, then macro planning can resume normally.
     pub(super) fn local_replan(&self)->bool{self.feedback&&self.outcome.as_ref().is_some_and(|r|r["replanLocally"]==true)}
+    pub(super) fn reprise_reference(&self,q:&Value,context:&str)->Result<Option<char>>{
+        let Some(reference)=q.get("macroReprise")else{return Ok(None)};
+        if !self.reprise{return Err("E_SCOPE: actual Sound reprise requires its retained policy".into())}
+        reprise::verify(reference,&self.root,&self.revision,context,self.history.frames,self.rate,&operative::digest).map(Some)
+    }
     /// Preserve the user's complete score. Reduce history resolution before
     /// sacrificing score tokens. The acquired byte-complete tokenizer cannot
     /// expand the conservative UTF-8 byte budget.
@@ -206,6 +227,13 @@ impl State{
             if let Some(progress)=&self.progress{body["macroProgress"]=progress.wire();}
             if let Some(outcome)=&self.outcome{if outcome["measuredThrough"]==h.frames{body["macroRealization"]=outcome.clone();}}
         }
+        if self.reprise{
+            body["macroReprisePolicy"]=json!(reprise::POLICY);
+            if let Some(outcome)=&self.outcome{if outcome["measuredThrough"]==h.frames{
+                let plan=self.macro_plan.as_ref().ok_or("E_INTEGRITY: actual macro plan for reprise")?;
+                body["macroRepriseWitness"]=reprise::witnessed(outcome,plan,&self.root,&self.revision,last_sha,&operative::digest)?;
+            }}
+        }
         Ok(json!({"digest":operative::digest(DOMAIN,&body)?,"body":body}))
     }
     fn bind_macro(&mut self,raw:Option<&Value>,q:&Value,b:&mut Budget<'_>)->Result<()>{
@@ -215,6 +243,11 @@ impl State{
             let plan=validate_macro(raw,self.history.frames,self.rate)?;
             let origin=plan["plannedAt"].as_u64().unwrap();
             if origin==self.history.frames{
+                if let Some(reference)=plan.get("reprise"){
+                    if !self.reprise{return Err("E_SCOPE: actual Sound reprise requires retained policy".into())}
+                    let context=operative::field(&plan,"contextDigest")?;
+                    reprise::verify_plan(reference,&self.root,&self.revision,context,origin,self.rate,&plan["category"],&operative::digest)?;
+                }
                 if plan["historyStateDigest"]!=self.digest{return Err("E_INTEGRITY: macro plan did not use this observed history".into())}
                 if self.feedback{
                     let span=crate::owned_sound_corpus::future_plan::macro_frames(self.rate)?;

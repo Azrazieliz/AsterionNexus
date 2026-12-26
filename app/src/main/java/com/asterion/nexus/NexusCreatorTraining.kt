@@ -105,7 +105,8 @@ internal object NexusCreatorTraining {
             // must follow the existing recovery path, not initialize a new
             // model merely because its journal is temporarily unavailable.
             return if(NexusIntegratedExecutables.hasRetainedState(c,"E09"))NexusCreatorIntake.Graph.LEGACY
-                else NexusCreatorIntake.Graph.fresh(NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),NexusResidentBudget.capacity(c))
+                else{val maximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
+                    NexusTextFoundationEnrollment.creator(c,maximum)?:NexusCreatorIntake.Graph.fresh(maximum,NexusResidentBudget.capacity(c))}
         }
         val route=checkNotNull(NexusFullAcquisition.route("E09"))
         require(parent.getBoolean("complete")&&parent.getString("profile")=="E09")
@@ -826,6 +827,67 @@ internal object NexusCreatorTraining {
             journal.publicKey(), journal.spans).also { it.requireTerminal(id,profile,step) }
     }
 
+    /** Exact signed private donor journal. Native transfer admission checks
+     * actual complete curriculum and independently reads only its masters. */
+    private fun textFoundationDonor(c:Context,id:String,profile:String,signal:CancellationSignal):NexusGenesisInput{
+        require(profile in setOf("E07","E09")&&p.uuid.matches(id));signal.throwIfCanceled()
+        val journal=Journal(c,id,fullWriting=profile=="E07",full=NexusFullAcquisition.route(profile),signal=signal)
+        val request=journal.read(0);val count=checkNotNull(NexusGenesisInput.terminal(request.json(),id,profile))
+        val terminal=journal.enrolledTerminal(count)
+        return NexusGenesisInput(request.raw,request.proof,terminal.raw,terminal.proof,journal.publicKey(),journal.spans).also{it.requireTerminal(id,profile,count)}
+    }
+    internal fun textFoundationCandidate(c:Context,target:String,signal:CancellationSignal):JSONObject?{
+        val donor=if(target=="E07")"E09" else if(target=="E09")"E07" else return null
+        val acquired=NexusIntegratedExecutables.acquisition(c,donor)?:return null
+        if(!acquired.optBoolean("complete"))return null
+        val id=acquired.getString("job")
+        return NexusCreatorDrafts(c,id).exclusive{
+            val exact=textFoundationDonor(c,id,donor,signal)
+            require(exact.requestSha==acquired.getString("requestSha256")&&exact.checkpointSha==acquired.getString("checkpointSha256"))
+            val q=NexusJournalWire.decode(exact.portableJournal().request,NexusJournalWire.request)
+            val arch=q.getJSONObject("proposal").getJSONObject("architecture");val source=arch.getJSONObject("source")
+            val spec=source.getJSONObject("ownedArchitecture");val width=spec.getInt("context_width")
+            if(width !in setOf(512,768)||source.getString("purpose")!="initial-owned-acquisition"||
+                arch.getJSONObject("parameters").keys().asSequence().count{it.startsWith("parameter/intent.")}!=33)return@exclusive null
+            JSONObject().put("profile",donor).put("job",id).put("requestSha256",exact.requestSha).put("checkpointSha256",exact.checkpointSha).put("width",width)
+        }
+    }
+    private fun bindTextFoundation(c:Context,reviewed:JSONObject,signed:JSONObject?,fresh:Boolean,signal:CancellationSignal){
+        // A signed target is immutable and resumes its exact donor even if
+        // the optional selection was cleared or another donor later learned.
+        if(signed!=null){
+            signed.getJSONObject("authority").optJSONObject("textFoundationTransfer")?.let{marker->
+                reviewed.getJSONObject("authority").put("textFoundationTransfer",p.copy(marker))
+                reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").put("textFoundationInitialization",p.copy(marker))
+            };return
+        }
+        if(!fresh)return
+        val selected=NexusTextFoundationEnrollment.claim(c,reviewed.getString("profile"),reviewed.getString("job"))?:return
+        val id=selected.getString("job");val profile=selected.getString("profile")
+        NexusCreatorDrafts(c,id).exclusive{
+            val donor=textFoundationDonor(c,id,profile,signal)
+            require(donor.requestSha==selected.getString("requestSha256")&&donor.checkpointSha==selected.getString("checkpointSha256")){"The explicitly selected foundation changed."}
+            val raw=donor.portableJournal()
+            val width=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject("ownedArchitecture").getInt("context_width")
+            require(width==selected.getInt("width")){"Selected foundation needs its exact compatible fresh target architecture."}
+            val bound=NexusTextFoundationTransfer.bindFreshTarget(reviewed,raw.request,raw.progress)
+            NexusTextFoundationEnrollment.reserve(c,reviewed.getString("profile"),reviewed.getString("job"),selected)
+            reviewed.put("authority",bound.getJSONObject("authority")).put("proposal",bound.getJSONObject("proposal"))
+        }
+    }
+    private fun advanceTextFoundation(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal):ByteArray{
+        val grant=approved.getJSONObject("authority").getJSONObject("textFoundationTransfer")
+        val id=grant.getString("job");val profile=grant.getString("sourceProfile")
+        return NexusCreatorDrafts(c,id).exclusive{
+            val donor=textFoundationDonor(c,id,profile,signal)
+            require(donor.requestSha==grant.getString("requestSha256")&&donor.checkpointSha==grant.getString("checkpointSha256")){"The approved foundation journal is not available."}
+            val raw=donor.portableJournal()
+            require(raw.key.encoded.contentEquals(journal.publicKey().encoded))
+            NexusTextFoundationTransfer.advanceApproved(request.raw,request.proof,previous?.raw,previous?.proof,journal.publicKey(),journal.spans,
+                NexusCreatorSpans.maximum(approved),raw.request,raw.requestSignature,raw.progress,raw.progressSignature,raw.spans)
+        }
+    }
+
     private fun <T> refinement(c:Context,journal:Journal,profile:String,signal:CancellationSignal,
                                operation:(NexusGenesisInput?)->T):T{
         val selected=journal.refinement(c,profile)?:return operation(null)
@@ -995,14 +1057,17 @@ internal object NexusCreatorTraining {
         // Library language bank. The 70 separate specialist slots still need
         // real narrative/revision/entailment observations.
         val writingSource=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        val explicitFoundation=signed?.getJSONObject("authority")?.has("textFoundationTransfer")==true||
+            signed==null&&previousRequest==null&&recovered==null&&!NexusArtworkPartitions.hasWritingFoundation(c)&&NexusTextFoundationEnrollment.pendingFor(c,"E07",id)!=null
         if(signed!=null){signed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
             .optJSONObject("componentWritingInitialization")?.let{writingSource.put("componentWritingInitialization",it)}}
-        else if(previousRequest==null&&recovered==null){
+        else if(previousRequest==null&&recovered==null&&!explicitFoundation){
             val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
             if(scope!=null)NexusArtworkPartitions.writingHead(c,scope.account)?.let{writingSource.put("componentWritingInitialization",it)}
         }
         NexusWritingWindows.adapt(c,reviewed,signed,previousRequest)
         NexusArchitectureEvolution.adapt(c,"E07",reviewed,signed,previousRequest,signal)
+        bindTextFoundation(c,reviewed,signed,previousRequest==null&&recovered==null&&!NexusArtworkPartitions.hasWritingFoundation(c),signal)
         NexusLearningExperiment.ensureTextCapacityWork(reviewed,signed!=null||recovered!=null||campaign!=null)
         recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
         NexusGenesisWriting.admit(reviewed,false)
@@ -1048,7 +1113,9 @@ internal object NexusCreatorTraining {
             val bytes = storedSlice(pending?.raw,
                 {NexusCreatorSpans.verifyRetained(base,id,maximum,signal);approve()},
                 {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);approve()},
-                {if(head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentWritingInitialization"))
+                {if(head.request.getJSONObject("authority").has("textFoundationTransfer")){
+                    require(parent==null);advanceTextFoundation(c,head.request,journal,head.approved,previous,signal)
+                }else if(head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentWritingInitialization"))
                     advanceWritingParent(c,head.request,journal,head.approved,previous,signal,full=true) else advanceStored(journal,head.approved,previous,parent)})
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
@@ -1079,6 +1146,7 @@ internal object NexusCreatorTraining {
         val previous=head.previous
         return writingResult(journal,head,signal).put("cumulative",parentSha!=null).apply{
             if(parentSha!=null)put("parentCheckpoint",parentSha)
+            previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.takeIf{it.optString("schema")=="asterion.text-foundation-transfer/1"}?.let{put("foundationInitialization",it)}
             val window=NexusWritingWindows.dimensions(head.request)
             put("contextWindow",window.first).put("decoderWindow",window.second)
             put("comparison",journal.frozenComparison())
@@ -1370,6 +1438,8 @@ internal object NexusCreatorTraining {
             val architectureParent=localParent?:if(signedRequest==null&&recovered==null&&NexusIntegratedExecutables.operationalJournal(c,route.profile)!=null)
                 architectureSource(c,route.profile)else null
             NexusArchitectureEvolution.adapt(c,route.profile,reviewed,signedRequest?.json(),architectureParent,signal,localGrowth)
+            if(route.profile=="E09")bindTextFoundation(c,reviewed,signedRequest?.json(),architectureParent==null&&recovered==null&&
+                creatorStart==null&&NexusIntegratedExecutables.acquisition(c,"E09")==null&&!NexusIntegratedExecutables.hasRetainedState(c,"E09"),signal)
             if(route.profile=="E08"&&signedRequest==null&&recovered==null&&architectureParent!=null&&localGrowth==null&&NexusIntegratedExecutables.expansion(c,"E08")==null){
                 val architecture=reviewed.getJSONObject("proposal").getJSONObject("architecture")
                 if(architecture.getJSONObject("source").getJSONObject("recognitionProfile").getString("id")=="visual-regions-64-v2")
@@ -1427,6 +1497,8 @@ internal object NexusCreatorTraining {
             val head = fullHead(journal, route, id, signal, expected)
             val acousticParent=head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("acousticInitialization")
             require(acousticParent==null||(route.profile=="E06"&&parent==null))
+            val textParent=head.request.getJSONObject("authority").optJSONObject("textFoundationTransfer")
+            require(textParent==null||(route.profile=="E09"&&parent==null&&acousticParent==null))
             val visualParent=head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("visualInitialization")
             require(visualParent==null||(route.profile=="E08"&&parent==null))
             if(intake is NexusVisualForeground)journal.visualScope(binding,intake.approvalScope)
@@ -1465,7 +1537,8 @@ internal object NexusCreatorTraining {
                 val bytes = storedSlice(pending?.raw,
                     {resumed?.let{it.verifyRetained(base,id,maximum,signal);authorize()}},
                     {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);if(resumed!=null)authorize()},
-                    {if(visualParent!=null)advanceVisualParent(c,head.request,journal,head.approved,previous,signal,full=true)
+                    {if(textParent!=null)advanceTextFoundation(c,head.request,journal,head.approved,previous,signal)
+                     else if(visualParent!=null)advanceVisualParent(c,head.request,journal,head.approved,previous,signal,full=true)
                      else if(acousticParent!=null)advanceAcousticParent(c,head.request,journal,head.approved,previous,signal,fullVoice=true)
                      else advanceStored(journal,head.approved,previous,parent)})
                 signal.throwIfCanceled()
@@ -1513,6 +1586,7 @@ internal object NexusCreatorTraining {
                     if(focus!=null)put("refinementFocus",focus)
                     journal.voiceTopologyTransition()?.let{put("voiceTopologyTransition",it)}
                     checked.previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
+                    checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.takeIf{it.optString("schema")=="asterion.text-foundation-transfer/1"}?.let{put("foundationInitialization",it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
                     if(scope!=null)put("visualScope",scope)

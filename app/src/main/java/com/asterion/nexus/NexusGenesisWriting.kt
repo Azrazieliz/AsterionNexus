@@ -39,7 +39,8 @@ internal object NexusGenesisWriting {
             (if(auth.has(NexusMatrixDeviceCheck.FIELD))setOf(NexusMatrixDeviceCheck.FIELD)else emptySet())+
             (if(auth.has(NexusTrainingAcceleration.FIELD))setOf(NexusTrainingAcceleration.FIELD)else emptySet())+
             (if(auth.has("adapterFocus"))setOf("adapterFocus")else emptySet())+
-            (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet()))
+            (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet())+
+            (if(NexusTextFoundationEnrollment.validate(request))setOf("textFoundationTransfer")else emptySet()))
         if(auth.has("adapterFocus"))require(auth.getString("adapterFocus") in setOf("adapter-only/1","new-components-only/1")&&!auth.has("refinementFocus"))
         if(auth.has("refinementFocus"))require(auth.getString("refinementFocus") in focuses)
         require(auth.get("partition")=="construction"&&auth.get("learningAllowed")==true&&auth.get("sealedTruth")==false)
@@ -138,6 +139,7 @@ internal object NexusGenesisWriting {
             row.get("sourceRevision")==requestSha&&row.get("previousSha256")== (prior?:JSONObject.NULL))
         for(field in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
             require(row.get(field)==false)
+        NexusTextFoundationEnrollment.verify(q,row)
         matrices.observe(q,row)
         val checkpoint=row.getJSONObject("checkpoint")
         val cursors=checkpoint.getJSONObject("cursors")

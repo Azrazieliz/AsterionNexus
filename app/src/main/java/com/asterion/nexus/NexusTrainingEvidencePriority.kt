@@ -15,16 +15,17 @@ import kotlin.math.sqrt
  * Separate stage baselines avoid comparing incomparable loss magnitudes. */
 internal object NexusTrainingEvidencePriority {
     const val FIELD="replayOrdering"
-    const val POLICY="observed-objective-learning-progress/2"
+    const val POLICY="observed-exact-view-learning-progress/3"
+    const val PREVIOUS_POLICY="observed-objective-learning-progress/2"
     const val LEGACY_POLICY="observed-objective-difficulty/1"
-    fun supports(policy:String)=policy==POLICY||policy==LEGACY_POLICY
+    fun supports(policy:String)=policy==POLICY||policy==PREVIOUS_POLICY||policy==LEGACY_POLICY
     private val protocol=NexusCorpusProtocol
-    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,2){
+    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE stage(job TEXT NOT NULL,name TEXT NOT NULL,mean REAL NOT NULL,observations INTEGER NOT NULL,last_step INTEGER NOT NULL,PRIMARY KEY(job,name))")
             db.execSQL("CREATE TABLE evidence(job TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,score REAL NOT NULL,observations INTEGER NOT NULL,PRIMARY KEY(job,sha,name))")
             db.execSQL("CREATE INDEX evidence_job_sha ON evidence(job,sha)")
-            createAdaptive(db)
+            createAdaptive(db);createExactViews(db)
         }
         private fun createAdaptive(db:SQLiteDatabase){
             // The bank is an independently acquired lineage, never a global
@@ -35,11 +36,22 @@ internal object NexusTrainingEvidencePriority {
             db.execSQL("CREATE INDEX objective_evidence_bank_sha ON objective_evidence(bank,sha)")
             db.execSQL("CREATE TABLE current_objective(bank TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,PRIMARY KEY(bank,name))")
         }
+        private fun createExactViews(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE exact_view_evidence(bank TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,difficulty REAL NOT NULL,paired_change REAL NOT NULL,priority REAL NOT NULL,observations INTEGER NOT NULL,paired INTEGER NOT NULL,views INTEGER NOT NULL,PRIMARY KEY(bank,sha,name,objective))")
+            db.execSQL("CREATE INDEX exact_view_bank_sha ON exact_view_evidence(bank,sha)")
+            db.execSQL("CREATE TABLE prepared_view(bank TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,view TEXT NOT NULL,last_loss REAL NOT NULL,PRIMARY KEY(bank,sha,name,objective,view))")
+        }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old==1&&new==2);createAdaptive(db)
+            require(old in 1..2&&new==3)
+            if(old==1)createAdaptive(db)
+            createExactViews(db)
+            // Preserve observed original-level difficulty. Historical
+            // different-window changes cannot establish paired progress.
+            db.execSQL("INSERT INTO exact_view_evidence(bank,sha,name,objective,difficulty,paired_change,priority,observations,paired,views) SELECT bank,sha,name,objective,difficulty,0,difficulty,observations,0,0 FROM objective_evidence")
         }
     }
     private data class Evidence(val loss:Double,val difficulty:Double,val change:Double,val count:Long)
+    private data class ExactEvidence(val difficulty:Double,val change:Double,val count:Long,val paired:Long,val views:Long)
     private fun bank(db:SQLiteDatabase,job:String):String?=db.rawQuery("SELECT bank FROM course WHERE job=?",arrayOf(job)).use{
         if(it.moveToFirst())it.getString(0)else null
     }
@@ -53,6 +65,13 @@ internal object NexusTrainingEvidencePriority {
     internal fun progressPriority(difficulty:Double,change:Double,observations:Long):Double{
         require(difficulty.isFinite()&&difficulty>=0&&change.isFinite()&&change in 0.0..1.0&&observations>0)
         return difficulty*(1.0+change)/(1.0+ln1p(observations.toDouble())*(1.0-change))+ln1p(1.0)/sqrt(observations.toDouble())
+    }
+    internal fun pairedChange(previousView:String?,currentView:String?,previousLoss:Double?,loss:Double):Double?{
+        if(previousView==null||currentView==null||previousView!=currentView||previousLoss==null)return null
+        require(previousLoss.isFinite()&&previousLoss>=0&&loss.isFinite()&&loss>=0)
+        val scale=maxOf(loss,previousLoss,java.lang.Double.MIN_NORMAL)
+        val before=previousLoss/scale;val now=loss/scale
+        return abs(now-before)/(abs(now)+abs(before)+1e-12)
     }
     fun observe(c:Context,job:String,progress:JSONObject,parentJob:String?=null) {
         val last=progress.optJSONObject("last")?:return
@@ -123,6 +142,26 @@ internal object NexusTrainingEvidencePriority {
                         val priority=progressPriority(difficulty,change,n)
                         db.execSQL("INSERT OR REPLACE INTO objective_evidence(bank,sha,name,objective,last_loss,difficulty,change_score,priority,observations) VALUES(?,?,?,?,?,?,?,?,?)",
                             arrayOf(inherited,sha,stage,objective,loss,difficulty,change,priority,n))
+                        // Separate exact prepared-view comparisons from
+                        // different-crop/clock novelty at original level.
+                        val exact=db.rawQuery("SELECT difficulty,paired_change,observations,paired,views FROM exact_view_evidence WHERE bank=? AND sha=? AND name=? AND objective=?",
+                            arrayOf(inherited,sha,stage,objective)).use{if(it.moveToFirst())ExactEvidence(it.getDouble(0),it.getDouble(1),it.getLong(2),it.getLong(3),it.getLong(4))else null}
+                        val actualView=last.optString("preparedViewDigest").takeIf(protocol.sha::matches)
+                        val beforeView=actualView?.let{view->db.rawQuery("SELECT last_loss FROM prepared_view WHERE bank=? AND sha=? AND name=? AND objective=? AND view=?",
+                            arrayOf(inherited,sha,stage,objective,view)).use{if(it.moveToFirst())it.getDouble(0)else null}}
+                        val paired=pairedChange(actualView.takeIf{beforeView!=null},actualView,beforeView,loss)
+                        val newView=actualView!=null&&beforeView==null
+                        if(actualView!=null)db.execSQL("INSERT OR REPLACE INTO prepared_view(bank,sha,name,objective,view,last_loss) VALUES(?,?,?,?,?,?)",
+                            arrayOf(inherited,sha,stage,objective,actualView,loss))
+                        val exactN=Math.addExact(exact?.count?:0L,1L)
+                        val pairN=Math.addExact(exact?.paired?:0L,if(paired!=null)1L else 0L)
+                        val viewN=Math.addExact(exact?.views?:0L,if(newView)1L else 0L)
+                        val exactDifficulty=if(exact==null)normalized else exact.difficulty+(normalized-exact.difficulty)/minOf(exactN,8L)
+                        val oldSignal=exact?.change?:0.0
+                        val pairSignal=if(paired==null)oldSignal else (oldSignal+(paired-oldSignal)/minOf(pairN,8L)).coerceIn(0.0,1.0)
+                        val exactPriority=progressPriority(exactDifficulty,pairSignal,exactN)+if(newView)ln1p(1.0)/sqrt(viewN.toDouble()) else 0.0
+                        db.execSQL("INSERT OR REPLACE INTO exact_view_evidence(bank,sha,name,objective,difficulty,paired_change,priority,observations,paired,views) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            arrayOf(inherited,sha,stage,objective,exactDifficulty,pairSignal,exactPriority,exactN,pairN,viewN))
                     }
                 }
                 db.setTransactionSuccessful()
@@ -133,8 +172,10 @@ internal object NexusTrainingEvidencePriority {
         if(prior==null)return base
         val policy=runCatching{Database(c).use{helper->
             val db=helper.readableDatabase
-            val adaptive=bank(db,prior.job)?.let{lineage->db.rawQuery("SELECT 1 FROM objective_evidence WHERE bank=? LIMIT 1",arrayOf(lineage)).use{it.moveToFirst()}}==true
-            if(adaptive)POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
+            val lineage=bank(db,prior.job)
+            val exact=lineage?.let{db.rawQuery("SELECT 1 FROM exact_view_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
+            val adaptive=lineage?.let{db.rawQuery("SELECT 1 FROM objective_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
+            if(exact)POLICY else if(adaptive)PREVIOUS_POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
         }}.getOrNull()
         return if(policy!=null)JSONObject(base.toString()).put(FIELD,policy)else base
     }
@@ -146,7 +187,7 @@ internal object NexusTrainingEvidencePriority {
         if(available<=0)return null
         return runCatching{Database(c).use{h->
             val db=h.readableDatabase;val lineage=bank(db,job)?:return@use null
-            val population="SELECT e.sha,MAX(e.priority) AS priority FROM objective_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? GROUP BY e.sha"
+            val population="SELECT e.sha,MAX(e.priority) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? GROUP BY e.sha"
             val baseline=db.rawQuery("SELECT COUNT(*),AVG(priority) FROM ($population)",arrayOf(lineage)).use{
                 if(!it.moveToFirst()||it.getLong(0)==0L||it.isNull(1))return@use null
                 it.getLong(0) to it.getDouble(1)
@@ -160,13 +201,14 @@ internal object NexusTrainingEvidencePriority {
             minOf(available,priority.coerceAtLeast(1L))
         }}.getOrNull()
     }
-    class Reader(c:Context,private val job:String,policy:String=LEGACY_POLICY):java.io.Closeable {
+    class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY):java.io.Closeable {
         private val helper=Database(c)
-        private val adaptiveBank=if(policy==POLICY)bank(helper.readableDatabase,job)else null
+        private val adaptiveBank=if(policy==POLICY||policy==PREVIOUS_POLICY)bank(helper.readableDatabase,job)else null
         fun score(asset:JSONObject):Double {
             val sha=asset.getString("originalSha256")
             adaptiveBank?.let{lineage->
-                val observed=helper.readableDatabase.rawQuery("SELECT MAX(e.priority) FROM objective_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? AND e.sha=?",arrayOf(lineage,sha)).use{
+                val table=if(policy==POLICY)"exact_view_evidence" else "objective_evidence"
+                val observed=helper.readableDatabase.rawQuery("SELECT MAX(e.priority) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? AND e.sha=?",arrayOf(lineage,sha)).use{
                     if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else null
                 }
                 return observed?.takeIf{it.isFinite()&&it>=0}?:ln1p(1.0)

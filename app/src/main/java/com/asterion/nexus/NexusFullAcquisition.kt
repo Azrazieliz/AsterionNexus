@@ -89,6 +89,7 @@ internal object NexusFullAcquisition {
             require(auth.getString("refinementFocus") in route.roles)
             fields.add("refinementFocus")
         }
+        if(NexusTextFoundationEnrollment.validate(request))fields.add("textFoundationTransfer")
         require(keys(auth)==fields)
         require(auth.get("partition") == "construction" && auth.get("sealedTruth") == false && auth.get("learningAllowed") == true)
         if (stored) NexusCreatorSpans.maximum(request) else NexusCreatorSpans.approvedMaximum(request)
@@ -288,18 +289,7 @@ internal object NexusFullAcquisition {
                 "The full E08 optimizer did not initialize from the selected visual foundation."
             }
         }
-        request.getJSONObject("authority").optJSONObject("textFoundationTransfer")?.let{chosen->
-            require(route.profile in setOf("E07","E09"))
-            val inherited=row.getJSONObject("refinementBase");val migration=inherited.getJSONObject("capacityMigration")
-            require(migration.getString("schema")=="asterion.text-foundation-transfer/1"&&p.canonical(migration.getJSONObject("source"))==p.canonical(chosen)&&
-                inherited.getString("requestSha256")==chosen.getString("requestSha256")&&inherited.getString("checkpointSha256")==chosen.getString("checkpointSha256")&&
-                inherited.getString("optimizerRestart")=="cross-profile-foundation-new-moments/1"&&migration.getString("targetOptimizer")=="fresh-target-moments/1"&&
-                migration.getJSONArray("transferred").length()==33&&!migration.getBoolean("dependencyInstalled")&&!migration.getBoolean("qualityEvaluated"))
-            val lineage=inherited.getJSONObject("parameters")
-            for(name in migration.getJSONArray("transferred").texts()){
-                val origin=lineage.getJSONObject(name);require(origin.getLong("priorUpdates")>0&&origin.getLong("step")==0L&&origin.getJSONObject("acquisition").getLong("updates")==0L)
-            }
-        }
+        NexusTextFoundationEnrollment.verify(request,row)
         matrices.observe(request,row)
         val checked = row.getJSONObject("checkpoint")
         val last = row.getJSONObject("last")

@@ -125,11 +125,15 @@ pub(in super::super) fn derive(request:&Value,sample:&mut Value,media:&Value,b:&
             let pcm=data[a..z].iter().map(|v|v.as_f64().ok_or("E_EVIDENCE: actual Voice scalar")).collect::<std::result::Result<Vec<_>,_>>()?;
             let (values,pitch)=acoustic(&pcm,rate,b)?;
             let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
-            let extra=crate::native_session::voice_phrase::prosody::project(&pcm,width,&|work|{
+            let charge=|work|{
                 b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: acquired Voice prosody work")?;
                 if next>remaining{return Err("E_RESOURCE_EXHAUSTED: acquired Voice prosody".into());}used.set(next);Ok(())
-            })?;
-            b.charge(used.get(),0)?;Ok((values,pitch,extra))
+            };
+            use crate::native_session::voice_phrase::prosody;
+            let extra=if source["voicePitchContour"]==prosody::PITCH_POLICY{
+                prosody::project_pitch(&pcm,width,rate as u32,read("voiced",i)?==1.0,&charge)
+            }else{prosody::project(&pcm,width,&charge)};
+            b.charge(used.get(),0)?;Ok((values,pitch,extra?))
         })?;
         valid[i]=1.0;duration[i]=((z-a) as f64/hop).ln();
         features[i*width..i*width+8].copy_from_slice(&values);mask[i*width..i*width+8].fill(1.0);

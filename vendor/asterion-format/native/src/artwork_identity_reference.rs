@@ -1,0 +1,141 @@
+//! Source-grounded, optional K01 appearance conditioning from the actual
+//! acquired image encoder. Channel moments are observation features, not a
+//! semantic recognition verdict, pose transfer, or copied reference pixels.
+use crate::{Result,operative::Budget};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+const PLAN:&str="asterion.artwork-k01-latent-reference-plan/1";
+fn sha(v:&Value)->Result<&str>{v.as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))).ok_or_else(||"E_INTEGRITY: Artwork reference digest".into())}
+fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: Artwork reference latent".into())}
+fn pin(v:&Value)->Result<()>{if v["profile"]!="K01"||v["namespace"].as_str().is_none_or(str::is_empty){return Err("E_SCOPE: actual K01 reference pin".into());}for k in ["revision","sha256","manifestChunk"]{sha(&v[k])?;}Ok(())}
+#[derive(Clone,Debug)]pub(super) struct Moments{pub mean:Vec<f64>,pub spread:Vec<f64>}
+/// Pool only actual covered latent cells. This removes translation/pose
+/// coordinates from the reference descriptor without inventing invariant
+/// identity or forcing a reference pose onto the generated subject.
+pub(super) fn moments(latent:&Value,alpha:&[f32],w:usize,h:usize,b:&mut Budget<'_>)->Result<Moments>{
+    let [1,c,lh,lw]:[usize;4]=serde_json::from_value(latent["shape"].clone())? else{return Err("E_SHAPE: acquired Artwork reference latent".into())};
+    if c==0||lh==0||lw==0||alpha.len()!=w.checked_mul(h).ok_or("E_LIMIT: reference aperture area")?||w==0||h==0{return Err("E_SHAPE: acquired Artwork reference grid".into());}
+    let cells=lh.checked_mul(lw).ok_or("E_LIMIT: reference latent cells")?;let samples=latent["values"].as_array().filter(|v|cells.checked_mul(c)==Some(v.len())).ok_or("E_SHAPE: acquired Artwork reference values")?;
+    let mut support=vec![0f64;cells];let mut total=0.;
+    for y in 0..lh{b.check()?;for x in 0..lw{let y0=y*h/lh;let y1=((y+1)*h).div_ceil(lh).min(h);let x0=x*w/lw;let x1=((x+1)*w).div_ceil(lw).min(w);
+        let mut sum=0.;for yy in y0..y1{for xx in x0..x1{let v=alpha[yy*w+xx];if !v.is_finite()||!(0.0..=1.0).contains(&v){return Err("E_NUMERIC: Artwork reference coverage".into());}sum+=v as f64;}}
+        let weight=sum/((y1-y0)*(x1-x0))as f64;support[y*lw+x]=weight;total+=weight;
+    }}
+    if total<=0.{return Err("E_INCONCLUSIVE: no visible Artwork reference samples".into());}
+    let mut mean=Vec::with_capacity(c);let mut spread=Vec::with_capacity(c);
+    for k in 0..c{b.charge(cells as u64*8+1,0)?;let mut sum=0.;let mut square=0.;for i in 0..cells{
+        let v=finite(&samples[k*cells+i])?;sum+=support[i]*v;square+=support[i]*v*v;
+    }let m=sum/total;mean.push(m);spread.push(libm::sqrt((square/total-m*m).max(0.)));}
+    Ok(Moments{mean,spread})
+}
+/// A channel participates only when independently observed means agree
+/// within the actual within-view spread. Move toward the nearest observed
+/// interval, never toward a single reference's unbounded value. The partial
+/// gain is a comparison candidate operator, not a semantic acceptance rule.
+pub(super) fn direction(references:&[Moments],parent:&Moments)->Result<Vec<f64>>{
+    let c=parent.mean.len();if references.len()<2||c==0||parent.spread.len()!=c||references.iter().any(|r|r.mean.len()!=c||r.spread.len()!=c){return Err("E_INCONCLUSIVE: acquired independent reference views required".into());}
+    let mut result=Vec::with_capacity(c);
+    for k in 0..c{
+        let low=references.iter().map(|r|r.mean[k]).fold(f64::INFINITY,f64::min);let high=references.iter().map(|r|r.mean[k]).fold(f64::NEG_INFINITY,f64::max);
+        let mut scales=references.iter().map(|r|r.spread[k]).collect::<Vec<_>>();scales.sort_by(f64::total_cmp);let scale=(scales[(scales.len()-1)/2]+scales[scales.len()/2])*0.5;
+        let p=parent.mean[k];if ![low,high,scale,p].iter().all(|v|v.is_finite())||scale<0.{return Err("E_NUMERIC: acquired Artwork reference distribution".into());}
+        let range=high-low;
+        let delta=if scale>0.&&range<=scale{(p.clamp(low,high)-p).clamp(-scale,scale)*0.35*(1.-range/scale)}else{0.};
+        result.push(delta);
+    }Ok(result)
+}
+fn digest(value:&Value,b:&mut Budget<'_>)->Result<String>{
+    let mut canonical=value.clone();canonical.as_object_mut().ok_or("E_TYPE: Artwork reference plan")?.remove("digest");
+    // Android preserves numeric values but can serialize a whole f64 as an
+    // integer literal. Canonicalize only the actually typed floating arrays.
+    for key in ["bounds","delta"]{let values=canonical[key].as_array().ok_or("E_SHAPE: Artwork reference numeric plan")?.iter().map(finite).collect::<Result<Vec<_>>>()?;canonical[key]=json!(values);}
+    crate::operative::digest_metered("artwork-k01-latent-reference-plan",&canonical,&mut |n|b.charge(n,0))
+}
+pub(super) fn style_pin(rules:&Value)->Result<Value>{
+    let styles=rules.as_array().ok_or("E_TYPE: Artwork reference rules")?.iter().filter(|r|r["profile"]=="K04"&&r["model"]["kind"]=="Tone"&&r["strength"].as_f64().is_some_and(|v|v>0.)).collect::<Vec<_>>();
+    if styles.len()>1{return Err("E_CONFLICT: Artwork reference style selection".into());}
+    Ok(styles.first().map_or(Value::Null,|r|json!({"namespace":r["namespace"],"revision":r["revision"],"sha256":r["sha256"],"manifestChunk":r["manifestChunk"]})))
+}
+pub(super) fn seal(identity:&str,knowledge:&Value,parent:&Value,views:&[Value],bounds:[f64;4],delta:Vec<f64>,revision:&str,head:&str,style:&Value,b:&mut Budget<'_>)->Result<Value>{
+    pin(knowledge)?;sha(&parent["parentRasterSha256"])?;sha(&parent["projectionSha256"])?;
+    let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();
+    for view in views{if !originals.insert(sha(&view["originalSha256"])?)||!projections.insert(sha(&view["projectionSha256"])?) {return Err("E_EVIDENCE: duplicate K01 reference view".into());}}
+    if views.len()<2||identity.is_empty()||delta.iter().any(|v|!v.is_finite()){return Err("E_INCONCLUSIVE: actual independent K01 visual reference support".into());}
+    let value=json!({"schema":PLAN,"identity":identity,"knowledge":knowledge,"parentRasterSha256":parent["parentRasterSha256"],"parentProjectionSha256":parent["projectionSha256"],
+        "referenceViews":views,"bounds":bounds,"delta":delta,"producerRevision":revision,"artworkHead":head,"style":style,"identityEstablished":false});
+    let digest=digest(&value,b)?;
+    let mut value=value;value["digest"]=json!(digest);Ok(value)
+}
+#[derive(Clone)]pub(super) struct Applied{pub cells:u64,pub channels:u64,pub identities:BTreeMap<String,u64>}
+fn inside(bounds:[f64;4],x:f64,y:f64)->bool{x>=bounds[0]&&x<bounds[2]&&y>=bounds[1]&&y<bounds[3]}
+/// A single reference delta per subject and channel is shared across the
+/// whole composition. Only actual visible pixel support in exactly one
+/// explicitly authored subject contributes. Mixed subjects within a latent
+/// cell receive no delta; no geometry warp or synthesized alpha is involved.
+pub(super) fn apply(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize,cw:usize,ch:usize,boxes:&[(String,[f64;4])],plans:&Value,revision:&str,head:&str,parent_sha:&str,style:&Value,b:&mut Budget<'_>)->Result<Applied>{
+    let [1,c,lh,lw]:[usize;4]=serde_json::from_value(latent["shape"].clone())? else{return Err("E_SHAPE: acquired Artwork source latent".into())};
+    if c==0||lh==0||lw==0||cw==0||ch==0||w==0||h==0||rgba.len()!=w.checked_mul(h).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: reference conditioning raster")?{return Err("E_SHAPE: Artwork reference conditioning grid".into());}
+    let plans=plans.as_array().ok_or("E_TYPE: actual Artwork reference plans")?;let mut lookup=BTreeMap::new();
+    for row in plans{
+        b.check()?;if row["schema"]!=PLAN||row["producerRevision"]!=revision||row["artworkHead"]!=head||row["parentRasterSha256"]!=parent_sha||row["identityEstablished"]!=false||row["style"]!=*style{return Err("E_STALE: Artwork reference plan source changed".into());}
+        let expected=sha(&row["digest"])?;
+        if digest(row,b)?!=expected{return Err("E_INTEGRITY: Artwork reference plan changed".into());}
+        pin(&row["knowledge"])?;let identity=row["identity"].as_str().ok_or("E_TYPE: actual Artwork reference identity")?;
+        let(bounds_index,(_,bounds))=boxes.iter().enumerate().find(|(_,pair)|pair.0==identity).ok_or("E_SCOPE: Artwork reference identity is not explicitly bound")?;
+        if row["bounds"].as_array().and_then(|v|v.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()).as_deref()!=Some(bounds.as_slice()){return Err("E_STALE: Artwork reference subject bounds changed".into());}
+        let delta=row["delta"].as_array().filter(|v|v.len()==c).ok_or("E_SHAPE: Artwork reference channel delta")?.iter().map(finite).collect::<Result<Vec<_>>>()?;
+        if lookup.insert(bounds_index,delta).is_some(){return Err("E_CONFLICT: more than one Artwork reference plan for a subject".into());}
+    }
+    let cells=lh.checked_mul(lw).ok_or("E_LIMIT: Artwork latent cell extent")?;
+    let values=latent["values"].as_array_mut().filter(|v|cells.checked_mul(c)==Some(v.len())).ok_or("E_SHAPE: Artwork source latent values")?;
+    let mut result=Applied{cells:0,channels:0,identities:BTreeMap::new()};
+    for j in 0..lh{b.check()?;for i in 0..lw{
+        let y0=j*h/lh;let y1=((j+1)*h).div_ceil(lh).min(h);let x0=i*w/lw;let x1=((i+1)*w).div_ceil(lw).min(w);
+        let count=(y1-y0)*(x1-x0);let mut owner=None;let mut support=0.;let mut conflict=false;
+        b.charge((count as u64).checked_mul(boxes.len()as u64*6+8).ok_or("E_LIMIT: Artwork reference support work")?,0)?;
+        for yy in y0..y1{for xx in x0..x1{
+            if x+xx>=cw||y+yy>=ch{continue;}let alpha=rgba[(yy*w+xx)*4+3];if alpha==0{continue;}
+            let px=(x as f64+xx as f64+0.5)/cw as f64;let py=(y as f64+yy as f64+0.5)/ch as f64;
+            let mut candidates=boxes.iter().enumerate().filter(|(_,pair)|inside(pair.1,px,py));
+            let Some((index,_))=candidates.next()else{continue};if candidates.next().is_some(){conflict=true;continue;}
+            if owner.is_some_and(|old|old!=index){conflict=true;continue;}owner=Some(index);support+=f64::from(alpha)/255.;
+        }}
+        if conflict||count==0||support==0.{continue;}let Some(index)=owner else{continue};let Some(delta)=lookup.get(&index)else{continue};
+        let weight=support/count as f64;let mut changed=0;
+        for k in 0..c{if delta[k]==0.{continue;}let at=k*cells+j*lw+i;let value=finite(&values[at])?;let z=(value+weight*delta[k])as f32;if !z.is_finite(){return Err("E_NUMERIC: reference-conditioned source latent".into());}
+            if z!=value as f32{values[at]=json!(z);changed+=1;}}
+        if changed>0{result.cells+=1;result.channels+=changed;*result.identities.entry(boxes[index].0.clone()).or_default()+=1;}
+    }}Ok(result)
+}
+
+#[cfg(test)]mod tests{
+    use super::*;use std::sync::atomic::AtomicBool;
+    fn knowledge()->Value{json!({"profile":"K01","namespace":"asterion:K01/example","revision":"aa".repeat(32),"sha256":"bb".repeat(32),"manifestChunk":"cc".repeat(32)})}
+    fn views()->Vec<Value>{vec![json!({"originalSha256":"01".repeat(32),"projectionSha256":"02".repeat(32)}),json!({"originalSha256":"03".repeat(32),"projectionSha256":"04".repeat(32)})]}
+    fn parent()->Value{json!({"parentRasterSha256":"05".repeat(32),"projectionSha256":"06".repeat(32)})}
+    #[test]fn stable_cross_view_features_only_move_outside_observed_envelope()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let latent=json!({"shape":[1,2,2,2],"values":[1.,3.,5.,999.,2.,4.,6.,999.]});
+        let observed=moments(&latent,&[1.,1.,1.,0.],2,2,&mut b)?;assert_eq!(observed.mean,vec![3.,4.]);
+        let refs=vec![Moments{mean:vec![0.,-4.,1.],spread:vec![2.,1.,1.]},Moments{mean:vec![0.5,4.,1.2],spread:vec![2.,1.,1.]}];
+        let parent=Moments{mean:vec![4.,9.,1.1],spread:vec![1.;3]};let delta=direction(&refs,&parent)?;
+        assert!(delta[0]<0.);assert_eq!(&delta[1..],&[0.,0.]);
+        let shifted=parent.mean[0]+delta[0];assert!(shifted>0.5&&shifted<parent.mean[0]);Ok(())
+    }
+    #[test]fn actual_local_reference_shift_never_reaches_other_subject_overlap_or_hidden_pixel()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let boxes=vec![("A".to_owned(),[0.,0.,0.75,1.]),("B".to_owned(),[0.25,0.,1.,1.])];
+        let a=seal("A",&knowledge(),&parent(),&views(),boxes[0].1,vec![0.5],"rev","head",&Value::Null,&mut b)?;
+        let z=seal("B",&knowledge(),&parent(),&views(),boxes[1].1,vec![-0.2],"rev","head",&Value::Null,&mut b)?;
+        let plans=json!([a,z]);let mut latent=json!({"shape":[1,1,1,4],"values":[1.,2.,3.,4.]});let mut rgba=vec![255u8;8*2*4];
+        for y in 0..2{rgba[(y*8+0)*4+3]=0;rgba[(y*8+1)*4+3]=0;}
+        let actual=apply(&mut latent,&rgba,8,2,0,0,8,2,&boxes,&plans,"rev","head",parent()["parentRasterSha256"].as_str().unwrap(),&Value::Null,&mut b)?;
+        assert_eq!(latent["values"][0],1.);assert_eq!(latent["values"][1],2.);assert_eq!(latent["values"][2],3.);assert_eq!(latent["values"][3].as_f64().unwrap()as f32,3.8f32);
+        assert_eq!(actual.cells,1);assert_eq!(actual.identities.get("B"),Some(&1));
+        let mut tamper=plans.clone();tamper[0]["delta"][0]=json!(100.);assert!(apply(&mut latent,&rgba,8,2,0,0,8,2,&boxes,&tamper,"rev","head",parent()["parentRasterSha256"].as_str().unwrap(),&Value::Null,&mut b).is_err());
+        // JSON integer literals from Android preserve exact typed floating
+        // values; the native digest canonicalizes those arrays only.
+        let mut normalized=plans.clone();normalized[0]["bounds"][0]=json!(0);assert!(apply(&mut latent,&rgba,8,2,0,0,8,2,&boxes,&normalized,"rev","head",parent()["parentRasterSha256"].as_str().unwrap(),&Value::Null,&mut b).is_ok());
+        Ok(())
+    }
+}

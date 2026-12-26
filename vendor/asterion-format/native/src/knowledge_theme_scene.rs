@@ -37,6 +37,13 @@ fn binding(atom:&Value,id:&str)->Result<Option<Value>>{
     if scope=="image-plane"&&x.get("characterIdentityPath").is_some(){return Err("E_SCOPE: an image-plane region is not canonical Character geometry".into());}
     let mut exact=json!({"regionId":region,"boundsPath":x["boundsPath"],"scope":scope,"layout":layout});
     for key in ["swatchPath","characterIdentityPath"]{if let Some(v)=x.get(key){exact[key]=v.clone();}}
+    if let Some(value)=x.get("scaleRange"){
+        if layout!="free-image-plane"{return Err("E_SCOPE: only independently authored image-plane scale is adjustable".into());}
+        let a=value.as_array().filter(|v|v.len()==2).ok_or("E_RANGE: authored uniform scale range")?;
+        let lo=a[0].as_f64().filter(|n|n.is_finite()&&*n>0.).ok_or("E_RANGE: authored uniform minimum scale")?;
+        let hi=a[1].as_f64().filter(|n|n.is_finite()&&*n>=lo).ok_or("E_RANGE: authored uniform maximum scale")?;
+        exact["scaleRange"]=json!([wire_number(lo),wire_number(hi)]);
+    }
     if x["swatchInvariant"]==true{exact["swatchInvariant"]=json!(true);}
     for (key,max) in [("colorTolerance",3_f64.sqrt()),("geometryTolerance",1.)]{
         if let Some(value)=x.get(key){
@@ -139,7 +146,7 @@ pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
     }
     Ok(())
 }
-#[derive(Clone)]struct Region{source:Value,bounds:[f64;4],free:bool}
+#[derive(Clone)]struct Region{source:Value,bounds:[f64;4],free:bool,scale:Option<[f64;2]>}
 /// Feasible ordered placement for an independent authored image-plane
 /// layout. Fixed native geometry never changes. Retain original size and
 /// choose original centers where possible within all exact order intervals.
@@ -206,6 +213,109 @@ fn layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map<String,V
     }}
     Ok(true)
 }
+/// Joint center/scale feasibility. Uniform scale preserves the original
+/// aspect and makes relative area, containment, contact and image bounds
+/// linear in the three variables per region. We project the original scene
+/// onto the authored halfspaces, not a rescaled physical scene. Fixed
+/// coordinates are substituted as constants, never numerically modified.
+fn scalable_layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<bool>{
+    let memory=(regions.len() as u64).checked_mul(1024).and_then(|n|
+        (effects.len() as u64).checked_mul(1024).and_then(|m|n.checked_add(m))).ok_or("E_LIMIT: scalable layout storage")?;
+    if memory>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: scalable layout memory".into());}
+
+    let ids=regions.keys().cloned().collect::<Vec<_>>();
+    let index=ids.iter().enumerate().map(|(i,id)|(id.as_str(),i)).collect::<BTreeMap<_,_>>();
+    let mut variables=Vec::new();let mut movable=Vec::new();let mut half=Vec::new();
+    for id in &ids{
+        let r=&regions[id];let a=r.bounds;
+        variables.extend([(a[0]+a[2])/2.,(a[1]+a[3])/2.,1.]);
+        movable.extend([r.free,r.free,r.scale.is_some()]);
+        half.push([(a[2]-a[0])/2.,(a[3]-a[1])/2.]);
+    }
+    // A plane is dot(weights, variables) <= bound. Substitution also
+    // provides immediate exact rejection of contradictory fixed obligations.
+    let mut planes:Vec<(Vec<(usize,f64)>,f64)>=Vec::new();
+    let mut add=|terms:Vec<(usize,f64)>,mut bound:f64|->Result<bool>{
+        b.charge(terms.len() as u64,0)?;
+        let mut combined=BTreeMap::<usize,f64>::new();
+        for (i,w) in terms{if movable[i]{*combined.entry(i).or_default()+=w;}else{bound-=w*variables[i];}}
+        let norm=combined.values().fold(0.0_f64,|n,w|n.hypot(*w));
+        if !norm.is_finite()||!bound.is_finite(){return Ok(false);}
+        if norm==0.{return Ok(bound>=-1e-12);}
+        planes.push((combined.into_iter().filter(|(_,w)|*w!=0.).map(|(i,w)|(i,w/norm)).collect(),bound/norm));Ok(true)
+    };
+    for (i,id) in ids.iter().enumerate(){
+        let v=3*i;let r=&regions[id];
+        if let Some([lo,hi])=r.scale{
+            if !add(vec![(v+2,-1.)],-lo)?||!add(vec![(v+2,1.)],hi)?{return Ok(false);}
+        }
+        for axis in 0..2{
+            if !add(vec![(v+axis,-1.),(v+2,half[i][axis])],0.)?||
+                !add(vec![(v+axis,1.),(v+2,half[i][axis])],1.)?{return Ok(false);}
+        }
+    }
+    for row in effects.values(){
+        let a=index[operative::field(&row["from"],"regionId")?];
+        let z=index[operative::field(&row["to"],"regionId")?];
+        let v=3*a;let w=3*z;let n=row["minimum"].as_f64().unwrap_or(0.);
+        match row["kind"].as_str(){
+            Some("left"|"above")=>{
+                let k=if row["kind"]=="left"{0}else{1};
+                if !add(vec![(v+k,1.),(w+k,-1.)],-n)?{return Ok(false);}
+            },
+            Some("larger") if n>0.=>{
+                // area(a)*s_a² >= n*area(z)*s_z².
+                let a0=(half[a][0]*half[a][1]).sqrt();let z0=(half[z][0]*half[z][1]).sqrt();
+                if !add(vec![(v+2,-a0),(w+2,z0*n.sqrt())],0.)?{return Ok(false);}
+            },
+            Some("inside-bounds")=>for k in 0..2{
+                for sign in [-1.,1.]{
+                    if !add(vec![(v+k,sign),(w+k,-sign),(v+2,half[a][k]),(w+2,-half[z][k])],0.)?{return Ok(false);}
+                }
+            },
+            Some("touch") if row["touchAxis"].is_string()=>{
+                let axis=if row["touchAxis"]=="horizontal"{0}else{1};let orth=1-axis;
+                for sign in [-1.,1.]{
+                    if !add(vec![(v+axis,sign),(w+axis,-sign),(v+2,sign*half[a][axis]),(w+2,sign*half[z][axis])],0.)?||
+                        !add(vec![(v+orth,sign),(w+orth,-sign),(v+2,-half[a][orth]),(w+2,-half[z][orth])],0.)?{return Ok(false);}
+                }
+            },
+            _=>{}
+        }
+    }
+    drop(add);
+    // Cyclic orthogonal projections over sparse planes. Each operation is
+    // metered. No arbitrary iteration cap, no guessed feasibility from the
+    // convergence process: independently check every plane on the result.
+    let mut prior=variables.clone();
+    loop{
+        let mut residual=0.0_f64;
+        for (terms,upper) in &planes{
+            b.charge(terms.len() as u64,0)?;
+            residual=residual.max(terms.iter().map(|(i,w)|variables[*i]*w).sum::<f64>()-upper);
+        }
+        if residual<=1e-12{break;}
+        prior.copy_from_slice(&variables);
+        for (terms,upper) in &planes{
+            b.charge((terms.len() as u64)*2,0)?;
+            let over=terms.iter().map(|(i,w)|variables[*i]*w).sum::<f64>()-upper;
+            if over>0.{for (i,w) in terms{variables[*i]-=over*w;}}
+        }
+        if variables.iter().zip(&prior).all(|(a,z)|(a-z).abs()<=1e-14){return Ok(false);}
+        if variables.iter().any(|v|!v.is_finite()){return Ok(false);}
+    }
+    for (i,id) in ids.iter().enumerate(){
+        let r=regions.get_mut(id).unwrap();if !r.free{continue;}
+        let v=3*i;let scale=variables[v+2];
+        if !scale.is_finite()||scale<=0.{return Ok(false);}
+        for k in 0..2{
+            r.bounds[k]=(variables[v+k]-scale*half[i][k]).max(0.);
+            r.bounds[k+2]=(variables[v+k]+scale*half[i][k]).min(1.);
+            if r.bounds[k]>=r.bounds[k+2]{return Ok(false);}
+        }
+    }
+    Ok(true)
+}
 pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     validate(composition,b)?;
     let plan=&composition["sceneRealization"];if plan.is_null(){return Ok(None);}
@@ -227,10 +337,13 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             let identity=native.pointer(pointer(path)?).and_then(Value::as_str).filter(|v|!v.is_empty()).ok_or("E_UNOBSERVED: actual scene Character binding")?;
             source["characterIdentity"]=json!(identity);
         }
-        regions.insert(id.clone(),Region{source,bounds,free:binding["layout"]=="free-image-plane"});
+        let scale=binding.get("scaleRange").map(|v|[v[0].as_f64().unwrap(),v[1].as_f64().unwrap()]);
+        regions.insert(id.clone(),Region{source,bounds,free:binding["layout"]=="free-image-plane",scale});
     }
     let effects=plan["effects"].as_object().unwrap();
-    if !layout(&mut regions,effects,0,b)?||!layout(&mut regions,effects,1,b)?{return Ok(Some(json!({"state":"unresolved-authored-layout","qualityAccepted":false,"canonicalWrite":false})));}
+    let scalable=regions.values().any(|r|r.scale.is_some());
+    let resolved=if scalable{scalable_layout(&mut regions,effects,b)?}else{layout(&mut regions,effects,0,b)?&&layout(&mut regions,effects,1,b)?};
+    if !resolved{return Ok(Some(json!({"state":"unresolved-authored-layout","qualityAccepted":false,"canonicalWrite":false})));}
     let mut witnesses=Vec::new();let mut relations=Vec::new();
     for (id,row)in effects{
         b.branch()?;
@@ -258,9 +371,11 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         relations.push(relation);
         witnesses.push(json!({"effect":id,"kind":kind,"from":from,"to":to,"state":if observed==Some(true){"layout-realized"}else{"raster-intent-unverified"}}));
     }
-    let mut projected=Vec::new();let mut moved=0;
+    let mut projected=Vec::new();let mut moved=0;let mut scaled=0;
     for (_,mut row)in regions{
-        if extent(&row.source["bounds"])?!=row.bounds{moved+=1;}
+        let original=extent(&row.source["bounds"])?;
+        if original!=row.bounds{moved+=1;}
+        if row.scale.is_some()&&((original[2]-original[0])-(row.bounds[2]-row.bounds[0])).abs()>1e-9{scaled+=1;}
         row.source["bounds"]=json!(row.bounds);projected.push(row.source);
     }
     // Preserve independent existing regions/relations. A duplicate
@@ -290,7 +405,7 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         }
     }
     Ok(Some(json!({"state":"actual-source-bound-theme-realization","artworkObservation":{"schema":"asterion.theme-raster-observation/1","regions":projected,"relations":relations},
-        "effects":witnesses,"independentImagePlaneRegionsRestaged":moved,"physicalSceneUnchanged":true,
+        "effects":witnesses,"independentImagePlaneRegionsRestaged":moved,"independentImagePlaneRegionsUniformlyScaled":scaled,"physicalSceneUnchanged":true,
         "artisticQualityVerified":false,"qualityAccepted":false,"canonicalWrite":false})))
 }
 
@@ -320,7 +435,7 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             let witness=super::super::interpretations::witness(&composition,row,&mut b).unwrap();
             assert_eq!(witness["authoredSceneEffectsPreserved"],true);
             let projected=project(&composition,&native,&mut b).unwrap().unwrap();
-            assert_eq!(projected["state"],"actual-source-bound-theme-realization");
+            assert_eq!(projected["state"],"actual-source-bound-theme-realization","{composition}");
             assert_eq!(projected["physicalSceneUnchanged"],true);
             assert!(projected["independentImagePlaneRegionsRestaged"].as_u64().unwrap()>0);
             let actual=&projected["artworkObservation"];
@@ -346,4 +461,55 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         let composition=json!({"atoms":fixed["atoms"],"heavyAtoms":{},"molecule":{"components":["a","b"],"relations":row["relations"]},"sceneRealization":row["sceneRealization"]});
         assert_eq!(project(&composition,&native,&mut b).unwrap().unwrap()["state"],"unresolved-authored-layout");
     }
+    #[test]fn authored_relative_scale_changes_composition_without_distorting_fixed_geometry(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut a=atom("a","lantern","free-image-plane");
+        let mut z=atom("b","water","free-image-plane");
+        a["native"]["sceneBinding"]["scaleRange"]=json!([0.3,2]);z["native"]["sceneBinding"]["scaleRange"]=json!([0.3,2]);
+        let selection=json!({"atoms":{"a":a,"b":z}});
+        let method=json!({"themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{"scale":{
+            "semantic":"visual-hierarchy","type":"dominant","ports":{"large":{"requires":{"/fragment/role":"prop"}},"small":{"requires":{"/fragment/role":"prop"}}},
+            "sceneEffect":{"schema":"asterion.theme-scene-effect/1","kind":"larger","from":"large","to":"small","minimum":4}}}}});
+        let alternatives=super::super::interpretations::interpretations(&method,&selection,2,&mut b).unwrap().unwrap();
+        assert_eq!(alternatives.len(),2);
+        let native=json!({"props":{"lantern":{"bounds":[0.35,0.2,0.55,0.6],"swatch":"ff0000"},
+            "water":{"bounds":[0.45,0.2,0.65,0.6],"swatch":"0000ff"}},"world":{"geometry":"unchanged"}});
+        let mut outputs=Vec::new();
+        for row in &alternatives{
+            let composition=json!({"atoms":selection["atoms"],"heavyAtoms":{},"scores":{"D":7},
+                "molecule":{"components":["a","b"],"relations":row["relations"]},"sceneRealization":row["sceneRealization"]});
+            let projected=project(&composition,&native,&mut b).unwrap().unwrap();
+            assert_eq!(projected["state"],"actual-source-bound-theme-realization","{composition}");
+            assert_eq!(projected["physicalSceneUnchanged"],true);
+            assert_eq!(projected["independentImagePlaneRegionsUniformlyScaled"],2);
+            let actual=&projected["artworkObservation"];let r=&actual["relations"][0];
+            let regions=actual["regions"].as_array().unwrap();
+            let from=extent(&regions.iter().find(|row|row["id"]==r["from"]).unwrap()["bounds"]).unwrap();
+            let to=extent(&regions.iter().find(|row|row["id"]==r["to"]).unwrap()["bounds"]).unwrap();
+            for a in [from,to]{assert!(((a[2]-a[0])/(a[3]-a[1])-0.5).abs()<1e-8);}
+            assert!((from[2]-from[0])*(from[3]-from[1])+1e-9>=4.*(to[2]-to[0])*(to[3]-to[1]));
+            outputs.push(actual.clone());
+        }
+        assert_ne!(outputs[0]["regions"],outputs[1]["regions"]);
+        // Actual joint containment + directional touch + area ratios must
+        // all constrain the same scale/center variables, not be post hoc labels.
+        let mut rows=BTreeMap::new();
+        for (id,bounds,scale,free) in [("outer",[0.1,0.1,0.9,0.9],None,false),
+            ("left",[0.35,0.30,0.65,0.60],Some([0.3,2.]),true),
+            ("right",[0.35,0.30,0.65,0.60],Some([0.3,2.]),true)]{
+            rows.insert(id.to_owned(),Region{source:Value::Null,bounds,free,scale});
+        }
+        let edge=|kind:&str,a:&str,z:&str,n:f64|json!({"kind":kind,"from":{"regionId":a},"to":{"regionId":z},"minimum":n});
+        let mut touch=edge("touch","left","right",0.);touch["touchAxis"]=json!("horizontal");
+        let effects=json!({"contain-left":edge("inside-bounds","left","outer",0.),"contain-right":edge("inside-bounds","right","outer",0.),
+            "dominance":edge("larger","left","right",4.),"touch":touch});
+        assert!(scalable_layout(&mut rows,effects.as_object().unwrap(),&mut b).unwrap());
+        assert_eq!(rows["outer"].bounds,[0.1,0.1,0.9,0.9]);
+        let a=rows["left"].bounds;let z=rows["right"].bounds;
+        assert!((a[2]-z[0]).abs()<1e-9);
+        assert!(a[0]>=0.1-1e-9&&z[2]<=0.9+1e-9);
+        assert!((a[2]-a[0])+1e-9>=2.*(z[2]-z[0]));
+    }
+
 }

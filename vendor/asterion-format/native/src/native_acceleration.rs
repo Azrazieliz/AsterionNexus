@@ -25,7 +25,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,qnn_nonlinear_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
+pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,exact_view_observation:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,qnn_nonlinear_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -151,6 +151,7 @@ impl State {
         self.rules.get(&format!("{op}/{phase}")).is_some_and(|r|r.required)
     }
     pub(crate) fn selective_training(&self)->bool{self.ordinary_training}
+    pub(crate) fn exact_view_observation(&self)->bool{self.exact_view_observation}
     pub(crate) fn record_selective_forward(&mut self,nodes:usize){
         self.pruned_forward_nodes=self.pruned_forward_nodes.saturating_add(nodes as u64);
     }
@@ -167,7 +168,7 @@ impl State {
         let matrix_trial=trial::private(program)?;
         let policy=program.get("accelerationPolicy").or_else(||program.get("policy").and_then(|v|v.get("acceleration")));
         let Some(policy)=policy else{
-            self.rules.clear(); self.matrix_trial=false; self.ordinary_training=false;
+            self.rules.clear(); self.matrix_trial=false; self.ordinary_training=false;self.exact_view_observation=false;
             return Ok(())
         };
         if policy.as_object().is_none_or(|fields|fields.len()!=2||fields.keys().any(|key|!matches!(key.as_str(),"schema"|"operations"))){return Err("E_NUMERIC: exact versioned numerical policy fields".into());}
@@ -203,6 +204,7 @@ impl State {
             }
         }
         self.ordinary_training=program["policy"].get("trainingAcceleration").is_some();
+        self.exact_view_observation=program["policy"]["trainingAcceleration"]==TRAINING_MODE;
         if let Some(mode)=program["policy"].get("trainingAcceleration"){
             if matrix_trial||!training_mode(mode){return Err("E_PERMISSION: invalid ordinary training mode".into())}
             // A non-Android host has no Qualcomm or Adreno driver. Keep the

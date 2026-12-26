@@ -239,6 +239,7 @@ internal fun NexusExecutableEntry(
                         if(canTrain)OutlinedButton(modifier=Modifier.fillMaxWidth(),onClick={training=true}){
                             Text("Train")
                         }
+                        if(profile=="E09")NexusTextFoundationChoice("E09")
                     }
                 }
             }

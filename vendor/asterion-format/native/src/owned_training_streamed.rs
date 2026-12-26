@@ -37,6 +37,19 @@ fn activation_digest(t:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.charge(t.bytes()?,c)?;let mut h=Sha256::new();
     for block in t.values.chunks(16384){b.charge(1,c)?;for v in block{h.update(v.to_le_bytes());}}Ok(format!("{:x}",h.finalize()))
 }
+// Record only exact values actually supplied to the training graph and
+// objective. Reuse existing authenticated record digests wherever possible;
+// never infer a paired observation from original SHA or a local ordinal.
+fn view_record(record:&Value)->Result<Value>{
+    let sha=field(record,"sha256")?;
+    if sha.len()!=64||!sha.bytes().all(|n|n.is_ascii_hexdigit())||record["dtype"]!="f32le"{
+        return Err("E_INTEGRITY: exact prepared view tensor record".into());
+    }
+    Ok(json!({"shape":record["shape"],"sha256":sha}))
+}
+fn view_tensor(t:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    Ok(json!({"shape":t.shape,"sha256":activation_digest(t,b,c)?}))
+}
 // Parse bounded windows without weakening the native dtype conversion.
 fn evidence_record(store:&dyn CheckpointStorage,raw:&Value,signature:&Value,expected:&[usize],parse:&Parse<'_>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let shape=integers(&raw["shape"])?;if shape!=expected{return Err("E_TYPE: actual evidence shape".into());}
@@ -339,6 +352,11 @@ impl<'a> Parameters<'a>{
                 }else{all_nodes}
             }else{all_nodes};
             let mut values=Records::new();let mut gradients=Records::new();let mut merged=Records::new();
+            let mut view=if b.acceleration.exact_view_observation()&&self.transfer.is_none()&&!trainable.is_empty(){
+                let entries=stage["inputs"].as_object().map_or(0,|v|v.len())+stage["objectives"].as_array().map_or(0,|v|v.len());
+                b.reserve((entries as u64).checked_mul(1024).ok_or("E_LIMIT: exact prepared view metadata")?)?;
+                Some(json!({"schema":"asterion.actual-prepared-learning-view/1","inputs":{},"objectives":[]}))
+            }else{None};
             for (input,location) in stage["inputs"].as_object().ok_or("E_MODEL: stage input bindings")?{
                 if objective_edges.as_ref().is_some_and(|edges|!edges.contains(input.as_str())){continue;}
                 let record=b.with_live_scope(|b|{
@@ -347,6 +365,7 @@ impl<'a> Parameters<'a>{
                     let raw=sample["fields"].pointer(location.as_str().ok_or("E_MODEL: actual sample input pointer")?).ok_or("E_EVIDENCE: required actual native sample field missing")?;
                     evidence_record(self.store,raw,d,&shape,parse,b,c)
                 })?;
+                if let Some(view)=&mut view{view["inputs"][input]=view_record(&record)?;}
                 put(&mut values,input.clone(),record,b)?;
             }
             let mut ready=forward::ReadyGraph::new(nodes,signatures,locals,b,c)?;
@@ -406,6 +425,11 @@ impl<'a> Parameters<'a>{
                             let v=b.with_live_scope(|b|evidence_record(self.store,mask,&Value::Null,&mask_shape,parse,b,c))?;
                             b.reserve(meta(&v,b)?)?;Some(v)
                         }else{None};
+                        if let Some(view)=&mut view{
+                            let mask=validity.as_ref().map(view_record).transpose()?;
+                            view["objectives"].as_array_mut().ok_or("E_INVARIANT: prepared view objectives")?
+                                .push(json!({"objective":spec,"target":view_record(&target_record)?,"validity":mask}));
+                        }
                         let result=paged_objective::run(self.store,prediction,&target_record,validity.as_ref(),gradients.get(edge),spec,b,c)?;
                         b.acceleration.record_paged(field(spec,"kind")?,"objective");Ok(result)
                     })?
@@ -414,6 +438,12 @@ impl<'a> Parameters<'a>{
                     b.reserve(bytes(prediction.values.len(),8)?.checked_add(4096).ok_or("E_LIMIT: targets and validity residency")?)?;
                     let target=parse(target,&conversion)?;
                     let validity=mask.map(|v|parse(v,&Value::Null)).transpose()?;
+                    if let Some(view)=&mut view{
+                        let target_view=view_tensor(&target,b,c)?;
+                        let mask_view=validity.as_ref().map(|v|view_tensor(v,b,c)).transpose()?;
+                        view["objectives"].as_array_mut().ok_or("E_INVARIANT: prepared view objectives")?
+                            .push(json!({"objective":spec,"target":target_view,"validity":mask_view}));
+                    }
                     let(v,mut g)=objective(&prediction,&target,validity.as_ref(),spec,b,c)?;
                     if let Some(prior)=gradients.get(edge){let mut old=load64(self.store,prior,b,c)?;if old.len()!=g.len(){return Err("E_INTEGRITY: objective adjoint shape".into());}
                         for(a,z)in old.iter_mut().zip(g){*a+=z;}g=old;}
@@ -426,6 +456,7 @@ impl<'a> Parameters<'a>{
                 loss+=penalty;Some(penalty)
             }else{None};
             if !loss.is_finite(){return Err("E_NUMERIC: combined acquisition loss".into());}
+            let prepared_view_digest=view.as_ref().map(|value|hash_value("native-exact-prepared-learning-view",value,b,c)).transpose()?;
             if trainable.is_empty(){
                 // Retain a forward observation, discard all scratch adjoints.
                 let digest=hash_value("native-acquisition-objectives",&objective_identity(stage,self.transfer),b,c)?;
@@ -588,6 +619,7 @@ impl<'a> Parameters<'a>{
             }
             self.prune(&values,&gradients,&merged,b,c)?;
             let mut observed=json!({"step":step+1,"stage":field(stage,"name")?,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":digest});
+            if let Some(value)=prepared_view_digest{observed["preparedViewDigest"]=json!(value);}
             if let Some(value)=response{observed["responseLoss"]=json!(value);}
             Ok(observed)
         })();
