@@ -258,8 +258,12 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library",token)
             Result.success()
         }catch(e:Exception){
-            if(isStopped||signal.isCanceled||NexusArtworkJobs.current(c,id,generation)==null)Result.success()
-            else{NexusArtworkJobs.update(c,id,generation,"blocked",e.message?:"Artwork could not finish");Result.failure()}
+            if(isStopped||NexusArtworkJobs.current(c,id,generation)==null)Result.success()
+            else if(signal.isCanceled||NexusResidentBudget.retryablePressure(e)){
+                NexusArtworkJobs.update(c,id,generation,"queued",(e.message?:"Temporary production interruption")+
+                    " · Retrying the same retained request")
+                Result.retry()
+            }else{NexusArtworkJobs.update(c,id,generation,"blocked",e.message?:"Artwork could not finish");Result.failure()}
         }catch(failure:LinkageError){
             NexusArtworkJobs.update(c,id,generation,"blocked","Native Artwork runtime unavailable");Result.failure()
         }

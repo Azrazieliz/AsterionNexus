@@ -167,8 +167,12 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }else emptyList()
             NexusAnimationStudioJobs.update(c,id,generation,"complete",if(rigs.isEmpty())"Animation saved to Library" else "Video and animated model saved to Library");Result.success()
         }}catch(e:NexusAnimationStudioJobs.Busy){Result.retry()}catch(e:Exception){
-            if(isStopped||signal.isCanceled||NexusAnimationStudioJobs.current(c,id,generation)==null)Result.success()
-            else{NexusAnimationStudioJobs.update(c,id,generation,"blocked",e.message?:"Animation production unavailable");Result.failure()}
+            if(isStopped||NexusAnimationStudioJobs.current(c,id,generation)==null)Result.success()
+            else if(signal.isCanceled||NexusResidentBudget.retryablePressure(e)){
+                NexusAnimationStudioJobs.update(c,id,generation,"queued",(e.message?:"Temporary production interruption")+
+                    " · Retrying the same retained request")
+                Result.retry()
+            }else{NexusAnimationStudioJobs.update(c,id,generation,"blocked",e.message?:"Animation production unavailable");Result.failure()}
         }catch(e:LinkageError){NexusAnimationStudioJobs.update(c,id,generation,"blocked","The matching Animation runtime is unavailable");Result.failure()}
     }
 }

@@ -192,8 +192,12 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
         }catch(e:NexusGeometryJobs.Busy){
             if(NexusGeometryJobs.current(c,id,generation)==null)Result.success() else Result.retry()
         }catch(e:Exception){
-            if(isStopped||signal.isCanceled||NexusGeometryJobs.current(c,id,generation)==null)Result.success()
-            else{NexusGeometryJobs.update(c,id,generation,"blocked",e.message?:"Model production unavailable");Result.failure()}
+            if(isStopped||NexusGeometryJobs.current(c,id,generation)==null)Result.success()
+            else if(signal.isCanceled||NexusResidentBudget.retryablePressure(e)){
+                NexusGeometryJobs.update(c,id,generation,"queued",(e.message?:"Temporary production interruption")+
+                    " · Retrying the same retained request")
+                Result.retry()
+            }else{NexusGeometryJobs.update(c,id,generation,"blocked",e.message?:"Model production unavailable");Result.failure()}
         }catch(failure:LinkageError){
             NexusGeometryJobs.update(c,id,generation,"blocked","Native Geometry runtime unavailable");Result.failure()
         }

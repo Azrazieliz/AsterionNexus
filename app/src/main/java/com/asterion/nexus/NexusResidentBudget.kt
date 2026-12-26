@@ -37,6 +37,7 @@ internal object NexusResidentBudget {
             }
             is android.os.OperationCanceledException, is java.util.concurrent.CancellationException,
             is InterruptedException, is java.nio.channels.ClosedByInterruptException -> return Refusal.CANCELLED
+            is NexusNativeExecutionGate.Busy,
             is java.nio.channels.OverlappingFileLockException, is android.database.sqlite.SQLiteDatabaseLockedException,
             is android.database.sqlite.SQLiteTableLockedException -> return Refusal.BUSY
             is NexusCreatorSpans.StorageUnavailable, is android.database.sqlite.SQLiteFullException,
@@ -85,6 +86,14 @@ internal object NexusResidentBudget {
         }
         // A cyclic or abnormally deep cause chain is not proof of damage.
         return if(next!=null)Refusal.REVIEW else null
+    }
+
+    /** Creation and training share the same live device-pressure diagnosis.
+     * Retrying never changes a signed request, device grant or output identity. */
+    internal fun retryablePressure(failure:Throwable):Boolean=when(
+        if(failure is Exception)journalRefusal(failure)else refusal(failure)){
+        Refusal.MEMORY,Refusal.HEAT,Refusal.POWER,Refusal.BUSY,Refusal.CANCELLED->true
+        else->false
     }
 
     fun preserveJournal(failure: Exception) {

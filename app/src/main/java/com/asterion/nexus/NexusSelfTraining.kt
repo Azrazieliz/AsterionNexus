@@ -83,12 +83,7 @@ internal object NexusSelfTraining {
         row.put("message",message+" Retained training will retry automatically.")
         save(c,profile,row)
     }
-    internal fun temporaryFailure(e:Throwable):Boolean=when(NexusResidentBudget.refusal(e)){
-        NexusResidentBudget.Refusal.MEMORY,NexusResidentBudget.Refusal.HEAT,
-        NexusResidentBudget.Refusal.POWER,NexusResidentBudget.Refusal.BUSY,
-        NexusResidentBudget.Refusal.CANCELLED->true
-        else->false
-    }
+    internal fun temporaryFailure(e:Throwable)=NexusResidentBudget.retryablePressure(e)
     fun advance(c:Context,profile:String,id:String,s:CancellationSignal):Boolean{
         val row=status(c,profile)?:return false
         if(row.getString("id")!=id||row.getString("phase") !in active)return false
