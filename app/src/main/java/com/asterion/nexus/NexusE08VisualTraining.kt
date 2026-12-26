@@ -384,7 +384,9 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun onStopped(){signal.cancel();super.onStopped()}
     override fun doWork():Result{
         val key=inputData.getString("scope")?:return Result.failure()
+        val learning=NexusBackgroundLearningDemand.observe(applicationContext,signal)
         return try{
+            signal.throwIfCanceled()
             val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:return Result.success()
             if(isStopped)return Result.success()
             if(next.retry)return Result.retry()
@@ -392,5 +394,6 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             Result.success()
         }catch(e:InterruptedException){Thread.currentThread().interrupt();Result.retry()}
         catch(e:Exception){if(isStopped)Result.success()else{NexusE08VisualTraining.retry(applicationContext,key);Result.retry()}}
+        finally{learning.close()}
     }
 }

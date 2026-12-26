@@ -485,11 +485,19 @@ internal object NexusSelfTraining {
             coverage.mark(campaign,seen,true) // preserve exact older accepted receipts
             NexusVoiceLabDataset.population(c,dir,id,{sha->coverage.excluded(campaign,sha)},s)
         }.also{
-            row.put("population",it);record(c,row,"preparing","Verified acoustic exercises and own outputs retained",s)
+            row.put("population",it);record(c,row,"preparing",if(!it.isNull("correctiveFocus")&&it.has("correctiveFocus"))
+                "Independent corrective acoustic exercises selected from delivered deficiencies." else "Verified acoustic exercises and own outputs retained",s)
         }
-        if(row.optInt("voiceRound",0)>0&&population.optInt("ownOutputCount")==0){
+        val corrective=population.optString("correctiveFocus").takeUnless{population.isNull("correctiveFocus")||it.isBlank()}
+        val witnesses=population.optJSONArray("correctiveWitnesses")
+        val witnessRoots=if(witnesses==null)emptyList()else (0 until witnesses.length()).map{witnesses.getJSONObject(it)}
+            .filter{NexusVoiceLabFeedback.knownFailure(it.getJSONObject("delivery"))}.map{it.getString("sha256")}
+        require(witnessRoots.all(p.sha::matches))
+        if(row.optInt("voiceRound",0)>0&&population.optInt("ownOutputCount")==0&&corrective==null){
             NexusSelfTrainingCoverage(c).use{it.finish(campaign)}
-            record(c,row,"complete","All available verified Voice outputs have been processed. The last independently improved component is retained.",s)
+            val phonetic=population.optJSONObject("correctiveRoles")?.optInt("phonology/acoustic-alignment",0)?:0
+            record(c,row,"complete",if(phonetic>0)"The last tested acoustic component is retained. Remaining articulation discrepancies need separately observed phonetic evidence, not generated audio as truth."
+                else "All available verified Voice outputs have been processed. The last independently improved component is retained.",s)
             return false
         }
         val training=population.getJSONArray("construction");val evaluation=population.getJSONArray("sealed")
@@ -587,7 +595,12 @@ internal object NexusSelfTraining {
                 .apply{if(studio)put("capacityEdition","nexus.voice.studio48k.v3");if(spectral)put("acousticEdition","spectral/1")}
             live();NexusPhoneReview.save(accepted(c,profile),acceptedRow)
         }
-        NexusSelfTrainingCoverage(c).use{it.mark(campaign,roots,approved)}
+        NexusSelfTrainingCoverage(c).use{
+            it.mark(campaign,roots,approved)
+            // Failed outputs only selected independent corrective evidence.
+            // Mark attempted for this campaign, never accepted as learning.
+            it.mark(campaign,witnessRoots,false)
+        }
         if(population.optBoolean("remainingOwnOutputs")){
             nextVoiceRound(c,row,campaign,s)
             return false // successor owns its own signed journal and worker
@@ -633,16 +646,18 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun doWork():Result{
         val c=applicationContext;val profile=inputData.getString("profile")?:return Result.failure()
         val id=inputData.getString("lab")?:return Result.failure()
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
+            signal.throwIfCanceled()
             val deadline=android.os.SystemClock.elapsedRealtime()+6*60_000
             var pending=NexusSelfTraining.advance(c,profile,id,signal)
             while(pending&&!isStopped&&android.os.SystemClock.elapsedRealtime()<deadline){
                 Thread.sleep(800);pending=NexusSelfTraining.advance(c,profile,id,signal)
             }
             if(pending&&!isStopped)Result.retry()else Result.success()
-        }catch(_:OperationCanceledException){Result.retry()}
+        }catch(_:OperationCanceledException){learning.reason()?.let{NexusSelfTraining.retrying(c,profile,id,it)};Result.retry()}
         catch(e:Exception){
-            if(isStopped||signal.isCanceled)Result.retry()
+            if(isStopped||signal.isCanceled){learning.reason()?.let{NexusSelfTraining.retrying(c,profile,id,it)};Result.retry()}
             else if(NexusSelfTraining.temporaryFailure(e)){
                 NexusSelfTraining.retrying(c,profile,id,e.message?: "Temporary learning interruption.")
                 Result.retry()
@@ -652,6 +667,7 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
         }
         catch(_:LinkageError){NexusSelfTraining.failure(c,profile,id,"Install the matching native runtime to resume this laboratory.");Result.success()}
+        finally{learning.close()}
     }
 }
 @Composable internal fun NexusSelfTrainingAction(host:Activity,profile:String,account:String,onClose:()->Unit){

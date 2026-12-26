@@ -30,13 +30,16 @@ internal object NexusAnimationGeneralRig {
         require(retained.has("geometryStudio")){"Choose a complete native E03 Studio model"}
         return file
     }
-    private fun invoke(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,source:File,sha:String,size:Long,q:JSONObject,destination:File?=null):JSONObject{
+    private fun invoke(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,source:File,sha:String,size:Long,q:JSONObject,destination:File?=null,visibility:File?=null):JSONObject{
         return NexusVisualKnowledge.read(c,pin,signal){native->
             ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY).use{input->
                 fun request():JSONObject=JSONObject(native.request(q.put("method","nativeAnimationSequence").put("expected",pin.revision)
                     .put("sourceFd",input.fd).put("sourceSha256",sha).put("sourceBytes",size).toString())).also{
                     require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace&&it.getString("sourceSha256")==sha)}
-                if(destination==null)request() else ParcelFileDescriptor.open(destination,ParcelFileDescriptor.MODE_READ_WRITE).use{out->q.put("destinationFd",out.fd);request()}
+                fun destinationRequest():JSONObject=if(destination==null)request() else ParcelFileDescriptor.open(destination,ParcelFileDescriptor.MODE_READ_WRITE).use{out->q.put("destinationFd",out.fd);request()}
+                if(visibility==null)destinationRequest() else ParcelFileDescriptor.open(visibility,ParcelFileDescriptor.MODE_READ_ONLY).use{mask->
+                    q.put("visibilityFd",mask.fd);destinationRequest()
+                }
             }
         }
     }
@@ -60,6 +63,7 @@ internal object NexusAnimationGeneralRig {
             val guide=checkNotNull(generated);require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
             JSONArray().put(JSONObject().put("strength",1.0).put("model",guide.getJSONObject("law")))
         }
+        val visibility=if(selected.isEmpty())generated?.getJSONObject("law")?.optJSONObject("visibilityBank")?.let{NexusAnimationVisibilityBank.resolve(c,pin,it,signal)}else null
         val request=JSONObject().put("schema","nexus.e04-general-rig-request/1").put("producer",pin.sha).put("revision",pin.revision)
             .put("source",source.sha).put("sourceId",source.id).put("project",project).put("frames",frames).put("fps",fps).put("loop",loop)
             .put("rules",p.digest(rules)).put("knowledge",JSONArray(knowledge.map{it.getString("sha256")})).put("generated",generated!=null)
@@ -68,8 +72,13 @@ internal object NexusAnimationGeneralRig {
             val stage=File(dir,"temporary.glb");require(stage.canonicalFile==stage);if(stage.exists())require(stage.delete());require(stage.createNewFile())
             try{
                 val body=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-build").put("motionRules",rules)
-                    .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop),stage)
+                    .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop),stage,visibility)
                 require(body.getString("schema")==SCHEMA&&body.getBoolean("sourceUnchanged")&&!body.getBoolean("qualityAccepted")&&body.getInt("frames")==frames&&body.getInt("fps")==fps)
+                if(visibility!=null){
+                    val expected=checkNotNull(generated).getJSONObject("law").getJSONObject("visibilityBank")
+                    val proof=body.getJSONObject("witness").getJSONObject("motion").getJSONObject("sourceVisibility");val bank=proof.getJSONObject("bank")
+                    require(proof.getBoolean("exactConsumedBankVerified")&&bank.getString("bankSha256")==expected.getString("sha256")&&bank.getLong("bytes")==expected.getLong("bytes")&&bank.getInt("frames")==expected.getInt("frames"))
+                }
                 verifyBytes(stage,body.getLong("bytes"),body.getString("sha256"),signal)
                 NexusIntegratedResults.verify(file,source,signal)
                 if(clip.exists())verifyBytes(clip,body.getLong("bytes"),body.getString("sha256"),signal)

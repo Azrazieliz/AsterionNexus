@@ -62,7 +62,7 @@ internal object NexusE08ConceptEvidence {
     /** Re-fit only on actual changed owner supervision or model revision.
      * Durable examples belong to Core's exact review ledger, not the cache. */
     @Synchronized fun fit(native:NativePackage,revision:String,edition:String,examples:String,retryPendingIdentityMetric:Boolean=false):JSONObject{
-        fun retry(value:Cached)=retryPendingIdentityMetric&&(value.model.optBoolean("attributeProjectionPending")||value.model.optJSONObject("identityMetric")?.let{
+        fun retry(value:Cached)=retryPendingIdentityMetric&&(value.model.optBoolean("attributeProjectionPending")||value.model.optBoolean("associationPending")||value.model.optJSONObject("identityMetric")?.let{
             it.optString("state")=="identity-metric-resource-pending"||
                 it.optJSONObject("descriptor")?.optString("state")=="descriptor-resource-pending"||
                 it.optJSONObject("apertureMetric")?.optString("state")=="aperture-resource-pending"
@@ -104,24 +104,59 @@ internal object NexusE08ConceptEvidence {
     }
 
     fun proposals(native:NativePackage,revision:String,edition:String,source:String,examples:String,
-                  features:JSONObject,signal:CancellationSignal):JSONArray {
-        val model=fit(native,revision,edition,examples)
+                  features:JSONObject,signal:CancellationSignal,preparedModel:JSONObject?=null,
+                  retained:Map<Int,JSONArray> = emptyMap()):JSONArray {
+        val model=preparedModel?:fit(native,revision,edition,examples)
         val results=JSONArray()
-        fun run(scope:String,embedding:JSONArray,index:Int?){
+        data class Query(val scope:String,val embedding:JSONArray,val index:Int?)
+        val queries=mutableListOf<Query>()
+        features.optJSONArray("image")?.let{queries.add(Query("image",it,null))}
+        val subjects=features.getJSONArray("subjects")
+        val ordered=linkedMapOf<Int,JSONArray>()
+        for(i in 0 until subjects.length()){
+            val row=subjects.getJSONObject(i);val index=row.getInt("subjectIndex")
+            val previous=retained[index]
+            if(previous!=null)ordered[index]=previous
+            else queries.add(Query("subject",row.getJSONArray("embedding"),index))
+        }
+        fun fields()=JSONObject().put("edition",edition).put("source",source).put("model",model)
+        signal.throwIfCanceled()
+        val outputs=if(queries.isEmpty())JSONArray() else try{
+            val batch=JSONArray(queries.map{JSONObject().put("scope",it.scope).put("embedding",it.embedding)})
+            JSONArray(request(native,revision,"predictBatch",fields().put("queries",batch))).also{
+                require(it.length()==queries.size)
+            }
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(failure:Exception){
             signal.throwIfCanceled()
-            val q=JSONObject().put("edition",edition).put("scope",scope).put("source",source)
-                .put("embedding",embedding).put("model",model)
-            val output=JSONArray(request(native,revision,"predict",q))
+            // Older native runtime or a batch exceeding its aggregate real
+            // work/output grant: retain the previous per-query path.
+            val fallback=JSONArray()
+            for(q in queries){
+                signal.throwIfCanceled()
+                fallback.put(JSONArray(request(native,revision,"predict",fields().put("scope",q.scope).put("embedding",q.embedding))))
+            }
+            fallback
+        }
+        fun append(output:JSONArray,index:Int?):JSONArray{
+            val accepted=JSONArray()
             for(j in 0 until output.length()){
                 val row=output.getJSONObject(j);require(row.getString("status") in setOf("learned-concept-proposal","learned-positive-retrieval")&&!row.getBoolean("calibrated"))
                 if(index!=null)row.put("subjectIndex",index)
-                results.put(row)
+                accepted.put(row)
             }
+            return accepted
         }
-        features.optJSONArray("image")?.let{run("image",it,null)}
-        val subjects=features.getJSONArray("subjects")
+        for(i in queries.indices){
+            val q=queries[i];val output=append(outputs.getJSONArray(i),q.index)
+            if(q.index==null){for(j in 0 until output.length())results.put(output.getJSONObject(j))}
+            else ordered[q.index]=output
+        }
+        // Preserve the established image-then-subject order exactly.
         for(i in 0 until subjects.length()){
-            val row=subjects.getJSONObject(i);run("subject",row.getJSONArray("embedding"),row.getInt("subjectIndex"))
+            val index=subjects.getJSONObject(i).getInt("subjectIndex")
+            val output=ordered.getValue(index)
+            for(j in 0 until output.length())results.put(output.getJSONObject(j))
         }
         return results
     }

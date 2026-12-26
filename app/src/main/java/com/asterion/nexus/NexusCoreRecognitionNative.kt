@@ -199,9 +199,11 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
      * exist in the completed task. Recover the very same learned features
      * without opening, downloading, decoding or rerunning the image. */
     private fun retainedFeatures(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,state:String,
-                                 sha:String,signal:CancellationSignal,current:()->Unit):JSONObject {
+                                 sha:String,signal:CancellationSignal,current:()->Unit,
+                                 onGroups:((JSONArray)->Unit)?=null):JSONObject {
         val features=query(native,pin,id,"/payload/observations/features") as JSONObject
         val groups=if(state=="grounded-interpretation")query(native,pin,id,"/payload/subjects") as JSONArray else JSONArray()
+        onGroups?.invoke(groups)
         val measurements=JSONArray()
         for(region in 0 until features.getJSONArray("shape").getInt(1)){
             val root="/payload/measurements/measurements/$region"
@@ -318,10 +320,14 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             // embeddings. Retain them only for the exact original/producer.
             run {
                 try {
-                    val learned=retainedFeatures(native,pin,id,state,original.sha,signal,current)
+                    var retainedProposals=emptyMap<Int,JSONArray>()
+                    val learned=retainedFeatures(native,pin,id,state,original.sha,signal,current){groups->
+                        if(conceptModel!=null)retainedProposals=NexusE08RetainedProposalReuse.singletons(groups,original.sha)
+                    }
                     evidence.put("learnedFeatures",learned)
                     original.reviewedConceptExamples?.let{examples->
-                        val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,examples,learned,signal)
+                        val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,examples,
+                            learned,signal,conceptModel,retainedProposals)
                         evidence.put("learnedConceptProposals",activeConceptProposals(rows,proposals,signal,current))
                     }
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -447,11 +453,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         val catalog=rows.single{it.profile=="K07"}
         return readCatalog(catalog,signal){reader->
             val result=JSONArray();val checked=hashMapOf<String,String?>()
-            for(i in 0 until proposals.length()){
-                signal.throwIfCanceled();current()
-                val row=proposals.getJSONObject(i);val term=row.getString("term")
-                val family=Regex("^[A-Za-z]+").find(term)?.value?:continue
-                val name=if(checked.containsKey(term))checked[term] else {
+            fun activeName(term:String):String?{
+                val family=Regex("^[A-Za-z]+").find(term)?.value?:return null
+                return if(checked.containsKey(term))checked[term] else {
                     val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","get")
                         .put("namespace",catalog.namespace).put("revision",catalog.revision)
                         .put("canonicalNamespace",family).put("canonicalId",term)
@@ -462,6 +466,13 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         entries.getJSONObject(0).optString("lifecycle")=="active"
                     (if(active)entries!!.getJSONObject(0).optString("canonicalName",term) else null).also{checked[term]=it}
                 }
+            }
+            for(i in 0 until proposals.length()){
+                signal.throwIfCanceled();current()
+                val row=proposals.getJSONObject(i);val term=row.getString("term")
+                if(row.optString("retrievalBasis")=="held-reviewed-cue-association"&&
+                    activeName(row.optString("associationCue"))==null)continue
+                val name=activeName(term)
                 if(name!=null)result.put(p.copy(row).put("name",name))
             }
             result

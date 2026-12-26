@@ -219,7 +219,9 @@ class NexusVoiceLocalTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun doWork():Result{
         val c=applicationContext;val job=inputData.getString("job")?:return Result.failure();val binding=inputData.getString("binding")?:return Result.failure()
         if(!NexusVoiceTraining.localCurrent(c,binding))return Result.success()
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
+            signal.throwIfCanceled()
             val exact=checkNotNull(NexusVoiceTraining.retainedLocal(c,signal))
             require(exact.job==job&&exact.binding==binding){"The reviewed vocal originals changed."}
             fun live(){signal.throwIfCanceled();require(NexusVoiceTraining.localCurrent(c,binding))}
@@ -228,12 +230,14 @@ class NexusVoiceLocalTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,status)
             if(status.pending)Result.retry()else Result.success()
-        }catch(e:OperationCanceledException){Result.retry()}
+        }catch(e:OperationCanceledException){learning.reason()?.let{NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,NexusVoiceTraining.Status(it,pending=true))};Result.retry()}
         catch(e:Exception){
+            if(signal.isCanceled)return Result.retry()
             val message=e.message?:"Reviewed Voice training unavailable."
             if(NexusResidentBudget.refusal(e)?.let{it!=NexusResidentBudget.Refusal.REVIEW&&it!=NexusResidentBudget.Refusal.UNAVAILABLE}==true)Result.retry()
             else{NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,NexusVoiceTraining.Status(message,review=true));Result.success()}
         }catch(_:LinkageError){NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,NexusVoiceTraining.Status("The matching native Voice runtime is unavailable.",review=true));Result.failure()}
+        finally{learning.close()}
     }
 }
 class NexusVoiceAcousticTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
@@ -242,7 +246,9 @@ class NexusVoiceAcousticTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p)
     override fun doWork():Result{
         val c=applicationContext;val address=inputData.getString("approval")?:return Result.failure()
         if(!NexusVoiceTraining.acousticCurrent(c,address))return Result.success()
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
+            signal.throwIfCanceled()
             val approval=NexusLibraryLearningApproval.requireActive(c,address,signal);require(approval.profile=="E06")
             val progress=NexusLibraryLearningExecution.advance(c,address,signal){message->
                 signal.throwIfCanceled()
@@ -252,8 +258,9 @@ class NexusVoiceAcousticTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p)
                 else NexusVoiceTraining.Status("Acoustic checkpoint ${progress.step} of ${progress.steps}; continuing…",pending=true)
             NexusVoiceTraining.record(c,NexusVoiceTraining.ACOUSTIC,address,status)
             if(progress.complete)Result.success()else Result.retry()
-        }catch(e:OperationCanceledException){Result.retry()}
-        catch(e:Exception){NexusVoiceTraining.record(c,NexusVoiceTraining.ACOUSTIC,address,NexusVoiceTraining.Status(e.message?:"Acoustic study unavailable.",review=true));Result.success()}
+        }catch(e:OperationCanceledException){learning.reason()?.let{NexusVoiceTraining.record(c,NexusVoiceTraining.ACOUSTIC,address,NexusVoiceTraining.Status(it,pending=true))};Result.retry()}
+        catch(e:Exception){if(signal.isCanceled)return Result.retry();NexusVoiceTraining.record(c,NexusVoiceTraining.ACOUSTIC,address,NexusVoiceTraining.Status(e.message?:"Acoustic study unavailable.",review=true));Result.success()}
+        finally{learning.close()}
     }
 }
 @Composable internal fun NexusVoiceTrainAction(host:Activity,requested:String,onClose:()->Unit){

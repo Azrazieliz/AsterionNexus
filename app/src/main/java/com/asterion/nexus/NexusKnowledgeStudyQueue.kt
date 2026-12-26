@@ -226,7 +226,9 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val c=applicationContext
         val id=inputData.getString("id")?:return Result.failure()
         val q=try{NexusKnowledgeStudyQueue.read(c,id)}catch(e:Exception){return Result.failure()}?:return Result.failure()
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
+            signal.throwIfCanceled()
             if(q.optString("state") in setOf("complete","comparison-retained"))return Result.success()
             val namespace=q.getString("namespace");val profile=q.getString("profile")
             setForegroundAsync(foreground(id,profile)).get()
@@ -262,10 +264,10 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             Result.success()
         }catch(e:Exception){
-            val message=e.message?:"Knowledge learning did not finish"
-            val waiting=message.startsWith("Another learning or preparation job")
+            val message=learning.reason()?:e.message?:"Knowledge learning did not finish"
+            val waiting=learning.reason()!=null||signal.isCanceled||message.startsWith("Another learning or preparation job")
             NexusKnowledgeStudyQueue.state(c,id,if(waiting||runAttemptCount<3)"retrying" else "failed",message)
             if(waiting||runAttemptCount<3)Result.retry() else Result.success()
-        }
+        }finally{learning.close()}
     }
 }

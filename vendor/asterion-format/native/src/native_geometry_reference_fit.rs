@@ -228,15 +228,19 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         }
         let (Some(prior_fit),Some(prior_held))=(project_error(asset,&cameras,&observations,"fit",b,c)?,project_error(asset,&cameras,&observations,"heldout",b,c)?)else{return Ok(unresolved("original-learned-proposal-has-no-finite-checked-projection",asset,json!(summary)));};
         let request=fit_policy(asset,observations,b,c)?;
-        let fitted=match b.with_live_scope(|b|super::surface_fit::fit(asset,&json!(cameras),&json!(sources),&request,b,c)){
+        let fitted=match b.with_live_scope(|b|super::surface_fit::fit_reference_contact(asset,&json!(cameras),&json!(sources),&request,b,c)){
             Ok(value)=>value,Err(e) if e.to_string().starts_with("E_GEOMETRY:")||e.to_string().starts_with("E_TOPOLOGY:")=>return Ok(unresolved("numerical-shape-fit-unresolved",asset,json!(summary))),Err(e)=>return Err(e)};
         b.reserve(crate::native_program::value_bytes(&fitted,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         let improvement=fitted["state"]=="fitted"&&fitted["fitRmsSigma"].as_f64().is_some_and(|x|x<prior_fit)&&fitted["heldoutRmsSigma"].as_f64().is_some_and(|x|x<prior_held)&&
             fitted["pointSupport"].as_array().is_some_and(|rows|rows.iter().any(|row|row["supportedVertices"].as_u64().unwrap_or(0)>0));
-        if !improvement{return Ok(unresolved("independent-shape-error-did-not-improve",asset,json!(summary)));}
+        if !improvement{let mut result=unresolved("independent-shape-error-did-not-improve",asset,json!(summary));
+            if let Some(proof)=fitted.get("contactCorrection"){result["contactCorrection"]=proof.clone();}return Ok(result); }
         let candidate=&fitted["asset"];
         if !intersection_free(candidate,b,c)?{return Ok(unresolved("proposed-shape-refinement-has-self-intersection",asset,json!(summary)));}
-        let contacts=contact_delta(asset,candidate,b,c)?;
+        // The contact guard already checked the exact final vertex bank
+        // before heldout evaluation. Final shading transport changes no
+        // vertices, so reuse the actual independent contact receipt.
+        let contacts=if let Some(proof)=fitted.get("contactCorrection"){proof["finalDelta"].clone()}else{contact_delta(asset,candidate,b,c)?};
         if contacts["sameExactFaceContactIncidence"]!=true{let mut result=unresolved("reference-refit-changed-exact-cross-component-contact-incidence",asset,json!(summary));result["crossComponentContactDelta"]=contacts;return Ok(result);}
         let mut result=fitted;result["state"]=json!("reference-reprojection-improved-candidate");result["views"]=json!(summary);
         result["originalFitRmsSigma"]=json!(prior_fit);result["originalHeldoutRmsSigma"]=json!(prior_held);result["worldCalibrationEstablished"]=json!(false);
@@ -247,6 +251,54 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn contact_directed_active_set_preserves_supported_unaffected_shape_before_heldout()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let source=json!({"components":[
+          {"id":"base","vertices":[[0.,0.,2.],[1.,0.,2.],[0.,1.,2.]],"triangles":[[0,1,2]],"uvs":[[0,0],[1,0],[0,1]]},
+          {"id":"coat","vertices":[[0.2,0.2,2.06],[0.6,0.2,2.06],[0.2,0.6,2.06]],"triangles":[[0,1,2]],"uvs":[[0,1],[1,1],[0,0]]},
+          {"id":"detail","vertices":[[2.,0.,2.],[2.5,0.,2.],[2.,0.5,2.]],"triangles":[[0,1,2]],"uvs":[[1,1],[1,0],[0,0]]}]});
+        let truth=[[[0.,0.,2.],[1.,0.,2.],[0.,1.,2.]],[[0.2,0.2,1.98],[0.6,0.2,2.06],[0.2,0.6,2.06]],
+            [[2.10,0.12,2.15],[2.60,0.12,2.15],[2.10,0.62,2.15]]];
+        let cameras:[[[f64;4];3];3]=[
+          [[1.,0.4,0.2,0.],[0.2,1.,-0.1,0.],[0.,0.,0.,1.]],
+          [[0.35,0.1,1.,0.],[0.8,-0.4,0.35,0.],[0.,0.,0.,1.]],
+          [[0.6,0.2,-0.3,0.],[0.1,0.7,0.5,0.],[0.,0.,0.,1.]]];
+        let camera_values=json!((0..3).map(|i|json!({"source":i,"matrix":cameras[i],"origin":"explicit-source-calibration"})).collect::<Vec<_>>());
+        let sources=json!((0..3).map(|i|json!({"handle":i,"sha256":format!("{:064x}",i+1)})).collect::<Vec<_>>());
+        let mut obs=Vec::new();for (i,camera) in cameras.iter().enumerate(){for (j,points) in truth.iter().enumerate(){for (k,p) in points.iter().enumerate(){
+            let image=[0,1].map(|r|camera[r][3]+(0..3).map(|a|camera[r][a]*p[a]).sum::<f64>());
+            obs.push(json!({"component":(["base","coat","detail"][j]),"vertex":k,"view":i,"image":image,"sigma":[0.05,0.05],"partition":if i<2{"fit"}else{"heldout"}}));
+        }}}
+        let prior=project_error(&source,camera_values.as_array().unwrap(),&obs,"heldout",&mut b,&cancel)?.unwrap();
+        let request=fit_policy(&source,obs,&mut b,&cancel)?;
+        // The old complete source fit improves the image but introduces
+        // actual contact between two independent editable parts.
+        let first=super::super::surface_fit::fit(&source,&camera_values,&sources,&request,&mut b,&cancel)?;
+        assert_eq!(first["state"],"fitted");let bad=contact_delta(&source,&first["asset"],&mut b,&cancel)?;
+        assert!(bad["introducedExactCrossFaceContacts"].as_u64().unwrap()>0);
+        // Correct only the actual changed contact faces, retain the
+        // unrelated learned detail and transported authored shading.
+        let result=super::super::surface_fit::fit_reference_contact(&source,&camera_values,&sources,&request,&mut b,&cancel)?;
+        assert_eq!(result["state"],"fitted","{result}");let proof=&result["contactCorrection"];
+        assert_eq!(proof["correctionRounds"],1);assert_eq!(proof["newlyProtectedVertices"],6);
+        assert!(proof["retainedWarmStartVertexSamples"].as_u64().unwrap()>=3);
+        assert_eq!(proof["wholeShapeWarmStartResets"],0);assert_eq!(proof["candidateBvhRefits"],2);
+        assert_eq!(proof["triangulatedInitializationRuns"],1);assert_eq!(proof["heldoutUsedForCorrection"],false);
+        assert_eq!(proof["finalDelta"]["sameExactFaceContactIncidence"],true);
+        let corrected=&result["asset"];for i in 0..2{assert_eq!(corrected["components"][i]["vertices"],source["components"][i]["vertices"]);}
+        assert_ne!(corrected["components"][2]["vertices"],source["components"][2]["vertices"]);
+        for i in 0..3{assert_eq!(corrected["components"][i]["uvs"],source["components"][i]["uvs"]);assert_eq!(corrected["components"][i]["triangles"],source["components"][i]["triangles"]);}
+        let held=result["heldoutRmsSigma"].as_f64().unwrap();assert!(held<prior);println!("contact correction retained independent heldout {prior} -> {held}; {proof}");
+        // Hidden shape observations cannot select a correction. With the
+        // same fit source, replacing only heldout observations must leave
+        // the actual active-set/geometric correction proof unchanged.
+        let mut changed=request.clone();
+        for row in changed["observations"].as_array_mut().unwrap().iter_mut().filter(|v|v["partition"]=="heldout"){
+            row["image"][0]=json!(row["image"][0].as_f64().unwrap()+100.);
+        }
+        let rejected=super::super::surface_fit::fit_reference_contact(&source,&camera_values,&sources,&changed,&mut Budget::new(1<<29,1<<31),&cancel)?;
+        assert_eq!(rejected["state"],"unresolved");assert_eq!(rejected["contactCorrection"],*proof);assert!(rejected["asset"].is_null());Ok(())
+    }
     #[test]fn exact_boundary_attachment_groups_distinct_editable_parts_but_not_point_only_contact()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
         let source=json!({"components":[

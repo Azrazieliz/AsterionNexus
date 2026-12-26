@@ -10,6 +10,7 @@ use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_general_stage.rs"]mod stage;
 #[path="native_animation_motion_field.rs"]mod motion_field;
 #[path="native_animation_registered_camera.rs"]mod registered;
+#[path="native_animation_visibility.rs"]mod visibility;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -101,6 +102,39 @@ impl Law{
                 else{if let Some(parent)=parents[i]{if let(Some(a),Some(z))=(all[parent][frame],all[parent][frame+1]){point=[point[0]+z[0]-a[0],point[1]+z[1]-a[1]];}}path.push(None);}}
             all.push(path);}Ok((all,fitted))
     }
+    /// One source/destination pair for every joint, read once in temporal
+    /// order. A transparent/unsupported point is not an observed joint;
+    /// carry only a parent's real supported displacement as a search hint
+    /// when a branch is temporarily absent.
+    fn paths_visible(&self,rest:&[[f64;2]],parents:&[Option<usize>],mut visibility:visibility::Visibility,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Vec<Option<[f64;2]>>>,usize,Value)>{
+        visibility.check_clock(self.tracks.len()+1,None)?;
+        let mut current=rest.to_vec();let mut all=rest.iter().map(|&p|vec![visibility.source(p).then_some(p)]).collect::<Vec<_>>();
+        let mut fitted=0usize;let mut source_missing=0usize;let mut destination_missing=0usize;let mut accepted=0usize;let mut regained=0usize;
+        for frame in 0..self.tracks.len(){visibility.advance(frame,b,c)?;
+            for i in 0..rest.len(){b.charge(if self.measured.get(frame).is_some_and(|field|field.accepted){544}else{64},c)?;
+                let position=current[i];let visible=visibility.source(position);
+                if !visible{source_missing=source_missing.checked_add(1).ok_or("E_LIMIT: source visibility sample count")?;}
+                let (step,actual)=if visible{self.step(frame,position)}else{(None,false)};
+                if let Some(v)=step{let next=[position[0]+v[0],position[1]+v[1]];
+                    if visibility.destination(next){current[i]=next;
+                        if all[i][frame].is_none(){regained=regained.checked_add(1).ok_or("E_LIMIT: regained raster support")?;}
+                        all[i].push(Some(next));accepted=accepted.checked_add(1).ok_or("E_LIMIT: visibility-supported path count")?;
+                        if actual{fitted=fitted.checked_add(1).ok_or("E_LIMIT: visibility-supported fitted paths")?;}continue;
+                    }
+                    destination_missing=destination_missing.checked_add(1).ok_or("E_LIMIT: destination visibility sample count")?;
+                }
+                if let Some(parent)=parents[i]{if let(Some(a),Some(z))=(all[parent][frame],all[parent][frame+1]){
+                    current[i]=[current[i][0]+z[0]-a[0],current[i][1]+z[1]-a[1]];
+                }}
+                all[i].push(None);
+            }
+        }
+        let bank=visibility.evidence();visibility.finish()?;
+        Ok((all,fitted,json!({"schema":"e04.actual-source-visibility-paths/1","bank":bank,"sourceUnsupportedJointIntervals":source_missing,
+            "destinationUnsupportedJointIntervals":destination_missing,"acceptedJointIntervals":accepted,"regainedAdjacentRasterSupport":regained,
+            "alphaThreshold":128,"exactConsumedBankVerified":true,"parentTransportIsObservation":false,"jointIdentityIndependentlyEstablished":false,
+            "jointDepthIndependentlyObserved":false,"occlusionVersusOutsideFrameDistinguished":false})))
+    }
     fn point(&self,trace:&[Option<[f64;2]>],frame:usize,frames:usize,fps:f64,closed:bool,rest:[f64;2])->Option<[f64;2]>{
         if closed&&frame==frames-1{return Some(rest);}
         let phase=if closed||!self.closed{self.tracks.len()as f64*frame as f64/(frames-1)as f64}else{(frame as f64*self.fps/fps)%self.tracks.len()as f64};
@@ -160,7 +194,7 @@ impl Track{
         self.times.push(clock);self.values.extend_from_slice(values);Ok(())
     }
 }
-fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
+fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
     if frames<2||fps==0{return Err("E_CLOCK: actual E04 animation duration".into());}
     let laws=rows(rules)?.iter().map(|v|Law::read(v,b,c)).collect::<Result<Vec<_>>>()?;if laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
     let rest=rig.joints.iter().map(|&i|origin(rig.rest[i])).collect::<Vec<_>>();let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];for p in &rest{for i in 0..2{lo[i]=lo[i].min(p[i]);hi[i]=hi[i].max(p[i]);}}
@@ -174,7 +208,11 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,c
     let n=rig.joints.len();let bytes=(n as u64).checked_mul(frames as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: actual portable pose key bank")?;
     let path_bytes=laws.iter().try_fold(0u64,|sum,m|(m.tracks.len()as u64+1).checked_mul(n as u64).and_then(|v|v.checked_mul(32)).and_then(|v|sum.checked_add(v)).ok_or("E_LIMIT: actual observed rig paths"))?;
     b.reserve(bytes.checked_add(path_bytes).and_then(|v|v.checked_add(rig.locals.len()as u64*2048)).ok_or("E_LIMIT: actual general rig solver workspace")?)?;
-    let paths=laws.iter().map(|m|m.paths(&screen,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>()?;
+    let (paths,visibility_witness)=if let Some(source)=visibility{
+        if laws.len()!=1{return Err("E_SCOPE: one observed source guide visibility law".into());}
+        let (paths,fitted,proof)=laws[0].paths_visible(&screen,&rig.joint_parents,source,b,c)?;
+        (vec![(paths,fitted)],Some(proof))
+    }else{(laws.iter().map(|m|m.paths(&screen,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>()?,None)};
     let measured_intervals=laws.iter().map(|law|law.measured.len()).sum::<usize>();
     let (refined_intervals,heldout,grid_error,measured_error)=laws.iter().flat_map(|law|law.measured.iter()).filter(|v|v.accepted).fold((0usize,0usize,0.,0.),|(f,n,a,z),v|(f+1,n+v.pairs,a+v.grid_error,z+v.measured_error));
     let actual_joint_intervals=paths.iter().try_fold(0usize,|sum,row|sum.checked_add(row.1).ok_or("E_LIMIT: actual fitted joint paths"))?;
@@ -220,6 +258,7 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,c
     if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose or root travel".into());}
     let mut witness=json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
         "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
+    if let Some(proof)=visibility_witness{witness["sourceVisibility"]=proof;}
     if camera.is_some(){witness["actualOpeningProjection"]=json!({"actualRegisteredOpening":true,"projectedOpeningJoints":projected.iter().filter(|v|v.is_some()).count(),
         "metricResidualSpace":"opening-camera-reference-depth-plane","fullPerspectiveJacobian":true,"rootDepthAssumption":"original-opening-camera-plane",
         "sourceCameraMotionIndependentlyObserved":false,"actualAuthoredRenderCameraSeparate":true,"jointVisibilityIndependentlyEstablished":false,"depthMotionIndependentlyObserved":false});}
@@ -273,13 +312,29 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
     b.charge((raw.len()as u64).checked_add(total as u64).ok_or("E_LIMIT: actual output reread digest")?,c)?;Ok(result)
 }
 fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    produce_with_visibility(raw,rules,frames,fps,closed,mirror,None,b,c)
+}
+fn produce_with_visibility(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,visibility_file:Option<std::fs::File>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
     let (doc,json,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
     let rig=Rig::read(&doc,&json,bin,b,c)?;let description=rig.description();
     let registered=rows(rules)?.iter().filter_map(|row|row["model"].get("registeredOpening")).collect::<Vec<_>>();
     if !registered.is_empty()&&(registered.len()!=1||rows(rules)?.len()!=1){return Err("E_SCOPE: one exact original registered motion guide".into());}
     let camera=registered.first().map(|row|registered::Projection::read(row,raw,&rig,&doc,bin,b,c)).transpose()?;
-    let (tracks,_,witness)=motion(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),b,c)?;
+    let visible=rows(rules)?.iter().filter_map(|row|row["model"].get("visibilityBank").map(|v|(v,&row["model"]))).collect::<Vec<_>>();
+    let visibility=match (visible.as_slice(),visibility_file){
+        ([],None)=>None,
+        ([(meta,model)],Some(file)) if rows(rules)?.len()==1=>{
+            let reader=visibility::Visibility::open(file,meta,b,c)?;
+            let canvas=rows(&model["observedRasterAnchors"]["canvas"])?;
+            if canvas.len()!=2{return Err("E_SHAPE: actual observed raster visibility canvas".into());}
+            let extent=[index(&canvas[0])?,index(&canvas[1])?];
+            reader.check_clock(rows(&model["tracks"])?.len().checked_add(1).ok_or("E_LIMIT: actual visibility clock")?,Some(extent))?;
+            Some(reader)
+        },
+        _=>return Err("E_BINDING: exact source motion visibility bank descriptor".into()),
+    };
+    let (tracks,_,witness)=motion(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,b,c)?;
     let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;Ok((result,json!({"rig":description,"motion":witness})))
 }
 
@@ -420,7 +475,8 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
     let result=(||->Result<Value>{
         if mode=="general-rig-build"{
             let frames=index(&q["frames"])?;let fps=index(&q["fps"])?;let closed=q["loop"].as_bool().ok_or("E_CLOCK: actual general rig loop choice")?;
-            let (bytes,witness)=produce(&raw,&q["motionRules"],frames,fps,closed,q["generatedReflectedCycle"]==true,&mut numeric,c)?;
+            let visibility=q.get("visibilityFd").map(|_|descriptor(q,"visibilityFd",false)).transpose()?;
+            let (bytes,witness)=produce_with_visibility(&raw,&q["motionRules"],frames,fps,closed,q["generatedReflectedCycle"]==true,visibility,&mut numeric,c)?;
             let length=bytes.len()as u64;
             if b.output_bytes.checked_add(length).is_none_or(|v|v>b.limits.output_bytes){return Err("E_RESOURCE_EXHAUSTED: general rig derivative output grant".into());}
             let mut out=descriptor(q,"destinationFd",true)?;
@@ -588,6 +644,60 @@ mod tests{
         assert_ne!(old,new);let original=gltf::binary::Glb::from_slice(&raw)?;let actual=gltf::binary::Glb::from_slice(&new)?;
         let original=original.bin.as_deref().unwrap();assert_eq!(actual.bin.as_deref().unwrap().get(..original.len()),Some(original));
         println!("actual portable trajectory fit {fit}");Ok(())
+    }
+    #[test]fn temporary_unobserved_branch_keeps_parent_search_without_claiming_hidden_motion()->Result<()>{
+        use std::{fs::OpenOptions,io::Write};
+        let cancel=AtomicBool::new(false);let mut b=Numeric::new(1<<28,1<<29);
+        let field=vec![Some([0.1,0.]);16];let law=Law{strength:1.,fps:24.,closed:false,tracks:vec![field;4],measured:Vec::new()};
+        let mut bytes=b"A4V1".to_vec();for v in [16u32,16,5]{bytes.extend(v.to_le_bytes());}
+        for f in 0..5{let mut mask=[0u8;32];for y in 0..16{for x in 0..16{
+            // The child is not visible at the second presentation
+            // sample. Root is visible throughout the real source.
+            if y>=8&&f==1{continue;}let at=y*16+x;mask[at/8]|=1<<(at%8);
+        }}bytes.extend(mask);}
+        let path=std::env::temp_dir().join(format!("e04-joint-vis-{}-{:?}",std::process::id(),std::thread::current().id()));
+        let mut file=OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        let result=(||->Result<()>{
+            file.write_all(&bytes)?;file.sync_all()?;
+            let metadata=json!({"schema":"e04.actual-source-visibility/1","width":16,"height":16,"frames":5,
+                "alphaThreshold":128,"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes))});
+            let rest=[[0.2,0.2],[0.2,0.6]];let parents=[None,Some(0)];
+            let (unmasked,_)=law.paths(&rest,&parents,&mut b,&cancel)?;
+            let bank=visibility::Visibility::open(file.try_clone()?,&metadata,&mut b,&cancel)?;
+            let (actual,_,proof)=law.paths_visible(&rest,&parents,bank,&mut b,&cancel)?;
+            assert_eq!(actual[0],unmasked[0]);assert!(unmasked[1].iter().all(Option::is_some));
+            assert_eq!(actual[1][1],None);assert_eq!(actual[1][2],None);
+            assert!((actual[1][3].unwrap()[0]-0.5).abs()<1e-12);assert_eq!(proof["regainedAdjacentRasterSupport"],1);
+            assert_eq!(proof["sourceUnsupportedJointIntervals"],1);assert_eq!(proof["destinationUnsupportedJointIntervals"],1);
+            assert_eq!(proof["exactConsumedBankVerified"],true);println!("actual visibility path proof {proof}");Ok(())
+        })();let _=std::fs::remove_file(path);result
+    }
+    #[test]fn exact_source_visibility_changes_the_portable_articulation_without_a_mesh_replacement()->Result<()>{
+        use std::{fs::OpenOptions,io::Write};
+        let cancel=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<28,1<<29);
+        let field=(0..16).map(|i|json!([if i/4<2{0.06}else{0.005},0.])).collect::<Vec<_>>();
+        let mut rules=json!([{"strength":1.,"model":{"kind":"Motion","fps":24,"tracks":[field.clone(),field.clone(),field.clone(),field]}}]);
+        let (old,_)=produce(&raw,&rules,5,24,false,false,&mut b,&cancel)?;
+        let mut bytes=b"A4V1".to_vec();for v in [16u32,16,5]{bytes.extend(v.to_le_bytes());}
+        for f in 0..5{let mut mask=[0xffu8;32];if f==1||f==2{mask[..16].fill(0);}bytes.extend(mask);}
+        let source_sha=format!("{:x}",Sha256::digest(&bytes));
+        rules[0]["model"]["visibilityBank"]=json!({"schema":"e04.actual-source-visibility/1","width":16,"height":16,"frames":5,
+            "alphaThreshold":128,"bytes":bytes.len(),"sha256":source_sha});
+        let intervals=(0..4).map(|i|json!({"sourceAnchorPixels":vec![Value::Null;16],"reciprocalMargins":vec![Value::Null;16],
+            "windowSourceSha256":"a".repeat(64),"windowEvidenceDigest":"b".repeat(64),"windowFrames":5,"windowInterval":i})).collect::<Vec<_>>();
+        rules[0]["model"]["observedRasterAnchors"]=json!({"schema":"e04.actual-reciprocal-anchors/1","canvas":[16,16],"intervals":intervals,"independentMotionCapture":false});
+        let path=std::env::temp_dir().join(format!("e04-glb-vis-{}-{:?}",std::process::id(),std::thread::current().id()));
+        let mut file=OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        let result=(||->Result<()>{
+            file.write_all(&bytes)?;file.sync_all()?;
+            let (new,receipt)=produce_with_visibility(&raw,&rules,5,24,false,false,Some(file.try_clone()?),&mut Numeric::new(1<<28,1<<29),&cancel)?;
+            let proof=&receipt["motion"]["sourceVisibility"];assert_eq!(proof["bank"]["bankSha256"],source_sha);
+            assert!(proof["sourceUnsupportedJointIntervals"].as_u64().unwrap()>0);
+            assert!(proof["destinationUnsupportedJointIntervals"].as_u64().unwrap()>0);
+            assert_ne!(old,new);let original=gltf::binary::Glb::from_slice(&raw)?;let actual=gltf::binary::Glb::from_slice(&new)?;
+            let original=original.bin.as_deref().unwrap();assert_eq!(actual.bin.as_deref().unwrap().get(..original.len()),Some(original));
+            println!("actual portable visibility-conditioned pose {proof}");Ok(())
+        })();let _=std::fs::remove_file(path);result
     }
     #[test]fn arbitrary_original_rest_hierarchy_and_portable_material_bytes_survive_actual_animation()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<28,1<<29);let raw=original()?;

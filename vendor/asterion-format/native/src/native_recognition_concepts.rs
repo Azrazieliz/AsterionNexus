@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 #[path="native_recognition_cache.rs"]mod fit_cache;
 #[path="native_attribute_projection.rs"]mod attribute_projection;
 #[path="native_attribute_aperture.rs"]mod attribute_aperture;
+#[path="native_reviewed_association.rs"]mod reviewed_association;
 use sha2::{Digest,Sha256};
 
 fn vector(v: &Value) -> Result<Vec<f64>> {
@@ -522,10 +523,16 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if e.to_string().starts_with("E_BUDGET"){cache["state"]=json!("partial-cache-resource-pending");}
         else{return Err(e);}
     }
+    let mut association_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let associations=reviewed_association::fit(rows,&mut association_budget,c);b.charge(association_budget.work,c)?;
+    let (associations,association_pending)=match associations{
+        Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
+        Err(e)=>return Err(e),
+    };
     let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending");
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
         "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
-        "attributeProjectionPending":attribute_pending,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
+        "attributeProjectionPending":attribute_pending,"associationPending":association_pending,"reviewedAssociations":associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
 }
 fn similarity(a:&[f64],v:&Value,population:&Value,weights:Option<&[f64]>)->Result<Option<f64>>{
@@ -562,8 +569,25 @@ fn mode_similarity(x:&[f64],row:&Value,sign:&str,population:&Value,weights:Optio
     similarity(x,&row[sign],population,weights)
 }
 pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    predict_with_model(q,&q["model"],b,c)
+}
+/// One immutable exact producer/model crosses the native boundary once.
+/// Query embeddings are independent; no cross-region evidence pooling.
+pub(crate) fn predict_batch(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let rows=q["queries"].as_array().ok_or("E_TYPE: separate reviewed region queries")?;
+    let model=&q["model"];let edition=sha(&q["edition"])?;let source=sha(&q["source"])?;
+    let mut result=Vec::new();
+    for row in rows{
+        b.charge(1,c)?;
+        let query=json!({"edition":edition,"source":source,"scope":row["scope"],"embedding":row["embedding"]});
+        let proposals=predict_with_model(&query,model,b,c)?;
+        b.reserve(crate::native_program::value_bytes(&proposals,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        result.push(proposals);
+    }
+    Ok(json!(result))
+}
+fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&q["edition"])?;let sc=scope(&q["scope"])?;let source=sha(&q["source"])?;
-    let model=&q["model"];
     if model["schema"]!="asterion.e08-concept-retrieval/1"||model["edition"]!=edition||model["calibrated"]!=false||
         model["canonicalWrite"]!=false{return Err("E_STALE: exact E08 feature producer required".into());}
     let raw=vector(&q["embedding"])?;
@@ -687,12 +711,31 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
                 "retrievalBasis":"held-out-reviewed-aperture-multi-original-support","aperturePrioritySimilarity":score,"exclusionAuthority":false}));
         }
     }
+    if sc=="subject"{
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let extra=reviewed_association::priorities(model,&proposals,source,&mut sub,c);b.charge(sub.work,c)?;
+        match extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")=>{},Err(e)=>return Err(e)}
+    }
     Ok(json!(proposals))
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn batched_proposals_equal_independent_predictions(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let edition="1".repeat(64);let source="4".repeat(64);
+        let model=fit(&json!({"edition":edition,"examples":[
+            {"term":"SA9999","scope":"subject","source":"2".repeat(64),"positive":true,"embedding":[1.,0.,0.]},
+            {"term":"SA9999","scope":"subject","source":"3".repeat(64),"positive":false,"embedding":[0.,1.,0.]}
+        ]}),&mut b,&c).unwrap();
+        let queries=json!([{"scope":"subject","embedding":[0.9,0.1,0.]},
+            {"scope":"subject","embedding":[0.1,0.9,0.]},{"scope":"image","embedding":[1.,0.,0.]}]);
+        let actual=predict_batch(&json!({"model":model,"edition":edition,"source":source,"queries":queries}),&mut b,&c).unwrap();
+        let expected=queries.as_array().unwrap().iter().map(|q|predict(&json!({"edition":edition,"source":source,
+            "model":model,"scope":q["scope"],"embedding":q["embedding"]}),&mut b,&c).unwrap()).collect::<Vec<_>>();
+        assert_eq!(actual,json!(expected));
+    }
     #[test] fn new_concept_recognizes_unseen_embedding_and_does_not_cross_scope(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
         let edition="1".repeat(64);let source="2".repeat(64);

@@ -144,7 +144,7 @@ internal object NexusNativeAcquisitionJobs {
         return f
     }
     internal fun workerName(id:String,generation:Long)="nexus-native-continuation:$id:$generation"
-    private fun schedule(c:Context,j:JSONObject){
+    private fun schedule(c:Context,j:JSONObject,replaceWaiting:Boolean=false){
         val request=OneTimeWorkRequestBuilder<NexusNativeAcquisitionWorker>()
             .setInputData(workDataOf("id" to j.getString("id"),"generation" to j.getLong("generation")))
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build())
@@ -153,7 +153,18 @@ internal object NexusNativeAcquisitionJobs {
         // WorkManager enqueue transaction; a thrown or interrupted enqueue
         // does not erase the already durable exact host record.
         WorkManager.getInstance(c).enqueueUniqueWork(workerName(j.getString("id"),j.getLong("generation")),
-            ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
+            if(replaceWaiting)ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
+    }
+    /** Screen-off or completion of a foreground Create may wake the same
+     * exact waiting optimizer generation without changing its authorization.
+     * Never replace an active worker or revive an owner-paused operation. */
+    @Synchronized fun wakeYieldedLearning(c:Context){
+        for(j in records(c)){
+            if(j.optString("kind")!="acquisition"||j.optString("state")!="waiting"||j.optString("mode")=="cancel"||
+                j.optString("error") !in setOf(NexusBackgroundLearningDemand.INTERACTIVE,NexusBackgroundLearningDemand.PRODUCTION))continue
+            val key=workerName(j.getString("id"),j.getLong("generation"))
+            if(!signals.containsKey(key))schedule(c,j,replaceWaiting=true)
+        }
     }
     internal fun recoverable(j:JSONObject):Boolean= !j.optBoolean("unreadable")&&
         ids.matches(j.optString("id"))&&ids.matches(j.optString("family"))&&j.optLong("generation",0L)>0L&&
@@ -891,11 +902,12 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
         val deadline=SystemClock.elapsedRealtime()+4*60*1000L
         timer.schedule({signal.cancel()},250,TimeUnit.SECONDS)
         fun current()=NexusNativeAcquisitionJobs.active(NexusNativeAcquisitionJobs.read(c,id),generation)&&!isStopped
+        var learning:NexusBackgroundLearningDemand.Watch?=null
         try{
             if(!NexusNativeAcquisitionJobs.update(c,id,generation,"running"))return Result.success()
             val job=checkNotNull(NexusNativeAcquisitionJobs.read(c,id))
             if(job.optString("kind")=="production"){
-                return complete(c,id,generation,runProduction(c,job,id,generation,deadline,::current))
+                return NexusBackgroundLearningDemand.production(c).use{complete(c,id,generation,runProduction(c,job,id,generation,deadline,::current))}
             }
             if(job.optString("kind")=="collection"){
                 return complete(c,id,generation,runCollection(c,job,id,generation,deadline,::current))
@@ -903,6 +915,9 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             if(job.optString("kind")=="research"){
                 val outcome=runResearch(c,job,id,generation,deadline,::current)
                 return complete(c,id,generation,outcome)
+            }
+            if(job.optString("kind")=="acquisition"&&job.optString("targetDerivative") in NexusIntegratedExecutables.profiles&&job.optString("mode")!="cancel"){
+                learning=NexusBackgroundLearningDemand.observe(c,signal);signal.throwIfCanceled()
             }
             val opening=NexusNativeAcquisitionJobs.opening(c,job,signal)
             fun invoke(operation:String):JSONObject{
@@ -959,7 +974,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
         }catch(e:Exception){
             if(!current())return Result.success()
             if(signal.isCanceled){
-                NexusNativeAcquisitionJobs.update(c,id,generation,"waiting",error="The bounded activation ended; the next activation will inspect the signed journal before advancing.")
+                NexusNativeAcquisitionJobs.update(c,id,generation,"waiting",error=learning?.reason()?:"The bounded activation ended; the next activation will inspect the signed journal before advancing.")
                 return Result.retry()
             }
             val message=e.message?:"Native continuation unavailable"
@@ -968,7 +983,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             }
             NexusNativeAcquisitionJobs.update(c,id,generation,"blocked",error=message)
             return Result.success()
-        }finally{timer.shutdownNow();NexusNativeAcquisitionJobs.detach(id,generation,signal)}
+        }finally{learning?.close();timer.shutdownNow();NexusNativeAcquisitionJobs.detach(id,generation,signal)}
     }
     private fun complete(c:Context,id:String,generation:Long,outcome:NexusNativeContinuation.Outcome):Result =
         when(outcome.end){

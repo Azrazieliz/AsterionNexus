@@ -21,7 +21,7 @@ internal object NexusAnimationRigGuide {
     }
     fun create(c:Context,pin:NexusPrivateReviewSource.Binding,layout:JSONObject,item:NexusIntegratedResults.Saved,project:String,plan:String,
                selected:List<JSONObject>,refs:List<E04Original>,fps:Int,loop:Boolean,steps:Int?,targetFrames:Int,signal:CancellationSignal,
-               modelAnchor:NexusAnimationGeneralRig.Opening?=null,report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
+               modelAnchor:NexusAnimationGeneralRig.Opening?=null,visibilityGuidance:Boolean=false,report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
         val cap=layout.getInt("contextCapacity");val w=layout.getInt("width");val h=layout.getInt("height");val frames=layout.getInt("frames")
         val exact=selected.map{it.getString("sha256")};val text=plan.trim().ifBlank{"Animate the selected 3D model using the selected references and Knowledge."}
         require(targetFrames>=2&&fps>0)
@@ -30,7 +30,7 @@ internal object NexusAnimationRigGuide {
         // duration when sampling at a lower rate than the final rig render.
         val(actualFps,guideFrames)=guideClock(targetFrames,fps,loop)
         val directions=NexusAnimationStudioPlan.timedDirections(text,cap-2,guideFrames)
-        val identity=JSONObject().put("schema","nexus.e04-rig-guidance/9").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
+        val identity=JSONObject().put("schema",if(visibilityGuidance)"nexus.e04-rig-guidance/10" else "nexus.e04-rig-guidance/9").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
             .put("project",project).put("plan",text).put("knowledge",JSONArray(exact)).put("references",JSONArray(refs.map{it.json()})).put("fps",fps).put("loop",loop).put("steps",steps)
             .put("targetFrames",targetFrames).put("guideFrames",guideFrames).put("guideFps",actualFps)
             .apply{modelAnchor?.let{put("actualModelAnchorSha256",NexusAnimationSequence.sha(it.rgba));put("actualModelOpeningRegistration",p.digest(it.registration))}}
@@ -38,6 +38,7 @@ internal object NexusAnimationRigGuide {
         if(file.isFile){val row=JSONObject(file.readText());require(row.getString("identity")==id&&p.digest(row.getJSONObject("request"))==id&&row.getString("receipt")==p.digest(JSONObject(row.toString()).apply{remove("receipt")}));
             val law=row.getJSONObject("guide").getJSONObject("law");if(refs.isEmpty()&&modelAnchor!=null){val registration=law.getJSONObject("registeredOpening");require(registration.getString("guideOpeningSha256")==NexusAnimationSequence.sha(modelAnchor.rgba)&&
                 p.same(JSONObject(registration.toString()).apply{remove("guideOpeningSha256")},modelAnchor.registration))}
+            if(visibilityGuidance)NexusAnimationVisibilityBank.resolve(c,pin,law.getJSONObject("visibilityBank"),signal)
             return@exclusive Guide(id,row.getJSONObject("guide"))}
         val windows=store.directory(folder,id+"-windows");val stride=Math.multiplyExact(Math.multiplyExact(w,h),4);var anchor=refs.firstOrNull()?.sample(c,w,h,signal)?:modelAnchor?.rgba?.also{require(it.size==stride)}
         val opening=if(refs.isEmpty())modelAnchor else null
@@ -46,6 +47,8 @@ internal object NexusAnimationRigGuide {
         val knowledge=NexusVisualKnowledge.production(c,"E04",selected,signal);val tracks=JSONArray();val source=JSONArray();val observedAnchors=JSONArray();val phase=JSONArray();phase.put(0.0)
         val scene=if(selected.isEmpty())null else NexusArtworkKnowledge.prepare(c,selected,p.digest(id+"/scene-construction"),NexusArtworkPlan(),signal,"E04").construction
         var total=0.0;var supported=false;var prior:ByteArray?=null;var offset=0
+        val visibility=if(visibilityGuidance)NexusAnimationVisibilityBank.Writer(folder,id,w,h,guideFrames,signal)else null
+        try{
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject)=JSONObject(native.request(q.put("method","nativeAnimationSequence").put("expected",pin.revision).toString())).also{
                 require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace&&!it.getBoolean("qualityAccepted"))}
@@ -55,6 +58,7 @@ internal object NexusAnimationRigGuide {
                     val seed=p.digest(id+"/$offset");val previous=prior
                     val checkpoint=File(windows,p.digest(JSONObject().put("id",id).put("offset",offset).put("dir",i).put("previous",previous?.let(NexusAnimationSequence::sha))))
                     require(checkpoint.canonicalFile==checkpoint)
+                    val visibilityChunk=File(windows,checkpoint.name+"-visibility");require(visibilityChunk.canonicalFile==visibilityChunk)
                     val row=if(checkpoint.isFile){JSONObject(checkpoint.readText()).also{saved->
                         require(saved.getString("scope")==checkpoint.name&&saved.getString("receipt")==p.digest(JSONObject(saved.toString()).apply{remove("receipt")}))}}
                     else{
@@ -97,6 +101,12 @@ internal object NexusAnimationRigGuide {
                         val history=if(used>=2)usedBytes.copyOfRange(usedBytes.size-2*stride,usedBytes.size)
                             else checkNotNull(previous).copyOfRange(stride,2*stride)+usedBytes
                         val saved=JSONObject().put("scope",checkpoint.name).put("offset",offset).put("used",used).put("tracks",retained)
+                        if(visibility!=null){
+                            val mask=NexusAnimationVisibilityBank.pack(usedBytes,w,h,used)
+                            store.write(visibilityChunk,mask)
+                            saved.put("visibilitySha256",NexusAnimationSequence.sha(mask)).put("visibilityBytes",mask.size)
+                        }
+                        saved
                             .put("anchors",retainedAnchors).put("prior",NexusAnimationSequence.hex(history)).put("priorSha256",NexusAnimationSequence.sha(history))
                             .put("source",JSONObject().put("sourceSha256",observed.getString("sourceSha256")).put("observedFrames",count).put("usedFrames",used)
                                 .put("evidenceDigest",evidenceDigest))
@@ -104,6 +114,12 @@ internal object NexusAnimationRigGuide {
                         saved.put("receipt",p.digest(saved));store.write(checkpoint,p.utf8(saved.toString()));saved
                     }
                     val used=row.getInt("used");require(row.getInt("offset")==offset&&used in 1..minOf(frames,direction.end-offset))
+                    if(visibility!=null){
+                        val maskBytes=Math.multiplyExact(NexusAnimationVisibilityBank.stride(w,h),used)
+                        require(row.getInt("visibilityBytes")==maskBytes&&visibilityChunk.isFile&&visibilityChunk.length()==maskBytes.toLong())
+                        val mask=visibilityChunk.readBytes();require(mask.size==maskBytes&&NexusAnimationSequence.sha(mask)==row.getString("visibilitySha256"))
+                        visibility.append(mask,used)
+                    }
                     val next=NexusAnimationSequence.unpack(row.getString("prior"),2*stride);require(NexusAnimationSequence.sha(next)==row.getString("priorSha256"))
                     if(offset==0){
                         val first=NexusAnimationSequence.unpack(row.getString("first"),stride);firstGuideDigest=NexusAnimationSequence.sha(first)
@@ -129,7 +145,14 @@ internal object NexusAnimationRigGuide {
             .put("requestedFrames",targetFrames).put("observedGuideFrames",guideFrames)
         if(opening!=null){val first=checkNotNull(firstGuideDigest);require(first==opening.registration.getString("rasterSha256"))
             guide.getJSONObject("law").put("registeredOpening",JSONObject(opening.registration.toString()).put("guideOpeningSha256",first))}
-        val row=JSONObject().put("identity",id).put("request",identity).put("guide",guide);row.put("receipt",p.digest(row));store.write(file,p.utf8(row.toString()));Guide(id,guide)
+        visibility?.let{guide.getJSONObject("law").put("visibilityBank",it.seal())}
+        val row=JSONObject().put("identity",id).put("request",identity).put("guide",guide);row.put("receipt",p.digest(row));store.write(file,p.utf8(row.toString()))
+        // The sealed complete visibility bank is now independently
+        // reopened and its receipt durable. Remove only redundant private
+        // mask chunks; immutable motion/evidence checkpoints stay intact.
+        if(visibility!=null){windows.listFiles()?.filter{it.name.matches(Regex("[0-9a-f]{64}-visibility"))&&it.canonicalFile==it&&it.isFile}?.forEach{it.delete()}}
+        Guide(id,guide)
+        }finally{visibility?.close()}
     }
     fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take):JSONObject?{
         val id=take.studioRigGuidance?:return null;require(p.sha.matches(id))
@@ -139,11 +162,16 @@ internal object NexusAnimationRigGuide {
             request.getString("project")==take.project&&request.getString("plan")==take.studioBrief&&p.canonical(request.getJSONArray("knowledge"))==p.canonical(JSONArray(take.knowledge))&&request.getInt("fps")==take.fps&&request.getBoolean("loop")==take.studioLoop&&
             (!request.has("targetFrames")||request.getInt("targetFrames")==take.shots.sumOf{it.frames})&&
             take.shots.all{it.surface?.sha==request.getString("model")}&&p.canonical(request.getJSONArray("references"))==p.canonical(JSONArray(take.shots.flatMap{it.originalKeys}.map{it.original}.distinctBy{it.sha}.map{it.json()})))
+        row.getJSONObject("guide").getJSONObject("law").optJSONObject("visibilityBank")?.let{bank->
+            require(bank.getString("guide")==id&&bank.getInt("frames")==request.getInt("guideFrames")&&request.getString("schema")=="nexus.e04-rig-guidance/10")
+        }
         row.getJSONObject("guide").getJSONObject("law").optJSONObject("registeredOpening")?.let{registration->
             require(registration.getString("originalSha256")==request.getString("model")&&registration.getString("rasterSha256")==request.getString("actualModelAnchorSha256")&&
                 registration.getString("guideOpeningSha256")==registration.getString("rasterSha256")&&
                 p.digest(JSONObject(registration.toString()).apply{remove("guideOpeningSha256")})==request.getString("actualModelOpeningRegistration"))
         }
-        return JSONObject().put("identity",id).put("receipt",receipt).put("independentMotionCapture",false).put("cycleConstruction",row.getJSONObject("guide").getString("cycleConstruction"))
+        return JSONObject().put("identity",id).put("receipt",receipt).put("independentMotionCapture",false).put("cycleConstruction",row.getJSONObject("guide").getString("cycleConstruction")).apply{
+            row.getJSONObject("guide").getJSONObject("law").optJSONObject("visibilityBank")?.let{put("visibilityBankSha256",it.getString("sha256"))}
+        }
     }
 }

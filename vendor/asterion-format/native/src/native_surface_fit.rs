@@ -10,6 +10,7 @@ type V3=[f64;3];
 type Mat3=[V3;3];
 type Camera=[[f64;4];3];
 #[path="native_surface_fit_coupled.rs"]mod coupled;
+#[path="native_surface_fit_contact.rs"]mod contact;
 #[derive(Clone,Copy)]
 struct Observation{vertex:usize,view:usize,image:[f64;2],sigma:[f64;2]}
 #[derive(Clone,Copy)]
@@ -556,6 +557,15 @@ fn witness(reason:&str,fit:f64,held:f64,steps:usize)->Value{json!({"state":"unre
     "fitRmsSigma":fit,"heldoutRmsSigma":held,"acceptedIterations":steps,"canonicalWrite":false})}
 
 pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    fit_inner(asset,camera_values,handles,request,false,budget,cancel)
+}
+/// Ordinary E03 reference refinement can repair an unsupported changed
+/// contact before its untouched heldout source is evaluated. Generic
+/// calibrated fit retains its existing exact caller-owned workflow.
+pub(super) fn fit_reference_contact(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    fit_inner(asset,camera_values,handles,request,true,budget,cancel)
+}
+fn fit_inner(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,correct_contact:bool,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     let policy=Policy{iterations:count(&request["iterations"])?,backtracking:count(&request["backtracking"])?,regularization:positive(&request["edgeWeight"])?,
         prior:positive(&request["priorWeight"])?,huber:positive(&request["huberSigma"])?,depth:positive(&request["minimumDepth"])?,
         area:positive(&request["minimumDoubleArea"])?,step:positive(&request["maximumStep"])?,displacement:positive(&request["maximumDisplacement"])?,
@@ -585,7 +595,8 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
         cameras.push([fixed(&a[0])?,fixed(&a[1])?,fixed(&a[2])?]);
     }
     let mut original=Vec::with_capacity(n);let mut faces=Vec::with_capacity(m);let mut offsets=BTreeMap::new();let mut edges=BTreeSet::new();
-    for c in components{
+    let mut domains=if correct_contact&&components.len()>1{Some(Vec::with_capacity(m))}else{None};
+    for (domain,c) in components.iter().enumerate(){
         let id=c["id"].as_str().ok_or("E_TYPE: component identity")?;
         let vertices=rows(&c["vertices"])?;let triangles=rows(&c["triangles"])?;
         let offset=original.len();if vertices.len()<3||triangles.is_empty()||offsets.insert(id.to_owned(),(offset,vertices.len())).is_some(){
@@ -599,7 +610,7 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
             if key[0]==key[1]||key[1]==key[2]||!incidence.insert(key){return Err("E_TOPOLOGY: duplicate or degenerate triangle incidence".into());}
             let nv=normal(&original,ids);
             if !length(nv).is_finite()||length(nv)<=policy.area{return Err("E_TOPOLOGY: source face area".into());}
-            faces.push(Face{vertices:ids,normal:nv});
+            faces.push(Face{vertices:ids,normal:nv});if let Some(roster)=&mut domains{roster.push(domain);}
             for i in 0..3{let mut edge=[ids[i],ids[(i+1)%3]];edge.sort_unstable();edges.insert(edge);}
         }
     }
@@ -631,16 +642,23 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
     if fit_views.len()<2||held_views.is_empty()||!fit_views.is_disjoint(&held_views){return Err("E_SCOPE: disjoint camera partitions with multiview fitting".into());}
     let rank=request.get("minimumLocalRankDeterminant").map(positive).transpose()?.unwrap_or(1e-9);
     if rank>1./27.{return Err("E_TYPE: normalized local projection rank bound exceeds its attainable range".into());}
-    let reduction=coupled::Reduction::new(&protected,&groups,budget,cancel)?;
+    let mut contact_guard=domains.map(|ids|contact::Guard::new(&original,&faces,ids,budget,cancel)).transpose()?;
     let mut p=original.clone();
     let seed=triangulated_seed(&original,&fit,&cameras,&edges,&faces,&protected,&groups,&mut p,&policy,rank,budget,cancel)?;
     let mut steps=0usize;let mut g=vec![[0.;3];n];let mut h=vec![[[0.;3];3];n];let mut delta=g.clone();
     let mut normal_iterations=0usize;let mut normal_fallbacks=0usize;let mut normal_nonconverged=0usize;
     let mut diagonal_blocks=0usize;let mut last_normal_residual=None;
     let mode=bundle(request,&cameras,cam,&fit_views,&held_views,budget,cancel)?;
+    if contact_guard.is_some()&&mode.is_some(){return Err("E_SCOPE: ordinary contact correction retains the acquired camera gauge".into());}
     let seed_cameras=if mode.is_some(){cameras.clone()}else{Vec::new()};
     let mut changed_cameras=BTreeSet::new();let mut bundle_changes=0usize;let mut bundle_sweeps=0usize;
     let mut stop="iteration-limit";
+    let mut contact_proof=Value::Null;let mut initial_contact=Value::Null;
+    let mut correction_rounds=0usize;let mut corrected_vertices=0usize;let mut warm_start_vertices=0usize;let mut resets=0usize;
+    loop{
+    stop="iteration-limit";
+    budget.with_live_scope(|budget|->Result<()>{
+    let reduction=coupled::Reduction::new(&protected,&groups,budget,cancel)?;
     for _ in 0..policy.iterations{
         let mut changed=false;
         if let Some(mode)=&mode{
@@ -678,11 +696,53 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
         }
         if !advanced&&!changed{stop="constrained-stationary";break;}
     }
+    Ok(())
+    })?;
+    let Some(guard)=&mut contact_guard else{break;};
+    let delta=guard.check(&p,budget,cancel)?;
+    if initial_contact.is_null(){initial_contact=delta.clone();}
+    let stable=delta["sameExactFaceContactIncidence"]==true;
+    if stable{
+        contact_proof=json!({"schema":"e03.contact-directed-shape-correction/1","initialDelta":initial_contact,"finalDelta":delta,
+            "correctionRounds":correction_rounds,"newlyProtectedVertices":corrected_vertices,"retainedWarmStartVertexSamples":warm_start_vertices,
+            "wholeShapeWarmStartResets":resets,"originalBvhBuilds":1,"candidateBvhBuilds":1,"candidateBvhRefits":guard.scans(),
+            "triangulatedInitializationRuns":1,"heldoutUsedForCorrection":false,"actualOriginalGeometryRetained":true});
+        break;
+    }
+    // Evidence directs only the affected actual face vertices. Preserve
+    // existing seam equality and every authored protection. Every retry
+    // protects at least one additional vertex; actual work/memory grants
+    // bound remaining optimization, not an arbitrary number of repairs.
+    let before=protected.iter().filter(|v|**v).count();
+    for (i,freeze) in guard.freeze().iter().enumerate(){if *freeze{protected[i]=true;}}
+    for seam in &groups{if seam.iter().any(|&i|protected[i]){for &i in seam{protected[i]=true;}}}
+    let after=protected.iter().filter(|v|**v).count();
+    if after==before||after==n{
+        return Ok(json!({"state":"unresolved","reason":"contact-directed-correction-has-no-remaining-free-geometry","canonicalWrite":false,
+            "contactCorrection":{"initialDelta":initial_contact,"finalDelta":delta,"correctionRounds":correction_rounds,
+            "newlyProtectedVertices":corrected_vertices+after-before,"heldoutUsedForCorrection":false,"heldoutNotEvaluated":true}}));
+    }
+    correction_rounds=correction_rounds.checked_add(1).ok_or("E_LIMIT: actual contact repair rounds")?;
+    corrected_vertices=corrected_vertices.checked_add(after-before).ok_or("E_LIMIT: actual contact repair vertex count")?;
+    for (i,fixed) in protected.iter().enumerate(){if *fixed{p[i]=original[i];}}
+    // Keep an already solved unaffected part when it is still geometrically
+    // valid after restoring the implicated original face vertices.
+    if !valid(&p,&original,&faces,&policy,budget,cancel)?||
+        evaluation(&p,&original,&fit,&cameras,&edges,&policy,None,budget,cancel)?.is_none(){
+        p.clone_from(&original);resets=resets.checked_add(1).ok_or("E_LIMIT: actual contact warm start resets")?;
+    }else{
+        warm_start_vertices=warm_start_vertices.checked_add(p.iter().zip(&original).filter(|(a,z)|a!=z).count()).ok_or("E_LIMIT: retained actual warm-start positions")?;
+    }
+    }
+    // The independently checked contact geometry is now frozen; release
+    // both exact BVHs before independent heldout evaluation and material
+    // frame transport, keeping their actual resident cost disjoint.
+    if let Some(guard)=contact_guard.take(){guard.release(budget);}
     let (_,fit_rms,fit_max)=evaluation(&p,&original,&fit,&cameras,&edges,&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid final fit projection")?;
     let (_,held_rms,held_max)=evaluation(&p,&original,&heldout,&cameras,&[],&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid held-out projection")?;
     if fit_rms>policy.fit_rms||held_rms>policy.held_rms{
         let mut unresolved=witness("independent reprojection tolerance not satisfied",fit_rms,held_rms,steps);
-        unresolved["multiviewInitialization"]=seed;return Ok(unresolved);
+        unresolved["multiviewInitialization"]=seed;if !contact_proof.is_null(){unresolved["contactCorrection"]=contact_proof;}return Ok(unresolved);
     }
     let fit_vertex=request.get("maximumLocalFitErrorSigma").map(positive).transpose()?.unwrap_or(policy.fit_rms);
     let held_vertex=request.get("maximumLocalHeldoutErrorSigma").map(positive).transpose()?.unwrap_or(policy.held_rms);
@@ -723,7 +783,7 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
         "fixedMetricGaugeViews":scope.locked,"heldoutCameraViews":held_views,"heldoutDatapointsUsedForRefinement":false,
         "maximumSeedCameraDriftPixels":scope.maximum_drift,"globalOptimalityClaimed":false})).unwrap_or_else(||
             json!({"state":"not-enrolled-or-insufficient-fixed-camera-gauge","heldoutDatapointsUsedForRefinement":false}));
-    Ok(json!({"state":"fitted","asset":result,"pointSupport":component_support,
+    let mut output=json!({"state":"fitted","asset":result,"pointSupport":component_support,
         "effectiveCameras":effective,"bundleAdjustment":bundle_replay,"multiviewInitialization":seed,
         "shadingTransport":{"method":"actual fitted local surface normal and incident-edge tangent twist",
             "tangentTwistSupportedVertices":shading.supported,"transportedAuthoredNormals":authored_normals,
@@ -736,7 +796,9 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
             "diagonalPreconditionerBlocks":diagonal_blocks,"lastActualRelativeNormalResidual":last_normal_residual,
             "heldoutUsedForFitting":false,"globalOptimalityClaimed":false},
         "topologyChanged":false,"skinWeightsChanged":false,"canonicalWrite":false,"epistemic":"constrained-image-derived-candidate",
-        "visibilityEstablished":false,"globalOptimalityEstablished":false,"selfIntersectionEstablished":false}))
+        "visibilityEstablished":false,"globalOptimalityEstablished":false,"selfIntersectionEstablished":false});
+    if !contact_proof.is_null(){output["contactCorrection"]=contact_proof;}
+    Ok(output)
 }
 
 

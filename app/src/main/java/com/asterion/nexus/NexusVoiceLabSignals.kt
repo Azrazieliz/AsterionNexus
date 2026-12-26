@@ -10,7 +10,9 @@ internal object NexusVoiceLabSignals {
     const val RATE=48000
     internal val constructionFamilies=listOf("open-resonance","nasal-resonance","breath-pulse","low-resonance")
     internal val sealedFamilies=listOf("narrow-resonance","rough-phonation","aperiodic-breath")
+    internal val correctiveFamilies=setOf("dynamic-envelope","periodic-control","spectral-transition")
     internal fun waveform(family:String,round:String):ByteArray{
+        if(family.removeSuffix("-holdout") in correctiveFamilies)return corrective(family,round)
         require(family in constructionFamilies+sealedFamilies)
         val seed=MessageDigest.getInstance("SHA-256").digest("$family/$round".toByteArray(Charsets.UTF_8)).take(6).fold(0L){n,b->(n shl 8) or (b.toLong() and 255)}
         val random=java.util.Random(seed);val frames=RATE
@@ -46,4 +48,31 @@ internal object NexusVoiceLabSignals {
         }
         return b.array()
     }
+    /** Original numeric acoustic law, not music or a vocal identity. Holdout
+     * has an independently authored envelope/frequency trajectory, never a
+     * copy of a failed generated waveform. */
+    private fun corrective(family:String,round:String):ByteArray{
+        val kind=family.removeSuffix("-holdout");val held=family.endsWith("-holdout")
+        val seed=MessageDigest.getInstance("SHA-256").digest("$family/$round".toByteArray(Charsets.UTF_8)).take(6).fold(0L){n,b->(n shl 8) or (b.toLong() and 255)}
+        val random=java.util.Random(seed);val hz=120.0+seed%73;var phase=0.0
+        val frames=RATE;val b=ByteBuffer.allocate(44+frames*2).order(ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(36+frames*2).put("WAVEfmt ".toByteArray()).putInt(16)
+            .putShort(1).putShort(1).putInt(RATE).putInt(RATE*2).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(frames*2)
+        for(i in 0 until frames){
+            val t=i.toDouble()/RATE;val edge=sin(PI*t).pow(.8)
+            val drive=when(kind){
+                "dynamic-envelope"->if(held)0.18+0.65*(1-t).pow(2) else 0.18+0.65*t.pow(2)
+                else->0.53
+            }
+            val speed=when(kind){"periodic-control"->if(held)1+0.18*sin(2*PI*t).pow(3) else 1+0.24*t*(1-t)*4;else->1.0}
+            phase+=2*PI*hz*speed/RATE
+            val change=if(kind=="spectral-transition"){if(held)0.5+0.5*cos(PI*t) else t*t*(3-2*t)}else 0.38
+            val base=sin(phase)*0.26+sin(phase*2)*0.12*(1-change)+sin(phase*5)*0.22*change+sin(phase*11)*0.08*change
+            val noise=(random.nextDouble()*2-1)*0.025*(if(held)0.5+0.5*t else 1-t)
+            b.putShort((edge*drive*(base+noise)*32767).roundToInt().coerceIn(-32767,32767).toShort())
+        }
+        return b.array()
+    }
+
 }

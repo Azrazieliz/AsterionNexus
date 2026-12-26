@@ -185,6 +185,20 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         self.assertEqual(actual["second"],{"observed":[],"qualifiedLearned":["ECred"],"retrievalOnly":[]})
         self.assertEqual(actual["firstIds"],["CH000001"]);self.assertEqual(actual["secondIds"],["CH000002"])
 
+    def test_reviewed_association_requires_current_active_subject_cue(self):
+        taxonomy={"canonicalIndex":{"namespaces":{"CH":{"state":"active"}}},
+            "families":{"SP":{"scope":"subject"},"EX":{"scope":"image"}},
+            "terms":{"SPnew":{"family":"SP"},"SPold":{"family":"SP","lifecycle":"retired"},"EX001":{"family":"EX"}}}
+        def proposal(identity,cue,region=0):
+            return {"term":identity,"associationCue":cue,"subject":"first","region":region,"scope":"subject",
+                "status":"learned-positive-retrieval","calibrated":False,"exclusionAuthority":False,
+                "retrievalBasis":"held-reviewed-cue-association"}
+        subject={"identity":"first","region":0,"reviewedConceptProposals":[proposal("CH10","SPnew"),
+            proposal("CH20","SPold"),proposal("CH30","EX001"),proposal("CH40","SPmissing"),proposal("CH50","SPnew",1)]}
+        actual=self.invoke(call("candidate.priority-identities",const(subject),const(taxonomy)),
+            extra_functions=candidate_priority_functions())
+        self.assertEqual(actual,["CH10"])
+
     def test_missing_comparison_prevents_an_identity_even_with_a_high_leading_score(self):
         scan = empty_scan()
         scan.update(complete=True, pages=[{"resource": "actual-retained-page"}], summary={"count": 2, "scored": 1, "missing": 1,

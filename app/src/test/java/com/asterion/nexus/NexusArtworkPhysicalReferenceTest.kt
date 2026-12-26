@@ -50,4 +50,15 @@ class NexusArtworkPhysicalReferenceTest {
         assertFalse(NexusArtworkPhysicalReference.detailAdmitted(other,12,8));assertTrue(NexusArtworkPhysicalReference.detailAdmitted(other,6,4))
     }
 
+    @Test fun physicalFeedbackRequiresSameSourceSupportAndNoTradeAcrossObservedScales(){
+        fun observation(a:Double,b:Double,support:String="aa".repeat(32))=JSONObject().put("sourceFeatureKey","bb".repeat(32)).put("supportSha256",support)
+            .put("levels",JSONArray().put(JSONObject().put("scale",1).put("channels",2).put("observedBlocks",4).put("observedLinks",2).put("cellResidual",a).put("relationResidual",a))
+                .put(JSONObject().put("scale",2).put("channels",2).put("observedBlocks",2).put("observedLinks",1).put("cellResidual",b).put("relationResidual",b)))
+        val old=observation(2.0,2.0)
+        assertEquals(-1,NexusArtworkPhysicalReference.compareFeedback(observation(1.0,2.0),old))
+        assertEquals(1,NexusArtworkPhysicalReference.compareFeedback(observation(3.0,2.0),old))
+        assertNull(NexusArtworkPhysicalReference.compareFeedback(observation(1.0,3.0),old))
+        assertNull(NexusArtworkPhysicalReference.compareFeedback(observation(1.0,2.0,"cc".repeat(32)),old))
+    }
+
 }

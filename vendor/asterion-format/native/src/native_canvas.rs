@@ -8,6 +8,7 @@ use super::*;
 #[path="artwork_identity_reference.rs"] mod identity_reference;
 #[path="artwork_global_reference.rs"] mod global_reference;
 #[path="artwork_physical_reference.rs"] mod physical_reference;
+#[path="artwork_physical_feedback.rs"] mod physical_feedback;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
@@ -19,6 +20,7 @@ pub(super) struct ArtworkGlobalReferenceCache{
 pub(super) struct ArtworkPhysicalDetailCache{
     prepared:physical_reference::PreparedDetail,_reservation:memory::Reservation,
 }
+pub(super) struct ArtworkPhysicalFeatureCache{key:String,latent:Value,_reservation:memory::Reservation}
 pub(super) struct ArtworkK01ReferenceCache{
     observed:Vec<identity_reference::Moments>,local:Vec<identity_reference::LocalMap>,proof:Vec<Value>,_reservation:memory::Reservation,
 }
@@ -143,6 +145,10 @@ fn artwork_overview(overview:&Value,w:usize,h:usize,cw:usize,ch:usize,channels:u
         return Err("E_SCOPE: Artwork wider overview outside the composed frame".into());
     }
     let raw=bytes(operative::field(overview,"rgba")?,u*v*4)?;
+    artwork_overview_pixels(&raw,u,v,w,h,channels,b)
+}
+fn artwork_overview_pixels(raw:&[u8],u:usize,v:usize,w:usize,h:usize,channels:usize,b:&mut Budget<'_>)->Result<Value>{
+    if [u,v,w,h,channels].contains(&0)||u.checked_mul(v).and_then(|n|n.checked_mul(4))!=Some(raw.len())||channels>4{return Err("E_SHAPE: actual Artwork overview pixels".into());}
     let n=w*h;
     b.charge((n as u64).checked_mul(channels as u64*24).ok_or("E_LIMIT: Artwork overview projection")?,0)?;
     let mut values=Vec::with_capacity(n*channels);
@@ -498,6 +504,62 @@ impl NativeSession{
             b.record_observed(numeric.work,0,false)?;
             let result=result?;b.output(&result)?;return Ok(result)
         }
+        if q["mode"]=="artworkPhysicalAppearanceObservation"{
+            if !studio||artwork.is_some()||correction{return Err("E_SCOPE: actual authored physical appearance review".into());}
+            let canvas=q["canvas"].as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: exact physical comparison canvas")?;
+            let(cw,ch)=(axis(&canvas[0],(i32::MAX as usize-1)/4)?,axis(&canvas[1],i32::MAX as usize)?);
+            let source=&q["physicalReference"];let candidate=&q["candidateProjection"];
+            let receipt=physical_reference::verify(&q["artworkConstruction"],source,self.source.revision(),label,cw,ch)?;
+            if candidate["schema"]!=global_reference::SCHEMA{return Err("E_SCOPE: actual whole rendered candidate observation".into());}
+            let(u,v)=(axis(&source["width"],w)?,axis(&source["height"],h)?);
+            let left=bytes(operative::field(source,"rgba")?,u*v*4)?;let right=bytes(operative::field(candidate,"rgba")?,u*v*4)?;
+            let physical=global_reference::Observation::parse(source,&left,cw,ch,u,v,self.source.revision(),label)?;
+            let actual=global_reference::Observation::parse(candidate,&right,cw,ch,u,v,self.source.revision(),label)?;
+            let mut subjects=Vec::new();
+            for row in q["artworkConstruction"]["characters"].as_array().ok_or("E_TYPE: actual Artwork Character roster")?{
+                let id=operative::field(row,"id")?;
+                subjects.push(scene_review::subject_bounds(&q["artworkConstruction"]["scene"],id,b)?.ok_or("E_INCONCLUSIVE: no exact authored Character aperture for physical appearance comparison")?);
+            }
+            let workspace=(w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(280)).and_then(|n|n.checked_add((lc as u64).checked_mul(lh as u64)?.checked_mul(lw as u64)?.checked_mul(96)?)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: actual acquired physical appearance workspace")?;
+            let _held=match self.reserve_external(workspace){Ok(v)=>v,Err(_)=>{*self.artwork_physical_feature_cache.borrow_mut()=None;self.artwork_k01_reference_cache.borrow_mut().clear();self.reserve_external(workspace)?}};
+            let masked=physical_feedback::mask(&left,&right,u,v,physical.fitted,&subjects,b)?;
+            if masked.cells==0{return Err("E_INCONCLUSIVE: no independently observed physical non-character support".into());}
+            let style_rules=Value::Array(q["knowledge"].as_array().ok_or("E_TYPE: actual physical appearance style")?.iter().filter(|r|r["profile"]=="K04"&&r["model"]["kind"]=="Tone").cloned().collect());
+            let key=operative::digest_metered("artwork-physical-appearance-source-bank/1",&json!({"source":receipt["source"],"physicalReceiptSha256":source["physicalReceiptSha256"],"maskedSourceSha256":global_reference::sha(&masked.source),
+                "physicalProjectionSha256":physical.projection,"supportSha256":masked.support_sha,"styleRules":style_rules,"producerRevision":self.source.revision(),"artworkHead":label,"canvas":[cw,ch],"grid":[w,h,lc,lw,lh]}),&mut |n|b.charge(n,0))?;
+            let encode=|mut media:Value,apply_style:bool,b:&mut Budget<'_>|->Result<Value>{
+                if apply_style&&!style_rules.as_array().unwrap().is_empty(){media=crate::visual_transfer::apply_in_frame(media,&style_rules,true,b)?;}
+                if channels==3{media["values"].as_array_mut().ok_or("E_SHAPE: actual physical appearance pixels")?.truncate(w*h*3);media["shape"]=json!([1,channels,h,w]);}
+                let req=json!({"operation":op("source-encode"),"inputs":{"media":media}});
+                let mut answer=match self.invoke_metered(&req,b,cancel.clone()){Ok(v)=>v,Err(e)=>{
+                    let msg=e.to_string();if self.artwork_k01_reference_cache.borrow().is_empty()||!(msg.contains("memory")||msg.contains("workspace")||msg.contains("resident")||msg.contains("allocation")){return Err(e);}
+                    self.artwork_k01_reference_cache.borrow_mut().clear();self.invoke_metered(&req,b,cancel.clone())?}};
+                self.check_output_retention(&answer["dependencies"],"export",&cancel)?;
+                if answer["namespace"]!=self.source.namespace()||answer["revision"]!=self.source.revision(){return Err("E_STALE: acquired physical appearance source encoder".into());}
+                let latent=answer["result"]["outputs"]["latent"].take();if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: actual physical appearance source features".into());}Ok(latent)
+            };
+            let candidate_media=artwork_overview_pixels(&masked.candidate,u,v,w,h,4,b)?;
+            let alpha=candidate_media["values"].as_array().filter(|v|v.len()==w*h*4).ok_or("E_SHAPE: actual physical appearance support")?[3*w*h..].iter().map(|v|Ok(((sample(v)?+1.)*0.5)as f32)).collect::<Result<Vec<_>>>()?;
+            let cached={let mut bank=self.artwork_physical_feature_cache.borrow_mut();
+                if bank.as_ref().is_some_and(|v|v.key==key){bank.take()}else{*bank=None;None}};
+            let reused=cached.is_some();
+            let(source_latent,reservation)=if let Some(bank)=cached{(bank.latent,Some(bank._reservation))}else{
+                let media=artwork_overview_pixels(&masked.source,u,v,w,h,4,b)?;
+                (encode(media,true,b)?,None)
+            };
+            let observed=encode(candidate_media,false,b)?;
+            let mut answer=physical_feedback::compare(&source_latent,&observed,&alpha,w,h,b)?;
+            if answer["levels"].as_array().is_none_or(Vec::is_empty){return Err("E_INCONCLUSIVE: no actual acquired physical structure observations".into());}
+            let retained=reservation.or_else(||crate::native_program::value_bytes(&source_latent,b.limits.memory_bytes,0).ok()
+                .and_then(|bytes|bytes.checked_add((std::mem::size_of::<ArtworkPhysicalFeatureCache>()+key.len())as u64)).and_then(|bytes|self.reserve_external(bytes).ok()));let retained_ok=retained.is_some();
+            if let Some(reservation)=retained{*self.artwork_physical_feature_cache.borrow_mut()=Some(ArtworkPhysicalFeatureCache{key:key.clone(),latent:source_latent,_reservation:reservation});}
+            answer["schema"]=json!(physical_feedback::SCHEMA);answer["source"]=receipt["source"].clone();answer["candidateRasterSha256"]=json!(actual.parent);
+            answer["candidateProjectionSha256"]=json!(actual.projection);answer["physicalProjectionSha256"]=json!(physical.projection);answer["physicalReceiptSha256"]=source["physicalReceiptSha256"].clone();
+            answer["sourceFeatureKey"]=json!(key);answer["supportSha256"]=json!(masked.support_sha);answer["actualCommonProjectionCells"]=json!(masked.cells);
+            answer["sourceEncoderReused"]=json!(reused);answer["sourceBankRetained"]=json!(retained_ok);answer["producerRevision"]=json!(self.source.revision());answer["artworkHead"]=json!(label);
+            answer["excludedAuthoredSubjects"]=json!(subjects.len());answer["physicalFiniteDepthBiasPresent"]=receipt["finiteDepthBiasPresent"].clone();
+            b.output(&answer)?;return Ok(answer);
+        }
         if matches!(q["mode"].as_str(),Some("artworkIdentityReferencePlan"|"artworkIdentityReferenceObservation")){
             if !studio||artwork.is_some()||correction{return Err("E_SCOPE: acquired K01 visual reference observation".into());}
             let identity=operative::field(q,"identity")?;let scene=&q["artworkConstruction"]["scene"];
@@ -695,19 +757,19 @@ impl NativeSession{
         let n=w*h;
         let reserve=(n*channels*240+lc*lh*lw*192+slots*dim*192+1048576)as u64;
         let _held=match self.reserve_external(reserve){Ok(v)=>v,Err(_)=>{
-            *self.artwork_physical_detail_cache.borrow_mut()=None;self.artwork_k01_reference_cache.borrow_mut().clear();self.reserve_external(reserve)?}};
+            *self.artwork_physical_detail_cache.borrow_mut()=None;*self.artwork_physical_feature_cache.borrow_mut()=None;self.artwork_k01_reference_cache.borrow_mut().clear();self.reserve_external(reserve)?}};
         b.charge((n*1024+lc*lh*lw*2048+slots*dim*12)as u64,0)?;
         let call=|name:&str,input:Value,b:&mut Budget<'_>|->Result<Value>{
             let request=json!({"operation":op(name),"inputs":input});
             let mut r=match self.invoke_metered(&request,b,cancel.clone()){
                 Ok(v)=>v,Err(e)=>{
-                    let msg=e.to_string();if (self.artwork_physical_detail_cache.borrow().is_none()&&self.artwork_k01_reference_cache.borrow().is_empty())||
+                    let msg=e.to_string();if (self.artwork_physical_detail_cache.borrow().is_none()&&self.artwork_physical_feature_cache.borrow().is_none()&&self.artwork_k01_reference_cache.borrow().is_empty())||
                         !(msg.contains("memory")||msg.contains("workspace")||msg.contains("resident")||msg.contains("allocation")){return Err(e);}
                     // The already admitted input is unchanged. Free optional
                     // physical preparation before retrying the exact same
                     // acquired source/flow/decoder call, never duplicate the
                     // large tensor or substitute a different render.
-                    *self.artwork_physical_detail_cache.borrow_mut()=None;self.artwork_k01_reference_cache.borrow_mut().clear();
+                    *self.artwork_physical_detail_cache.borrow_mut()=None;*self.artwork_physical_feature_cache.borrow_mut()=None;self.artwork_k01_reference_cache.borrow_mut().clear();
                     self.invoke_metered(&request,b,cancel.clone())?
                 }
             };

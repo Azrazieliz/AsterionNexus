@@ -200,6 +200,13 @@ def candidate_priority_functions():
         ("groups",call("candidate.priority-groups",subject,definition)),
     ],unique(concat(get(var("groups"),"/observed"),get(var("groups"),"/qualifiedLearned"),get(var("groups"),"/retrievalOnly")))))
     proposed=var("proposal");proposed_id=get(proposed,"/term")
+    association_cue=get(proposed,"/associationCue",None)
+    association_active=branch(compare("eq",get(proposed,"/retrievalBasis",None),const("held-reviewed-cue-association")),
+        branch(compare("in",association_cue,keys(get(definition,"/terms"))),
+            bind([("association_term",at(get(definition,"/terms"),association_cue))],
+                {"op":"and","items":[compare("ne",get(var("association_term"),"/lifecycle","active"),const("retired")),
+                    compare("eq",get(at(get(definition,"/families"),get(var("association_term"),"/family")),"/scope"),const("subject"))]}),
+            const(False)),const(True))
     functions["candidate.priority-identities"]=function(["subject","taxonomy_definition"],branch(
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),
         {"op":"unique","value":map_(filter_(get(subject,"/reviewedConceptProposals",[]),"proposal",
@@ -208,7 +215,7 @@ def candidate_priority_functions():
                 compare("ne",get(subject,"/region",None),const(None)),
                 compare("eq",get(proposed,"/region",None),get(subject,"/region",None)),
                 compare("in",get(proposed,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
-                compare("eq",get(proposed,"/calibrated"),const(False)),compare("gt",length(proposed_id),const(2))]},
+                compare("eq",get(proposed,"/calibrated"),const(False)),association_active,compare("gt",length(proposed_id),const(2))]},
                 compare("eq",{"op":"text.slice","value":proposed_id,"start":const(0),"end":const(2)},const("CH")),const(False))),
             "proposal",proposed_id)},const([])))
     # The reviewed retrieval routes use overlapping teaching originals;

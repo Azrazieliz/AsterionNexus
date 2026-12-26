@@ -495,6 +495,7 @@ internal object NexusProgressiveCanvas {
                 .put("artworkIdentityReferenceSources",NexusArtworkIdentityReference.manifest(nativePlan.visualReferences)).also{
                     if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1)it.put("artworkFineReferenceProtocol",NexusArtworkIdentityReference.FINE)}
             nativePlan.physicalReference?.let{record.put("artworkPhysicalReferenceProtocol",NexusArtworkPhysicalReference.VIEW).put("artworkPhysicalAuthority",it.getJSONObject("authority"))
+                if(artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1)record.put("artworkPhysicalFeedbackProtocol",NexusArtworkPhysicalReference.FEEDBACK)
                 if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1&&NexusArtworkPhysicalReference.detailAdmitted(it,width,height))record.put("artworkPhysicalDetailProtocol",NexusArtworkPhysicalReference.DETAIL)}
         }else if(artworkCorrection){
             val nativePlan=checkNotNull(nativeArtwork)
@@ -532,7 +533,7 @@ internal object NexusProgressiveCanvas {
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
-                    dir.listFiles()?.filter{it.name.matches(Regex("(?:artwork-specialist-[0-9a-f]{64}|artwork-packed-route|artwork-k01-reference-[0-9a-f]{64}|artwork-k01-feedback-[0-9a-f]{64}|artwork-physical-detail-route-[0-9a-f]{64}|artwork-k01-fine-route-[0-9a-f]{64})\\.signed(?:\\.new|\\.bak)?"))}
+                    dir.listFiles()?.filter{it.name.matches(Regex("(?:artwork-specialist-[0-9a-f]{64}|artwork-packed-route|artwork-k01-reference-[0-9a-f]{64}|artwork-k01-feedback-[0-9a-f]{64}|artwork-physical-detail-route-[0-9a-f]{64}|artwork-k01-fine-route-[0-9a-f]{64}|artwork-physical-feedback-[0-9a-f]{64})\\.signed(?:\\.new|\\.bak)?"))}
                         ?.forEach{if(it.canonicalFile==it&&it.isFile)it.delete()}
                 }
                 val previousPublication=if(measurement==null)NexusPhoneReview.load(publish)else null
@@ -885,6 +886,32 @@ internal object NexusProgressiveCanvas {
                         record.put("authoredPhysicalObservationStatus",JSONObject().put("sourceSha256",sha).put("state","actual-rendered-source-observation").put("physicalReceiptSha256",view.getString("physicalReceiptSha256")))
                         val bound=p.copy(view).put("parentRasterSha256",parentSha)
                         return WiderView(bound.getInt("width"),bound.getInt("height"),0.0,0.0,width.toDouble(),height.toDouble(),ByteArray(0),bound)
+                    }
+                    /** Lazy exact actual candidate observation. Do not spend
+                     * another source-encoder call when earlier structural and
+                     * Character evidence already settles the candidate. */
+                    fun physicalAssessment(layer:Layer,rasterSha:String,physicalView:JSONObject?):JSONObject?{
+                        val view=physicalView?:return null;val plan=nativeArtwork?:return null
+                        val authority=checkNotNull(plan.physicalReference).getJSONObject("authority")
+                        val receiptSha=view.getString("physicalReceiptSha256");val key=p.digest(rasterSha+"/"+receiptSha)
+                        val proof=AtomicFile(File(dir,"artwork-physical-feedback-$key.signed"));val prior=NexusPhoneReview.load(proof)
+                        if(prior!=null){
+                            require(prior.getString("schema")==NexusArtworkPhysicalReference.FEEDBACK&&prior.getString("work")==workId&&prior.getString("rasterSha256")==rasterSha&&
+                                prior.getString("physicalReceiptSha256")==receiptSha&&p.same(prior.getJSONObject("authority"),authority))
+                            return prior.optJSONObject("observation")
+                        }
+                        var reason:String?=null
+                        val actual=try{
+                            val candidate=NexusArtworkGlobalField.project(layer.file,layer.w,layer.h,view.getInt("width"),view.getInt("height"),rasterSha,signal::throwIfCanceled)
+                            val q=request("artworkPhysicalAppearanceObservation").put("canvas",JSONArray(listOf(layer.w,layer.h))).put("artworkConstruction",plan.construction)
+                                .put("knowledge",regional).put("physicalReference",view).put("candidateProjection",candidate)
+                            val text=q.toString();require(text.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact physical comparison observation"}
+                            NexusArtworkPhysicalReference.verifyFeedback(view,candidate,JSONObject(native.request(text)),authority,pin.revision,spec.getString("artworkHead"))
+                        }catch(e:Exception){signal.throwIfCanceled();val msg=e.message.orEmpty()
+                            reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCONCLUSIVE").firstOrNull{msg.contains(it)}?:throw e;null}
+                        NexusPhoneReview.save(proof,JSONObject().put("schema",NexusArtworkPhysicalReference.FEEDBACK).put("work",workId).put("rasterSha256",rasterSha)
+                            .put("physicalReceiptSha256",receiptSha).put("authority",authority).put("observation",actual?:JSONObject.NULL).put("reason",reason?:JSONObject.NULL))
+                        return actual
                     }
                     var physicalDetailSource:JSONObject?=null
                     var physicalDetailFallbacks=JSONObject()
@@ -1387,6 +1414,8 @@ internal object NexusProgressiveCanvas {
                             // exact native requests. Every phase starts from the same previous winner.
                             var acquiredIdentityEvidence:JSONArray?=null
                             var retainedIdentityFeedback:JSONArray?=null
+                            var physicalAppearanceSource:JSONObject?=null
+                            var retainedPhysicalFeedback:JSONObject?=null
                             for(phase in NexusArtworkPlan.Phase.entries.drop(1)){
                                 currentPhase=phase
                                 val parent=layer
@@ -1394,6 +1423,8 @@ internal object NexusProgressiveCanvas {
                                 val parentSha=styleScan?.rasterSha256?:rasterDigest(parent,signal)
                                 styleFrame=globalStyleRule?.let{styleScan?.observation?.frame(it)}
                                 val parentObservation=observation
+                                val materialPhysical=if(phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&record.has("artworkPhysicalFeedbackProtocol"))physicalReference(parentSha)else null
+                                if(materialPhysical?.whole!=null)physicalAppearanceSource=materialPhysical.whole
                                 val hasPhysicalFine=phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&record.has("artworkPhysicalDetailProtocol")&&artwork.renderingProtocol=="coverage-native/2"
                                 val fineAttempt=if(phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&record.has("artworkFineReferenceProtocol")){
                                     if(hasPhysicalFine){if(artwork.candidates>2)2 else -1}else 1
@@ -1409,6 +1440,7 @@ internal object NexusProgressiveCanvas {
                                 var bestSeed=""
                                 var bestSpecialist:NexusArtworkSpecialistCandidates.Winner?=null
                                 var bestReferenceFeedback:JSONArray?=null
+                                var bestPhysicalFeedback:JSONObject?=null
                                 for(attempt in 0 until artwork.candidates){
                                     signal.throwIfCanceled()
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+attempt+"/"+parentSha)
@@ -1429,7 +1461,7 @@ internal object NexusProgressiveCanvas {
                                     // Preserve the local/wider alternative. The third existing
                                     // candidate can see the same full-scene native representation
                                     // in every window, without rerunning its source encoder.
-                                    val physical=if(contextScale!=null&&phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&attempt==1)physicalReference(parentSha)else null
+                                    val physical=if(contextScale!=null&&phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&attempt==1)materialPhysical else null
                                     val whole=physical?:if(contextScale!=null&&attempt==2&&(width>tw||height>th)&&parent.w==width&&parent.h==height){
                                         val ow=(tw/4).coerceAtLeast(1);val oh=(th/4).coerceAtLeast(1)
                                         val fitted=NexusArtworkGlobalField.fit(width,height,ow,oh)
@@ -1462,13 +1494,26 @@ internal object NexusProgressiveCanvas {
                                                 .put("peakPreparedSceneBytesThisRun",physicalDetailPreparedPeak).put("actualFallbackWindows",physicalDetailFallbacks).put("artisticAcceptance","unreviewed"))}})
                                     val currentBest=best
                                     val referenceComparison=NexusArtworkIdentityReference.compareFeedback(referenceFeedback,bestReferenceFeedback)
+                                    val sceneTie=currentBest!=null&&!artwork.compare(phase,currentBest,measured)&&!artwork.compare(phase,measured,currentBest)
+                                    var physicalFeedback:JSONObject?=null
+                                    var physicalComparison:Int?=null
+                                    if(sceneTie&&referenceComparison!=-1&&referenceComparison!=1&&physicalAppearanceSource!=null&&artwork.defects(measured).isEmpty()){
+                                        bestPhysicalFeedback=bestPhysicalFeedback?:physicalAssessment(winner,checkNotNull(bestAudit).getString("rgbaSha256"),physicalAppearanceSource)
+                                        physicalFeedback=physicalAssessment(trial,trialSha,physicalAppearanceSource)
+                                        physicalComparison=NexusArtworkPhysicalReference.compareFeedback(physicalFeedback,bestPhysicalFeedback)
+                                        for(i in 0 until candidates.length()){
+                                            val row=candidates.getJSONObject(i)
+                                            if(row.getString("seed")==bestSeed)bestPhysicalFeedback?.let{row.put("physicalObservedAppearance",it)}
+                                            if(row.getString("seed")==layoutSeed)physicalFeedback?.let{row.put("physicalObservedAppearance",it)}
+                                        }
+                                    }
                                     if(currentBest==null||artwork.compare(phase,currentBest,measured)||
                                         (!artwork.compare(phase,measured,currentBest)&&(referenceComparison==-1||referenceComparison!=1&&
-                                            (NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit)||
+                                            (physicalComparison==-1||physicalComparison!=1&&(NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit)||
                                             (!NexusArtworkAudit.preferable(audit,checkNotNull(bestAudit))&&
-                                                NexusArtworkPreference.prefer(artwork.preference,currentBest,checkNotNull(bestAudit),measured,audit)))))){
+                                                NexusArtworkPreference.prefer(artwork.preference,currentBest,checkNotNull(bestAudit),measured,audit))))))){
                                         trial.file.copyTo(winner.file,overwrite=true)
-                                        best=measured;bestAudit=audit;bestSeed=layoutSeed;bestSpecialist=specialist;bestReferenceFeedback=referenceFeedback
+                                        best=measured;bestAudit=audit;bestSeed=layoutSeed;bestSpecialist=specialist;bestReferenceFeedback=referenceFeedback;bestPhysicalFeedback=physicalFeedback
                                     }
                                 }
                                 identityPlans=null;identityParent=null;beginFineReference(false);beginPhysicalDetail(null)
@@ -1481,9 +1526,18 @@ internal object NexusProgressiveCanvas {
                                 // A genuine structural improvement can outweigh
                                 // a reference tradeoff. When the scene comparison
                                 // is tied, avoid a measured identity regression.
-                                val referenceTieRegression=referenceRegression&&!artwork.compare(phase,parentObservation,candidate)&&!artwork.compare(phase,candidate,parentObservation)
-                                val use=!artwork.preserveParent(phase,parentObservation,candidate)&&artwork.defects(candidate).isEmpty()&&!referenceTieRegression
-                                if(use){layer=winner;observation=candidate;layoutSeed=bestSeed;retainedSpecialistWinner=bestSpecialist;retainedIdentityFeedback=bestReferenceFeedback}
+                                val parentSceneTie=!artwork.compare(phase,parentObservation,candidate)&&!artwork.compare(phase,candidate,parentObservation)
+                                val referenceTieRegression=referenceRegression&&parentSceneTie
+                                val otherwiseAcceptable=!artwork.preserveParent(phase,parentObservation,candidate)&&artwork.defects(candidate).isEmpty()&&!referenceTieRegression
+                                var physicalRegression=false
+                                if(otherwiseAcceptable&&parentSceneTie&&physicalAppearanceSource!=null&&NexusArtworkIdentityReference.compareFeedback(bestReferenceFeedback,retainedIdentityFeedback)!=-1){
+                                    bestPhysicalFeedback=bestPhysicalFeedback?:physicalAssessment(winner,checkNotNull(bestAudit).getString("rgbaSha256"),physicalAppearanceSource)
+                                    retainedPhysicalFeedback=retainedPhysicalFeedback?:physicalAssessment(parent,parentSha,physicalAppearanceSource)
+                                    physicalRegression=NexusArtworkPhysicalReference.compareFeedback(bestPhysicalFeedback,retainedPhysicalFeedback)==1
+                                    for(i in 0 until candidates.length())if(candidates.getJSONObject(i).getString("seed")==bestSeed)bestPhysicalFeedback?.let{candidates.getJSONObject(i).put("physicalObservedAppearance",it)}
+                                }
+                                val use=otherwiseAcceptable&&!physicalRegression
+                                if(use){layer=winner;observation=candidate;layoutSeed=bestSeed;retainedSpecialistWinner=bestSpecialist;retainedIdentityFeedback=bestReferenceFeedback;retainedPhysicalFeedback=bestPhysicalFeedback}
                                 else{winner.file.delete();layer=parent;observation=parentObservation}
                                 currentSpecialistCandidate=null
                                 activeArtworkRoute=artwork.activeSpecialists?:retainedSpecialistWinner?.active?:specialistPlan(phase.ordinal)?.active(0)
@@ -1492,7 +1546,7 @@ internal object NexusProgressiveCanvas {
                                 artworkPhases.put(JSONObject().put("phase",phase.wire).put("parentRasterSha256",parentSha)
                                     .put("candidates",candidates).put("selection",if(use)"candidate" else "retained-parent")
                                     .put("winnerSeed",if(use)bestSeed else JSONObject.NULL).put("winnerRasterSha256",rasterDigest(layer,signal))
-                                    .also{row->row.put("retainedObservedAppearanceRegression",referenceTieRegression);retainedIdentityFeedback?.let{row.put("winnerK01ObservedAppearance",it)};retainedSpecialistWinner?.takeIf{it.rasterSha256==row.getString("winnerRasterSha256")}?.let{row.put("specialistWinner",it.receipt())}})
+                                    .also{row->row.put("retainedObservedAppearanceRegression",referenceTieRegression).put("retainedPhysicalAppearanceRegression",physicalRegression);retainedPhysicalFeedback?.let{row.put("winnerPhysicalObservedAppearance",it)};retainedIdentityFeedback?.let{row.put("winnerK01ObservedAppearance",it)};retainedSpecialistWinner?.takeIf{it.rasterSha256==row.getString("winnerRasterSha256")}?.let{row.put("specialistWinner",it.receipt())}})
                             }
                             // Keep the genuine five-phase raw result independently reopenable.
                             val rawAudit=auditArtwork(layer,false,captureStyle=globalStyleRule!=null)
@@ -1505,6 +1559,12 @@ internal object NexusProgressiveCanvas {
                                 .put("rasterSha256",rawAudit.getString("rgbaSha256")).put("fullRaster",rawAudit).put("width",width).put("height",height))
                             enhancement=true
                             val raw=layer;val rawObservation=observation
+                            fun texturePhysical(next:Layer,audit:JSONObject,baseline:Layer,baselineAudit:JSONObject,otherwiseAcceptable:Boolean,identityComparison:Int?,structuralImprovement:Boolean):Pair<JSONObject?,Boolean>{
+                                if(!otherwiseAcceptable||identityComparison==-1||structuralImprovement||physicalAppearanceSource==null)return null to false
+                                retainedPhysicalFeedback=retainedPhysicalFeedback?:physicalAssessment(baseline,baselineAudit.getString("rgbaSha256"),physicalAppearanceSource)
+                                val nextPhysical=physicalAssessment(next,audit.getString("rgbaSha256"),physicalAppearanceSource)
+                                return nextPhysical to (NexusArtworkPhysicalReference.compareFeedback(nextPhysical,retainedPhysicalFeedback)==1)
+                            }
                             val enhanced=coverLayer(File(dir,"artwork-enhanced.rgba"),width,height)
                             layoutSeed=p.digest(record.getString("seed")+"/enhancement/"+rawSha)
                             progress("Comparing native texture enhancement with the raw artwork")
@@ -1516,15 +1576,18 @@ internal object NexusProgressiveCanvas {
                             val enhancedAudit=auditArtwork(enhanced,false)
                             val enhancedFeedback=referenceAssessment(enhanced,enhancedAudit.getString("rgbaSha256"),acquiredIdentityEvidence)
                             val enhancedAppearanceImprovement=NexusArtworkIdentityReference.compareFeedback(enhancedFeedback,retainedIdentityFeedback)
-                            val accepted=artwork.defects(refined).isEmpty()&&enhancedAppearanceImprovement!=1&&
+                            val enhancedOtherwiseAcceptable=artwork.defects(refined).isEmpty()&&enhancedAppearanceImprovement!=1&&
                                 NexusSceneGoals.changes(rawObservation,refined).getJSONArray("losses").length()==0&&
                                 !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,refined,rawObservation)&&
                                 NexusArtworkAudit.textureNonRegression(rawAudit,enhancedAudit)&&
                                 (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,rawObservation,refined)||NexusArtworkAudit.preferableTexture(rawAudit,enhancedAudit))
+                            val (enhancedPhysical,enhancedPhysicalRegression)=texturePhysical(enhanced,enhancedAudit,raw,rawAudit,enhancedOtherwiseAcceptable,enhancedAppearanceImprovement,
+                                artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,rawObservation,refined))
+                            val accepted=enhancedOtherwiseAcceptable&&!enhancedPhysicalRegression
                             record.put("artworkEnhancement",JSONObject().put("rawSha256",rawSha).put("observation",refined)
                                 .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted)
-                                .also{row->styleUse()?.let{row.put("globalStyleRank",it)};enhancedFeedback?.let{row.put("k01ObservedAppearance",it)}})
-                            if(accepted){layer=enhanced;observation=refined;retainedIdentityFeedback=enhancedFeedback}else enhanced.file.delete()
+                                .also{row->styleUse()?.let{row.put("globalStyleRank",it)};enhancedFeedback?.let{row.put("k01ObservedAppearance",it)};enhancedPhysical?.let{row.put("physicalObservedAppearance",it)}})
+                            if(accepted){layer=enhanced;observation=refined;retainedIdentityFeedback=enhancedFeedback;retainedPhysicalFeedback=enhancedPhysical}else enhanced.file.delete()
                             var selectedAudit=if(accepted)enhancedAudit else rawAudit
                             if(artwork.textureCodecAlternative&&artwork.renderingProtocol=="coverage-native/2"&&spec.optBoolean("artworkTextureCodec")){
                               val packedAllowed=(approved?.grid?.packedTexture?:spec.optBoolean("artworkPackedTextureDetail"))
@@ -1547,13 +1610,13 @@ internal object NexusProgressiveCanvas {
                                 styleWindows=0
                                 layoutSeed=p.digest(record.getString("seed")+if(packed)"/acquired-packed-texture/$rawSha" else "/acquired-texture/$rawSha")
                                 progress(if(packed)"Comparing acquired multilevel packed detail" else "Comparing acquired same-original texture reconstruction")
-                                fun replaceTextureWinner(next:Layer,seen:JSONObject,audit:JSONObject,reason:String,feedback:JSONArray?){
+                                fun replaceTextureWinner(next:Layer,seen:JSONObject,audit:JSONObject,reason:String,feedback:JSONArray?,physicalFeedback:JSONObject?){
                                     if(layer.file!=raw.file&&layer.file!=next.file)layer.file.delete()
                                     for(other in listOf("artworkTextureCodec","artworkPackedTextureDetail").filter{it!=detailKey}){
                                         record.optJSONObject(other)?.let{previous->previous.put("selected",false).put("unanchoredSelected",false)
                                             previous.optJSONObject("anchored")?.put("selected",false)}
                                     }
-                                    layer=next;observation=seen;selectedAudit=audit;retainedIdentityFeedback=feedback
+                                    layer=next;observation=seen;selectedAudit=audit;retainedIdentityFeedback=feedback;retainedPhysicalFeedback=physicalFeedback
                                     record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy",reason)
                                 }
                                 try{
@@ -1563,15 +1626,19 @@ internal object NexusProgressiveCanvas {
                                     val measured=observe(texture,rawObservation)
                                     val measuredAudit=auditArtwork(texture,false)
                                     val textureFeedback=referenceAssessment(texture,measuredAudit.getString("rgbaSha256"),acquiredIdentityEvidence)
-                                    val choose=artwork.defects(measured).isEmpty()&&NexusArtworkIdentityReference.compareFeedback(textureFeedback,retainedIdentityFeedback)!=1&&
+                                    val textureIdentityComparison=NexusArtworkIdentityReference.compareFeedback(textureFeedback,retainedIdentityFeedback)
+                                    val textureOtherwiseAcceptable=artwork.defects(measured).isEmpty()&&textureIdentityComparison!=1&&
                                         NexusSceneGoals.changes(rawObservation,measured).getJSONArray("losses").length()==0&&
                                         NexusSceneGoals.changes(observation,measured).getJSONArray("losses").length()==0&&
                                         !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,measured,observation)&&
                                         NexusArtworkAudit.textureNonRegression(selectedAudit,measuredAudit)&&
                                         (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured)||NexusArtworkAudit.preferableTexture(selectedAudit,measuredAudit))
+                                    val (texturePhysicalObservation,texturePhysicalRegression)=texturePhysical(texture,measuredAudit,layer,selectedAudit,textureOtherwiseAcceptable,textureIdentityComparison,
+                                        artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured))
+                                    val choose=textureOtherwiseAcceptable&&!texturePhysicalRegression
                                     val textureReceipt=JSONObject().put("rawSha256",rawSha).put("observation",measured)
                                         .put("fullRaster",measuredAudit).put("selected",choose).put("unanchoredSelected",choose).put("acquired",true)
-                                        .also{row->styleUse()?.let{row.put("globalStyleRank",it)};textureFeedback?.let{row.put("k01ObservedAppearance",it)}}
+                                        .also{row->styleUse()?.let{row.put("globalStyleRank",it)};textureFeedback?.let{row.put("k01ObservedAppearance",it)};texturePhysicalObservation?.let{row.put("physicalObservedAppearance",it)}}
                                     packedRoute?.let{selected->
                                         val previous=priorPackedProof?.optJSONObject("materialization")
                                         val routeReceipt=selected.recover(previous,measuredAudit.getString("rgbaSha256"),journal.index-firstWindow)
@@ -1585,7 +1652,7 @@ internal object NexusProgressiveCanvas {
                                                 .put("sameWindowCount",true))
                                     }
                                     record.put(detailKey,textureReceipt)
-                                    if(choose)replaceTextureWinner(texture,measured,measuredAudit,"acquired-texture-$tag",textureFeedback)
+                                    if(choose)replaceTextureWinner(texture,measured,measuredAudit,"acquired-texture-$tag",textureFeedback,texturePhysicalObservation)
                                     // The independently acquired fine band can be useful even if
                                     // its whole-raster decode drifted. Preserve the actual raw
                                     // parent and evaluate a separate anchored candidate.
@@ -1598,17 +1665,21 @@ internal object NexusProgressiveCanvas {
                                             val anchoredObservation=observe(anchored,rawObservation)
                                             val anchoredAudit=auditArtwork(anchored,false)
                                             val anchorFeedback=referenceAssessment(anchored,anchoredAudit.getString("rgbaSha256"),acquiredIdentityEvidence)
-                                            val selectAnchor=artwork.defects(anchoredObservation).isEmpty()&&NexusArtworkIdentityReference.compareFeedback(anchorFeedback,retainedIdentityFeedback)!=1&&
+                                            val anchorIdentityComparison=NexusArtworkIdentityReference.compareFeedback(anchorFeedback,retainedIdentityFeedback)
+                                            val anchorOtherwiseAcceptable=artwork.defects(anchoredObservation).isEmpty()&&anchorIdentityComparison!=1&&
                                                 NexusSceneGoals.changes(rawObservation,anchoredObservation).getJSONArray("losses").length()==0&&
                                                 NexusSceneGoals.changes(observation,anchoredObservation).getJSONArray("losses").length()==0&&
                                                 !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,anchoredObservation,observation)&&
                                                 NexusArtworkAudit.textureNonRegression(selectedAudit,anchoredAudit)&&
                                                 (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,anchoredObservation)||
                                                     NexusArtworkAudit.preferableTexture(selectedAudit,anchoredAudit))
+                                            val (anchorPhysical,anchorPhysicalRegression)=texturePhysical(anchored,anchoredAudit,layer,selectedAudit,anchorOtherwiseAcceptable,anchorIdentityComparison,
+                                                artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,anchoredObservation))
+                                            val selectAnchor=anchorOtherwiseAcceptable&&!anchorPhysicalRegression
                                             textureReceipt.put("anchored",JSONObject().put("composition",evidence).put("observation",anchoredObservation)
-                                                .put("fullRaster",anchoredAudit).put("selected",selectAnchor).also{row->anchorFeedback?.let{row.put("k01ObservedAppearance",it)}})
+                                                .put("fullRaster",anchoredAudit).put("selected",selectAnchor).also{row->anchorFeedback?.let{row.put("k01ObservedAppearance",it)};anchorPhysical?.let{row.put("physicalObservedAppearance",it)}})
                                             if(selectAnchor){
-                                                replaceTextureWinner(anchored,anchoredObservation,anchoredAudit,"acquired-anchored-texture-$tag",anchorFeedback)
+                                                replaceTextureWinner(anchored,anchoredObservation,anchoredAudit,"acquired-anchored-texture-$tag",anchorFeedback,anchorPhysical)
                                                 textureReceipt.put("selected",true).put("unanchoredSelected",false)
                                             }else anchored.file.delete()
                                         }catch(e:Exception){
@@ -1633,6 +1704,7 @@ internal object NexusProgressiveCanvas {
                               }
                             }
                             record.put("artworkFullRaster",preferenceObservation(layer,selectedAudit))
+                            retainedPhysicalFeedback?.takeIf{it.getString("candidateRasterSha256")==selectedAudit.getString("rgbaSha256")}?.let{record.put("artworkFinalPhysicalObservedAppearance",it)}
                             retainedIdentityFeedback?.takeIf{rows->(0 until rows.length()).all{rows.getJSONObject(it).getString("rasterSha256")==selectedAudit.getString("rgbaSha256")}}
                                 ?.let{record.put("artworkFinalK01ObservedAppearance",it)}
                             record.put("artworkPhases",artworkPhases).put("artisticAcceptance","unreviewed")

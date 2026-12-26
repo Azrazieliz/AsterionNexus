@@ -68,25 +68,29 @@ internal object NexusVoiceLabDataset {
     }
     internal fun population(c:Context,dir:File,lab:String,excluded:(String)->Boolean,s:CancellationSignal):JSONObject{
         val construction=mutableListOf<JSONObject>();val sealed=mutableListOf<JSONObject>()
-        fun fileRow(file:File,digest:String,work:String,origin:String,score:Double,receipt:JSONObject?=null):JSONObject?{
+        fun fileRow(file:File,digest:String,work:String,origin:String,score:Double,receipt:JSONObject?=null,features:JSONObject?=null):JSONObject?{
             s.throwIfCanceled();if(excluded(digest))return null
-            val proof=measure(file,s)
+            val proof=features?.getJSONObject("test")?:measure(file,s)
             if(!proof.getBoolean("testPassed"))return null
             return JSONObject().put("sha256",digest).put("bytes",file.length()).put("work",work).put("origin",origin)
-                .put("file",file.name).put("test",proof).put("preference",score).apply{if(receipt!=null)put("receipt",receipt)}
+                .put("file",file.name).put("test",proof).put("testBinding",NexusVoiceLabFeatures.binding(digest,file.length(),proof)).put("preference",score).apply{if(receipt!=null)put("receipt",receipt)}
         }
-        for(family in constructionFamilies+sealedFamilies){
+        fun exercise(family:String,holdout:Boolean){
+
             val raw=waveform(family,lab);val digest=sha(raw);val file=File(dir,"$digest.wav")
             require(file.canonicalFile==file)
             if(!file.isFile)file.outputStream().use{out->out.write(raw);out.fd.sync()}
             require(NexusOriginalStore.matches(file,raw.size.toLong(),digest){s.throwIfCanceled()})
             val row=checkNotNull(fileRow(file,digest,"acoustic-exercise:"+family,"authored-independent-exercise",50.0))
             require(row.getJSONObject("test").getLong("frames")==RATE.toLong())
-            if(family in sealedFamilies)sealed.add(row)else construction.add(row)
+            if(holdout)sealed.add(row)else construction.add(row)
         }
+        constructionFamilies.forEach{exercise(it,false)};sealedFamilies.forEach{exercise(it,true)}
         val slots=NexusCreatorCurriculum.STEPS-construction.size
         val order=compareByDescending<JSONObject>{it.getDouble("preference")}.thenBy{it.getString("sha256")}
         val bank=NexusVoiceLabBatch(slots,{row:JSONObject->row.getString("sha256")},order)
+        val witnessOrder=compareByDescending<JSONObject>{it.getJSONObject("delivery").getJSONObject("deficiencies").length()}.thenBy{it.getString("sha256")}
+        val witnesses=NexusVoiceLabBatch(slots,{row:JSONObject->row.getString("sha256")},witnessOrder)
         NexusIntegratedResults.visitReceipts(c){parent->
             s.throwIfCanceled();try{
                 val raw=File(parent,"receipt.json").readBytes()
@@ -94,14 +98,22 @@ internal object NexusVoiceLabDataset {
                 if(receipt.optString("profile")!="E06")return@visitReceipts
                 val candidates=NexusIntegratedResults.receiptRows(parent).filter{it.mime=="audio/wav"&&!excluded(it.sha)}
                 if(candidates.isEmpty())return@visitReceipts
-                val digest=sha(raw);val verified=NexusIntegratedResults.evolutionReceipt(c,parent.name,digest,s)
-                val refs=NexusKnowledgeObservationQueue.references(verified).map{it.namespace}.distinct().sorted()
+                val digest=sha(raw)
                 for(saved in candidates){
                     val f=File(parent,saved.file)
+                    val features=NexusVoiceLabFeatures.observe(c,saved,digest,f,s)
+                    val delivery=features.getJSONObject("delivery")
+                    if(delivery.getJSONObject("deficiencies").length()>0)witnesses.consider(JSONObject().put("sha256",saved.sha)
+                        .put("receiptSha256",digest).put("producer",saved.producer).put("delivery",delivery))
+                    // An actual documented delivery error can suggest an
+                    // independent corrective exercise, never become a good
+                    // target solely because the waveform is non-silent.
+                    if(NexusVoiceLabFeedback.knownFailure(delivery))continue
+                    val refs=NexusKnowledgeObservationQueue.references(receipt).map{it.namespace}.distinct().sorted()
                     val group="voice-own-output:"+p.digest(JSONArray(refs).toString())
-                    val feedback=NexusKnowledgeRatings.feedback(c,verified,saved)
+                    val feedback=NexusKnowledgeRatings.feedback(c,receipt,saved)
                     fileRow(f,saved.sha,group,"verified-own-output",NexusKnowledgeRatings.preference(feedback),
-                        JSONObject().put("id",saved.id).put("sha256",digest).put("file",saved.file))?.let(bank::consider)
+                        JSONObject().put("id",saved.id).put("sha256",digest).put("file",saved.file),features)?.let(bank::consider)
                 }
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){s.throwIfCanceled()}
@@ -109,9 +121,15 @@ internal object NexusVoiceLabDataset {
         // A signed numerical checkpoint trains one bounded bank. Any
         // remaining verified outputs automatically receive further banks;
         // the user does not have to press Train again.
-        val own=bank.selected();construction.addAll(own)
+        val failures=witnesses.selected();val evidence=failures.map{it.getJSONObject("delivery")}
+        val focus=NexusVoiceLabFeedback.acousticFocus(evidence)
+        if(focus!=null){exercise(focus,false);exercise("$focus-holdout",true)}
+        val availableOwn=bank.selected();val own=availableOwn.take(NexusCreatorCurriculum.STEPS-construction.size)
+        construction.addAll(own)
         return JSONObject().put("schema","nexus.voice-lab-population/1").put("construction",JSONArray(construction))
-            .put("sealed",JSONArray(sealed)).put("ownOutputCount",own.size).put("remainingOwnOutputs",bank.remaining)
+            .put("sealed",JSONArray(sealed)).put("ownOutputCount",own.size)
+            .put("correctiveWitnesses",JSONArray(failures)).put("correctiveRoles",NexusVoiceLabFeedback.roles(evidence))
+            .put("correctiveFocus",focus?:JSONObject.NULL).put("remainingOwnOutputs",bank.remaining||availableOwn.size>own.size||witnesses.remaining)
     }
     fun open(c:Context,dir:File,row:JSONObject,s:CancellationSignal):File{
         val sha=row.getString("sha256");val bytes=row.getLong("bytes")
@@ -125,6 +143,13 @@ internal object NexusVoiceLabDataset {
         }
         require(file.canonicalFile==file&&NexusOriginalStore.matches(file,bytes,sha){s.throwIfCanceled()})
         val saved=row.getJSONObject("test")
+        if(row.has("testBinding")){
+            // The exact original SHA above proves the deterministic
+            // independently measured feature row still describes these
+            // bytes; signed new populations need no second full scan.
+            require(row.getString("testBinding")==NexusVoiceLabFeatures.binding(sha,bytes,saved)&&saved.getBoolean("testPassed"))
+            return file
+        }
         val actual=measure(file,s)
         // Older signed populations remain replayable with their original
         // numerical proof. New banks always receive the stronger measurement.

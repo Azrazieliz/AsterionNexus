@@ -82,6 +82,39 @@ internal object NexusArtworkPhysicalReference {
         }else require(actual.getLong("changedLatentCells")==0L&&!actual.getBoolean("nativeSourceEncoderExecuted"))
         return actual
     }
+    const val FEEDBACK="asterion.artwork-physical-appearance-observation/1"
+    fun verifyFeedback(physical:JSONObject,candidate:JSONObject,actual:JSONObject,authority:JSONObject,revision:String,head:String):JSONObject{
+        require(actual.getString("schema")==FEEDBACK&&p.same(actual.getJSONObject("source"),authority)&&actual.getString("producerRevision")==revision&&actual.getString("artworkHead")==head&&
+            actual.getString("candidateRasterSha256")==candidate.getString("parentRasterSha256")&&actual.getString("candidateProjectionSha256")==candidate.getString("projectionSha256")&&
+            actual.getString("physicalProjectionSha256")==physical.getString("projectionSha256")&&actual.getString("physicalReceiptSha256")==physical.getString("physicalReceiptSha256")&&
+            p.sha.matches(actual.getString("sourceFeatureKey"))&&p.sha.matches(actual.getString("supportSha256"))&&actual.getLong("actualCommonProjectionCells")>0&&
+            actual.getInt("excludedAuthoredSubjects")>=0&&!actual.getBoolean("observedMaterialIdentity")&&actual.getString("artisticAcceptance")=="unreviewed")
+        val levels=actual.getJSONArray("levels");require(levels.length()>0);var previous=0
+        for(i in 0 until levels.length()){
+            val row=levels.getJSONObject(i);val scale=row.getInt("scale")
+            require(scale>previous&&(scale and (scale-1))==0&&row.getLong("channels")>0&&row.getLong("observedBlocks")>=2&&row.getLong("observedLinks")>=0)
+            require(row.getDouble("cellResidual").let{it.isFinite()&&it>=0.0}&&(row.isNull("relationResidual")||row.getDouble("relationResidual").let{it.isFinite()&&it>=0.0}));previous=scale
+        }
+        return actual
+    }
+    /** Pareto comparison of actual acquired scene-relational observations at
+     * matching spatial scales and exact visible support. No general artistic
+     * score, no comparison where identity/camera/producer/support changed. */
+    fun compareFeedback(a:JSONObject?,b:JSONObject?):Int?{
+        if(a==null||b==null||a.getString("sourceFeatureKey")!=b.getString("sourceFeatureKey")||a.getString("supportSha256")!=b.getString("supportSha256"))return null
+        val aa=a.getJSONArray("levels");val zz=b.getJSONArray("levels");if(aa.length()!=zz.length()||aa.length()==0)return null
+        var gain=false;var loss=false
+        for(i in 0 until aa.length()){
+            val x=aa.getJSONObject(i);val y=zz.getJSONObject(i)
+            if(listOf("scale","channels","observedBlocks","observedLinks").any{x.getLong(it)!=y.getLong(it)})return null
+            for(key in listOf("cellResidual","relationResidual")){
+                if(x.isNull(key)||y.isNull(key)){if(x.isNull(key)!=y.isNull(key))return null;continue}
+                val u=x.getDouble(key);val v=y.getDouble(key)
+                if(u+1e-8<v)gain=true else if(v+1e-8<u)loss=true
+            }
+        }
+        return when{gain&&!loss->-1;loss&&!gain->1;!gain&&!loss->0;else->null}
+    }
     fun verifyApplied(view:JSONObject,actual:JSONObject,authority:JSONObject){
         require(actual.getString("schema")==RECEIPT&&actual.getString("projectionSha256")==view.getString("projectionSha256")&&
             actual.getString("physicalReceiptSha256")==view.getString("physicalReceiptSha256")&&p.same(actual.getJSONObject("source"),authority)&&

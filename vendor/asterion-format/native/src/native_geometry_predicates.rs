@@ -778,10 +778,16 @@ impl Bvh{
     /// introduced/lost contacts, and neither is classified as penetration.
     /// Two bounded traversals avoid retaining a quadratic set of face pairs.
     pub(crate) fn cross_contact_delta(&self,other:&Self,vertices:&[[usize;3]],domains:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        self.cross_contact_delta_visit(other,vertices,domains,&mut |_,_,_|Ok(()),b,c)
+    }
+    /// Stream every changed face pair to the actual corrective solver.
+    /// No quadratic conflict collection or repeated pair-map construction.
+    pub(crate) fn cross_contact_delta_visit(&self,other:&Self,vertices:&[[usize;3]],domains:&[usize],
+        visit:&mut impl FnMut([usize;2],bool,&mut Budget)->Result<()>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if self.triangles.len()!=other.triangles.len()||vertices.len()!=self.triangles.len()||domains.len()!=vertices.len(){
             return Err("E_SCOPE: identical original face and component roster for contact comparison".into());
         }
-        let scan=|source:&Self,comparison:&Self,b:&mut Budget|->Result<(usize,usize,usize,Option<[usize;2]>)>{
+        let mut scan=|source:&Self,comparison:&Self,introduced:bool,b:&mut Budget|->Result<(usize,usize,usize,Option<[usize;2]>)>{
             b.with_live_scope(|b|{
                 b.reserve(EXACT_SCRATCH+32768)?;
                 let mut queue=Vec::new();queue.try_reserve_exact(256)?;
@@ -812,12 +818,13 @@ impl Bvh{
                            intersects(x.points,vertices[i],y.points,vertices[j],&mut ar)?{continue;}
                         changed=changed.checked_add(1).ok_or("E_LIMIT: actual contact changes")?;
                         let pair=[i.min(j),i.max(j)];if first_change.is_none_or(|old|pair<old){first_change=Some(pair);}
+                        visit(pair,introduced,ar.budget)?;
                     }}
                 }Ok((tested,contacts,changed,first_change))
             })
         };
-        let (old_checks,old_contacts,lost,first_lost)=scan(self,other,b)?;
-        let (new_checks,new_contacts,added,first_added)=scan(other,self,b)?;
+        let (old_checks,old_contacts,lost,first_lost)=scan(self,other,false,b)?;
+        let (new_checks,new_contacts,added,first_added)=scan(other,self,true,b)?;
         Ok(json!({"oldExactCrossFaceContacts":old_contacts,"newExactCrossFaceContacts":new_contacts,
             "lostExactCrossFaceContacts":lost,"introducedExactCrossFaceContacts":added,"firstLost":first_lost,"firstIntroduced":first_added,
             "oldCrossFaceChecks":old_checks,"newCrossFaceChecks":new_checks,"sameExactFaceContactIncidence":lost==0&&added==0,
