@@ -151,6 +151,8 @@ internal object NexusCreatorTraining {
 
     private class Journal(c: Context, private val id: String, fullWriting: Boolean = false,
                           full: NexusFullAcquisition.Route? = null,private val signal:CancellationSignal?=null) {
+        private val telemetryContext=c.applicationContext
+        fun deviceTelemetry(profile:String)=NexusTrainingTelemetry.retained(telemetryContext,profile,id)
         private val base = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components")
         private val dir = File(base, id)
         private val prefix = KEY + "." + id + "."
@@ -620,6 +622,7 @@ internal object NexusCreatorTraining {
         val moved = result.getJSONArray("movedParameters")
         val roots = request.getJSONObject("authority").getJSONArray("originals")
         val lastRoots = latest.getJSONArray("evidence")
+        NexusTrainingAcceleration.check(request,result)
         require(result.get("complete") == (step == STEPS) && result.get("acquisitionPerformed") == true &&
             checkpoint.getString("sourceRevision") == requestSha && checkpoint.getInt("step") == step &&
             latest.getInt("step") == step && latest.getDouble("loss").isFinite() &&
@@ -646,7 +649,7 @@ internal object NexusCreatorTraining {
             .put("step", step).put("steps", STEPS).put("complete", step == STEPS)
             .put("profile", profile).put("objective", objective).put("loss", latest.getDouble("loss"))
             .put("originalCount", roots.length()).put("originalDigests", roots)
-            .put("parameterCount", p.integer(result, "parameterElements", 1, 1_000_000))
+            .put("parameterCount", p.integer(result, "parameterElements", 1, if(stored)NexusCreatorSpans.maximum(request)/4 else NexusCreatorSpans.STORAGE_LIMIT))
             .apply { if (stored) put("lastObservation", observation(request, result, step))
                 .put("maximumStorageBytes",NexusCreatorSpans.maximum(request))
                 if(componentParent!=null)put("cumulative",true).put("parentCheckpoint",componentParent.getString("checkpointSha256")) }
@@ -1039,6 +1042,7 @@ internal object NexusCreatorTraining {
             val pending = journal.staged(next)
             progress(if(pending!=null)"Confirming saved Writing checkpoint · step $next of ${NexusGenesisWriting.STEPS}"
                 else "Learning on this phone · steps ${step + 1}–$next of ${NexusGenesisWriting.STEPS}")
+            val deviceStart=if(pending==null)NexusTrainingTelemetry.sample(c)else null
             val bytes = storedSlice(pending?.raw,
                 {NexusCreatorSpans.verifyRetained(base,id,maximum,signal);approve()},
                 {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);approve()},
@@ -1054,6 +1058,8 @@ internal object NexusCreatorTraining {
             verifyStored(journal, head.approved, signed)
             approve()
             journal.commit(next, signed)
+            if(deviceStart!=null)NexusTrainingTelemetry.retain(c,"E07",id,next.toLong(),
+                NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()))
             previous = signed
             step = next
             // Return the confirmed boundary before asking for workspace
@@ -1075,6 +1081,9 @@ internal object NexusCreatorTraining {
             head.matrices.summary()?.let{put("matrixDeviceSummary",it)}
             put("optimizerExperiments",journal.experiments(head.request,step))
             put("responseSummary",journal.responseSummary(previous,step))
+            journal.deviceTelemetry("E07")?.let{put("hostDeviceObservations",it)}
+            previous?.json()?.optJSONObject("specialistCapacity")?.let{put("specialistCapacity",it)}
+            previous?.json()?.optJSONObject("dispatch")?.let{put("lastNativeDispatch",it)}
             previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
             previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
             previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
@@ -1419,6 +1428,7 @@ internal object NexusCreatorTraining {
                 progress(if(resumed!=null && pending!=null) "Confirming saved Creator checkpoint · step $next of ${route.steps}"
                     else if (slice == 1) "Learning on this phone · step $next of ${route.steps}"
                     else "Learning on this phone · steps ${step + 1}–$next of ${route.steps}")
+                val deviceStart=if(pending==null)NexusTrainingTelemetry.sample(c)else null
                 val bytes = storedSlice(pending?.raw,
                     {resumed?.let{it.verifyRetained(base,id,maximum,signal);authorize()}},
                     {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);if(resumed!=null)authorize()},
@@ -1434,6 +1444,8 @@ internal object NexusCreatorTraining {
                 verifyStored(journal, head.approved, signed)
                 authorize()
                 journal.commit(next, signed)
+                if(deviceStart!=null)NexusTrainingTelemetry.retain(c,route.profile,id,next.toLong(),
+                    NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()))
                 previous = signed
                 step = next
                 // Return the native-verified recovery boundary before
@@ -1474,6 +1486,9 @@ internal object NexusCreatorTraining {
                     checked.matrices.summary()?.let{put("matrixDeviceSummary",it)}
                     put("optimizerExperiments",journal.experiments(checked.request,step))
                     put("responseSummary",journal.responseSummary(checked.previous,step))
+                    journal.deviceTelemetry(route.profile)?.let{put("hostDeviceObservations",it)}
+                    checked.previous?.json()?.optJSONObject("specialistCapacity")?.let{put("specialistCapacity",it)}
+                    checked.previous?.json()?.optJSONObject("dispatch")?.let{put("lastNativeDispatch",it)}
                     if(parentSha!=null)put("parentCheckpoint",parentSha)
                 }
     }
@@ -1839,7 +1854,7 @@ internal object NexusCreatorTraining {
             source.getString("acousticSampling")=="verified-original-observed-mono-48khz-next-block-samples-and-deltas/1")
         return p.digest(JSONObject().put("profile","E06").put("parameters",arch.getJSONObject("parameters"))
             .put("programs",arch.getJSONObject("programs")).put("boundaries",arch.getJSONObject("boundaries"))
-            .put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed")}))
+            .put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed");put("device","cpu")}))
     }
     /** Caller holds the exact component draft lock. This returns only a
      * verified terminal native checkpoint and its actual parent pointer. */
@@ -1876,7 +1891,7 @@ internal object NexusCreatorTraining {
         require(request.getString("profile")=="E09"&&source.getString("task")=="creator.structure-continuation"&&
             source.getString("creatorStructureLab")=="independent-structure-lab/1")
         return p.digest(JSONObject().put("parameters",arch.getJSONObject("parameters")).put("programs",arch.getJSONObject("programs"))
-            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed")}))
+            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed");put("device","cpu")}))
     }
     internal fun creatorStructureTerminal(c:Context,id:String,signal:CancellationSignal):JSONObject{
         val journal=Journal(c,id,signal=signal);require(journal.head()==STEPS)
@@ -1902,7 +1917,7 @@ internal object NexusCreatorTraining {
         val plan=request.getJSONObject("proposal");val arch=plan.getJSONObject("architecture");val source=arch.getJSONObject("source")
         require(request.getString("profile")=="E07"&&source.getString("task")==NexusWritingLibrarySamples.STAGE&&source.getString("preparation")=="verified-original-ordered-utf8-continuation/1")
         return p.digest(JSONObject().put("parameters",arch.getJSONObject("parameters")).put("programs",arch.getJSONObject("programs"))
-            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed")}))
+            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed");put("device","cpu")}))
     }
     internal fun writingTerminal(c:Context,id:String,signal:CancellationSignal):JSONObject{
         val journal=Journal(c,id,signal=signal);require(journal.head()==STEPS)
@@ -1927,7 +1942,7 @@ internal object NexusCreatorTraining {
         require(request.getString("profile")=="E08"&&source.getString("task")==NexusE08VisualSamples.STAGE&&
             source.getString("preparation")=="verified-original-masked-visual/1")
         return p.digest(JSONObject().put("parameters",arch.getJSONObject("parameters")).put("programs",arch.getJSONObject("programs"))
-            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed")}))
+            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed");put("device","cpu")}))
     }
     internal fun visualTerminal(c:Context,id:String,signal:CancellationSignal):JSONObject{
         val journal=Journal(c,id,signal=signal);require(journal.head()==STEPS)
@@ -1956,7 +1971,7 @@ internal object NexusCreatorTraining {
                                          stillApproved: () -> Unit, beforeNewSlice:()->Unit,
                                          progress: (String) -> Unit): JSONObject {
         check(availableLibraryComponent())
-        require(request.getString("profile") in setOf("E01", "E02", "E06", "E07", "E08"))
+        require(request.getString("profile") in setOf("E01", "E02", "E06", "E07", "E08", "E09"))
         return runComponent(c,request,signal,stillApproved,progress,oneStoredSlice=true,beforeNewSlice=beforeNewSlice)
     }
 
@@ -1975,7 +1990,7 @@ internal object NexusCreatorTraining {
         val signed=journal.read(0)
         previous.requireResume(previous.job,step,sha(signed.raw),step?.takeIf{it>0}?.let{sha(journal.read(it).raw)})
         val request=signed.json()
-        require(request.getString("profile") in setOf("E01","E02","E06","E07","E08"))
+        require(request.getString("profile") in setOf("E01","E02","E06","E07","E08","E09"))
         checkEnrollment(request)
         return runComponent(c,request,signal,stillApproved,progress,oneStoredSlice=true,
             beforeNewSlice=beforeNewSlice,retained=previous)
@@ -2016,10 +2031,11 @@ internal object NexusCreatorTraining {
             progress: (String) -> Unit): JSONObject =
         runComponent(c, request, signal, beforeSlice, progress, oneStoredSlice = false)
 
-    private fun runComponent(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
+    private fun runComponent(c: Context, incoming: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
                              progress: (String) -> Unit, oneStoredSlice: Boolean,
                              beforeNewSlice:(()->Unit)?=null,
                              retained:LibraryCursor?=null): JSONObject {
+        val request=incoming
         val id = request.getString("job")
         val canStore = storedAvailable()
         require(!oneStoredSlice||(canStore&&beforeNewSlice!=null))
@@ -2035,6 +2051,21 @@ internal object NexusCreatorTraining {
         }
         val journal = Journal(c, id,signal=signal)
         signal.throwIfCanceled()
+        if(oneStoredSlice&&retained==null){
+            val existing=if(journal.head()!=null)journal.read(0)else journal.staged(0)
+            val authority=request.getJSONObject("authority")
+            if(existing==null){
+                authority.put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
+            }else{
+                // Preserve an orphaned or witnessed request's exact numerical
+                // policy. A new APK cannot silently re-enroll its predecessor.
+                authority.remove(NexusTrainingAcceleration.FIELD)
+                existing.json().getJSONObject("authority").opt(NexusTrainingAcceleration.FIELD)?.let{
+                    authority.put(NexusTrainingAcceleration.FIELD,it)
+                }
+            }
+            NexusTrainingAcceleration.bind(request)
+        }
         if (journal.head() == null) {
             require(retained==null){"The witnessed Library request cannot be enrolled again."}
             val orphan = journal.staged(0)
@@ -2100,6 +2131,7 @@ internal object NexusCreatorTraining {
                 method.invoke(null,raw,head.request.proof,previous?.raw,previous?.proof,key,
                     journal.spans,NexusCreatorSpans.maximum(approved)) as ByteArray
                 else method.invoke(null,raw,head.request.proof,previous?.raw,previous?.proof,key) as ByteArray
+            val deviceStart=if(oneStoredSlice&&pending==null)NexusTrainingTelemetry.sample(c)else null
             val bytes=if(oneStoredSlice)storedSlice(pending?.raw,::checkRetained,::reserveNew,::runNative)
                 else pending?.raw?:runNative()
             require(bytes.size in 1..RESULT)
@@ -2114,6 +2146,8 @@ internal object NexusCreatorTraining {
             if (stored) verifyStored(journal, head.request, signed)
             if (oneStoredSlice) beforeSlice()
             journal.commit(next, signed)
+            if(deviceStart!=null)NexusTrainingTelemetry.retain(c,approved.getString("profile"),id,next.toLong(),
+                NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()))
             previous = signed
             step = next
             summary = result.put("digest", sha(bytes))

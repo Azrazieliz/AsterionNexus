@@ -771,7 +771,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         // their exact parameter values and optimizer clocks.
         let mut stage_update_rosters=BTreeMap::<String,BTreeSet<String>>::new();
         let mut capacity=Value::Null;
-        if program["policy"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE{
+        if crate::native_acceleration::training_mode(&program["policy"]["trainingAcceleration"]){
             let mut counts=BTreeMap::<String,u64>::new();
             for (key,descriptor) in declarations{
                 b.charge(1,c)?;

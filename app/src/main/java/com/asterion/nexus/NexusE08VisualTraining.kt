@@ -126,29 +126,29 @@ internal object NexusE08VisualTraining {
     }
     private fun original(c:Context,key:String,sha:String,bytes:Long,file:File?,s:CancellationSignal,current:()->Unit):File?{
         val target=spool(c,key,sha)
-        if(NexusOriginalStore.matches(target,bytes,sha){s.throwIfCanceled()})return target
+        if(NexusE08VisualSpool.matches(target,bytes,sha,s))return target
         if(file==null)return null
-        current();require(NexusOriginalStore.matches(file,bytes,sha){s.throwIfCanceled()})
+        current();require(file.isFile&&file.length()==bytes)
         val dir=checkNotNull(target.parentFile)
         val stage=File.createTempFile("pending-",".original",dir)
         try{
-            require(stage.delete())
-            val linked=try{Files.createLink(stage.toPath(),file.toPath());true}catch(_:Exception){false}
-            if(!linked){
-                require(NexusPhoneBudget.spendable(dir)>=bytes){"Free space to retain this exact original during training."}
-                file.inputStream().use{input->stage.outputStream().use{output->
-                    val block=ByteArray(131072);var count=0L
-                    while(true){current();val n=input.read(block);if(n<0)break;if(n==0)continue
-                        require(n<=bytes-count);output.write(block,0,n);count+=n}
-                    require(count==bytes);output.fd.sync()
-                }}
-            }
+            // Do not share a writable inode with the original provider.
+            // Copy once on the same local volume, then verify and seal it.
+            require(NexusPhoneBudget.spendable(dir)>=bytes){"Free space to retain this exact original during training."}
+            file.inputStream().use{input->stage.outputStream().use{output->
+                val block=ByteArray(131072);var count=0L
+                while(true){current();val n=input.read(block);if(n<0)break;if(n==0)continue
+                    require(n<=bytes-count);output.write(block,0,n);count+=n}
+                require(count==bytes);output.fd.sync()
+            }}
             current();require(NexusOriginalStore.matches(stage,bytes,sha){s.throwIfCanceled()})
+            stage.setReadOnly()
+            NexusE08VisualSpool.forget(target)
             try{Files.move(stage.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)}
             catch(_:java.nio.file.AtomicMoveNotSupportedException){Files.move(stage.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING)}
             // Only our content-addressed, superseded private training copies.
             dir.listFiles()?.filter{it!=target&&it.name.matches(Regex("[a-f0-9]{64}[.]original"))&&it.canonicalFile==it}
-                ?.forEach{it.delete()}
+                ?.forEach{NexusE08VisualTileCache.remove(it);NexusE08VisualSpool.forget(it);it.delete()}
             return target
         }finally{stage.delete()}
     }
@@ -253,7 +253,11 @@ internal object NexusE08VisualTraining {
                     boundary()
                     val completed=position?.let{it.copy(next=minOf(it.total,Math.addExact(it.next,4L)))}
                     val finished=store.complete(key,sha,terminal,mode,completed,pixels)
-                    if(finished&&mode>=3)spool(c,key,sha).delete()
+                    if(finished&&mode>=3){
+                        val source=spool(c,key,sha)
+                        NexusE08VisualTileCache.remove(source)
+                        NexusE08VisualSpool.forget(source);source.delete()
+                    }
                     return if(finished)StandaloneRuntime.E08RawDisposition.COMPLETE else StandaloneRuntime.E08RawDisposition.CONTINUE
                 }
                 fun learned()=retain(NexusCreatorTraining.visualTerminal(c,id,signal),verifiedPixels)
@@ -262,7 +266,9 @@ internal object NexusE08VisualTraining {
                     val exact=if(mode>=3)original(c,key,sha,bytes,source,signal,::boundary) else source
                     if(exact==null)return@draft null
                     val cursor=position
-                    val crops=try{NexusE08VisualSamples.capture(exact,sha,bytes,signal,::boundary,cursor?.next,cursor?.let{it.width to it.height})}
+                    val crops=try{NexusE08VisualSamples.capture(exact,sha,bytes,signal,::boundary,cursor?.next,cursor?.let{it.width to it.height},
+                        if(mode>=3)({NexusE08VisualSpool.matches(exact,bytes,sha,signal)})else null,
+                        if(mode>=3)c else null,maximum)}
                         catch(_:NexusE08VisualSamples.Unsupported){return@draft StandaloneRuntime.E08RawDisposition.EXCLUDED}
                     // The native masked objective depends solely on the exact
                     // RGB bytes and four mask phases, not the tile location.

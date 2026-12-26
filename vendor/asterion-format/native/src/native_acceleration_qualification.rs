@@ -76,6 +76,7 @@ impl Qualifications {
         }None
     }
     pub(crate) fn observing(&self)->bool{!self.plans.is_empty()}
+    pub(crate) fn has_admissions(&self)->bool{!self.bodies.is_empty()}
     pub(crate) fn observe(&mut self,op:&str,phase:&str,attrs:&Value,args:&[&Tensor],out:&Tensor,reference:Reference<'_>,device:&Value,
         tolerance:[f64;2],boundaries:&Value,parameter_scope:&str,originals_f64:&[(usize,&[f64])])->Result<()> {
         if self.plans.is_empty(){return Ok(());}

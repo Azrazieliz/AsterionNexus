@@ -41,7 +41,7 @@ internal object NexusLearningExperiment {
             chosen.remove("maximumStorageBytes")
             if (frozen != null && chosen.length() > 0) {
                 val prior = JSONObject()
-                for (key in settingsKeys) if (frozen.has(key)) prior.put(key, frozen.get(key))
+                for (key in settingsKeys) if (key != NexusTrainingAcceleration.FIELD && frozen.has(key)) prior.put(key, frozen.get(key))
                 if (!NexusCorpusProtocol.same(prior, chosen))
                     throw NexusCreatorWriting.Invalid("An existing signed run or campaign fixes its computation settings. Reinspect the same originals and leave one-run changes off to continue.")
             }

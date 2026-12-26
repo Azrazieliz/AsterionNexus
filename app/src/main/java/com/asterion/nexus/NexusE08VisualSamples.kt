@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
@@ -39,14 +40,18 @@ internal object NexusE08VisualSamples {
         }
         try{
             require(local.width==region.right-region.left&&local.height==region.bottom-region.top)
-            val small=Bitmap.createScaledBitmap(local,64,64,true)
-            try{
-                val packed=IntArray(4096);small.getPixels(packed,0,64,0,0,64,64)
-                val sampled=ByteArray(3*4096)
-                for(c in 0..2)for(i in packed.indices)sampled[c*4096+i]=(packed[i] ushr (16-8*c)).toByte()
-                return sampled
-            }finally{if(small!==local)small.recycle()}
+            return sampleRgb(local)
         }finally{local.recycle()}
+    }
+
+    internal fun sampleRgb(bitmap:Bitmap):ByteArray{
+        val small=Bitmap.createScaledBitmap(bitmap,64,64,true)
+        try{
+            val packed=IntArray(4096);small.getPixels(packed,0,64,0,0,64,64)
+            val sampled=ByteArray(3*4096)
+            for(c in 0..2)for(i in packed.indices)sampled[c*4096+i]=(packed[i] ushr (16-8*c)).toByte()
+            return sampled
+        }finally{if(small!==bitmap)small.recycle()}
     }
 
     fun extent(file:File,signal:CancellationSignal):Pair<Int,Int>{
@@ -64,20 +69,27 @@ internal object NexusE08VisualSamples {
         catch(_:OutOfMemoryError){throw NexusResidentBudget.MemoryPressure()}
     }
     fun capture(file:File,sha:String,bytes:Long,signal:CancellationSignal,current:()->Unit,first:Long?=null,
-                expectedExtent:Pair<Int,Int>?=null):List<Window>{
-        current();require(NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
-        val (width,height)=extent(file,signal)
+                expectedExtent:Pair<Int,Int>?=null,verifiedSource:(()->Boolean)?=null,context:Context?=null,reservedBytes:Long=0L):List<Window>{
+        fun verify()=verifiedSource?.invoke()?:NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()}
+        current();require(verify())
+        val (width,height)=if(verifiedSource!=null&&expectedExtent!=null)expectedExtent else extent(file,signal)
         if(expectedExtent!=null)require(expectedExtent==(width to height))
         try{
             val result=ArrayList<Window>()
+            val coverage=first?.let{NexusE08VisualApertures.Coverage(width,height,sha)}
             val rects=if(first==null)NexusE08VisualApertures.rectangles(width,height,sha)
-                else NexusE08VisualApertures.Coverage(width,height,sha).batch(first)
-            for(rect in rects){
+                else requireNotNull(coverage).batch(first)
+            val cached=if(context!=null&&coverage!=null&&verifiedSource!=null)
+                NexusE08VisualTileCache.prepare(context,file,sha,width,height,coverage,signal,current,::verify,reservedBytes)else null
+            for((index,rect) in rects.withIndex()){
                 current();signal.throwIfCanceled()
-                val sampled=aperture(file,width,height,rect)
+                val sampled=if(cached!=null&&first!=null)try{
+                    cached.read(first+index)?:aperture(file,width,height,rect)
+                }catch(_:Exception){signal.throwIfCanceled();NexusE08VisualTileCache.remove(file);aperture(file,width,height,rect)}
+                else aperture(file,width,height,rect)
                 for(phase in 0..3)result.add(Window(rect.values(),width,height,phase,sampled))
             }
-            current();require(NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
+            current();require(verify())
             return result
         }catch(e:ImageDecoder.DecodeException){throw Unsupported()}
         catch(_:OutOfMemoryError){throw NexusResidentBudget.MemoryPressure()}

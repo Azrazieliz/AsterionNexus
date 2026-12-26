@@ -441,9 +441,17 @@ internal object NexusNativeAcquisition {
                                     onProgress(JSONObject(latest.toString()))
                                     while(NexusNativeAdvancePolicy.acquisitionContinues(latest)){
                                         signal.throwIfCanceled()
+                                        val deviceStart=NexusTrainingTelemetry.sample(c)
                                         val next=invoke("advance")
+                                        val previousStep=latest.optJSONObject("progress")?.optLong("step",0L)?:0L
+                                        val currentStep=next.optJSONObject("progress")?.optLong("step",0L)?:0L
+                                        if(currentStep>previousStep)NexusTrainingTelemetry.retain(c,g.request.getString("derivative"),g.job,currentStep,
+                                            NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),currentStep-previousStep))
                                         val progressed=NexusNativeAdvancePolicy.acquisitionProgress(latest,next)
                                         latest=next
+                                        NexusTrainingTelemetry.retained(c,g.request.getString("derivative"),g.job)?.let{
+                                            latest.put("hostDeviceObservations",it)
+                                        }
                                         onProgress(JSONObject(latest.toString()))
                                         if(!progressed)break
                                     }

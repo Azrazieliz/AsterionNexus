@@ -2105,6 +2105,9 @@ impl NativeSession{
                     "admittedSlice":context.slice.receipt(),"resourceObservation":observation,"coverage":coverage,"consumedEvidence":state["consumedCorpus"],
                     "numericalRollbackGenerations":configuration["acquisitionRollbackGenerations"],"protectedNumericalStates":state["acquisitionProtectedStates"],
                     "retiredPayloadPolicy":if configuration.get("acquisitionRollbackGenerations").is_some(){"explicit-host-retention; signed envelopes and protected baselines preserved"}else{"preserve-all-generations"}});
+                if let Some(capacity)=outcome["result"].get("specialistCapacity"){
+                    state["progress"]["specialistCapacity"]=capacity.clone();
+                }
                 state["corpora"]=json!(banks);
                 state["preparedObservationCache"]=prepared_index;
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}

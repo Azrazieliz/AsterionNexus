@@ -25,13 +25,39 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
+pub struct State {ordinary_training:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
 struct CostKey{op:String,stage:u32,argument:usize,shapes:Vec<Vec<usize>>,backend:u32,precision:u32}
-#[derive(Default)]
-struct Cost{accepted:u64,failed:u64,mean_ns:u64}
+#[derive(Clone,Copy,Default)]
+struct Cost{accepted:u64,failed:u64,mean_ns:u64,reference_ns:u64}
+/// Only process-local timings, not learned weights or independent numerical
+/// qualification. Age and thermal state invalidate stale scheduling advice.
+#[cfg(target_os="android")]
+mod route_history{
+    use super::*;
+    use std::{sync::{Mutex,OnceLock},time::Duration};
+    type Key=(CostKey,u32);
+    static CACHE:OnceLock<Mutex<BTreeMap<Key,(Cost,Instant)>>>=OnceLock::new();
+    pub(super) fn get(key:&CostKey)->Option<Cost>{
+        let thermal=unsafe{asterion_accel_thermal_status_v1()};
+        let cache=CACHE.get()?.lock().ok()?;
+        cache.get(&(key.clone(),thermal)).filter(|(_,time)|time.elapsed()<Duration::from_secs(300)).map(|(cost,_)|*cost)
+    }
+    pub(super) fn put(key:CostKey,cost:Cost){
+        let thermal=unsafe{asterion_accel_thermal_status_v1()};
+        let Ok(mut cache)=CACHE.get_or_init(||Mutex::new(BTreeMap::new())).lock()else{return};
+        // This is a disposable process timing cache, not a model or dataset
+        // capacity limit. Discard old shapes instead of retaining unbounded
+        // bookkeeping on a device with changing memory/thermal headroom.
+        cache.retain(|_,(_,time)|time.elapsed()<Duration::from_secs(300));
+        if cache.len()>=1024&&!cache.contains_key(&(key.clone(),thermal)){
+            if let Some(old)=cache.iter().min_by_key(|(_,(_,time))|*time).map(|(k,_)|k.clone()){cache.remove(&old);}
+        }
+        cache.insert((key,thermal),(cost,Instant::now()));
+    }
+}
 #[derive(Default)]
 struct Overlap{attempts:u64,completed_pairs:u64,observed_windows:u64,window_ns:u64,wall_ns:u64}
 impl CostKey{
@@ -48,23 +74,54 @@ impl State{
         }
         let key=CostKey::new(op,stage,argument,args,route);
         if !self.costs.contains_key(&key)&&self.costs.len()>=256{if let Some(old)=self.costs.keys().next().cloned(){self.costs.remove(&old);}}
-        let value=self.costs.entry(key).or_default();
+        let mut prior=None;
+        #[cfg(target_os="android")]if self.ordinary_training{prior=route_history::get(&key);}
+        let value=self.costs.entry(key.clone()).or_insert_with(||prior.unwrap_or_default());
         if accepted{
             let ns=r.prepare_ns.saturating_add(r.upload_ns).saturating_add(r.execute_ns).saturating_add(r.download_ns).max(1);
             value.mean_ns=if value.accepted==0{ns}else{value.mean_ns/4*3+ns/4};
             value.accepted=value.accepted.saturating_add(1);
         }else if !matches!(r.status,4|7){value.failed=value.failed.saturating_add(1);}
+        #[cfg(target_os="android")]if self.ordinary_training{route_history::put(key,*value);}
+    }
+    fn reference_cost(&mut self,op:&str,stage:u32,argument:usize,args:&[&Tensor],route:&Route,elapsed:u64){
+        if elapsed==0||!self.ordinary_training{return;}
+        let key=CostKey::new(op,stage,argument,args,route);
+        let value=self.costs.entry(key.clone()).or_default();
+        value.reference_ns=if value.reference_ns==0{elapsed}else{value.reference_ns/4*3+elapsed/4};
+        #[cfg(target_os="android")]route_history::put(key,*value);
+    }
+    fn known_cost(&self,key:&CostKey)->Option<Cost>{
+        if let Some(value)=self.costs.get(key){return Some(*value)}
+        #[cfg(target_os="android")]if self.ordinary_training{return route_history::get(key)}
+        None
     }
     fn estimate(&self,op:&str,stage:u32,argument:usize,args:&[&Tensor],route:&Route,work:u64)->u64{
         let key=CostKey::new(op,stage,argument,args,route);
-        let known=self.costs.get(&key);
+        let known=self.known_cost(&key);
         let baseline=known.filter(|v|v.accepted>0).map(|v|v.mean_ns)
             .or_else(||self.costs.iter().filter(|(k,v)|k.op==key.op&&k.stage==stage&&k.argument==argument&&k.shapes==key.shapes&&v.accepted>0).map(|(_,v)|v.mean_ns).min())
             .unwrap_or_else(||100_000u64.saturating_add(work/8192));
         if let Some(c)=known{baseline.saturating_mul(1+c.failed.min(8))}else{baseline}
     }
     fn ranked(&self,op:&str,stage:u32,arg:usize,args:&[&Tensor],routes:&[Route],work:u64)->Vec<Route>{
-        let mut routes=routes.to_vec();routes.sort_by_key(|r|self.estimate(op,stage,arg,args,r,work));routes
+        let mut routes=routes.to_vec();
+        if self.ordinary_training{
+            let costs=|route:&Route|self.known_cost(&CostKey::new(op,stage,arg,args,route));
+            let rule=self.rules.get(&format!("{op}/{}",if stage==0{"forward"}else if stage==1{"backward"}else{"update"}));
+            // A repeatedly measured slower route with no independent
+            // qualification cannot improve throughput over the CPU reference.
+            // Re-evaluate when the TTL/thermal bucket expires.
+            if rule.is_some_and(|r|!r.required)&&!self.qualifications.observing(){
+                routes.retain(|r|costs(r).is_none_or(|cost|
+                    cost.failed<3||cost.accepted>0));
+                if !rule.is_some_and(|r|r.qualified)||!self.qualifications.has_admissions(){
+                    routes.retain(|r|costs(r).is_none_or(|cost|cost.accepted<2||cost.reference_ns==0||cost.mean_ns<cost.reference_ns));
+                }
+            }
+            routes.sort_by_key(|r|(costs(r).is_some(),self.estimate(op,stage,arg,args,r,work)));
+        }else{routes.sort_by_key(|r|self.estimate(op,stage,arg,args,r,work));}
+        routes
     }
     fn pair(&self,op:&str,args:&[&Tensor],routes:&[Vec<Route>],works:&[u64])->Option<[Route;2]>{
         if routes.len()<2||!matches!(op,"linear"|"batch_matmul")||works[0].min(works[1])<32*64*64*8{return None;}
@@ -102,7 +159,7 @@ impl State {
         let matrix_trial=trial::private(program)?;
         let policy=program.get("accelerationPolicy").or_else(||program.get("policy").and_then(|v|v.get("acceleration")));
         let Some(policy)=policy else{
-            self.rules.clear(); self.matrix_trial=false;
+            self.rules.clear(); self.matrix_trial=false; self.ordinary_training=false;
             return Ok(())
         };
         if policy.as_object().is_none_or(|fields|fields.len()!=2||fields.keys().any(|key|!matches!(key.as_str(),"schema"|"operations"))){return Err("E_NUMERIC: exact versioned numerical policy fields".into());}
@@ -137,8 +194,9 @@ impl State {
                 selected.insert(format!("{op}/{stage}"),Rule{routes,absolute,relative,required:v["required"].as_bool().ok_or("E_NUMERIC: route fallback policy")?,timeout_ns,qualified,boundaries});
             }
         }
+        self.ordinary_training=program["policy"].get("trainingAcceleration").is_some();
         if let Some(mode)=program["policy"].get("trainingAcceleration"){
-            if matrix_trial||mode!=TRAINING_MODE{return Err("E_PERMISSION: invalid ordinary training mode".into())}
+            if matrix_trial||!training_mode(mode){return Err("E_PERMISSION: invalid ordinary training mode".into())}
             // A non-Android host has no Qualcomm or Adreno driver. Keep the
             // signed policy, but do not allocate speculative device buffers.
             #[cfg(not(target_os="android"))] selected.clear();
@@ -180,18 +238,30 @@ impl State {
 }
 fn backend(x:u32)->&'static str{match x{1=>"vulkan",2=>"qnn-htp",3=>"cpu-neon",_=>"cpu-reference"}}
 fn precision(x:u32)->&'static str{match x{2=>"float16",3=>"int8",_=>"float32"}}
-pub(crate) const TRAINING_MODE:&str="asterion.heterogeneous-training/1";
+pub(crate) const TRAINING_MODE:&str="asterion.heterogeneous-training/2";
+const TRAINING_MODE_V1:&str="asterion.heterogeneous-training/1";
+pub(crate) fn training_mode(mode:&Value)->bool{mode==TRAINING_MODE||mode==TRAINING_MODE_V1}
 /// Ordinary acquisition, distinct from strict one-matrix diagnostics. FP16
 /// is admitted only after comparison to the independently computed reference;
 /// unsupported kernels fall back without changing the model or optimizer.
 pub(crate) fn training_policy(mode:&Value)->Result<Value>{
-    if mode!=TRAINING_MODE{return Err("E_PERMISSION: unknown heterogeneous training policy".into())}
+    if !training_mode(mode){return Err("E_PERMISSION: unknown heterogeneous training policy".into())}
     let gpu=json!({"backend":"vulkan","precision":"float32"});
     let npu=json!({"backend":"qnn-htp","precision":"float16"});
-    let rule=|routes:Value,absolute:f64,relative:f64|json!({
-        "routes":routes,"absoluteTolerance":absolute,"relativeTolerance":relative,
-        "verification":"all-output-elements","required":false,"maximumDispatchNanoseconds":2_000_000_000u64
-    });
+    let rule=|routes:Value,absolute:f64,relative:f64| {
+        let mut value=json!({
+            "routes":routes,"absoluteTolerance":absolute,"relativeTolerance":relative,
+            "verification":"all-output-elements","required":false,"maximumDispatchNanoseconds":2_000_000_000u64
+        });
+        if mode==TRAINING_MODE{
+            // Existing independent qualification machinery must establish
+            // the exact device, shapes, graph, value domain and guard scope.
+            // Without a matching signed proof every output is compared.
+            value["verification"]=json!("host-qualified-with-boundary-reference");
+            value["exactBoundaryGuards"]=json!([]);
+        }
+        value
+    };
     let mut operations=serde_json::Map::new();
     for op in ["linear","batch_matmul"]{
         operations.insert(op.into(),json!({
@@ -205,7 +275,10 @@ pub(crate) fn training_policy(mode:&Value)->Result<Value>{
     }
     // GPU proposes an update, while the independent CPU f64 master slots
     // and rounded master weights remain authoritative.
-    operations.insert("adamw".into(),json!({"update":rule(json!([gpu]),0.000001,0.0001)}));
+    let mut update=rule(json!([gpu]),0.000001,0.0001);
+    update["verification"]=json!("all-output-elements");
+    if mode==TRAINING_MODE{update.as_object_mut().unwrap().remove("exactBoundaryGuards");}
+    operations.insert("adamw".into(),json!({"update":update}));
     let value=json!({"schema":"asterion.acceleration-policy/1","operations":operations});
     State::default().configure(&json!({"accelerationPolicy":value}))?;
     Ok(value)
@@ -475,14 +548,16 @@ pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&Atom
     let result=(||{b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: accelerator/reference coexistence")?)?;let mut reference:Option<Tensor>=None;
         let logical_work=work(op,args,attrs,count,0,0)?;
         let routes=if trial{rule.routes.clone()}else{b.acceleration.ranked(op,0,0,args,&rule.routes,logical_work)};
+        if routes.is_empty(){return Ok(None)}
         for route in &routes{cancellation(c)?;let mut candidate=Tensor{shape:shape.clone(),values:vec![0.0;count]};
             let mut r=request(op,args,&candidate,attrs,route,0,0,&rule,b,c)?;r.destination=candidate.values.as_mut_ptr();r.maximum_work=logical_work;r.maximum_work=matrix_work_ceiling(&r,b)?;
             if r.maximum_bytes<bytes||trial&&!trial::fits(&r,b)?{continue;}
             let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
             if receipt.status!=0{b.acceleration.observe_cost(op,0,0,args,route,&receipt,false);b.acceleration.record(op,"forward",&receipt,0,None);continue;}
             cancellation(c)?;if let Some(proof)=b.acceleration.qualified(op,"forward",attrs,args,&candidate,&receipt,&rule,&[]){b.acceleration.observe_cost(op,0,0,args,route,&receipt,true);b.acceleration.record_qualified(op,"forward",&receipt,proof);return Ok(Some(candidate));}
-            let start=Instant::now();if reference.is_none(){b.acceleration.oracle=true;let output=owned_inference::primitive_reference(op,args,attrs,b,c);b.acceleration.oracle=false;reference=Some(output?);}
-            let ref_ns=nanos(start);b.charge(count as u64,c)?;
+            let mut ref_ns=0;
+            if reference.is_none(){let start=Instant::now();b.acceleration.oracle=true;let output=owned_inference::primitive_reference(op,args,attrs,b,c);b.acceleration.oracle=false;reference=Some(output?);ref_ns=nanos(start);}
+            b.charge(count as u64,c)?;
             let oracle=&reference.as_ref().ok_or("E_INVARIANT: actual numerical oracle")?.values;
             let mut comparison=compare(&candidate.values,oracle,&rule);
             if trial {
@@ -491,6 +566,7 @@ pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&Atom
                     trial::exact(&candidate.values,oracle,c)?;
             }
             b.acceleration.observe_cost(op,0,0,args,route,&receipt,comparison.2);
+            b.acceleration.reference_cost(op,0,0,args,route,ref_ns);
             b.acceleration.record(op,"forward",&receipt,ref_ns,Some(comparison));
             if !trial{
                 observe_probe(op,"forward",attrs,args,&candidate,crate::native_acceleration_qualification::Reference::F32(oracle),&receipt,&rule,&[],b,c)?;
@@ -596,6 +672,7 @@ fn verify_adjoint(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],gradient:&Tensor,
     b.charge(candidate.values.len()as u64,c)?;let comparison=compare64(&candidate.values,expected,rule);
     observe_probe(op,"backward",&attributes,&qualification_args,candidate,crate::native_acceleration_qualification::Reference::F64(expected),receipt,rule,&[(args.len(),g)],b,c)?;
     b.acceleration.observe_cost(op,1,argument,args,route,receipt,comparison.2);
+    b.acceleration.reference_cost(op,1,argument,args,route,reference_ns);
     b.acceleration.record(op,"backward",receipt,reference_ns,Some(comparison));Ok(comparison.2)
 }
 

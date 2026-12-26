@@ -270,7 +270,7 @@ internal object NexusArtworkTrainingSetup {
             // preserves existing abilities without a whole-library restart.
             Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
         }
-        val steps=Math.multiplyExact(Math.multiplyExact(trainingCount,stages.size.toLong()),if(prior==null)4L else 1L)
+        val steps=Math.multiplyExact(trainingCount,stages.size.toLong())
         val weights=JSONObject().also{j->stages.forEach{j.put(it,1)}}
         val corpora=JSONObject().also{j->stages.forEach{j.put(it,"artwork")}}
         val opt=s.optimizer;require(opt.getString("kind")=="adamw")
@@ -410,7 +410,7 @@ internal object NexusArtworkTrainingSetup {
         // bounded replay from the existing construction population. Do not
         // revisit the whole video library on every incremental training run.
         val trainingCount=if(prior==null)count else Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
-        val steps=Math.multiplyExact(Math.multiplyExact(trainingCount,stages.size.toLong()),if(prior==null)4L else 1L)
+        val steps=Math.multiplyExact(trainingCount,stages.size.toLong())
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
         fun range(v:Double)=JSONArray().put(v).put(v)
@@ -481,7 +481,7 @@ internal object NexusArtworkTrainingSetup {
         // bounded replay from the existing construction population. Do not
         // revisit the whole audio library on every incremental training run.
         val trainingCount=if(prior==null)count else Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
-        val steps=Math.multiplyExact(Math.multiplyExact(trainingCount,stages.size.toLong()),if(prior==null)4L else 1L)
+        val steps=Math.multiplyExact(trainingCount,stages.size.toLong())
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
         fun range(v:Double)=JSONArray().put(v).put(v)

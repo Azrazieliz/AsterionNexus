@@ -361,7 +361,7 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
     }
     if let Some(mode)=request["authority"].get("trainingAcceleration"){
         if request["schema"]!=storage::DOMAIN||request["proposal"]["acquisition"]["device"]!="native"||
-            request["proposal"]["architecture"]["source"]["purpose"]!="initial-owned-acquisition"||
+            !matches!(request["proposal"]["architecture"]["source"]["purpose"].as_str(),Some("initial-owned-acquisition"|"private-component-study"))||
             request["proposal"]["acquisition"].get("acceleration").is_some(){
             return Err("E_PERMISSION: ordinary accelerator policy requires signed native stored curriculum".into())
         }
