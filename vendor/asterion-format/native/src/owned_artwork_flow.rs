@@ -4,6 +4,16 @@ use crate::{Result,owned_inference::{self,Budget as Numeric,ParameterSource,Tens
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
+/// A parameter's Adam clock and acquired evidence are cumulative across
+/// ordinary incremental courses, whereas checkpoint.step is local to the
+/// current approved curriculum. Comparing the two wrongly made an acquired
+/// encoder unusable after the first short successor update.
+fn acquired_clock(row:&Value)->bool{
+    let Some(step)=row["step"].as_u64()else{return false};
+    let Some(updates)=row["acquisition"]["updates"].as_u64()else{return false};
+    updates>0&&step<=updates&&row["acquisition"]["evidence"].as_array().is_some_and(|v|!v.is_empty())&&
+        row["acquisition"]["objectives"].as_array().is_some_and(|v|!v.is_empty())
+}
 pub(crate) struct Acquired<'a> {
     pub(crate) saved: &'a Value,
     pub(crate) store: &'a dyn CheckpointStorage,
@@ -45,9 +55,7 @@ impl<'a> Acquired<'a>{
             || descriptor["dtype"] != "f32le"
             || tensor["dtype"] != "f32le"
             || tensor["shape"] != descriptor["shape"]
-            || row["step"]
-                .as_u64()
-                .is_none_or(|n| n == 0 || n > self.saved["step"].as_u64().unwrap_or(0))
+            || !acquired_clock(row)
             || tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty)
         {
             return Err("E_INTEGRITY: no acquired visual encoder slot at this signed step".into());
@@ -65,7 +73,7 @@ impl<'a> GeometryAcquired<'a>{
         let row=&self.saved["parameters"][name];let tensor=&row["tensor"];
         if !name.starts_with("parameter/surface_texture.codec.encoder.")||descriptor["acquisitionKey"]!=name||
             descriptor["dtype"]!="f32le"||tensor["dtype"]!="f32le"||tensor["shape"]!=descriptor["shape"]||
-            row["step"].as_u64().is_none_or(|n|n==0||n>self.saved["step"].as_u64().unwrap_or(0))||
+            !acquired_clock(row)||
             tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){
             return Err("E_INTEGRITY: no acquired E03 surface texture encoder slot at this signed step".into());
         }Ok(tensor)
@@ -93,7 +101,7 @@ impl ParameterSource for SoundAcquired<'_>{
     fn load(&self,name:&str,descriptor:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Tensor>{
         let row=&self.saved["parameters"][name];let tensor=&row["tensor"];
         if !name.starts_with("parameter/audio.codec.encoder.")||descriptor["acquisitionKey"]!=name||descriptor["dtype"]!="f32le"||tensor["dtype"]!="f32le"||tensor["shape"]!=descriptor["shape"]||
-            row["step"].as_u64().is_none_or(|n|n==0||n>self.saved["step"].as_u64().unwrap_or(0))||tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){return Err("E_INTEGRITY: no acquired Sound encoder slot at this signed step".into());}
+            !acquired_clock(row)||tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){return Err("E_INTEGRITY: no acquired Sound encoder slot at this signed step".into());}
         self.store.load_f32(tensor,b,c)
     }
 }
@@ -107,7 +115,7 @@ impl ParameterSource for VoiceAcquired<'_>{
     fn load(&self,name:&str,descriptor:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Tensor>{
         let row=&self.saved["parameters"][name];let tensor=&row["tensor"];
         if !name.starts_with("parameter/waveform.codec.encoder.")||descriptor["acquisitionKey"]!=name||descriptor["dtype"]!="f32le"||tensor["dtype"]!="f32le"||tensor["shape"]!=descriptor["shape"]||
-            row["step"].as_u64().is_none_or(|n|n==0)||tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){return Err("E_INTEGRITY: no learned Voice encoder slot at this signed step".into());}
+            !acquired_clock(row)||tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){return Err("E_INTEGRITY: no learned Voice encoder slot at this signed step".into());}
         self.store.load_f32(tensor,b,c)
     }
 }
@@ -155,6 +163,89 @@ fn encoder_root(graph:&Value,shape:&Value,prefix:&str)->Result<Value>{
     Ok(prefix)
 }
 
+/// Native learned encoder's deterministic result reuse. The input is still
+/// the current independently admitted original, never a reusable access
+/// lease. Cache scope binds the exact signed source, computed graph and
+/// every acquired master digest plus every actual input float bit.
+pub(crate) fn cached_encoder(program:&Value,media:&Tensor,source:&dyn ParameterSource,checkpoint:&Value,store:&dyn CheckpointStorage,
+    b:&mut Numeric,c:&AtomicBool)->Result<Tensor>{
+    use sha2::{Digest,Sha256};
+    use std::{collections::BTreeMap,sync::{Arc,Mutex,OnceLock}};
+    struct Row{tensor:Arc<Tensor>,bytes:u64,clock:u64}
+    #[derive(Default)]struct Cache{rows:BTreeMap<[u8;32],Row>,bytes:u64,clock:u64}
+    impl Cache{
+        fn trim(&mut self,maximum:u64){
+            while self.bytes>maximum{
+                let Some(key)=self.rows.iter().min_by_key(|(_,row)|row.clock).map(|(key,_)|*key)else{self.bytes=0;break;};
+                if let Some(row)=self.rows.remove(&key){self.bytes=self.bytes.saturating_sub(row.bytes);}
+            }
+        }
+    }
+    static CACHE:OnceLock<Mutex<Cache>>=OnceLock::new();
+    let cache=CACHE.get_or_init(||Mutex::new(Cache::default()));
+    let maximum=b.max_bytes/16;
+    let params=program["parameters"].as_object().ok_or("E_MODEL: actual acquired encoder parameter map")?;
+    let compute=|b:&mut Numeric|->Result<Tensor>{
+        owned_inference::execute(program,&BTreeMap::from([("media".to_owned(),media.clone())]),source,b,c)?
+            .remove("latent").ok_or_else(||"E_INTEGRITY: actual acquired native encoder output".into())
+    };
+    let Some(revision)=checkpoint["sourceRevision"].as_str()else{return compute(b)};
+    let meta=crate::native_program::value_bytes(program,b.max_bytes,0)?;
+    let needed=meta.checked_mul(4).ok_or("E_LIMIT: exact learned encoder graph fingerprint")?;
+    if maximum==0||needed>b.max_bytes.saturating_sub(b.live_bytes)/2{return compute(b)}
+    let key=b.with_live_scope(|b|->Result<[u8;32]>{
+        b.reserve(needed)?;b.charge(needed,c)?;
+        let mut hash=Sha256::new();hash.update(b"asterion.detached-acquired-native-encoder/1");hash.update(revision.as_bytes());
+        let graph=crate::operative::digest("native-acquired-encoder-cache-graph",program)?;hash.update(graph.as_bytes());
+        for(name,descriptor)in params{
+            b.charge(1,c)?;let row=&checkpoint["parameters"][name];let tensor=&row["tensor"];
+            if descriptor["acquisitionKey"]!=*name||descriptor["shape"]!=tensor["shape"]||tensor["dtype"]!="f32le"||
+                !acquired_clock(row)||tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){
+                return Err("E_INTEGRITY: actual acquired encoder cache operand".into());
+            }
+            let digest=tensor["sha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|n|n.is_ascii_hexdigit()))
+                .ok_or("E_INTEGRITY: exact acquired encoder tensor digest")?;
+            hash.update(name.as_bytes());hash.update(digest.as_bytes());
+        }
+        for axis in &media.shape{hash.update((*axis as u64).to_le_bytes());}
+        for block in media.values.chunks(4096){
+            b.charge(block.len()as u64,c)?;
+            for value in block{hash.update(value.to_le_bytes());}
+        }
+        Ok(hash.finalize().into())
+    })?;
+    let hit=if let Ok(mut memo)=cache.lock(){
+        memo.trim(maximum);memo.clock=memo.clock.saturating_add(1);let tick=memo.clock;
+        memo.rows.get_mut(&key).map(|row|{row.clock=tick;row.tensor.clone()})
+    }else{None};
+    if let Some(hit)=hit{
+        // A digest lookup cannot grant parameter access. Revalidate each
+        // actual checkpoint slot through its current private storage
+        // capability; changed physical bytes fail, and immutable verified
+        // spans use the existing exact verification memo.
+        for name in params.keys(){store.validate_record(&checkpoint["parameters"][name]["tensor"],false,b,c)?;}
+        let value=b.with_live_scope(|b|{b.reserve(hit.bytes()?)?;b.charge(hit.values.len()as u64,c)?;Ok((*hit).clone())})?;
+        b.acceleration.record_paged("immutable-acquired-encoder","projection-cache-hit");
+        return Ok(value);
+    }
+    let value=compute(b)?;
+    let bytes=value.bytes()?.checked_add(512).ok_or("E_LIMIT: detached encoder cache extent")?;
+    if bytes<=maximum&&bytes<=b.max_bytes.saturating_sub(b.live_bytes)/2{
+        b.with_live_scope(|b|->Result<()>{
+            b.reserve(bytes)?;b.charge(value.values.len()as u64,c)?;
+            if let Ok(mut memo)=cache.lock(){
+                memo.trim(maximum.saturating_sub(bytes));
+                if !memo.rows.contains_key(&key){
+                    memo.clock=memo.clock.saturating_add(1);let clock=memo.clock;
+                    memo.bytes=memo.bytes.checked_add(bytes).ok_or("E_LIMIT: actual detached encoder cache bytes")?;
+                    memo.rows.insert(key,Row{tensor:Arc::new(value.clone()),bytes,clock});
+                }
+            }Ok(())
+        })?;
+    }
+    Ok(value)
+}
+
 pub(crate) fn coordinates(
     mut target: Tensor,
     seed: &Value,
@@ -192,3 +283,18 @@ pub(crate) fn coordinates(
     Ok((target, t, noise))
 }
 
+
+#[cfg(test)]
+mod cumulative_clock_tests{
+    use super::*;
+    #[test]fn inherited_acquired_encoder_is_not_course_local(){
+        let mut row=json!({"step":1200,"acquisition":{"updates":1200,"evidence":["original"],"objectives":["codec"]}});
+        assert!(acquired_clock(&row));
+        // A permitted separate optimizer restart does not discard actual
+        // learned weight evidence; a clean initializer never passes.
+        row["step"]=json!(0);assert!(acquired_clock(&row));
+        row["acquisition"]["updates"]=json!(0);assert!(!acquired_clock(&row));
+        row["step"]=json!(1);assert!(!acquired_clock(&row));
+        row["acquisition"]["updates"]=json!(1);row["acquisition"]["evidence"]=json!([]);assert!(!acquired_clock(&row));
+    }
+}

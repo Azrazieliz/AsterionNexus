@@ -88,8 +88,7 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         }else{None};
         let cancel=b.cancellation();let mut budget=Numeric::new(numeric,b.limits.work.saturating_sub(b.work));
         let encoder=VoiceAcquired{saved,store};
-        let mut encoded=owned_inference::execute(&program,&BTreeMap::from([("media".to_owned(),input)]),&encoder,&mut budget,cancel)?;
-        let target=encoded.remove("latent").ok_or("E_MODEL: detached Voice codec output")?;
+        let target=crate::owned_artwork_flow::cached_encoder(&program,&input,&encoder,saved,store,&mut budget,cancel)?;
         if target.values.len() as u64!=n||target.shape!=dims{return Err("E_MODEL: detached Voice latent shape".into())}
         let seed=json!({"domain":"asterion.initial-owned-vocal-codec-flow/1","request":saved["sourceRevision"],
             "step":saved["step"],"stage":stage,"ordinal":ordinal,"seed":checked.recipe["seed"]});

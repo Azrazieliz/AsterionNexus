@@ -3,6 +3,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::collections::{BTreeSet,BTreeMap};
 use std::sync::atomic::AtomicBool;
+#[path="owned_spatial_texture_chart_tiles.rs"] mod chart;
 fn size(v:&Value,k:&str)->Result<usize>{Ok(usize::try_from(v[k].as_u64().ok_or("E_TYPE: signed geometry texture extent")?)?)}
 fn idx(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: original model index")?)?)}
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual decoded geometry row".into())}
@@ -59,7 +60,11 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let cols=extent.0.div_ceil(ow);let rows_=extent.1.div_ceil(oh);
         let tiles=(cols as u64).checked_mul(rows_ as u64).ok_or("E_LIMIT: texture tile extent")?;
         let phase=(visit/count)%(tiles+1);
-        let selected=if phase==0{None}else{let tile=phase-1;let x=u32::try_from(tile%(cols as u64))?*ow;let y=u32::try_from(tile/(cols as u64))?*oh;
+        let chart_priority=policy["chartPriority"]=="active-uv-first/1";
+        if policy.get("chartPriority").is_some()&&!chart_priority{return Err("E_TYPE: signed active material chart priority".into());}
+        let chart_order=if chart_priority&&phase>0{chart::select(decoded,&mesh_roster,*mat,[extent.0,extent.1],[ow,oh],usize::try_from(phase-1)?,b,c)?}else{None};
+        let selected=if phase==0{None}else{let tile=chart_order.map(|v|v.0 as u64).unwrap_or(phase-1);
+            let x=u32::try_from(tile%(cols as u64))?*ow;let y=u32::try_from(tile/(cols as u64))?*oh;
             Some([x,y,ow.min(extent.0-x),oh.min(extent.1-y)])};
         b.reserve((w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(4*64)).ok_or("E_LIMIT: actual texture target tensor")?)?;
         let (raster,reopened,window,digest,icc,color)=crate::owned_video::image_color::condition_slice(&bytes,codec,pixels,selected,[ow,oh],b,c)?;
@@ -78,12 +83,14 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         for ch in material["name"].as_str().unwrap_or("").chars(){let mut utf=[0;4];let bytes=ch.encode_utf8(&mut utf).as_bytes();
             if at+bytes.len()>=brief{break;}for byte in bytes{literal[at]=8+*byte as i64;at+=1;}}
         literal[at]=2;
-        Ok(json!({"fields":{"media":tensor(&[1,4,h,w],values),"material":tensor(&[1,1,12],factor),
+        let mut result=json!({"fields":{"media":tensor(&[1,4,h,w],values),"material":tensor(&[1,1,12],factor),
             "brief_tokens":{"shape":[1,brief],"dtype":"int64","values":literal}},
             "source":{"schema":"asterion.e03-original-embedded-texture/1","originalSha256":decoded["sourceSha256"],
                 "textureSha256":digest,"material":mat,"image":image,"originalExtent":[extent.0,extent.1],"window":window,
                 "textureCount":count,"visit":visit,"sourceIccSha256":icc,"sourcePngColorDigest":color,"nativeControlsUnobserved":true,
-                "detailWindow":phase!=0,"sourceUnmodified":true,"claimsCanonicalTruth":false,"independentEvaluation":false}}))
+                "detailWindow":phase!=0,"sourceUnmodified":true,"claimsCanonicalTruth":false,"independentEvaluation":false}});
+        if chart_priority{result["source"]["actualChartPriority"]=chart_order.map(|(tile,chart_tiles,possibly_used)|json!({"tile":tile,"conservativeSampledChartTiles":chart_tiles,"possiblyUsed":possibly_used,"completeAtlasTiles":tiles})).unwrap_or(Value::Null);}
+        Ok(result)
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
 }
 

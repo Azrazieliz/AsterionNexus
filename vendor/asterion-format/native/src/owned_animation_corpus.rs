@@ -478,8 +478,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 let mut numeric=Numeric::new(b.limits.memory_bytes.saturating_sub(scratch+held),b.limits.work.saturating_sub(b.work));let c=b.cancellation();
                 let acquired=Acquired{saved:cp,store};
                 let outcome=(||{
-                    let latent=owned_inference::execute(&program,&BTreeMap::from([("media".to_owned(),media.clone())]),&acquired,&mut numeric,c)?
-                        .remove("latent").ok_or("E_INTEGRITY: actual temporal encoder output")?;
+                    let latent=crate::owned_artwork_flow::cached_encoder(&program,&media,&acquired,cp,store,&mut numeric,c)?;
                     if latent.shape!=shape{return Err("E_MODEL: actual E04 latent extent".into());}
                     coordinates(latent,&json!({"original":source["sha256"],"clock":source["clock"]["frameClockDigest"],"window":source["window"],"stage":name,"ordinal":ordinal,"step":cp["step"],"seed":checked.recipe["seed"]}),&mut numeric,c)
                 })();b.record_observed(numeric.work,0,false)?;let(state,time,velocity)=outcome?;

@@ -61,8 +61,7 @@ pub(crate) fn derive(architecture:&Value,checked:&Checked,checkpoint:&Value,stor
         let c=b.cancellation();let mut numeric=Numeric::new(remaining,b.limits.work.saturating_sub(b.work));
         let source=GeometryAcquired{saved:checkpoint,store};
         let outcome=(||{
-            let latent=owned_inference::execute(&encoder,&BTreeMap::from([("media".to_owned(),media)]),&source,&mut numeric,c)?
-                .remove("latent").ok_or("E_INTEGRITY: actual E03 acquired encoder output")?;
+            let latent=crate::owned_artwork_flow::cached_encoder(&encoder,&media,&source,checkpoint,store,&mut numeric,c)?;
             if latent.shape!=shape{return Err("E_MODEL: acquired E03 texture latent extent".into());}
             let seed=json!({"schema":"asterion.e03-original-surface-flow-coordinate/1","checkpoint":checkpoint["step"],
                 "source":checkpoint["sourceRevision"],"stage":name,"ordinal":ordinal,"original":original,"texture":hash,"seed":checked.recipe["seed"]});

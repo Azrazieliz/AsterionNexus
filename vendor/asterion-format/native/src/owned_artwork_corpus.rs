@@ -551,8 +551,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
         let c=b.cancellation();let mut numeric=Numeric::new(numeric_bytes,b.limits.work.saturating_sub(b.work));
         let source=Acquired{saved:checkpoint,store};
         let outcome=(||{
-            let latent=owned_inference::execute(&program,&BTreeMap::from([("media".to_owned(),media.clone())]),&source,&mut numeric,c)?
-                .remove("latent").ok_or("E_INTEGRITY: actual acquired Artwork encoder output")?;
+            let latent=crate::owned_artwork_flow::cached_encoder(&program,&media,&source,checkpoint,store,&mut numeric,c)?;
             if latent.shape!=shape{return Err("E_MODEL: acquired Artwork target latent shape".into());}
             let seed=json!({"schema":PROJECTION,"source":checkpoint["sourceRevision"],"step":checkpoint["step"],"stage":name,"ordinal":ordinal,
                 "original":hash,"seed":checked.recipe["seed"]});

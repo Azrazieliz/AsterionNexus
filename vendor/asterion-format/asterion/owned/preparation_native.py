@@ -175,8 +175,9 @@ def geometry_surface_preparation(operation,source,*,first_window=0,conditioning=
 
 def geometry_texture_policy(value):
     required={"width","height","briefCapacity","maximumOriginalBytes","maximumOriginalPixels"}
-    if (not isinstance(value,dict) or set(value)!=required or
-            any(type(n) is not int or n<=0 for n in value.values()) or value["briefCapacity"]<2):
+    if (not isinstance(value,dict) or set(value) not in (required,required|{"chartPriority"}) or
+            any(type(value[n]) is not int or value[n]<=0 for n in required) or value["briefCapacity"]<2 or
+            ("chartPriority" in value and value["chartPriority"]!="active-uv-first/1")):
         raise OwnedFault("invalid_geometry_preparation","Actual E03 texture and direction tensor profile")
     return deepcopy(value)
 
