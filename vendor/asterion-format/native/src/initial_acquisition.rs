@@ -45,6 +45,15 @@ pub(crate) use storage::{visual_fields,visual_field_pages,typed_geometry};
 mod refinement;
 #[path = "initial_architecture_growth.rs"]
 mod architecture_growth;
+/// Rebuild a requested growth from the actual authenticated predecessor;
+/// callers must still compare the whole resulting architecture and evidence
+/// contract before admitting inherited tensors.
+pub(crate) fn rebuild_neutral_architecture(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
+    architecture_growth::construct(proposal,plan,b)
+}
+pub(crate) fn configure_sparse_specialist_training(checked:&mut crate::owned_graph::Checked,plan:&Value,b:&mut Budget<'_>)->Result<()>{
+    architecture_growth::apply_optional_training_routes(checked,plan,b)
+}
 #[path = "initial_recovery.rs"]
 mod recovery;
 #[path = "initial_portable_recovery.rs"]
@@ -351,6 +360,7 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
     recognition_supervision::admit_batch(request)?;
     if visual_pretraining::selected(request){visual_pretraining::admit(request)?;}
     if refinement::raw_writing_component(request){refinement::admit_writing_component(request)?;}
+    refinement::admit_studio_voice_component(request)?;
     let limits = architecture_growth::limits(request,b);
     let mut enrollment = json!({"derivatives":[request["profile"]],"architectureLimits":limits,
         "policy":{"maximumStepsPerCall":64,"optimizer":{"kind":"adamw","beta1":0.9,
@@ -421,6 +431,8 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         checked.recipe["exclusiveParameters"]=json!(selected);
         checked.recipe["refinementFocus"]=request["authority"]["adapterFocus"].clone();
         checked.recipe["refinementGroup"]=json!(group);
+        architecture_growth::apply_optional_training_routes(&mut checked,
+            &request["proposal"]["architecture"]["source"]["nativeEvolution"]["plan"],b)?;
     }
     Ok(checked)
 }

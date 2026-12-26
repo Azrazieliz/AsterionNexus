@@ -1,0 +1,30 @@
+"""Direct source-only high-capacity E06. No weights, media or training."""
+import json
+from pathlib import Path
+from asterion.owned.contracts import Architecture
+from asterion.owned.bootstrap_voice import voice_template
+
+def build():
+    # Physical waveform and independently owned lexical/performance networks
+    # grow along distinct axes while sharing a stable acquired context clock.
+    spec=Architecture("E06",width=384,depth=12,heads=8,codec_widths=(32,64,96,128,192),
+        input_channels=1,latent_channels=16,context_width=128,vocabulary=264,window=128,memory_slots=64,sample_rate=48000,region_classes=256)
+    limits={"maximum_nodes":50000,"maximum_parameters":50000,"maximum_tensor_elements":64<<20,"maximum_total_elements":2048<<20}
+    profile={"id":"nexus.voice.library48k.v2","extent":[48000],"phone_capacity":32,"token_capacity":1024,
+        "context_capacity":2048,"maximum_source_bytes":96044,"steps":24,"maximum_steps":1048576,"graph_limits":limits}
+    roots={
+        "frontend":{"width":384,"depth":10,"heads":8},
+        "voice_score":{"width":512,"depth":12,"heads":8},
+        "singing_alignment":{"width":384,"depth":10,"heads":8},
+        "identity_structure":{"width":384,"depth":10,"heads":8},
+        "transcription":{"width":512,"depth":16,"heads":8},
+        "linguistic":{"width":768,"depth":20,"heads":12},
+    }
+    return voice_template(spec,profile,limits=limits,specialist_dimensions=roots,capacity_edition="nexus.voice.studio48k.v3")
+
+if __name__=="__main__":
+    out=Path(__file__).resolve().parents[3]/"app/src/main/assets/asterion/voice-graphs-studio48k-v3.json"
+    data=json.dumps(build(),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    out.write_bytes(data)
+    import hashlib
+    print("Source-only E06 studio:",len(data),"bytes",hashlib.sha256(data).hexdigest())

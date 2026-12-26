@@ -161,6 +161,7 @@ fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,so
         return Err("E_INCOMPATIBLE: an acquired token id cannot change its byte sequence".into())
     }
     if old.graphs==new.graphs{return Ok(Value::Null)}
+    if studio_voice_component(source)||studio_voice_component(request){return Err("E_INCOMPATIBLE: studio acoustic topology cannot change underneath its optimizer".into())}
     if raw_voice_component(source)&&raw_voice_component(request){return acoustic_window_migration(old,new,source,request,b)}
     if request["profile"]=="E07"{return writing_windows(old,new,b)}
     if !visual{return Err("E_INCOMPATIBLE: unknown structural transition".into())}
@@ -249,11 +250,35 @@ fn select_restarts(profile:&Value,continued:Option<&Value>,parent:&serde_json::M
 // own completed, exact signed optimizer checkpoint. This does not certify
 // the complete nine-role Voice architecture; ordinary executable refinement
 // still uses the full bootstrap component admission below.
+fn studio_voice_component(request:&Value)->bool{
+    let source=&request["proposal"]["architecture"]["source"];
+    request["profile"]=="E06"&&source["purpose"]=="private-component-study"
+        &&source["task"]=="voice.waveform-continuation"
+        &&source["voiceCapacityEdition"]=="nexus.voice.studio48k.v3"
+        &&source["acousticSampling"]=="verified-original-observed-mono-48khz-studio-causal-pcm/2"
+}
+pub(super) fn admit_studio_voice_component(q:&Value)->Result<()>{
+    if !studio_voice_component(q){return Ok(())}
+    let arch=&q["proposal"]["architecture"];
+    let graph=&arch["programs"]["voice.waveform-continuation"];
+    if arch["programs"].as_object().map_or(0,|v|v.len())!=1||
+        format!("{:x}",Sha256::digest(serde_json::to_vec(graph)?))!="85c03b2e8777693f3371aadbcdf67bed2cae7683f7376eab98e9f13bc457f843"{
+        return Err("E_INTEGRITY: exact studio acoustic-only training graph required".into())
+    }
+    let stage=json!([{"entry":"voice.waveform-continuation","corpus":"local","inputs":{"media":"media","native_mask":"native_mask","time":"time"},
+        "objectives":[{"kind":"l1","output":"reconstruction","target":"media","weight":1},
+            {"kind":"l1","output":"continuation","target":"future","weight":1},
+            {"kind":"l1","output":"futureDelta","target":"futureDeltaTarget","weight":1}],"weight":1}]);
+    if q["proposal"]["acquisition"]["stages"]!=stage{
+        return Err("E_EVIDENCE: exact studio acoustic-only prediction objectives required".into())
+    }
+    Ok(())
+}
 fn raw_voice_component(request:&Value)->bool{
     let source=&request["proposal"]["architecture"]["source"];
-    request["profile"]=="E06" && source["purpose"]=="private-component-study"
+    studio_voice_component(request)||(request["profile"]=="E06" && source["purpose"]=="private-component-study"
         && source["task"]=="voice.waveform-continuation"
-        && source["acousticSampling"]=="verified-original-observed-mono-48khz-next-block-samples-and-deltas/1"
+        && source["acousticSampling"]=="verified-original-observed-mono-48khz-next-block-samples-and-deltas/1")
 }
 pub(super) const ACOUSTIC_WINDOW:&str="asterion.e06-acoustic-window-migration/1";
 fn acoustic_window(request:&Value)->Result<u64>{
@@ -346,6 +371,7 @@ fn acoustic_parent_pin(source:&Value,parent:&Parent<'_>)->Value{
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress))})
 }
 fn admit_raw_voice_proof(source:&Value,proof:&Value)->Result<()>{
+    admit_studio_voice_component(source)?;
     let from=&source["proposal"]["architecture"]["source"];
     if !raw_voice_component(source)||proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true
         || from["ownedArchitecture"]["profile"]!="E06"||from["ownedArchitecture"]["sample_rate"]!=48000
@@ -357,7 +383,10 @@ fn admit_raw_voice_proof(source:&Value,proof:&Value)->Result<()>{
     let samples=source["samples"].as_array().ok_or("E_EVIDENCE: acoustic component samples")?;
     let stages=source["proposal"]["acquisition"]["stages"].as_array().ok_or("E_MODEL: acoustic component schedule")?;
     if windows.len()!=samples.len()||windows.is_empty()||stages.len()!=1||!stages[0]["objectives"].as_array().is_some_and(|rows|
-        rows.iter().any(|r|r["output"]=="acousticContext"&&r["target"]=="laterAcoustics")){
+        if studio_voice_component(source){
+            rows.len()==3 && [("reconstruction","media"),("continuation","future"),("futureDelta","futureDeltaTarget")].iter()
+                .all(|(o,t)|rows.iter().any(|r|r["output"]==*o&&r["target"]==*t&&r["kind"]=="l1"))
+        }else{rows.iter().any(|r|r["output"]=="acousticContext"&&r["target"]=="laterAcoustics")}){
         return Err("E_EVIDENCE: actual private acoustic objective and observation roster required".into());
     }
     for (window,sample) in windows.iter().zip(samples){
@@ -376,7 +405,7 @@ fn admit_raw_voice_proof(source:&Value,proof:&Value)->Result<()>{
 
 fn admit_voice_component_parent(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>)->Result<()>{
     let to=&request["proposal"]["architecture"]["source"];
-    if !raw_voice_component(request)||to["componentAcousticParent"]!=acoustic_parent_pin(source,parent)
+    if !raw_voice_component(request)||studio_voice_component(source)!=studio_voice_component(request)||to["componentAcousticParent"]!=acoustic_parent_pin(source,parent)
         ||to["acousticEntry"]!="voice.transcription.context"{
         return Err("E_INCOMPATIBLE: exact acoustic component successor required".into());
     }
@@ -448,22 +477,32 @@ pub(super) const VOICE_TRANSFER:&str="asterion.e06-acoustic-bootstrap-transfer/1
 fn transfer_name(name:&str)->bool{
     name.starts_with("parameter/waveform.codec.")||matches!(name,"parameter/alignment_features.0.weight"|"parameter/alignment_features.0.bias"|"parameter/transcription_context.weight"|"parameter/transcription_context.bias")
 }
+fn studio_target(request:&Value)->bool{
+    request["proposal"]["architecture"]["source"]["voiceCapacityEdition"]=="nexus.voice.studio48k.v3"
+}
+fn target_transfer_name(name:&str,studio:bool)->bool{
+    if studio {name.starts_with("parameter/waveform.")||name.starts_with("parameter/alignment_features.")||name.starts_with("parameter/transcription_context.")}
+    else {transfer_name(name)}
+}
 fn full_voice_target(request:&Value)->bool{
     let source=&request["proposal"]["architecture"]["source"];
     request["profile"]=="E06"&&source["purpose"]=="initial-owned-acquisition"&&source["voiceProfile"]["id"]=="nexus.voice.library48k.v2"
         &&source["ownedArchitecture"]["sample_rate"]==48000&&source["ownedArchitecture"]["input_channels"]==1
-        &&source["ownedArchitecture"]["codec_widths"]==json!([8])&&source["ownedArchitecture"]["context_width"]==8
-        &&source["ownedArchitecture"]["latent_channels"]==4
+        &&if studio_target(request){
+            source["ownedArchitecture"]["codec_widths"]==json!([32,64,96,128,192])&&source["ownedArchitecture"]["context_width"]==128
+            &&source["ownedArchitecture"]["latent_channels"]==16&&source["ownedArchitecture"]["width"]==384&&source["ownedArchitecture"]["depth"]==12
+        }else{source["ownedArchitecture"]["codec_widths"]==json!([8])&&source["ownedArchitecture"]["context_width"]==8
+            &&source["ownedArchitecture"]["latent_channels"]==4}
 }
 fn voice_transfer_plan(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>,old:&owned_graph::Checked,new:&owned_graph::Checked)->Result<(Value,BTreeSet<String>,BTreeSet<String>)>{
     admit_raw_voice_proof(source,proof)?;
     let pin=acoustic_parent_pin(source,parent);
-    if !full_voice_target(request)||request["proposal"]["architecture"]["source"]["acousticInitialization"]!=pin{
+    if !full_voice_target(request)||studio_voice_component(source)!=studio_target(request)||request["proposal"]["architecture"]["source"]["acousticInitialization"]!=pin{
         return Err("E_INCOMPATIBLE: explicit acoustic initialization of the compatible full Voice topology required".into())
     }
     let old_catalog=old.parameters.as_object().ok_or("E_MODEL: acoustic source parameters")?;
     let new_catalog=new.parameters.as_object().ok_or("E_MODEL: Voice target parameters")?;
-    let transferred:BTreeSet<String>=new_catalog.keys().filter(|n|transfer_name(n)).cloned().collect();
+    let transferred:BTreeSet<String>=new_catalog.keys().filter(|n|target_transfer_name(n,studio_target(request))).cloned().collect();
     if transferred.len()<5||transferred.iter().filter(|n|n.starts_with("parameter/waveform.codec.")).count()==0
         ||transferred.iter().any(|name|old_catalog.get(name).is_none_or(|old|{
             let new=&new_catalog[name];old["shape"]!=new["shape"]||old["dtype"]!=new["dtype"]||old["trainable"]!=new["trainable"]
@@ -484,7 +523,7 @@ pub(super) fn check_voice_transfer_record(record:&Value,request:&Value)->Result<
         return Err("E_INTEGRITY: Voice acoustic initialization record".into())
     }
     let catalog=request["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: full Voice parameter declaration")?;
-    let transferred:BTreeSet<String>=catalog.keys().filter(|n|transfer_name(n)).cloned().collect();
+    let transferred:BTreeSet<String>=catalog.keys().filter(|n|target_transfer_name(n,studio_target(request))).cloned().collect();
     let fresh:BTreeSet<String>=catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
     if transferred.len()<5||fresh.is_empty()||record["transferred"]!=json!(transferred)||record["fresh"]!=json!(fresh)||record["newLearnedParameters"]!=json!(fresh.len()){
         return Err("E_INTEGRITY: complete transferred and independently initialized Voice parameter roster".into())

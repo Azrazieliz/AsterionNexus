@@ -171,8 +171,20 @@ internal object NexusArtworkKnowledge {
                     solution.getJSONObject("support").getBoolean("valid")&&solution.getJSONObject("authority").getBoolean("accepted"))
                 val nativeScene=solution.getJSONObject("native")
                 scene=nativeScene
+                val constructionDigest=p.digest(nativeScene)
+                if(profile in setOf("E01","E02")){
+                    context.put("themeAuthority",p.copy(theme.pin).put("version",version).put("constructionDigest",constructionDigest))
+                    // Optional actual observable projection from the verified
+                    // Theme scene, frozen before Style can transform rendering.
+                    nativeScene.optJSONObject("artworkObservation")?.takeIf{it.optString("schema")=="asterion.theme-raster-observation/1"}
+                        ?.let{projection->
+                            val wire=p.canonical(projection)
+                            context.put("themeRasterSource",p.copy(projection)).put("themeRasterWire",wire)
+                            context.getJSONObject("themeAuthority").put("projectionSha256",p.digest(wire))
+                        }
+                }
                 evidence.put(JSONObject().put("source",theme.pin).put("version",version)
-                    .put("constructionDigest",p.digest(nativeScene)).put("receipt",reply.optJSONObject("receipt"))
+                    .put("constructionDigest",constructionDigest).put("receipt",reply.optJSONObject("receipt"))
                     .put("verification",solution.getJSONObject("verification")))
                 context.put("themeVersion",version)
                 selectedVersion.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
@@ -201,6 +213,7 @@ internal object NexusArtworkKnowledge {
                 require(!result.getBoolean("receiverModified"))
                 val styledScene=result.getJSONObject("native")
                 scene=styledScene
+                context.put("styleAuthority",style.pin)
                 evidence.put(JSONObject().put("source",style.pin).put("styledConstructionDigest",p.digest(styledScene))
                     .put("receipt",reply.optJSONObject("receipt")))
             }else{
@@ -209,9 +222,9 @@ internal object NexusArtworkKnowledge {
                     // The file's typed rendering grammar is provided to the
                     // producer's native construction encoder even when no
                     // Theme supplies paths to the direct Style operator.
-                    styleDomain.optJSONObject("rules")?.let{context.put("styleRules",it)}
+                    styleDomain.optJSONObject("rules")?.let{context.put("styleRules",it).put("styleAuthority",style.pin)}
                 }
-                if(style.row.optBoolean("visual"))context.put("styleStudy",style.row.getString("title"))
+                if(style.row.optBoolean("visual"))context.put("styleStudy",style.row.getString("title")).put("styleAuthority",style.pin)
             }
         }
         if(scene!=null)context.put("scene",scene)

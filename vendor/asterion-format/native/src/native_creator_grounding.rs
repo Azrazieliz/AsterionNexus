@@ -1,0 +1,247 @@
+//! Independently measured source-local spatial relationships. Learned labels
+//! only associate a candidate entity with a measured region; the relation is
+//! recomputed from actual encoded-raster coordinates, never a learned answer.
+use crate::{owned_inference::Budget,owned_decode::creator_tree,Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+#[derive(Clone,Debug)]
+struct Region { source:String,id:String,path:String,rect:[u64;4],labels:BTreeSet<String> }
+fn strings(v:&Value,out:&mut BTreeSet<String>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(1,c)?;
+    match v{
+        Value::String(s)=>{b.reserve(s.len() as u64+64)?;out.insert(s.clone());},
+        Value::Object(m)=>for v in m.values(){strings(v,out,b,c)?;},
+        Value::Array(a)=>for v in a{strings(v,out,b,c)?;},
+        _=>{}
+    }Ok(())
+}
+fn regions(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Region>>{
+    let mut result=Vec::new();
+    let Some(rows)=context["task"]["evidence"].as_array()else{return Ok(result)};
+    for(row_i,row)in rows.iter().enumerate(){
+        let Some(source)=row["root"].as_str()else{continue};
+        let native=&row["native"];let learned=&native["learnedInterpretation"];
+        if learned["schema"]!="nexus.creator-acquired-observation/1"||learned["sourceSha256"]!=source||
+            learned["modality"]!="image"||learned["independentlyAccepted"]!=false{continue}
+        let Some(windows)=learned["windows"].as_array()else{continue};
+        let mut ids=BTreeSet::new();
+        for(i,window)in windows.iter().enumerate(){
+            b.charge(1,c)?;
+            let s=&window["scope"];let Some(id)=s["regionId"].as_str()else{continue};
+            let Some(rect)=s["encodedRasterRect"].as_array().filter(|a|a.len()==4)else{continue};
+            let Some(r)=rect.iter().map(Value::as_u64).collect::<Option<Vec<_>>>()else{continue};
+            let(Some(w),Some(h))=(s["sourceWidth"].as_u64(),s["sourceHeight"].as_u64())else{continue};
+            if r[0]>=r[2]||r[1]>=r[3]||r[2]>w||r[3]>h||!ids.insert(id){continue}
+            // Source coordinates must agree with the independent original
+            // raster extent, not the acquired label or a decoder guess.
+            let extent=native["observations"].as_array().and_then(|a|a.iter().find(|x|x["width"]==w&&x["height"]==h));
+            if extent.is_none(){continue}
+            let mut labels:BTreeSet<String>=BTreeSet::new();
+            if window["complete"]==true{
+                if let Some(alts)=window["alternatives"].as_array().filter(|a|!a.is_empty()){
+                    let mut first=true;
+                    for alt in alts{
+                        let mut observed=BTreeSet::new();
+                        if alt["searchComplete"]==true&&alt["independentlyAccepted"]==false{strings(&alt["value"],&mut observed,b,c)?;}
+                        if first{labels=observed;first=false;}else{labels.retain(|v|observed.contains(v));}
+                    }
+                }
+            }
+            // Even an ambiguous interpretation has independently measured
+            // coordinates, but no semantic label association.
+            let path=format!("/task/evidence/{row_i}/native/learnedInterpretation/windows/{i}/scope/encodedRasterRect");
+            b.reserve(source.len()as u64+id.len()as u64+path.len()as u64+192)?;
+            result.push(Region{source:source.into(),id:id.into(),path,rect:[r[0],r[1],r[2],r[3]],labels});
+        }
+    }Ok(result)
+}
+fn contains(a:[u64;4],z:[u64;4])->bool{a[0]<=z[0]&&a[1]<=z[1]&&a[2]>=z[2]&&a[3]>=z[3]}
+fn disjoint(a:[u64;4],z:[u64;4])->bool{a[2]<=z[0]||z[2]<=a[0]||a[3]<=z[1]||z[3]<=a[1]}
+fn spatial(p:&str,a:[u64;4],z:[u64;4])->Option<bool>{
+    // Only interval-provable relations, never object centers, guessed
+    // depth, equality of overlapping labels or speculative causal relations.
+    match p{
+        "left-of"=>if a[2]<=z[0]{Some(true)}else if z[2]<=a[0]{Some(false)}else{None},
+        "right-of"=>if z[2]<=a[0]{Some(true)}else if a[2]<=z[0]{Some(false)}else{None},
+        "above"=>if a[3]<=z[1]{Some(true)}else if z[3]<=a[1]{Some(false)}else{None},
+        "below"=>if z[3]<=a[1]{Some(true)}else if a[3]<=z[1]{Some(false)}else{None},
+        "inside"=>if contains(z,a){Some(true)}else if disjoint(a,z){Some(false)}else{None},
+        "contains"=>if contains(a,z){Some(true)}else if disjoint(a,z){Some(false)}else{None},
+        "disjoint"=>if disjoint(a,z){Some(true)}else{None},
+        _=>None
+    }
+}
+#[derive(Clone,Debug)]
+struct Claim{path:String,left:String,predicate:String,right:String,source:Option<String>}
+fn claim(v:&Value,path:&str)->Option<Claim>{
+    let p=v.get("predicate").or_else(||v.get("relationship")).or_else(||v.get("relation"))?.as_str()?;
+    if !matches!(p,"left-of"|"right-of"|"above"|"below"|"inside"|"contains"|"disjoint"){return None}
+    let pair=if let Some(roles)=v["roles"].as_array().filter(|a|a.len()==2){(roles[0].as_str()?,roles[1].as_str()?)}else{
+        (v.get("subject").or_else(||v.get("from")).or_else(||v.get("source"))?.as_str()?,
+         v.get("object").or_else(||v.get("to")).or_else(||v.get("target"))?.as_str()?)};
+    if pair.0==pair.1{return None}
+    Some(Claim{path:path.into(),left:pair.0.into(),right:pair.1.into(),predicate:p.into(),
+        source:v.get("sourceRoot").and_then(Value::as_str).map(str::to_owned)})
+}
+fn scan(v:&Value,path:&str,out:&mut Vec<Claim>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(path.len()as u64+1,c)?;
+    if let Some(found)=claim(v,path){b.reserve((found.path.len()+found.left.len()+found.right.len()+found.predicate.len())as u64+128)?;out.push(found);}
+    match v{
+        Value::Object(m)=>for(k,v)in m{scan(v,&format!("{path}/{}",k.replace('~',"~0").replace('/',"~1")),out,b,c)?;},
+        Value::Array(a)=>for(i,v)in a.iter().enumerate(){scan(v,&format!("{path}/{i}"),out,b,c)?;},
+        _=>{}
+    }Ok(())
+}
+/// A label that appears in multiple incomparable locations is ambiguous.
+/// Parent/child repeats narrow to a measured descendant only while nested.
+fn locate<'a>(regions:&'a[Region],source:&str,label:&str)->Option<(&'a Region,bool)>{
+    let exact:Vec<_>=regions.iter().filter(|r|r.source==source&&r.id==label).collect();
+    if exact.len()==1{return Some((exact[0],true))}
+    if !exact.is_empty(){return None}
+    let matching:Vec<_>=regions.iter().filter(|r|r.source==source&&r.labels.contains(label)).collect();
+    let narrow=matching.iter().min_by_key(|r|(r.rect[2]-r.rect[0])as u128*(r.rect[3]-r.rect[1])as u128)?;
+    if matching.iter().all(|other|contains(other.rect,narrow.rect)){Some((narrow,false))}else{None}
+}
+fn assess(candidate:&Value,regions:&[Region],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
+    scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
+    let sources:BTreeSet<_>=regions.iter().map(|r|r.source.as_str()).collect();
+    let mut rows=Vec::new();
+    for claim in claims{
+        let mut observed=Vec::new();
+        for source in &sources{
+            if claim.source.as_deref().is_some_and(|pin|pin!=*source){continue}
+            b.charge((regions.len()as u64).saturating_mul(2)+1,c)?;
+            let(Some((a,hard_a)),Some((z,hard_z)))=(locate(regions,source,&claim.left),locate(regions,source,&claim.right))else{continue};
+            if a.id==z.id{continue}
+            if let Some(matches)=spatial(&claim.predicate,a.rect,z.rect){
+                b.reserve(1024)?;
+                observed.push(json!({"source":source,"leftRegion":a.id,"rightRegion":z.id,"leftRect":a.rect,"rightRect":z.rect,
+                    "leftEvidencePointer":a.path,"rightEvidencePointer":z.path,"relationMatches":matches,
+                    "association":if hard_a&&hard_z{"exact-region-reference"}else{"provisional-agreed-label"}}));
+            }
+        }
+        let consistent=observed.iter().any(|r|r["relationMatches"]==true);
+        let contradictory=observed.iter().any(|r|r["relationMatches"]==false);
+        let state=if consistent&&contradictory{"conflicting-sources"}else if contradictory{"contradicted"}else if consistent{"supported"}else{"unresolved"};
+        // An explicitly source-bound pair of exact region references is
+        // independently checkable. A guessed entity association is only a
+        // conditional inconsistency and cannot silently rewrite creative content.
+        let recoverable=claim.source.is_some()&&state=="contradicted"&&observed.iter().all(|r|r["association"]=="exact-region-reference");
+        rows.push(json!({"path":claim.path,"sourceRoot":claim.source,"left":claim.left,"predicate":claim.predicate,"right":claim.right,"state":state,
+            "exactSourceContradiction":recoverable,"observations":observed,"canonicalTruth":false}));
+    }
+    Ok(json!({"claims":rows,"supported":rows.iter().filter(|r|r["state"]=="supported").count(),
+        "contradicted":rows.iter().filter(|r|r["state"]=="contradicted").count(),
+        "recoverableContradicted":rows.iter().filter(|r|r["exactSourceContradiction"]==true).count(),
+        "conflicting":rows.iter().filter(|r|r["state"]=="conflicting-sources").count(),
+        "unresolved":rows.iter().filter(|r|r["state"]=="unresolved").count(),"independentlyAccepted":false}))
+}
+pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let locations=regions(context,b,c)?;
+    let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
+    // No original-region observations: keep legacy/ordinary unrelated
+    // routes and avoid materializing a decoded Knowledge tree unnecessarily.
+    if locations.is_empty()||decoded["values"].as_array().is_none(){
+        b.reserve(extent.checked_add(1024).ok_or("E_LIMIT: Creator grounding receipt")?)?;
+        let mut out=decoded.clone();out["bounded_search"]["sourceGrounding"]=json!({"claims":[],"supported":0,"contradicted":0,"recoverableContradicted":0,"conflicting":0,"unresolved":0,"applicable":false});return Ok(out)
+    }
+    b.reserve(extent.checked_mul(4).ok_or("E_LIMIT: Creator grounding workspace")?)?;
+    let values=decoded["values"].as_array().expect("checked Creator output values");
+    let mut out=decoded.clone();
+    let mut diagnoses=Vec::new();
+    for(i,row)in values.iter().enumerate(){
+        let Ok(candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
+        let report=assess(&candidate,&locations,b,c)?;
+        out["values"][i]["sourceGrounding"]=report.clone();
+        diagnoses.push(report);
+    }
+    let one=if decoded["complete"]==true&&diagnoses.len()==1&&values.len()==1{diagnoses.remove(0)}
+        else{json!({"claims":[],"supported":0,"contradicted":0,"recoverableContradicted":0,"conflicting":0,"unresolved":0,"ambiguous":true})};
+    out["bounded_search"]["sourceGrounding"]=one;
+    Ok(out)
+}
+/// Select a corrective decode only when a previously contradicted exact claim
+/// is actually supported, all prior supported claims survive with the same
+/// predicates, and no new contradictions are introduced. Dropping claims or
+/// merely producing valid/shorter material cannot count as improvement.
+pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let a=&original["bounded_search"]["sourceGrounding"];let z=&revised["bounded_search"]["sourceGrounding"];
+    let(Some(first),Some(second))=(a["claims"].as_array(),z["claims"].as_array())else{return Ok(original.clone())};
+    if revised["complete"]!=true||revised["values"].as_array().is_none_or(|v|v.len()!=1){return Ok(original.clone())}
+    let mut index=BTreeMap::new();
+    for r in second{b.charge(1,c)?;let key=(r["path"].as_str(),r["sourceRoot"].as_str(),r["left"].as_str(),r["right"].as_str());if index.insert(key,r).is_some(){return Ok(original.clone())}}
+    let mut repaired=0;
+    for prior in first{
+        b.charge(1,c)?;
+        let key=(prior["path"].as_str(),prior["sourceRoot"].as_str(),prior["left"].as_str(),prior["right"].as_str());
+        let Some(next)=index.get(&key)else{return Ok(original.clone())};
+        if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
+        if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
+            next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|r["association"]=="exact-region-reference")){repaired+=1}
+        if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
+    }
+    let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);
+    if repaired==0||second_bad>=first_bad||z["conflicting"].as_u64().unwrap_or(u64::MAX)>a["conflicting"].as_u64().unwrap_or(0){
+        return Ok(original.clone())
+    }
+    let mut result=revised.clone();
+    result["values"][0]["composition"]=json!({"state":"source-grounding-recovery","unresolvedAttempt":a,
+        "repairedClaims":repaired,"priorComposition":original["values"][0]["composition"],"independentlyAccepted":false,"canonicalWrite":false});
+    Ok(result)
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    fn context(ambiguous:bool)->Value{
+        let root="original-pin";
+        let region=|id:&str,rect:[u64;4],name:&str|json!({
+            "complete":true,"scope":{"regionId":id,"encodedRasterRect":rect,"sourceWidth":100,"sourceHeight":80},
+            "alternatives":[{"value":{"object":name},"searchComplete":true,"independentlyAccepted":false}]
+        });
+        let mut windows=vec![region("r/0",[0,0,40,40],"figure"),region("r/1",[60,0,100,40],"table")];
+        if ambiguous{windows.push(region("r/2",[0,40,40,80],"figure"));}
+        json!({"task":{"evidence":[{"root":root,"native":{"observations":[{"width":100,"height":80}],
+            "learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"image",
+            "independentlyAccepted":false,"windows":windows}}}]}})
+    }
+    fn decoded(relation:Value)->Result<Value>{
+        let candidate=json!({"assertions":[],"content":{},"data":{"theme":{"shared":relation}},
+            "derivative":"K03","discovery":{},"exports":{},"mechanisms":[],"objects":[],"operations":{},"relations":[],"uncertainty":[]});
+        Ok(json!({"complete":true,"values":[{"value":creator_tree::type_proposal(&candidate)?}]}))
+    }
+    fn budget()->Budget{Budget::new(64*1024*1024,10_000_000)}
+    #[test] fn exact_source_contradiction_can_be_corrected_without_answer_key()->Result<()>{
+        let c=AtomicBool::new(false);let scene=context(false);
+        let wrong=ground(&decoded(json!({"sourceRoot":"original-pin","relationship":"right-of","roles":["r/0","r/1"]}))?,&scene,&mut budget(),&c)?;
+        let fixed=ground(&decoded(json!({"sourceRoot":"original-pin","relationship":"left-of","roles":["r/0","r/1"]}))?,&scene,&mut budget(),&c)?;
+        assert_eq!(wrong["bounded_search"]["sourceGrounding"]["recoverableContradicted"],1);
+        assert_eq!(fixed["bounded_search"]["sourceGrounding"]["supported"],1);
+        let chosen=choose(&wrong,&fixed,&mut budget(),&c)?;
+        assert_eq!(chosen["values"][0]["composition"]["repairedClaims"],1);
+        assert_eq!(chosen["values"][0]["composition"]["canonicalWrite"],false);
+        let dropped=ground(&decoded(json!({}))?,&scene,&mut budget(),&c)?;
+        assert_eq!(choose(&wrong,&dropped,&mut budget(),&c)?,wrong);
+        Ok(())
+    }
+    #[test] fn learned_label_relationship_is_conditional_not_canonical_or_recoverable()->Result<()>{
+        let c=AtomicBool::new(false);
+        let d=decoded(json!({"relationship":"right-of","roles":["figure","table"]}))?;
+        let got=ground(&d,&context(false),&mut budget(),&c)?;
+        assert_eq!(got["bounded_search"]["sourceGrounding"]["contradicted"],1);
+        assert_eq!(got["bounded_search"]["sourceGrounding"]["recoverableContradicted"],0);
+        assert_eq!(got["bounded_search"]["sourceGrounding"]["claims"][0]["observations"][0]["association"],"provisional-agreed-label");
+        let ambiguous=ground(&d,&context(true),&mut budget(),&c)?;
+        assert_eq!(ambiguous["bounded_search"]["sourceGrounding"]["unresolved"],1);
+        Ok(())
+    }
+    #[test] fn mismatched_original_extent_cannot_support_a_relation()->Result<()>{
+        let c=AtomicBool::new(false);let mut scene=context(false);
+        scene["task"]["evidence"][0]["native"]["observations"][0]["width"]=json!(99);
+        let got=ground(&decoded(json!({"sourceRoot":"original-pin","relationship":"left-of","roles":["r/0","r/1"]}))?,&scene,&mut budget(),&c)?;
+        assert_eq!(got["bounded_search"]["sourceGrounding"]["supported"],0);
+        assert_eq!(got["bounded_search"]["sourceGrounding"]["applicable"],false);
+        Ok(())
+    }
+}

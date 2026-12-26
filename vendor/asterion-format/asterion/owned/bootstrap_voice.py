@@ -7,6 +7,7 @@ inventory and schedule. The Android writer never needs Python at runtime.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from fractions import Fraction
 from hashlib import sha256
 import json
@@ -31,10 +32,16 @@ def _require(ok, message):
         raise OwnedFault('invalid_voice_bootstrap', message)
 
 
-def _shapes(spec):
+def _shapes(spec, specialists=None):
     """VoiceModel uses phone and acoustic context, not E05's graph adapter."""
     roots = (*_SEQUENCES.values(), 'transcription', 'linguistic')
     table = media_shapes(spec, roots=roots, stem='waveform.', dimensions=1)
+    # Distinct lexical/acoustic-expression specialists can grow separately
+    # without changing the continuous waveform or shared context interfaces.
+    for root,member in (specialists or {}).items():
+        selected=media_shapes(member,roots=(root,),stem='waveform.',dimensions=1)
+        table={k:v for k,v in table.items() if not k.startswith(root+'.')}
+        table.update({k:v for k,v in selected.items() if k.startswith(root+'.')})
     table = {k: v for k, v in table.items() if not k.startswith('construction.')}
     del table['linguistic.logits.weight']  # performance projects hidden states
 
@@ -50,7 +57,7 @@ def _shapes(spec):
     affine('transcription_context', spec.context_width, incoming)
     for name, count in [('duration', 1), ('pitch', 2), ('note_pitch_delta', 1), ('effort', 1),
                         ('register', spec.region_classes), ('acoustic', spec.context_width)]:
-        affine(name, count, spec.width)
+        affine(name, count, (specialists or {}).get('linguistic',spec).width)
     for name, count in [('performance', 3), ('timeline', 2), ('expression', spec.region_classes + 1),
                         ('identity', spec.context_width)]:
         affine(name + '_controls', spec.context_width, count)
@@ -80,7 +87,7 @@ def _validate_profile(spec, profile, limits=None):
              'Voice clocks or observations exceed signed topology grants')
 
 
-def _curriculum(spec, profile, manifest):
+def _curriculum(spec, profile, manifest, specialists=None):
     """Compose the same acoustic, speech, performance and waveform producers
     used in executable_providers. No imported model or external AI service.
     """
@@ -98,7 +105,10 @@ def _curriculum(spec, profile, manifest):
         return Join(manifest['parameters'], {k: shapes[k] for k in names})
 
     def apply(b, entry, root='', output_extent=None, **inputs):
-        selected = portable.lower(manifest, entry, {k: list(b.shapes[v]) for k, v in inputs.items()},
+        role='linguistic' if entry=='voice.performance' else root if entry=='sequence' else None
+        actual=(specialists or {}).get(role,spec)
+        member={**manifest,'architecture':actual.record()}
+        selected = portable.lower(member, entry, {k: list(b.shapes[v]) for k, v in inputs.items()},
                                   root=root, output_extent=output_extent)
         return b.apply(selected, **inputs)
 
@@ -142,7 +152,7 @@ def _curriculum(spec, profile, manifest):
     b.inputs['phones']['conversion'] = dict(to='f32', rounding='exact',
         purpose='lossless-integer-index', **{'from': ['int32']})
     native = brief(b)
-    hidden = portable.sequence_hidden(b, 'phones', native['native'], spec, 'linguistic',
+    hidden = portable.sequence_hidden(b, 'phones', native['native'], (specialists or {}).get('linguistic',spec), 'linguistic',
                                       causal=False, native_mask=native['native_mask'])
     pitch = b.linear(hidden, 'pitch')
 
@@ -185,17 +195,45 @@ def _curriculum(spec, profile, manifest):
     return programs, components, stages
 
 
-def voice_template(spec, resource_profile, *, limits=None):
+def voice_template(spec, resource_profile, *, limits=None, specialist_dimensions=None, capacity_edition=None):
     """No original bytes, annotations, approval binding, schedule, or weights."""
     limits = resource_profile.get('graph_limits', _LIMITS) if limits is None else limits
     _require(resource_profile.get('graph_limits', _LIMITS) == limits, 'The signed resource topology must retain its graph limits')
     _validate_profile(spec, resource_profile, limits)
-    manifest = dict(architecture=spec.record(), parameters=_shapes(spec))
-    programs, components, stages = _curriculum(spec, resource_profile, manifest)
+    specialists={}
+    for root,dimensions in (specialist_dimensions or {}).items():
+        _require(root in (*_SEQUENCES.values(),'transcription','linguistic') and isinstance(dimensions,dict) and set(dimensions)=={'width','depth','heads'},
+                 'Only independently acquired Voice sequence roots can change internal topology')
+        selected=replace(spec,**dimensions)
+        _validate_profile(selected,resource_profile,limits)
+        specialists[root]=selected
+    manifest = dict(architecture=spec.record(), parameters=_shapes(spec,specialists))
+    programs, components, stages = _curriculum(spec, resource_profile, manifest, specialists)
     params = parameters(manifest['parameters'])
     source = dict(author='asterion-developed', purpose='initial-owned-acquisition',
                   ownedArchitecture=spec.record(), acquisitionComponents=components,
                   voiceProfile=deepcopy(resource_profile), parameterNames={k: k.removeprefix('parameter/') for k in params})
+    if specialists:
+        source["voiceSpecialistTopology"]={root:{"width":member.width,"depth":member.depth,"heads":member.heads,
+            "sharedContextWidth":spec.context_width,"parameterRoot":root} for root,member in specialists.items()}
+        # Capacity counts are exact declarations, not resident memory or
+        # achieved quality. Stage graphs own independently addressable
+        # parameters; read/gradient/optimizer scheduling is native policy.
+        def elements(table):return sum(math.prod(row["shape"]) for row in table.values())
+        total=elements(params)
+        source["specialistCapacityLedger"]={"schema":"asterion.specialist-capacity-ledger/1","totalElements":total,
+            "fullFp32MasterBytes":4*total,"fullNativeCheckpointF32MasterF64MomentsBytes":20*total,
+            "additionalFullRollbackCopyBytes":20*total,"residentClaim":False,
+            "activationAndWorkspaceExcluded":True,"freshIndependentEdition":True,
+            "stages":{name:{"parameterElements":elements(graph["parameters"]),"fp32ParameterBytes":4*elements(graph["parameters"]),
+                "nativeCheckpointF32MasterF64MomentsBytes":20*elements(graph["parameters"]),
+                "additionalStageRollbackCopyBytes":20*elements(graph["parameters"]),
+                "largestParameterBytes":max(4*math.prod(p["shape"]) for p in graph["parameters"].values())}
+              for name,graph in programs.items()}}
+
+    if capacity_edition is not None:
+        _require(isinstance(capacity_edition,str) and re.fullmatch('[A-Za-z0-9._-]{1,128}',capacity_edition),'Exact Voice capacity edition')
+        source["voiceCapacityEdition"]=capacity_edition
     topology = GraphArchitecture('E06', programs, params, {k: boundary('E06', k, g) for k, g in programs.items()},
                                  source, limits)
     return dict(architecture=topology.record(), stages=stages)

@@ -40,12 +40,21 @@ def architecture_program(template,name):
             state=const("unaccepted-owned-architecture"),canonicalWrite=const(False),acquisitionPerformed=const(False),
             requiredVerification=const(["actual-optimize","reopen-closure","independent-sound-quality-evaluation"])))}
 
-def build():
-    spec=Architecture("E05",width=64,depth=4,heads=4,codec_widths=(16,32,64,96,128),input_channels=2,latent_channels=8,context_width=64,vocabulary=264,window=32,memory_slots=32,sample_rate=48000)
+def build(studio=True):
+    # Fresh sources use directly authored higher-capacity specialists. The
+    # historical exact seed is reproducible only on explicit request; no
+    # retained approved study is silently assigned a new graph.
+    if studio:
+        spec=Architecture("E05",width=384,depth=12,heads=8,codec_widths=(64,96,128,192,256),input_channels=2,latent_channels=32,context_width=128,vocabulary=264,window=64,memory_slots=64,sample_rate=48000)
+        specialists={"structure":{"width":512,"depth":16,"heads":8},"long_form":{"width":768,"depth":20,"heads":12}}
+        limits={"maximum_nodes":50000,"maximum_parameters":50000,"maximum_tensor_elements":64<<20,"maximum_total_elements":1024<<20}
+    else:
+        spec=Architecture("E05",width=64,depth=4,heads=4,codec_widths=(16,32,64,96,128),input_channels=2,latent_channels=8,context_width=64,vocabulary=264,window=32,memory_slots=32,sample_rate=48000)
+        specialists=None
+        limits={"maximum_nodes":20000,"maximum_parameters":12000,"maximum_tensor_elements":32<<20,"maximum_total_elements":256<<20}
     profile={"id":"sound-corpus-stereo-48k","extent":[16384],"context_capacity":256,"token_capacity":384,
         "construction":{"nodes":32,"label_tokens":128},"long_form":{"formTokenCapacity":512,"prefixSamples":4096},"steps":24,"maximum_steps":64}
-    limits={"maximum_nodes":20000,"maximum_parameters":12000,"maximum_tensor_elements":32<<20,"maximum_total_elements":256<<20}
-    template=sound_template(spec,profile,architecture_limits=limits,maximum_sample_bytes=32<<20)
+    template=sound_template(spec,profile,architecture_limits=limits,maximum_sample_bytes=32<<20,specialist_dimensions=specialists)
     template["architecture"]["source"].update(purpose="owned-sound-corpus-acquisition",ownedAssets={"tokenizer":{"merges":[]}})
     for stage in template["stages"]:
         for objective in stage["objectives"]:
@@ -83,7 +92,19 @@ def build():
         "soundProfile":profile,"soundSourcePolicy":{"maximumOriginalBytes":original["maximum_source_bytes"],"scope":"actual-original-audio-packet-clock-and-samples"},"programs":programs,"profileContract":profile_contract,
         "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()]}
 if __name__=="__main__":
-    out=Path(__file__).resolve().parents[1]/"native/src/sound_training_seed.json.gz"
-    data=json.dumps(build(),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
-    out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--legacy",action="store_true",help="Reproduce the older small, already-issued source exactly.")
+    parser.add_argument("--output",type=Path)
+    args=parser.parse_args()
+    if args.legacy and args.output is None:parser.error("--legacy requires an explicit --output path; do not overwrite the studio seed")
+    out=args.output or Path(__file__).resolve().parents[1]/"native/src/sound_training_seed.json.gz"
+    if args.legacy:
+        # Exact historical bytes matter more than rebuilding under newer
+        # shared construction helpers, which may have changed since issue.
+        archived=Path(__file__).resolve().parents[1]/"native/src/sound_training_seed_library_v1.json.gz"
+        raw=archived.read_bytes();data=gzip.decompress(raw);out.write_bytes(raw)
+    else:
+        data=json.dumps(build(),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+        out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
     print("Source-only E05 curriculum",len(data),"bytes; compressed",out.stat().st_size)

@@ -17,20 +17,35 @@ internal object NexusCreatorIntake {
     /** Legacy exact graph stays available to resume old signed journals.
      * New complete local acquisition may use the higher-capacity topology
      * only when there is no incompatible retained learned predecessor. */
-    enum class Graph(val id:String,val asset:String,val sha:String,val bytes:Int,val side:Int=8,val audioSamples:Int=256){
-        LEGACY("nexus.creator.raw.v1",ASSET,TEMPLATE,GRAPH_BYTES),
+    enum class Graph(val id:String,val asset:String,val sha:String,val bytes:Int,val side:Int=8,val audioSamples:Int=256,
+                     val bankParameters:Long,val largestStageParameters:Long){
+        LEGACY("nexus.creator.raw.v1",ASSET,TEMPLATE,GRAPH_BYTES,bankParameters=18819,largestStageParameters=13648),
         // Preserve the exact earlier topology for signed journal recovery.
         // Its wider hidden state was incorrectly tied to the four labels.
         HISTORICAL_WIDE("nexus.creator.native-32.v2","asterion/creator-graphs-v2.json",
-            "40f3bd1404daa20df8d9bb7d042db74860ae99b23c88449152cc6455a417b34e",352438),
+            "40f3bd1404daa20df8d9bb7d042db74860ae99b23c88449152cc6455a417b34e",352438,bankParameters=379299,largestStageParameters=265408),
         SEMANTIC("nexus.creator.native-32.v3","asterion/creator-graphs-v3.json",
-            "72abb632fe6ae0ae2956ab834234b562faf12c46aa8ff05c253735285771989c",352464),
+            "72abb632fe6ae0ae2956ab834234b562faf12c46aa8ff05c253735285771989c",352464,bankParameters=378375,largestStageParameters=265408),
         DETAIL("nexus.creator.native-detail.v4","asterion/creator-graphs-v4.json",
-            "b9666fad68a34d793017d934b3810b4a8a019bf01dddd03abfb8644d40258624",399980,64,2048);
+            "b9666fad68a34d793017d934b3810b4a8a019bf01dddd03abfb8644d40258624",399980,64,2048,1346415,901696),
+        LARGE_SEMANTIC("nexus.creator.native-semantic.v5","asterion/creator-graphs-v5.json",
+            "5359adef7ddc179b9f1bf33575beac212cd8e9510936e434e47884d27d5530f7",800489,64,2048,107222591,56759808),
+        LARGE_CONSTRUCTION("nexus.creator.native-construction.v6","asterion/creator-graphs-v6.json",
+            "a6be8c914fd3ae895eb42258900892aaf27e1ac6266bf436872db7473bacb069",1380896,64,2048,477485919,251224832),
+        FRONTIER("nexus.creator.native-frontier.v7","asterion/creator-graphs-v7.json",
+            "614086e3b17c167240a0bbce5be19bf5dfb7ceb24fcd68cd094a14b665099988",1771124,64,2048,1128766303,596985856);
+        val detailObservation get()=this>=DETAIL
+        val semanticCapacity get()=this>=SEMANTIC
+        // Exact parameter bank distinct from the largest actual acquired
+        // component graph. Two full saves are a conservative provisioning
+        // estimate before reuse; live native admission remains independent.
+        val storageEstimate get()=Math.multiplyExact(bankParameters,40L)+2L*bytes
+        val activeWorkingFloor get()=Math.multiplyExact(largestStageParameters,8L)
         companion object{
             fun profile(id:String)=entries.singleOrNull{it.id==id}
                 ?:error("Unknown acquired Creator graph profile: $id")
             fun frozen(value:JSONObject)=value.optString("graphProfile").takeIf{it.isNotBlank()}?.let(::profile)?:LEGACY
+            fun fresh(storage:Long,working:Long)=entries.lastOrNull{it.detailObservation&&it.storageEstimate<=storage&&it.activeWorkingFloor<=working}?:DETAIL
         }
     }
     private const val CONTEXT = 96

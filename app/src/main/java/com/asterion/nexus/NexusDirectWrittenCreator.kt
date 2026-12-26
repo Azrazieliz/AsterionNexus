@@ -207,6 +207,14 @@ internal object NexusDirectWrittenCreator {
                     .put("orderedRoles","orders entries name axis, before and after role; causal/spatial orders are authored")
                     .put("requiredRelations","only explicitly required authored relation IDs")
                     .put("acquireOnlyFromSource",true))
+                if(profile=="K03")goals.put("optionalArtworkObservation",JSONObject()
+                    .put("schema","asterion.theme-raster-observation/1")
+                    .put("location","actual solved native scene artworkObservation")
+                    .put("regions","exact IDs/normalized image-plane bounds from actual construction; optionally actual visible swatch and authored tolerance, or explicit image-plane scope for lighting/focus")
+                    .put("relations","exact authored region endpoint IDs; left, above, larger, touch, inside-bounds, focus and light-ratio are independently observable in supported raster evidence")
+                    .put("lightRatio","actual intended raster luminance ratio interval; do not confuse with physical scene illuminance")
+                    .put("swatchInvariant","true only if the authored color is itself part of the Theme meaning across styles")
+                    .put("deriveFromActualConstructionOnly",true))
                 themePlan?.let{goals.put("themeCreation",p.copy(it))}
                 val objective=JSONObject().put("namespace",namespace).put("identity",source.name).put("profile_contract",contract(profile))
                     .put("export_policy",JSONObject().put("scope","private").put("publication",false))
@@ -226,6 +234,9 @@ internal object NexusDirectWrittenCreator {
                     }
                 }
                 val result=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){reader->
+                    NexusDirectCreatorPerception.open(c,pin,signal,reader)?.let{perception->
+                        native.put("learnedInterpretation",perception.text(source.sha,source.text))
+                    }
                     val raw=reader.request(JSONObject().put("method","nativeInvoke").put("operation","construct/file/$profile/main")
                         .put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())
                     if(themePlan!=null){

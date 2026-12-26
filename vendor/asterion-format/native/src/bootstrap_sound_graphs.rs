@@ -483,8 +483,15 @@ mod corpus_tests {
         let heads=recover(&architecture,&mut b)?;
         assert_eq!(heads.len(),9);
         assert_eq!(heads["source-audio-context"]["inputs"]["media"]["shape"],json!([1,2,16384]));
-        assert_eq!(heads["flow"]["inputs"]["state"]["shape"],json!([1,8,512]));
-        assert_eq!(heads["flow-continuation"]["inputs"]["source"]["shape"],json!([1,8,512]));
+        assert_eq!(heads["flow"]["inputs"]["state"]["shape"],json!([1,32,512]));
+        assert_eq!(heads["flow-continuation"]["inputs"]["source"]["shape"],json!([1,32,512]));
+        assert_eq!(heads["structure"]["parameters"]["parameter/structure.tokens.weight"]["shape"],json!([264,512]));
+        assert_eq!(heads["long-form"]["parameters"]["parameter/long_form.tokens.weight"]["shape"],json!([264,768]));
+        let total=architecture["parameters"].as_object().unwrap().values().map(|p|{
+            p["shape"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).product::<u64>()
+        }).sum::<u64>();
+        assert!(total>=250_000_000);
+
         let enrolled=&seed["programs"].as_array().unwrap().iter().find(|r|r["kernel"]=="tensor.acquire").unwrap()["program"];
         let mut stages=program["body"]["body"]["fields"]["architectureProposal"]["fields"]["acquisition"]["fields"]["stages"]["value"]["value"].clone();
         for stage in stages.as_array_mut().ok_or("E_TEST: exact signed Sound stages")?{stage["corpus"]=json!("sound");}

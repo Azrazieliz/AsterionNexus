@@ -57,15 +57,29 @@ internal object NexusWritingLibrarySamples {
         val raw=ByteArray(16){i->binding.substring(i*2,i*2+2).toInt(16).toByte()};raw[6]=((raw[6].toInt() and 15) or 64).toByte();raw[8]=((raw[8].toInt() and 63) or 128).toByte()
         return ByteBuffer.wrap(raw).run{UUID(long,long).toString()}
     }
-    fun request(asset:ByteArray,job:String,binding:String,sha:String,projection:String,windows:List<Window>,maximum:Long,parent:JSONObject?):JSONObject{
-        require(p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(asset))==ASSET_SHA&&windows.isNotEmpty()&&windows.size<=STEPS)
+    private fun template(asset:ByteArray,graph:NexusWritingGraphProfiles):JSONObject{
+        require(asset.size==graph.libraryBytes&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(asset))==graph.librarySha)
+        return JSONObject(String(asset,Charsets.UTF_8))
+    }
+    private fun plan(template:JSONObject,seed:Long)=JSONObject().put("steps",STEPS).put("checkpoint_every",CHECKPOINT).put("seed",seed)
+        .put("learning_rate",.001).put("weight_decay",.01).put("gradient_clip",1).put("maximum_sample_bytes",1 shl 20)
+        .put("device","cpu").put("stages",template.getJSONArray("stages"))
+    /** Same exact canonical identity used by the retained native Writer
+     * parent, excluding only the already normalized seed/device. */
+    fun topology(asset:ByteArray,graph:NexusWritingGraphProfiles):String{
+        val template=template(asset,graph);val arch=template.getJSONObject("architecture")
+        return p.digest(JSONObject().put("parameters",arch.getJSONObject("parameters")).put("programs",arch.getJSONObject("programs"))
+            .put("boundaries",arch.getJSONObject("boundaries")).put("acquisition",plan(template,0).apply{remove("seed")}))
+    }
+    fun request(asset:ByteArray,job:String,binding:String,sha:String,projection:String,windows:List<Window>,maximum:Long,parent:JSONObject?,
+                graph:NexusWritingGraphProfiles=NexusWritingGraphProfiles.LEGACY):JSONObject{
+        require(asset.size==graph.libraryBytes&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(asset))==graph.librarySha&&windows.isNotEmpty()&&windows.size<=STEPS)
         require(windows.zipWithNext().all{(a,b)->a.next==b.offset}&&p.sha.matches(sha)&&p.sha.matches(projection))
-        val template=JSONObject(String(asset,Charsets.UTF_8));val arch=template.getJSONObject("architecture")
+        val template=template(asset,graph);val arch=template.getJSONObject("architecture")
         val source=arch.getJSONObject("source").put("approvalBinding",binding).put("literalWindows",JSONArray(windows.map{it.evidence(sha,projection)}))
         parent?.let{source.put("componentWritingParent",it)}
         val samples=JSONArray(windows.map{w->JSONObject().put("stage","stage-0").put("evidence",JSONArray().put(sha)).put("fields",w.fields())})
-        val plan=JSONObject().put("steps",STEPS).put("checkpoint_every",CHECKPOINT).put("seed",binding.take(12).toLong(16))
-            .put("learning_rate",.001).put("weight_decay",.01).put("gradient_clip",1).put("maximum_sample_bytes",1 shl 20).put("device","cpu").put("stages",template.getJSONArray("stages"))
+        val plan=plan(template,binding.take(12).toLong(16))
         return JSONObject().put("schema","asterion.initial-native-acquisition/1").put("job",job).put("profile","E07")
             .put("authority",JSONObject().put("partition","construction").put("learningAllowed",true).put("sealedTruth",false).put("originals",JSONArray().put(sha)).put("maximumStorageBytes",maximum))
             .put("proposal",JSONObject().put("architecture",arch).put("acquisition",plan)).put("samples",samples)

@@ -2,6 +2,7 @@
 //! host supplies exact source windows, never parameters or graph programs.
 use super::*;
 #[path="native_scene_review.rs"] mod scene_review;
+#[path="theme_raster_guidance.rs"] mod theme_raster;
 #[path="native_canvas_analytic.rs"] mod analytic;
 use sha2::{Digest as _,Sha256};
 
@@ -229,14 +230,14 @@ fn reconcile_artwork_subjects(q:&Value,w:usize,h:usize,b:&mut Budget<'_>)->Resul
         let source=json!({"shape":[1,4,v,u],"values":values});
         let mut proposed=json!({"shape":[1,4,v,u],"values":straight});
         let model=json!({"model":row["appearance"],"strength":1});
-        let constrained=crate::knowledge_appearance::constrain(&source,&mut proposed,&model,b);
-        match constrained{
-            Ok(())=>{},
+        let constrained=crate::knowledge_appearance::constrain_context(&source,&mut proposed,&model,&q["knowledge"],&q["artworkConstruction"],b);
+        let cooperation=match constrained{
+            Ok(receipt)=>receipt,
             Err(e) if e.to_string().starts_with("E_INCONCLUSIVE:")=>{
                 receipts.push(json!({"identity":id,"state":"no-reciprocal-appearance-support","bounds":box_}));continue;
             },
             Err(e)=>return Err(e),
-        }
+        };
         let p=proposed["values"].as_array().filter(|v|v.len()==area*4).ok_or("E_SHAPE: Artwork regional appearance output")?;
         let mut changed=0u64;
         for yy in 0..v{b.check()?;for xx in 0..u{
@@ -254,7 +255,7 @@ fn reconcile_artwork_subjects(q:&Value,w:usize,h:usize,b:&mut Budget<'_>)->Resul
             }
             if actual{changed+=1;}
         }}
-        receipts.push(json!({"identity":id,"state":"observed-regional-appearance-proposal","bounds":box_,"changedPixels":changed}));
+        receipts.push(json!({"identity":id,"state":"observed-regional-appearance-proposal","bounds":box_,"changedPixels":changed,"styleCooperation":cooperation}));
     }
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: Artwork regional response")?,0)?;
     let hex=b"0123456789abcdef";let mut encoded=String::with_capacity(n*8);
@@ -601,7 +602,17 @@ impl NativeSession{
             if t.checked_add(native_nodes).is_none_or(|v|v>slots){return Err("E_SHAPE: acquired visual context and construction slots".into())}
             let per_page=(slots*dim+slots)as u64*40+8192;
             let page_limit=b.limits.memory_bytes/4;
-            crate::native_session::initial_acquisition::visual_field_pages(construction,&profile,&encoder["tokenizer"]["merges"],b,|fields,b|{
+            // The Theme projection's exact retained JSON wire authenticates
+            // the structured observation at review time. It is not a second
+            // artistic instruction or another set of native context tokens.
+            let mut _theme_context_reservation=None;
+            let semantic_construction=if construction.get("themeRasterWire").is_some(){
+                let extent=crate::native_program::value_bytes(construction,b.limits.memory_bytes,0)?;
+                _theme_context_reservation=Some(self.reserve_external(extent)?);
+                Some(Value::Object(construction.as_object().ok_or("E_SCOPE: actual Artwork construction")?.iter()
+                    .filter(|(key,_)|key.as_str()!="themeRasterWire").map(|(key,value)|(key.clone(),value.clone())).collect()))
+            }else{None};
+            crate::native_session::initial_acquisition::visual_field_pages(semantic_construction.as_ref().unwrap_or(construction),&profile,&encoder["tokenizer"]["merges"],b,|fields,b|{
                 let size=per_page.checked_mul(construction_pages.len()as u64+1).ok_or("E_LIMIT: artwork context pages")?;
                 if size>page_limit{return Err("E_RESOURCE_EXHAUSTED: complete artwork context storage".into())}
                 let encoded=call("native-construction",fields,b)?;
@@ -746,6 +757,10 @@ impl NativeSession{
                 }
             }
         }
+        // The signed Theme's actual projected focus relationships guide
+        // the same local refinement field as observed composition. They
+        // remain global image-plane coordinates across tile boundaries.
+        focus.extend(theme_raster::focus(&q["artworkConstruction"],&q["knowledge"],b)?);
         b.charge(n as u64*focus.len()as u64*36,0)?;
         let mut out=String::with_capacity(n*8);let mut innovation=0.;
         let hex=b"0123456789abcdef";

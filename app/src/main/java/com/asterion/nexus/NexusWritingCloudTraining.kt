@@ -64,18 +64,24 @@ internal object NexusWritingCloudTraining {
                     .put("inventory",inventory).put("snapshot",snapshot).put("partition",batch.plan).put("original",row).put("projection",projection.sha).put("from",from).put("next",next)
                 val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
                 val prefs=c.getSharedPreferences("nexus-writing-exact-batches",Context.MODE_PRIVATE)
-                val maximum=prefs.getLong(id,0).takeIf{it>0}?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{NexusCreatorSpans.range(it);check(prefs.edit().putLong(id,it).commit())}
+                val existingMaximum=prefs.getLong(id,0).takeIf{it>0}
+                val maximum=existingMaximum?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{NexusCreatorSpans.range(it)}
+                val parent=NexusArtworkPartitions.writingHead(c,account)
+                val graph=prefs.getString(id+"-graph",null)?.let(NexusWritingGraphProfiles::profile)
+                    ?:if(existingMaximum!=null)NexusWritingGraphProfiles.LEGACY
+                    else parent?.let{NexusWritingGraphRouting.libraryParent(c,it,signal)}?:NexusWritingGraphRouting.full(c,maximum,signal)
+                if(existingMaximum==null)check(prefs.edit().putLong(id,maximum).putString(id+"-graph",graph.id).commit())
                 fun enrollment(q:JSONObject){NexusLibraryLearningExecution.checkEnrollment(q,id,"E07",binding,maximum,listOf(sha));NexusCreatorTraining.writingTopology(q)}
                 NexusCreatorDrafts(c,id).exclusive draft@{
                     val stored=NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)
-                    fun retain(){boundary();NexusArtworkPartitions.writingComplete(c,account,sha,projection.sha,from,next,complete,NexusCreatorTraining.writingTerminal(c,id,signal));if(complete)NexusWritingOriginal.release(c,sha);prefs.edit().remove(id).commit()}
+                    fun retain(){boundary();NexusArtworkPartitions.writingComplete(c,account,sha,projection.sha,from,next,complete,NexusCreatorTraining.writingTerminal(c,id,signal));if(complete)NexusWritingOriginal.release(c,sha);prefs.edit().remove(id).remove(id+"-graph").commit()}
                     if(stored?.progress?.getBoolean("complete")==true){retain();return@draft NexusWritingTraining.Status("Recovered exact native Writing checkpoint; continuing…",true,progressed=true)}
                     NexusLessonCustody.enroll(c,signal){
                         boundary();NexusNativeHost.initialize(c)
                         fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum)
                         if(stored==null){
-                            val graph=c.assets.open(NexusWritingLibrarySamples.ASSET).use{it.readBytes()}
-                            val request=NexusWritingLibrarySamples.request(graph,id,binding,sha,projection.sha,windows,maximum,NexusArtworkPartitions.writingHead(c,account))
+                            val asset=NexusWritingGraphRouting.libraryAsset(c,graph)
+                            val request=NexusWritingLibrarySamples.request(asset,id,binding,sha,projection.sha,windows,maximum,parent,graph)
                             NexusCreatorTraining.advanceLibraryComponent(c,request,signal,::boundary,::reserve){}
                         }else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,signal,::boundary,::reserve,::enrollment){}
                         val after=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)?.progress)

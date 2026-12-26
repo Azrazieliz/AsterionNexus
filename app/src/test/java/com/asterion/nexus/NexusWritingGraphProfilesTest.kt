@@ -1,0 +1,25 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusWritingGraphProfilesTest{
+    @Test fun directCapacitySelectionDoesNotRequireIntermediateTraining(){
+        val big=NexusWritingGraphProfiles.FRONTIER
+        assertEquals(big,NexusWritingGraphProfiles.fresh(big.storageEstimate,big.activeWorkingFloor))
+        assertEquals(NexusWritingGraphProfiles.LITERARY,NexusWritingGraphProfiles.fresh(big.storageEstimate,
+            NexusWritingGraphProfiles.LITERARY.activeWorkingFloor))
+        assertTrue(big.bankParameters>1_900_000_000L)
+        assertTrue(big.largestStageParameters<big.bankParameters)
+        assertTrue(big.libraryParameters<big.largestStageParameters)
+    }
+    @Test fun retainedGraphRestorationDoesNotSilentlyChooseDifferentDimensions(){
+        val old=NexusWritingGraphProfiles.frozen(JSONObject())
+        assertEquals(NexusWritingGraphProfiles.LEGACY,old)
+        val large=NexusWritingGraphProfiles.frozen(JSONObject().put("graphProfile",NexusWritingGraphProfiles.LITERARY.id))
+        assertEquals(NexusWritingGraphProfiles.LITERARY,large)
+        assertEquals(large,NexusWritingGraphProfiles.architecture(JSONObject().put("ownedArchitecture",JSONObject()
+            .put("width",large.width).put("depth",large.depth).put("context_width",large.context))))
+    }
+}

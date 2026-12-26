@@ -94,18 +94,26 @@ fn register(a:&[Point],z:&[Point],b:&mut Budget<'_>)->Result<Vec<(usize,usize)>>
             let d=dx*dx+dy*dy;
             if d<144.{continue}
             let u=(tx*dx+ty*dy)/d;let v=(ty*dx-tx*dy)/d;
-            if !(0.25..=4.).contains(&(u*u+v*v)){continue}
+            // The same subject may be rendered at a completely different
+            // original resolution. A finite nonzero scale supported by the
+            // actual reciprocal geometry is meaningful; a fixed 0.5x–2x
+            // pixel scale band is not identity evidence.
+            let scale2=u*u+v*v;
+            if !scale2.is_finite()||scale2<=f64::MIN_POSITIVE{continue}
             let mut support=Vec::new();
             let mut area=0f64;
             for &(s,t) in &pairs{
                 let x=a[s].x-a[i].x;let y=a[s].y-a[i].y;
                 let rx=u*x-v*y+z[j].x-z[t].x;let ry=v*x+u*y+z[j].y-z[t].y;
-                if rx*rx+ry*ry<=9.{
+                // Permit localization uncertainty in both originals. The
+                // residual is expressed in target pixels; source-pixel
+                // uncertainty transforms with the measured source scale.
+                if rx*rx+ry*ry<=9.*scale2.max(1.){
                     support.push((s,t));
                     area=area.max((x*dy-y*dx).abs());
                 }
             }
-            if area<64.||support.len()<4{continue}
+            if area<64.||area*scale2<64.||support.len()<4{continue}
             if support.len()>best.len(){best=support;tied=false}
             else if support.len()==best.len()&&support!=best{tied=true}
         }
@@ -128,7 +136,7 @@ fn relative_lengths(a:&[Point],z:&[Point],core:&[(usize,usize)],b:&mut Budget<'_
     if scales.len()<2{return Ok(Vec::new())}
     scales.sort_by(f64::total_cmp);
     let scale=scales[scales.len()/2];
-    if scale<0.1{return Ok(Vec::new())}
+    if !scale.is_finite()||scale<=f64::MIN_POSITIVE{return Ok(Vec::new())}
     let reverse=z.iter().map(|&p|nearest(p,a)).collect::<Vec<_>>();
     let mut links=Vec::new();
     let ids=a.iter().enumerate().map(|(i,&p)|nearest(p,z).filter(|&j|reverse[j]==Some(i))).collect::<Vec<_>>();
@@ -142,7 +150,7 @@ fn relative_lengths(a:&[Point],z:&[Point],core:&[(usize,usize)],b:&mut Budget<'_
     }
     Ok(links)
 }
-pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Value>{
+fn recurring_chart(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Value>{
     // Prefer the earliest supported chart so appending another view does
     // not silently move all coordinates to a new reference system.
     let mut strain=std::collections::BTreeMap::<(usize,usize),Vec<f64>>::new();
@@ -182,7 +190,139 @@ pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Resu
     Ok(json!({"deformation":links,"reference":row["sha256"],"width":row["width"],"height":row["height"],"landmarks":stable,
         "supportingViews":supporting.iter().map(|i|&rows[*i]["sha256"]).collect::<Vec<_>>()}))
 }
+// Disjoint actual survey originals are the source unit here, not pixels
+// or a synthetic style transformation. This atlas is a positive-view
+// geometric support mechanism, not independent identity calibration.
+const ATLAS:&str="asterion.character-landmark-atlas/1";
+fn held(root:&str)->bool{root.as_bytes().first().is_some_and(|v|matches!(*v,b'0'|b'4'|b'8'|b'c'))}
+fn root(row:&Value)->Result<&str>{let v=crate::operative::field(row,"sha256")?;let _:crate::neutral::Digest=v.parse()?;Ok(v)}
+fn match_work(a:usize,z:usize)->u64{
+    let p=a.min(z)as u64;let a=a as u64;let z=z as u64;
+    // Upper-bound actual descriptor verification, joint hypotheses,
+    // deformation measurements and their retained witness projection.
+    a*z*170+a*a*128+p*p*(p+1)*32+((a+z)*128)+8192
+}
+fn chart_work(counts:&[usize],anchor:usize,views:&[usize])->u64{
+    views.iter().filter(|&&i|i!=anchor).map(|&i|match_work(counts[anchor],counts[i])).fold(0,u64::saturating_add)
+}
+fn aligned(value:&Value)->usize{value["aligned"].as_array().map_or(0,Vec::len)}
+fn evidence_key(value:&Value)->(usize,std::cmp::Reverse<u64>,u64){
+    (aligned(value),std::cmp::Reverse(value["outside"].as_u64().unwrap_or(u64::MAX)),value["rigidPairs"].as_u64().unwrap_or(0))
+}
+fn atlas(rows:&[Value],distinct:&[usize],legacy:&Value,b:&mut Budget<'_>)->Result<Option<(Vec<Value>,Value)>>{
+    let mut train=Vec::new();let mut test=Vec::new();let mut counts=vec![0usize;rows.len()];
+    let mut roots=std::collections::BTreeSet::new();
+    for &i in distinct{
+        b.check()?;
+        let row=rows.get(i).ok_or("E_SCOPE: distinct actual survey index")?;
+        let source=root(row)?;
+        if !roots.insert(source){return Err("E_CONFLICT: repeated landmark original".into());}
+        let points=parse(row)?;counts[i]=points.len();
+        if points.len()<4{continue;}
+        if held(source){test.push(i)}else{train.push(i)}
+    }
+    if train.len()<3||test.is_empty(){return Ok(None);}
+    // Stable ordering makes an increment independent of Library traversal
+    // order, while the actual original determines its immutable partition.
+    train.sort_by_key(|&i|root(&rows[i]).unwrap_or(""));test.sort_by_key(|&i|root(&rows[i]).unwrap_or(""));
+    let validation_per_chart=test.iter().map(|&i|match_work(48,counts[i])).fold(0,u64::saturating_add);
+    let budget_left=|b:&Budget<'_>|b.limits.work.saturating_sub(b.work);
+    let baseline_work=chart_work(&counts,train[0],&train);
+    if baseline_work.saturating_add(validation_per_chart)>budget_left(b){return Ok(None);}
+    let baseline=recurring_chart(rows,&train,b)?;
+    let mut covered=std::collections::BTreeSet::<String>::new();let mut charts=Vec::<Value>::new();let mut free=b.limits.memory_bytes;
+    let legacy_bytes=crate::native_program::value_bytes(legacy,free,0)?;
+    let baseline_bytes=crate::native_program::value_bytes(&baseline,free,0)?;
+    let Some(available)=free.checked_sub(legacy_bytes.saturating_add(baseline_bytes).saturating_add(rows.len()as u64*256))else{return Ok(None);};
+    free=available;
+    let mut coverage_complete=true;
+    for &anchor in &train{
+        let anchor_root=root(&rows[anchor])?;
+        if covered.contains(anchor_root){continue;}
+        let needed=if anchor==train[0]{0}else{chart_work(&counts,anchor,&train)};
+        let reserve_validation=validation_per_chart.saturating_mul(charts.len()as u64+2);
+        if needed.saturating_add(reserve_validation)>budget_left(b){coverage_complete=false;break;}
+        let chart=if anchor==train[0]{baseline.clone()}else{
+            let order=std::iter::once(anchor).chain(train.iter().copied().filter(|&i|i!=anchor)).collect::<Vec<_>>();
+            b.with_memory_cap(free,|b|recurring_chart(rows,&order,b))?
+        };
+        if chart.is_null(){continue;}
+        let extent=crate::native_program::value_bytes(&chart,free,0)?;
+        let Some(next)=free.checked_sub(extent.saturating_add(1024))else{coverage_complete=false;break;};
+        free=next;covered.insert(anchor_root.to_owned());
+        for source in chart["supportingViews"].as_array().into_iter().flatten(){
+            if let Some(value)=source.as_str(){covered.insert(value.to_owned());}
+        }
+        charts.push(chart);
+    }
+    if charts.is_empty(){return Ok(None);}
+    let mut retained_receipts=Vec::new();let mut improved=0usize;let mut regressed=0usize;
+    // Do not select a favorable subset of held-out originals. If the full
+    // assessment cannot fit the remaining work, keep the legacy chart.
+    if validation_per_chart.saturating_mul(charts.len()as u64+1)>budget_left(b){return Ok(None);}
+    for &i in &test{
+        let old=b.with_memory_cap(free,|b|correspondence_chart(&baseline,&rows[i],b))?;
+        let mut best=Value::Null;
+        for chart in &charts{
+            let actual=b.with_memory_cap(free,|b|correspondence_chart(chart,&rows[i],b))?;
+            if evidence_key(&actual)>evidence_key(&best){best=actual;}
+        }
+        let (before,after)=(aligned(&old),aligned(&best));
+        if before<4&&after>=4{improved+=1;}
+        if evidence_key(&best)<evidence_key(&old){regressed+=1;}
+        let receipt=json!({"source":root(&rows[i])?,"baselineAligned":before,"atlasAligned":after,
+            "baselineOutside":old["outside"],"atlasOutside":best["outside"],"atlasReference":best["reference"]});
+        let extent=crate::native_program::value_bytes(&receipt,free,0)?;
+        free=free.checked_sub(extent.saturating_add(64)).ok_or("E_RESOURCE_EXHAUSTED: landmark atlas held-out receipt")?;
+        retained_receipts.push(receipt);
+    }
+    // More correspondences on an already matched photograph are not a
+    // demonstrated gain in previously unsupported view coverage.
+    if improved==0||regressed!=0{return Ok(None);}
+    let receipt=json!({"schema":ATLAS,"state":"held-out-view-coverage-gain","fitOriginals":train.len(),"coveredFitOriginals":covered.len(),
+        "fitFrontierComplete":coverage_complete,"heldOutOriginals":test.len(),"newlySupportedOriginals":improved,"regressedOriginals":regressed,
+        "partition":"source-first-hex-nibble-mod4/1","sourceDisjoint":true,"heldOut":retained_receipts,
+        "assessment":"distinct-original geometric support, not independent identity confidence","identityClaim":false});
+    Ok(Some((charts,receipt)))
+}
+pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Value>{
+    let legacy=recurring_chart(rows,distinct,b)?;
+    if let Some((charts,assessment))=atlas(rows,distinct,&legacy,b)?{
+        let mut model=if legacy.is_null(){charts[0].clone()}else{legacy};
+        model["atlas"]=json!({"schema":ATLAS,"charts":charts,"assessment":assessment});
+        Ok(model)
+    }else{Ok(legacy)}
+}
 pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let Some(atlas)=model.get("atlas")else{return correspondence_chart(model,query,b);};
+    if atlas["schema"]!=ATLAS||atlas["assessment"]["state"]!="held-out-view-coverage-gain"||
+        atlas["assessment"]["sourceDisjoint"]!=true||atlas["assessment"]["identityClaim"]!=false||
+        atlas["assessment"]["newlySupportedOriginals"].as_u64().is_none_or(|v|v==0)||atlas["assessment"]["regressedOriginals"]!=0{
+        return Err("E_INTEGRITY: independently assessed landmark atlas".into());
+    }
+    let charts=atlas["charts"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual landmark charts")?;
+    let existing=crate::native_program::value_bytes(model,b.limits.memory_bytes,0)?;
+    let mut free=b.limits.memory_bytes.checked_sub(existing).ok_or("E_RESOURCE_EXHAUSTED: actual landmark atlas")?;
+    let mut best=b.with_memory_cap(free,|b|correspondence_chart(model,query,b))?;
+    let mut alternatives=Vec::new();let mut seen=std::collections::BTreeSet::new();
+    for chart in charts{
+        let source=root_from_chart(chart)?;
+        if !seen.insert(source){return Err("E_INTEGRITY: repeated landmark atlas chart".into());}
+        let actual=b.with_memory_cap(free,|b|correspondence_chart(chart,query,b))?;
+        let witness=json!({"reference":source,"aligned":aligned(&actual),"within":actual["within"],"outside":actual["outside"],"rigidPairs":actual["rigidPairs"]});
+        let extent=crate::native_program::value_bytes(&witness,free,0)?;
+        free=free.checked_sub(extent+64).ok_or("E_RESOURCE_EXHAUSTED: landmark chart alternatives")?;
+        alternatives.push(witness);
+        if evidence_key(&actual)>evidence_key(&best){best=actual;}
+    }
+    best["atlasEvidence"]=json!({"references":alternatives,"selectedReference":best["reference"],"independentIdentity":false});
+    Ok(best)
+}
+fn root_from_chart(chart:&Value)->Result<&str>{
+    let value=crate::operative::field(chart,"reference")?;let _:crate::neutral::Digest=value.parse()?;Ok(value)
+}
+
+fn correspondence_chart(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
     if model.is_null(){return Ok(Value::Null)}
     let a=parse(model)?;let z=parse(query)?;
     let matches=register(&a,&z,b)?;
@@ -212,4 +352,39 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
             "differentBits":(a[i].bits^z[j].bits).count_ones()}));
     }
     Ok(json!({"reference":model["reference"],"recurring":a.len(),"within":within,"outside":outside,"rigidPairs":stable,"aligned":witness,"identityClaim":false}))
+}
+
+#[cfg(test)]
+mod atlas_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    // Distinct deterministic descriptor families; no claims about real
+    // Character identities or perceptual quality from authored fixtures.
+    fn view(source:char,second:bool,scale:u64)->Value{
+        let descriptors=if second{[0x0f0f0f0f0f0f0f0fu64,0x33cc33cc33cc33cc,0x5555aaaa5555aaaa,0xff00ff00ff00ff00,0xcccc3333cccc3333]}
+            else{[0xaaaaaaaaaaaaaaaau64,0xcccccccccccccccc,0xf0f0f0f0f0f0f0f0,0x3333333333333333,0x00ff00ff00ff00ff]};
+        let positions=[[20,20],[80,20],[20,80],[80,80],[50,45]];
+        json!({"sha256":source.to_string().repeat(64),"width":100*scale,"height":100*scale,
+            "landmarks":positions.iter().zip(descriptors).map(|(p,descriptor)|json!([p[0]*scale,p[1]*scale,format!("{descriptor:016x}"),1.])).collect::<Vec<_>>()})
+    }
+    #[test]fn fitted_distinct_pose_chart_improves_disjoint_original_coverage(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000,memory_bytes:16<<20,..Default::default()},&cancel);
+        let rows=vec![view('1',false,1),view('2',false,2),view('3',false,1),
+            view('5',true,1),view('6',true,2),view('7',true,1),view('4',true,5)];
+        let model=recurring(&rows,&(0..rows.len()).collect::<Vec<_>>(),&mut b).unwrap();
+        assert_eq!(model["atlas"]["assessment"]["newlySupportedOriginals"],1);
+        assert_eq!(model["atlas"]["assessment"]["heldOutOriginals"],1);
+        assert_eq!(model["atlas"]["assessment"]["identityClaim"],false);
+        assert!(model["atlas"]["charts"].as_array().unwrap().iter().all(|chart|chart["reference"]!="4".repeat(64)));
+        let observed=correspondence(&model,&view('9',true,8),&mut b).unwrap();
+        assert_eq!(aligned(&observed),5);assert_eq!(observed["identityClaim"],false);
+        assert_eq!(observed["reference"],"5".repeat(64));
+    }
+    #[test]fn no_independent_gain_keeps_legacy_and_wide_resolution_alignment_is_supported(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000,memory_bytes:16<<20,..Default::default()},&cancel);
+        let rows=vec![view('1',false,1),view('2',false,8),view('3',false,2),view('4',false,1)];
+        let model=recurring(&rows,&[0,1,2,3],&mut b).unwrap();
+        assert!(model.get("atlas").is_none());
+        assert_eq!(aligned(&correspondence(&model,&view('5',false,10),&mut b).unwrap()),5);
+    }
 }

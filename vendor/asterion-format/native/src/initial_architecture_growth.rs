@@ -78,7 +78,8 @@ pub(super) fn limits(request:&Value,b:&Budget<'_>)->Value{
 /// The returned architecture can be admitted, acquired, lowered and reopened
 /// by the existing paths. Branch parameters are normal owned parameters, not
 /// external models, executable source text or privileged operators.
-pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
+#[path="initial_deep_specialist.rs"] mod deep_specialist;
+pub(crate) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
     exact(plan,&["schema","components"])?;
     if plan["schema"]!=PLAN{return Err("E_TYPE: native component expansion plan".into())}
     let components=plan["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: actual component expansions")?;
@@ -87,7 +88,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     if cost>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: architecture construction metadata".into())}
     b.charge(cost.div_ceil(32),0)?;
     let parent=digest(&proposal["architecture"],b)?;
-    let mut replaced=false;let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;let mut spatial=false;
+    let mut replaced=false;let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;let mut spatial=false;let mut deep=false;
     for spec in components{
         b.branch()?;let mut fields=vec!["id","graph","edge","width","depth","attentionHeads","causal"];
         let factor=spec["representation"]=="factor-linear/1";
@@ -125,6 +126,11 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         let optional=if let Some(value)=spec.get("optionalSpecialist"){
             fields.push("optionalSpecialist");
             if value!=true||replace{return Err("E_INCOMPATIBLE: only neutral additive specialists can be bypassed".into());}true
+        }else{false};
+        let deep_residual=if let Some(mode)=spec.get("deepResidual"){
+            fields.push("deepResidual");
+            if mode!=true||replace||adapter||gated||factor{return Err("E_INCOMPATIBLE: deep specialist is an independent neutral additive component".into());}
+            deep=true;true
         }else{false};
         if spec.get("mirrors").is_some(){fields.push("mirrors");}
         if spec.get("spatialKernel").is_some(){fields.push("spatialKernel");}exact(spec,&fields)?;
@@ -248,6 +254,21 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             source.to_owned()
         }else{edge.clone()};
         let mut new_nodes=Vec::new();let mut declarations=serde_json::Map::new();
+        if deep_residual{
+            if is_spatial{return Err("E_INCOMPATIBLE: deep lifted specialist currently uses exact sequence features".into());}
+            let branch=deep_specialist::build(&id,&last,&dimensions,width,depth,heads,causal,&residual_attributes,b)?;
+            for (key,descriptor) in &branch.parameters{
+                if target_index==0{
+                    if proposal["architecture"]["parameters"].get(key).is_some()||result["architecture"]["parameters"].get(key).is_some()||!added.insert(key.clone()){
+                        return Err("E_CONFLICT: retained parameter identity cannot be replaced by deep specialty".into());
+                    }
+                    count=count.checked_add(elements(&descriptor["shape"])?).ok_or("E_LIMIT: deep specialty parameter count")?;
+                }else if !added.contains(key)||result["architecture"]["parameters"][key]!=*descriptor{
+                    return Err("E_INCOMPATIBLE: deep specialty mirrors require identical parameter dimensions".into());
+                }
+            }
+            new_nodes=branch.nodes;declarations=branch.parameters;last=branch.output;
+        }else{
         for layer in 0..depth{
             b.branch()?;let prefix=format!("evolution.{id}.{layer}");
             let norm=format!("parameter/{prefix}.norm");let up=format!("parameter/{prefix}.up");let down=format!("parameter/{prefix}.down");
@@ -336,6 +357,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":residual_attributes}));
             last=residual;
         }
+        }
         // Every old consumer is rebound, including public outputs. Input ports,
         // tokenization, objective names and canonical parameter keys stay exact.
         let mut rewritten=Vec::new();let insertion=position.map(|i|i+1).unwrap_or(0);
@@ -404,9 +426,8 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     // This is the actual production extractor, including E02's view-batched
     // shared encoder and the protected endpoint's exact decoder. It rejects
     // unsupported cut crossings and missing mirrors before any acquisition.
-    if spatial{super::bootstrap_lower::validate_spatial_expansion(arch,b)?;}
+    if spatial||deep||arch["profile"]=="E09"{super::bootstrap_lower::validate_spatial_expansion(arch,b)?;}
     else if replaced&&matches!(arch["profile"].as_str(),Some("E01"|"E02")){super::bootstrap_lower::validate_visual_architecture(arch,b)?;}
-    if arch["profile"]=="E09"{super::bootstrap_lower::validate_creator_expansion(arch,b)?;}
     Ok(result)
 }
 
@@ -435,6 +456,32 @@ pub(super) fn transition(source:&Value,request:&Value,b:&mut Budget<'_>)->Result
     if rebuilt!=*after{return Err("E_INCOMPATIBLE: successor differs from independently reconstructed neutral expansion".into())}
     let mut migration=record.clone();migration["qualityEvaluated"]=json!(false);
     Ok(Some(migration))
+}
+
+/// A new optional specialist may be taught with the actual base and its
+/// selected branch only. Other retained specialists stay in the immutable
+/// parameter/checkpoint roster, but do not execute or acquire gradients.
+pub(crate) fn apply_optional_training_routes(checked:&mut crate::owned_graph::Checked,plan:&Value,b:&mut Budget<'_>)->Result<()>{
+    let selected=plan["components"].as_array().ok_or("E_MODEL: actual specialist growth roster")?.iter()
+        .filter(|row|row["optionalSpecialist"]==true)
+        .map(|row|operative::field(row,"id").map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+    if selected.is_empty(){return Ok(());}
+    if checked.recipe.get("exclusiveParameters").is_none(){return Err("E_PERMISSION: specialist training needs exact independently selected parameter slots".into());}
+    let mut routes=serde_json::Map::new();let mut reached=BTreeSet::new();
+    for stage in checked.recipe["stages"].as_array().ok_or("E_MODEL: specialist teaching stages")?{
+        let name=operative::field(stage,"graph")?;let g=checked.graphs.get(name).ok_or("E_MODEL: actual specialist teaching graph")?;
+        let mut declared=BTreeSet::new();
+        for row in g["nodes"].as_array().ok_or("E_MODEL: specialist teaching graph nodes")?{
+            b.branch()?;
+            if let Some(value)=row["attrs"].get("optionalSpecialist"){declared.insert(value.as_str().ok_or("E_TYPE: optional specialist name")?.to_owned());}
+        }
+        if !declared.is_empty(){
+            let route=selected.intersection(&declared).cloned().collect::<BTreeSet<_>>();
+            reached.extend(route.iter().cloned());routes.insert(name.to_owned(),json!(route));
+        }
+    }
+    if reached!=selected{return Err("E_MODEL: selected optional specialty has no actual teaching graph".into());}
+    checked.recipe["specialistTrainingRoutes"]=Value::Object(routes);Ok(())
 }
 
 pub(super) fn adapter_roster(request:&Value)->Result<BTreeSet<String>>{

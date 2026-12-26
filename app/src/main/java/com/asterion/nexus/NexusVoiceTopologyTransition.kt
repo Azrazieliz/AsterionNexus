@@ -7,16 +7,28 @@ import org.json.JSONObject
  * Comparison and competence qualification remain mandatory and independent. */
 internal object NexusVoiceTopologyTransition {
     const val SCHEMA="nexus.e06-topology-transition/1"
-    fun selected(request:JSONObject)=request.getString("profile")=="E06"&&
-        request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-            .getJSONObject("voiceProfile").getString("id")=="nexus.voice.library48k.v2"
-    fun record(baseline:NexusPrivateReviewSource.Binding,checkpoint:String?,requestSha:String):JSONObject{
-        require(baseline.profile=="E06"&&NexusCorpusProtocol.sha.matches(requestSha))
-        return JSONObject().put("schema",SCHEMA).put("baseline",baseline.sha).put("baselineRevision",baseline.revision)
-            .put("baselineCheckpoint",checkpoint?:JSONObject.NULL).put("requestSha256",requestSha).put("target","nexus.voice.library48k.v2")
+    const val LIBRARY="nexus.voice.library48k.v2"
+    const val STUDIO="nexus.voice.studio48k.v3"
+    private val targets=setOf(LIBRARY,STUDIO)
+    // Keep the 48 kHz observation law separate from learned capacity.
+    // The new studio edition changes actual tensor shapes, so it is an
+    // independent candidate, never a refinement of incompatible weights.
+    fun target(request:JSONObject):String?{
+        if(request.getString("profile")!="E06")return null
+        val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        if(source.getJSONObject("voiceProfile").getString("id")!=LIBRARY)return null
+        return source.optString("voiceCapacityEdition",LIBRARY).takeIf{it in targets}
     }
-    fun matches(saved:JSONObject?,baseline:NexusPrivateReviewSource.Binding,checkpoint:String?,requestSha:String):Boolean=
-        saved!=null&&NexusCorpusProtocol.same(saved,record(baseline,checkpoint,requestSha))
+    fun selected(request:JSONObject)=target(request)!=null
+    fun record(baseline:NexusPrivateReviewSource.Binding,checkpoint:String?,requestSha:String,target:String=LIBRARY):JSONObject{
+        require(baseline.profile=="E06"&&NexusCorpusProtocol.sha.matches(requestSha)&&target in targets)
+        return JSONObject().put("schema",SCHEMA).put("baseline",baseline.sha).put("baselineRevision",baseline.revision)
+            .put("baselineCheckpoint",checkpoint?:JSONObject.NULL).put("requestSha256",requestSha).put("target",target)
+    }
+    fun matches(saved:JSONObject?,baseline:NexusPrivateReviewSource.Binding,checkpoint:String?,requestSha:String,target:String?=null):Boolean{
+        val selected=target?:saved?.optString("target")?:return false
+        return selected in targets&&saved!=null&&NexusCorpusProtocol.same(saved,record(baseline,checkpoint,requestSha,selected))
+    }
     fun matchesJournal(journal:JSONObject,baseline:NexusPrivateReviewSource.Binding,prior:JSONObject?):Boolean=
         baseline.profile=="E06"&&matches(journal.optJSONObject("voiceTopologyTransition"),baseline,prior?.optString("checkpointSha256"),journal.getString("requestSha256"))
 }

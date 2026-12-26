@@ -264,7 +264,7 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                     Text(if (formats) "Hide recording requirements" else "Which recordings work?")
                 }
                 if(formats){
-                    val topology=preview?.voiceTopology?:NexusVoiceIntake.library
+                    val topology=preview?.voiceTopology?:NexusVoiceIntake.studio
                     Text("Selected study topology: ${topology.rate} Hz, ${topology.channels} channel PCM16 WAV. Speech: up to ${topology.frames} actual frames; singing: exactly ${topology.frames}. Use the exact files and performer consent named in the signed sheet. Legacy signed 8 kHz studies remain supported.",style=MaterialTheme.typography.bodySmall)
                 }
                 if (editor != null) OutlinedButton(enabled = free, onClick = {

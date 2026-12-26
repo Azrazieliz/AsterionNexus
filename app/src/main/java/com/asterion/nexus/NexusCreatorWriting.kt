@@ -27,6 +27,7 @@ internal object NexusCreatorWriting {
         internal fun continuation()=JSONObject().put("schema",CONTINUATION_SCHEMA)
             .put("profile","E07").put("job",job).put("binding",binding).put("maximum",maximumStorageBytes)
             .put("references",JSONArray(originals.map{it.toString()})).put("boundaries",boundaries)
+            .apply{if(pin.graph!=NexusWritingGraphProfiles.LEGACY)put("graphProfile",pin.graph.id)}
     }
 
     private const val STORAGE = "com.android.externalstorage.documents"
@@ -86,7 +87,8 @@ internal object NexusCreatorWriting {
         NexusWritingIntake.boundary(boundaries)
         val selected = originals.toList()
         val raw = read(c, selected, signal).map { checkNotNull(it.sample) }
-        val pin = NexusWritingIntake.inspect(selected.map { it.toString() }, raw, boundaries,maximumStorageBytes)
+        val pin = NexusWritingIntake.inspect(selected.map { it.toString() }, raw, boundaries,maximumStorageBytes,
+            NexusWritingGraphRouting.full(c,maximumStorageBytes,signal))
         // Inspection may need to reopen an already witnessed checkpoint.
         // Its actual storage is checked there; a promise of future workspace
         // belongs only to fresh enrollment or the next new numerical slice.
@@ -106,13 +108,13 @@ internal object NexusCreatorWriting {
         val maximum=NexusCreatorSpans.range(row.getLong("maximum"))
         val boundaries=row.getString("boundaries")
         val raw=read(c,originals,signal).map{checkNotNull(it.sample)}
-        val pin=NexusWritingIntake.inspect(originals.map(Uri::toString),raw,boundaries,maximum)
+        val pin=NexusWritingIntake.inspect(originals.map(Uri::toString),raw,boundaries,maximum,NexusWritingGraphProfiles.frozen(row))
         requireExternalReads(c, originals)
         return Selection(originals,boundaries,pin).also{require(NexusCorpusProtocol.same(it.continuation(),row))}
     }
 
-    private fun graphs(c: Context): ByteArray = c.assets.open(NexusWritingIntake.ASSET).use { input ->
-        val bytes = ByteArray(206752)
+    private fun graphs(c: Context,graph:NexusWritingGraphProfiles): ByteArray = c.assets.open(graph.fullAsset).use { input ->
+        val bytes = ByteArray(graph.fullBytes)
         java.io.DataInputStream(input).readFully(bytes)
         require(input.read() == -1)
         bytes
@@ -162,7 +164,7 @@ internal object NexusCreatorWriting {
             checkCampaign()
             if(backgroundRequest!=null)requireExternalReads(c, selection.originals)
             val sources = read(c, selection.originals, signal)
-            val request = NexusWritingIntake.request(graphs(c), selection.originals.map { it.toString() },
+            val request = NexusWritingIntake.request(graphs(c,selection.pin.graph), selection.originals.map { it.toString() },
                 sources.map { checkNotNull(it.sample) }, selection.boundaries, selection.pin)
             signal.throwIfCanceled()
             val work = if(backgroundRequest==null)drafts.open(selection.binding)

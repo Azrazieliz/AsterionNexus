@@ -28,7 +28,11 @@ internal object NexusVoiceIntake {
     val legacy=Topology(ASSET,TEMPLATE,GRAPH_BYTES,8000,2,FRAMES,4,384,512,4,2,768,1 shl 20,65536)
     val library=Topology("asterion/voice-graphs-library48k-v2.json","c7514afc8a12100cad82e70733c916f3a1eb6582ae174f8172cc6202211ba9fa",
         268857,48000,1,48000,32,1024,2048,8,4,24000,4 shl 20,3 shl 20)
-    fun topology(sha:String)=listOf(legacy,library).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
+    // A genuinely independent, directly authored higher-capacity topology.
+    // Previously signed v1/v2 sheets still resolve their exact graph bytes.
+    val studio=Topology("asterion/voice-graphs-studio48k-v3.json","7e3f9eeb7042d7be23250262ceffb66f147e7945a9d44c445f7e9bcb5b7f0889",
+        1235753,48000,1,48000,32,1024,2048,128,16,1500,4 shl 20,3 shl 20)
+    fun topology(sha:String)=listOf(legacy,library,studio).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
     const val STEPS = 16
     const val SLICE = 4
     private val p = NexusCorpusProtocol
@@ -97,8 +101,8 @@ internal object NexusVoiceIntake {
         val derived = doc.get("schema") == "asterion.voice-flow-source/1"
         val measuredPerformance = doc.get("schema") == "asterion.voice-performance-source/1"
         require((doc.get("schema") == "asterion.voice-controls/1" ||
-            (derived && component == "waveform-flow" && top == library) ||
-            (measuredPerformance && component == "performance" && top == library)) &&
+            (derived && component == "waveform-flow" && top in listOf(library,studio)) ||
+            (measuredPerformance && component == "performance" && top in listOf(library,studio))) &&
             doc.get("component") == component && doc.get("waveSha256") == wave)
         val measured = doc.getJSONObject("observations")
         val spelling = Json.parseToJsonElement(raw).jsonObject.getValue("observations").jsonObject
@@ -160,7 +164,7 @@ internal object NexusVoiceIntake {
         val speech = inputs[0]
         val sung = inputs[1]
         val top=permit.topology
-        require(parent==null||top==library)
+        require(parent==null||top==library||top==studio)
         val extent = frames(speech.wave, false,top)
         frames(sung.wave, true,top)
         require(hash(speech.wave) == permit.speech && hash(sung.wave) == permit.singing)

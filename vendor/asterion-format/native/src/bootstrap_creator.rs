@@ -6,9 +6,6 @@ use super::finish::{contract, symbolically_bind};
 use super::*;
 #[path = "bootstrap_creator_graphs.rs"]
 mod graphs;
-pub(super) fn validate_creator_architecture(arch:&Value,b:&mut Budget<'_>)->Result<()>{
-    graphs::recover(arch,b).map(|_|())
-}
 
 // Acquisition study, learned head, demonstrated competency, additional heads.
 const ROLES: [(&str, &str, &str, &[&str]); 8] = [
@@ -331,6 +328,19 @@ fn creator_diagnostic_context(base:Value,unresolved:Value)->Value{
         "direction":constant(json!("Resolve the observed structural deficiency using the original evidence. The proposal conflict is not a canonical fact."))}));
     merge(base,record(json!({"task":merge(task,record(json!({"compositionDiagnostics":diagnostic})))})))
 }
+fn creator_grounding_context(base:Value,observation:Value)->Value{
+    let constant=|value:Value|json!({"op":"const","value":value});
+    let record=|fields:Value|json!({"op":"record","fields":fields});
+    let merge=|a:Value,z:Value|json!({"op":"merge","replace":true,"args":[a,z]});
+    let task=json!({"op":"get","value":base.clone(),"path":"/task"});
+    let diagnostic=record(json!({
+        "schema":constant(json!("asterion.creator-source-correction/1")),
+        "epistemic":constant(json!("conditional-source-local-observation")),
+        "observation":observation,
+        "direction":constant(json!("Resolve measured interval contradictions using the original source. Region labels are hypotheses, not canonical facts. Preserve supported relationships and mark unresolved evidence."))
+    }));
+    merge(base,record(json!({"task":merge(task,record(json!({"sourceGroundingDiagnostics":diagnostic})))})))
+}
 fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&Value, trained:usize, b: &mut Budget<'_>) -> Result<()> {
     use std::io::Read;
     let compilers: [(&str, &[u8]);6] = [
@@ -411,7 +421,21 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                                 "roots":get(variable("partition"),"/sourceRoots")}}],
                             "body":{"op":"if","condition":get(variable("composed"),"/complete"),"then":variable("composed"),"else":fallback}},
                         "else":whole}}})
-        }else{json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":one(input)})};
+        }else{json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":one(input.clone())})};
+        let mut decoder=decoder;
+        if blueprint&&em.creator_operational {
+            // Source grounding is based on actual local raster coordinates;
+            // it cannot supply an answer key or turn provisional labels into truth.
+            let initial=decoder["body"].take();
+            let grounded=|decoded:Value,context:Value|json!({"op":"creator.ground-proposals","decoded":decoded,"context":context});
+            let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
+            let correction=creator_grounding_context(input.clone(),report.clone());
+            let corrected=grounded(call("decode-one",vec![correction]),input.clone());
+            decoder["body"]=json!({"op":"let","bindings":[{"name":"grounded","value":grounded(initial,input.clone())}],
+                "body":{"op":"if","condition":{"op":"compare","operator":"gt","numeric":"exact-real","args":[get(report,"/recoverableContradicted"),constant(json!(0))]},
+                    "then":{"op":"creator.choose-grounded","original":variable("grounded"),"revised":corrected},
+                    "else":variable("grounded")}});
+        }
         let decoder_id=em.mechanism(&name,decoder,"native.program",
             contract("e09",&name,&["captured_context"],&["complete","values","decode_policy","bounded_search"]),true,b)?;
         let roots=em.exports[&name]["closureRoots"].as_array_mut().ok_or("E_MODEL: Creator decoder roots")?;
@@ -428,6 +452,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 .and_then(Value::as_object_mut).ok_or("E_MODEL: Creator construction receipt location")?;
             if fields.contains_key("composition"){return Err("E_MODEL: duplicate Creator composition receipt".into());}
             fields.insert("composition".into(),json!({"op":"get","value":variable("choice"),"path":"/composition","default":constant(Value::Null)}));
+            fields.insert("sourceGrounding".into(),json!({"op":"get","value":variable("choice"),"path":"/sourceGrounding","default":constant(Value::Null)}));
             // Preserve the actual corrected context for subsequent learning.
             // Ordinary and successfully composed candidates keep the full
             // original context; no held-out result or generated answer enters it.
@@ -435,8 +460,10 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 .ok_or("E_MODEL: actual Creator training context receipt")?;
             let state=json!({"op":"get","value":variable("choice"),"path":"/composition/state","default":constant(Value::Null)});
             let correction=creator_diagnostic_context(variable("captured_context"),get(variable("choice"),"/composition/unresolvedAttempt"));
-            pair.insert("context".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[state,constant(json!("whole-context-recovery"))]},
-                "then":correction,"else":variable("captured_context")}));
+            let source_correction=creator_grounding_context(variable("captured_context"),get(variable("choice"),"/composition/unresolvedAttempt"));
+            pair.insert("context".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[state.clone(),constant(json!("whole-context-recovery"))]},
+                "then":correction,"else":{"op":"if","condition":{"op":"compare","operator":"eq","args":[state,constant(json!("source-grounding-recovery"))]},
+                    "then":source_correction,"else":variable("captured_context")}}));
         }
         symbolically_bind(&mut program,&json!({"owner":ids["owner"],"direct-construction-decoder":decoder_id}))?;
         let boundary=contract("e09",&name,&["evidence","objective","seed"],&["nativeCandidate"]);

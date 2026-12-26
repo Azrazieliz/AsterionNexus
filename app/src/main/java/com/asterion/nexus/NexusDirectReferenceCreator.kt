@@ -21,7 +21,7 @@ internal object NexusDirectReferenceCreator {
     private val p=NexusCorpusProtocol
     private const val PAGE=1 shl 20
     data class Source(val file:File,val name:String,val sha:String,val mime:String,val bytes:Long,
-                      val observation:JSONObject,val pages:List<JSONObject>,val provenance:String="owner-selected-original",val publicProof:JSONObject?=null)
+                      val observation:JSONObject,val pages:List<JSONObject>,val provenance:String="owner-selected-original",val publicProof:JSONObject?=null,val decodedAudio:File?=null)
     class Sources internal constructor(val title:String,val profile:String,val series:String?,val identity:String?,
                                       val evidence:List<Source>,val written:List<JSONObject>){
         val roots get()=evidence.flatMap{source->source.pages.map{it.getString("expectedDigest")}}
@@ -179,12 +179,12 @@ internal object NexusDirectReferenceCreator {
                 val now=NexusLibraryProvider.selectedOriginal(c,uri)
                 require(known.registeredSelectionKey()==now.registeredSelectionKey()&&known.sha256==expected&&known.length==count)
             }
-            val observation=if(profile=="K05"){
-                val decoded=File(dir,"decoded-"+ordinal+".wav")
+            val decoded=if(profile=="K05")File(dir,"decoded-"+ordinal+".wav")else null
+            val observation=if(decoded!=null){
                 try{NexusAnimationOriginalAudio.convertExistingToWav(stage,decoded,signal,true);acoustic(decoded,signal)}
-                finally{decoded.delete()}
+                catch(e:Exception){decoded.delete();throw e}
             }else NexusVisualKnowledge.sample(stage,expected,signal,true,false,null,null,c,fullResolution=true)
-            return@studyOriginal Source(stage,name,expected,mime,count,observation,pages)
+            return@studyOriginal Source(stage,name,expected,mime,count,observation,pages,decodedAudio=decoded)
         }.let{return it}
     }
 
@@ -327,8 +327,20 @@ internal object NexusDirectReferenceCreator {
                         require(it.getValue("namespace").jsonPrimitive.content==target)
                     }
                 }
-                val raw=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){it.request(JSONObject().put("method","nativeInvoke")
-                    .put("operation","construct/file/$profile/main").put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())}},{validate(it)})
+                val raw=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){reader->
+                    NexusDirectCreatorPerception.open(c,pin,signal,reader)?.let{perception->
+                        // Reference observations take priority over the brief in a reference construction.
+                        for((i,ref) in uniqueRefs.withIndex()){
+                            signal.throwIfCanceled()
+                            val acquired=if(profile=="K05")perception.audio(ref)else perception.image(ref)
+                            evidence.getJSONObject(i+1).getJSONObject("native").put("learnedInterpretation",acquired)
+                        }
+                        evidence.getJSONObject(0).getJSONObject("native").put("learnedInterpretation",
+                            perception.text(NexusCreatorIntake.hash(author),sourceText))
+                    }
+                    reader.request(JSONObject().put("method","nativeInvoke")
+                    .put("operation","construct/file/$profile/main").put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())
+                }},{validate(it)})
                 val native=validate(raw)
                 val sources=Sources(title,profile,series,identity,uniqueRefs,written)
                 val assembled=NexusDirectWrittenCreator.assembleEvidence(native,profile,written,sources.roots)

@@ -23,7 +23,8 @@ internal object NexusWritingIntake {
     private val labels = listOf("entailed", "contradicted", "unknown")
 
     data class Pin(val job: String, val hashes: List<String>, val records: Int, val binding: String,
-                   val maximumStorageBytes: Long = NexusCreatorSpans.LEGACY_BYTES)
+                   val maximumStorageBytes: Long = NexusCreatorSpans.LEGACY_BYTES,
+                   val graph:NexusWritingGraphProfiles=NexusWritingGraphProfiles.LEGACY)
 
     private fun valid(condition: Boolean, reason: String) {
         if (!condition) throw NexusCreatorWriting.Invalid(reason)
@@ -141,13 +142,13 @@ internal object NexusWritingIntake {
 
     /** No private text or URI goes into the public job identity. A fresh
      * approval of the same role assignment reopens only that journal. */
-    private fun pin(refs: List<String>, hashes: List<String>, boundaries: String, count: Int, maximum:Long): Pin {
+    private fun pin(refs: List<String>, hashes: List<String>, boundaries: String, count: Int, maximum:Long,graph:NexusWritingGraphProfiles): Pin {
         NexusCreatorSpans.range(maximum)
         val selected = JSONArray()
         for (i in studies.indices) selected.put(JSONObject().put("role", studies[i])
             .put("reference", p.digest(refs[i])).put("sha256", hashes[i]))
         val binding = p.digest(JSONObject().put("protocol", "nexus.writing.local-evidence/1")
-            .put("profile", "E07").put("selections", selected).put("template", TEMPLATE)
+            .put("profile", "E07").put("selections", selected).put("template", graph.fullSha)
             .put("boundaries", boundaries).put("records", count)
             .put("steps", STEPS).put("checkpoint", SLICE).put("maximumStorageBytes", maximum)
             .put("scope", "unsealed-private-construction-and-study-retention"))
@@ -155,12 +156,12 @@ internal object NexusWritingIntake {
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
         val uuid = ByteBuffer.wrap(id).run { UUID(long, long) }
-        return Pin(uuid.toString(), hashes, count, binding,maximum)
+        return Pin(uuid.toString(), hashes, count, binding,maximum,graph)
     }
 
     private data class Bank(val pin: Pin, val texts: List<String>, val samples: JSONArray)
 
-    private fun open(refs: List<String>, raw: List<ByteArray>, boundaries: String, maximum:Long): Bank {
+    private fun open(refs: List<String>, raw: List<ByteArray>, boundaries: String, maximum:Long,graph:NexusWritingGraphProfiles): Bank {
         boundary(boundaries)
         valid(refs.size == 4 && raw.size == 4 && refs.distinct().size == 4, "Choose four different originals.")
         val texts = studies.mapIndexed { i, role -> decode(role, raw[i]) }
@@ -168,12 +169,12 @@ internal object NexusWritingIntake {
         valid(hashes.distinct().size == 4, "Two roles have the same original. Choose distinct studies.")
         val records = studies.mapIndexed { i, role -> lines(role, texts[i]) }
         valid(records.map { it.size }.distinct().size == 1, "The four originals need the same number of records.")
-        return Bank(pin(refs, hashes, boundaries, records[0].size,maximum), texts, pages(records, hashes))
+        return Bank(pin(refs, hashes, boundaries, records[0].size,maximum,graph), texts, pages(records, hashes))
     }
 
     fun inspect(refs: List<String>, raw: List<ByteArray>, boundaries: String,
-                maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES): Pin =
-        open(refs, raw, boundaries,maximumStorageBytes).pin
+                maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES,graph:NexusWritingGraphProfiles=NexusWritingGraphProfiles.LEGACY): Pin =
+        open(refs, raw, boundaries,maximumStorageBytes,graph).pin
 
     fun requireSame(pin: Pin, raw: List<ByteArray>) {
         valid(raw.size == 4 && raw.mapIndexed { i, bytes -> p.digest(decode(studies[i], bytes)) } == pin.hashes,
@@ -181,9 +182,9 @@ internal object NexusWritingIntake {
     }
 
     fun request(asset: ByteArray, refs: List<String>, raw: List<ByteArray>, boundaries: String, approved: Pin): JSONObject {
-        val bank = open(refs, raw, boundaries,approved.maximumStorageBytes)
+        val bank = open(refs, raw, boundaries,approved.maximumStorageBytes,approved.graph)
         valid(bank.pin == approved, "The approved inputs changed. Inspect them again.")
-        require(p.hex(MessageDigest.getInstance("SHA-256").digest(asset)) == TEMPLATE)
+        require(p.hex(MessageDigest.getInstance("SHA-256").digest(asset)) == approved.graph.fullSha&&asset.size==approved.graph.fullBytes)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
         val content = JSONObject().apply { studies.forEachIndexed { i, role -> put(role, bank.texts[i]) } }

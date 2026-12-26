@@ -13,7 +13,7 @@ import kotlin.math.sqrt
  */
 internal class NexusCreatorCurriculum(
     private val job: String, private val profile: String,
-    private val approvalBinding: String, private val originals: Int
+    private val approvalBinding: String, private val originals: Int, private val studioAcoustic:JSONObject?=null
 ) {
     companion object {
         const val STEPS = 16
@@ -224,6 +224,13 @@ internal class NexusCreatorCurriculum(
     private fun contract(role: String) = JSONObject().put("semantic_id", task + "." + role)
         .put("native_type", "tensor").put("schema_revision", "1")
     private fun architecture(): JSONObject {
+        studioAcoustic?.let {
+            require(profile=="E06")
+            return p.copy(it.getJSONObject("architecture")).also{arch->
+                val source=arch.getJSONObject("source").put("approvalBinding",approvalBinding)
+                checkNotNull(acoustic).bindStudio(samples,source)
+            }
+        }
         val boundary = JSONObject().put("owner_revision", "self").put("numeric_policy", "strict-reference-v1")
             .put("effects", JSONArray()).put("inputs", if (token)
                 JSONObject().put("tokens", contract("literal-tokens")).put("native", contract("preceding-bytes"))
@@ -290,6 +297,12 @@ internal class NexusCreatorCurriculum(
             .put("programs", JSONObject().put(task, graph)).put("boundaries", JSONObject().put(task, boundary))
     }
     private fun acquisition(): JSONObject {
+        studioAcoustic?.let {
+            return JSONObject().put("seed",approvalBinding.take(12).toLong(16)).put("steps",STEPS)
+                .put("learning_rate",.001).put("weight_decay",.001).put("gradient_clip",1.0)
+                .put("checkpoint_every",CHECKPOINT).put("device","cpu").put("maximum_sample_bytes",524288)
+                .put("stages",it.getJSONArray("stages"))
+        }
         val objective = JSONObject().put("kind", kind).put("output", predictionPort).put("target", "target").put("weight", 1)
         if (token) objective.put("class_axis", 2).put("ignore_index", -100)
         val stage = JSONObject().put("entry", task).put("corpus", "local").put("weight", 1)

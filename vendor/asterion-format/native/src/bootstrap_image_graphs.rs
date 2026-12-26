@@ -59,7 +59,8 @@ fn split(heads: &mut Heads, g: &Value, role: &str, b: &mut Budget<'_>) -> Result
             }
             let media=out("packed_texture_reconstruction")?;let residual=out("packed_texture_residual")?;
             let end=producer(nodes,residual)?+1;
-            if end!=nodes.len(){return Err("E_MODEL: detached packed Artwork residual output".into());}
+            // Any following source-bound teacher-only nodes are checked by
+            // verify_artwork_corpus_texture. Never publish them as inference.
             extract(heads,g,"texture-detail","artwork.texture-detail",begin,end,&[("media","texture_source")],&[("media",media),("residual",residual)],b)?;
             if heads["texture-detail"]["parameters"].as_object().is_none_or(|m|m.is_empty()||m.keys().any(|k|!k.starts_with("parameter/codec.texture_detail."))){
                 return Err("E_MODEL: packed Artwork detail must own its independent learned parameter slots".into());

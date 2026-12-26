@@ -13,17 +13,17 @@ struct Region{
     area:f64,
     border:f64,
 }
-#[derive(serde::Serialize,serde::Deserialize)]
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Graph{regions:Vec<Region>,contacts:Vec<[usize;2]>}
-#[derive(serde::Serialize,serde::Deserialize)]
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Appearance{
     kind:String,identity:String,graph:Graph,stable:Vec<bool>,spread:Vec<f64>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     contrasts:Option<Vec<Contrast>>,
 }
-#[derive(serde::Serialize,serde::Deserialize)]
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contrast{pair:[usize;2],centre:Rgb,radius:Rgb,support:usize,contacts:usize}
 
@@ -121,7 +121,8 @@ fn graph(pixels:&[Rgb],w:usize,h:usize,b:&mut Budget<'_>)->Result<(Graph,Vec<usi
 }
 // Minimum joint cost, with an explicit unmatched alternative for every
 // canonical region. Exact subset DP is bounded by the eight-region domain.
-fn align(a:&Graph,z:&Graph,b:&mut Budget<'_>)->Result<Vec<Option<usize>>>{
+fn align(a:&Graph,z:&Graph,b:&mut Budget<'_>)->Result<Vec<Option<usize>>>{align_weighted(a,z,1.,b)}
+fn align_weighted(a:&Graph,z:&Graph,color_weight:f64,b:&mut Budget<'_>)->Result<Vec<Option<usize>>>{
     b.charge(1_000_000,0)?;
     let size=1usize<<z.regions.len();
     let mut costs=vec![0.;size];let mut decisions=vec![vec![None;size];a.regions.len()];
@@ -132,7 +133,7 @@ fn align(a:&Graph,z:&Graph,b:&mut Budget<'_>)->Result<Vec<Option<usize>>>{
             for (j,q) in z.regions.iter().enumerate(){
                 if mask&(1<<j)!=0||q.area==0.||p.area==0.{continue}
                 let shape=(0..2).map(|k|(p.centroid[k]-q.centroid[k]).powi(2)+(p.variance[k]-q.variance[k]).abs()).sum::<f64>();
-                let cost=costs[mask|(1<<j)]+dist(p.color,q.color)+0.25*shape+(p.area-q.area).powi(2);
+                let cost=costs[mask|(1<<j)]+color_weight*dist(p.color,q.color)+0.25*shape+(p.area-q.area).powi(2);
                 if cost<next[mask]{next[mask]=cost;decisions[i][mask]=Some(j);}
             }
         }
@@ -260,6 +261,144 @@ pub(crate) fn constrain(source:&Value,target:&mut Value,row:&Value,b:&mut Budget
         for c in 0..3{out[c*n+i]=json!((out[c*n+i].as_f64().ok_or("E_TYPE: image")?+corrections[j][c]).clamp(-1.,1.));}
     }
     Ok(())
+}
+// The K01 graph owns observed Character appearance; the K04 Tone owns the
+// rendering palette. Absolute unstyled RGB is not a valid post-style
+// identity criterion. Use the exact monotone law to retain only supported
+// channel-ordering relationships, and never reverse an arbitrary authored
+// style whose numeric mapping is not known.
+#[derive(Clone,Copy)]
+enum StyleScope<'a>{Unstyled,Numeric(&'a Value),Typed}
+fn style_scope<'a>(knowledge:&'a Value,construction:&Value)->Result<StyleScope<'a>>{
+    let mut numeric=None;
+    if let Some(rows)=knowledge.as_array(){for row in rows{
+        if row["profile"]!="K04"&&row["model"]["kind"]!="Tone"{continue;}
+        if row["model"]["kind"]!="Tone"{continue;}
+        let strength=row["strength"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: exact K04 style mix")?;
+        if strength>0.{if numeric.replace(row).is_some(){return Err("E_CONFLICT: more than one K04 palette".into());}}
+    }}
+    if let Some(row)=numeric{
+        let authority=&construction["styleAuthority"];
+        if authority.is_object()&&["profile","namespace","revision","sha256","manifestChunk"].iter().any(|key|authority[*key]!=row[*key]){
+            return Err("E_STALE: Character correction requires the exact selected K04 authority".into());
+        }
+        return Ok(StyleScope::Numeric(row));
+    }
+    if construction["styleAuthority"].is_object()||construction["styleRules"].is_object()||construction["styleStudy"].is_string(){return Ok(StyleScope::Typed);}
+    Ok(StyleScope::Unstyled)
+}
+fn projected_palette(a:&Appearance,row:&Value,b:&mut Budget<'_>)->Result<Appearance>{
+    let transfer:crate::visual_transfer::Transfer=serde_json::from_value(row["model"].clone())?;
+    transfer.validate()?;
+    if transfer.profile()!="K04"{return Err("E_SCOPE: exact K04 palette transfer".into());}
+    let strength=row["strength"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: K04 style mix")?;
+    let mut projected=a.clone();
+    let area=a.graph.regions.iter().map(|r|r.area).sum::<f64>();
+    if area<=0.{return Err("E_EVIDENCE: actual Character region area".into());}
+    // Mid-ranks are the same CDF convention as the production Tone.
+    // Reference-region areas are its measured distribution, not an
+    // invented scene histogram. The projected palette is used only for
+    // matching and for determining which strict relative orders survive.
+    for (i,p) in a.graph.regions.iter().enumerate(){
+        b.charge(a.graph.regions.len()as u64*256,0)?;
+        let bin=|v:f64|(v*255.).round() as usize;
+        let rank:Rgb=std::array::from_fn(|c|a.graph.regions.iter().map(|r|r.area*if bin(r.color[c])<bin(p.color[c]){1.}else if bin(r.color[c])==bin(p.color[c]){0.5}else{0.}).sum::<f64>()/area);
+        let transformed=transfer.predict(p.color,p.centroid[0],p.centroid[1],rank);
+        projected.graph.regions[i].color=std::array::from_fn(|c|(p.color[c]+strength*(transformed[c]-p.color[c])).clamp(0.,1.));
+    }
+    Ok(projected)
+}
+fn style_mapping(a:&Appearance,g:&Graph,color_weight:f64,b:&mut Budget<'_>)->Result<Vec<Option<usize>>>{
+    let mut map=align_weighted(&a.graph,g,color_weight,b)?;let reverse=align_weighted(g,&a.graph,color_weight,b)?;
+    for (i,m) in map.iter_mut().enumerate(){if m.is_some_and(|j|reverse[j]!=Some(i)){*m=None;}}
+    Ok(map)
+}
+fn styled_correspondence(projected:&Appearance,observed:&Graph,b:&mut Budget<'_>)->Result<(Vec<Option<usize>>,Value,bool)>{
+    let color=style_mapping(projected,observed,1.,b)?;
+    let measured=region_geometry::observe_weighted(projected,observed,&color,1.,b)?;
+    let geometry=style_mapping(projected,observed,0.,b)?;
+    if geometry==color{return Ok((color,measured,false));}
+    let alternative=region_geometry::observe_weighted(projected,observed,&geometry,0.,b)?;
+    let count=|v:&Value,key:&str|v[key].as_u64().unwrap_or(0);
+    // Do not ignore a style/attribute disagreement because a new colour
+    // match happens to exist. Only independent leave-one-region geometry
+    // can select the colour-free alternative, and it cannot authorize
+    // replacing the unusual appearance with canonical colours.
+    if count(&alternative,"direct")>count(&measured,"direct")&&
+        count(&alternative,"reflected")<=count(&measured,"reflected")&&
+        count(&alternative,"disagreements")<=count(&measured,"disagreements"){
+        Ok((geometry,alternative,true))
+    }else{Ok((color,measured,false))}
+}
+fn retained_order(a:&Appearance,projected:&Appearance,edge:&Contrast,c:usize)->Option<f64>{
+    let [i,j]=edge.pair;
+    let observed=edge.centre[c];
+    if observed.abs()<=edge.radius[c]{return None;}
+    let original=a.graph.regions[i].color[c]-a.graph.regions[j].color[c];
+    let styled=projected.graph.regions[i].color[c]-projected.graph.regions[j].color[c];
+    // A non-strict monotone style may deliberately collapse two tones.
+    // Do not create a contrast the selected style actually removes.
+    (original.signum()==observed.signum()&&styled.abs()>1e-12&&styled.signum()==observed.signum()).then_some(observed.signum())
+}
+fn relative_measure(a:&Appearance,projected:&Appearance,observed:&Graph,mapping:&[Option<usize>],b:&mut Budget<'_>)->Result<(usize,f64)>{
+    let mut tested=0;let mut loss=0_f64;
+    for edge in a.contrasts.iter().flatten(){
+        let [i,j]=edge.pair;let (Some(u),Some(v))=(mapping[i],mapping[j])else{continue;};
+        if edge.contacts==edge.support&&!observed.contacts.contains(&[u.min(v),u.max(v)]){continue;}
+        for c in 0..3{b.charge(32,0)?;if let Some(sign)=retained_order(a,projected,edge,c){
+            tested+=1;loss=loss.max((-sign*(observed.regions[u].color[c]-observed.regions[v].color[c])).max(0.));
+        }}
+    }
+    Ok((tested,loss))
+}
+/// Final regional reconciliation operates on already styled pixels. Unlike
+/// the original K01 constraint it cannot replace the Style's absolute
+/// palette. A proved channel order may be restored with the smallest local
+/// mean-preserving change; actual independent raster review decides whether
+/// the proposal improves the production.
+pub(crate) fn constrain_context(source:&Value,target:&mut Value,row:&Value,knowledge:&Value,construction:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let scope=style_scope(knowledge,construction)?;
+    let StyleScope::Numeric(style)=scope else{
+        return match scope{StyleScope::Unstyled=>{constrain(source,target,row,b)?;Ok(json!({"scope":"unstyled-appearance"}))},
+            _=>Ok(json!({"scope":"typed-style-preserved","relativeColorEvidenceAvailable":false,"colorCorrectionPerformed":false}))};
+    };
+    let a=parse(row)?;let projected=projected_palette(&a,style,b)?;
+    let (observed,labels,n)=grid(source,b)?;let (mapping,geometry,variation)=styled_correspondence(&projected,&observed,b)?;
+    if variation{return Ok(json!({"scope":"geometry-supported-palette-variation","geometry":geometry,"relativeColorEvidenceAvailable":false,
+        "colorCorrectionPerformed":false,"absoluteCanonicalRecolor":false,"canonicalIdentityEstablished":false}));}
+    let out=target["values"].as_array_mut().filter(|v|v.len()==n*3||v.len()==n*4).ok_or("E_SHAPE: styled Character target")?;
+    let mut sums=[[0.;3];8];let mut counts=[0usize;8];
+    for (i,&j) in labels.iter().enumerate(){
+        if i%2048==0{b.check()?;}
+        if out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.){continue;}
+        counts[j]+=1;for c in 0..3{sums[j][c]+=out[c*n+i].as_f64().ok_or("E_TYPE: styled Character output")?;}
+    }
+    let strength=row["strength"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: Character strength")?;
+    let mut corrections=[[0.;3];8];let mut degree=[[0usize;3];8];let mut tested=0;let mut changed=0;
+    for edge in a.contrasts.iter().flatten(){
+        let [i,j]=edge.pair;let (Some(u),Some(v))=(mapping[i],mapping[j])else{continue;};
+        if counts[u]==0||counts[v]==0||edge.contacts==edge.support&&!observed.contacts.contains(&[u.min(v),u.max(v)]){continue;}
+        let (nu,nv)=(counts[u]as f64,counts[v]as f64);
+        for c in 0..3{b.charge(64,0)?;if let Some(sign)=retained_order(&a,&projected,edge,c){
+            tested+=1;let current=sums[u][c]/nu-sums[v][c]/nv;
+            if sign*current>=0.{continue;}
+            // Tie is enough: strict magnitudes belong to the style and
+            // lighting, never to the unstyled canonical RGB.
+            let shift=-strength*current;corrections[u][c]+=shift*nv/(nu+nv);corrections[v][c]-=shift*nu/(nu+nv);
+            degree[u][c]+=1;degree[v][c]+=1;changed+=1;
+        }}
+    }
+    let divisor:[f64;3]=std::array::from_fn(|c|degree.iter().map(|n|n[c]).max().unwrap_or(0).max(1)as f64);
+    for (i,&j) in labels.iter().enumerate(){
+        if i%2048==0{b.check()?;}
+        if out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.){continue;}
+        for c in 0..3{if degree[j][c]>0{
+            let delta=corrections[j][c]/divisor[c];
+            out[c*n+i]=json!((out[c*n+i].as_f64().ok_or("E_TYPE: styled Character pixel")?+delta).clamp(-1.,1.));
+        }}
+    }
+    Ok(json!({"scope":"exact-K04-relative-color-order","relativeColorEvidenceAvailable":tested>0,"testedOrders":tested,
+        "correctedOrders":changed,"absoluteCanonicalRecolor":false,"canonicalIdentityEstablished":false}))
 }
 // Canonical differences can direct the next observation. They do not prove
 // that any property of a selected Character is visible in the query image.
@@ -426,7 +565,8 @@ pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)
     drop(views);
     let chart=crate::visual_landmarks::recurring(rows,&distinct,b)?;
     Ok((json!({"schema":"asterion.character-survey/1","chart":chart,"distinct":count,"intervals":intervals,"sources":ids}),
-        json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"shapeLinks":chart["deformation"].as_array().map_or(0,Vec::len),"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),"canonicalWrite":false})))
+        json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"shapeLinks":chart["deformation"].as_array().map_or(0,Vec::len),"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),
+            "atlasCharts":chart["atlas"]["charts"].as_array().map_or(0,Vec::len),"atlasAssessment":chart["atlas"]["assessment"],"canonicalWrite":false})))
 }
 
 #[path="knowledge_evidence_plan.rs"]mod evidence_plan;
@@ -542,9 +682,18 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
 // Matching here observes the actual visible result, independent of the
 // constraint pass. Missing canonical contacts cannot be offset by color.
 pub(crate) fn audit(pixels:&[Rgb],w:usize,h:usize,row:&Value,b:&mut Budget<'_>)->Result<Value>{
+    audit_context(pixels,w,h,row,&Value::Null,&Value::Null,b)
+}
+pub(crate) fn audit_context(pixels:&[Rgb],w:usize,h:usize,row:&Value,knowledge:&Value,construction:&Value,b:&mut Budget<'_>)->Result<Value>{
     let a=parse(row)?;
+    let scope=style_scope(knowledge,construction)?;
+    let projected=if let StyleScope::Numeric(style)=scope{Some(projected_palette(&a,style,b)?)}else{None};
+    let model=projected.as_ref().unwrap_or(&a);
     let (observed,_)=graph(pixels,w,h,b)?;
-    let mapping=align(&a.graph,&observed,b)?;
+    let color_weight=if matches!(scope,StyleScope::Typed){0.}else{1.};
+    let (mapping,style_geometry,variation)=if matches!(scope,StyleScope::Numeric(_)){
+        let (mapping,geometry,variation)=styled_correspondence(model,&observed,b)?;(mapping,Some(geometry),variation)
+    }else{(if matches!(scope,StyleScope::Unstyled){align(&a.graph,&observed,b)?}else{style_mapping(model,&observed,color_weight,b)?},None,false)};
     let mut missing=0;let mut displacement=0f64;let mut chroma=0f64;
     let mut broken=0;
     for (i,&j) in mapping.iter().enumerate(){
@@ -560,9 +709,18 @@ pub(crate) fn audit(pixels:&[Rgb],w:usize,h:usize,row:&Value,b:&mut Budget<'_>)-
         if a.stable[i]&&a.stable[j]&&!mapping[i].zip(mapping[j]).is_some_and(|(x,y)|
             observed.contacts.contains(&[x.min(y),x.max(y)])){broken+=1;}
     }
-    let geometry=region_geometry::observe(&a,&observed,&mapping,b)?;
+    let geometry=if let Some(row)=style_geometry{row}else{region_geometry::observe_weighted(model,&observed,&mapping,color_weight,b)?};
+    let (color_scope,color_residual,tested,expected)=match scope{
+        StyleScope::Unstyled=>("absolute-observed-appearance",json!(chroma),0,0),
+        StyleScope::Typed=>("typed-style-geometry-only",Value::Null,0,0),
+        StyleScope::Numeric(_) if variation=>("geometry-supported-palette-variation",Value::Null,0,0),
+        StyleScope::Numeric(_)=>{let (n,residual)=relative_measure(&a,model,&observed,&mapping,b)?;
+            let expected=a.contrasts.iter().flatten().map(|edge|(0..3).filter(|&c|retained_order(&a,model,edge,c).is_some()).count()).sum::<usize>();
+            ("exact-K04-relative-color-order",if n>0{json!(residual)}else{Value::Null},n,expected)}
+    };
     Ok(json!({"geometry":geometry,"missingStableRegions":missing,"lostContacts":broken,
-        "maxCenterDrift":displacement,"excessColorDistance":chroma}))
+        "maxCenterDrift":displacement,"excessColorDistance":color_residual,"colorEvidenceScope":color_scope,
+        "relativeColorOrdersObserved":tested,"relativeColorOrdersExpected":expected,"absoluteColorCompared":matches!(scope,StyleScope::Unstyled)}))
 }
 
 /// Compare regions across original projections without assigning body-part
@@ -665,6 +823,43 @@ mod scene_relation_tests{
             if first {if invert{[0.8,0.1,0.1]}else{[0.05,0.1,0.85]}}
             else if second{if invert{[0.05,0.1,0.85]}else{[0.8,0.1,0.1]}}else{[0.45;3]}
         }).collect()
+    }
+    fn tensor(pixels:&[Rgb])->Value{
+        json!({"shape":[1,3,32,32],"values":(0..3).flat_map(|c|pixels.iter().map(move|p|2.*p[c]-1.)).collect::<Vec<_>>()})
+    }
+    fn pixels(t:&Value)->Vec<Rgb>{let values=t["values"].as_array().unwrap();let n=32*32;
+        (0..n).map(|i|std::array::from_fn(|c|(values[c*n+i].as_f64().unwrap()+1.)*0.5)).collect()}
+    #[test]
+    fn selected_style_palette_is_not_replaced_by_unstyled_character_colors()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:1_000_000_000,..Limits::default()},&cancel);
+        let reference=scene(false);let (model,_)=construct("CH1",&[reference.clone(),reference.clone(),reference.clone()],&mut b)?;
+        let character=json!({"model":model,"profile":"K01","strength":1.});
+        let tone=json!({"model":{"kind":"Tone","quantiles":[[0.0,0.2,0.6],[0.02,0.3,0.65],[0.04,0.4,0.7],[0.06,0.5,0.75],[0.08,0.6,0.8]]},"profile":"K04","strength":1.});
+        let source=tensor(&reference);
+        let mut conditioned=source.clone();constrain(&source,&mut conditioned,&character,&mut b)?;
+        let expected=crate::visual_transfer::apply(conditioned,&json!([tone]),&mut b)?;
+        let actual=crate::visual_transfer::apply(source.clone(),&json!([character,tone]),&mut b)?;
+        assert_eq!(actual,expected);
+        let mut corrected=actual.clone();let cooperation=constrain_context(&actual,&mut corrected,&character,&json!([tone]),&Value::Null,&mut b)?;
+        assert_eq!(cooperation["absoluteCanonicalRecolor"],false);assert_eq!(corrected,actual);
+        let unstyled=audit(&pixels(&actual),32,32,&character,&mut b)?;
+        let observed=audit_context(&pixels(&actual),32,32,&character,&json!([tone]),&Value::Null,&mut b)?;
+        assert_eq!(observed["absoluteColorCompared"],false);
+        assert!(unstyled["excessColorDistance"].as_f64().unwrap()>0.);
+        assert!(observed["excessColorDistance"].as_f64().unwrap_or(0.)<=1e-12);
+        Ok(())
+    }
+    #[test]
+    fn unknown_typed_style_preserves_rendered_palette_without_fabricated_color_evidence()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:1_000_000_000,..Limits::default()},&cancel);
+        let reference=scene(false);let (model,_)=construct("CH1",&[reference.clone(),reference.clone(),reference],&mut b)?;
+        let row=json!({"model":model,"strength":1.});let actual=tensor(&scene(true));let mut proposed=actual.clone();
+        let construction=json!({"styleAuthority":{"profile":"K04","namespace":"signed-style","revision":"kept"}});
+        let cooperation=constrain_context(&actual,&mut proposed,&row,&json!([]),&construction,&mut b)?;
+        assert_eq!(cooperation["colorCorrectionPerformed"],false);assert_eq!(actual,proposed);
+        let measured=audit_context(&pixels(&actual),32,32,&row,&json!([]),&construction,&mut b)?;
+        assert!(measured["excessColorDistance"].is_null());assert_eq!(measured["colorEvidenceScope"],"typed-style-geometry-only");
+        Ok(())
     }
     #[test]
     fn comparison_keeps_the_teaching_graph_and_real_independent_votes()->Result<()>{

@@ -184,7 +184,7 @@ internal object NexusObservedLibrary{
         val dbFile=c.getDatabasePath("ailm_android.sqlite")
         if(item.mime.startsWith("image/")&&dbFile.isFile){
             SQLiteDatabase.openDatabase(dbFile.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
-                val projection=NexusCorpusFusion(db)
+                val projection=NexusCorpusFusion(db,NexusReviewedVisualRegion.currentAuthority(c))
                 val exact=projection.imageEvidence("",0,"","",NexusLibraryProvider.uriForItem(c,item).toString(),sha,item.length)
                 evidence=if(exact.optString("knowledgeStatus")=="unindexed-or-unverified-binding")
                     projection.imageEvidence("",0,"","",NexusLibraryProvider.uriFor(c,sha).toString(),sha,item.length)
@@ -211,6 +211,9 @@ internal object NexusObservedLibrary{
             if(relations.length()>0)out.put("contentRelations",relations)
             NexusNativeReviewEvidence.Reader(db).append(out,NexusNativeReviewEvidence.registered(item.locationId),sha,item.length)
         }
+        out.put("metadataRevision","0".repeat(64))
+        NexusReviewedVisualRegion.fitAsset(out,256*1024-8192)
+        out.remove("metadataRevision")
         out.put("metadataRevision",P.digest(out))
         return out
     }
@@ -244,7 +247,7 @@ internal object NexusObservedLibrary{
         }
         if(fusionAvailable&&sha!=null){
             SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
-                val projection=NexusCorpusFusion(db)
+                val projection=NexusCorpusFusion(db,NexusReviewedVisualRegion.currentAuthority(c))
                 evidence=projection.imageEvidence(if(source.cloud!=null)s.account else "",
                     e.fsId,e.path,e.md5,if(source.cloud==null)source.uri.toString() else "",checkNotNull(sha),e.bytes)
             }
@@ -290,6 +293,9 @@ internal object NexusObservedLibrary{
             }
         }
         check(c,selected)
+        out.put("metadataRevision","0".repeat(64))
+        NexusReviewedVisualRegion.fitAsset(out,256*1024-8192)
+        out.remove("metadataRevision")
         out.put("metadataRevision",P.digest(out))
         return out
     }

@@ -23,21 +23,31 @@ def main():
     from asterion.owned.bootstrap_writing import writing_template
     from asterion.owned.contracts import Architecture, canonical
 
-    # Bounded initial phone profile. The width/context pair keeps every
-    # actual resolver edge under the unchanged native 4 Mi-element limit.
-    spec = Architecture('E07', width=8, depth=1, heads=1, context_width=8, vocabulary=264,
-                        latent_channels=2, codec_widths=(4,), window=4, memory_slots=2, sample_rate=8000)
-    template = writing_template(spec, context=256, tokens=256, request_context=2944, request_tokens=256)
-    if set(template) != {'architecture', 'stages'} or set(template['architecture']['source']) != {
-            'author', 'purpose', 'ownedArchitecture', 'acquisitionComponents', 'parameterNames'}:
-        raise SystemExit('Not a bare architecture template')
-    data = canonical(template) + b'\n'
-    dest = root / 'app/src/main/assets/asterion/writing-graphs-v1.json'
-    if args.write:
-        dest.write_bytes(data)
-    if dest.read_bytes() != data:
-        raise SystemExit('E07 operators differ from the selected Files lowering')
-    print(sha256(data).hexdigest(), len(data))
+    profiles = [
+        ('v1',8,1,1,8,False),
+        ('v2',256,8,8,128,True),
+        ('v3',768,16,12,256,True),
+        ('v4',1024,24,16,512,True),
+    ]
+    for version,width,depth,heads,ctx,exact in profiles:
+        spec = Architecture('E07', width=width, depth=depth, heads=heads, context_width=ctx, vocabulary=264,
+                            latent_channels=2, codec_widths=(4,), window=4, memory_slots=2, sample_rate=8000)
+        template = writing_template(spec, context=256, tokens=256, request_context=2944, request_tokens=256,
+                                    exact_resources=exact)
+        if set(template) != {'architecture', 'stages'} or set(template['architecture']['source']) != {
+                'author', 'purpose', 'ownedArchitecture', 'acquisitionComponents', 'parameterNames'}:
+            raise SystemExit('Not a bare architecture template')
+        data = canonical(template) + b'\n'
+        dest = root / f'app/src/main/assets/asterion/writing-graphs-{version}.json'
+        if args.write:
+            dest.write_bytes(data)
+        if dest.read_bytes() != data:
+            raise SystemExit(f'E07 {version} operators differ from the selected Files lowering')
+        from math import prod
+        architecture=template['architecture']
+        bank=sum(prod(slot['shape']) for slot in architecture['parameters'].values())
+        active=max(sum(prod(slot['shape']) for slot in graph['parameters'].values()) for graph in architecture['programs'].values())
+        print(version,sha256(data).hexdigest(),len(data),'bank',bank,'largest graph weights',active)
 
 
 if __name__ == '__main__':

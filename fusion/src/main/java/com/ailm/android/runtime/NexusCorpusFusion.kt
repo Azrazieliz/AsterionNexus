@@ -12,7 +12,7 @@ import java.util.Locale
 /** Projection of the actual Fusion authority, not a second canonical store.
  * A caller holds one read transaction over the retained database for the
  * entire projection. Canonical and image-scoped observations stay separate. */
-class NexusCorpusFusion(private val db:SQLiteDatabase) {
+class NexusCorpusFusion(private val db:SQLiteDatabase,private val reviewedRegionAuthority:CoreOwnerArtworkAnalysis.Ref?=null) {
     private data class Domain(val table:String,val key:String,val namespace:String)
     private val domains=listOf(
         Domain("fusion_franchises","franchise_id","franchise"),
@@ -235,6 +235,29 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
             if(!r.moveToFirst())null else r.getString(0)?.takeIf{it.matches(Regex("^[0-9a-f]{64}$"))&&!r.moveToNext()}
         }
     }
+    private val reviewedRegionSupportAvailable by lazy{
+        db.rawQuery("PRAGMA table_info(fusion_e08_region_teaching)",null).use{cursor->
+            var found=false;while(cursor.moveToNext())if(cursor.getString(1)=="source_support_json")found=true;found
+        }
+    }
+    private fun reviewedRegions(sha:String,observations:JSONArray){
+        val authority=reviewedRegionAuthority?:return
+        if(!reviewedRegionSupportAvailable)return
+        // Read exact current reviewed positive apertures only, after the
+        // underlying image binding and original SHA have been verified.
+        // Negative/retired corrections never become detail supervision;
+        // no acquired embeddings, model parameters or full pixels are copied.
+        val found=rows("""SELECT edition,authority,source_sha,aperture,scope,term,positive,proof,event,source_support_json
+            FROM fusion_e08_region_teaching WHERE edition=? AND authority=? AND source_sha=? AND scope='subject' AND positive=1
+            AND source_support_json<>'null' ORDER BY aperture,term""",authority.edition,authority.authority.toString(),sha)
+        for(i in 0 until found.length()){
+            val row=found.getJSONObject(i);val support=row.optJSONObject("source_support_json")?:continue
+            if(support.optString("schema")!="nexus.reviewed-source-region/1"||support.optString("sourceSha256")!=sha||
+                support.optString("aperture")!=row.getString("aperture")||support.opt("actualOriginalSupport")!=true||
+                support.opt("claimsCanonicalTruth")!=false)continue
+            observations.put(JSONObject().put("scope","reviewed-region").put("sourceTable","fusion_e08_region_teaching").put("record",row))
+        }
+    }
     fun imageEvidence(account:String,remoteId:Long,path:String,checksum:String,uri:String,sha:String,bytes:Long):JSONObject{
         val associations=JSONArray();val observations=JSONArray();val corrections=JSONArray()
         val out=JSONObject().put("canonicalAssociations",associations).put("observations",observations)
@@ -295,6 +318,7 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
             val found=rows(query,image)
             for(i in 0 until found.length())corrections.put(JSONObject().put("sourceTable",table).put("record",found.get(i)))
         }
+        reviewedRegions(sha,observations)
         // Match StandaloneRuntime.manualArtworkRating exactly. A default
         // legacy zero is not an owner rating; an explicit zero is.
         out.put("artworkRatingAuthority",true)

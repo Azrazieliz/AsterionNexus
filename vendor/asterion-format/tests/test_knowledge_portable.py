@@ -1438,6 +1438,41 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertFalse(result["globalContinuousInfeasibilityProved"])
         self.assertFalse(result["receiverModified"])
 
+    def test_theme_expressive_relation_changes_actual_owned_water_light_construction(self):
+        from asterion.knowledge_providers import T, Len, Filter, Both
+        theme, request, outputs = self._theme_branch_fixture()
+        version=theme["versions"]["authored"]
+        atoms={"lantern":{"id":"lantern","native":{"role":"light"}},"wall":{"id":"wall","native":{"role":"surface"}},
+               "water":{"id":"water","native":{"role":"liquid"}}}
+        relations=[{"id":"light-wall","type":"illuminates","ports":{"source":"lantern","target":"wall"}},
+                   {"id":"wall-water","type":"illumination-spill","ports":{"source":"wall","target":"water"}}]
+        reflected={"id":"light-water","type":"reflects","ports":{"source":"lantern","target":"water"}}
+        version["composition"]={"atoms":atoms,"heavyAtoms":{},"scores":{"BAD":4,"DYN":6},
+            "molecule":{"components":["lantern","wall","water"],"relations":relations}}
+        construction=version["construction"]
+        reflection=Q("gt",Len(Filter(G(V("context"),"/themeComposition/molecule/relations"),Both(
+            Q("eq",G(V("item"),"/type"),C("reflects")),Q("eq",G(V("item"),"/ports/source"),C("lantern")),
+            Q("eq",G(V("item"),"/ports/target"),C("water"))))),C(0))
+        # A visible contribution, not a copied relation label. This actual
+        # authored native scene computes incident illuminance and applies
+        # the material's authored half-reflectance only where the relation
+        # is present. The same geometry, camera and owner scores are fixed.
+        construction["initial"]=R(relations=C({}),waterIlluminance=T(reflection,
+            A("mul",C(.5),Call("scene.illuminance",C([0.,0.,2.]),C([0.,0.,0.]),C([0.,0.,1.]),C(80.))),C(0.)))
+        construction["productions"]["place-partition"]["apply"]=R(relations=C({}),triangles=G(V("candidate"),"/triangles"),
+            waterIlluminance=G(V("state"),"/native/waterIlluminance"))
+        baseline=self.invoke(compile_theme_construction(theme,self.profile_id),request,outputs,data={"theme":theme})["solutions"][0]
+        refined=deepcopy(theme);refined["versions"]["authored"]["composition"]["molecule"]["relations"].append(reflected)
+        actual=self.invoke(compile_theme_construction(refined,self.profile_id),request,outputs,data={"theme":refined})["solutions"][0]
+        self.assertTrue(baseline["verification"]["hardValid"] and actual["verification"]["hardValid"])
+        self.assertEqual(baseline["native"]["triangles"],actual["native"]["triangles"])
+        self.assertEqual(baseline["native"]["waterIlluminance"],0.)
+        self.assertAlmostEqual(actual["native"]["waterIlluminance"],10.)
+        renamed=deepcopy(refined);renamed_composition=renamed["versions"]["authored"]["composition"]
+        for i,row in enumerate(renamed_composition["molecule"]["relations"]):row["id"]=f"renamed-{i}"
+        same=self.invoke(compile_theme_construction(renamed,self.profile_id),request,outputs,data={"theme":renamed})["solutions"][0]
+        self.assertEqual(actual["native"],same["native"])
+
     def test_theme_owned_geometric_domain_failure_keeps_other_structural_branches_reachable(self):
         theme, request, outputs = self._theme_branch_fixture()
         candidates = theme["versions"]["authored"]["construction"]["slots"]["partition"]["candidates"]["value"]

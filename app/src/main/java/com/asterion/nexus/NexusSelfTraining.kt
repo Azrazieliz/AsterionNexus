@@ -254,18 +254,20 @@ internal object NexusSelfTraining {
             val improved=beneficial(before,tested.getJSONArray("after"))
             val actualRequest=NexusCreatorTraining.creatorRequest(c,intake.job,tested.getString("requestSha256"),s)
             val actualAuthority=actualRequest.getJSONObject("authority")
-            val activeFocus=actualAuthority.optString("refinementFocus").takeIf{it.isNotBlank()}?:
-                actualAuthority.optString("adapterFocus").takeIf{it.isNotBlank()}?.let{
-                    actualRequest.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-                        .getJSONObject("nativeEvolution").getJSONObject("plan").getJSONArray("components").let{rows->
-                            (0 until rows.length()).map{rows.getJSONObject(it).getString("graph")}.distinct().singleOrNull()
-                        }
-                }
-            val constructorObserved=activeFocus==null||activeFocus=="native-construction"
+            val componentFocus=actualAuthority.optString("refinementFocus").takeIf{it.isNotBlank()}
+            val expandedFocus=actualAuthority.optString("adapterFocus").takeIf{it.isNotBlank()}?.let{
+                actualRequest.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                    .getJSONObject("nativeEvolution").getJSONObject("plan").getJSONArray("components").let{rows->
+                        (0 until rows.length()).map{rows.getJSONObject(it).getString("graph")}.toSet()
+                    }
+            }.orEmpty()
+            val anyFocus=componentFocus!=null||expandedFocus.isNotEmpty()
+            val constructorObserved=if(componentFocus!=null)componentFocus=="native-construction"
+                else if(expandedFocus.isNotEmpty())"native-construction" in expandedFocus else true
             val automaticCorrection=frozen.optJSONObject("correctiveFocus")!=null
             // The held-out scalar comparisons suggest an isolated experiment,
             // not a new training target or an artistic quality judgment.
-            if(!improved&&activeFocus==null&&previous!=null&&row.optBoolean("creatorRemaining")&&
+            if(!improved&&!anyFocus&&previous!=null&&row.optBoolean("creatorRemaining")&&
                 NexusIntegratedExecutables.expansion(c,profile)==null){
                 val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
                 val role=NexusCreatorLearningPriority.choose(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))
@@ -274,7 +276,13 @@ internal object NexusSelfTraining {
                     val parent=NexusCreatorTraining.creatorRequest(c,previous.getString("job"),previous.getString("requestSha256"),s)
                     val isolated=NexusCreatorLearningPriority.independent(parent,roles,role)
                     val comparison=p.digest(tested)
-                    val growth=if(isolated)null else NexusCreatorLearningPriority.neutralPlan(parent,role,comparison)
+                    val growth=if(isolated)null else runCatching{
+                        val actual=NexusNativeHost.observedProcessMemory()
+                        val available=(actual.getLong("maximumBytes")-actual.getLong("liveBytes"))/2
+                        val work=parent.getJSONObject("authority").optLong("maximumSliceWork",16_000_000_000L)
+                        val grant=NexusCapacityGrowthPlanner.Grant(NexusPhoneBudget.spendable(c.noBackupFilesDir),available,work)
+                        NexusCreatorLearningPriority.neutralPlan(parent,role,comparison,grant)
+                    }.onFailure{s.throwIfCanceled()}.getOrNull()
                     val admission=growth?.let{plan->runCatching{NexusCreatorTraining.inspectCreatorGrowth(parent,plan,role,s)}
                         .onFailure{s.throwIfCanceled()}.getOrNull()}
                     if(!isolated)row.put("sharedRoleWeakness",JSONObject().put("role",role)
@@ -407,6 +415,18 @@ internal object NexusSelfTraining {
     private fun voice(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E06";val id=row.getString("id");val dir=directory(c,id)
         val prior=row.optJSONObject("parent")
+        val studio=row.optString("capacityEdition")=="nexus.voice.studio48k.v3"||
+            prior?.optString("capacityEdition")=="nexus.voice.studio48k.v3"||
+            (prior==null&&!row.has("population"))
+        if(studio&&!row.has("capacityEdition")){
+            row.put("capacityEdition","nexus.voice.studio48k.v3")
+            record(c,row,"preparing","Direct studio acoustic construction selected",s)
+        }
+        val studioTemplate=if(studio)c.assets.open("asterion/voice-studio-acoustic-lab.json").use{stream->
+            val bytes=stream.readBytes()
+            require(bytes.size==221258&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))=="282a28ae45caff9b99938d1d0cd1b04a81a717dca5f272005b4eed8179d07ee7")
+            JSONObject(bytes.toString(Charsets.UTF_8))
+        }else null
         val seen=prior?.optJSONArray("learned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
         val campaign=row.optString("voiceCampaign",id)
         val population=row.optJSONObject("population")?:NexusSelfTrainingCoverage(c).use{coverage->
@@ -433,7 +453,7 @@ internal object NexusSelfTraining {
         }
         fun live(){current(c,row,s)}
         fun course(bank:JSONArray,bankId:String):JSONObject{
-            val course=NexusCreatorCurriculum(bankId,"E06",binding,bank.length())
+            val course=NexusCreatorCurriculum(bankId,"E06",binding,bank.length(),studioTemplate)
             for(i in 0 until bank.length()){
                 live();val sample=bank.getJSONObject(i);val file=NexusVoiceLabDataset.open(c,dir,sample,s)
                 val sha=sample.getString("sha256")
@@ -486,6 +506,7 @@ internal object NexusSelfTraining {
             val terminal=NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.acousticTerminal(c,id,s)}
             val acceptedRow=JSONObject().put("lab",id).put("parent",NexusVoiceIntake.Parent.read(terminal).wire())
                 .put("learned",JSONArray(roots)).put("comparison",p.digest(tested))
+                .apply{if(studio)put("capacityEdition","nexus.voice.studio48k.v3")}
             live();NexusPhoneReview.save(accepted(c,profile),acceptedRow)
         }
         NexusSelfTrainingCoverage(c).use{it.mark(campaign,roots,approved)}
@@ -516,8 +537,9 @@ internal object NexusSelfTraining {
     internal fun beneficial(before:JSONArray,after:JSONArray)=NexusLabTestDecision.beneficial(before,after)
     /** Full Voice acquisition can inherit only a genuinely tested component,
      * not a raw generated recording or an arbitrary model checkpoint. */
-    fun acousticFoundation(c:Context,s:CancellationSignal):NexusVoiceIntake.Parent?{
+    fun acousticFoundation(c:Context,s:CancellationSignal,studio:Boolean=false):NexusVoiceIntake.Parent?{
         val row=NexusPhoneReview.load(accepted(c,"E06"))?:return null
+        if((row.optString("capacityEdition")=="nexus.voice.studio48k.v3")!=studio)return null
         val parent=NexusVoiceIntake.Parent.read(row.getJSONObject("parent"))
         NexusCreatorDrafts(c,parent.job).exclusive{
             val actual=NexusCreatorTraining.acousticTerminal(c,parent.job,s)

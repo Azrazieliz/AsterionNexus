@@ -1,0 +1,228 @@
+//! The exact owned Theme may expose image-plane observations in its solved
+//! native scene. Use those actual bounds, visual anchors and relationships in
+//! ordinary Artwork review and refinement; never infer a swatch or a semantic
+//! role from a title. These are raster witnesses, not proof of artistic quality.
+use super::{Budget,Result,Value,json};
+use std::collections::{BTreeMap,BTreeSet};
+use sha2::{Digest,Sha256};
+const SCHEMA:&str="asterion.theme-raster-observation/1";
+type Rgb=[f64;3];
+#[derive(Clone)]struct Region{id:String,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
+#[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,range:[f64;2],strength:f64}
+struct Projection{regions:Vec<Region>,relations:Vec<Relation>,authority:Value}
+fn bounds(value:&Value)->Option<[f64;4]>{
+    let rows=value.as_array().filter(|v|v.len()==4)?;let mut result=[0.;4];
+    for (out,v) in result.iter_mut().zip(rows){*out=v.as_f64().filter(|n|n.is_finite()&&(0.0..=1.0).contains(n))?;}
+    (result[0]<result[2]&&result[1]<result[3]).then_some(result)
+}
+fn rgb(value:&Value)->Option<Rgb>{
+    let text=value.as_str().map(|v|v.strip_prefix('#').unwrap_or(v))?.as_bytes();
+    if text.len()!=6||!text.iter().all(u8::is_ascii_hexdigit){return None;}
+    let text=std::str::from_utf8(text).ok()?;let mut out=[0.;3];
+    for c in 0..3{out[c]=u8::from_str_radix(&text[c*2..c*2+2],16).ok()?as f64/255.;}Some(out)
+}
+fn scalar(row:&Value,key:&str,default:f64)->Option<f64>{
+    if row[key].is_null(){Some(default)}else{row[key].as_f64().filter(|v|v.is_finite())}
+}
+fn projection(construction:&Value,knowledge:&Value)->Option<Projection>{
+    let authority=&construction["themeAuthority"];let source=&construction["themeRasterSource"];
+    if authority["profile"]!="K03"||["namespace","revision","sha256","version","constructionDigest"].iter().any(|key|authority[*key].as_str().is_none_or(str::is_empty))||source["schema"]!=SCHEMA{return None;}
+    for key in ["revision","sha256","manifestChunk","constructionDigest","projectionSha256"]{
+        let digest=authority[key].as_str()?;if digest.len()!=64||!digest.bytes().all(|v|v.is_ascii_digit()||(b'a'..=b'f').contains(&v)){return None;}
+    }
+    let wire=construction["themeRasterWire"].as_str()?;
+    if format!("{:x}",Sha256::digest(wire.as_bytes()))!=authority["projectionSha256"].as_str()?||
+        serde_json::from_str::<Value>(wire).ok().as_ref()!=Some(source){return None;}
+    if knowledge.as_array().is_some_and(|rows|rows.iter().any(|row|row["profile"]=="K03"&&
+        ["namespace","revision","sha256","manifestChunk"].iter().any(|key|row[*key]!=authority[*key]))){return None;}
+    let actual=&construction["scene"]["artworkObservation"];
+    let style=construction["styleAuthority"].is_object()||construction["styleRules"].is_object()||
+        knowledge.as_array().is_some_and(|v|v.iter().any(|r|r["profile"]=="K04"&&r["strength"].as_f64().is_some_and(|n|n>0.)));
+    // The solved Theme declaration is the source of all geometry and
+    // relations; a Style may provide different observation colors, never
+    // overwrite the original authored layout or meaning.
+    if !style&&actual!=source{return None;}
+    let styled_anchors=if actual["schema"]==SCHEMA&&actual["relations"]==source["relations"]{
+        let same=actual["regions"].as_array().zip(source["regions"].as_array()).is_some_and(|(a,z)|a.len()==z.len()&&a.iter().zip(z).all(|(a,z)|
+            ["id","bounds","scope","geometryTolerance"].iter().all(|key|a[*key]==z[*key])));
+        same.then_some(&actual["regions"])
+    }else{None};
+    let numeric_style=knowledge.as_array().is_some_and(|v|v.iter().any(|r|r["model"]["kind"]=="Tone"&&r["strength"].as_f64().is_some_and(|n|n>0.)));
+    let mut regions=Vec::new();let mut ids=BTreeMap::<String,usize>::new();
+    for (index,row) in source["regions"].as_array()?.iter().enumerate(){
+        let id=row["id"].as_str().filter(|v|!v.is_empty())?.to_owned();
+        if ids.insert(id.clone(),regions.len()).is_some(){return None;}
+        let scope=row["scope"].as_str().unwrap_or("visible-region");
+        if !matches!(scope,"visible-region"|"image-plane"){return None;}
+        let tolerance=scalar(row,"colorTolerance",0.28)?;let geometry_tolerance=scalar(row,"geometryTolerance",0.)?;
+        if !(0.0..=libm::sqrt(3.)).contains(&tolerance)||!(0.0..=1.).contains(&geometry_tolerance){return None;}
+        let anchor=if !style||row["swatchInvariant"]==true{rgb(&row["swatch"])}else if !numeric_style{
+            // An independently applied native style may expose its actual
+            // transformed visual anchor. The geometry/relations must match.
+            styled_anchors.and_then(|rows|rows.get(index)).filter(|other|other["swatch"]!=row["swatch"]).and_then(|r|rgb(&r["swatch"]))
+        }else{None};
+        regions.push(Region{id,bounds:bounds(&row["bounds"])?,swatch:anchor,tolerance,geometry_tolerance,plane:scope=="image-plane"});
+    }
+    let mut relations=Vec::new();let mut unique=BTreeSet::new();
+    for row in source["relations"].as_array()?{
+        let id=row["id"].as_str().filter(|v|!v.is_empty())?.to_owned();if !unique.insert(id.clone()){return None;}
+        let kind=row["kind"].as_str()?.to_owned();let from=*ids.get(row["from"].as_str()?)?;let to=*ids.get(row["to"].as_str()?)?;
+        if from==to{return None;}
+        let range=if kind=="light-ratio"{
+            let range=row["ratio"].as_array().filter(|r|r.len()==2)?;
+            let a=range[0].as_f64().filter(|v|v.is_finite()&&*v>=0.)?;let z=range[1].as_f64().filter(|v|v.is_finite()&&*v>=a)?;[a,z]
+        }else{let default=if matches!(kind.as_str(),"focus"|"larger"){1.}else{0.};let x=scalar(row,"minimum",default)?;if x<0.{return None;}[x,0.]};
+        let strength=scalar(row,"strength",1.)?;if !(0.0..=1.).contains(&strength){return None;}
+        relations.push(Relation{id,kind,from,to,range,strength});
+    }
+    Some(Projection{regions,relations,authority:authority.clone()})
+}
+fn admit(construction:&Value,b:&mut Budget<'_>)->Result<()> {
+    if let Some(projection)=construction.get("themeRasterSource"){
+        let extent=crate::native_program::value_bytes(projection,b.limits.memory_bytes,0)?.checked_add(construction["themeRasterWire"].as_str().map_or(0,|v|v.len()as u64)).ok_or("E_LIMIT: Theme projection wire")?;
+        let rows=projection["regions"].as_array().map_or(0,Vec::len).checked_add(projection["relations"].as_array().map_or(0,Vec::len))
+            .ok_or("E_LIMIT: Theme raster observation roster")? as u64;
+        if extent.checked_mul(3).and_then(|v|v.checked_add(rows.checked_mul(512)?)).is_none_or(|v|v>b.limits.memory_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: exact Theme observation declaration".into());
+        }
+        b.charge(extent.saturating_add(rows.saturating_mul(128)),0)?;
+    }Ok(())
+}
+/// A source-bound Theme focus route has direct influence on the distribution
+/// of fine construction in the existing renderer, even before a local raster
+/// component has been identified. No color or identity is invented.
+pub(super) fn focus(construction:&Value,knowledge:&Value,b:&mut Budget<'_>)->Result<Vec<(f64,f64,f64,f64)>>{
+    admit(construction,b)?;let Some(plan)=projection(construction,knowledge)else{return Ok(Vec::new());};
+    let mut result=Vec::new();for relation in &plan.relations{
+        b.charge(32,0)?;if relation.kind!="focus"{continue;}
+        for (index,gain) in [(relation.from,0.16),(relation.to,-0.18)]{
+            let [x,y,z,t]=plan.regions[index].bounds;
+            result.push(((x+z)*0.5,(y+t)*0.5,(z-x)*(t-y),gain*relation.strength));
+        }
+    }Ok(result)
+}
+#[derive(Clone,Default)]struct Moment{n:usize,bounds:[usize;4],luma:f64,edge:f64,center:[f64;2]}
+impl Moment{
+    fn add(&mut self,i:usize,p:Rgb,edge:f64,w:usize){let x=i%w;let y=i/w;
+        if self.n==0{self.bounds=[x,y,x+1,y+1];}else{self.bounds[0]=self.bounds[0].min(x);self.bounds[1]=self.bounds[1].min(y);self.bounds[2]=self.bounds[2].max(x+1);self.bounds[3]=self.bounds[3].max(y+1);}
+        self.n+=1;self.luma+=0.2126*p[0]+0.7152*p[1]+0.0722*p[2];self.edge+=edge;self.center[0]+=x as f64+0.5;self.center[1]+=y as f64+0.5;
+    }
+    fn normalized(&self,w:usize,h:usize)->[f64;4]{[self.bounds[0]as f64/w as f64,self.bounds[1]as f64/h as f64,self.bounds[2]as f64/w as f64,self.bounds[3]as f64/h as f64]}
+    fn center(&self,w:usize,h:usize)->[f64;2]{[self.center[0]/self.n as f64/w as f64,self.center[1]/self.n as f64/h as f64]}
+    fn luma(&self)->f64{self.luma/self.n as f64}
+    fn detail(&self)->f64{self.edge/self.n as f64}
+}
+fn key(id:&str)->String{id.replace('~',"~0").replace('/',"~1")}
+fn dist(x:Rgb,y:Rgb)->f64{(0..3).map(|c|(x[c]-y[c]).powi(2)).sum::<f64>()}
+fn neighbours(i:usize,w:usize,n:usize)->[usize;4]{[if i%w>0{i-1}else{i},if i%w+1<w{i+1}else{i},if i>=w{i-w}else{i},if i+w<n{i+w}else{i}]}
+pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[f64],rgba:&[u8],w:usize,h:usize,
+    errors:&mut BTreeMap<String,f64>,b:&mut Budget<'_>)->Result<Value>{
+    admit(construction,b)?;let supplied=construction["themeRasterSource"].is_object();let Some(plan)=projection(construction,knowledge)else{
+        return Ok(if supplied{json!({"state":"unresolved-authored-projection","qualityAccepted":false})}else{Value::Null});
+    };
+    let n=w.checked_mul(h).ok_or("E_LIMIT: Theme observation extent")?;
+    if pixels.len()!=n||edge.len()!=n||rgba.len()!=n.checked_mul(4).ok_or("E_LIMIT: Theme RGBA extent")?{return Err("E_SHAPE: Theme original raster observation".into());}
+    let unbound=plan.regions.len();let mut labels=vec![unbound;n];
+    let anchors=plan.regions.iter().enumerate().filter_map(|(i,r)|if r.plane{None}else{r.swatch.map(|c|(i,c,r.tolerance*r.tolerance))}).collect::<Vec<_>>();
+    b.charge((n as u64).checked_mul(anchors.len()as u64*40+24).ok_or("E_LIMIT: Theme observable region work")?,0)?;
+    for (i,p) in pixels.iter().enumerate(){
+        if i%1024==0{b.check()?;}if rgba[4*i+3]<128{continue;}
+        let mut best=None::<(usize,f64)>;let mut runner=f64::INFINITY;
+        for &(index,color,tolerance) in &anchors{let d=dist(*p,color);if d>tolerance{continue;}
+            if best.is_none_or(|(_,old)|d<old){runner=best.map_or(runner,|(_,n)|n);best=Some((index,d));}else{runner=runner.min(d);}}
+        if let Some((index,d))=best{if runner-d>1e-12{labels[i]=index;}}
+    }
+    let mut visited=vec![false;n];let mut owner=vec![unbound;n];let mut max_parts=vec![Vec::<usize>::new();unbound];let mut second=vec![0usize;unbound];
+    for i in 0..n{let label=labels[i];if label==unbound||visited[i]{continue;}let mut queue=vec![i];visited[i]=true;let mut pos=0;
+        while pos<queue.len(){if pos%1024==0{b.check()?;}for j in neighbours(queue[pos],w,n){if !visited[j]&&labels[j]==label{visited[j]=true;queue.push(j);}}pos+=1;}
+        if queue.len()>max_parts[label].len(){std::mem::swap(&mut queue,&mut max_parts[label]);}second[label]=second[label].max(queue.len());
+    }
+    let mut moments=vec![Moment::default();unbound];let mut ambiguous=vec![false;unbound];let mut observations=Vec::new();
+    for (index,region) in plan.regions.iter().enumerate(){
+        if region.plane{
+            let [x,y,z,t]=region.bounds;let [left,top,right,bottom]=[(x*w as f64).floor()as usize,(y*h as f64).floor()as usize,(z*w as f64).ceil()as usize,(t*h as f64).ceil()as usize];
+            for yy in top..bottom.min(h){b.charge((right-left)as u64*40,0)?;for xx in left..right.min(w){let i=yy*w+xx;if rgba[4*i+3]>=128{moments[index].add(i,pixels[i],edge[i],w);}}}
+        }else if region.swatch.is_some(){
+            let part=&max_parts[index];ambiguous[index]=!part.is_empty()&&second[index]*2>=part.len();
+            if !ambiguous[index]{for &i in part{owner[i]=index;moments[index].add(i,pixels[i],edge[i],w);}}
+            // Color attribution only when the actual visual anchor is
+            // meaningful in this selected style. Missing support stays an
+            // explicit observation frontier, not a successful match.
+            errors.insert(format!("relation/theme/region-coverage/{}",key(&region.id)),if moments[index].n==0{1.}else{0.});
+            if moments[index].n>0{let actual=moments[index].normalized(w,h);
+                let residual=(0..4).map(|k|(actual[k]-region.bounds[k]).abs()).fold(0.,f64::max);
+                errors.insert(format!("shape/theme/{}",key(&region.id)),(residual-region.geometry_tolerance).max(0.));}
+        }
+        let m=&moments[index];observations.push(json!({"id":region.id,"scope":if region.plane{"authored-image-plane"}else{"independently-located-visible-region"},
+            "state":if ambiguous[index]{"ambiguous"}else if m.n>0{"observed"}else if region.swatch.is_none()&&!region.plane{"no-style-compatible-anchor"}else{"unobserved"},
+            "pixels":m.n,"bounds":if m.n>0{json!(m.normalized(w,h))}else{Value::Null},
+            "luminance":if m.n>0{json!(m.luma())}else{Value::Null},"edgeEnergy":if m.n>0{json!(m.detail())}else{Value::Null}}));
+    }
+    let mut contacts=BTreeSet::new();for (i,&label) in owner.iter().enumerate(){if label==unbound{continue;}for j in neighbours(i,w,n){if owner[j]!=unbound&&owner[j]!=label{contacts.insert((label,owner[j]));}}}
+    let mut relationships=Vec::new();for relation in &plan.relations{
+        b.charge(128,0)?;let a=&moments[relation.from];let z=&moments[relation.to];let visible=!plan.regions[relation.from].plane&&!plan.regions[relation.to].plane;
+        let eligible=matches!(relation.kind.as_str(),"focus"|"light-ratio")||visible&&matches!(relation.kind.as_str(),"left"|"above"|"larger"|"touch"|"inside-bounds");
+        let anchored=[relation.from,relation.to].iter().all(|&i|plan.regions[i].plane||plan.regions[i].swatch.is_some());
+        let residual=if !eligible||!anchored||a.n==0||z.n==0{None}else{match relation.kind.as_str(){
+            "left"=>Some((a.center(w,h)[0]+relation.range[0]-z.center(w,h)[0]).max(0.)),
+            "above"=>Some((a.center(w,h)[1]+relation.range[0]-z.center(w,h)[1]).max(0.)),
+            "larger"=>Some((relation.range[0]*(z.n as f64/n as f64)-a.n as f64/n as f64).clamp(0.,1.)),
+            "touch"=>Some(if contacts.contains(&(relation.from,relation.to)){0.}else{1.}),
+            "inside-bounds"=>{let [x,y,u,v]=a.normalized(w,h);let [l,t,r,d]=z.normalized(w,h);Some((l-x).max(t-y).max(u-r).max(v-d).max(0.))},
+            "focus"=>Some((relation.range[0]*z.detail()-a.detail()).max(0.)),
+            "light-ratio"=>{let u=a.luma();let v=z.luma();if u.max(v)<=1e-12{None}else{Some(((relation.range[0]*v-u).max(u-relation.range[1]*v).max(0.)/u.max(v)).min(1.))}},
+            _=>None,
+        }};
+        if eligible&&anchored{errors.insert(format!("relation/theme/{}/unresolved",key(&relation.id)),if residual.is_some(){0.}else{1.});}
+        if let Some(value)=residual{errors.insert(format!("relation/theme/{}",key(&relation.id)),value*relation.strength);}
+        relationships.push(json!({"id":relation.id,"kind":relation.kind,"from":plan.regions[relation.from].id,"to":plan.regions[relation.to].id,
+            "state":if residual.is_some(){"measured"}else{"unresolved"},"rasterResidual":residual}));
+    }
+    Ok(json!({"schema":SCHEMA,"source":plan.authority,"regions":observations,"relations":relationships,
+        "scope":"actual-raster-observation; not identity, physical radiance or artistic certification","qualityAccepted":false}))
+}
+
+#[cfg(test)]mod tests{
+    use super::*;use std::sync::atomic::AtomicBool;
+    fn construction()->Value{
+        let projection=json!({"schema":SCHEMA,"regions":[
+            {"id":"lantern","bounds":[0.0,0.0,0.5,1.0],"swatch":"ff0000","swatchInvariant":true},
+            {"id":"water","bounds":[0.5,0.0,1.0,1.0],"swatch":"0000ff","swatchInvariant":true},
+            {"id":"lit-bank","bounds":[0.,0.,0.5,1.],"scope":"image-plane"},
+            {"id":"reflected-water","bounds":[0.5,0.,1.,1.],"scope":"image-plane"}],
+            "relations":[{"id":"staging","kind":"left","from":"lantern","to":"water","minimum":0.25},
+                {"id":"attention","kind":"focus","from":"lantern","to":"water"},
+                {"id":"reflection","kind":"light-ratio","from":"lit-bank","to":"reflected-water","ratio":[2.0,4.0]}]});
+        let wire=serde_json::to_string(&projection).unwrap();
+        json!({"themeAuthority":{"profile":"K03","namespace":"signed-theme","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64),"version":"reflective-night","constructionDigest":"d".repeat(64),
+                "projectionSha256":format!("{:x}",Sha256::digest(wire.as_bytes()))},
+            "scene":{"artworkObservation":projection},"themeRasterSource":projection,"themeRasterWire":wire})
+    }
+    fn raster(swapped:bool)->(Vec<Rgb>,Vec<f64>,Vec<u8>){let mut p=Vec::new();let mut edge=Vec::new();let mut bytes=Vec::new();
+        for i in 0..64{let left=(i%8)<4;let red=left!=swapped;let color=if red{[1.,0.,0.]}else{[0.,0.,1.]};
+            p.push(color);edge.push(if red{0.6}else{0.2});bytes.extend(if red{[255,0,0,255]}else{[0,0,255,255]});} (p,edge,bytes)}
+    #[test]fn exact_theme_geometry_and_reflected_luminance_change_actual_raster_selection()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let c=construction();
+        let (p,e,r)=raster(false);let mut errors=BTreeMap::new();let observed=observe(&c,&Value::Null,&p,&e,&r,8,8,&mut errors,&mut b)?;
+        assert_eq!(errors["relation/theme/staging"],0.);assert_eq!(errors["relation/theme/reflection"],0.);assert_eq!(errors["shape/theme/lantern"],0.);
+        assert_eq!(observed["qualityAccepted"],false);
+        let (p,e,r)=raster(true);let mut reversed=BTreeMap::new();observe(&c,&Value::Null,&p,&e,&r,8,8,&mut reversed,&mut b)?;
+        assert!(reversed["relation/theme/staging"]>0.);assert!(reversed["relation/theme/reflection"]>0.);assert!(reversed["shape/theme/lantern"]>0.);
+        let focus=focus(&c,&Value::Null,&mut b)?;assert_eq!(focus.len(),2);assert_eq!(focus[0].0,0.25);assert_eq!(focus[1].0,0.75);assert!(focus[0].3>0.&&focus[1].3<0.);
+        Ok(())
+    }
+    #[test]fn stale_projection_or_unknown_style_anchor_never_creates_observed_geometry()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();
+        c["scene"]["artworkObservation"]["regions"][0]["bounds"]=json!([0.2,0.,0.5,1.]);
+        assert!(focus(&c,&Value::Null,&mut b)?.is_empty());
+        let (p,e,r)=raster(false);let mut errors=BTreeMap::new();
+        assert_eq!(observe(&c,&Value::Null,&p,&e,&r,8,8,&mut errors,&mut b)?["state"],"unresolved-authored-projection");assert!(errors.is_empty());
+        let mut c=construction();c["styleAuthority"]=json!({"profile":"K04"});
+        c["themeRasterSource"]["regions"][0]["swatchInvariant"]=json!(false);c["scene"]["artworkObservation"]=c["themeRasterSource"].clone();
+        let wire=serde_json::to_string(&c["themeRasterSource"]).unwrap();c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));c["themeRasterWire"]=json!(wire);
+        let mut errors=BTreeMap::new();let observed=observe(&c,&Value::Null,&p,&e,&r,8,8,&mut errors,&mut b)?;
+        assert_eq!(observed["regions"][0]["state"],"no-style-compatible-anchor");assert!(!errors.contains_key("shape/theme/lantern"));
+        assert_eq!(errors["relation/theme/reflection"],0.);
+        Ok(())
+    }
+}

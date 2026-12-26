@@ -145,3 +145,21 @@ def test_local_detail_priority_is_explicit_and_needs_actual_texture_curriculum()
             try: _corpus_curriculum(invalid,profile)
             except OwnedFault: pass
             else: raise AssertionError("local detail cannot be silently applied without actual same-original texture evidence")
+
+
+def test_local_orientation_is_exact_optional_codec_policy_not_a_new_objective():
+    from asterion.owned.bootstrap_image import _corpus_curriculum
+    from asterion.owned.contracts import OwnedFault
+    for profile,roles in [("E01",("codec","image-flow","analytic-drawing","native-conditioning","edit-localization")),
+                          ("E02",("codec","realistic-image-flow","native-conditioning","edit-localization"))]:
+        policy={"schema":f"asterion.{profile.lower()}-same-original-interventions/1","regions":True,
+                "contours":profile=="E01","localDetail":"observed-texture-residual-priority/1",
+                "orientedDetail":"exact-observed-grid-dihedral/1"}
+        marker={"schema":f"asterion.{profile.lower()}-native-corpus-codec-flow/1","allowUnlabeled":True,
+                "corpora":{r:"artwork" for r in roles},"selfSupervision":policy}
+        selected={"artworkTextureCurriculum":{},"corpusFlowProjection":marker}
+        assert _corpus_curriculum(selected,profile)==marker
+        for bad in [{k:v for k,v in policy.items() if k!="localDetail"},{**policy,"orientedDetail":"random-semantic-label-transform"}]:
+            try:_corpus_curriculum({**selected,"corpusFlowProjection":{**marker,"selfSupervision":bad}},profile)
+            except OwnedFault:pass
+            else:raise AssertionError("orientation without exact underlying native observation is not the signed policy")

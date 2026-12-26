@@ -1,0 +1,81 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusCreatorPerceptionCoreTest {
+    @Test fun followsEnrolledHeadAndActualExtent(){
+        val card=JSONObject().put("contextCapacity",502).put("tokenCapacity",181)
+            .put("interpretationOperations",JSONObject().put("image","interpret/image").put("audio","interpret/audio")
+                .put("text","different"))
+            .put("observationWindows",JSONObject().put("image",JSONObject().put("source_extent",JSONArray(listOf(4,17,29)))))
+        val model=checkNotNull(NexusCreatorPerceptionCore.Card.parse(card,JSONObject().put("interpret/image",JSONObject())))
+        assertEquals(502,model.context);assertEquals(listOf(4,17,29),model.windows["image"])
+        assertEquals(setOf("image"),model.operations.keys)
+        assertEquals(181,model.schema().getInt("maxProperties"))
+        assertFalse(model.schema().has("properties"))
+    }
+    @Test fun textSpansAreExactOriginalBytes(){
+        val source="雪の夜に🌸; an unfamiliar word\ncombining e\u0301."
+        val bytes=source.toByteArray(Charsets.UTF_8)
+        val spans=NexusCreatorPerceptionCore.spans(source,9).toList()
+        assertEquals(source,spans.joinToString(""){it.text})
+        for(s in spans)assertArrayEquals(bytes.copyOfRange(s.start,s.end),s.text.toByteArray(Charsets.UTF_8))
+    }
+    @Test fun literalSupportIsNotAnAcceptanceDecision(){
+        val result=JSONObject().put("complete",true).put("values",JSONArray().put(JSONObject().put("value",
+            JSONObject().put("subject","雪").put("unverified","none"))))
+        val rows=NexusCreatorPerceptionCore.alternatives(result,"a雪b")
+        assertEquals(1,rows.length())
+        val row=rows.getJSONObject(0)
+        assertFalse(row.getBoolean("independentlyAccepted"))
+        val exact=row.getJSONArray("literalSupport")
+        assertEquals(1,exact.length());assertEquals("/subject",exact.getJSONObject(0).getString("path"))
+        assertEquals(1,exact.getJSONObject(0).getInt("startByte"));assertEquals(4,exact.getJSONObject(0).getInt("endByte"))
+    }
+    @Test fun incompleteSearchRetainsOnlyProvisionalValues(){
+        val output=JSONObject("""{"complete":false,"values":[{"value":{"category":"unknown"}}]}""")
+        val row=NexusCreatorPerceptionCore.alternatives(output,null).getJSONObject(0)
+        assertFalse(row.getBoolean("searchComplete"));assertFalse(row.getBoolean("independentlyAccepted"))
+        assertEquals(0,row.getJSONArray("literalSupport").length())
+    }
+    @Test fun oddRasterPartitionsExhaustEveryNativePixelExactlyOnce(){
+        val plan=NexusCreatorPerceptionCore.RasterPlan(79,35,7,9,null)
+        val rows=plan.regions().toList()
+        assertEquals(plan.root,rows.first())
+        assertTrue(rows.zipWithNext().all{(a,b)->a.depth<=b.depth})
+        val leaves=rows.filter{it.nativeExtent(7,9)}
+        val count=IntArray(79*35)
+        for(leaf in leaves)for(y in leaf.top until leaf.bottom)for(x in leaf.left until leaf.right)count[y*79+x]++
+        assertTrue(count.all{it==1})
+        assertEquals(79L*35,leaves.sumOf{it.area})
+        for(row in rows.drop(1)){
+            val parent=rows.single{it.id==row.parent}
+            assertTrue(row.left>=parent.left&&row.right<=parent.right&&row.top>=parent.top&&row.bottom<=parent.bottom)
+        }
+    }
+    @Test fun measuredDetailPrioritizesRegionsWithoutLosingCoverage(){
+        val cells=JSONArray((0 until 256).map{i->JSONArray(listOf(16,4080,1600,160000,if(i/16>=8&&i%16>=8)1600 else 0,0,0,0,0))})
+        val survey=JSONObject().put("completeNativeResolution",true).put("width",64).put("height",64).put("cells",cells)
+        val plan=NexusCreatorPerceptionCore.RasterPlan(64,64,8,8,survey)
+        val children=plan.regions().filter{it.depth==1}.toList()
+        assertEquals(4,children.size);assertEquals(32,children.first().left);assertEquals(32,children.first().top)
+        assertTrue(plan.detail(children.first())>plan.detail(children.last()))
+        assertEquals(4096L,plan.regions().filter{it.nativeExtent(8,8)}.sumOf{it.area})
+    }
+    @Test fun parentContextUsesOnlyAgreementAndExactWholeFields(){
+        val child=NexusCreatorPerceptionCore.Region("r/0","r",1,0,0,17,17)
+        val parent=JSONObject("""{"alternatives":[{"value":{"shape":"雪","identity":"A"}},{"value":{"shape":"雪","identity":"B"}}]}""")
+        val context=NexusCreatorPerceptionCore.regionCondition(child,parent,80)
+        assertTrue(context.contains("hyp?"));assertTrue(context.contains("雪"));assertFalse(context.contains("identity"))
+        val short=NexusCreatorPerceptionCore.regionCondition(child,parent,18)
+        assertFalse(short.contains("hyp?"));assertTrue(short.toByteArray(Charsets.UTF_8).size<=18)
+    }
+    @Test fun effortUsesActualMeasuredWork(){
+        val budget=NexusCreatorPerceptionCore.Effort(900)
+        assertTrue(budget.next());budget.record(120);assertTrue(budget.next());budget.record(120);assertFalse(budget.next())
+        assertEquals(240L,budget.spent())
+    }
+}

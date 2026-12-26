@@ -436,3 +436,7 @@ mod supervision_tests {
 
 /// Reuse the production head recovery before a proposed spatial growth.
 pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}
+/// Native exact role receipt for a capacity planner; it describes acquired
+/// graph cuts, never a learned quality or calibration assertion.
+#[allow(dead_code)]
+pub(super) fn growth_roles(arch:&Value,b:&mut Budget<'_>)->Result<Value>{graphs::growth_roles(arch,b)}

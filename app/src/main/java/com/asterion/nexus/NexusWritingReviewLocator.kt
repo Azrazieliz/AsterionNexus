@@ -17,7 +17,8 @@ internal object NexusWritingReviewLocator {
     private val io=Any()
 
     class Saved internal constructor(val job:String,val binding:String,val boundaries:String,
-                                    val maximum:Long,references:List<String>,hashes:List<String>){
+                                    val maximum:Long,references:List<String>,hashes:List<String>,
+                                    val graph:NexusWritingGraphProfiles=NexusWritingGraphProfiles.LEGACY){
         val references:List<String> = java.util.Collections.unmodifiableList(references.toList())
         val hashes:List<String> = java.util.Collections.unmodifiableList(hashes.toList())
         init{
@@ -30,11 +31,11 @@ internal object NexusWritingReviewLocator {
         }
         fun continuation()=JSONObject().put("schema",NexusCreatorWriting.CONTINUATION_SCHEMA).put("profile","E07")
             .put("job",job).put("binding",binding).put("maximum",maximum).put("boundaries",boundaries)
-            .put("references",JSONArray(references))
+            .put("references",JSONArray(references)).apply{if(graph!=NexusWritingGraphProfiles.LEGACY)put("graphProfile",graph.id)}
         fun sameInputs(refs:List<String>,limits:String,storage:Long):Boolean=
             references==refs&&boundaries==limits&&maximum==storage
         fun requirePin(pin:NexusWritingIntake.Pin){
-            require(pin.job==job&&pin.binding==binding&&pin.maximumStorageBytes==maximum&&pin.hashes==hashes){
+            require(pin.job==job&&pin.binding==binding&&pin.maximumStorageBytes==maximum&&pin.hashes==hashes&&pin.graph==graph){
                 "The saved Writing scope or its original bytes changed; review the exact selection."
             }
         }
@@ -51,7 +52,7 @@ internal object NexusWritingReviewLocator {
         require(sources.length()==NexusFirstWriting.Role.entries.size&&digests.length()==sources.length())
         return Saved(locator.getString("job"),locator.getString("binding"),locator.getString("boundaries"),
             locator.getLong("maximum"),List(sources.length()){sources.getString(it)},
-            List(digests.length()){digests.getString(it)}).also{
+            List(digests.length()){digests.getString(it)},NexusWritingGraphProfiles.frozen(locator)).also{
             // The exact canonical form rejects extra authority fields,
             // ambiguous locators and lossy decode after a corrupt write.
             require(raw.contentEquals(it.bytes()))
@@ -66,7 +67,7 @@ internal object NexusWritingReviewLocator {
     }
     fun save(c:Context,selection:NexusCreatorWriting.Selection,signal:CancellationSignal){
         val saved=Saved(selection.job,selection.binding,selection.boundaries,selection.maximumStorageBytes,
-            selection.originals.map{it.toString()},selection.hashes)
+            selection.originals.map{it.toString()},selection.hashes,selection.pin.graph)
         val raw=saved.bytes()
         synchronized(io){
             signal.throwIfCanceled()

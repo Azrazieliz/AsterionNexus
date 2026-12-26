@@ -29,11 +29,13 @@ def _require(ok, message):
         raise OwnedFault('invalid_creator_bootstrap', message)
 
 
-def _selection(spec, profile):
+def _selection(spec, profile, exact_resources=False):
     """Project only the dimensions needed by actual E09 weighted paths."""
-    cap = _LIMITS['maximum_tensor_elements']
+    # Larger signed topology profiles derive resource extents from actual
+    # graphs; historical profiles retain their byte-exact old validation.
+    cap = (1 << 53)-1 if exact_resources else _LIMITS['maximum_tensor_elements']
     _require(type(spec) is Architecture and spec.profile == 'E09' and spec.input_channels == 4 and
-             not spec.context_width % 2 and spec.vocabulary >= 264 and spec.depth <= 100 and
+             not spec.context_width % 2 and spec.vocabulary >= 264 and (exact_resources or spec.depth <= 100) and
              len(spec.codec_widths) <= 16 and all(n <= cap for n in
              (spec.memory_slots, spec.window, spec.sample_rate, spec.region_classes, spec.latent_channels,
               spec.landmarks, spec.instances, spec.source_audio_channels)) and
@@ -80,8 +82,17 @@ def _selection(spec, profile):
     return result, counts
 
 
-def _product(spec, profile):
-    selected, counts = _selection(spec, profile)
+def _exact_limits(graphs):
+    graphs=tuple(graphs)
+    extents=[[math.prod(row['shape']) for row in (*g['inputs'].values(),*g['parameters'].values(),*g['nodes'])] for g in graphs]
+    return dict(maximum_nodes=max(len(g['nodes']) for g in graphs),
+                maximum_parameters=len(set().union(*(set(g['parameters']) for g in graphs))),
+                maximum_tensor_elements=max(max(e) for e in extents),
+                maximum_total_elements=max(sum(e) for e in extents))
+
+
+def _product(spec, profile, exact_resources=False):
+    selected, counts = _selection(spec, profile, exact_resources)
     slots = media_shapes(spec, roots=('program', 'observation'))
 
     def layer(name, size, *tail):
@@ -121,16 +132,17 @@ def _product(spec, profile):
         key = modality + '-source-interpretation' if modality else role
         heads[key] = portable.lower(source, entry, dict(tokens=[1, tokens], native=[1, count, spec.context_width],
                                     native_mask=[1, 1, 1, count]), root=root)
+    limits=_exact_limits(heads.values()) if exact_resources else _LIMITS
     for graph in heads.values():
-        validate_graph(graph, **_LIMITS)
+        validate_graph(graph, **limits)
     _require({d['owned_name'] for g in heads.values() for d in g['parameters'].values()} == set(slots),
              'The selected E09 slots and production programs disagree')
     return source, heads, selected, typed
 
 
-def creator_template(spec, resource_profile):
+def creator_template(spec, resource_profile, *, exact_resources=False):
     """Build eight supervised graphs sharing one canonical trainable slot table."""
-    source, heads, selected, typed = _product(spec, resource_profile)
+    source, heads, selected, typed = _product(spec, resource_profile, exact_resources)
     components, stages, graphs = [], [], {}
     context = selected['context_capacity']
     for role in _ROLES:
@@ -180,9 +192,9 @@ def creator_template(spec, resource_profile):
                    ownedArchitecture=spec.record(), acquisitionComponents=components,
                    parameterNames={k: k.removeprefix('parameter/') for k in table})
     arch = GraphArchitecture('E09', graphs, table, {k: boundary('E09', k, g) for k, g in graphs.items()},
-                             lineage, _LIMITS)
+                             lineage, _exact_limits(graphs.values()) if exact_resources else _LIMITS)
     result = dict(architecture=arch.record(), stages=stages)
-    _require(len(canonical(result)) < 1 << 20, 'The E09 topology cannot fit its signed request')
+    _require(exact_resources or len(canonical(result)) < 1 << 20, 'The historical E09 topology cannot fit its signed request')
     return result
 
 

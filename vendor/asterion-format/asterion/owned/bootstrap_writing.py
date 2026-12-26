@@ -183,17 +183,36 @@ def _assets(assets, vocabulary):
     return roots
 
 
-def writing_template(spec, *, context, tokens, request_context, request_tokens):
+def exact_graph_limits(programs):
+    """Exact static maxima of actual, separately invoked graph edges.
+    This does not declare device RAM, authorization, learned capacity or
+    simultaneously live tensors. Every graph is independently type-checked.
+    """
+    graphs=tuple(programs)
+    _require(bool(graphs), 'At least one actual writing graph required')
+    sizes=[]
+    for graph in graphs:
+        edges=(*graph['inputs'].values(), *graph['parameters'].values(), *graph['nodes'])
+        counts=[math.prod(row['shape']) for row in edges]
+        sizes.append((max(counts),sum(counts)))
+    return dict(maximum_nodes=max(len(g['nodes']) for g in graphs),
+                maximum_parameters=len(set().union(*(set(g['parameters']) for g in graphs))),
+                maximum_tensor_elements=max(s[0] for s in sizes),
+                maximum_total_elements=max(s[1] for s in sizes))
+
+
+def writing_template(spec, *, context, tokens, request_context, request_tokens, exact_resources=False):
     """Lower only unsigned, reusable topology. No rights, samples, study
     content, seed, optimizer schedule or learned parameter bytes are baked
     into a build-time asset. The host must bind all of those independently.
     """
     _require(type(spec) is Architecture and spec.profile == 'E07' and spec.context_width % 2 == 0
-             and spec.depth <= 64 and spec.vocabulary * max(spec.width, spec.context_width) <= 1 << 20,
-             'Bounded E07 architecture required')
-    _require(all(type(n) is int and 1 <= n <= 1 << 20 for n in (context, tokens, request_context, request_tokens))
+             and (exact_resources or (spec.depth <= 64 and spec.vocabulary * max(spec.width, spec.context_width) <= 1 << 20)),
+             'E07 architecture requires aligned actual semantic operands')
+    _require(all(type(n) is int and 1 <= n for n in (context, tokens, request_context, request_tokens))
              and request_context >= 2944 and request_tokens >= 256
-             and tokens * spec.vocabulary <= 1 << 20 and request_tokens * spec.vocabulary <= 1 << 20,
+             and (exact_resources or (max(context,tokens,request_context,request_tokens)<=1 << 20
+                and tokens * spec.vocabulary <= 1 << 20 and request_tokens * spec.vocabulary <= 1 << 20)),
              'Invalid exact training or captured request extent')
     manifest = dict(architecture=spec.record(), parameters=_descriptors(spec))
     programs, components, stages = _programs(manifest, context, tokens, request_context, request_tokens)
@@ -206,8 +225,13 @@ def writing_template(spec, *, context, tokens, request_context, request_tokens):
     source = dict(author='asterion-developed', purpose='initial-owned-acquisition',
                   ownedArchitecture=spec.record(), acquisitionComponents=components,
                   parameterNames={k: k.removeprefix('parameter/') for k in parameters})
+    # The symbolic extent is the actual graph, not an arbitrary small
+    # development quota. Native opening and signed acquisition still meter
+    # physical resources; the largest active stage is distinct from the total
+    # independently teachable language, planning, revision and semantic bank.
+    limits = exact_graph_limits(programs.values()) if exact_resources else _LIMITS
     arch = GraphArchitecture('E07', programs, parameters, {k: _boundary(k, g) for k, g in programs.items()},
-                             source, _LIMITS)
+                             source, limits)
     return dict(architecture=arch.record(), stages=stages)
 
 

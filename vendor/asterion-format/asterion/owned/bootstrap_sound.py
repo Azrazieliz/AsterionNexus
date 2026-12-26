@@ -8,6 +8,7 @@ actual optimization receipts and an independent readback before admission.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import math
 import re
 
@@ -26,7 +27,7 @@ def _require(ok, message):
         raise OwnedFault("invalid_sound_bootstrap", message)
 
 
-def _shapes(spec):
+def _shapes(spec, specialists=None):
     """Symbolic shapes of *reachable* networks.SoundModel slots only.
 
     No torch allocation/initializer. The generic NativeSequence.state_projection
@@ -34,7 +35,15 @@ def _shapes(spec):
     Reconcile the complete table against the production lowerings below.
     """
     table = media_shapes(spec, roots=('structure', 'long_form'), stem='audio.', dimensions=1)
-    table['score_context.weight'] = dict(shape=[spec.context_width, spec.width], dtype='f32le')
+    for root,member in (specialists or {}).items():
+        # The sequence roots own independent parameters. Shared codec, media
+        # and conditioning dimensions stay identical and never get inflated
+        # merely because musical-form reasoning needs greater depth.
+        selected=media_shapes(member,roots=(root,),stem='audio.',dimensions=1)
+        table={k:v for k,v in table.items() if not k.startswith(root+'.')}
+        table.update({k:v for k,v in selected.items() if k.startswith(root+'.')})
+    structure=(specialists or {}).get('structure',spec)
+    table['score_context.weight'] = dict(shape=[spec.context_width, structure.width], dtype='f32le')
     table['score_context.bias'] = dict(shape=[spec.context_width], dtype='f32le')
     return table
 
@@ -53,13 +62,15 @@ def _input_shapes(spec, profile):
             'time': [1], 'native': [1, native, spec.context_width], 'native_mask': [1, 1, 1, native]}
 
 
-def _product(spec, profile, limits=_LIMITS):
+def _product(spec, profile, limits=_LIMITS, specialists=None):
     """Exactly the tensor-bearing inner graphs used by ExecutableNativeConstructor.
 
     The two sequence.tokenize operations have no learned slots. Do not insert
     invented schemas, decoders, artist studies or evidence for their wrappers.
     """
-    source = {'architecture': spec.record(), 'parameters': _shapes(spec)}
+    source = {'architecture': spec.record(), 'parameters': _shapes(spec,specialists)}
+    def member(root):
+        return {**source,'architecture':(specialists or {}).get(root,spec).record()}
     shapes = _input_shapes(spec, profile)
     context = {k: shapes[k] for k in ('native', 'native_mask')}
     score = {**context, 'tokens': shapes['tokens']}
@@ -70,9 +81,9 @@ def _product(spec, profile, limits=_LIMITS):
         'context': portable.lower(source, 'intent', {'tokens': shapes['brief_tokens']}),
         'native-construction': portable.lower(source, 'native.construction',
             {k: shapes[k] for k in ('labels', 'fields', 'adjacency', 'valid')}),
-        'structure': portable.lower(source, 'sequence', score, root='structure'),
-        'long-form': portable.lower(source, 'sequence', {**context, 'tokens': shapes['form']}, root='long_form'),
-        'score-context': portable.lower(source, 'sound.context', score),
+        'structure': portable.lower(member('structure'), 'sequence', score, root='structure'),
+        'long-form': portable.lower(member('long_form'), 'sequence', {**context, 'tokens': shapes['form']}, root='long_form'),
+        'score-context': portable.lower(member('structure'), 'sound.context', score),
         'source-audio-context': portable.lower(source, 'codec.encode', {'media': shapes['media']}, root='audio'),
         'decode': portable.lower(source, 'codec.decode', {'latent': shapes['state']}, root='audio',
                                  output_extent=profile['extent']),
@@ -194,7 +205,7 @@ def _boundary(name, graph):
     return boundary('E05', name, graph)
 
 
-def sound_template(spec, resource_profile, *, maximum_sample_bytes=1 << 20, architecture_limits=None):
+def sound_template(spec, resource_profile, *, maximum_sample_bytes=1 << 20, architecture_limits=None, specialist_dimensions=None):
     """Emit only the fixed E05 programs, tensor shapes and objective table.
 
     The topology can ship without a grant. No dummy selection, recording,
@@ -204,7 +215,14 @@ def sound_template(spec, resource_profile, *, maximum_sample_bytes=1 << 20, arch
     _profile(spec, resource_profile, limits)
     _require(type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= (1 << 20 if architecture_limits is None else limits['maximum_total_elements']*4),
              'Invalid bounded sample envelope')
-    source, heads = _product(spec, resource_profile, limits)
+    specialists={}
+    for root,dimensions in (specialist_dimensions or {}).items():
+        _require(root in ('structure','long_form') and isinstance(dimensions,dict) and set(dimensions)=={'width','depth','heads'},
+                 'Only independently acquired Sound sequence roots can change internal topology')
+        selected=replace(spec,**dimensions)
+        _profile(selected,resource_profile,limits)
+        specialists[root]=selected
+    source, heads = _product(spec, resource_profile, limits, specialists)
     programs, components, stages = _curriculum(spec, resource_profile, source, heads)
     for graph in programs.values():
         _require(sum(math.prod(row['shape']) * 4 for row in graph['inputs'].values()) <= maximum_sample_bytes,
@@ -214,6 +232,24 @@ def sound_template(spec, resource_profile, *, maximum_sample_bytes=1 << 20, arch
                    ownedArchitecture=spec.record(),
                    acquisitionComponents=components, soundProfile=deepcopy(resource_profile),
                    parameterNames={key: key.removeprefix('parameter/') for key in parameters})
+    if specialists:
+        lineage["soundSpecialistTopology"]={root:{"width":member.width,"depth":member.depth,"heads":member.heads,
+            "sharedContextWidth":spec.context_width,"parameterRoot":root} for root,member in specialists.items()}
+        # Capacity counts are exact declarations, not resident memory or
+        # achieved quality. Stage graphs own independently addressable
+        # parameters; read/gradient/optimizer scheduling is native policy.
+        def elements(table):return sum(math.prod(row["shape"]) for row in table.values())
+        total=elements(parameters)
+        lineage["specialistCapacityLedger"]={"schema":"asterion.specialist-capacity-ledger/1","totalElements":total,
+            "fullFp32MasterBytes":4*total,"fullNativeCheckpointF32MasterF64MomentsBytes":20*total,
+            "additionalFullRollbackCopyBytes":20*total,"residentClaim":False,
+            "activationAndWorkspaceExcluded":True,"freshIndependentEdition":True,
+            "stages":{name:{"parameterElements":elements(graph["parameters"]),"fp32ParameterBytes":4*elements(graph["parameters"]),
+                "nativeCheckpointF32MasterF64MomentsBytes":20*elements(graph["parameters"]),
+                "additionalStageRollbackCopyBytes":20*elements(graph["parameters"]),
+                "largestParameterBytes":max(4*math.prod(p["shape"]) for p in graph["parameters"].values())}
+              for name,graph in programs.items()}}
+
     architecture = GraphArchitecture('E05', programs, parameters, {k: _boundary(k, g) for k, g in programs.items()},
                                      lineage, limits)
     return dict(architecture=architecture.record(), stages=stages)

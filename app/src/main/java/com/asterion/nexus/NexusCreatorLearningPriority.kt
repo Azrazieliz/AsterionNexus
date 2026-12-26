@@ -51,7 +51,7 @@ internal object NexusCreatorLearningPriority {
         require(focus in roles&&steps>=roles.size)
         return roles.map{if(it==focus)steps-roles.size+1 else 1}
     }
-    fun neutralPlan(parent:JSONObject,role:String,identity:String):JSONObject?{
+    fun neutralPlan(parent:JSONObject,role:String,identity:String,grant:NexusCapacityGrowthPlanner.Grant?=null):JSONObject?{
         // Add an actual nonlinear residual specialist immediately before the
         // final prediction transform. Its last projection starts at zero;
         // every old shared parameter and optimizer slot stays untouched.
@@ -62,11 +62,20 @@ internal object NexusCreatorLearningPriority {
             node.optString("op") in setOf("silu","relu","softplus","sigmoid","tanh","add")&&
                 node.getJSONArray("shape").length() in 2..3
         }.lastOrNull()?:return null
-        val shape=edge.getJSONArray("shape");val width=shape.getInt(shape.length()-1)
-        if(width<=0)return null
+        val shape=edge.getJSONArray("shape");val channels=shape.getLong(shape.length()-1)
+        if(channels<=0)return null
+        val architecture=parent.getJSONObject("proposal").getJSONObject("architecture")
+        val scale=grant?.let{
+            val current=NexusCapacityGrowthPlanner.count(architecture)
+            val positions=(0 until shape.length()-1).fold(1L){n,i->Math.multiplyExact(n,shape.getLong(i))}
+            val depth=architecture.getJSONObject("source").getJSONObject("ownedArchitecture").getLong("depth")
+            NexusCapacityGrowthPlanner.next(current,NexusCapacityGrowthPlanner.nextTarget(current),channels,positions,depth,it)
+                ?:return null
+        }
         val component=JSONObject().put("id","corrective-"+identity.take(24))
-            .put("graph",role).put("edge",edge.getString("id")).put("width",width)
-            .put("depth",1).put("attentionHeads",0).put("causal",true)
+            .put("graph",role).put("edge",edge.getString("id")).put("width",scale?.width?:channels)
+            .put("depth",scale?.depth?:1).put("attentionHeads",0).put("causal",true)
+        if(scale!=null)component.put("deepResidual",true)
         return JSONObject().put("schema","asterion.native-component-expansion-plan/1")
             .put("components",JSONArray().put(component))
     }

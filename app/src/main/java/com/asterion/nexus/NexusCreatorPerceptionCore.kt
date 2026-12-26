@@ -1,0 +1,176 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The signed acquired head determines observation capacity; exact originals remain separate. */
+internal object NexusCreatorPerceptionCore {
+    data class Card(val context:Int,val tokens:Int,val operations:Map<String,String>,val windows:Map<String,List<Int>>) {
+        companion object {
+            fun parse(card:JSONObject,exports:JSONObject):Card? {
+                val n=card.optInt("contextCapacity"); val t=card.optInt("tokenCapacity")
+                if(n<=2||t<=2)return null
+                val ops=card.optJSONObject("interpretationOperations")?:return null
+                val windows=card.optJSONObject("observationWindows")?:JSONObject()
+                val enrolled=ops.keys().asSequence().mapNotNull{m->
+                    ops.optString(m).takeIf{it=="interpret/"+m&&exports.has(it)}?.let{m to it}
+                }.toMap()
+                val shape=windows.keys().asSequence().mapNotNull{m->
+                    val a=windows.optJSONObject(m)?.optJSONArray("source_extent")?:return@mapNotNull null
+                    val dims=(0 until a.length()).map{a.optInt(it)}
+                    if(dims.isEmpty()||dims.any{it<=0})null else m to dims
+                }.toMap()
+                return Card(n,t,enrolled,shape)
+            }
+        }
+        fun schema():JSONObject {
+            val max=(tokens.toLong()*64).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            fun scalar()=JSONArray().put(JSONObject().put("type","string").put("maxLength",max))
+                .put(JSONObject().put("type","number")).put(JSONObject().put("type","boolean")).put(JSONObject().put("type","null"))
+            val values=scalar().put(JSONObject().put("type","array").put("maxItems",tokens).put("items",JSONObject().put("oneOf",scalar())))
+            return JSONObject().put("type","object").put("minProperties",1).put("maxProperties",tokens)
+                .put("propertyNames",JSONObject().put("type","string").put("minLength",1).put("maxLength",max))
+                .put("additionalProperties",JSONObject().put("oneOf",values))
+        }
+    }
+    data class Span(val start:Int,val end:Int,val text:String)
+    /** Byte-exact, complete Unicode scalars, no lossy text normalization. */
+    fun spans(text:String,bytes:Int):Sequence<Span> = sequence {
+        require(bytes>0)
+        var at=0;var offset=0
+        while(at<text.length){
+            val start=at;val prior=offset;var n=0
+            while(at<text.length){
+                val cp=text.codePointAt(at); val chars=Character.charCount(cp)
+                val width=String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
+                if(n>0&&n+width>bytes)break
+                if(width>bytes)break // head cannot fit even this complete scalar
+                at+=chars;n+=width
+            }
+            if(n==0){val chars=Character.charCount(text.codePointAt(at));offset+=text.substring(at,at+chars).toByteArray(Charsets.UTF_8).size;at+=chars;continue}
+            offset+=n;yield(Span(prior,offset,text.substring(start,at)))
+        }
+    }
+    /** A nested partition of the actual encoded raster. Child extents are
+     * disjoint and exhaust their parent, including irregular edge dimensions. */
+    data class Region(val id:String,val parent:String?,val depth:Int,val left:Int,val top:Int,val right:Int,val bottom:Int){
+        val width get()=right-left
+        val height get()=bottom-top
+        val area get()=width.toLong()*height
+        fun nativeExtent(w:Int,h:Int)=width<=w&&height<=h
+        fun coordinates()=JSONArray(listOf(left,top,right,bottom))
+        fun children(w:Int,h:Int):List<Region>{
+            if(nativeExtent(w,h))return emptyList()
+            val xs=if(width>w)listOf(left,left+width/2,right)else listOf(left,right)
+            val ys=if(height>h)listOf(top,top+height/2,bottom)else listOf(top,bottom)
+            return (0 until ys.lastIndex).flatMap{y->(0 until xs.lastIndex).map{x->
+                Region("$id/${y*2+x}",id,depth+1,xs[x],ys[y],xs[x+1],ys[y+1])
+            }}
+        }
+    }
+    class RasterPlan(val width:Int,val height:Int,val nativeWidth:Int,val nativeHeight:Int,survey:JSONObject?){
+        init{require(width>0&&height>0&&nativeWidth>0&&nativeHeight>0)}
+        val root=Region("r",null,0,0,0,width,height)
+        private val retained=survey?.takeIf{it.optBoolean("completeNativeResolution")&&it.optInt("width")==width&&it.optInt("height")==height}
+        private val cells=retained?.optJSONArray("cells")
+        /** Integrate the measured edge energy and luminance variance over the
+         * exact area overlapping each cell, not a guessed semantic category. */
+        fun detail(region:Region):Double{
+            if(cells==null||cells.length()!=256)return 0.0
+            var evidence=0.0
+            var total=0L
+            for(i in 0 until 256){
+                val x=i%16;val y=i/16
+                val l=((x.toLong()*width+15)/16).toInt();val r=(((x+1L)*width+15)/16).toInt()
+                val t=((y.toLong()*height+15)/16).toInt();val b=(((y+1L)*height+15)/16).toInt()
+                val area=maxOf(0,minOf(r,region.right)-maxOf(l,region.left)).toLong() *
+                    maxOf(0,minOf(b,region.bottom)-maxOf(t,region.top))
+                if(area==0L)continue
+                val c=cells.optJSONArray(i)?:continue
+                val n=c.optLong(0);if(n<=0)continue
+                val mean=c.optDouble(2)/n
+                val variance=maxOf(0.0,c.optDouble(3)/n-mean*mean)
+                val edge=(c.optDouble(4)+c.optDouble(5))/n
+                evidence+=(kotlin.math.sqrt(variance)+edge)*area
+                total+=area
+            }
+            return if(total==0L)0.0 else evidence/total
+        }
+        /** Breadth before detail prevents a textured corner consuming the
+         * entire observation budget. The frontier grows only as visited. */
+        private data class Ranked(val region:Region,val detail:Double)
+        fun regions():Sequence<Region> = sequence{
+            val pending=java.util.PriorityQueue<Ranked>(compareBy<Ranked>{it.region.depth}
+                .thenByDescending{it.detail}.thenBy{it.region.id})
+            pending.add(Ranked(root,detail(root)))
+            while(pending.isNotEmpty()){
+                val next=pending.remove().region
+                yield(next)
+                for(child in next.children(nativeWidth,nativeHeight))pending.add(Ranked(child,detail(child)))
+            }
+        }
+    }
+    /** Location and explicitly provisional parent hypotheses condition the
+     * acquired local head, without turning a global guess into a fact.
+     * Each field is whole or absent; we never truncate UTF-8/JSON values. */
+    fun regionCondition(r:Region,parent:JSONObject?,bytes:Int):String{
+        if(bytes<=0||r.parent==null)return ""
+        fun fits(v:String)=v.toByteArray(Charsets.UTF_8).size<=bytes
+        var context="rect=${r.left},${r.top},${r.right},${r.bottom};"
+        if(!fits(context))context=""
+        val alternatives=parent?.optJSONArray("alternatives")?:return context
+        if(alternatives.length()==0)return context
+        val first=alternatives.optJSONObject(0)?.optJSONObject("value")?:return context
+        fun encoded(value:Any?)=JSONArray().put(value).toString()
+        for(key in first.keys().asSequence().sorted()){
+            val value=first.opt(key)
+            // Only a value agreed by every returned alternative may be used
+            // as parent context; it remains a hypothesis even on complete search.
+            if(!(0 until alternatives.length()).all{i->
+                val other=alternatives.optJSONObject(i)?.optJSONObject("value")
+                other?.has(key)==true&&encoded(other.opt(key))==encoded(value)
+            })continue
+            val field="hyp?"+JSONObject.quote(key)+":"+encoded(value).let{it.substring(1,it.length-1)}+";"
+            if(fits(context+field))context+=field
+        }
+        return context
+    }
+    /** Budget is optional observation effort only, never a creation acceptance criterion. */
+    class Effort(grant:Long) {
+        private val allowance=grant/3
+        private var used=0L
+        private var expected=0L
+        fun next()=allowance>used&&(expected==0L||expected<=allowance-used)
+        fun record(work:Long){if(work<=0){used=allowance;return};used=(used+work.coerceAtMost(Long.MAX_VALUE-used));expected=maxOf(expected,work)}
+        fun spent()=used
+    }
+    fun alternatives(output:JSONObject,text:String?):JSONArray {
+        val result=JSONArray()
+        // A syntactically complete value from truncated search remains a
+        // hypothesis, never evidence that alternatives were exhausted.
+        val rows=output.optJSONArray("values")?:return result
+        for(i in 0 until rows.length()){
+            val value=rows.optJSONObject(i)?.optJSONObject("value")?:continue
+            if(value.length()==0)continue
+            val literal=JSONArray()
+            if(text!=null){
+                fun visit(item:Any?,path:String){
+                    when(item){
+                        is JSONObject->item.keys().forEach{visit(item.opt(it),path+"/"+it.replace("~","~0").replace("/","~1"))}
+                        is JSONArray->for(j in 0 until item.length())visit(item.opt(j),path+"/"+j)
+                        is String->if(item.isNotEmpty()){
+                            val index=text.indexOf(item)
+                            if(index>=0)literal.put(JSONObject().put("path",path)
+                                .put("startByte",text.substring(0,index).toByteArray(Charsets.UTF_8).size)
+                                .put("endByte",text.substring(0,index+item.length).toByteArray(Charsets.UTF_8).size))
+                        }
+                    }
+                }
+                visit(value,"")
+            }
+            result.put(JSONObject().put("value",value).put("literalSupport",literal)
+                .put("searchComplete",output.optBoolean("complete")).put("independentlyAccepted",false))
+        }
+        return result
+    }
+}

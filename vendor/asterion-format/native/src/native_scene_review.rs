@@ -32,7 +32,16 @@ fn component(start:usize,seen:&mut [bool],w:usize,h:usize,allow:impl Fn(usize)->
 /// treating the nested geometry object as a number made every K01 review fail.
 fn identity_errors(identity:&Value,prefix:&str,errors:&mut BTreeMap<String,f64>)->Result<()> {
     for key in ["missingStableRegions","lostContacts","maxCenterDrift","excessColorDistance"]{
+        // Missing style-relative color support cannot be represented as a
+        // zero error or reward canonical recoloring. Different evidence
+        // frontiers remain incomparable in the existing selection path.
+        if key=="excessColorDistance"&&identity[key].is_null()&&identity["absoluteColorCompared"]==false{continue;}
         errors.insert(format!("{prefix}/{key}"),super::sample(&identity[key])?);
+    }
+    if identity["colorEvidenceScope"]=="exact-K04-relative-color-order"{
+        let total=identity["relativeColorOrdersExpected"].as_u64().ok_or("E_TYPE: actual style-relative order scope")?;
+        let observed=identity["relativeColorOrdersObserved"].as_u64().filter(|n|*n<=total).ok_or("E_EVIDENCE: actual style-relative observed orders")?;
+        errors.insert(format!("{prefix}/relative-color-unresolved"),(total-observed)as f64);
     }
     let geometry=&identity["geometry"];
     if geometry.is_object(){
@@ -74,18 +83,21 @@ fn subject_audit(q:&Value,pixels:&[Rgb],w:usize,h:usize,b:&mut Budget<'_>,errors
         if right-x<2||bottom-y<2{observed.push(json!({"identity":identity,"state":"unresolved-raster-support","bounds":bounds}));continue}
         let mut crop=Vec::with_capacity((right-x)*(bottom-y));
         for yy in y..bottom{b.check()?;crop.extend_from_slice(&pixels[yy*w+x..yy*w+right]);}
-        let expected=crate::knowledge_appearance::audit(&crop,right-x,bottom-y,&json!({"model":subject["appearance"],"strength":1}),b)?;
+        let expected=crate::knowledge_appearance::audit_context(&crop,right-x,bottom-y,&json!({"model":subject["appearance"],"strength":1}),&q["knowledge"],&q["artworkConstruction"],b)?;
         identity_errors(&expected,&format!("identity/subject-{i}"),errors)?;
         // Every selected Character's appearance is a competing interpretation
         // of this same bounded observed region. Report ambiguity, never claim
         // that a colour correspondence proves canonical identity.
         let loss=|row:&Value|->Result<f64>{Ok(super::sample(&row["missingStableRegions"])?+super::sample(&row["lostContacts"])?+
-            super::sample(&row["excessColorDistance"])?+super::sample(&row["maxCenterDrift"])?) };
+            row["excessColorDistance"].as_f64().unwrap_or(0.)+super::sample(&row["maxCenterDrift"])?) };
         let base=loss(&expected)?;let mut alternatives=Vec::new();let mut competing=false;
         for (j,other) in characters.iter().enumerate(){if i==j||other["appearance"].is_null(){continue}
-            let competing_audit=crate::knowledge_appearance::audit(&crop,right-x,bottom-y,&json!({"model":other["appearance"],"strength":1}),b)?;
-            let residual=loss(&competing_audit)?;competing|=residual<=base;
-            alternatives.push(json!({"identity":other["id"],"residual":residual}));
+            let competing_audit=crate::knowledge_appearance::audit_context(&crop,right-x,bottom-y,&json!({"model":other["appearance"],"strength":1}),&q["knowledge"],&q["artworkConstruction"],b)?;
+            let residual=loss(&competing_audit)?;
+            let comparable=expected["excessColorDistance"].is_null()==competing_audit["excessColorDistance"].is_null()&&
+                expected["relativeColorOrdersObserved"]==competing_audit["relativeColorOrdersObserved"];
+            competing|=!comparable||residual<=base;
+            alternatives.push(json!({"identity":other["id"],"residual":residual,"comparableColorSupport":comparable}));
         }
         errors.insert(format!("identity/subject-{i}/competing-region"),if competing{1.}else{0.});
         observed.push(json!({"identity":identity,"bounds":bounds,"observed":expected,"alternatives":alternatives,
@@ -102,8 +114,11 @@ pub(super) fn workspace(q:&Value)->Result<u64>{
     // scratch visitation, per-part observations and returned region records.
     let subjects=q["artworkConstruction"]["characters"].as_array().map_or(0,Vec::len);
     let appearance=q["knowledge"].as_array().is_some_and(|rows|rows.iter().any(|r|r["profile"]=="K01"));
-    let pixel_bytes=SCENE_PIXEL_BYTES+if subjects>0||appearance{96}else{0};
-    pixels.checked_mul(pixel_bytes).and_then(|v|v.checked_add(parts.checked_add(links)?.checked_mul(SCENE_ITEM_BYTES)?))
+    let theme=&q["artworkConstruction"]["themeRasterSource"];
+    let theme_items=theme["regions"].as_array().map_or(0,Vec::len).checked_add(theme["relations"].as_array().map_or(0,Vec::len))
+        .ok_or("E_LIMIT: Theme raster observation roster")? as u64;
+    let pixel_bytes=SCENE_PIXEL_BYTES+(if subjects>0||appearance{96}else{0})+(if theme.is_object(){40}else{0});
+    pixels.checked_mul(pixel_bytes).and_then(|v|v.checked_add(parts.checked_add(links)?.checked_add(theme_items)?.checked_mul(SCENE_ITEM_BYTES)?))
         .and_then(|v|v.checked_add(FIXED_BYTES)).ok_or_else(||"E_LIMIT: complete scene review allocation".into())
 }
 pub(super) fn raster_workspace(q:&Value)->Result<u64>{
@@ -387,10 +402,11 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     }
     let mut identity=Value::Null;
     if let Some(row)=q["knowledge"].as_array().and_then(|a|a.iter().find(|r|r["profile"]=="K01")){
-        identity=crate::knowledge_appearance::audit(&pixels,w,h,row,b)?;
+        identity=crate::knowledge_appearance::audit_context(&pixels,w,h,row,&q["knowledge"],&q["artworkConstruction"],b)?;
         identity_errors(&identity,"identity",&mut errors)?;
     }
     let subjects=subject_audit(q,&pixels,w,h,b,&mut errors)?;
+    let theme_observation=super::theme_raster::observe(&q["artworkConstruction"],&q["knowledge"],&pixels,&edge,&bytes,w,h,&mut errors,b)?;
     let hierarchy=cells.iter().map(|v|(v[0]/energy[0].max(1e-8)-v[2]/energy[2].max(1e-8)).abs()).sum::<f64>()*0.5;
     let sampling=q.get("observationSampling").map(|v|v.as_str().ok_or("E_TYPE: canvas observation sampling")).transpose()?;
     let coverage=match sampling{
@@ -412,7 +428,7 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         if !causes.is_empty(){corrections.push(json!({"part":k,"box":part["box"],"causes":causes,
             "scope":if part.is_null(){"unlocalized-missing-support"}else{"observed-regional-support"}}));}
     }
-    Ok(json!({"layoutDifferences":differentiation,"errors":errors,"parts":observed,"ambiguous":uncertain,"identity":identity,"subjectObservations":subjects,
+    Ok(json!({"layoutDifferences":differentiation,"errors":errors,"parts":observed,"ambiguous":uncertain,"identity":identity,"subjectObservations":subjects,"themeObservation":theme_observation,
         "bridges":chains,"contacts":contacts,"scales":energy.map(|v|v/n as f64),
         "detailRedistribution":hierarchy,"mirrorDifference":mirror/n as f64,"regime":regime,
         "correctionRegions":corrections,"observedResolution":[w,h],
@@ -423,6 +439,18 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
 #[cfg(test)]
 mod e01_identity_observation_fixtures {
     use super::*;
+    #[test]
+    fn style_relative_review_never_rewards_missing_color_evidence() -> Result<()> {
+        let identity=json!({"missingStableRegions":1,"lostContacts":2,"maxCenterDrift":0.05,"excessColorDistance":null,
+            "absoluteColorCompared":false,"colorEvidenceScope":"exact-K04-relative-color-order","relativeColorOrdersExpected":6,"relativeColorOrdersObserved":0});
+        let mut errors=BTreeMap::new();identity_errors(&identity,"identity",&mut errors)?;
+        assert!(!errors.contains_key("identity/excessColorDistance"));
+        assert_eq!(errors["identity/relative-color-unresolved"],6.);
+        let mut seen=identity;seen["excessColorDistance"]=json!(0.02);seen["relativeColorOrdersObserved"]=json!(3);
+        let mut errors=BTreeMap::new();identity_errors(&seen,"identity",&mut errors)?;
+        assert_eq!(errors["identity/excessColorDistance"],0.02);assert_eq!(errors["identity/relative-color-unresolved"],3.);
+        Ok(())
+    }
     #[test]
     fn structured_geometry_is_retained_and_scalar_residuals_are_independent() -> Result<()> {
         let identity=json!({"missingStableRegions":1,"lostContacts":2,"maxCenterDrift":0.05,"excessColorDistance":0.01,

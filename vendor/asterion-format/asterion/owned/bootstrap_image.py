@@ -96,8 +96,10 @@ def _corpus_curriculum(profile, expected):
              'The full Artwork corpus must select its actual five independently admitted evidence banks')
     intervention=value.get('selfSupervision')
     if intervention is not None:
-        _require(type(intervention) is dict and {'schema','regions','contours'} <= set(intervention) <= {'schema','regions','contours','localDetail'} and
+        _require(type(intervention) is dict and {'schema','regions','contours'} <= set(intervention) <= {'schema','regions','contours','localDetail','reviewedRegions','orientedDetail'} and
                  ('localDetail' not in intervention or intervention['localDetail']=='observed-texture-residual-priority/1' and 'artworkTextureCurriculum' in profile) and
+                 ('reviewedRegions' not in intervention or intervention['reviewedRegions']=='exact-owner-reviewed-region-priority/1' and intervention.get('localDetail')=='observed-texture-residual-priority/1') and
+                 ('orientedDetail' not in intervention or intervention['orientedDetail']=='exact-observed-grid-dihedral/1' and intervention.get('localDetail')=='observed-texture-residual-priority/1') and
                  intervention['schema']==f'asterion.{expected.lower()}-same-original-interventions/1' and
                  type(intervention['regions']) is bool and type(intervention['contours']) is bool and
                  not (intervention['contours'] and (expected=='E02' or 'drawingFrame' in profile or 'drawing' in profile)),
@@ -188,6 +190,9 @@ def _product(spec, profile, expected):
     }
     if packed_detail is not None:
         heads['texture-detail']=artwork_detail_packing.build(packed_detail,slots,s['image'],_limits(profile,expected))
+        # Join must not weaken or remove the exact earlier codec input
+        # conversion contract when adding the independent packed branch.
+        heads['texture-detail']['inputs']['media']=deepcopy(heads['source-encode']['inputs']['media'])
     if expected == 'E01':
         heads['analytic-drawing'] = portable.lower(source, 'sequence', dict(tokens=s['tokens'], **native),
                                                     root='analytic_drawing')
@@ -270,6 +275,12 @@ def _template(spec, resource_profile, expected):
         outputs['packed_texture_residual']=detail['residual']
         losses.extend([dict(kind='l1',output='packed_texture_reconstruction',target='media',validity='texture_valid',weight=packed_detail['reconstructionWeight']),
                        dict(kind='l1',output='packed_texture_residual',target='texture_residual',validity='texture_valid',weight=packed_detail['residualWeight'])])
+        if "structureWeight" in packed_detail:
+            from . import artwork_detail_structure as structure
+            for level in packed_detail["levels"]:
+                f=level["factor"];port=structure.name(f)
+                outputs[port]=structure.append(b,detail["media"],f)
+                losses.append(dict(kind="l1",output=port,target=port,validity=port+"_valid",weight=packed_detail["structureWeight"]))
     finish('codec', b, 'codec', outputs, losses)
 
     def field(name, typed=False):

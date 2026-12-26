@@ -27,6 +27,12 @@ def main():
             latent_channels=8, context_width=32, memory_slots=8)),
         ("v4", "nexus.creator.native-detail.v4", dict(width=64, depth=4, heads=8, codec_widths=(16,32),
             latent_channels=16, context_width=64, memory_slots=16)),
+        ("v5", "nexus.creator.native-semantic.v5", dict(width=512, depth=12, heads=8, codec_widths=(32,64,128),
+            latent_channels=32, context_width=256, memory_slots=32)),
+        ("v6", "nexus.creator.native-construction.v6", dict(width=768, depth=24, heads=12, codec_widths=(64,128,256),
+            latent_channels=64, context_width=512, memory_slots=64)),
+        ("v7", "nexus.creator.native-frontier.v7", dict(width=1024, depth=32, heads=16, codec_widths=(64,128,256),
+            latent_channels=128, context_width=768, memory_slots=128)),
     ]
     for version, identity, dimensions in variants:
         spec = Architecture('E09', input_channels=4, vocabulary=264, window=4,
@@ -36,14 +42,14 @@ def main():
         # complete dynamic context/target windows. No learned weights.
         # These are native observation windows, not source or output limits.
         # Older exact signed lessons keep their original eight-pixel layout.
-        side, samples = (64, 2048) if version == 'v4' else (8, 256)
+        side, samples = (64, 2048) if version in ('v4','v5','v6','v7') else (8, 256)
         profile = dict(id=identity, context_capacity=96, token_capacity=256,
                        observation_profiles=dict(image=dict(source_extent=[4, side, side]),
                            audio=dict(source_extent=[2, samples]), video=dict(source_extent=[4, 4, side, side]),
                            geometry=dict(construction_profile=dict(nodes=4, label_tokens=16)), text={}))
-        if version in ('v3','v4'):
+        if version in ('v3','v4','v5','v6','v7'):
             profile['induction_obligation_width'] = 4
-        template = creator_template(spec, profile)
+        template = creator_template(spec, profile,exact_resources=version in ('v5','v6','v7'))
         if (set(template) != {'architecture', 'stages'} or
                 set(template['architecture']['source']) != {'author', 'purpose', 'ownedArchitecture',
                     'acquisitionComponents', 'parameterNames', 'creatorProfile'} or
@@ -56,7 +62,11 @@ def main():
             dest.write_bytes(data)
         if data != dest.read_bytes():
             raise SystemExit(f'Creator {version} template differs from Files')
-        print(version, sha256(data).hexdigest(), len(data))
+        from math import prod
+        architecture=template['architecture']
+        bank=sum(prod(slot['shape']) for slot in architecture['parameters'].values())
+        active=max(sum(prod(slot['shape']) for slot in graph['parameters'].values()) for graph in architecture['programs'].values())
+        print(version, sha256(data).hexdigest(), len(data),'bank',bank,'largest graph weights',active)
 
 
 if __name__ == '__main__':

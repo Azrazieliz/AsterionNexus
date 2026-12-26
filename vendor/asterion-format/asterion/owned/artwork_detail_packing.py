@@ -20,9 +20,10 @@ PREFIX="codec.texture_detail."
 def policy(profile, channels, limits):
     value=profile.get("artworkDetailPacking")
     if value is None:return None
-    if (type(value) is not dict or set(value)!={"schema","levels","reconstructionWeight","residualWeight"}
+    if (type(value) is not dict or not {"schema","levels","reconstructionWeight","residualWeight"}<=set(value)<={"schema","levels","reconstructionWeight","residualWeight","structureWeight"}
         or value["schema"]!=SCHEMA or "artworkTextureCurriculum" not in profile or "corpusFlowProjection" not in profile
         or any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<=0 for k in ("reconstructionWeight","residualWeight"))
+        or ("structureWeight" in value and (type(value["structureWeight"]) not in (int,float) or not math.isfinite(value["structureWeight"]) or value["structureWeight"]<=0))
         or type(value["levels"]) is not list or not value["levels"]):
         raise OwnedFault("invalid_artwork_detail_packing","Select actual corpus texture supervision and an authored packed-detail topology")
     h,w=profile["extent"];prior=max(h,w)+1

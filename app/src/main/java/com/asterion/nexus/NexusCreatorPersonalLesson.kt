@@ -162,8 +162,8 @@ internal object NexusCreatorPersonalLesson {
 
     internal fun prepare(r:Recipe, frames:List<IntArray>, audio:ByteArray, owner:String, analyticLaboratory:Boolean=false,
                          fullPair:JSONObject?=null,graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY,
-                         checkpoint:Int=if(graph==NexusCreatorIntake.Graph.DETAIL)1 else 4):Prepared {
-        require(checkpoint==4||checkpoint==1&&graph==NexusCreatorIntake.Graph.DETAIL)
+                         checkpoint:Int=if(graph.detailObservation)1 else 4):Prepared {
+        require(checkpoint==4||checkpoint==1&&graph.detailObservation)
         require(fullPair==null||analyticLaboratory)
         require(frames.size==4 && audio.size==NexusCreatorIntake.bytes(1,graph)&&r.width>=graph.side&&r.height>=graph.side)
         require(p.sha.matches(owner))

@@ -6,7 +6,34 @@ use crate::owned_inference::{Budget as NumericBudget,Tensor,ParameterSource,exte
 use crate::owned_training::{CheckpointStorage,AdjointWorkspace,OrderedInput};
 use std::io::{Seek,SeekFrom,Write};
 use sha2::{Digest as HashDigest,Sha256};
-use std::{fs::File,sync::atomic::AtomicU64};
+use std::{collections::VecDeque,fs::File,sync::{atomic::AtomicU64,OnceLock}};
+
+/// Process-local memory of a fully hash/numeric-verified immutable record.
+/// No tensor bytes, owner authority or optimizer history are cached here.
+/// Capacity follows the live numerical grant; a process restart or changed
+/// file identity forces actual verification again.
+#[derive(Default)]
+struct VerifiedRecordMemo{seen:BTreeSet<[u8;32]>,fifo:VecDeque<[u8;32]>}
+impl VerifiedRecordMemo{
+    fn trim(&mut self,capacity:usize){
+        while self.seen.len()>capacity{if let Some(old)=self.fifo.pop_front(){self.seen.remove(&old);}else{self.seen.clear();break;}}
+    }
+    fn contains(&mut self,key:&[u8;32],capacity:usize)->bool{
+        self.trim(capacity);self.seen.contains(key)
+    }
+    fn remember(&mut self,key:[u8;32],capacity:usize){
+        if capacity==0{self.trim(0);return;}
+        if self.seen.insert(key){self.fifo.push_back(key);}
+        self.trim(capacity);
+    }
+}
+static VERIFIED_RECORDS:OnceLock<Mutex<VerifiedRecordMemo>>=OnceLock::new();
+
+struct FingerprintWriter<'a>{hash:&'a mut Sha256,bytes:u64}
+impl Write for FingerprintWriter<'_>{
+    fn write(&mut self,buf:&[u8])->std::io::Result<usize>{self.hash.update(buf);self.bytes=self.bytes.saturating_add(buf.len()as u64);Ok(buf.len())}
+    fn flush(&mut self)->std::io::Result<()>{Ok(())}
+}
 
 /// Only for a newly created, sequentially populated regular file. Skipping
 /// an all-zero page preserves the precise byte stream, including nonzero
@@ -360,6 +387,35 @@ impl Storage{
             return Err("E_PERMISSION: native acquisition span is outside this exact checkpoint capability".into());
         }Ok(())
     }
+    // Only canonical read-only files, already authorized by this exact
+    // checkpoint, are eligible. Linux/Android inode, ctime, mtime and
+    // permissions detect replacement or mutation; on other platforms the
+    // default path rehashes the bytes. Active tensor/slot reads still verify
+    // every span's content, regardless of this validation memo.
+    #[cfg(unix)]
+    fn verification_fingerprint(&self,record:&Value,variance:bool,b:&mut NumericBudget,c:&AtomicBool)->Result<Option<[u8;32]>>{
+        use std::os::unix::fs::MetadataExt;
+        let mut digest=Sha256::new();digest.update(b"asterion.private-immutable-record-verification/1");
+        digest.update(self.root.as_os_str().as_encoded_bytes());digest.update([variance as u8]);
+        let mut writer=FingerprintWriter{hash:&mut digest,bytes:0};
+        serde_json::to_writer(&mut writer,record)?;b.charge(writer.bytes.div_ceil(16)+1,c)?;
+        for reference in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: retained native record spans")?{
+            b.charge(32,c)?;self.authorize(reference)?;
+            let key=operative::field(reference,"sha256")?;
+            if self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains(key){return Ok(None);}
+            let path=span_path(&self.root,reference)?;
+            let meta=std::fs::symlink_metadata(path)?;
+            if !meta.file_type().is_file()||meta.len()!=size(reference)?{return Err("E_INTEGRITY: immutable acquisition span type/extent changed".into());}
+            if meta.mode()&0o222!=0{return Ok(None);}
+            for item in [meta.dev(),meta.ino(),meta.len(),meta.nlink(),meta.mode()as u64,
+                meta.mtime()as u64,meta.mtime_nsec()as u64,meta.ctime()as u64,meta.ctime_nsec()as u64]{
+                digest.update(item.to_le_bytes());
+            }
+        }
+        Ok(Some(digest.finalize().into()))
+    }
+    #[cfg(not(unix))]
+    fn verification_fingerprint(&self,_record:&Value,_variance:bool,_b:&mut NumericBudget,_c:&AtomicBool)->Result<Option<[u8;32]>>{Ok(None)}
     fn read_span(&self,reference:&Value,b:&mut NumericBudget,c:&AtomicBool,consume:impl FnMut(&[u8])->Result<()>)->Result<()> {
         self.authorize(reference)?;let canonical=span_path(&self.root,reference)?;
         let path=if self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains(operative::field(reference,"sha256")?){scratch_path(&self.root,reference)?}else{canonical};
@@ -1096,11 +1152,25 @@ impl CheckpointStorage for Storage{
     }
     fn validate_record(&self,record:&Value,variance:bool,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         let shape=integers(&record["shape"])?;
+        let capacity=usize::try_from(b.max_bytes/256/128).unwrap_or(usize::MAX);
+        let fingerprint=if capacity>0{self.verification_fingerprint(record,variance,b,c)?}else{None};
+        let memo=VERIFIED_RECORDS.get_or_init(||Mutex::new(VerifiedRecordMemo::default()));
+        if let Some(key)=fingerprint{
+            if memo.lock().map_err(|_|"E_INTERNAL: immutable record verification memo")?.contains(&key,capacity){return Ok(());}
+        }
         match record["dtype"].as_str(){
             Some("f32le") if !variance=>self.read(record,4,&shape,"f32le",b,c,|word|{let v=f32::from_le_bytes(word.try_into()?);if !v.is_finite(){return Err("E_NUMERIC: restored master parameter".into());}Ok(())}),
             Some("f64le")=>self.read(record,8,&shape,"f64le",b,c,|word|{let v=f64::from_le_bytes(word.try_into()?);if !v.is_finite()||variance&&v<0.0{return Err("E_NUMERIC: restored exact optimizer slot".into());}Ok(())}),
             _=>Err("E_INTEGRITY: restored numerical representation".into())
+        }?;
+        if let Some(key)=fingerprint{
+            // Recheck identity after hashing. Neither a changed file nor a
+            // mutable scratch page can acquire a memoized validation.
+            if self.verification_fingerprint(record,variance,b,c)?==Some(key){
+                memo.lock().map_err(|_|"E_INTERNAL: immutable record verification memo")?.remember(key,capacity);
+            }
         }
+        Ok(())
     }
     fn zero_f64(&self,shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         // Construct one exact sparse positive-zero reference per distinct
@@ -1395,6 +1465,37 @@ mod tests{
             assert!(actual.values[row*n..(row+1)*n].iter().all(|v|v.to_bits()==(sum as f32).to_bits()));
         }
         assert!(b.peak_bytes<=b.max_bytes);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn immutable_record_validation_reuses_only_unchanged_authorized_physical_bytes(){
+        use std::os::unix::fs::PermissionsExt;
+        let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);
+        let first=Storage::open(root.path(),32<<20,None,&mut host).unwrap();
+        first.admit_metadata(1<<20).unwrap();first.grant(Arc::new(operative::ReadMeter::new(64<<20)),16<<20).unwrap();
+        let mut b=NumericBudget::new(24<<20,2_000_000_000);
+        let shape=[32768usize];let record=first.generate_f32(&shape,1,&mut |i|Ok(i as f32*0.25),&mut b,&c).unwrap();
+        let zero=first.zero_f64(&shape,&mut b,&c).unwrap();
+        let checkpoint=json!({"parameters":{"weight":{"tensor":record,"first":zero,"second":zero,"step":0,
+            "acquisition":{"updates":0,"evidence":[],"objectives":[]}}}});
+        first.persist_seed(&checkpoint,&mut b,&c).unwrap();drop(first);
+        let mut host=Budget::new(Limits::default(),&c);
+        let storage=Storage::open(root.path(),32<<20,Some(&checkpoint),&mut host).unwrap();
+        let reads=Arc::new(operative::ReadMeter::new(64<<20));
+        storage.admit_metadata(1<<20).unwrap();storage.grant(reads.clone(),16<<20).unwrap();
+        let record=&checkpoint["parameters"]["weight"]["tensor"];
+        let before=reads.used();storage.validate_record(record,false,&mut b,&c).unwrap();
+        let checked=reads.used();assert!(checked-before>=shape[0]as u64*4);
+        storage.validate_record(record,false,&mut b,&c).unwrap();
+        assert_eq!(reads.used(),checked,"unchanged immutable validation must not reread any numeric bytes");
+        let path=span_path(root.path(),&record["nativeSpans"][0]).unwrap();
+        let mode=std::fs::metadata(&path).unwrap().permissions().mode();
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(mode|0o200)).unwrap();
+        let mut file=std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all(&42f32.to_le_bytes()).unwrap();file.sync_all().unwrap();drop(file);
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(storage.validate_record(record,false,&mut b,&c).is_err(),"changed physical bytes must fail exact revalidation");
     }
     #[test]
     fn ordered_scan_authenticates_each_span_once_and_checks_the_final_digest(){

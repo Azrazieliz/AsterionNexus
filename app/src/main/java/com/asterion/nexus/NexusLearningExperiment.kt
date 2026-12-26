@@ -136,7 +136,7 @@ internal object NexusLearningExperiment {
         for(key in settingsKeys)if(granted.has(key))auth.put(key,granted.get(key))
         if(campaign==null&&!auth.has(WORK)&&profile=="E09"&&
             request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-                .optJSONObject("creatorProfile")?.optString("id") in setOf(NexusCreatorIntake.Graph.SEMANTIC.id,NexusCreatorIntake.Graph.DETAIL.id)){
+                .optJSONObject("creatorProfile")?.optString("id") in NexusCreatorIntake.Graph.entries.filter{it.semanticCapacity}.map{it.id}){
             // A larger real graph must not inherit the 16-billion-unit
             // default from the four-wide exercise. Use only the ceiling
             // already derived from this job's authorized storage grant.

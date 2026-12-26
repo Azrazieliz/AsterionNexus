@@ -35,7 +35,7 @@ internal object NexusFullAcquisition {
         val plan=proposal.getJSONObject("acquisition")
         val slice=p.integer(plan,"checkpoint_every",1,route.slice.toLong()).toInt()
         val detail=route.profile=="E09"&&proposal.getJSONObject("architecture").getJSONObject("source")
-            .optJSONObject("creatorProfile")?.optString("id")==NexusCreatorIntake.Graph.DETAIL.id
+            .optJSONObject("creatorProfile")?.optString("id") in NexusCreatorIntake.Graph.entries.filter{it.detailObservation}.map{it.id}
         require(slice==route.slice||detail&&slice==1){"Incompatible exact signed checkpoint cadence"}
         return slice
     }

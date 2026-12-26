@@ -63,7 +63,7 @@ internal class NexusCreatorApproval private constructor(
                 ?:error("Unknown exact signed Creator graph template")
             p.integer(q, "steps", 16, 16)
             val checkpoint=p.integer(q,"checkpoint",1,4).toInt()
-            require(checkpoint==4||checkpoint==1&&graph==NexusCreatorIntake.Graph.DETAIL)
+            require(checkpoint==4||checkpoint==1&&graph.detailObservation)
             val maximum = NexusCreatorSpans.scopeMaximum(q)
             val start = p.integer(q, "notBeforeUtcMs", 1, 9007199254740991L)
             val end = p.integer(q, "expiresAtUtcMs", 1, 9007199254740991L)

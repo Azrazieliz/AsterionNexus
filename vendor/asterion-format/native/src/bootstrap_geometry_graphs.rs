@@ -257,3 +257,56 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     }
     Ok(h)
 }
+
+#[cfg(test)]
+mod specialist_growth_tests{
+    use super::*;
+    use std::{io::Read,sync::atomic::AtomicBool};
+    #[test]
+    fn actual_geometry_and_material_specialists_reach_the_production_heads()->Result<()>{
+        let mut bytes=Vec::new();
+        flate2::read::GzDecoder::new(include_bytes!("geometry_training_seed.json.gz").as_slice()).read_to_end(&mut bytes)?;
+        let seed:Value=serde_json::from_slice(&bytes)?;
+        let program=&seed["programs"].as_array().unwrap().iter().find(|row|row["operation"]==seed["architecture"]).unwrap()["program"];
+        let bindings=program["body"]["bindings"].as_array().unwrap();
+        let constant=|name:&str|bindings.iter().find(|r|r["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+        let mut architecture=constant("architecture");architecture["source"]=constant("source");
+        let plans=[
+            ("geometry-specialist",vec!["geometry","reference-reconstruction"],"parameter/program.blocks.",".ff.down.weight",false,false,vec!["geometry","reference-reconstruction"]),
+            ("surface-specialist",vec!["native-conditioning","native-surface","solid-depth-construction"],"parameter/native_structure.blocks.",".ff.down.weight",false,false,vec!["rig-construction","surface"]),
+            ("views-specialist",vec!["reference-correspondence","reference-reconstruction"],"parameter/reference_projection.weight","",true,true,vec!["reference-fields"]),
+            ("depth-specialist",vec!["solid-depth-construction"],"parameter/depth_projection.weight","",true,true,vec!["depth-fields"]),
+            ("material-specialist",vec!["surface-flow"],"parameter/surface_texture.blocks.",".ff.down.weight",false,false,vec!["texture-flow"]),
+            ("texture-specialist",vec!["surface-codec"],"parameter/surface_texture.codec.decoder.1.second.weight","",true,false,vec!["texture-decode"]),
+            ("correspondence-specialist",vec!["reference-correspondence"],"parameter/reference_observation.blocks.",".ff.down.weight",false,false,vec!["reference-correspondence"]),
+        ];
+        let cancel=AtomicBool::new(false);
+        for (id,roles,prefix,suffix,spatial,before,heads_expected) in plans{
+            let targets=roles.iter().map(|role|{
+                let nodes=architecture["programs"][*role]["nodes"].as_array().unwrap();
+                let i=nodes.iter().rposition(|n|n["inputs"][1].as_str().is_some_and(|p|p.starts_with(prefix)&&p.ends_with(suffix))).unwrap();
+                json!({"graph":role,"edge":nodes[if before{i-1}else{i+1}]["id"]})
+            }).collect::<Vec<_>>();
+            let mut spec=targets[0].clone();
+            for (field,v) in [("id",json!(id)),("width",json!(256)),("depth",json!(3)),("attentionHeads",json!(0)),("causal",json!(false)),
+                ("mirrors",json!(&targets[1..]))]{spec[field]=v;}
+            if spatial{spec["spatialKernel"]=json!(3);}else{spec["deepResidual"]=json!(true);}
+            let p=json!({"architecture":architecture});
+            let plan=json!({"schema":"asterion.native-component-expansion-plan/1","components":[spec]});
+            let mut budget=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:512<<20,..Default::default()},&cancel);
+            let expanded=crate::native_session::initial_acquisition::construct_architecture(&p,&plan,&mut budget)?;
+            let next=&expanded["architecture"];
+            for (name,row) in architecture["parameters"].as_object().unwrap(){
+                assert_eq!(&next["parameters"][name],row);
+            }
+            let heads=recover(next,&mut budget)?;
+            for k in heads_expected{
+                let actual=heads[k]["parameters"].as_object().unwrap();
+                let added=next["source"]["nativeEvolution"]["newParameters"].as_array().unwrap();
+                assert!(added.iter().all(|v|actual.contains_key(v.as_str().unwrap())),"{id} not fully lowered into {k}");
+            }
+            assert!(next["source"]["nativeEvolution"]["newLearnedParameters"].as_u64().unwrap()>0);
+        }
+        Ok(())
+    }
+}

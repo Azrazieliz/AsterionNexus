@@ -1,0 +1,237 @@
+//! Exact shared optional deep image-flow growth over an acquired E01/E02.
+//! Resource planning and allocation are separate native authority decisions.
+//! This module preserves existing coordinate systems, production graph
+//! cuts, original objectives, canonical slots and optimizer policy.
+use crate::{Result,operative::Budget};
+use serde_json::{json,Value};
+use std::collections::BTreeSet;
+
+const PLAN:&str="asterion.native-component-expansion-plan/1";
+const RECORD:&str="asterion.native-component-expansion/1";
+
+fn roles(arch:&Value)->Result<(&'static str,&'static str)>{
+    if arch["source"]["imageProfile"].get("corpusFlowProjection").is_none(){
+        return Err("E_MODEL: acquired Artwork corpus growth only".into());
+    }
+    let flow=match arch["profile"].as_str(){
+        Some("E01")=>"image-flow",Some("E02")=>"realistic-image-flow",
+        _=>return Err("E_MODEL: E01/E02 deep flow growth identity".into())
+    };
+    Ok((flow,"native-conditioning"))
+}
+fn edge(g:&Value,name:&str)->Result<(usize,Value)>{
+    let rows=g["nodes"].as_array().ok_or("E_MODEL: actual acquired flow graph")?;
+    let i=rows.iter().position(|v|v["id"]==name).ok_or("E_MODEL: actual acquired flow feature")?;
+    if name!=format!("value/{i:08}"){return Err("E_MODEL: exact acquired flow edge identity".into());}
+    Ok((i,rows[i]["shape"].clone()))
+}
+fn feature(g:&Value,b:&mut Budget<'_>)->Result<(String,Value)>{
+    let rows=g["nodes"].as_array().ok_or("E_MODEL: acquired Artwork flow graph")?;
+    b.charge(rows.len()as u64,0)?;
+    let norm=rows.iter().enumerate().filter(|(_,r)|r["op"]=="rms_norm"&&r["inputs"][1]=="parameter/output_norm.weight").map(|(i,_)|i).collect::<Vec<_>>();
+    let Some(&i)=norm.first().filter(|_|norm.len()==1)else{return Err("E_MODEL: exact acquired final flow normalization".into());};
+    let feature=rows[i]["inputs"][0].as_str().ok_or("E_MODEL: acquired Artwork final latent token feature")?.to_owned();
+    let (at,shape)=edge(g,&feature)?;
+    let dimensions=shape.as_array().filter(|v|v.len()==3&&v[0]==1&&v[1].as_u64().is_some_and(|n|n>0)&&v[2].as_u64().is_some_and(|n|n>0))
+        .ok_or("E_SHAPE: shared Artwork latent token width")?;
+    let n=dimensions[1].as_u64().unwrap();let width=dimensions[2].as_u64().unwrap();
+    let velocity=g["outputs"]["velocity"].as_str().ok_or("E_MODEL: exact acquired Artwork velocity")?;
+    let (out,out_shape)=edge(g,velocity)?;
+    let input=rows.iter().position(|r|r["op"]=="conv"&&r["inputs"][1]=="parameter/input.weight").ok_or("E_MODEL: actual Artwork flow input")?;
+    // The chosen feature is internal to the flow on both branches. It
+    // cannot cross context encoding, the detached codec, or the protected
+    // endpoint. Prove the existing actual tail transforms token width to
+    // NCHW and evaluates the very same learned output convolution.
+    let state=&g["inputs"]["state"]["shape"];
+    let h=state[2].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual Artwork latent height")?;
+    let w=state[3].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual Artwork latent width")?;
+    if !(input<at&&at<i){return Err("E_MODEL: Artwork specialist crossed its production cut".into());}
+    if n!=h.checked_mul(w).ok_or("E_LIMIT: actual Artwork latent extent")?||out!=i+3||out_shape!=*state||
+        rows[i]["shape"]!=shape||rows[i+1]["op"]!="transpose"||rows[i+1]["inputs"]!=json!([rows[i]["id"]])||
+        rows[i+1]["attrs"]["permutation"]!=json!([0,2,1])||rows[i+1]["shape"]!=json!([1,width,n])||
+        rows[i+2]["op"]!="reshape"||rows[i+2]["inputs"]!=json!([rows[i+1]["id"]])||rows[i+2]["shape"]!=json!([1,width,h,w])||
+        rows[out]["op"]!="conv"||rows[out]["inputs"][0]!=rows[i+2]["id"]||rows[out]["inputs"][1]!="parameter/output.weight"{
+        return Err("E_MODEL: exact acquired Artwork flow output correspondence".into());
+    }
+    Ok((feature,shape))
+}
+
+/// Both actual signed flow stages own the same feature semantics and can
+/// receive one shared learned optional branch. Never infer a feature role
+/// merely because an arbitrary graph happens to have the same tensor rank.
+pub(crate) fn anchors(proposal:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let arch=&proposal["architecture"];let (flow,source)=roles(arch)?;
+    let(a,shape)=feature(&arch["programs"][flow],b)?;let(z,other)=feature(&arch["programs"][source],b)?;
+    if shape!=other{return Err("E_MODEL: same shared Artwork flow/source feature extent required".into());}
+    Ok(json!({"schema":"asterion.artwork-shared-deep-flow-anchor/1","flow":{"graph":flow,"edge":a},
+        "source":{"graph":source,"edge":z},"shape":shape}))
+}
+
+/// Numeric extent choices come from the independent hardware/quality
+/// planner. No fallback to a tiny hardcoded architecture or dense weights.
+pub(crate) fn plan(proposal:&Value,specialists:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let common=anchors(proposal,b)?;
+    let rows=specialists.as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: actual Artwork deep specialist plan")?;
+    let mut ids=BTreeSet::new();let mut components=Vec::new();
+    for row in rows{
+        b.branch()?;
+        if row.as_object().is_none_or(|m|m.len()!=3||m.keys().any(|k|!matches!(k.as_str(),"id"|"width"|"depth"))){
+            return Err("E_MODEL: exact Artwork deep specialist specification".into());
+        }
+        let id=row["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-')))
+            .ok_or("E_MODEL: actual Artwork specialist identity")?;
+        if !ids.insert(id)||row["width"].as_u64().is_none_or(|v|v==0)||row["depth"].as_u64().is_none_or(|v|v<2){
+            return Err("E_MODEL: distinct deep Artwork specialist with actual hidden depth".into());
+        }
+        components.push(json!({"id":id,"graph":common["flow"]["graph"],"edge":common["flow"]["edge"],
+            "width":row["width"],"depth":row["depth"],"attentionHeads":0,"causal":false,
+            "optionalSpecialist":true,"deepResidual":true,"mirrors":[common["source"].clone()]}));
+    }
+    Ok(json!({"schema":PLAN,"components":components}))
+}
+fn equal_except(a:&Value,z:&Value,ignored:&[&str])->bool{
+    let(Some(a),Some(z))=(a.as_object(),z.as_object())else{return false};
+    a.iter().filter(|(k,_)|!ignored.contains(&k.as_str())).all(|(k,v)|z.get(k)==Some(v))&&
+        z.keys().filter(|k|!ignored.contains(&k.as_str())).all(|k|a.contains_key(k))
+}
+fn profile_compatible(a:&Value,z:&Value)->bool{
+    if !equal_except(a,z,&["corpusFlowProjection"]){return false;}
+    let(a,z)=(&a["corpusFlowProjection"],&z["corpusFlowProjection"]);
+    if !equal_except(a,z,&["stageWeights","selfSupervision"]){return false;}
+    let(a,z)=(&a["selfSupervision"],&z["selfSupervision"]);
+    if a==z{return true}
+    let policies=[("localDetail","observed-texture-residual-priority/1"),("reviewedRegions","exact-owner-reviewed-region-priority/1"),
+        ("orientedDetail","exact-observed-grid-dihedral/1")];
+    equal_except(a,z,&["localDetail","reviewedRegions","orientedDetail"])&&policies.iter().all(|(key,value)|match a.get(*key){
+        Some(before)=>z.get(*key)==Some(before),None=>z.get(*key).is_none_or(|after|after==*value)})&&
+        (z.get("reviewedRegions").is_none()&&z.get("orientedDetail").is_none()||z["localDetail"]=="observed-texture-residual-priority/1")
+}
+fn stage_compatible(before:&Value,after:&Value)->bool{
+    let(Some(a),Some(z))=(before.as_array(),after.as_array())else{return false};
+    a.len()==z.len()&&a.iter().zip(z).all(|(a,z)|equal_except(a,z,&["weight"]))
+}
+
+/// Rebuild must come from the native deterministic expansion compiler, not
+/// any request or host-supplied comparison. Compare exact old state and
+/// independently reconstructed topology before initialization/retention.
+pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let(a,z,r)=(&old["architecture"],&new["architecture"],&rebuilt["architecture"]);
+    roles(a)?;
+    let record=&z["source"]["nativeEvolution"];
+    if record["schema"]!=RECORD||record["empiricallyQualified"]!=false||
+        record["behaviorAtInitialization"]!="residual-identity-over-finite-operands"||record==&a["source"]["nativeEvolution"]||
+        r["source"]["nativeEvolution"]!=*record{
+        return Err("E_INCOMPATIBLE: independently reconstructed neutral Artwork deep expansion required".into());
+    }
+    let components=record["plan"]["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: actual deep Artwork growth plan")?;
+    let specs=Value::Array(components.iter().map(|row|json!({"id":row["id"],"width":row["width"],"depth":row["depth"]})).collect());
+    // Flow mirrors must be exact and selected from the actual old program;
+    // reject a generic expansion elsewhere even if otherwise trainable.
+    if plan(old,&specs,b)?!=record["plan"]{return Err("E_INCOMPATIBLE: actual deep Artwork shared latent specialist plan".into());}
+    if !equal_except(r,z,&["source"])||!equal_except(&r["source"],&z["source"],
+        &["namespace","revision","seed","evidence","objective","imageProfile"])||
+        !profile_compatible(&a["source"]["imageProfile"],&z["source"]["imageProfile"]){
+        return Err("E_INCOMPATIBLE: expanded Artwork changed existing signed computational or source semantics".into());
+    }
+    if !equal_except(&old["acquisition"],&new["acquisition"],&["steps","seed","checkpoint_every","maximum_sample_bytes","stages"])||
+        !stage_compatible(&old["acquisition"]["stages"],&new["acquisition"]["stages"]){
+        return Err("E_INCOMPATIBLE: Artwork deep growth must preserve original acquisition objectives and optimizer".into());
+    }
+    let old_params=a["parameters"].as_object().ok_or("E_MODEL: original Artwork learned slots")?;
+    let new_params=z["parameters"].as_object().ok_or("E_MODEL: expanded Artwork learned slots")?;
+    if old_params.iter().any(|(k,v)|new_params.get(k)!=Some(v)){return Err("E_INCOMPATIBLE: prior Artwork parameter identity or initializer changed".into());}
+    let extra=new_params.keys().filter(|k|!old_params.contains_key(*k)).cloned().collect::<BTreeSet<_>>();
+    let declared=record["newParameters"].as_array().ok_or("E_MODEL: exact new deep specialist roster")?;
+    let actual=declared.iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_MODEL: deep specialist parameter identity")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+    if extra.is_empty()||extra!=actual||actual.len()!=declared.len(){return Err("E_MODEL: actual retained and expanded Artwork parameter partition".into());}
+    for key in &extra{b.branch()?;if !key.starts_with("parameter/evolution.")||z["source"]["parameterNames"][key].as_str()!=key.strip_prefix("parameter/"){
+        return Err("E_MODEL: actual new Artwork specialist parameter identity".into());
+    }}
+    // Actual hidden matrix capacity and exact zero terminal are not inferred
+    // from a desired parameter label. Count the independently declared real
+    // slots in every requested branch, including depth-wide transforms.
+    let common=anchors(old,b)?;let c=common["shape"][2].as_u64().ok_or("E_MODEL: actual Artwork feature width")?;
+    let mut total=0u64;let mut measured=BTreeSet::new();
+    for component in components{
+        let id=component["id"].as_str().ok_or("E_MODEL: deep Artwork specialist id")?;
+        let w=component["width"].as_u64().ok_or("E_MODEL: deep Artwork width")?;
+        let d=component["depth"].as_u64().ok_or("E_MODEL: deep Artwork depth")?;
+        let prefix=format!("parameter/evolution.{id}.deep.");
+        let declared=|name:&str,shape:Value,zero:bool|->Result<String>{
+            let key=format!("{prefix}{name}");let row=new_params.get(&key).ok_or("E_MODEL: actual deep Artwork learned slot")?;
+            if !extra.contains(&key)||row["shape"]!=shape||row["trainable"]!=true||row["dtype"]!="f32le"||
+                zero&&!(row["initializer"]["kind"]=="constant"&&row["initializer"]["value"].as_f64()==Some(0.)){
+                return Err("E_MODEL: actual deep Artwork learned extent or neutral terminal".into());
+            }Ok(key)
+        };
+        measured.insert(declared("base.norm",json!([c]),false)?);
+        measured.insert(declared("lift.weight",json!([w,c]),false)?);
+        measured.insert(declared("project.weight",json!([c,w]),true)?);
+        for layer in 0..d-1{
+            b.branch()?;measured.insert(declared(&format!("block.{layer}.norm"),json!([w]),false)?);
+            measured.insert(declared(&format!("block.{layer}.weight"),json!([w,w]),false)?);
+        }
+        let ends=c.checked_mul(w).and_then(|v|v.checked_mul(2)).and_then(|v|v.checked_add(c)).ok_or("E_LIMIT: Artwork deep feature projections")?;
+        let hidden=w.checked_mul(w).and_then(|v|v.checked_add(w)).and_then(|v|v.checked_mul(d-1)).ok_or("E_LIMIT: Artwork actual hidden matrix capacity")?;
+        total=total.checked_add(ends).and_then(|v|v.checked_add(hidden)).ok_or("E_LIMIT: actual deep Artwork learned capacity")?;
+    }
+    if measured!=extra||record["newLearnedParameters"]!=total{return Err("E_MODEL: actual deep Artwork branch capacity differs from signed numerical declaration".into());}
+    let (flow,source)=roles(z)?;
+    // No new branch may be orphaned, attached to only one production route,
+    // or accidentally change the original codec/analytic/detail operators.
+    let catalog=z["programs"].as_object().ok_or("E_MODEL: expanded Artwork programs")?;
+    for (name,graph) in catalog{
+        let reached=graph["parameters"].as_object().ok_or("E_MODEL: actual Artwork graph parameters")?;
+        let actual=reached.keys().filter(|k|extra.contains(*k)).cloned().collect::<BTreeSet<_>>();
+        if name==flow||name==source{if actual!=extra{return Err("E_MODEL: shared Artwork deep specialist parameters are not in both actual flow stages".into());}}
+        else if !actual.is_empty()||a["programs"][name]!=*graph{return Err("E_MODEL: deep flow growth altered an unrelated Artwork graph".into());}
+    }
+    // Same exact production extractor used for publication, not just a
+    // matching training-port shape or a declared capacity count.
+    crate::native_session::verify_artwork_corpus_heads(z,b)?;
+    Ok(extra)
+}
+
+#[cfg(test)]
+pub(crate) fn seed_fixture(profile:&str)->Result<Value>{
+    // Test the actual source-only embedded architecture, not a toy custom
+    // graph. Source/evidence/signature fields are unnecessary for this
+    // pure topology qualification; no returned fixture can acquire data.
+    let all:Value=serde_json::from_reader(flate2::read::GzDecoder::new(include_bytes!("image_training_seeds.json.gz").as_slice()))?;
+    let bank=&all[profile];let program=&bank["programs"][0]["program"];
+    let mut architecture=program["body"]["bindings"][2]["value"]["args"][0]["value"].clone();
+    let mut source=program["body"]["bindings"][1]["value"]["args"][0]["value"].clone();
+    source["imageProfile"]=bank["imageProfile"].clone();architecture["source"]=source;
+    let stages=program["body"]["body"]["fields"]["architectureProposal"]["fields"]["acquisition"]["args"][0]["fields"]["stages"]["value"]["value"].clone();
+    if architecture["profile"]!=profile||stages.as_array().is_none_or(|v|v.is_empty()){
+        return Err("E_MODEL: source-only Artwork fixture changed".into())
+    }
+    Ok(json!({"architecture":architecture,"acquisition":{"steps":20,"seed":1,"device":"native",
+        "learning_rate":0.001,"weight_decay":0.01,"gradient_clip":1.0,"stages":stages}}))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn actual_shared_final_feature_preserves_both_exact_flow_boundaries()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);
+        for profile in ["E01","E02"]{
+            let original=seed_fixture(profile)?;
+            let common=anchors(&original,&mut b)?;
+            assert_eq!(common["shape"],json!([1,1024,384]));
+            let requested=json!([{"id":"local-specialty","width":4096,"depth":13},{"id":"global-specialty","width":8192,"depth":16}]);
+            let selected=plan(&original,&requested,&mut b)?;
+            let components=selected["components"].as_array().unwrap();
+            assert!(components.iter().all(|v|v["deepResidual"]==true&&v["optionalSpecialist"]==true&&
+                v["mirrors"]==json!([common["source"]])&&v["edge"]==common["flow"]["edge"]));
+            let mut altered=original.clone();
+            let role=common["source"]["graph"].as_str().unwrap();
+            let g=&mut altered["architecture"]["programs"][role];
+            let norm=g["nodes"].as_array_mut().unwrap().iter_mut().find(|r|r["inputs"][1]=="parameter/output_norm.weight").unwrap();
+            norm["inputs"][0]=json!("state");
+            assert!(anchors(&altered,&mut b).is_err());
+        }
+        Ok(())
+    }
+}

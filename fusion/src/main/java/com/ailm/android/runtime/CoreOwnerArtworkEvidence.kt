@@ -42,8 +42,12 @@ internal object CoreOwnerArtworkEvidence {
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,
             aperture TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,embedding TEXT NOT NULL,
             positive INTEGER NOT NULL,proof TEXT NOT NULL,event TEXT NOT NULL,
+            source_support_json TEXT NOT NULL DEFAULT 'null',
             PRIMARY KEY(edition,authority,source_sha,aperture,scope,term)
         )""")
+        if(!db.rawQuery("PRAGMA table_info(fusion_e08_region_teaching)",null).use{r->
+            var found=false;while(r.moveToNext())if(r.getString(1)=="source_support_json")found=true;found
+        })db.execSQL("ALTER TABLE fusion_e08_region_teaching ADD COLUMN source_support_json TEXT NOT NULL DEFAULT 'null'")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_originals (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,scope TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,scope)
@@ -164,6 +168,13 @@ internal object CoreOwnerArtworkEvidence {
         val proof=row.getString("reviewReceipt");val event=row.getString("event")
         require(source.matches(Regex("[a-f0-9]{64}"))&&proof.matches(Regex("[a-f0-9]{64}"))&&
             aperture.isNotBlank()&&term.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*"))&&row.getString("scope")=="subject")
+        val support=row.optJSONObject("sourceSupport")
+        if(support!=null){
+            require(support.getString("schema")=="nexus.reviewed-source-region/1"&&support.getString("encoding")=="zlib-delta-varint-half-open-runs/1"&&
+                support.getString("sourceSha256")==source&&support.getString("aperture")==aperture&&support.getBoolean("actualOriginalSupport")&&
+                !support.getBoolean("claimsCanonicalTruth")&&support.getString("runDigest").matches(Regex("[a-f0-9]{64}"))&&
+                support.getLong("sourcePixelCount")>0&&support.getLong("runCount")>0&&support.getJSONArray("sourceExtent").length()==2)
+        }
         val vector=row.getJSONArray("embedding")
         require(vector.length()>0&&(0 until vector.length()).all{vector.getDouble(it).isFinite()})
         if(row.getBoolean("positive")&&term.matches(Regex("CH[0-9]+")))db.execSQL("""UPDATE fusion_e08_region_teaching SET positive=0,proof=?
@@ -172,6 +183,7 @@ internal object CoreOwnerArtworkEvidence {
         upsert(db,"fusion_e08_region_teaching",ContentValues().apply{
             put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source);put("aperture",aperture)
             put("scope","subject");put("term",term);put("embedding",vector.toString());put("positive",if(row.getBoolean("positive"))1 else 0);put("proof",proof);put("event",event)
+            put("source_support_json",support?.toString()?:"null")
         })
         db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1")
         bank=null

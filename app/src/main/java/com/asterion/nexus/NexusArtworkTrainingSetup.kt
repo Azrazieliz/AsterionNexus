@@ -230,8 +230,16 @@ internal object NexusArtworkTrainingSetup {
             for(i in 0 until canonical.length()){val r=canonical.optJSONObject(i)?:continue;if(r.optString("scope")=="image"&&r.optString("sourceTable")==table)add(category,r.optJSONObject("record")?.opt(field))}
         }
         val observations=asset.optJSONArray("observations")?:JSONArray()
-        for(i in 0 until observations.length()){val r=observations.optJSONObject(i)?:continue;if(r.optString("scope")!="image")continue
+        for(i in 0 until observations.length()){val r=observations.optJSONObject(i)?:continue
             val v=r.optJSONObject("record")?:continue
+            if(NexusReviewedVisualRegion.isObservation(r)){
+                val support=v.optJSONObject("source_support_json")?:continue
+                if(v.optInt("positive")!=1||support.optString("sourceSha256")!=asset.optString("originalSha256"))continue
+                // New or corrected exact localized owner evidence is another
+                // meaningful reason to revisit this source, unlike timestamps.
+                add("reviewed-region",v.optString("term")+":"+v.optString("proof")+":"+support.optString("runDigest"));continue
+            }
+            if(r.optString("scope")!="image")continue
             if(r.optString("sourceTable")=="fusion_image_canonical_tags")add("observed tag",v.opt("tag_name"))
             else if(r.optString("sourceTable")=="fusion_image_subjects"&&v.optString("status") in setOf("resolved","confirmed"))add("character",v.opt("resolved_character_id"))
         }
@@ -281,7 +289,9 @@ internal object NexusArtworkTrainingSetup {
         val rate=opt.getDouble("learningRate");val decay=opt.getDouble("weightDecay");val clip=opt.getDouble("gradientClip")
         val objectives=JSONObject().put("schema","asterion.$code-native-corpus-objective/1").put("corpora",corpora).put("stageWeights",weights)
             .put("allowUnlabeled",true).put("selfSupervision",JSONObject().put("schema","asterion.$code-same-original-interventions/1").put("regions",true).put("contours",profile=="E01")
-                .put("localDetail","observed-texture-residual-priority/1"))
+                .put("localDetail","observed-texture-residual-priority/1")
+                .put("reviewedRegions","exact-owner-reviewed-region-priority/1")
+                .put("orientedDetail","exact-observed-grid-dihedral/1"))
             .put("steps",steps).put("numericalSeed",seed).put("stepsPerCheckpoint",1).put("learningRate",rate).put("weightDecay",decay)
             .put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         // The native preparation already combines this signed seed with

@@ -94,6 +94,7 @@ fn instances(authority:&Value,atoms:&BTreeMap<&str,&Value>,b:&mut Budget<'_>)->R
         if semantic=="spatial"&&!orders.iter().any(|(axis,_,_)|axis!="time"){
             return Err("E_TYPE: ordered spatial interpretation needs its authored spatial axis".into());
         }
+        orders.sort();orders.dedup();
         enumerate(id,semantic,kind,&options,&orders,0,&mut BTreeMap::new(),&mut BTreeSet::new(),&mut result,&mut seen,&mut held,b)?;
     }
     result.sort_by(|a,z|a.signature.cmp(&z.signature));Ok(result)
@@ -144,41 +145,114 @@ fn coherent(edges:&[&Instance],b:&mut Budget<'_>)->Result<bool>{
     Ok(true)
 }
 
-fn search<'a>(
-    all:&'a [Instance],atoms:&[&str],required:&BTreeSet<String>,start:usize,chosen:&mut Vec<&'a Instance>,
-    desired:usize,results:&mut Vec<Value>,held:&mut u64,b:&mut Budget<'_>
+fn skeletons<'a>(
+    all:&'a [Instance],atoms:&[&str],required:&BTreeSet<String>,start:usize,chosen:&mut Vec<usize>,
+    desired:usize,results:&mut Vec<Vec<usize>>,held:&mut u64,b:&mut Budget<'_>
 )->Result<()>{
     b.branch()?;
     if results.len()>=desired{return Ok(());}
-    let present=chosen.iter().map(|r|r.declaration.clone()).collect::<BTreeSet<_>>();
+    let edges=chosen.iter().map(|&i|&all[i]).collect::<Vec<_>>();
+    let present=edges.iter().map(|r|r.declaration.as_str()).collect::<BTreeSet<_>>();
     let missing=required.iter().any(|id|!present.contains(id.as_str()));
-    let parts=components(atoms,chosen,b)?;
+    let parts=components(atoms,&edges,b)?;
     if parts==1&&!missing{
-        let relations=chosen.iter().map(|edge|edge.row()).collect::<Vec<_>>();
-        let signature=operative::digest_metered("theme-interpretation-graph/1",&json!(relations),&mut |n|b.charge(n,0))?;
-        let row=json!({"schema":SCHEMA,"state":"authored-relational-construction","relationshipDigest":signature,
-            "components":atoms,"relations":relations,"strictOrdersConsistent":true,
-            "connected":true,"artisticQualityVerified":false});
-        *held=held.checked_add(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?+512)
-            .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: Theme interpretation graphs")?;
-        results.push(row);return Ok(());
+        // A relation may have connected components earlier in the search
+        // but become redundant once a required relation is later bound.
+        // Retain a true minimal skeleton; the removed edge is available to
+        // expressive refinement instead of masquerading as a base meaning.
+        let mut minimal=chosen.clone();
+        for at in (0..minimal.len()).rev(){
+            b.branch()?;let mut trial=minimal.clone();trial.remove(at);
+            let edges=trial.iter().map(|&i|&all[i]).collect::<Vec<_>>();
+            let present=edges.iter().map(|edge|edge.declaration.as_str()).collect::<BTreeSet<_>>();
+            if required.iter().all(|id|present.contains(id.as_str()))&&components(atoms,&edges,b)?==1{minimal=trial;}
+        }
+        if !results.contains(&minimal){
+            *held=held.checked_add(minimal.len()as u64*8+128).filter(|n|*n<=b.limits.memory_bytes/4)
+                .ok_or("E_RESOURCE_EXHAUSTED: Theme connected skeletons")?;
+            results.push(minimal);
+        }
+        return Ok(());
     }
     if chosen.len()as u32>=b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: Theme interpretation search depth".into());}
     for i in start..all.len(){
-        b.check()?;
-        chosen.push(&all[i]);
-        // Keep only edges that connect another component or satisfy an
-        // outstanding authored obligation. Redundant permutations cannot
-        // manufacture another interpretation.
-        let connects=components(atoms,chosen,b)?<parts;
+        b.check()?;chosen.push(i);
+        let next=chosen.iter().map(|&i|&all[i]).collect::<Vec<_>>();
+        // First find coherent minimal connected meanings. Optional edges
+        // that are not needed for connectivity are explored separately,
+        // rather than being incorrectly discarded as mere permutations.
+        let connects=components(atoms,&next,b)?<parts;
         let obligation=required.contains(&all[i].declaration)&&!present.contains(all[i].declaration.as_str());
-        if (connects||obligation)&&coherent(chosen,b)?{
-            search(all,atoms,required,i+1,chosen,desired,results,held,b)?;
+        if (connects||obligation)&&coherent(&next,b)?{
+            skeletons(all,atoms,required,i+1,chosen,desired,results,held,b)?;
         }
-        chosen.pop();
-        if results.len()>=desired{break;}
+        chosen.pop();if results.len()>=desired{break;}
     }
     Ok(())
+}
+fn emit_graph(all:&[Instance],atoms:&[&str],edges:&[usize],depth:usize,results:&mut Vec<Value>,held:&mut u64,b:&mut Budget<'_>)->Result<()> {
+    let relations=edges.iter().map(|&i|all[i].row()).collect::<Vec<_>>();
+    let signature=operative::digest_metered("theme-interpretation-graph/1",&json!(relations),&mut |n|b.charge(n,0))?;
+    let row=json!({"schema":SCHEMA,"state":"authored-relational-construction","relationshipDigest":signature,
+        "components":atoms,"relations":relations,"strictOrdersConsistent":true,"connected":true,
+        "expressiveRefinementDepth":depth,"artisticQualityVerified":false});
+    *held=held.checked_add(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?+512)
+        .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: Theme interpretation graphs")?;
+    results.push(row);Ok(())
+}
+/// Explore actual coherent additional relations after connectivity. Every
+/// relation set is canonically ordered, and every expansion adds a genuinely
+/// different signed relation instance, not a local object name or a shuffle.
+/// Interleave connected skeletons and their refinements so a dense first
+/// skeleton cannot consume all requested interpretations.
+fn refine(all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,desired:usize,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    use std::collections::VecDeque;
+    let mut results=Vec::new();let mut seen=BTreeSet::<Vec<usize>>::new();let mut pending=VecDeque::<(Vec<usize>,usize,usize)>::new();
+    let mut held=0u64;let mut frontier=0u64;
+    let mut seed_iter=seeds.into_iter();
+    // Depth-first expansion of one skeleton used to stop at connectivity;
+    // breadth-first single-step refinements preserve distinct meanings.
+    while results.len()<desired{
+        b.check()?;
+        let mut advanced=false;
+        if let Some(seed)=seed_iter.next(){
+            if seen.insert(seed.clone()){
+                let size=seed.len()as u64*8+192;
+                frontier=frontier.checked_add(size*2).filter(|n|*n<=b.limits.memory_bytes/4)
+                    .ok_or("E_RESOURCE_EXHAUSTED: Theme interpretation frontier")?;
+                emit_graph(all,atoms,&seed,0,&mut results,&mut held,b)?;
+                pending.push_back((seed,0,0));advanced=true;
+            }
+        }
+        if results.len()>=desired{break;}
+        // Each live frontier state yields at most one new graph in this
+        // round. Requeue the cursor to explore other meaningful additions.
+        if let Some((graph,depth,mut at))=pending.pop_front(){
+            frontier=frontier.saturating_sub(graph.len()as u64*8+192);
+            while at<all.len()&&(graph.len()as u32)<b.limits.depth{
+                b.branch()?;
+                let index=at;at+=1;
+                let Err(position)=graph.binary_search(&index)else{continue;};
+                let mut next=graph.clone();next.insert(position,index);
+                if seen.contains(&next){continue;}
+                let edges=next.iter().map(|&i|&all[i]).collect::<Vec<_>>();
+                if !coherent(&edges,b)?{continue;}
+                let size=next.len()as u64*8+192;
+                frontier=frontier.checked_add(size*2).filter(|n|*n<=b.limits.memory_bytes/4)
+                    .ok_or("E_RESOURCE_EXHAUSTED: Theme expressive relation frontier")?;
+                seen.insert(next.clone());
+                emit_graph(all,atoms,&next,depth+1,&mut results,&mut held,b)?;
+                pending.push_back((next,depth+1,0));advanced=true;break;
+            }
+            if at<all.len()&&(graph.len()as u32)<b.limits.depth{
+                frontier=frontier.checked_add(graph.len()as u64*8+192).filter(|n|*n<=b.limits.memory_bytes/4)
+                    .ok_or("E_RESOURCE_EXHAUSTED: Theme refinement cursor")?;
+                pending.push_back((graph,depth,at));advanced=true;
+            }
+        }
+        if !advanced&&pending.is_empty()&&seed_iter.len()==0{break;}
+    }
+    Ok(results)
 }
 pub(super) fn interpretations(method:&Value,selection:&Value,count:usize,b:&mut Budget<'_>)->Result<Option<Vec<Value>>>{
     let authority=&method["themeInterpretation"];
@@ -194,9 +268,9 @@ pub(super) fn interpretations(method:&Value,selection:&Value,count:usize,b:&mut 
     }).collect::<Result<BTreeSet<_>>>()?;
     let instances=instances(authority,&atoms,b)?;
     let atoms=atoms.keys().copied().collect::<Vec<_>>();
-    let mut result=Vec::new();let mut held=0;
-    search(&instances,&atoms,&required,0,&mut Vec::new(),count,&mut result,&mut held,b)?;
-    Ok(Some(result))
+    let mut seeds=Vec::new();let mut held=0;
+    skeletons(&instances,&atoms,&required,0,&mut Vec::new(),count,&mut seeds,&mut held,b)?;
+    Ok(Some(refine(&instances,&atoms,seeds,count,b)?))
 }
 
 // Resolve molecule ports to their exact frozen atoms. Local heavy-atom
@@ -274,6 +348,7 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
     }
     let connected=reached==all;
     let typed=expected["state"]=="authored-relational-construction";
+    let mut witnessed_typed=BTreeSet::<String>::new();
     if typed{
         if expected["schema"]!=SCHEMA||expected["connected"]!=true||expected["strictOrdersConsistent"]!=true||
             expected["relationshipDigest"]!=operative::digest_metered("theme-interpretation-graph/1",&expected["relations"],&mut |n|b.charge(n,0))?{
@@ -301,13 +376,19 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
                 if valid{matched=true;break;}
             }
             if !matched{return Err("E_INCOMPLETE: Theme realization did not preserve its planned typed relationship".into());}
+            // Type is evidence only when the exact signed planned meaning
+            // and endpoint roles were actually realized. Local IDs and the
+            // declaration's local name never create novelty.
+            let meaning=json!({"semantic":relation["semantic"],"type":relation["type"],"ports":relation["ports"],"orders":relation["orders"]});
+            witnessed_typed.insert(operative::digest_metered("theme-authored-realized-relation/1",&meaning,&mut|n|b.charge(n,0))?);
         }
     }
     if typed&&!connected{return Err("E_INCOMPLETE: planned Theme relationships did not connect all frozen atoms".into());}
     semantic.sort_by(|a,z|a.to_string().cmp(&z.to_string()));
     Ok(json!({"schema":"asterion.theme-realized-interpretation/1","structuralDigest":operative::digest_metered(
         "theme-structural-meaning/1",&json!(structural),&mut |n|b.charge(n,0))?,"relationFacts":semantic,
-        "distinctInterAtomRelations":structural.len(),"connected":connected,"authoredInterpretationPreserved":typed,
+        "distinctInterAtomRelations":structural.len(),"distinctAuthoredTypedRelations":witnessed_typed.len(),
+        "authoredTypedDigest":if typed{json!(operative::digest_metered("theme-authored-typed-meaning/1",&json!(witnessed_typed),&mut|n|b.charge(n,0))?)}else{Value::Null},"connected":connected,"authoredInterpretationPreserved":typed,
         "authoredRelationshipDigest":if typed{expected["relationshipDigest"].clone()}else{Value::Null},
         "artisticQualityVerified":false}))
 }
@@ -335,6 +416,36 @@ mod tests{
         assert_eq!(witnessed.len(),4);
         let invalid=json!({"atoms":selection["atoms"],"heavyAtoms":{},"molecule":{"components":["a","b","c"],"relations":[]}});
         assert!(witness(&invalid,&alternatives[0],&mut b).is_err());
+    }
+    #[test]fn coherent_reflection_refines_an_already_connected_lighting_skeleton(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let selection=json!({"atoms":{"lantern":atom("lantern","light"),"wall":atom("wall","surface"),"water":atom("water","liquid")},
+            "scores":{"BAD":4,"DYN":6}});
+        let relation=|kind:&str,a:&str,z:&str|json!({"semantic":"causal","type":kind,
+            "ports":{"source":{"requires":{"/fragment/role":a}},"target":{"requires":{"/fragment/role":z}}},
+            "orders":[{"axis":"time","before":"source","after":"target"}]});
+        let reflected=relation("reflects","light","liquid");
+        let method=json!({"themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","requiredRelations":["lighting","spill"],
+            "relations":{"lighting":relation("illuminates","light","surface"),"spill":relation("illumination-spill","surface","liquid"),
+                "reflection":reflected.clone(),"renamed-duplicate":reflected,"contradictory-return":relation("return","liquid","light")}}});
+        let alternatives=interpretations(&method,&selection,8,&mut b).unwrap().unwrap();
+        assert_eq!(alternatives.len(),2);
+        assert_eq!(alternatives[0]["relations"].as_array().unwrap().len(),2);
+        assert_eq!(alternatives[1]["relations"].as_array().unwrap().len(),3);
+        assert_eq!(alternatives[1]["expressiveRefinementDepth"],1);
+        assert!(alternatives[1]["relations"].as_array().unwrap().iter().any(|r|r["type"]=="reflects"));
+        let realize=|graph:&Value|json!({"atoms":selection["atoms"],"scores":selection["scores"],"heavyAtoms":{},
+            "molecule":{"components":["lantern","wall","water"],"relations":graph["relations"]}});
+        let skeleton=realize(&alternatives[0]);let mut refined=realize(&alternatives[1]);
+        assert_eq!(skeleton["atoms"],refined["atoms"]);assert_eq!(skeleton["scores"],refined["scores"]);
+        let base=witness(&skeleton,&alternatives[0],&mut b).unwrap();let next=witness(&refined,&alternatives[1],&mut b).unwrap();
+        assert_ne!(base["structuralDigest"],next["structuralDigest"]);
+        assert_eq!(next["distinctAuthoredTypedRelations"],3);
+        for (i,row) in refined["molecule"]["relations"].as_array_mut().unwrap().iter_mut().enumerate(){row["id"]=json!(format!("renamed-{i}"));}
+        let renamed=witness(&refined,&alternatives[1],&mut b).unwrap();
+        assert_eq!(renamed["structuralDigest"],next["structuralDigest"]);assert_eq!(renamed["authoredTypedDigest"],next["authoredTypedDigest"]);
+        refined["molecule"]["relations"].as_array_mut().unwrap().retain(|row|row["type"]!="reflects");
+        assert!(witness(&refined,&alternatives[1],&mut b).is_err());
     }
     #[test]fn strict_spatial_cycle_cannot_be_a_theme_interpretation(){
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);

@@ -444,6 +444,29 @@ mod exact_nexus_voice_topology_tests{
     use super::*;
     #[test]
     #[ignore="requires the Nexus application checkout and exact authored Voice asset"]
+    fn recover_all_fifteen_heads_from_the_actual_studio_graph()->Result<()>{
+        use std::{path::Path,sync::atomic::AtomicBool};
+        let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app/src/main/assets/asterion/voice-graphs-studio48k-v3.json");
+        let raw=std::fs::read(path)?;
+        let graph:Value=serde_json::from_slice(&raw)?;
+        let stop=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:512<<20,work:10_000_000_000,..Default::default()},&stop);
+        let architecture=&graph["architecture"];
+        assert_eq!(architecture["source"]["voiceProfile"]["id"],"nexus.voice.library48k.v2");
+        assert_eq!(architecture["source"]["voiceCapacityEdition"],"nexus.voice.studio48k.v3");
+        let heads=recover(architecture,&mut b)?;
+        assert_eq!(heads.len(),15);
+        assert_eq!(heads["decode"]["inputs"]["latent"]["shape"],json!([1,16,1500]));
+        assert_eq!(heads["performance-context"]["inputs"]["identity"]["shape"],json!([1,32,128]));
+        assert_eq!(heads["performance"]["parameters"]["parameter/duration.weight"]["shape"],json!([1,768]));
+        let total=architecture["parameters"].as_object().unwrap().values().map(|p|{
+            p["shape"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).product::<u64>()
+        }).sum::<u64>();
+        assert_eq!(total,387980750);
+        Ok(())
+    }
+    #[test]
+    #[ignore="requires the Nexus application checkout and exact authored Voice asset"]
     fn recover_all_fifteen_heads_from_the_actual_installed_library_graph()->Result<()>{
         use std::{path::Path,sync::atomic::AtomicBool};
         let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app/src/main/assets/asterion/voice-graphs-library48k-v2.json");

@@ -382,3 +382,56 @@ mod temporal_detail_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod specialist_growth_tests{
+    use super::*;
+    use std::{io::Read,sync::atomic::AtomicBool};
+    #[test]
+    fn actual_temporal_and_action_specialists_reach_the_production_heads()->Result<()> {
+        let mut bytes=Vec::new();
+        flate2::read::GzDecoder::new(include_bytes!("animation_training_seed.json.gz").as_slice()).read_to_end(&mut bytes)?;
+        let seed:Value=serde_json::from_slice(&bytes)?;
+        let program=&seed["programs"].as_array().unwrap().iter().find(|row|row["operation"]==seed["architecture"]).unwrap()["program"];
+        let bindings=program["body"]["bindings"].as_array().unwrap();
+        let constant=|name:&str|bindings.iter().find(|r|r["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+        let mut architecture=constant("architecture");architecture["source"]=constant("source");
+        let plans=[
+            ("temporal-specialist",vec!["temporal-flow","native-conditioning"],"parameter/blocks.",".temporal.out.weight",false,true,vec!["flow","flow-source"]),
+            ("composition-specialist",vec!["temporal-flow","native-conditioning"],"parameter/blocks.",".ff.down.weight",false,false,vec!["flow","flow-source"]),
+            ("decoder-specialist",vec!["temporal-codec"],"parameter/codec.decoder.1.second.weight","",true,false,vec!["decode"]),
+            ("artwork-specialist",vec!["artwork-correspondence"],"parameter/artwork_plan.blocks.",".ff.down.weight",false,false,vec!["artwork-correspondence"]),
+            ("action-specialist",vec!["spatial-motion"],"parameter/spatial_plan.blocks.",".ff.down.weight",false,false,vec!["spatial-motion"]),
+            ("scene-specialist",vec!["spatial-construction"],"parameter/spatial_scene.blocks.",".ff.down.weight",false,false,vec!["spatial-scene"]),
+            ("edit-specialist",vec!["edit-localization"],"parameter/edit.blocks.",".ff.down.weight",false,false,vec!["edit-localization"]),
+        ];
+        let cancel=AtomicBool::new(false);
+        for (id,roles,prefix,suffix,spatial,temporal,heads_expected) in plans{
+            let targets=roles.iter().map(|role|{
+                let nodes=architecture["programs"][*role]["nodes"].as_array().unwrap();
+                let i=nodes.iter().rposition(|n|n["inputs"][1].as_str().is_some_and(|p|p.starts_with(prefix)&&p.ends_with(suffix))).unwrap();
+                json!({"graph":role,"edge":nodes[if temporal{i}else{i+1}]["id"]})
+            }).collect::<Vec<_>>();
+            let mut spec=targets[0].clone();
+            for (field,v) in [("id",json!(id)),("width",json!(256)),("depth",json!(3)),("attentionHeads",json!(if temporal{8}else{0})),("causal",json!(false)),
+                ("mirrors",json!(&targets[1..]))]{spec[field]=v;}
+            if spatial{spec["spatialKernel"]=json!(3);}else{spec["deepResidual"]=json!(true);}
+            let p=json!({"architecture":architecture});
+            let plan=json!({"schema":"asterion.native-component-expansion-plan/1","components":[spec]});
+            let mut budget=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:512<<20,..Default::default()},&cancel);
+            let expanded=crate::native_session::initial_acquisition::construct_architecture(&p,&plan,&mut budget)?;
+            let next=&expanded["architecture"];
+            for (name,row) in architecture["parameters"].as_object().unwrap(){
+                assert_eq!(&next["parameters"][name],row);
+            }
+            let heads=recover(next,&mut budget)?;
+            for k in heads_expected{
+                let actual=heads[k]["parameters"].as_object().unwrap();
+                let added=next["source"]["nativeEvolution"]["newParameters"].as_array().unwrap();
+                assert!(added.iter().all(|v|actual.contains_key(v.as_str().unwrap())),"{id} not fully lowered into {k}");
+            }
+            assert!(next["source"]["nativeEvolution"]["newLearnedParameters"].as_u64().unwrap()>0);
+        }
+        Ok(())
+    }
+}

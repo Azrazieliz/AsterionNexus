@@ -342,11 +342,27 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         val projection=request(JSONObject().put("method","nativeRecognitionConcepts").put("mode","project")
             .put("expected",revision).put("features",features).put("regions",JSONArray(listOf(region))).put("measurements",measurements))
         val vector=projection.optJSONArray("embedding")?:return emptyList()
+        val aperture=fresh.subject.offer.getString("subject")
+        // Only a reviewed aperture's exact original-coordinate run list may
+        // enter later visual generation learning. Legacy/projected masks and
+        // untransportable evidence remain unavailable, never approximated.
+        val support=try{
+            val root="/payload/measurements/measurements/$region"
+            val source=pointer(fresh.output.id,"$root/source") as? JSONObject
+            require(source?.optString("sha256")==original.sha256)
+            require(pointer(fresh.output.id,"$root/support/sourcePixelIndexEncoding")=="sorted-half-open-source-pixel-runs")
+            val extent=pointer(fresh.output.id,"$root/support/sourceExtent") as JSONArray
+            val runs=pointer(fresh.output.id,"$root/support/sourcePixelRuns") as JSONArray
+            val count=(pointer(fresh.output.id,"$root/support/sourcePixelCount") as Number).toLong()
+            NexusReviewedVisualRegion.capture(original.sha256,extent,runs,count,region,aperture)
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){null}
         return terms.distinct().map{(term,positive)->JSONObject().put("schema","nexus.e08-region-review-teaching/1")
             .put("namespace",namespace).put("revision",revision).put("source",original.sha256)
             .put("aperture",fresh.subject.offer.getString("subject")).put("term",term).put("scope","subject")
             .put("positive",positive).put("embedding",vector).put("reviewReceipt",digest(receipt))
-            .put("event",receipt.getString("event")).put("canonicalWrite",false)}
+            .put("event",receipt.getString("event")).put("canonicalWrite",false)
+            .also{row->support?.let{row.put("sourceSupport",it)}}}
     }
     fun teaching(original:Original,decision:Decision,receipt:JSONObject):List<JSONObject>{
         if(receipt.getString("choice")!="propose-candidate")return emptyList()

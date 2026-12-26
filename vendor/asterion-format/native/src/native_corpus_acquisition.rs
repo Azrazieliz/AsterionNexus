@@ -71,9 +71,19 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
     // objectives, original supervision and optimizer. Permit only this exact
     // opt-in from an older profile; do not silently change other policies.
     let detail_upgrade=image&&prior_detail.is_null()&&next_detail=="observed-texture-residual-priority/1";
+    let prior_review=&a["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["reviewedRegions"];
+    let next_review=&z["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["reviewedRegions"];
+    let review_upgrade=image&&prior_review.is_null()&&next_review=="exact-owner-reviewed-region-priority/1"&&
+        next_detail=="observed-texture-residual-priority/1";
+    let prior_orientation=&a["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["orientedDetail"];
+    let next_orientation=&z["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["orientedDetail"];
+    let orientation_upgrade=image&&prior_orientation.is_null()&&next_orientation=="exact-observed-grid-dihedral/1"&&
+        next_detail=="observed-texture-residual-priority/1";
     let profile_without_schedule=|source:&Value|{let mut result=source["imageProfile"].clone();
         if image{if let Some(row)=result["corpusFlowProjection"].as_object_mut(){row.remove("stageWeights");}
-            if detail_upgrade{if let Some(policy)=result["corpusFlowProjection"]["selfSupervision"].as_object_mut(){policy.remove("localDetail");}}
+            if let Some(policy)=result["corpusFlowProjection"]["selfSupervision"].as_object_mut(){
+                if detail_upgrade{policy.remove("localDetail");}if review_upgrade{policy.remove("reviewedRegions");}if orientation_upgrade{policy.remove("orientedDetail");}
+            }
         }result};
     if profile_without_schedule(&a["source"])!=profile_without_schedule(&z["source"])||a["source"]["animationProfile"]!=z["source"]["animationProfile"]||a["source"]["geometryProfile"]!=z["source"]["geometryProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
     let stage_semantics=|q:&Value|{let mut rows=q["acquisition"]["stages"].clone();
@@ -1921,15 +1931,70 @@ impl NativeSession{
         state["pending"]=if cursor==count{Value::Null}else{json!("Preserving the previous Artwork tensors and optimizer state")};
         Ok(())
     }
-    fn artwork_warm(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
-        if state["acquisitionCheckpoint"].is_object()||state["request"].get("incrementalParent").is_none(){return Ok(None);}
+    fn artwork_warm(&self,work:&Work,configuration:&Value,state:&Value,checked:&crate::owned_graph::Checked,
+        b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Option<Value>,Option<Value>)>{
+        if state["acquisitionCheckpoint"].is_object()||state["request"].get("incrementalParent").is_none(){return Ok((None,None));}
         let(_,mut prior)=self.artwork_parent(configuration,state,b)?;
         let checkpoint=&prior["acquisitionCheckpoint"];
         let digest=operative::digest_metered("e01-inherited-numerical-checkpoint",checkpoint,&mut |n|b.charge(n,0))?;
         if state["incrementalLineage"]["prepared"]!=true||state["incrementalLineage"]["parentCheckpoint"]!=digest||
             state["incrementalLineage"]["verifiedParameters"]!=state["incrementalLineage"]["parameterCount"]{return Err("E_INTEGRITY: prior Artwork numerical bank was not completely verified".into());}
-        check_incremental_topology(&prior["proposal"]["result"]["architectureProposal"],&state["proposal"]["result"]["architectureProposal"])?;
-        Ok(Some(prior["acquisitionCheckpoint"].take()))
+        let old=&prior["proposal"]["result"]["architectureProposal"];
+        let next=&state["proposal"]["result"]["architectureProposal"];
+        let fresh=match check_incremental_topology(old,next){
+            Ok(())=>BTreeSet::new(),
+            Err(original) if matches!(old["architecture"]["profile"].as_str(),Some("E01"|"E02"))&&
+                old["architecture"]["source"]["imageProfile"].get("artworkDetailPacking").is_none()&&
+                next["architecture"]["source"]["imageProfile"].get("artworkDetailPacking").is_some()=>{
+                // Independently prove the exact additive packed specialist
+                // topology and every unchanged old objective/parameter.
+                let _=original;
+                crate::owned_artwork_corpus::exact_packed_successor(old,next,b)?
+            },
+            Err(error)=>return Err(error)
+        };
+        let mut warm=prior["acquisitionCheckpoint"].take();let mut migration=None;
+        if !fresh.is_empty(){
+            let declarations=checked.program["parameters"].as_object().ok_or("E_MODEL: packed migration declarations")?;
+            let old_rows=warm["parameters"].as_object().ok_or("E_INTEGRITY: retained Artwork parameter rows")?;
+            let trainable=checked.recipe["trainable"].as_array().ok_or("E_MODEL: packed migration trainable roster")?.iter()
+                .map(|v|v.as_str().ok_or("E_MODEL: packed trainable identity")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+            if old_rows.keys().any(|name|fresh.contains(name))||
+                old_rows.keys().map(String::as_str).chain(fresh.iter().map(String::as_str)).collect::<BTreeSet<_>>()!=trainable{
+                return Err("E_INTEGRITY: exact old and fresh packed parameter partition".into());
+            }
+            // Persist only the actual new component. Old tensor and both
+            // Adam slots are unchanged, hardlinked from the verified parent.
+            let store=acquisition_storage::Storage::open(&work.root,work.storage,Some(&warm),b)?;
+            let metadata=b.limits.memory_bytes/16;let _metadata=self.reserve_external(metadata)?;store.admit_metadata(metadata)?;
+            let reads=b.nested_read_meter(b.limits.read_bytes.saturating_sub(b.read_bytes)/2);
+            let write=self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64()).unwrap_or(work.storage)
+                .min(b.limits.output_bytes.saturating_sub(b.output_bytes));
+            store.grant(reads.clone(),write)?;
+            let available=self.available_memory()?.min(b.limits.memory_bytes);
+            let mut numeric=crate::owned_inference::Budget::new(available/2,b.limits.work.saturating_sub(b.work));
+            let mut rows=serde_json::Map::new();
+            let initialized=(||->Result<()>{
+                for name in &fresh{
+                    let descriptor=declarations.get(name).filter(|d|d["initializer"].is_object()&&d["trainable"]!=false)
+                        .ok_or("E_MODEL: exact new packed detail initializer")?;
+                    let row=numeric.with_live_scope(|budget|crate::owned_training::initialize_record(name,descriptor,
+                        &checked.recipe["seed"],&store,budget,cancel))?;
+                    rows.insert(name.clone(),row);
+                }
+                store.persist_seed(&json!({"parameters":rows}),&mut numeric,cancel)?;
+                Ok(())
+            })();
+            b.record_observed(numeric.work,reads.used(),true)?;
+            b.output_bytes=b.output_bytes.checked_add(store.written()).filter(|n|*n<=b.limits.output_bytes)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact packed detail initializer writes")?;
+            initialized?;
+            let init=operative::digest_metered("artwork-packed-detail-initialized",&json!(rows),&mut |n|b.charge(n,0))?;
+            for(name,row)in rows{warm["parameters"][name]=row;}
+            migration=Some(json!({"schema":"asterion.artwork-packed-detail-migration/1",
+                "newParameters":fresh,"initialization":init,"parentTensorsAndOptimizerPreserved":true,"qualityVerified":false}));
+        }
+        Ok((Some(warm),migration))
     }
     /// New independently owned numerical banks can be initialized over
     /// signed step-zero prefixes. An interruption loses at most the current
@@ -2162,8 +2227,8 @@ impl NativeSession{
                     b.with_memory_cap(history_cap,|b|work.verify_acquisition_history(state,configuration,&self.trust,b))?
                 }else{None};
                 let history_memory=if history.is_some(){Some(self.reserve_external(history_cap/8)?)}else{None};
+                let (warm,migration)=self.artwork_warm(work,configuration,state,&checked,b,&cancel)?;
                 let checkpoint=&state["acquisitionCheckpoint"];
-                let warm=self.artwork_warm(configuration,state,b)?;
                 let _warm_residency=warm.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;
                 let inherited_checkpoint=warm.as_ref().unwrap_or(checkpoint);
                 let maximum_sample_bytes=state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"]
@@ -2292,6 +2357,7 @@ impl NativeSession{
                 // A failed save cannot expose a prepared or orphaned page.
                 let consumed=consumption::stage_admitted(self,work,state,&context.recipe,&context.batch,&context.slice,&outcome["result"],b)?;
                 state["consumedCorpus"]=consumed;
+                if let Some(record)=migration{state["incrementalLineage"]["packedDetailMigration"]=record;}
                 if outcome["result"]["complete"]!=true{
                     nexus::stage_adjacent_capture_overlap(self,state,&context.recipe,&outcome["result"]["checkpoint"],&context.batch.counts,&stage_corpora,b)?;
                 }

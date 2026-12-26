@@ -66,6 +66,75 @@ fn same_queries(full: &Value, selected: &Value, b: &mut Budget<'_>) -> Result<()
     Ok(())
 }
 
+/// Actual acquired producer anchors for independent deeper capacity.
+/// A mirror is identified by its named learned consumer/operand, not by a
+/// coincidentally equal shape or an arbitrary available tensor. Reusing the
+/// production recovery proves every retained teaching/serving cut first.
+#[allow(dead_code)]
+pub(super) fn growth_roles(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if arch["profile"]!="E08"{return Err("E_SCOPE: actual E08 growth topology".into());}
+    recover(arch,b)?;
+    let programs=&arch["programs"];
+    const ALL:[&str;4]=["perception","native-observation","native-conditioning","observation-correction"];
+    const EVIDENCE:[&str;3]=["native-observation","native-conditioning","observation-correction"];
+    let mut roles=Vec::new();
+    let anchor=|graph:&str,wire:&str|->Result<Value>{
+        let nodes=programs[graph]["nodes"].as_array().ok_or("E_MODEL: actual E08 graph nodes")?;
+        let node=&nodes[producer(nodes,wire)?];
+        if node["shape"].as_array().is_none_or(|shape|shape.len()!=3||shape.iter().any(|v|v.as_u64().is_none_or(|n|n==0))){
+            return Err("E_SHAPE: E08 acquired sequence feature anchor".into());
+        }
+        Ok(json!({"graph":graph,"edge":wire,"shape":node["shape"]}))
+    };
+    let mut emit=|id:&str,anchors:Vec<Value>,causal:bool,scope:&str|->Result<()> {
+        let first=anchors.first().ok_or("E_MODEL: E08 exact shared role")?;
+        if anchors.iter().any(|row|row["shape"]!=first["shape"]){return Err("E_SHAPE: E08 shared specialist mirror extent".into());}
+        roles.push(json!({"id":id,"primary":first,"mirrors":anchors[1..],"causal":causal,"scope":scope,
+            "sourceBound":true,"confidenceCalibrated":false}));Ok(())
+    };
+    // Every actual multiscale context feeding the instance query blocks
+    // is a separate useful location. Its token count comes from the real
+    // graph, so higher-resolution roles need larger active-work grants.
+    let mut contexts=BTreeMap::<&str,Vec<String>>::new();
+    for graph in ALL{
+        let nodes=programs[graph]["nodes"].as_array().ok_or("E_MODEL: E08 visual query nodes")?;
+        let mut found=Vec::new();for node in nodes{b.branch()?;
+            if node["op"]=="linear"&&node["inputs"][1]=="parameter/region_context.weight"{
+                found.push(nonempty(node,"id")?.to_owned());}}
+        contexts.insert(graph,found);
+    }
+    let count=contexts["perception"].len();
+    if count==0||contexts.values().any(|v|v.len()!=count){return Err("E_MODEL: E08 shared visual pyramid context count".into());}
+    for i in 0..count{
+        emit(&format!("visual-grid-{i}"),ALL.iter().map(|&g|anchor(g,&contexts[g][i])).collect::<Result<Vec<_>>>()?,false,
+            "source-grid evidence before instance attention")?;
+    }
+    let mut queries=Vec::new();for graph in ALL{
+        let nodes=programs[graph]["nodes"].as_array().ok_or("E_MODEL: E08 query graph")?;
+        let cut=at(nodes,"linear",if graph=="perception"{"parameter/classification.weight"}else{"parameter/evidence_context.weight"})?;
+        queries.push(anchor(graph,key(&nodes[cut],0)?)?);
+    }
+    emit("subject-identity-attributes",queries,false,"shared actual region features: mask, class, knownness, landmarks and E08/K07 retrieval")?;
+    let mut construction=Vec::new();let mut decoder=Vec::new();
+    for graph in EVIDENCE{
+        let program=&programs[graph];let nodes=program["nodes"].as_array().ok_or("E_MODEL: E08 native evidence graph")?;
+        let fusion=at(nodes,"linear","parameter/evidence_context.weight")?;
+        if fusion==0||nodes[fusion-1]["op"]!="concat"||nodes[fusion-1]["attrs"]!=json!({"axis":1}){
+            return Err("E_MODEL: actual K07 native-construction operand".into());
+        }
+        construction.push(anchor(graph,key(&nodes[fusion-1],1)?)?);
+        let logits=producer(nodes,nonempty(&program["outputs"],"logits")?)?;
+        if nodes[logits]["op"]!="linear"||nodes[logits]["inputs"][1]!="parameter/knowledge.logits.weight"{
+            return Err("E_MODEL: actual E08 interpretation decoder output".into());
+        }
+        decoder.push(anchor(graph,key(&nodes[logits],0)?)?);
+    }
+    emit("taxonomy-structure",construction,false,"K07 typed labels, attributes, relations and adjacency before evidence fusion")?;
+    emit("identity-interpretation",decoder,true,"shared acquired native interpretation, condition and correction decoder")?;
+    Ok(json!({"schema":"asterion.e08-specialist-growth-roles/1","roles":roles,"actualProductionCutsVerified":true,
+        "identityAuthority":false,"qualityVerified":false}))
+}
+
 pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     let programs = &arch["programs"];
     exact(

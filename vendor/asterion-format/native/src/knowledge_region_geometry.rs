@@ -26,8 +26,9 @@ impl Transform{
     }
 }
 
-pub(super) fn observe(a:&Appearance,z:&Graph,map:&[Option<usize>],b:&mut Budget<'_>)->Result<Value>{
-    let reverse=align(z,&a.graph,b)?;
+pub(super) fn observe(a:&Appearance,z:&Graph,map:&[Option<usize>],b:&mut Budget<'_>)->Result<Value>{observe_weighted(a,z,map,1.,b)}
+pub(super) fn observe_weighted(a:&Appearance,z:&Graph,map:&[Option<usize>],color_weight:f64,b:&mut Budget<'_>)->Result<Value>{
+    let reverse=align_weighted(z,&a.graph,color_weight,b)?;
     let mut matched=Vec::new();let mut unresolved=Vec::new();
     for (i,&j) in map.iter().enumerate(){
         if !a.stable[i]{continue}

@@ -120,6 +120,30 @@ internal class NexusCreatorAcoustics {
         return n
     }
 
+    fun bindStudio(samples:JSONArray,source:JSONObject){
+        // Fixed shared production tensor geometry. Multiple genuine adjacent
+        // windows are retained; unsupported short recordings are not padded.
+        val n=4096
+        require(windows.size==samples.length()&&windows.isNotEmpty())
+        val manifest=JSONArray()
+        for((i,w) in windows.withIndex()){
+            require(w.prefix.size>=n&&w.following.size>=n&&w.projection!=null)
+            val sample=samples.getJSONObject(i)
+            require(sample.getJSONArray("evidence").getString(0)==w.sha)
+            val future=w.following.take(n)
+            sample.put("fields",JSONObject()
+                .put("media",tensor(listOf(1,1,n)).put("values",JSONArray(w.prefix.takeLast(n))))
+                .put("time",tensor(listOf(1)).put("values",JSONArray(listOf(0))))
+                .put("native_mask",tensor(listOf(1,1,1,4)).put("values",JSONArray(listOf(1,1,1,1))))
+                .put("future",tensor(listOf(1,1,n)).put("values",JSONArray(future)))
+                .put("futureDeltaTarget",tensor(listOf(1,1,n-1)).put("values",JSONArray((1 until n).map{future[it]-future[it-1]}))))
+            manifest.put(JSONObject().put("sourceSha256",w.sha).put("sampleRate",w.hz)
+                .put("sourceFrames",w.frames).put("sourceChannels",w.channels).put("firstFrame",w.split-n)
+                .put("frames",n).put("targetStart",w.split).put("actualOriginalProjection",w.projection))
+        }
+        source.put("acousticWindows",manifest)
+    }
+
     /** Same stride-4 convolution, channel order, projection and parameter
      * keys as the enrolled one-level VoiceModel. No host model is loaded. */
     fun append(graph: JSONObject, declarations: JSONObject, samples: JSONArray, source: JSONObject) {

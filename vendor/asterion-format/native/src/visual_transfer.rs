@@ -62,7 +62,17 @@ pub(crate) fn apply_in_frame(mut tensor:Value,models:&Value,whole:bool,b:&mut Bu
         let free=b.limits.memory_bytes.checked_sub(extent+roster*3+65536).ok_or("E_RESOURCE_EXHAUSTED: appearance constraint")?;
         b.charge(extent.div_ceil(8)+roster,0)?;
         return b.with_memory_cap(free,|b|{
-            let mut out=apply_in_frame(tensor.clone(),&Value::Array(ops[1..].to_vec()),whole,b)?;
+            let remainder=Value::Array(ops[1..].to_vec());
+            // Character identity conditioning belongs before the actual
+            // acquired K04 rendering transform. Applying unstyled RGB after
+            // Tone would undo the selected artistic palette. Leave the old
+            // non-style ordering intact for existing Methodology/Theme laws.
+            if ops[1..].iter().any(|r|r["model"]["kind"]=="Tone"&&r["strength"].as_f64().is_some_and(|x|x>0.)){
+                let mut conditioned=tensor.clone();
+                crate::knowledge_appearance::constrain(&tensor,&mut conditioned,&ops[0],b)?;
+                return apply_in_frame(conditioned,&remainder,whole,b);
+            }
+            let mut out=apply_in_frame(tensor.clone(),&remainder,whole,b)?;
             crate::knowledge_appearance::constrain(&tensor,&mut out,&ops[0],b)?;
             Ok(out)
         })

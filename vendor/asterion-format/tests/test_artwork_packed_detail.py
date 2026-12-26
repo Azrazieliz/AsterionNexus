@@ -23,6 +23,8 @@ def run(graph,media,parameters=None):
             result[tuple(slice(start,start+size) for start,size in zip(attrs["start"],x.shape))]=x
         elif operation=="slice":result=x[tuple(slice(start,start+size) for start,size in zip(attrs["start"],attrs["shape"]))]
         elif operation=="add":result=x.astype(np.float64)+args[1].astype(np.float64)
+        elif operation=="mul":result=x.astype(np.float64)*(args[1].astype(np.float64) if len(args)==2 else attrs["scalar"])
+        elif operation=="concat":result=np.concatenate(args,axis=attrs["axis"])
         elif operation=="sub":result=x.astype(np.float64)-args[1].astype(np.float64)
         elif operation=="silu":result=x.astype(np.float64)/(1+np.exp(-x.astype(np.float64)))
         elif operation=="conv":
@@ -97,8 +99,46 @@ def test_new_seed_specialist_preserves_base_native_programs_and_signed_objective
         assert all(arch["parameters"][k]["initializer"]=={"kind":"constant","value":0} for k in expected if ".out." in k)
         codec=arch["programs"]["codec"];legacy=original["programs"]["codec"]
         assert codec["nodes"][:len(legacy["nodes"])]==legacy["nodes"]
+        assert codec["inputs"]==legacy["inputs"]
         objectives={o["output"]:o for o in expanded["stages"][0]["objectives"]}
         assert objectives["packed_texture_reconstruction"]["target"]=="media"
         assert objectives["packed_texture_residual"]["target"]=="texture_residual"
         assert objectives["packed_texture_residual"]["validity"]==objectives["packed_texture_reconstruction"]["validity"]=="texture_valid"
-        assert set(codec["outputs"])-set(legacy["outputs"])=={"packed_texture_reconstruction","packed_texture_residual"}
+        assert set(codec["outputs"])-set(legacy["outputs"])=={"packed_texture_reconstruction","packed_texture_residual",*("packed_texture_structure_"+str(l["factor"]) for l in packed["levels"])}
+        for level in packed["levels"]:
+            port="packed_texture_structure_"+str(level["factor"])
+            assert objectives[port]==dict(kind="l1",output=port,target=port,validity=port+"_valid",weight=packed["structureWeight"])
+
+
+def test_local_structure_teacher_has_signed_orientation_and_actual_learned_signal():
+    from asterion.owned import artwork_detail_structure as structure
+    shape=[1,3,7,9]
+    selected={"schema":detail.SCHEMA,"levels":[{"factor":2,"width":4,"depth":1}],
+              "reconstructionWeight":1.0,"residualWeight":.5,"structureWeight":.125}
+    slots=detail.slots_for(selected,3);source=detail.build(selected,slots,shape,LIMITS)
+    from asterion.owned.bootstrap_media import Join
+    b=Join(slots,{"media":shape});outputs=b.apply(source,media="media")
+    outputs["structure"]=structure.append(b,outputs["media"],2);graph=b.finish(outputs)
+    random=np.random.default_rng(42)
+    params={"parameter/"+name:random.normal(0,.1,slot["shape"]).astype(np.float32) for name,slot in slots.items()}
+    for k in params:
+        if ".out." in k:params[k].fill(0)
+    # Opposite diagonal orientations have identical marginal dx²/dy², but
+    # differ in signed cross covariance; actual texture structure loss detects it.
+    yy,xx=np.indices(shape[2:]);base=(.125*(xx-yy)).astype(np.float32)
+    image=np.broadcast_to(base,shape).copy()
+    reference=np.broadcast_to((.125*(xx+yy)).astype(np.float32),shape).copy()
+    builder=portable.ProgramBuilder({},{"media":shape})
+    teacher=builder.finish({"structure":structure.append(builder,"media",2)})
+    source_features=run(teacher,image)["structure"];target=run(teacher,reference)["structure"]
+    np.testing.assert_array_equal(source_features[:,:6],target[:,:6])
+    assert np.all(source_features[:,6:9]<0) and np.all(target[:,6:9]>0)
+    # A finite difference on a real packed learned output bias changes the
+    # source-derived structure loss, even without the ordinary pixel loss.
+    target_image=image.copy();target_image[:,0,::2,::2]+=.08
+    desired=run(teacher,target_image)["structure"]
+    def loss():return np.abs(run(graph,image,params)["structure"]-desired).mean()
+    before=loss();params["parameter/codec.texture_detail.2.out.bias"][0]=.02
+    assert loss()<before
+    params["parameter/codec.texture_detail.2.out.bias"][0]=-.02
+    assert loss()>before

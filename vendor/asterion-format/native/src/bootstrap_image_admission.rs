@@ -202,7 +202,7 @@ pub(crate) fn verify_artwork_corpus_texture(profile:&Value,graph:&Value,stage:&V
     if let Some(packing)=profile.get("artworkDetailPacking"){
         let extent=profile["extent"].as_array().filter(|v|v.len()==2).ok_or("E_MODEL: packed Artwork native extent")?;
         let min=extent.iter().map(|x|x.as_u64().unwrap_or(0)).min().unwrap_or(0);
-        if packing["schema"]!="asterion.artwork-packed-detail/1"||packing.as_object().is_none_or(|m|m.len()!=4){
+        if packing["schema"]!="asterion.artwork-packed-detail/1"||packing.as_object().is_none_or(|m|!(4..=6).contains(&m.len())||m.keys().any(|k|!matches!(k.as_str(),"schema"|"levels"|"reconstructionWeight"|"residualWeight"|"structureWeight"|"deepSpecialists"))){
             return Err("E_MODEL: explicitly selected packed Artwork detail profile".into());
         }
         let mut previous=min.checked_add(1).ok_or("E_LIMIT: packed Artwork levels")?;
@@ -212,7 +212,8 @@ pub(crate) fn verify_artwork_corpus_texture(profile:&Value,graph:&Value,stage:&V
             previous=factor;b.branch()?;
         }
         let rows=graph["nodes"].as_array().ok_or("E_MODEL: packed Artwork detail graph")?;
-        let ending=rows.last().filter(|v|v["id"]==graph["outputs"]["packed_texture_residual"]).ok_or("E_MODEL: actual packed Artwork residual")?;
+        let end=rows.iter().position(|v|v["id"]==graph["outputs"]["packed_texture_residual"]).ok_or("E_MODEL: actual packed Artwork residual")?;
+        let ending=&rows[end];
         if ending["op"]!="sub"||ending["inputs"]!=json!([graph["outputs"]["packed_texture_reconstruction"],"texture_source"])||ending["shape"]!=graph["inputs"]["texture_source"]["shape"]{
             return Err("E_MODEL: packed Artwork residual must compare learned reconstruction and the exact degraded original".into());
         }
@@ -220,6 +221,18 @@ pub(crate) fn verify_artwork_corpus_texture(profile:&Value,graph:&Value,stage:&V
             let expected=packing[weight].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or("E_MODEL: actual packed Artwork objective weight")?;
             if losses.iter().filter(|o|o["kind"]=="l1"&&o["output"]==out&&o["target"]==target&&o["validity"]=="/texture_valid"&&o["weight"].as_f64()==Some(expected)).count()!=1{
                 return Err("E_EVIDENCE: packed Artwork output requires its actual same-original residual and visible support".into());
+            }
+        }
+        crate::owned_artwork_corpus::packed_growth::verify(packing,graph,b)?;
+        crate::owned_artwork_corpus::structure::verify_suffix(profile,graph,end+1,b)?;
+        if let Some(weight)=packing.get("structureWeight"){
+            let levels=packing["levels"].as_array().ok_or("E_MODEL: actual Artwork structure scales")?;
+            for level in levels{
+                let port=crate::owned_artwork_corpus::structure::port(level["factor"].as_u64().ok_or("E_MODEL: Artwork structure scale")? as usize);
+                if losses.iter().filter(|o|o["kind"]=="l1"&&o["output"]==port&&o["target"]==format!("/{port}")&&
+                    o["validity"]==format!("/{port}_valid")&&o["weight"].as_f64()==weight.as_f64()).count()!=1{
+                    return Err("E_EVIDENCE: exact observed Artwork orientation structure supervision".into());
+                }
             }
         }
     }else if graph["outputs"].get("packed_texture_reconstruction").is_some()||graph["outputs"].get("packed_texture_residual").is_some(){

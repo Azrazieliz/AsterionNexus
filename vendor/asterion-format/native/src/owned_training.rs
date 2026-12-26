@@ -739,6 +739,28 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             if focused.is_empty()||recipe["refinementFocus"].as_str().is_none(){return Err("E_MODEL: empty component focus".into())}
             &focused
         }else{&trainable};
+        let mut routed_graphs=BTreeMap::<String,Value>::new();let mut route_reports=serde_json::Map::new();
+        if let Some(routes)=recipe.get("specialistTrainingRoutes"){
+            if focused.is_empty()||storage.is_none()||transfer.is_some(){
+                return Err("E_PERMISSION: sparse specialist acquisition requires an exact retained focused checkpoint".into());
+            }
+            let routes=routes.as_object().ok_or("E_TYPE: exact specialist teaching routes")?;
+            let mut declared=BTreeSet::new();
+            for stage in stages{
+                let name=field(stage,"graph")?;let graph=graphs.get(name).ok_or("E_MODEL: specialist graph")?;
+                if graph["nodes"].as_array().ok_or("E_MODEL: specialist graph nodes")?.iter().any(|row|row["attrs"].get("optionalSpecialist").is_some()){
+                    declared.insert(name);
+                }
+            }
+            if declared!=routes.keys().map(String::as_str).collect::<BTreeSet<_>>(){
+                return Err("E_MODEL: exact route for every optional specialist teaching graph".into());
+            }
+            for (name,selection) in routes{
+                let graph=graphs.get(name).ok_or("E_MODEL: specialist teaching graph is not owned")?;
+                let (routed,report)=crate::owned_inference::route_specialists(graph,selection,b,c)?;
+                routed_graphs.insert(name.clone(),routed);route_reports.insert(name.clone(),report);
+            }
+        }
         let mut parameters=BTreeMap::new();
         if let Some(spec)=transfer{
             if storage.is_none()||batch.is_none()||!focused.is_empty()||
@@ -786,7 +808,8 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let mut stage_names=BTreeSet::new();let mut stage_corpora=BTreeMap::new();let mut schedule=Vec::new();let mut total_weight=0u64;let mut cursors=BTreeMap::<String,u64>::new();
         for stage in stages{
             let name=field(stage,"name")?;if !stage_names.insert(name){return Err("E_MODEL: unique owned acquisition stages".into());}
-            let graph=graphs.get(field(stage,"graph")?).ok_or("E_MODEL: stage graph is not owned by this acquisition export")?;
+            let entry=field(stage,"graph")?;
+            let graph=routed_graphs.get(entry).or_else(||graphs.get(entry)).ok_or("E_MODEL: stage graph is not owned by this acquisition export")?;
             if stage["inputs"].as_object().is_none_or(|inputs|graph["inputs"].as_object().is_none_or(|actual|inputs.keys().collect::<BTreeSet<_>>()!=actual.keys().collect::<BTreeSet<_>>())){
                 return Err("E_MODEL: acquisition stage binds every native graph input exactly once".into());
             }
@@ -827,7 +850,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         // their exact parameter values and optimizer clocks.
         let mut stage_update_rosters=BTreeMap::<String,BTreeSet<String>>::new();
         let mut capacity=Value::Null;
-        if crate::native_acceleration::training_mode(&program["policy"]["trainingAcceleration"])||stages.iter().any(|stage|stage.get("frozenParameters").is_some()){
+        if !route_reports.is_empty()||crate::native_acceleration::training_mode(&program["policy"]["trainingAcceleration"])||stages.iter().any(|stage|stage.get("frozenParameters").is_some()){
             let mut counts=BTreeMap::<String,u64>::new();
             for (key,descriptor) in declarations{
                 b.charge(1,c)?;
@@ -839,7 +862,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 keys.iter().try_fold(0u64,|total,key|total.checked_add(*counts.get(key).ok_or("E_MODEL: admitted specialist identity")?).ok_or_else(||"E_LIMIT: specialist capacity extent".into()))
             };
             let total=counts.values().try_fold(0u64,|a,n|a.checked_add(*n).ok_or("E_LIMIT: total specialist capacity"))?;
-            let trainable_elements=sum(&trainable)?;
+            let trainable_elements=sum(&trainable)?;let selected_elements=sum(updates)?;
             let mut stages_capacity=serde_json::Map::new();
             for (_,stage,graph,_,_) in &schedule{
                 let name=field(stage,"name")?;
@@ -873,13 +896,18 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 stages_capacity.insert(name.to_owned(),json!({"activeElements":active,"trainableElements":elements,
                     "dormantElements":total.checked_sub(active).ok_or("E_MODEL: active specialist outside capacity")?}));
             }
+            if !route_reports.is_empty()&&stage_update_rosters.values().flat_map(|keys|keys.iter()).collect::<BTreeSet<_>>()!=focused.iter().collect::<BTreeSet<_>>(){
+                return Err("E_MODEL: sparse specialist route disconnected an actual selected gradient path".into());
+            }
             // Parameter capacity is distinct from live allocator accounting
             // and is not evidence that the bank is learned or professional.
             capacity=json!({"schema":"asterion.specialist-capacity/1","declaredElements":total,
-                "selectedTrainableElements":trainable_elements,"stages":stages_capacity,
+                "declaredTrainableElements":trainable_elements,"selectedTrainableElements":selected_elements,"stages":stages_capacity,
                 "masterF32Bytes":total.checked_mul(4).ok_or("E_LIMIT: logical master byte extent")?,
                 "optimizerF64Bytes":trainable_elements.checked_mul(16).ok_or("E_LIMIT: logical optimizer extent")?,
+                "selectedOptimizerF64Bytes":selected_elements.checked_mul(16).ok_or("E_LIMIT: selected logical optimizer extent")?,
                 "learnedCompetenceEstablished":false});
+            if !route_reports.is_empty(){capacity["actualTeachingRoutes"]=Value::Object(route_reports);}
         }
         let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
         for step in start..end{

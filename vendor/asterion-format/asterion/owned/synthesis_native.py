@@ -48,7 +48,7 @@ def artwork_corpus_template(profile, tokenizer, derivative="E01"):
                 "artworkTextureCurriculum":{"scale":2,"reconstructionWeight":1.0,"residualWeight":.5,
                     "gradients":[{"distance":2,"weight":.25},{"distance":8,"weight":.15}]}}
             candidates.append((spec,{**base,"artworkDetailPacking":{"schema":"asterion.artwork-packed-detail/1", "levels":[{"factor":4,"width":64,"depth":1},{"factor":2,"width":16,"depth":1}],
-                    "reconstructionWeight":1.0,"residualWeight":.5}}))
+                    "reconstructionWeight":1.0,"residualWeight":.5,"structureWeight":.125}}))
             # A prior signed enrollment may fit this exact global raster
             # topology but not the independent local specialist. Keep its
             # full base resolution rather than shrinking just for packing.

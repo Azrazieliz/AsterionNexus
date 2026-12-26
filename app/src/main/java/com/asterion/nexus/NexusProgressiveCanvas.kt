@@ -778,8 +778,14 @@ internal object NexusProgressiveCanvas {
                                         val subject=subjects.getJSONObject(i)
                                         JSONObject().put("id",subject.getString("id")).also{j->subject.optJSONObject("appearance")?.let{j.put("appearance",it)}}
                                     })).put("scene",construction.getJSONObject("scene"))
+                                    construction.optJSONObject("styleAuthority")?.let{compact.put("styleAuthority",it)}
+                                    construction.optJSONObject("styleRules")?.let{compact.put("styleRules",it)}
+                                    construction.optString("styleStudy").takeIf{it.isNotBlank()}?.let{compact.put("styleStudy",it)}
+                                    // The bounded subject proposal must consume the very same
+                                    // exact admitted K04 palette as the global render and review.
+                                    val style=JSONArray((0 until rules.length()).map{rules.getJSONObject(it)}.filter{it.optString("profile")=="K04"})
                                     val q=request("artworkSubjectReconciliation").put("width",crop.width).put("height",crop.height)
-                                        .put("rgba",wire(original)).put("artworkConstruction",compact)
+                                        .put("rgba",wire(original)).put("artworkConstruction",compact).put("knowledge",style)
                                     val encoded=q.toString()
                                     if(encoded.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){
                                         try{

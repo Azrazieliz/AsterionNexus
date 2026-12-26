@@ -325,7 +325,8 @@ internal object NexusCorpusSnapshots {
                 val db=SQLiteDatabase.openDatabase(fusionFile.path,null,flags or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
                 fusionDb=db;readTransaction(db)
             }
-            val knowledge=if(!migrationOnly)fusionDb?.let{NexusCorpusFusion(it)} else null
+            val reviewedRegions=if(!migrationOnly)NexusReviewedVisualRegion.currentAuthority(c)else null
+            val knowledge=if(!migrationOnly)fusionDb?.let{NexusCorpusFusion(it,reviewedRegions)} else null
             out.beginTransaction()
             try{
                 fun charge(raw:String){
@@ -466,6 +467,12 @@ internal object NexusCorpusSnapshots {
                         val reviewLocation=if(cloud)NexusNativeReviewEvidence.cloud(scope.account,fsId)
                             else if(device)NexusNativeReviewEvidence.device(scope.root,path) else NexusNativeReviewEvidence.registered(location)
                         reviews.append(asset,reviewLocation,sha,bytes)
+                        // Optional exact reviewed region runs must fit the
+                        // existing Binder record grant; retain original
+                        // observations and source custody otherwise.
+                        asset.put("metadataRevision","0".repeat(64))
+                        NexusReviewedVisualRegion.fitAsset(asset,256*1024-8192)
+                        asset.remove("metadataRevision")
                         asset.put("metadataRevision",P.digest(asset))
                         val encoded=P.canonical(asset);charge(encoded);feed(assetDigest,encoded)
                         out.execSQL("INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?)",arrayOf(assetCount,assetId,encoded,

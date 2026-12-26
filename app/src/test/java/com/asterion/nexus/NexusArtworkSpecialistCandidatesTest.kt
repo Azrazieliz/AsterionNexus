@@ -1,0 +1,56 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusArtworkSpecialistCandidatesTest {
+    private val roster=setOf("fine-a","fine-b","global-c")
+    private val seedA="a".repeat(64)
+    private val seedB="b".repeat(64)
+    private val shaA="c".repeat(64)
+    private val shaB="d".repeat(64)
+    private fun native(active:Set<String>,declared:Set<String> = roster)=JSONObject()
+        .put("schema","asterion.explicit-specialist-route/1")
+        .put("declared",JSONArray(declared.sorted())).put("active",JSONArray(active.sorted()))
+        .put("totalParameterElements",100L).put("activeParameterElements",70L).put("omittedParameterElements",30L)
+        .put("totalNodes",10L).put("activeNodes",7L).put("omittedNodes",3L).put("competenceVerified",false)
+    @Test fun exploresOnlyExistingSlotsAndPreservesExplicitRoutes(){
+        val plan=NexusArtworkSpecialistCandidates.Plan(roster,3,0,null,null)
+        assertEquals(roster,plan.active(0))
+        assertEquals(roster-"fine-a",plan.active(1))
+        assertEquals(roster-"fine-b",plan.active(2))
+        assertThrows(IllegalArgumentException::class.java){plan.active(3)}
+        val explicit=NexusArtworkSpecialistCandidates.Plan(roster,5,4,emptySet(),null)
+        assertTrue((0 until 5).all{explicit.active(it)==emptySet<String>()})
+        assertNull(NexusArtworkSpecialistCandidates.Plan(roster,1,0,null,null).active(0))
+        assertNull(NexusArtworkSpecialistCandidates.Plan(emptySet(),3,0,null,null).active(2))
+        // Legacy explicit routing still passes exactly the requested set.
+        assertEquals(setOf("old-flow-only"),NexusArtworkSpecialistCandidates.Plan(roster,3,0,setOf("old-flow-only"),null).active(1))
+    }
+    @Test fun actuallyMeasuredWinnerIsIncumbentAndCanCompareFullRoute(){
+        val first=NexusArtworkSpecialistCandidates.Plan(roster,3,0,null,null).candidate(1,seedA)
+        first.observe(native(roster-"fine-a",roster+"field-only"));first.observe(native(roster-"fine-a"))
+        val parent=first.materialize(shaA)
+        assertEquals(2L,parent.actualNativeFlowReceipts)
+        val next=NexusArtworkSpecialistCandidates.Plan(roster,3,1,null,parent)
+        assertEquals(roster-"fine-a",next.active(0));assertEquals(roster,next.active(1))
+        val challenger=next.candidate(2,seedB)
+        assertThrows(IllegalArgumentException::class.java){challenger.observe(native(roster))}
+        challenger.observe(native(checkNotNull(next.active(2))))
+        val other=challenger.materialize(shaB)
+        assertEquals(parent,NexusArtworkSpecialistCandidates.retained(parent,other,false,seedA,shaA))
+        assertEquals(other,NexusArtworkSpecialistCandidates.retained(parent,other,true,seedB,shaB))
+        assertThrows(IllegalArgumentException::class.java){NexusArtworkSpecialistCandidates.retained(parent,other,true,seedB,shaA)}
+    }
+    @Test fun aPlannedRouteWithoutAnyFlowCannotBecomeAConfirmedRoute(){
+        val plan=NexusArtworkSpecialistCandidates.Plan(roster,3,0,null,null)
+        val analytic=plan.candidate(2,seedA).materialize(shaA)
+        assertNull(analytic.active);assertEquals(0L,analytic.actualNativeFlowReceipts)
+        assertEquals(roster,NexusArtworkSpecialistCandidates.Plan(roster,3,2,null,analytic).active(0))
+        val invalid=plan.candidate(0,seedA)
+        assertThrows(IllegalArgumentException::class.java){invalid.observe(native(roster).put("omittedParameterElements",31))}
+        assertThrows(IllegalArgumentException::class.java){invalid.observe(native(roster).put("active",JSONArray(listOf("fine-a","fine-a","global-c"))))}
+    }
+}
