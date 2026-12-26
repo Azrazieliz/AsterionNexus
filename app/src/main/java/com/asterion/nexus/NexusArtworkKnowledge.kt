@@ -41,10 +41,11 @@ internal object NexusArtworkKnowledge {
             Source(row,objects.getJSONObject(0).getJSONObject("payload").getJSONObject("data"),exports.keys().asSequence().toSet(),pin(row))
         }
     }
-    private fun invoke(c:Context,source:Source,operation:String,input:JSONObject,signal:CancellationSignal):JSONObject =
+    private fun invoke(c:Context,source:Source,operation:String,input:JSONObject,signal:CancellationSignal,realizeTheme:Boolean=false):JSONObject =
         NexusVisualKnowledge.read(c,NexusKnowledgeFiles.binding(source.row),signal){native->
             require(operation in source.exports)
-            val request=JSONObject().put("method","nativeInvoke").put("operation",operation).put("inputs",input)
+            val request=JSONObject().put("method",if(realizeTheme)"themeConstructRealized" else "nativeInvoke").put("operation",operation).put("inputs",input)
+            if(realizeTheme)request.put("expected",source.pin.getString("revision"))
             val reply=JSONObject(native.request(request.toString()))
             require(reply.getString("namespace")==source.pin.getString("namespace")&&reply.getString("revision")==source.pin.getString("revision"))
             reply
@@ -157,21 +158,36 @@ internal object NexusArtworkKnowledge {
                 val construction=selectedVersion.getJSONObject("construction")
                 val requestContext=scoreContext(selectedVersion,plan.themeScores).put("characterKnowledge",characters)
                 val search=construction.optJSONObject("search")?:JSONObject()
+                val realizeTheme=profile in setOf("E01","E02")&&selectedVersion.optJSONObject("composition")?.optJSONObject("sceneRealization")!=null
                 val reply=invoke(c,theme,"theme.construct",JSONObject().put("version",version)
                     .put("context",requestContext).put("seed",p.digest(seed+"/theme"))
                     .put("maximumBranches",search.optInt("maximumBranches",64))
                     .put("maximumSolutions",search.optInt("maximumSolutions",1))
-                    .put("maximumFrontierStates",search.optInt("maximumFrontierStates",1024)),signal)
+                    .put("maximumFrontierStates",search.optInt("maximumFrontierStates",1024)),signal,realizeTheme)
                 val result=reply.getJSONObject("result")
                 require(result.getString("version")==version&&!result.getBoolean("receiverModified"))
                 val possibilities=result.getJSONArray("solutions")
                 require(possibilities.length()>0){"The selected Theme has no resolved construction for these characters yet."}
-                val solution=possibilities.getJSONObject(0)
+                val realizations=reply.optJSONArray("interpretationRealizations")
+                val selectedRealization=if(realizeTheme){
+                    require(realizations!=null){"The signed Theme scene-effect projection was not returned."}
+                    (0 until realizations.length()).map(realizations::getJSONObject).firstOrNull{
+                        it.getString("sourceRevision")==theme.pin.getString("revision")&&it.getString("version")==version&&
+                            it.getJSONObject("witness").getString("state")=="actual-source-bound-theme-realization"
+                    }?:error("The selected Theme's authored scene relationships are not resolved by its actual native construction yet.")
+                }else null
+                val solution=possibilities.getJSONObject(selectedRealization?.getInt("solutionIndex")?:0)
                 require(solution.getString("state")=="native-hard-obligations-satisfied"&&solution.getJSONObject("verification").getBoolean("hardValid")&&
                     solution.getJSONObject("support").getBoolean("valid")&&solution.getJSONObject("authority").getBoolean("accepted"))
-                val nativeScene=solution.getJSONObject("native")
+                val originalScene=solution.getJSONObject("native")
+                val constructionDigest=p.digest(originalScene)
+                val nativeScene=if(selectedRealization!=null){
+                    val witness=selectedRealization.getJSONObject("witness")
+                    require(!witness.getBoolean("qualityAccepted")&&!witness.getBoolean("canonicalWrite")&&witness.getBoolean("physicalSceneUnchanged"))
+                    context.put("authoredSceneEffects",witness.getJSONArray("effects"))
+                    p.copy(originalScene).put("artworkObservation",witness.getJSONObject("artworkObservation"))
+                }else originalScene
                 scene=nativeScene
-                val constructionDigest=p.digest(nativeScene)
                 if(profile in setOf("E01","E02")){
                     context.put("themeAuthority",p.copy(theme.pin).put("version",version).put("constructionDigest",constructionDigest))
                     // Optional actual observable projection from the verified
@@ -185,7 +201,9 @@ internal object NexusArtworkKnowledge {
                 }
                 evidence.put(JSONObject().put("source",theme.pin).put("version",version)
                     .put("constructionDigest",constructionDigest).put("receipt",reply.optJSONObject("receipt"))
-                    .put("verification",solution.getJSONObject("verification")))
+                    .put("verification",solution.getJSONObject("verification")).apply{
+                        selectedRealization?.let{put("authoredSceneRealization",it)}
+                    })
                 context.put("themeVersion",version)
                 selectedVersion.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
                     ?.let{context.put("themeVersionLabel",it)}

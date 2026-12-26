@@ -144,6 +144,12 @@ internal object NexusDirectWrittenCreator {
                 "The proposed Theme changed the frozen atoms or owner scores."
             }
         }
+        plan.optJSONObject("interpretation")?.optJSONObject("sceneRealization")?.let{expected->
+            val chosen=theme.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().next()
+            require(p.same(versions.getJSONObject(chosen).getJSONObject("composition").getJSONObject("sceneRealization"),expected)){
+                "The proposed Theme lost its exact authored scene effects."
+            }
+        }
         return theme
     }
     private fun themeSummary(actual:JsonObject,plan:JSONObject,receipt:String):JSONObject{
@@ -206,6 +212,8 @@ internal object NexusDirectWrittenCreator {
                     .put("orderAxes",JSONArray(listOf("time","horizontal","vertical","depth")))
                     .put("orderedRoles","orders entries name axis, before and after role; causal/spatial orders are authored")
                     .put("requiredRelations","only explicitly required authored relation IDs")
+                    .put("optionalSceneEffect","asterion.theme-scene-effect/1: exact kind (left, above, inside-bounds, larger, touch, focus, light-ratio), from/to authored role names, minimum or luminance ratio, optional touchAxis for directional contact, optional strength")
+                    .put("sceneBinding","An atom may retain native.sceneBinding with exact regionId and boundsPath in the actual solved scene; scope visible-region/image-plane; optional actual swatchPath, swatchInvariant, characterIdentityPath. layout free-image-plane only when independently authored, never canonical identity geometry.")
                     .put("acquireOnlyFromSource",true))
                 if(profile=="K03")goals.put("optionalArtworkObservation",JSONObject()
                     .put("schema","asterion.theme-raster-observation/1")
@@ -215,7 +223,12 @@ internal object NexusDirectWrittenCreator {
                     .put("lightRatio","actual intended raster luminance ratio interval; do not confuse with physical scene illuminance")
                     .put("swatchInvariant","true only if the authored color is itself part of the Theme meaning across styles")
                     .put("deriveFromActualConstructionOnly",true))
-                themePlan?.let{goals.put("themeCreation",p.copy(it))}
+                themePlan?.let{plan->
+                    goals.put("themeCreation",p.copy(plan))
+                    plan.optJSONObject("interpretation")?.optJSONObject("sceneRealization")?.let{
+                        goals.put("exactAuthoredSceneRealization",p.copy(it))
+                    }
+                }
                 val objective=JSONObject().put("namespace",namespace).put("identity",source.name).put("profile_contract",contract(profile))
                     .put("export_policy",JSONObject().put("scope","private").put("publication",false))
                     .put("goals",goals).put("constraints",JSONObject())

@@ -654,13 +654,26 @@ impl NativeSession{
             // Reintroduce the stable appearance in feature space rather than
             // replacing the current pose with a repeated copy of frame zero.
             if let (Some(_),Some(identity))=(&prior,&anchor){
-                let recall=condition(identity,None,b)?;
                 let gain=q["recall"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: E04 appearance recall")?;
-                b.charge(latents as u64*16,0)?;
-                for i in 0..latents{
-                    let a=finite(&projected["values"][i])?;
-                    let z=finite(&recall["values"][i])?;
-                    projected["values"][i]=json!(((1.-gain)*a+gain*z)as f32);
+                if gain>0.&&m.exports.contains_key(&op("artwork-source")){
+                    let extra=transport::workspace(axes,width,latents)?;
+                    if reserve.checked_add(extra).is_some_and(|n|n<=b.limits.memory_bytes){
+                        if let Ok(_features)=self.reserve_external(extra){
+                            let recall=condition(identity,None,b)?;
+                            result["appearanceRecall"]=transport::recall(&mut projected,&recall,source,identity,
+                                [frames,h,w],axes,width,gain,&call,b)?;
+                        }else{result["appearanceRecall"]=json!({"state":"current-pose-retained-resource-bound"});}
+                    }else{result["appearanceRecall"]=json!({"state":"current-pose-retained-resource-bound"});}
+                }else if gain>0.{
+                    // Older acquired editions lacking the feature head retain
+                    // their original same-index behavior.
+                    let recall=condition(identity,None,b)?;
+                    b.charge(latents as u64*16,0)?;
+                    for i in 0..latents{
+                        let a=finite(&projected["values"][i])?;
+                        let z=finite(&recall["values"][i])?;
+                        projected["values"][i]=json!(((1.-gain)*a+gain*z)as f32);
+                    }
                 }
             }
             if let Some(keys)=&keys{

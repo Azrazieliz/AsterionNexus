@@ -14,11 +14,14 @@ struct Instance{
     ports:BTreeMap<String,String>,
     orders:Vec<(String,String,String)>,
     signature:String,
+    scene_effect:Option<Value>,
 }
 impl Instance{
     fn row(&self)->Value{
-        json!({"declaration":self.declaration,"semantic":self.semantic,"type":self.kind,"ports":self.ports,
-            "orders":self.orders.iter().map(|(axis,from,to)|json!({"axis":axis,"before":from,"after":to})).collect::<Vec<_>>()})
+        let mut row=json!({"declaration":self.declaration,"semantic":self.semantic,"type":self.kind,"ports":self.ports,
+            "orders":self.orders.iter().map(|(axis,from,to)|json!({"axis":axis,"before":from,"after":to})).collect::<Vec<_>>()});
+        if let Some(effect)=&self.scene_effect{row["sceneEffect"]=effect.clone();}
+        row
     }
 }
 fn matching(atom:&Value,requirements:&Value,b:&mut Budget<'_>)->Result<bool>{
@@ -32,28 +35,31 @@ fn matching(atom:&Value,requirements:&Value,b:&mut Budget<'_>)->Result<bool>{
 }
 fn enumerate(
     declaration:&str,semantic:&str,kind:&str,options:&[(String,Vec<String>)],orders:&[(String,String,String)],
-    i:usize,bound:&mut BTreeMap<String,String>,used:&mut BTreeSet<String>,instances:&mut Vec<Instance>,
+    rule:&Value,atoms:&BTreeMap<&str,&Value>,i:usize,bound:&mut BTreeMap<String,String>,used:&mut BTreeSet<String>,instances:&mut Vec<Instance>,
     seen:&mut BTreeSet<String>,held:&mut u64,b:&mut Budget<'_>
 )->Result<()>{
     b.branch()?;
     if i==options.len(){
         let directed=orders.iter().map(|(axis,from,to)|Ok((axis.clone(),bound.get(from).ok_or("E_REFERENT: relation order source")?.clone(),
             bound.get(to).ok_or("E_REFERENT: relation order target")?.clone()))).collect::<Result<Vec<_>>>()?;
-        let shape=json!({"semantic":semantic,"type":kind,"ports":bound,"orders":directed});
+        let scene_effect=super::scene::effect(rule,bound,atoms)?;
+        if !rule["sceneEffect"].is_null()&&scene_effect.is_none(){return Ok(());}
+        let mut shape=json!({"semantic":semantic,"type":kind,"ports":bound,"orders":directed});
+        if let Some(effect)=&scene_effect{shape["sceneEffect"]=effect.clone();}
         let signature=operative::digest_metered("theme-native-relation-instance/1",&shape,&mut|n|b.charge(n,0))?;
         if seen.insert(signature.clone()){
             let bytes=crate::native_program::value_bytes(&shape,b.limits.memory_bytes,0)?;
             *held=held.checked_add(bytes+512).filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: Theme relation instances")?;
-            instances.push(Instance{declaration:declaration.into(),semantic:semantic.into(),kind:kind.into(),ports:bound.clone(),orders:directed,signature});
+            instances.push(Instance{declaration:declaration.into(),semantic:semantic.into(),kind:kind.into(),ports:bound.clone(),orders:directed,signature,scene_effect});
         }
         return Ok(());
     }
-    let (role,atoms)=&options[i];
-    for atom in atoms{
+    let (role,candidates)=&options[i];
+    for atom in candidates{
         b.check()?;
         if !used.insert(atom.clone()){continue;}
         bound.insert(role.clone(),atom.clone());
-        enumerate(declaration,semantic,kind,options,orders,i+1,bound,used,instances,seen,held,b)?;
+        enumerate(declaration,semantic,kind,options,orders,rule,atoms,i+1,bound,used,instances,seen,held,b)?;
         bound.remove(role);used.remove(atom);
     }
     Ok(())
@@ -95,7 +101,7 @@ fn instances(authority:&Value,atoms:&BTreeMap<&str,&Value>,b:&mut Budget<'_>)->R
             return Err("E_TYPE: ordered spatial interpretation needs its authored spatial axis".into());
         }
         orders.sort();orders.dedup();
-        enumerate(id,semantic,kind,&options,&orders,0,&mut BTreeMap::new(),&mut BTreeSet::new(),&mut result,&mut seen,&mut held,b)?;
+        enumerate(id,semantic,kind,&options,&orders,rule,atoms,0,&mut BTreeMap::new(),&mut BTreeSet::new(),&mut result,&mut seen,&mut held,b)?;
     }
     result.sort_by(|a,z|a.signature.cmp(&z.signature));Ok(result)
 }
@@ -193,9 +199,11 @@ fn skeletons<'a>(
 fn emit_graph(all:&[Instance],atoms:&[&str],edges:&[usize],depth:usize,results:&mut Vec<Value>,held:&mut u64,b:&mut Budget<'_>)->Result<()> {
     let relations=edges.iter().map(|&i|all[i].row()).collect::<Vec<_>>();
     let signature=operative::digest_metered("theme-interpretation-graph/1",&json!(relations),&mut |n|b.charge(n,0))?;
-    let row=json!({"schema":SCHEMA,"state":"authored-relational-construction","relationshipDigest":signature,
+    let scene=super::scene::manifest(&relations,b)?;
+    let mut row=json!({"schema":SCHEMA,"state":"authored-relational-construction","relationshipDigest":signature,
         "components":atoms,"relations":relations,"strictOrdersConsistent":true,"connected":true,
         "expressiveRefinementDepth":depth,"artisticQualityVerified":false});
+    if let Some(scene)=scene{row["sceneRealization"]=scene;}
     *held=held.checked_add(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?+512)
         .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: Theme interpretation graphs")?;
     results.push(row);Ok(())
@@ -275,7 +283,7 @@ pub(super) fn interpretations(method:&Value,selection:&Value,count:usize,b:&mut 
 
 // Resolve molecule ports to their exact frozen atoms. Local heavy-atom
 // names, relation IDs and presentation titles are not creative evidence.
-fn component_atoms(value:&Value,b:&mut Budget<'_>)->Result<BTreeMap<String,BTreeSet<String>>>{
+pub(super) fn component_atoms(value:&Value,b:&mut Budget<'_>)->Result<BTreeMap<String,BTreeSet<String>>>{
     let atoms=map(&value["atoms"],b)?;
     let heavy=if value["heavyAtoms"].is_null(){BTreeMap::new()}else{map(&value["heavyAtoms"],b)?};
     let mut result=BTreeMap::new();
@@ -354,7 +362,13 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
             expected["relationshipDigest"]!=operative::digest_metered("theme-interpretation-graph/1",&expected["relations"],&mut |n|b.charge(n,0))?{
             return Err("E_INTEGRITY: exact planned Theme relation graph".into());
         }
-        for relation in expected["relations"].as_array().ok_or("E_TYPE: planned Theme relationships")?{
+        let planned=expected["relations"].as_array().ok_or("E_TYPE: planned Theme relationships")?;
+        if let Some(scene)=super::scene::manifest(planned,b)?{
+            if expected["sceneRealization"]!=scene||value["sceneRealization"]!=scene{
+                return Err("E_INCOMPLETE: Theme realization lost its exact authored scene effects".into());}
+            super::scene::validate(value,b)?;
+        }
+        for relation in planned{
             b.branch()?;
             let wanted=relation["ports"].as_object().ok_or("E_TYPE: planned Theme role mapping")?;
             let mut matched=false;
@@ -390,7 +404,8 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
         "distinctInterAtomRelations":structural.len(),"distinctAuthoredTypedRelations":witnessed_typed.len(),
         "authoredTypedDigest":if typed{json!(operative::digest_metered("theme-authored-typed-meaning/1",&json!(witnessed_typed),&mut|n|b.charge(n,0))?)}else{Value::Null},"connected":connected,"authoredInterpretationPreserved":typed,
         "authoredRelationshipDigest":if typed{expected["relationshipDigest"].clone()}else{Value::Null},
-        "artisticQualityVerified":false}))
+        "authoredSceneEffectsPreserved":typed&&expected["sceneRealization"].is_object()&&expected["sceneRealization"]==value["sceneRealization"],
+        "sceneExecutionVerified":false,"artisticQualityVerified":false}))
 }
 
 #[cfg(test)]

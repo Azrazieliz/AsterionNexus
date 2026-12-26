@@ -258,6 +258,24 @@ internal object NexusArtworkTrainingSetup {
         for(row in set)require(NexusNativePreparation.requireLiveConnection(c,row,true,catalogue.id,catalogue.capture)==scope)
         return set.associateBy{it.getString("artworkPartitionRole")}
     }
+    /** A crash between retaining an approved training plan and starting
+     * the native job must reopen that exact plan, not regenerate a different
+     * approval from the device's now-changed storage snapshot. */
+    private fun resumePrepared(c:Context,id:String,identity:JSONObject,approved:JSONObject,source:File,sourceNamespace:String,signal:CancellationSignal):Boolean{
+        if(read(record(c,id))==null)return false
+        val row=stored(c,id)
+        require(p.same(row.getJSONObject("identity"),identity)&&p.same(row.getJSONObject("approval"),approved))
+        for(part in listOf("grant","target"))document(c,id,part)
+        val parsed=NexusNativeAcquisition.parse(row.getJSONObject("grant").toString())
+        require(parsed.namespace==sourceNamespace&&
+            parsed.revision==identity.getString("revision")&&parsed.request.getString("namespace")==identity.getString("target")&&
+            parsed.request.getString("derivative")==identity.getString("sourceProfile"))
+        val roster=NexusNativeAcquisition.reviewRoster(c,parsed,signal)
+        val key=uri(c,id,"key");val grantUri=uri(c,id,"grant")
+        val candidate=NexusLibraryPreparedTraining.materialization(c,parsed,uri(c,id,"target"),key,signal)
+        NexusLibraryPreparedTraining.save(c,source,parsed,grantUri,key,emptyList(),roster,signal,candidate)
+        return true
+    }
     /** Count the retained logical span names without reading any model bytes.
      * The native predecessor proof still validates the exact current tensor
      * and optimizer roster and hard-links only those verified bytes. Physical
@@ -406,6 +424,7 @@ internal object NexusArtworkTrainingSetup {
         if(labPrior!=null){require(lab!=null);identity.put("incrementalParent",labPrior)}
         val id=p.digest(identity);val job="geometry-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
+        if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val trust=trust(seed.admission);val resources=trust.getJSONObject("resources");val store=trust.getLong("maximumStoreBytes");val sampleBytes=resources.getLong("memory_bytes")/4
         val logicalJournal=Math.addExact(store,labPrior?.getString("job")?.let{parentJournalSpanBytes(c,seed.revision,it,signal)}?:0L)
         val steps=Math.multiplyExact(Math.multiplyExact(stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size.toLong()),4L)
@@ -477,6 +496,7 @@ internal object NexusArtworkTrainingSetup {
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
         val id=p.digest(identity);val job="animation-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
+        if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val trust=trust(seed.admission);val resources=trust.getJSONObject("resources");val store=trust.getLong("maximumStoreBytes");val sampleBytes=resources.getLong("memory_bytes")/4
         val logicalJournal=Math.addExact(store,prior?.job?.let{parentJournalSpanBytes(c,prior?.revision?:seed.revision,it,signal)}?:0L)
         // Continue the learned Adam state with every newly admitted work and
@@ -550,6 +570,7 @@ internal object NexusArtworkTrainingSetup {
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
         val id=p.digest(identity);val job="sound-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
+        if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val trust=trust(seed.admission);val resources=trust.getJSONObject("resources");val store=trust.getLong("maximumStoreBytes");val sampleBytes=resources.getLong("memory_bytes")/4
         val logicalJournal=Math.addExact(store,prior?.job?.let{parentJournalSpanBytes(c,prior?.revision?:seed.revision,it,signal)}?:0L)
         // Continue the learned Adam state with every newly admitted work and
@@ -624,6 +645,7 @@ internal object NexusArtworkTrainingSetup {
         val working=seed.file
         val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,working.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
+        if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val grant=plan(s,trust(seed.admission),seed.namespace,seed.revision,target,job,p.digest(approved),verified(approved).getLong("requestedAt"),bindings,id.take(15).toLong(16),parent,fresh,standalone=true,enrollmentSuccessor=seed.enrollmentSuccessor,
             retainedParentBytes=parent?.let{parentJournalSpanBytes(c,it.revision,it.job,signal)}?:0L)
         val targetTrust=JSONObject().put("trustedKeys",JSONObject().put(target,JSONArray().put(signer)))

@@ -1,0 +1,346 @@
+//! Optional authored scene-effect projection for frozen Theme atoms.
+//! Source atoms identify exact solved native region paths, and an authored
+//! relation binds those roles; no word/title parsing or invented identity.
+//! A free image-plane binding may be restaged within its authored frame;
+//! fixed/native geometry is only observed and cannot silently be moved.
+use super::{Budget,Result,Value,json,operative};
+use std::collections::BTreeMap;
+
+const SCHEMA:&str="asterion.theme-scene-realization/1";
+fn pointer(v:&Value)->Result<&str>{
+    v.as_str().filter(|v|v.starts_with('/')&&v.len()>1).ok_or_else(||"E_TYPE: exact solved Theme scene pointer".into())
+}
+fn extent(v:&Value)->Result<[f64;4]>{
+    let values=v.as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: normalized scene bounds")?;
+    let mut a=[0.;4];for(i,v)in values.iter().enumerate(){a[i]=v.as_f64().filter(|n|n.is_finite()&&(0.0..=1.0).contains(n)).ok_or("E_RANGE: normalized scene bounds")?;}
+    if a[0]>=a[2]||a[1]>=a[3]{return Err("E_SHAPE: nondegenerate scene region".into());}Ok(a)
+}
+fn wire_number(n:f64)->Value{
+    // Exact integral magnitudes must survive the Android JSONObject
+    // canonical round trip without changing a signed relationship digest.
+    if n.fract()==0.&&n.abs()<=9_007_199_254_740_992.{json!(n as i64)}else{json!(n)}
+}
+fn binding(atom:&Value,id:&str)->Result<Option<Value>>{
+    let x=&atom["native"]["sceneBinding"];
+    if x.is_null(){return Ok(None);}
+    if !x.is_object(){return Err("E_TYPE: authored scene binding".into());}
+    let region=operative::field(x,"regionId")?;
+    pointer(&x["boundsPath"])?;
+    let scope=x["scope"].as_str().unwrap_or("visible-region");
+    if !matches!(scope,"visible-region"|"image-plane"){return Err("E_TYPE: authored scene binding scope".into());}
+    let layout=x["layout"].as_str().unwrap_or("fixed");
+    if !matches!(layout,"fixed"|"free-image-plane")||
+        layout=="free-image-plane"&&(x.get("characterIdentityPath").is_some()||scope=="visible-region"&&x.get("swatchPath").is_none()){
+        return Err("E_SCOPE: explicit independently authored image-plane placement needs an observable anchor, never canonical Character geometry".into());
+    }
+    for key in ["swatchPath","characterIdentityPath"]{if let Some(v)=x.get(key){pointer(v)?;}}
+    if scope=="image-plane"&&x.get("characterIdentityPath").is_some(){return Err("E_SCOPE: an image-plane region is not canonical Character geometry".into());}
+    let mut exact=json!({"regionId":region,"boundsPath":x["boundsPath"],"scope":scope,"layout":layout});
+    for key in ["swatchPath","characterIdentityPath"]{if let Some(v)=x.get(key){exact[key]=v.clone();}}
+    if x["swatchInvariant"]==true{exact["swatchInvariant"]=json!(true);}
+    for (key,max) in [("colorTolerance",3_f64.sqrt()),("geometryTolerance",1.)]{
+        if let Some(value)=x.get(key){
+            let n=value.as_f64().filter(|v|v.is_finite()&&(0.0..=max).contains(v)).ok_or("E_RANGE: authored scene observation tolerance")?;
+            exact[key]=wire_number(n);
+        }
+    }
+    Ok(Some(json!({"atom":id,"regionId":region,"binding":exact})))
+}
+/// A scene effect is optional; when authored, only bindings for its actual
+/// declared endpoints are eligible. No lexical atom is required to own it.
+pub(super) fn effect(rule:&Value,ports:&BTreeMap<String,String>,atoms:&BTreeMap<&str,&Value>)->Result<Option<Value>>{
+    let e=&rule["sceneEffect"];if e.is_null(){return Ok(None);}
+    if e["schema"]!="asterion.theme-scene-effect/1"{return Err("E_TYPE: authored Theme scene effect".into());}
+    let kind=operative::field(e,"kind")?;
+    if !matches!(kind,"left"|"above"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"){return Err("E_TYPE: supported authored raster relation kind".into());}
+    let from=operative::field(e,"from")?;let to=operative::field(e,"to")?;
+    if from==to{return Err("E_REFERENT: distinct authored scene roles".into());}
+    let f=ports.get(from).ok_or("E_REFERENT: scene relation source role")?;
+    let t=ports.get(to).ok_or("E_REFERENT: scene relation target role")?;
+    let Some(a)=binding(atoms[f.as_str()],f)?else{return Ok(None);};
+    let Some(z)=binding(atoms[t.as_str()],t)?else{return Ok(None);};
+    if a["regionId"]==z["regionId"]{return Err("E_CONFLICT: independent scene atoms share a region identity".into());}
+    let mut relation=json!({"kind":kind,"from":a,"to":z,"fromRole":from,"toRole":to,"nativeType":rule["type"]});
+    if kind=="light-ratio"{
+        let r=e["ratio"].as_array().filter(|v|v.len()==2).ok_or("E_RANGE: authored raster luminance ratio")?;
+        let lo=r[0].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_RANGE: authored luminance ratio")?;
+        let hi=r[1].as_f64().filter(|v|v.is_finite()&&*v>=lo).ok_or("E_RANGE: authored luminance ratio")?;
+        relation["ratio"]=json!([wire_number(lo),wire_number(hi)]);
+    }else{
+        let default=if matches!(kind,"larger"|"focus"){1.}else{0.};
+        let n=if e["minimum"].is_null(){default}else{e["minimum"].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_RANGE: authored scene relation minimum")?};
+        relation["minimum"]=wire_number(n);
+    }
+    if kind=="touch"{
+        if let Some(axis)=e.get("touchAxis"){
+            if !matches!(axis.as_str(),Some("horizontal"|"vertical")){return Err("E_TYPE: authored contact direction axis".into());}
+            relation["touchAxis"]=axis.clone();
+        }
+    }
+    if let Some(strength)=e.get("strength"){
+        if strength.as_f64().is_none_or(|v|!v.is_finite()||!(0.0..=1.).contains(&v)){return Err("E_RANGE: authored scene relation strength".into());}
+        relation["strength"]=wire_number(strength.as_f64().unwrap());
+    }
+    Ok(Some(relation))
+}
+pub(super) fn manifest(relations:&[Value],b:&mut Budget<'_>)->Result<Option<Value>>{
+    let mut regions=BTreeMap::<String,Value>::new();let mut effects=BTreeMap::<String,Value>::new();
+    for row in relations{
+        let Some(e)=row.get("sceneEffect")else{continue;};
+        if e.is_null(){continue;}
+        for k in ["from","to"]{
+            let r=&e[k];let id=operative::field(r,"regionId")?;
+            if regions.get(id).is_some_and(|v|v!=r){return Err("E_CONFLICT: competing authored scene binding".into());}
+            regions.insert(id.to_owned(),r.clone());
+        }
+        let signature=operative::digest_metered("theme-native-scene-effect/1",e,&mut|n|b.charge(n,0))?;
+        effects.insert(signature,e.clone());
+    }
+    Ok(if effects.is_empty(){None}else{Some(json!({"schema":SCHEMA,"regions":regions,"effects":effects,"artisticQualityVerified":false}))})
+}
+/// Validate stored bindings against the actual independent frozen atoms.
+pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
+    let m=&composition["sceneRealization"];if m.is_null(){return Ok(());}
+    if m["schema"]!=SCHEMA||m["artisticQualityVerified"]!=false{return Err("E_TYPE: exact authored scene realization".into());}
+    let atoms=super::map(&composition["atoms"],b)?;
+    let regions=m["regions"].as_object().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual scene realization bindings")?;
+    for (id,row)in regions{
+        b.branch()?;let atom=operative::field(row,"atom")?;
+        let source=atoms.get(atom).ok_or("E_REFERENT: scene realization atom absent")?;
+        if binding(source,atom)?.as_ref()!=Some(row)||row["regionId"]!=id.as_str(){return Err("E_INTEGRITY: scene realization changed the frozen atom binding".into());}
+    }
+    let effects=m["effects"].as_object().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual scene realization effects")?;
+    let members=super::interpretations::component_atoms(composition,b)?;
+    let molecule=composition["molecule"]["relations"].as_array().ok_or("E_TYPE: actual molecular relation roster")?;
+    for (id,row)in effects{
+        b.branch()?;
+        if operative::digest_metered("theme-native-scene-effect/1",row,&mut|n|b.charge(n,0))?!=*id{
+            return Err("E_INTEGRITY: exact authored scene effect identity".into());}
+        let mut endpoints=Vec::new();
+        for (role,k) in [("fromRole","from"),("toRole","to")]{
+            let r=&row[k];let region=operative::field(r,"regionId")?;
+            if regions.get(region)!=Some(r){return Err("E_REFERENT: scene effect binding outside realized atom roster".into());}
+            endpoints.push((operative::field(row,role)?,operative::field(r,"atom")?));
+        }
+        if !molecule.iter().any(|r| (r["type"]==row["nativeType"]||r["kind"]==row["nativeType"])&&
+            endpoints.iter().all(|(role,atom)|r["ports"][*role].as_str().and_then(|id|members.get(id)).is_some_and(|v|v.contains(*atom)))){
+            return Err("E_INCOMPLETE: scene effect has no actual corresponding molecular relationship".into());}
+        let kind=operative::field(row,"kind")?;
+        if !matches!(kind,"left"|"above"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"){return Err("E_TYPE: authored scene effect kind".into());}
+        if kind=="light-ratio"{
+            let values=row["ratio"].as_array().filter(|v|v.len()==2).ok_or("E_RANGE: authored luminance ratio")?;
+            if values[0].as_f64().zip(values[1].as_f64()).is_none_or(|(a,z)|!a.is_finite()||!z.is_finite()||a<0.||z<a){return Err("E_RANGE: authored luminance ratio".into());}
+        }else if row["minimum"].as_f64().is_none_or(|v|!v.is_finite()||v<0.){return Err("E_RANGE: authored scene relation minimum".into());}
+        if row.get("touchAxis").is_some_and(|axis|kind!="touch"||!matches!(axis.as_str(),Some("horizontal"|"vertical"))){return Err("E_TYPE: authored contact direction".into());}
+        if row.get("strength").is_some_and(|v|v.as_f64().is_none_or(|n|!(0.0..=1.).contains(&n))){return Err("E_RANGE: authored scene effect strength".into());}
+    }
+    Ok(())
+}
+#[derive(Clone)]struct Region{source:Value,bounds:[f64;4],free:bool}
+/// Feasible ordered placement for an independent authored image-plane
+/// layout. Fixed native geometry never changes. Retain original size and
+/// choose original centers where possible within all exact order intervals.
+fn layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map<String,Value>,axis:usize,b:&mut Budget<'_>)->Result<bool>{
+    let ids=regions.keys().cloned().collect::<Vec<_>>();
+    let index=ids.iter().enumerate().map(|(i,id)|(id.as_str(),i)).collect::<BTreeMap<_,_>>();
+    let span=ids.iter().map(|id|(regions[id].bounds[axis+2]-regions[id].bounds[axis])/2.).collect::<Vec<_>>();
+    let center=ids.iter().map(|id|(regions[id].bounds[axis+2]+regions[id].bounds[axis])/2.).collect::<Vec<_>>();
+    let mut low=ids.iter().enumerate().map(|(i,id)|if regions[id].free{span[i]}else{center[i]}).collect::<Vec<_>>();
+    let mut high=ids.iter().enumerate().map(|(i,id)|if regions[id].free{1.-span[i]}else{center[i]}).collect::<Vec<_>>();
+    let kind=if axis==0{"left"}else{"above"};
+    let mut edges=Vec::<(usize,usize,f64)>::new();
+    for row in effects.values(){
+        let a=index[operative::field(&row["from"],"regionId")?];let z=index[operative::field(&row["to"],"regionId")?];
+        if row["kind"]==kind{
+            let margin=row["minimum"].as_f64().ok_or("E_RANGE: ordered scene margin")?;
+            edges.push((a,z,margin));
+        }else if row["kind"]=="inside-bounds"{
+            let room=span[z]-span[a];if room< -1e-12{return Ok(false);}
+            edges.push((a,z,-room.max(0.)));edges.push((z,a,-room.max(0.)));
+        }else if row["kind"]=="touch"&&row["touchAxis"].is_string(){
+            let contact_axis=if row["touchAxis"]=="horizontal"{0}else{1};
+            let reach=span[a]+span[z];
+            if contact_axis==axis{
+                // Authored directional contact, exact projected boundary.
+                edges.push((a,z,reach));edges.push((z,a,-reach));
+            }else{
+                // Orthogonal intervals must overlap; actual raster contact
+                // remains an independently measured artistic requirement.
+                edges.push((a,z,-reach));edges.push((z,a,-reach));
+            }
+        }
+    }
+    if edges.is_empty(){return Ok(true);}
+    // Difference constraints may also be infeasible when fixed scene
+    // geometry conflicts with the exact source's authored relation.
+    for step in 0..=ids.len(){
+        let mut changed=false;for &(a,z,m)in &edges{
+            b.charge(1,0)?;
+            let l=low[a]+m;let h=high[z]-m;
+            if l>low[z]+1e-12{low[z]=l;changed=true;}
+            if h<high[a]-1e-12{high[a]=h;changed=true;}
+        }
+        if low.iter().zip(&high).any(|(a,z)|a> &(z+1e-10)){return Ok(false);}
+        if !changed{break;}if step==ids.len(){return Ok(false);}
+    }
+    // General difference constraints include containment and contact
+    // equalities. Begin at each original center within propagated feasible
+    // bounds, then monotonically repair violated lower differences. This
+    // is a deterministic feasible placement, not an asserted global optimum.
+    let mut selected=center.iter().enumerate().map(|(i,v)|v.max(low[i]).min(high[i])).collect::<Vec<_>>();
+    for step in 0..=ids.len(){
+        let mut changed=false;
+        for &(a,z,m)in &edges{
+            b.charge(1,0)?;let need=selected[a]+m;
+            if need>selected[z]+1e-12{selected[z]=need;changed=true;}
+            if selected[z]>high[z]+1e-10{return Ok(false);}
+        }
+        if !changed{break;}if step==ids.len(){return Ok(false);}
+    }
+    if selected.iter().zip(&high).any(|(a,z)|*a>*z+1e-9){return Ok(false);}
+    for (i,id)in ids.iter().enumerate(){if regions[id].free{
+        let row=regions.get_mut(id).unwrap();row.bounds[axis]=(selected[i]-span[i]).max(0.);row.bounds[axis+2]=(selected[i]+span[i]).min(1.);
+    }}
+    Ok(true)
+}
+pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    validate(composition,b)?;
+    let plan=&composition["sceneRealization"];if plan.is_null(){return Ok(None);}
+    let mut regions=BTreeMap::new();
+    for (id,row)in plan["regions"].as_object().unwrap(){
+        b.branch()?;let binding=&row["binding"];
+        let bounds=extent(native.pointer(pointer(&binding["boundsPath"])?).ok_or("E_UNOBSERVED: actual solved scene region bounds")?)?;
+        let scope=binding["scope"].as_str().unwrap_or("visible-region");
+        let mut source=json!({"id":id,"bounds":bounds,"scope":scope,"sourceAtom":row["atom"]});
+        if let Some(path)=binding.get("swatchPath"){
+            let swatch=native.pointer(pointer(path)?).and_then(Value::as_str).ok_or("E_UNOBSERVED: actual solved scene swatch")?;
+            let swatch=swatch.strip_prefix('#').unwrap_or(swatch);
+            if swatch.len()!=6||!swatch.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: actual solved scene RGB swatch".into());}
+            source["swatch"]=json!(swatch);
+        }
+        if binding["swatchInvariant"]==true{source["swatchInvariant"]=json!(true);}
+        for key in ["colorTolerance","geometryTolerance"]{if let Some(value)=binding.get(key){source[key]=value.clone();}}
+        if let Some(path)=binding.get("characterIdentityPath"){
+            let identity=native.pointer(pointer(path)?).and_then(Value::as_str).filter(|v|!v.is_empty()).ok_or("E_UNOBSERVED: actual scene Character binding")?;
+            source["characterIdentity"]=json!(identity);
+        }
+        regions.insert(id.clone(),Region{source,bounds,free:binding["layout"]=="free-image-plane"});
+    }
+    let effects=plan["effects"].as_object().unwrap();
+    if !layout(&mut regions,effects,0,b)?||!layout(&mut regions,effects,1,b)?{return Ok(Some(json!({"state":"unresolved-authored-layout","qualityAccepted":false,"canonicalWrite":false})));}
+    let mut witnesses=Vec::new();let mut relations=Vec::new();
+    for (id,row)in effects{
+        b.branch()?;
+        let from=operative::field(&row["from"],"regionId")?;let to=operative::field(&row["to"],"regionId")?;
+        let a=regions[from].bounds;let z=regions[to].bounds;let n=row["minimum"].as_f64().unwrap_or(0.);
+        let cx=|r:[f64;4],axis:usize|(r[axis]+r[axis+2])/2.;
+        let area=|r:[f64;4]|(r[2]-r[0])*(r[3]-r[1]);
+        let kind=operative::field(row,"kind")?;
+        let observed=match kind{
+            "left"=>Some(cx(z,0)-cx(a,0)+1e-9>=n),
+            "above"=>Some(cx(z,1)-cx(a,1)+1e-9>=n),
+            "larger"=>Some(area(a)+1e-9>=area(z)*n),
+            "inside-bounds"=>Some(a[0]>=z[0]-1e-9&&a[1]>=z[1]-1e-9&&a[2]<=z[2]+1e-9&&a[3]<=z[3]+1e-9),
+            // These are actual authored artistic obligations for raster
+            // construction/review, not physical proof of contact/light.
+            "touch" if row["touchAxis"].is_string()=>{
+                let axis=if row["touchAxis"]=="horizontal"{0}else{1};let orthogonal=1-axis;
+                Some((z[axis]-a[axis+2]).abs()<=1e-8&&a[orthogonal]<=z[orthogonal+2]+1e-9&&z[orthogonal]<=a[orthogonal+2]+1e-9)
+            },
+            "touch"|"focus"|"light-ratio"=>None,_=>return Err("E_TYPE: actual scene effect".into())
+        };
+        if observed==Some(false){return Ok(Some(json!({"state":"unresolved-authored-realization","effect":id,"qualityAccepted":false,"canonicalWrite":false})));}
+        let mut relation=json!({"id":format!("atom-effect-{id}"),"kind":kind,"from":from,"to":to});
+        for key in ["minimum","ratio","strength","touchAxis"]{if let Some(value)=row.get(key){relation[key]=value.clone();}}
+        relations.push(relation);
+        witnesses.push(json!({"effect":id,"kind":kind,"from":from,"to":to,"state":if observed==Some(true){"layout-realized"}else{"raster-intent-unverified"}}));
+    }
+    let mut projected=Vec::new();let mut moved=0;
+    for (_,mut row)in regions{
+        if extent(&row.source["bounds"])?!=row.bounds{moved+=1;}
+        row.source["bounds"]=json!(row.bounds);projected.push(row.source);
+    }
+    // Preserve independent existing regions/relations. A duplicate
+    // source-authored identity may coexist only when it has identical
+    // observation semantics, except explicit free image-plane restaging.
+    let actual=&native["artworkObservation"];
+    if actual.is_object(){
+        if actual["schema"]!="asterion.theme-raster-observation/1"{return Err("E_TYPE: existing native Theme observation schema".into());}
+        for row in actual["regions"].as_array().ok_or("E_TYPE: existing Theme regions")?{
+            if let Some(existing)=projected.iter_mut().find(|r|r["id"]==row["id"]){
+                for key in ["scope","swatch","characterIdentity"]{
+                    if row.get(key).is_some()&&row[key]!=existing[key]{return Err("E_CONFLICT: existing Theme observation region semantics".into());}
+                }
+                let id=operative::field(existing,"id")?;let source=plan["regions"].get(id).ok_or("E_REFERENT: actual region binding")?;
+                let fixed=source["binding"]["layout"]!="free-image-plane";
+                let original=native.pointer(pointer(&source["binding"]["boundsPath"])?).ok_or("E_UNOBSERVED: region source")?;
+                if row["bounds"]!=*original&&row["bounds"]!=existing["bounds"]||fixed&&row["bounds"]!=existing["bounds"]{
+                    return Err("E_CONFLICT: existing native observation bounds".into());}
+                let bounds=existing["bounds"].clone();let atom=existing["sourceAtom"].clone();
+                let mut merged=row.clone();for(k,v)in existing.as_object().unwrap(){merged[k]=v.clone();}
+                merged["bounds"]=bounds;merged["sourceAtom"]=atom;*existing=merged;
+            }else{projected.push(row.clone());}
+        }
+        for row in actual["relations"].as_array().ok_or("E_TYPE: existing Theme relations")?{
+            if let Some(other)=relations.iter().find(|r|r["id"]==row["id"]){if *other!=*row{return Err("E_CONFLICT: existing Theme relation effect".into());}}
+            else{relations.push(row.clone());}
+        }
+    }
+    Ok(Some(json!({"state":"actual-source-bound-theme-realization","artworkObservation":{"schema":"asterion.theme-raster-observation/1","regions":projected,"relations":relations},
+        "effects":witnesses,"independentImagePlaneRegionsRestaged":moved,"physicalSceneUnchanged":true,
+        "artisticQualityVerified":false,"qualityAccepted":false,"canonicalWrite":false})))
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    fn atom(id:&str,path:&str,layout:&str)->Value{
+        json!({"id":id,"name":id,"native":{"fragment":{"role":"prop"},"sceneBinding":{"regionId":id,
+            "boundsPath":format!("/props/{path}/bounds"),"swatchPath":format!("/props/{path}/swatch"),
+            "scope":"visible-region","layout":layout,"swatchInvariant":true}}})
+    }
+    #[test]fn same_atoms_have_distinct_actual_image_plane_placement_and_fixed_world_geometry(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let selection=json!({"atoms":{"a":atom("a","lantern","free-image-plane"),"b":atom("b","water","free-image-plane")}});
+        let method=json!({"themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{"staging":{
+            "semantic":"spatial","type":"staged-before","ports":{"left":{"requires":{"/fragment/role":"prop"}},"right":{"requires":{"/fragment/role":"prop"}}},
+            "orders":[{"axis":"horizontal","before":"left","after":"right"}],
+            "sceneEffect":{"schema":"asterion.theme-scene-effect/1","kind":"left","from":"left","to":"right","minimum":0.4}}}}});
+        let alternatives=super::super::interpretations::interpretations(&method,&selection,2,&mut b).unwrap().unwrap();
+        assert_eq!(alternatives.len(),2);
+        let native=json!({"props":{"lantern":{"bounds":[0.35,0.2,0.55,0.6],"swatch":"ff0000"},
+            "water":{"bounds":[0.45,0.2,0.65,0.6],"swatch":"0000ff"}},"world":{"geometry":"unchanged"}});
+        let mut outputs=Vec::new();
+        for row in &alternatives{
+            let composition=json!({"atoms":selection["atoms"],"heavyAtoms":{},"scores":{"D":7.},
+                "molecule":{"components":["a","b"],"relations":row["relations"]},"sceneRealization":row["sceneRealization"]});
+            let witness=super::super::interpretations::witness(&composition,row,&mut b).unwrap();
+            assert_eq!(witness["authoredSceneEffectsPreserved"],true);
+            let projected=project(&composition,&native,&mut b).unwrap().unwrap();
+            assert_eq!(projected["state"],"actual-source-bound-theme-realization");
+            assert_eq!(projected["physicalSceneUnchanged"],true);
+            assert!(projected["independentImagePlaneRegionsRestaged"].as_u64().unwrap()>0);
+            let actual=&projected["artworkObservation"];
+            let relation=&actual["relations"][0];
+            let regions=actual["regions"].as_array().unwrap();
+            let a=regions.iter().find(|r|r["id"]==relation["from"]).unwrap();
+            let z=regions.iter().find(|r|r["id"]==relation["to"]).unwrap();
+            let a=extent(&a["bounds"]).unwrap();let z=extent(&z["bounds"]).unwrap();
+            assert!((z[0]+z[2]-a[0]-a[2])*0.5>=0.4-1e-9);
+            assert!((a[2]-a[0]-0.2).abs()<1e-9);assert!((z[2]-z[0]-0.2).abs()<1e-9);
+            assert_eq!(projected["qualityAccepted"],false);
+            outputs.push(actual.clone());
+            let mut lost=composition.clone();lost.as_object_mut().unwrap().remove("sceneRealization");
+            assert!(super::super::interpretations::witness(&lost,row,&mut b).is_err());
+            let mut tampered=composition.clone();tampered["sceneRealization"]["regions"]["a"]["binding"]["boundsPath"]=json!("/props/water/bounds");
+            assert!(project(&tampered,&native,&mut b).is_err());
+        }
+        assert_ne!(outputs[0]["regions"],outputs[1]["regions"]);
+        assert_ne!(outputs[0]["relations"][0]["from"],outputs[1]["relations"][0]["from"]);
+        let fixed=json!({"atoms":{"a":atom("a","lantern","fixed"),"b":atom("b","water","fixed")}});
+        let variants=super::super::interpretations::interpretations(&method,&fixed,1,&mut b).unwrap().unwrap();
+        let row=&variants[0];
+        let composition=json!({"atoms":fixed["atoms"],"heavyAtoms":{},"molecule":{"components":["a","b"],"relations":row["relations"]},"sceneRealization":row["sceneRealization"]});
+        assert_eq!(project(&composition,&native,&mut b).unwrap().unwrap()["state"],"unresolved-authored-layout");
+    }
+}

@@ -195,6 +195,62 @@ fn visible(image:&[u8],w:usize,h:usize,gw:usize,gh:usize,b:&mut Budget<'_>)->Res
     Ok(coverage)
 }
 
+/// Reintroduce the retained appearance into the *current* pose coordinates.
+/// Unlike a same-index latent blend, a displaced material cell is recalled
+/// at its reciprocal correspondence, and an ambiguous or occluded cell
+/// keeps the current source feature. This operates before temporal flow.
+pub(super) fn recall(
+    projected:&mut Value,retained:&Value,current_image:&[u8],retained_image:&[u8],
+    frame:[usize;3],axes:&[Value],width:usize,gain:f64,
+    call:&impl Fn(&str,Value,&mut Budget<'_>)->Result<Value>,b:&mut Budget<'_>
+)->Result<Value>{
+    let [_,h,w]=frame;
+    let (gw,gh)=(positive(&axes[4])?,positive(&axes[3])?);
+    let channels=positive(&axes[1])?;let time=positive(&axes[2])?;
+    let n=product(&[gw,gh])?;
+    let read=|img:&[u8],b:&mut Budget<'_>|->Result<Grid>{
+        b.check()?;b.charge((img.len()as u64).saturating_mul(24),0)?;
+        let values=(0..4).flat_map(|k|img.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
+        let mut response=call("artwork-source",json!({"media":{"shape":[1,4,h,w],"values":values}}),b)?;
+        Grid::read(&response["outputs"]["context"].take(),gw,gh,width,b)
+    };
+    let cv=visible(current_image,w,h,gw,gh,b)?;
+    let rv=visible(retained_image,w,h,gw,gh,b)?;
+    let (forward,reverse)=correspond(&read(current_image,b)?,&read(retained_image,b)?,b)?;
+    let mut accepted=vec![None;n];
+    for(i,pair)in forward.iter().enumerate(){
+        let j=pair.other;let reciprocal=reverse[j];
+        if cv[i]&&rv[j]&&reciprocal.other==i{
+            let margin=pair.margin.min(reciprocal.margin);
+            if margin>0.{accepted[i]=Some((j,margin));}
+        }
+    }
+    let count=product(&[n,time,channels])?;
+    if projected["shape"]!=retained["shape"]||
+       projected["values"].as_array().is_none_or(|v|v.len()!=count)||
+       retained["values"].as_array().is_none_or(|v|v.len()!=count){
+        return Err("E_SHAPE: actual E04 retained appearance latent".into());
+    }
+    let mut changed=0usize;
+    for block in 0..channels*time{
+        b.check()?;b.charge((n as u64).saturating_mul(64),0)?;
+        let base=block*n;
+        for(i,matched)in accepted.iter().enumerate(){
+            let Some((j,confidence))=matched else{continue};
+            let a=finite(&projected["values"][base+i])?;
+            let z=finite(&retained["values"][base+j])?;
+            let blend=gain*confidence;
+            let value=((1.-blend)*a+blend*z)as f32;
+            if !value.is_finite(){return Err("E_NUMERIC: E04 aligned identity recall".into());}
+            if value!=a as f32{projected["values"][base+i]=json!(value);changed+=1;}
+        }
+    }
+    Ok(json!({"schema":"asterion.e04-aligned-recall/1","paired":accepted.iter().filter(|v|v.is_some()).count(),
+        "displaced":accepted.iter().enumerate().filter(|(i,v)|v.is_some_and(|(j,_)|*i!=j)).count(),
+        "unresolved":accepted.iter().filter(|v|v.is_none()).count(),"changed":changed,
+        "learnedCorrespondences":true,"independentIdentityProof":false}))
+}
+
 pub(super) fn guide(
     settings:&Value,keys:&KeyFrames,projected:&mut Value,target:&Value,
     latest:&[u8],goal:&[u8],frame:[usize;3],axes:&[Value],width:usize,
@@ -378,6 +434,24 @@ mod tests{
         let mut vote=Vote::default();for(dx,m)in [(4.,0.5),(-4.,0.5)]{vote.candidate(dx,0.,m);}
         for(dx,m)in [(4.,0.5),(-4.,0.5)]{vote.include(dx,0.,m);}
         assert_eq!(vote.confidence(),0.);
+        Ok(())
+    }
+
+    #[test]
+    fn retained_identity_is_recalled_at_new_pose_without_painting_old_location()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let old=[255,255,255,255,0,0,0,255,0,0,0,255,0,0,0,255,0,0,0,255];
+        let now=[0,0,0,255,0,0,0,255,0,0,0,255,0,0,0,255,255,255,255,255];
+        let shape=json!([1,1,1,1,5]);let axes=shape.as_array().unwrap();
+        let retained=json!({"shape":shape,"values":[1,0,0,0,0]});
+        let mut current=json!({"shape":shape,"values":[0,0,0,0,0.25]});
+        let read=|_:&str,input:Value,_:&mut Budget<'_>|->Result<Value>{
+            let v=if input["media"]["values"][0].as_f64().unwrap()>0.{[1,0,0,0,0]}else{[0,0,0,0,1]};
+            Ok(json!({"outputs":{"context":{"shape":[1,5,1],"values":v}}}))
+        };
+        let report=recall(&mut current,&retained,&now,&old,[5,1,5],axes,1,1.,&read,&mut b)?;
+        assert_eq!(current["values"],json!([0,0,0,0,1.]));
+        assert_eq!(report["displaced"],1);assert_eq!(report["unresolved"],4);
         Ok(())
     }
 

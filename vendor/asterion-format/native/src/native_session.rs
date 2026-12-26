@@ -2051,6 +2051,59 @@ impl NativeSession {
                     Ok(result)
                 }
             }
+            "themeConstructRealized"=>{
+                // Resolve an actual signed K03 scene exactly once, then
+                // derive its optional source-bound atom scene effects from
+                // that same native result. Preserve the signed invocation
+                // body/receipt; the independent projection is separate.
+                if self.output_only||self.foreign_request(&q)||!self.compute||
+                    self.source.reader.authority()!=AuthorityState::Authorized||
+                    self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(3))||
+                    q["operation"]!="theme.construct"||q["expected"]!=self.source.revision(){
+                    return Err("E_AUTHORITY: exact signed K03 scene realization".into());
+                }
+                let version=q["inputs"]["version"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: selected Theme version")?;
+                let export=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K03 profile")?;
+                let mut record=self.source.record("objects",&export.object.to_string(),&mut b)?.ok_or("E_INCOMPLETE: K03 source record")?;
+                let versions=&mut record["payload"]["data"]["theme"]["versions"];
+                let composition=if let Some(rows)=versions.as_object_mut(){
+                    rows.get_mut(version).ok_or("E_REFERENT: selected K03 version")?["composition"].take()
+                }else{versions.as_array_mut().and_then(|rows|rows.iter_mut().find(|row|row["id"]==version))
+                    .ok_or("E_REFERENT: selected K03 version")?["composition"].take()};
+                drop(record);
+                if composition["sceneRealization"].is_null(){return Err("E_SCOPE: selected Theme has no authored scene-effect realization".into());}
+                crate::knowledge_native::theme_creation::validate(&composition,&mut b)?;
+                let composition_digest=operative::digest_metered("signed-Theme-scene-effect-composition/1",&composition,&mut|n|b.charge(n,0))?;
+                let memory=crate::native_program::value_bytes(&composition,b.limits.memory_bytes,0)?;
+                let _composition=self.reserve_external(memory)?;
+                let mut response=self.invoke_metered(&q,&mut b,cancel.clone())?;
+                if response["result"]["version"]!=version||response["result"]["receiverModified"]!=false||
+                    response["result"]["source"]["composition"].is_object()&&response["result"]["source"]["composition"]["sceneRealization"]!=composition["sceneRealization"]{
+                    return Err("E_INTEGRITY: exact native Theme construction result".into());}
+                let rows=response["result"]["solutions"].as_array().ok_or("E_TYPE: native Theme solutions")?;
+                let response_bytes=crate::native_program::value_bytes(&response,b.limits.memory_bytes,0)?;
+                let mut remaining=b.limits.memory_bytes.checked_sub(response_bytes).and_then(|v|v.checked_sub(memory))
+                    .ok_or("E_RESOURCE_EXHAUSTED: Theme result and independent realization")?;
+                let mut witnesses=Vec::new();
+                for (index,row) in rows.iter().enumerate(){
+                    if row["verification"]["hardValid"]!=true||row["support"]["valid"]!=true||row["authority"]["accepted"]!=true{continue;}
+                    let result=b.with_memory_cap(remaining,|b|crate::knowledge_native::theme_creation::project_scene(&composition,&row["native"],b));
+                    let witness=match result{
+                        Ok(Some(v))=>v,Ok(None)=>return Err("E_INTEGRITY: selected Theme realization missing".into()),
+                        Err(e) if ["E_UNOBSERVED:","E_SHAPE:","E_RANGE:","E_TYPE:","E_CONFLICT:"].iter().any(|prefix|e.to_string().starts_with(*prefix))=>
+                            json!({"state":"unresolved-native-scene-binding","reason":e.to_string(),"qualityAccepted":false,"canonicalWrite":false}),
+                        Err(e)=>return Err(e)
+                    };
+                    let witness=json!({"solutionIndex":index,"sourceRevision":self.source.revision(),"version":version,
+                        "sourceCompositionDigest":composition_digest,"witness":witness});
+                    let extent=crate::native_program::value_bytes(&witness,remaining,0)?;
+                    remaining=remaining.checked_sub(extent).ok_or("E_RESOURCE_EXHAUSTED: retained Theme scene realizations")?;
+                    witnesses.push(witness);
+                }
+                let witnesses=json!(witnesses);b.output(&witnesses)?;
+                response["interpretationRealizations"]=witnesses;response["budget"]=b.receipt();
+                Ok(response)
+            }
             "themeCompositionValidate"=>{
                 if self.output_only||self.foreign_request(&q)||!self.compute||self.source.reader.authority()!=AuthorityState::Authorized{
                     return Err("E_AUTHORITY: exact Theme construction validation".into())

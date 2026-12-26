@@ -4,6 +4,7 @@
 use super::*;
 use crate::operative::{self,Budget};
 #[path="knowledge_theme_interpretations.rs"]mod interpretations;
+#[path="knowledge_theme_scene.rs"]mod scene;
 
 /// Select independently from the authored lexical atom pool. User scores and
 /// binding keywords are carried forward but never influence the roulette.
@@ -66,9 +67,10 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         }
         let selection=json!({"methodology":pin(snapshot),"seed":seed,"index":index,"order":order,"atoms":selected});
         let digest=operative::digest_metered("theme-atomic-selection",&selection,&mut|n|b.charge(n,0))?;
-        let variants=if interpretation_count>1{
-            interpretations::interpretations(method,&selection,interpretation_count,b)?
-        }else{None};
+        // Even a single requested interpretation must follow the actual
+        // authored relation authority when it exists. Multiple variants
+        // reuse the same draw instead of activating a different ontology.
+        let variants=interpretations::interpretations(method,&selection,interpretation_count,b)?;
         let native=variants.is_some();
         let authored=variants.as_ref().map_or(0,Vec::len);
         // Missing optional affordance data is not a permanent constraint
@@ -173,6 +175,7 @@ pub(crate) fn validate(value:&Value,b:&mut Budget<'_>)->Result<()>{
         }
     }
     if let Some(scores)=value.get("scores"){check_scores(scores,b)?;}
+    scene::validate(value,b)?;
     Ok(())
 }
 /// A complete learned proposal is judged against the independent frozen
@@ -191,6 +194,11 @@ pub(crate) fn validate_frozen(value:&Value,selection:&Value,scores:&Value,b:&mut
 /// and (when authored) verify the relation graph chosen before production.
 pub(crate) fn interpretation_witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Value>{
     interpretations::witness(value,expected,b)
+}
+/// Independently derive actual raster construction guidance from the
+/// selected signed K03's retained native scene effect and solved scene.
+pub(crate) fn project_scene(composition:&Value,native:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    scene::project(composition,native,b)
 }
 
 #[cfg(test)]
