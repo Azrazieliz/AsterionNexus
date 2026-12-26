@@ -726,7 +726,7 @@ impl NativeSession{
                     let actual=self.corpus_info(configuration,corpus,b,cancel)?;
                     actual["count"].as_u64().ok_or_else(||"E_TYPE: acquired curriculum corpus extent".into())
                 },b)?;
-                let maximum=proposal["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: admitted original-window sample extent")?;
+                let maximum=super::corpus_acquisition::effective_proposal(state)["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: admitted original-window sample extent")?;
                 let slice=scheduling::plan(&checked.recipe,&state["acquisitionCheckpoint"],&state["progress"],maximum,scheduling::capture_ceiling(state)?,b)?;
                 for(stage,ordinal)in expected_window_admitted(&checked.recipe,&state["acquisitionCheckpoint"],&counts,Some(&slice))?{selected.insert((corpora[&stage].clone(),ordinal));}
                 acquisition_slice=Some(slice.receipt().clone());},

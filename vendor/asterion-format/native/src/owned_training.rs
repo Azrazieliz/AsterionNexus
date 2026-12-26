@@ -1035,6 +1035,14 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             b.reserve(lineage.held.checked_sub(before).ok_or("E_INVARIANT: retained lineage grew during update")?)?;
             cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);
         }
+        // A terminal checkpoint contains previously learned tensors too.
+        // Keep the historical cumulative changed roster for compatibility
+        // while reporting the actual optimizer writes in this slice.
+        let slice_changed=changed.clone();
+        let slice_elements=slice_changed.iter().try_fold(0u64,|sum,name|->Result<u64>{
+            let shape=integers(&declarations[name]["shape"])?;
+            sum.checked_add(extent(&shape)? as u64).ok_or_else(||"E_LIMIT: actual slice updated parameters".into())
+        })?;
         let complete=end==steps;
         if complete&&trainable.iter().any(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)==0}else{parameters[name].step==0}){return Err("E_INCOMPLETE: declared acquisition never updated every selected parameter".into());}
         if complete{changed=trainable.iter().filter(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)>0}else{parameters[*name].step>0}).cloned().collect();}
@@ -1057,6 +1065,10 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         checkpoint["parameters"]=Value::Object(saved);
         let mut output=json!({"sourceRevision":inputs["revision"],"canonicalWrite":false,"acquisitionPerformed":end>start,"complete":complete,
             "changedParameters":changed,"last":last,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false,
+            "actualOptimizerUpdates":{"schema":"asterion.optimizer-slice-observation/1","updatedParameters":slice_changed,
+                "updatedDistinctParameterElements":slice_elements,"optimizerActuallyUpdated":!slice_changed.is_empty(),
+                "scheduledEvidenceSteps":end-start,"previouslyLearnedParametersNotCounted":true,
+                "competenceVerified":false},
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
             "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
         if !capacity.is_null(){

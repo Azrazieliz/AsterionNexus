@@ -445,6 +445,13 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
         let name=format!("construct/file/{profile}/main");
         let mut program=source["compiler"].take();
         if blueprint&&em.creator_operational {
+            // Build actual source relations before both the acquired decoder
+            // and its retained training pair consume the captured context.
+            // Raw originals and uncertain hypotheses remain distinct.
+            let binding=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator context binding")?
+                .iter_mut().find(|row|row["name"]=="captured_context").ok_or("E_MODEL: Creator captured context")?;
+            let context=binding["value"].take();
+            binding["value"]=json!({"op":"creator.structure-evidence","context":context});
             // Store measured composition provenance beside, not inside, the
             // exact signed training-pair wire. Reopened downstream review can
             // distinguish composed teaching from a single learned decode.

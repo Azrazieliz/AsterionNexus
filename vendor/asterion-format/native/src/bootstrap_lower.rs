@@ -1426,6 +1426,18 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
             m["declaredTrainableParameters"].as_u64().is_none_or(|n|n==0)){
         return Err("E_INTEGRITY: bundled direct source tier".into());
     }
+    if let Some(tier)=source_tier.as_ref(){
+        let n=tier["declaredTrainableParameters"].as_u64().ok_or("E_INTEGRITY: source parameters")?;
+        let bank=n.checked_mul(20).ok_or("E_LIMIT: native f32 master and two f64 Adam slots")?;
+        let physical=bank.checked_mul(2).ok_or("E_LIMIT: retained plus rollback banks")?;
+        if tier["parameterBytesIncludingDenseAdamMasterAndMomentsIfFullyResident"]!=bank||
+            tier["physicalBytesForFullRetainedAndRollbackBanks"]!=physical{
+            return Err("E_INTEGRITY: direct source numerical bank extent".into());
+        }
+        if q["maximumCandidateBytes"].as_u64().is_none_or(|grant|grant<physical){
+            return Err("E_RESOURCE_EXHAUSTED: direct source needs physical master, Adam and rollback storage".into());
+        }
+    }
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
     let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
@@ -1536,6 +1548,18 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
             m["id"]!=tier||m["state"]!="unacquired-native-source"||m["learnedQualityEstablished"]!=false||
             m["declaredTrainableParameters"].as_u64().is_none_or(|n|n==0)){
         return Err("E_INTEGRITY: bundled direct source tier".into());
+    }
+    if let Some(tier)=source_tier.as_ref(){
+        let n=tier["declaredTrainableParameters"].as_u64().ok_or("E_INTEGRITY: source parameters")?;
+        let bank=n.checked_mul(20).ok_or("E_LIMIT: native f32 master and two f64 Adam slots")?;
+        let physical=bank.checked_mul(2).ok_or("E_LIMIT: retained plus rollback banks")?;
+        if tier["parameterBytesIncludingDenseAdamMasterAndMomentsIfFullyResident"]!=bank||
+            tier["physicalBytesForFullRetainedAndRollbackBanks"]!=physical{
+            return Err("E_INTEGRITY: direct source numerical bank extent".into());
+        }
+        if q["maximumCandidateBytes"].as_u64().is_none_or(|grant|grant<physical){
+            return Err("E_RESOURCE_EXHAUSTED: direct source needs physical master, Adam and rollback storage".into());
+        }
     }
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();

@@ -60,7 +60,8 @@ def exact_tier(template,tier):
     a["limits"]=limits
     return limits,{"id":tier,"state":"unacquired-native-source",
         "declaredTrainableParameters":trainable,"f32ParameterBytes":trainable*4,
-        "parameterBytesIncludingDenseAdamMasterAndMomentsIfFullyResident":trainable*12,
+        "parameterBytesIncludingDenseAdamMasterAndMomentsIfFullyResident":trainable*20,
+        "physicalBytesForFullRetainedAndRollbackBanks":trainable*40,
         "roles":roles,"requiresIndependentNumericalAdmission":True,
         "learnedQualityEstablished":False}
 

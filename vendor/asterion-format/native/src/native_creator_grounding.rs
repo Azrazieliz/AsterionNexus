@@ -25,14 +25,15 @@ fn regions(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Region>>{
         if learned["schema"]!="nexus.creator-acquired-observation/1"||learned["sourceSha256"]!=source||
             learned["modality"]!="image"||learned["independentlyAccepted"]!=false{continue}
         let Some(windows)=learned["windows"].as_array()else{continue};
-        let mut ids=BTreeSet::new();
+        let mut ids=BTreeSet::new();let mut duplicates=BTreeSet::new();
         for(i,window)in windows.iter().enumerate(){
             b.charge(1,c)?;
             let s=&window["scope"];let Some(id)=s["regionId"].as_str()else{continue};
             let Some(rect)=s["encodedRasterRect"].as_array().filter(|a|a.len()==4)else{continue};
             let Some(r)=rect.iter().map(Value::as_u64).collect::<Option<Vec<_>>>()else{continue};
             let(Some(w),Some(h))=(s["sourceWidth"].as_u64(),s["sourceHeight"].as_u64())else{continue};
-            if r[0]>=r[2]||r[1]>=r[3]||r[2]>w||r[3]>h||!ids.insert(id){continue}
+            if r[0]>=r[2]||r[1]>=r[3]||r[2]>w||r[3]>h{continue}
+            if !ids.insert(id){duplicates.insert(id);continue}
             // Source coordinates must agree with the independent original
             // raster extent, not the acquired label or a decoder guess.
             let extent=native["observations"].as_array().and_then(|a|a.iter().find(|x|x["width"]==w&&x["height"]==h));
@@ -54,6 +55,7 @@ fn regions(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Region>>{
             b.reserve(source.len()as u64+id.len()as u64+path.len()as u64+192)?;
             result.push(Region{source:source.into(),id:id.into(),path,rect:[r[0],r[1],r[2],r[3]],labels});
         }
+        result.retain(|r|r.source!=source||!duplicates.contains(r.id.as_str()));
     }Ok(result)
 }
 fn contains(a:[u64;4],z:[u64;4])->bool{a[0]<=z[0]&&a[1]<=z[1]&&a[2]>=z[2]&&a[3]>=z[3]}
@@ -73,16 +75,18 @@ fn spatial(p:&str,a:[u64;4],z:[u64;4])->Option<bool>{
     }
 }
 #[derive(Clone,Debug)]
-struct Claim{path:String,left:String,predicate:String,right:String,source:Option<String>}
+struct Claim{path:String,left:String,predicate:String,right:String,source:Option<String>,metric:Option<String>}
 fn claim(v:&Value,path:&str)->Option<Claim>{
     let p=v.get("predicate").or_else(||v.get("relationship")).or_else(||v.get("relation"))?.as_str()?;
-    if !matches!(p,"left-of"|"right-of"|"above"|"below"|"inside"|"contains"|"disjoint"){return None}
+    let metric=v.get("metric").and_then(Value::as_str);
+    let numeric=matches!(p,"greater-than"|"less-than"|"equal")&&metric.is_some_and(|m|matches!(m,"rms"|"peak"|"meanAbsoluteDifference"|"zeroCrossings"));
+    if !numeric&&!matches!(p,"left-of"|"right-of"|"above"|"below"|"inside"|"contains"|"disjoint"){return None}
     let pair=if let Some(roles)=v["roles"].as_array().filter(|a|a.len()==2){(roles[0].as_str()?,roles[1].as_str()?)}else{
         (v.get("subject").or_else(||v.get("from")).or_else(||v.get("source"))?.as_str()?,
          v.get("object").or_else(||v.get("to")).or_else(||v.get("target"))?.as_str()?)};
     if pair.0==pair.1{return None}
     Some(Claim{path:path.into(),left:pair.0.into(),right:pair.1.into(),predicate:p.into(),
-        source:v.get("sourceRoot").and_then(Value::as_str).map(str::to_owned)})
+        source:v.get("sourceRoot").and_then(Value::as_str).map(str::to_owned),metric:if numeric{metric.map(str::to_owned)}else{None}})
 }
 fn scan(v:&Value,path:&str,out:&mut Vec<Claim>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     b.charge(path.len()as u64+1,c)?;
@@ -103,14 +107,48 @@ fn locate<'a>(regions:&'a[Region],source:&str,label:&str)->Option<(&'a Region,bo
     let narrow=matching.iter().min_by_key(|r|(r.rect[2]-r.rect[0])as u128*(r.rect[3]-r.rect[1])as u128)?;
     if matching.iter().all(|other|contains(other.rect,narrow.rect)){Some((narrow,false))}else{None}
 }
-fn assess(candidate:&Value,regions:&[Region],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn acoustic(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<String,Value>>{
+    let mut result=BTreeMap::new();let mut duplicate=BTreeSet::new();
+    if let Some(rows)=context["task"]["evidence"].as_array(){
+        for row in rows{
+            b.charge(1,c)?;
+            let Some(root)=row["root"].as_str()else{continue};
+            if let Some(graph)=crate::native_program::creator_semantics::audio(&row["native"],root,false,b,c)?{
+                if result.insert(root.to_owned(),graph["measuredIntervals"].clone()).is_some(){duplicate.insert(root.to_owned());}
+            }
+        }
+    }
+    result.retain(|root,_|!duplicate.contains(root));Ok(result)
+}
+fn compare_acoustic(claim:&Claim,source:&str,rows:&Value)->Option<Value>{
+    let metric=claim.metric.as_deref()?;
+    let rows=rows.as_array()?;
+    let a=rows.iter().find(|r|r["interval"]==claim.left)?;
+    let z=rows.iter().find(|r|r["interval"]==claim.right)?;
+    let av=a.get(metric)?;let zv=z.get(metric)?;
+    // Frame counts are not converted to rounded floating values before
+    // comparison; actual measured f64 acoustic statistics remain f64.
+    let order=if metric=="zeroCrossings"{av.as_u64()?.cmp(&zv.as_u64()?)}
+        else{av.as_f64()?.partial_cmp(&zv.as_f64()?)?};
+    let matched=match claim.predicate.as_str(){"greater-than"=>order.is_gt(),"less-than"=>order.is_lt(),"equal"=>order.is_eq(),_=>return None};
+    Some(json!({"source":source,"leftInterval":claim.left,"rightInterval":claim.right,"metric":metric,
+        "leftValue":av,"rightValue":zv,"leftEvidencePointer":a["evidencePointer"],
+        "rightEvidencePointer":z["evidencePointer"],"relationMatches":matched,"association":"exact-acoustic-interval-reference"}))
+}
+fn assess(candidate:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
     scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
     let sources:BTreeSet<_>=regions.iter().map(|r|r.source.as_str()).collect();
     let mut rows=Vec::new();
     for claim in claims{
         let mut observed=Vec::new();
-        for source in &sources{
+        if claim.metric.is_some(){
+            for(source,intervals)in acoustic{
+                if claim.source.as_deref().is_some_and(|pin|pin!=source){continue}
+                b.charge(intervals.as_array().map_or(0,Vec::len)as u64+1,c)?;
+                if let Some(actual)=compare_acoustic(&claim,source,intervals){b.reserve(1024)?;observed.push(actual)}
+            }
+        }else{for source in &sources{
             if claim.source.as_deref().is_some_and(|pin|pin!=*source){continue}
             b.charge((regions.len()as u64).saturating_mul(2)+1,c)?;
             let(Some((a,hard_a)),Some((z,hard_z)))=(locate(regions,source,&claim.left),locate(regions,source,&claim.right))else{continue};
@@ -122,14 +160,15 @@ fn assess(candidate:&Value,regions:&[Region],b:&mut Budget,c:&AtomicBool)->Resul
                     "association":if hard_a&&hard_z{"exact-region-reference"}else{"provisional-agreed-label"}}));
             }
         }
+        }
         let consistent=observed.iter().any(|r|r["relationMatches"]==true);
         let contradictory=observed.iter().any(|r|r["relationMatches"]==false);
         let state=if consistent&&contradictory{"conflicting-sources"}else if contradictory{"contradicted"}else if consistent{"supported"}else{"unresolved"};
         // An explicitly source-bound pair of exact region references is
         // independently checkable. A guessed entity association is only a
         // conditional inconsistency and cannot silently rewrite creative content.
-        let recoverable=claim.source.is_some()&&state=="contradicted"&&observed.iter().all(|r|r["association"]=="exact-region-reference");
-        rows.push(json!({"path":claim.path,"sourceRoot":claim.source,"left":claim.left,"predicate":claim.predicate,"right":claim.right,"state":state,
+        let recoverable=claim.source.is_some()&&state=="contradicted"&&observed.iter().all(|r|matches!(r["association"].as_str(),Some("exact-region-reference"|"exact-acoustic-interval-reference")));
+        rows.push(json!({"path":claim.path,"sourceRoot":claim.source,"left":claim.left,"predicate":claim.predicate,"right":claim.right,"metric":claim.metric,"state":state,
             "exactSourceContradiction":recoverable,"observations":observed,"canonicalTruth":false}));
     }
     Ok(json!({"claims":rows,"supported":rows.iter().filter(|r|r["state"]=="supported").count(),
@@ -140,10 +179,11 @@ fn assess(candidate:&Value,regions:&[Region],b:&mut Budget,c:&AtomicBool)->Resul
 }
 pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let locations=regions(context,b,c)?;
+    let audio=acoustic(context,b,c)?;
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
     // No original-region observations: keep legacy/ordinary unrelated
     // routes and avoid materializing a decoded Knowledge tree unnecessarily.
-    if locations.is_empty()||decoded["values"].as_array().is_none(){
+    if (locations.is_empty()&&audio.is_empty())||decoded["values"].as_array().is_none(){
         b.reserve(extent.checked_add(1024).ok_or("E_LIMIT: Creator grounding receipt")?)?;
         let mut out=decoded.clone();out["bounded_search"]["sourceGrounding"]=json!({"claims":[],"supported":0,"contradicted":0,"recoverableContradicted":0,"conflicting":0,"unresolved":0,"applicable":false});return Ok(out)
     }
@@ -153,7 +193,7 @@ pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)-
     let mut diagnoses=Vec::new();
     for(i,row)in values.iter().enumerate(){
         let Ok(candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
-        let report=assess(&candidate,&locations,b,c)?;
+        let report=assess(&candidate,&locations,&audio,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);
     }
@@ -171,15 +211,28 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
     let(Some(first),Some(second))=(a["claims"].as_array(),z["claims"].as_array())else{return Ok(original.clone())};
     if revised["complete"]!=true||revised["values"].as_array().is_none_or(|v|v.len()!=1){return Ok(original.clone())}
     let mut index=BTreeMap::new();
-    for r in second{b.charge(1,c)?;let key=(r["path"].as_str(),r["sourceRoot"].as_str(),r["left"].as_str(),r["right"].as_str());if index.insert(key,r).is_some(){return Ok(original.clone())}}
+    for r in second{b.charge(1,c)?;let key=(r["path"].as_str(),r["sourceRoot"].as_str(),r["left"].as_str(),r["right"].as_str(),r["metric"].as_str());if index.insert(key,r).is_some(){return Ok(original.clone())}}
+    // A lower aggregate is insufficient if a corrective decoder introduces
+    // a new contradiction/conflict at a different claim path.
+    let mut prior_states=BTreeMap::new();
+    for r in first{
+        b.charge(1,c)?;
+        let key=(r["path"].as_str(),r["sourceRoot"].as_str(),r["left"].as_str(),r["right"].as_str(),r["metric"].as_str());
+        if prior_states.insert(key,&r["state"]).is_some(){return Ok(original.clone())}
+    }
+    for (key,next)in &index{
+        b.charge(1,c)?;
+        if matches!(next["state"].as_str(),Some("contradicted"|"conflicting-sources"))&&
+            prior_states.get(key).is_none_or(|state|**state!=next["state"]){return Ok(original.clone())}
+    }
     let mut repaired=0;
     for prior in first{
         b.charge(1,c)?;
-        let key=(prior["path"].as_str(),prior["sourceRoot"].as_str(),prior["left"].as_str(),prior["right"].as_str());
+        let key=(prior["path"].as_str(),prior["sourceRoot"].as_str(),prior["left"].as_str(),prior["right"].as_str(),prior["metric"].as_str());
         let Some(next)=index.get(&key)else{return Ok(original.clone())};
         if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
-            next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|r["association"]=="exact-region-reference")){repaired+=1}
+            next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),Some("exact-region-reference"|"exact-acoustic-interval-reference")))){repaired+=1}
         if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);
@@ -244,4 +297,22 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         assert_eq!(got["bounded_search"]["sourceGrounding"]["applicable"],false);
         Ok(())
     }
+    #[test] fn exact_acoustic_claim_repair_preserves_the_measured_metric()->Result<()>{
+        let c=AtomicBool::new(false);
+        let source=json!({"task":{"evidence":[{"root":"audio-pin","native":{"observations":[{
+            "schema":"asterion.creator-acoustic-observation/1","frames":60,"sampleRate":1000,"channels":1,
+            "intervals":[{"frames":30,"rms":0.1,"peak":0.2,"meanAbsoluteDifference":0.01,"zeroCrossings":3},
+                         {"frames":30,"rms":0.7,"peak":0.8,"meanAbsoluteDifference":0.2,"zeroCrossings":5}]
+        }]}}]}});
+        let relation=|predicate:&str,metric:&str|json!({"sourceRoot":"audio-pin","predicate":predicate,"metric":metric,"roles":["a/0","a/1"]});
+        let wrong=ground(&decoded(relation("greater-than","rms"))?,&source,&mut budget(),&c)?;
+        let fixed=ground(&decoded(relation("less-than","rms"))?,&source,&mut budget(),&c)?;
+        assert_eq!(wrong["bounded_search"]["sourceGrounding"]["recoverableContradicted"],1);
+        assert_eq!(fixed["bounded_search"]["sourceGrounding"]["supported"],1);
+        assert_eq!(choose(&wrong,&fixed,&mut budget(),&c)?["values"][0]["composition"]["repairedClaims"],1);
+        let other_metric=ground(&decoded(relation("less-than","peak"))?,&source,&mut budget(),&c)?;
+        assert_eq!(choose(&wrong,&other_metric,&mut budget(),&c)?,wrong);
+        Ok(())
+    }
+
 }
