@@ -33,6 +33,10 @@ class NativeWrittenCompilerLowering(unittest.TestCase):
         self.assertEqual(evaluator["program"]["body"]["op"],"knowledge.evaluate-written")
         self.assertEqual(evaluator["program"]["body"]["policy"]["value"],actual["data"]["methodology"]["writtenPolicy"])
         self.assertEqual(evaluator["contract"],actual["exports"]["methodology.evaluate-written"]["contract"])
+        document=[row for row in actual["objects"] if row["type"]=="methodology:written-source"]
+        self.assertEqual(len(document),1)
+        self.assertEqual(document[0]["payload"]["sourceSha256"],{"authoredMethodSourceSha256":True})
+        self.assertIn({"nativeRef":document[0]["key"]},actual["content"]["methodology.rules"])
         self.assertEqual(self.invoke(program,{"proposal":actual,"objective":input["objective"]},contract)["proposal"],actual)
         explicit=deepcopy(proposal);explicit["data"]["methodology"]["writtenPolicy"]["source"]="Explicit authored content"
         result=self.invoke(program,{"proposal":explicit,"objective":input["objective"]},contract)["proposal"]

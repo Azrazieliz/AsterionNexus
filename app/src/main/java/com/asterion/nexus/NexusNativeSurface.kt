@@ -269,6 +269,14 @@ internal class NexusNativeSurface(
                 text="Ask";isAllCaps=false;contentDescription="Ask this exact Knowledge file"
                 setOnClickListener{activity.startActivity(NexusKnowledgeQuestionsActivity.intent(activity,pin))}
             })
+            if(pin.kind=="knowledge"&&pin.profile=="K01")statusRow.addView(Button(this).apply{
+                text="Facts";isAllCaps=false;contentDescription="Inspect this Character's signed identity facts"
+                setOnClickListener{activity.startActivity(NexusCharacterFactsActivity.intent(activity,pin))}
+            })
+            if(pin.kind=="knowledge"&&pin.profile=="K02")statusRow.addView(Button(this).apply{
+                text="Writing";isAllCaps=false;contentDescription="Retrieve this Methodology's original writing"
+                setOnClickListener{activity.startActivity(NexusWrittenMethodologyActivity.intent(activity,pin))}
+            })
         }
         root.addView(statusRow,LinearLayout.LayoutParams(-1,-2))
         root.addView(recognitionAction,LinearLayout.LayoutParams(-1,-2))

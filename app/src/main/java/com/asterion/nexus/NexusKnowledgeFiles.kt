@@ -448,10 +448,10 @@ internal object NexusKnowledgeFiles {
     }
     fun opening(c:Context,row:JSONObject):Intent{
         val pin=binding(row)
-        require(pin.profile!="K07"){"K07 is a machine-only reference"}
         val exact=metadata(c,pin)
         require(exact.opt("project")==row.opt("project")&&exact.opt("manifestChunk")==row.opt("manifestChunk"))
         extent(c,pin)
+        if(pin.profile=="K07")return NexusKnowledgeQuestionsActivity.intent(c,pin)
         return Intent(c,NexusNativeAsterionActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
             .putExtra("title",NexusInitialBaselines.profiles.getValue(pin.profile)+" Knowledge")
     }

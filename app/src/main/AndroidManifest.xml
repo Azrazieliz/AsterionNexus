@@ -64,6 +64,7 @@
             android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusCharacterFactsActivity"
             android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusWrittenMethodologyActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusKnowledgeQuestionsActivity"
             android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusKnowledgeCreationActivity"

@@ -64,8 +64,10 @@ internal object NexusCharacterFacts {
 class NexusCharacterFactsActivity:ComponentActivity(){
     companion object{
         internal fun intent(c:Context,row:JSONObject):Intent {
-            val pin=NexusKnowledgeFiles.binding(row)
-            require(pin.profile=="K01")
+            return intent(c,NexusKnowledgeFiles.binding(row))
+        }
+        internal fun intent(c:Context,pin:NexusPrivateReviewSource.Binding):Intent {
+            require(pin.kind=="knowledge"&&pin.profile=="K01")
             return Intent(c,NexusCharacterFactsActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
         }
     }

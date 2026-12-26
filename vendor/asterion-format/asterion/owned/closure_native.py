@@ -616,12 +616,30 @@ def written_methodology_lowering():
                 const({"Resolve selection":"methodology.select"}),const({})),get(taxonomy,"/actions",{})))),
             and_(kind_is(taxonomy,"object"),compare("gt",length(taxonomy),const(0)))),
     ]
+    # The direct Creator and host Knowledge writer must both expose the
+    # independently retained source fingerprint. The document is already in
+    # the signed semantic profile; this small card never duplicates its text.
+    document_key="creator-native-methodology-written-source"
+    document_ref=record(nativeRef=const(document_key))
+    document_objects=get(proposal,"/objects",[])
+    source_roster=get(proposal,"/content/methodology.rules",[])
+    existing_document=filter_(document_objects,"row",compare("eq",get(var("row"),"/type"),const("methodology:written-source")))
+    document_available=and_(compare("eq",get(inputs,"/objective/goals/writtenMethodology",False),const(True)),
+        kind_is(policy,"object"),compare("eq",length(existing_document),const(0)))
+    document_unique=compare("eq",length(filter_(document_objects,"row",compare("eq",get(var("row"),"/key"),const(document_key)))),const(0))
+    document_payload=record(title=const("Authored Methodology"),
+        text=const("The original writing is retained in this signed Methodology."),
+        sourceSha256=record(authoredMethodSourceSha256=const(True)),ruleCount=length(get(policy,"/rules",[])),
+        sourceSections=const([]))
+    add_document=merge(proposal,record(objects=concat(document_objects,array(record(
+        key=const(document_key),type=const("methodology:written-source"),payload=document_payload))),
+        content=merge(get(proposal,"/content",{}),record(**{"methodology.rules":concat(source_roster,array(document_ref))}))))
     return [("proposal",branch(source_needed,source_update,proposal)),
         ("proposal",branch(absent,require(evaluator_unique,update,"exact-native-written-evaluator-role-not-shadowed"),proposal)),
         ("proposal",branch(validator_absent,require(and_(checked,validator_unique),validate_update,
             "actual-native-invariants-and-validator-role"),proposal)),
         ("proposal",branch(control_absent,require(control_unique,control_update,"actual-authored-methodology-control-roster"),proposal)),
-        *views]
+        *views,("proposal",branch(document_available,require(document_unique,add_document,"actual-written-methodology-source-card-identity"),proposal))]
 
 
 def full_file_program(namespace, plan, operations):

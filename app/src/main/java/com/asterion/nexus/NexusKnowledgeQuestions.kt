@@ -49,6 +49,48 @@ internal object NexusKnowledgeQuestions {
             try{s.throwIfCanceled();use(reader)}finally{s.setOnCancelListener(null)}
         }
     }
+    /** Select only the source itself and its signed root card, not the
+     * surrounding generated rules, and verify exact original UTF-8 bytes. */
+    internal fun writtenMethodology(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):String?{
+        require(pin.kind=="knowledge"&&pin.profile=="K02")
+        return open(c,pin,s){native->
+            val row=NexusKnowledgeFiles.metadata(c,pin)
+            val manifest=JSONObject(native.request(query(pin,"manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            checked(pin,manifest);require(manifest.getBoolean("complete")&&manifest.getString("manifestChunk")==row.getString("manifestChunk"))
+            val root=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            fun value(id:String,path:String):Any?{
+                s.throwIfCanceled()
+                val response=JSONObject(native.request(query(pin,"get").put("kind","objects").put("id",id)
+                    .put("pointer",path).put("limit",1).toString()))
+                checked(pin,response);require(response.getBoolean("complete"))
+                val records=response.getJSONArray("records");require(records.length()==1)
+                val entry=records.getJSONObject(0);require(entry.getString("id")==id)
+                return if(entry.optBoolean("present"))entry.opt("value")?.takeUnless{it==JSONObject.NULL}else null
+            }
+            val source=value(root,"/payload/data/methodology/writtenPolicy/source") as? String?:return@open null
+            val rules=value(root,"/payload/content/methodology.rules") as? JSONArray
+                ?:error("The written source has no signed Methodology rules roster.")
+            val hashes=mutableListOf<String>()
+            for(i in rules.length()-1 downTo 0){
+                val id=rules.getString(i)
+                if(value(id,"/type")=="methodology:written-source"){
+                    val hash=value(id,"/payload/sourceSha256") as? String?:error("The original writing has no source fingerprint.")
+                    require(p.sha.matches(hash));hashes+=hash
+                }
+            }
+            // Older direct Creator editions carry the same authorized
+            // original digest in their signed Methodology data instead.
+            val authoredHash=value(root,"/payload/data/methodology/source") as? String
+            verifyWrittenSource(source,hashes,authoredHash)
+        }
+    }
+    internal fun verifyWrittenSource(source:String,cardHashes:List<String>,legacyHash:String?):String{
+        val hashes=if(cardHashes.isEmpty()&&legacyHash!=null&&p.sha.matches(legacyHash))listOf(legacyHash)else cardHashes
+        require(hashes.size==1&&p.sha.matches(hashes.single())&&p.digest(source)==hashes.single()){
+            "The retained writing does not match its signed original source."
+        }
+        return source
+    }
     fun ask(c:Context,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{
         require(pin.profile in profiles&&pin.kind in setOf("knowledge","first"))
         require(text.isNotBlank())

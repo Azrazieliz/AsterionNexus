@@ -114,6 +114,10 @@ public final class PackageView extends View implements AutoCloseable {
     private int appliedScale=-1;
     private final Nodes nodes=new Nodes();
     private int tick, fromX, fromY;
+    private int touchPointerId=-1;
+    private long touchFrame=-1;
+    private float touchStartX,touchStartY;
+    private void cancelTouch(){touchPointerId=-1;touchFrame=-1;}
     private String audioSignature="";
     private InputPicker inputPicker;
     private OutputPicker outputPicker;
@@ -153,7 +157,15 @@ public final class PackageView extends View implements AutoCloseable {
         if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())throw new IllegalStateException("Frame observation belongs to the view thread");
         frameObserver=observer;reportedFrame=0;invalidate();
     }
-    private final Runnable advance = () -> render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
+    private final Runnable advance = new Runnable(){
+        @Override public void run(){
+            // Keep the frame under a finger stable while the user is
+            // scrubbing, orbiting or choosing. Audio's own clock continues.
+            if(closed)return;
+            if(touchPointerId>=0){postDelayed(this,50);return;}
+            render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
+        }
+    };
     public PackageView(Context context, NativePackage file) {
         super(context);
         this.file = file;
@@ -2014,7 +2026,7 @@ public final class PackageView extends View implements AutoCloseable {
         }));
         dialog.show();
     }
-    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) { render(null); }
+    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) { cancelTouch();render(null); }
     @Override protected void onDraw(Canvas canvas) {
         if (bitmap != null) canvas.drawBitmap(bitmap,null,new Rect(0,0,getWidth(),getHeight()),paint);
         int focus=focused>=0?focused:keyboardFocus;
@@ -2026,14 +2038,34 @@ public final class PackageView extends View implements AutoCloseable {
         }
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if(pending)return true;
-        if (event.getActionMasked()==MotionEvent.ACTION_DOWN && bitmap!=null) {
-            fromX=(int)(event.getX()*bitmap.getWidth()/getWidth());fromY=(int)(event.getY()*bitmap.getHeight()/getHeight());
+        final int action=event.getActionMasked();
+        if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN){
+            cancelTouch();return true;
         }
-        if (event.getActionMasked()==MotionEvent.ACTION_UP && bitmap!=null) {
-            performClick();
-            int x=(int)(event.getX()*bitmap.getWidth()/getWidth()), y=(int)(event.getY()*bitmap.getHeight()/getHeight());
-            render("{\"method\":\"pointer\",\"x\":"+x+",\"y\":"+y+",\"fromX\":"+fromX+",\"fromY\":"+fromY+"}");
+        if(pending||bitmap==null||getWidth()<=0||getHeight()<=0){
+            cancelTouch();return true;
+        }
+        if(action==MotionEvent.ACTION_DOWN){
+            touchPointerId=event.getPointerId(0);touchFrame=frameGeneration;
+            touchStartX=event.getX();touchStartY=event.getY();
+            fromX=(int)(touchStartX*bitmap.getWidth()/getWidth());
+            fromY=(int)(touchStartY*bitmap.getHeight()/getHeight());
+        }else if(action==MotionEvent.ACTION_UP){
+            final boolean same=touchPointerId==event.getPointerId(0)&&touchFrame==frameGeneration;
+            cancelTouch();
+            if(!same)return true;
+            float dx=event.getX()-touchStartX,dy=event.getY()-touchStartY;
+            int slop=android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            // The platform's physical touch tolerance avoids interpreting
+            // a slightly jittery tap on a small native control as a drag.
+            boolean tap=dx*dx+dy*dy<=slop*slop;
+            int x=tap?fromX:(int)(event.getX()*bitmap.getWidth()/getWidth());
+            int y=tap?fromY:(int)(event.getY()*bitmap.getHeight()/getHeight());
+            if(tap)performClick();
+            try{
+                render(new JSONObject().put("method","pointer").put("frame",accessibilityTree.getLong("frame"))
+                    .put("x",x).put("y",y).put("fromX",fromX).put("fromY",fromY).toString());
+            }catch(Exception e){Toast.makeText(getContext(),"Control unavailable",Toast.LENGTH_SHORT).show();}
         }
         return true;
     }
@@ -2047,11 +2079,11 @@ public final class PackageView extends View implements AutoCloseable {
             Math.round((r.optInt(0)+r.optInt(2))*sx),Math.round((r.optInt(1)+r.optInt(3))*sy));
     }
     private boolean actionable(int i){JSONObject n=entries().optJSONObject(i);return n!=null&&n.optBoolean("actionable");}
-    private void activateNode(int i){
-        if(!actionable(i)||pending)return;
+    private boolean activateNode(int i){
+        if(!actionable(i)||pending||closed)return false;
         try{render(new JSONObject().put("method","accessibilityAction")
-            .put("frame",accessibilityTree.getLong("frame")).put("index",i).toString());}
-        catch(Exception e){Toast.makeText(getContext(),"Control unavailable",Toast.LENGTH_SHORT).show();}
+            .put("frame",accessibilityTree.getLong("frame")).put("index",i).toString());return true;}
+        catch(Exception e){Toast.makeText(getContext(),"Control unavailable",Toast.LENGTH_SHORT).show();return false;}
     }
     private void notifyNode(int i,int eventType){
         if(i<0||i>=nodeCount())return;
@@ -2098,7 +2130,7 @@ public final class PackageView extends View implements AutoCloseable {
             if(action==AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS&&focused==i){
                 focused=-1;invalidate();notifyNode(i,AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);return true;
             }
-            if(action==AccessibilityNodeInfo.ACTION_CLICK&&actionable(i)){activateNode(i);return true;}
+            if(action==AccessibilityNodeInfo.ACTION_CLICK&&actionable(i))return activateNode(i);
             return false;
         }
     }
@@ -2123,7 +2155,7 @@ public final class PackageView extends View implements AutoCloseable {
                 if(actionable(keyboardFocus)){invalidate();notifyNode(keyboardFocus,AccessibilityEvent.TYPE_VIEW_FOCUSED);return true;}
             }
         }
-        if((key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_DPAD_CENTER)&&keyboardFocus>=0){activateNode(keyboardFocus);return true;}
+        if((key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_DPAD_CENTER)&&keyboardFocus>=0)return activateNode(keyboardFocus);
         return super.onKeyDown(key,e);
     }
     @Override public boolean performClick() { super.performClick(); return true; }
@@ -2135,7 +2167,7 @@ public final class PackageView extends View implements AutoCloseable {
         closed=true;
         Runnable closeUi=()->{
             try{
-                bitmap=null;frameObserver=null;
+                cancelTouch();bitmap=null;frameObserver=null;
                 for(AlertDialog child:new java.util.ArrayList<>(childDialogs))child.dismiss();
                 ForeignMemory.collect();if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close();
                 if(acquisitionPane!=null)acquisitionPane.close();if(acquisitionBatch!=null)acquisitionBatch.close();

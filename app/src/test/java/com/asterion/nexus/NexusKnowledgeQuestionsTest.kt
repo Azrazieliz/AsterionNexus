@@ -107,4 +107,16 @@ class NexusKnowledgeQuestionsTest {
             {"target":{"canonicalNamespace":"SE","canonicalId":"invalid"}}]}""")
         assertEquals(listOf("SE1000","SE1001"),NexusKnowledgeQuestions.seriesIds(row))
     }
+    @Test fun writtenMethodologyUsesExactOriginalBytesAndNotCanonicalEquivalence(){
+        val text="A\u0301da 雪\r\n"
+        val hash=NexusCorpusProtocol.digest(text)
+        assertEquals(text,NexusKnowledgeQuestions.verifyWrittenSource(text,listOf(hash),null))
+        assertEquals(text,NexusKnowledgeQuestions.verifyWrittenSource(text,emptyList(),hash))
+        listOf(listOf(hash,hash),listOf("a".repeat(64)),emptyList()).forEach{hashes->
+            try{NexusKnowledgeQuestions.verifyWrittenSource(text,hashes,null);fail("Ambiguous or missing source fingerprint")}
+            catch(_:IllegalArgumentException){}
+        }
+        try{NexusKnowledgeQuestions.verifyWrittenSource("Áda 雪\r\n",listOf(hash),null);fail("Canonical equivalent is not byte-exact")}
+        catch(_:IllegalArgumentException){}
+    }
 }

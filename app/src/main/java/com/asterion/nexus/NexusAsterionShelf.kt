@@ -214,11 +214,10 @@ internal class NexusAsterionShelf(
         val items=page.items.map{item->
             val ref=item.ref
             val details={host.startActivity(NexusExecutableResultsActivity.focus(host,ref))}
-            val human=ref.profile!="K07"
             Row(ref.title,NexusInitialBaselines.profiles.getValue(ref.profile),
                 "Revision ${ref.revision.take(12)} · ${Formatter.formatFileSize(app,ref.bytes)}",
-                details.takeIf{human}){
-                if(human)openKnowledge(ref) else details()
+                details){
+                openKnowledge(ref)
             }
         }
         return Rows(items,page.incomplete,page.previous,page.next)
