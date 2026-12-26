@@ -41,6 +41,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_nexus_signed_task.rs"]mod nexus_signed_task;
 #[path="native_animation_sequence.rs"]mod animation_sequence;
 #[path="native_sound_sequence.rs"]mod sound_sequence;
+#[path="text_specialist_plan.rs"]pub(crate) mod text_specialists;
 #[path="native_sound_riff.rs"]mod sound_riff;
 #[path="native_voice_phrase.rs"]mod voice_phrase;
 #[path="native_learning_origin.rs"]mod learning_origin;
@@ -1657,6 +1658,7 @@ impl NativeSession {
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
+            "nativeTextSpecialistPlan"=>self.text_specialist_plan(&q,&mut b),
             "nativeIdentificationEvidence" if q.get("timeline").is_some()=>self.identification_frame(&q,&mut b,cancel.clone()),
             "nativeIdentificationEvidence"=>self.identification_evidence(&q,&mut b,cancel.clone()),
             "nativeSoundSequence" if q.get("riffWordAligned").is_some()=>{

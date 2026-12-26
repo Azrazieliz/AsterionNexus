@@ -3,6 +3,7 @@
 use super::{json, exact, Budget, Result, Value};
 use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
+use super::paired_visual_growth as paired;
 
 pub(super) const STAGE:&str="recognition.masked-visual";
 pub(super) const TRANSFER:&str="asterion.e08-masked-visual-transfer/1";
@@ -37,7 +38,7 @@ fn raw_template(tier:&str)->Result<Value>{
 }
 fn full_template(tier:&str)->Result<Option<Value>>{
     Ok(Some(serde_json::from_str(match tier{
-        "historic"=>return Ok(None),
+        "historic"=>include_str!("initial_recognition_historic.json"),
         "wide"=>include_str!("initial_recognition_wide.json"),
         "deep"=>include_str!("initial_recognition_deep.json"),
         "massive"=>include_str!("initial_recognition_massive.json"),
@@ -49,24 +50,26 @@ fn full_template(tier:&str)->Result<Option<Value>>{
 /// same independently authored pair. The historical template keeps its old
 /// transfer path, and later explicit architecture experiments use their own
 /// existing native exact predecessor verifier.
-fn admit_full_transfer(q:&Value)->Result<()>{
+fn admit_full_transfer(q:&Value,b:&mut Budget<'_>)->Result<()>{
     let t=tier(source(q))?;
+    if t=="historic"&&source(q).get(paired::FIELD).is_none(){return Ok(())}
     let Some(template)=full_template(t)? else{return Ok(())};
+    let template=paired::rebuilt_template(&template,source(q),b)?;
     let arch=&q["proposal"]["architecture"];let exact=&template["architecture"];
     if ["programs","parameters","boundaries","limits"].iter().any(|k|arch[*k]!=exact[*k])||
-       ["ownedArchitecture","recognitionProfile","recognitionSupervision","acquisitionComponents","parameterNames","recognitionCapacityTier"].iter().any(|k|source(q)[*k]!=exact["source"][*k])||
+       ["ownedArchitecture","recognitionProfile","recognitionSupervision","acquisitionComponents","parameterNames","recognitionCapacityTier",paired::FIELD].iter().any(|k|source(q)[*k]!=exact["source"][*k])||
        q["proposal"]["acquisition"]["stages"]!=template["stages"]{
         return Err("E_MODEL: exact paired E08 full serving and semantic teaching topology".into())
     }
     Ok(())
 }
-pub(super) fn admit_fresh_full(q:&Value)->Result<()>{
-    if tier(source(q))?!="historic"&&source(q).get("nativeEvolution").is_none(){admit_full_transfer(q)?;}
+pub(super) fn admit_fresh_full(q:&Value,b:&mut Budget<'_>)->Result<()>{
+    if (tier(source(q))?!="historic"||source(q).get(paired::FIELD).is_some())&&source(q).get("nativeEvolution").is_none(){admit_full_transfer(q,b)?;}
     Ok(())
 }
-pub(super) fn admit(q:&Value)->Result<()>{
+pub(super) fn admit(q:&Value,b:&mut Budget<'_>)->Result<()>{
     let arch=&q["proposal"]["architecture"];
-    let template=raw_template(tier(source(q))?)?;
+    let template=paired::rebuilt_template(&raw_template(tier(source(q))?)?,source(q),b)?;
     let exact_arch=&template["architecture"];
     if !selected(q)||q["schema"]!="asterion.initial-native-acquisition/2"||
       ["programs","parameters","boundaries","limits"].iter().any(|k|arch[*k]!=exact_arch[*k])||
@@ -139,15 +142,15 @@ pub(super) fn target(q:&Value)->bool{
       source(q)["recognitionProfile"]["id"]=="visual-regions-64-v2"&&source(q)["recognitionSupervision"]=="observed-2d-regions/1"&&
       source(q).get("visualInitialization").is_some()
 }
-fn shared(n:&str)->bool{n.starts_with("parameter/stages.")||n.starts_with("parameter/projections.")}
+fn shared(n:&str)->bool{n.starts_with("parameter/stages.")||n.starts_with("parameter/projections.")||n.starts_with(paired::PREFIX)}
 pub(super) fn transfer(old:&Value,new:&Value,pin:&Value,proof:&Value,
-    before:&Value,after:&Value)->Result<(Value,BTreeSet<String>,BTreeSet<String>)>{
-    admit(old)?;
-    if !target(new)||source(new)["visualInitialization"]!=*pin||tier(source(new))?!=tier(source(old))?||source(new)["ownedArchitecture"]!=source(old)["ownedArchitecture"]||
+    before:&Value,after:&Value,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>,BTreeSet<String>)>{
+    admit(old,b)?;
+    if !target(new)||source(new)["visualInitialization"]!=*pin||tier(source(new))?!=tier(source(old))?||source(new)["ownedArchitecture"]!=source(old)["ownedArchitecture"]||source(new).get(paired::FIELD)!=source(old).get(paired::FIELD)||
        proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true{
         return Err("E_INCOMPATIBLE: E08 actual completed visual encoder initialization".into())
     }
-    admit_full_transfer(new)?;
+    admit_full_transfer(new,b)?;
     let a=before.as_object().ok_or("E_MODEL: E08 raw bank")?;
     let z=after.as_object().ok_or("E_MODEL: E08 region bank")?;
     let transferred:BTreeSet<_>=z.keys().filter(|n|shared(n)).cloned().collect();
@@ -160,7 +163,10 @@ pub(super) fn transfer(old:&Value,new:&Value,pin:&Value,proof:&Value,
     Ok((json!({"schema":TRANSFER,"source":pin,"transferred":transferred,"fresh":fresh,"newLearnedParameters":fresh.len(),"qualityEvaluated":false}),fresh,discarded))
 }
 pub(super) fn check_transfer(record:&Value,q:&Value)->Result<BTreeSet<String>>{
-    admit_full_transfer(q)?;
+    // The full signed proposal is independently admitted against its exact
+    // authored pair in admit_fresh_full and during the original transfer.
+    tier(source(q))?;
+    paired::validate_record_roster(&q["proposal"]["architecture"])?;
     exact(record,&["schema","source","transferred","fresh","newLearnedParameters","qualityEvaluated"])?;
     let bank=q["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: E08 bank")?;
     let inherited:BTreeSet<_>=bank.keys().filter(|n|shared(n)).cloned().collect();
@@ -187,10 +193,10 @@ mod tests{
             let elements=a.values().map(|r|r["shape"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).product::<u64>()).sum::<u64>();
             assert_eq!(elements,expected);
             let mut q=json!({"profile":"E08","proposal":{"architecture":full["architecture"],"acquisition":{"stages":full["stages"]}}});
-            admit_full_transfer(&q)?;
+            admit_full_transfer(&q,&mut b)?;
             super::super::bootstrap_lower::validate_spatial_expansion(&q["proposal"]["architecture"],&mut b)?;
             q["proposal"]["architecture"]["programs"]["perception"]["outputs"]["class_logits"]=json!("bad");
-            assert!(admit_full_transfer(&q).is_err());
+            assert!(admit_full_transfer(&q,&mut b).is_err());
         }
         Ok(())
     }
@@ -265,7 +271,7 @@ mod tests{
             "gradient_clip":1.0,"maximum_sample_bytes":1048576,"device":"cpu","stages":template["stages"]});
         let q=json!({"schema":"asterion.initial-native-acquisition/2","profile":"E08","authority":{"originals":[sha]},
             "proposal":{"architecture":arch,"acquisition":plan},"samples":samples});
-        admit(&q)?;
+        admit(&q,&mut b)?;
         let limits=&arch["limits"];
         let enrollment=json!({"derivatives":["E08"],"architectureLimits":limits,"policy":{"maximumStepsPerCall":64,
             "optimizer":{"kind":"adamw","beta1":0.9,"beta2":0.999,"epsilon":1e-8}}});

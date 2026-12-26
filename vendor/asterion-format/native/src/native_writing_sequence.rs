@@ -367,6 +367,11 @@ impl NativeSession{
                     inputs["visualKnowledge"]=json!(associations);
                 }
             }
+            let specialist_route=&q["textSpecialistRoute"];
+            if !specialist_route.is_null(){
+                self.validate_text_specialist_route("E07",specialist_route,b)?;
+                inputs["controls"]=json!({"textSpecialistRoute":specialist_route});
+            }
             let mut request=json!({"operation":"produce/document","seed":vec![0u8;32]});
             request["inputs"]=inputs;
             let observed=self.invoke_metered(&request,b,cancel.clone())?;
@@ -375,6 +380,7 @@ impl NativeSession{
             }
             self.check_output_retention(&observed["dependencies"],"local",&cancel)?;
             let result=&observed["result"];
+            if !specialist_route.is_null(){crate::native_session::text_specialists::writing_receipt(specialist_route,&result["textSpecialistRouting"])?;}
             let first=result["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: no finished Writing literal")?;
             let literal=text(&first["value"],"text")?;
             b.charge(literal.len()as u64*16,0)?;
@@ -383,6 +389,7 @@ impl NativeSession{
                 "namespace":self.source.namespace(),"operationDigest":digest,"capturedSha256":input_digest,
                 "carryBytes":[carry[0],carry[1]],"literalSha256":format!("{:x}",Sha256::digest(literal.as_bytes())),
                 "text":literal,"complete":result["complete"]==true,"qualityAccepted":false,"canonicalWrite":false});
+            if !specialist_route.is_null(){answer["textSpecialistRouting"]=result["textSpecialistRouting"].clone();}
             if q["retainNarrativeSemantic"]==true{
                 if let Some(observation)=compact_narrative_observation(literal,&first["semanticReadback"],b)?{answer["narrativeObservation"]=observation;}
                 if let Some(report)=result["semanticProduction"].get("manuscriptNarrative"){answer["narrativeConditioning"]=report.clone();}

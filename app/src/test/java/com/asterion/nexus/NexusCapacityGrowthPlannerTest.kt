@@ -25,4 +25,16 @@ class NexusCapacityGrowthPlannerTest {
         assertNull(NexusCapacityGrowthPlanner.next(1_000_000,600_000_000,384,1024,12,
             NexusCapacityGrowthPlanner.Grant(10_000,128_000,10_000)))
     }
+    @Test fun contextualRankIsActuallyIncludedAndScheduled(){
+        val grant=NexusCapacityGrowthPlanner.Grant(4_000_000_000L,512L shl 20,800_000_000_000L)
+        val p=checkNotNull(NexusCapacityGrowthPlanner.nextContextual(121_930_149L,1_500_000_000L,384,512,12,grant))
+        assertTrue(p.attentionHeads>0&&p.attentionRank>0&&p.depth>=2)
+        assertEquals(0,p.attentionRank%p.attentionHeads)
+        val ordinary=NexusCapacityGrowthPlanner.deepParameters(384,p.width.toLong(),p.depth.toLong())
+        assertEquals(ordinary+4L*p.width*p.attentionRank*(p.depth-1),p.newParameters)
+        assertTrue(p.reserveForRetainedAndCandidate<=grant.additionalStorageBytes)
+        assertTrue(p.activationWorkspaceEstimate<=grant.activeWorkspaceBytes)
+        assertTrue(p.operationEstimate<=grant.sliceWork)
+    }
+
 }

@@ -227,7 +227,7 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
             super::lineage_roots(evidence)?;fields.push("priorEvidence");
         }
         if let Some(growth)=base.get("capacityMigration"){
-            if growth["schema"]!=super::architecture_growth::RECORD&&growth["schema"]!=super::refinement::VOICE_TRANSFER&&growth["schema"]!=super::refinement::WRITING_TRANSFER&&growth["schema"]!=super::visual_pretraining::TRANSFER&&growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
+            if growth["schema"]!=super::architecture_growth::RECORD&&growth["schema"]!=super::refinement::VOICE_TRANSFER&&growth["schema"]!=super::refinement::WRITING_TRANSFER&&growth["schema"]!=super::visual_pretraining::TRANSFER&&growth["schema"]!=super::paired_visual_growth::RECORD&&growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
             match growth["schema"].as_str(){
                 Some(super::architecture_growth::RECORD)=>{
                     fresh=super::architecture_growth::check_record(growth,request)?;
@@ -249,6 +249,9 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                     if growth["source"]["requestSha256"]!=base["requestSha256"]||growth["source"]["checkpointSha256"]!=base["checkpointSha256"]{
                         return Err("E_INTEGRITY: visual initialization parent receipt changed".into())
                     }
+                },
+                Some(super::paired_visual_growth::RECORD)=>{
+                    fresh=super::paired_visual_growth::check_record(growth,request)?;
                 },
                 Some(super::refinement::ACOUSTIC_CODEC_WINDOW)=>{
                     super::refinement::check_acoustic_codec_window_record(growth,request)?;

@@ -859,7 +859,7 @@ impl NativeSession{
         if card["type"]!="owned:production-interface"||card["payload"]["interpretationOperations"]["text"]!=operation{return Ok(None);}
         Ok(Some(card["payload"].clone()))
     }
-    fn creator_acquired_text(&self,profile:&Value,native:&Value,root:&str,bytes:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Option<Value>>{
+    fn creator_acquired_text(&self,profile:&Value,native:&Value,root:&str,bytes:u64,route:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Option<Value>>{
         let operation="interpret/text";
         let Some(card)=self.creator_acquired_text_card(profile,b)?else{return Ok(None)};
         let capacity=usize::try_from(card["contextCapacity"].as_u64().ok_or("E_MODEL: acquired native text context capacity")?)?
@@ -879,7 +879,8 @@ impl NativeSession{
         // records a partial frontier; authority/integrity errors still fail.
         let mut execute=|window:acquired_text::Window<'_>,kind:&str,cross:Option<usize>,b:&mut Budget<'_>|->Result<Option<bool>>{
             b.check()?;if b.work>=work_end||held>=memory_end{return Ok(None)}
-            let inputs=json!({"text":window.text,"value_schema":schema});
+            let mut inputs=json!({"text":window.text,"value_schema":schema});
+            if !route.is_null(){inputs["textSpecialistRoute"]=route.clone();}
             let query=json!({"operation":operation,"revision":self.source.revision(),"maximumWork":work_end-b.work,"inputs":inputs});
             let mut row=json!({"operation":operation,"scope":{"startByte":window.start,"endByte":window.end,"windowKind":kind,
                 "leftBoundaryCandidate":window.left,"rightBoundaryCandidate":window.right,"crossesByteBoundary":cross},
@@ -897,7 +898,9 @@ impl NativeSession{
             };
             self.check_output_retention(&output["dependencies"],"export",cancel)?;
             if output["namespace"]!=self.source.namespace()||output["revision"]!=self.source.revision(){return Err("E_INTEGRITY: acquired text observer source revision changed".into())}
-            let actual=&output["result"];let alternatives=acquired_text::alternatives(actual,window.text,b)?;
+            let actual=&output["result"];crate::native_session::text_specialists::creator_receipt(route,actual)?;
+            if !route.is_null(){row["textSpecialistExecution"]=actual["textSpecialistExecution"].clone();}
+            let alternatives=acquired_text::alternatives(actual,window.text,b)?;
             let success=actual["complete"]==true&&alternatives.as_array().is_some_and(|a|!a.is_empty());
             row["outputSha256"]=json!(operative::digest_metered("native-creator-text-interpretation-output/1",actual,&mut|n|b.charge(n,0))?);
             row["complete"]=actual["complete"].clone();row["decodePolicy"]=actual["decode_policy"].clone();row["searchState"]=actual["bounded_search"]["reason"].clone();row["alternatives"]=alternatives;
@@ -1020,7 +1023,7 @@ impl NativeSession{
                         "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"mode":"verified-original-byte-projection","modality":"text"},
                         "epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false});
                     if request["derivative"]=="K02"{if let Some(authored)=creator_written_document(&projected,&info,b)?{native["authoredWriting"]=authored;}}
-                    if let Some(learned)=self.creator_acquired_text(profile,&native,operative::field(&info,"sha256")?,info["size"].as_u64().unwrap(),b,cancel)?{native["learnedInterpretation"]=learned;}
+                    if let Some(learned)=self.creator_acquired_text(profile,&native,operative::field(&info,"sha256")?,info["size"].as_u64().unwrap(),&request["textSpecialistRoute"],b,cancel)?{native["learnedInterpretation"]=learned;}
                     json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"source":handle,
                         "groups":groups,"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],"native":native,
                         "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
@@ -1074,7 +1077,7 @@ impl NativeSession{
                     if modality=="text"{
                         if request["derivative"]=="K02"{if let Some(authored)=creator_written_document(actual,&info,b)?{row["native"]["authoredWriting"]=authored;}}
                         let digest=operative::field(&info,"sha256")?;let bytes=info["size"].as_u64().ok_or("E_INTEGRITY: exact native source extent")?;
-                        if let Some(learned)=self.creator_acquired_text(profile,&row["native"],digest,bytes,b,cancel)?{row["native"]["learnedInterpretation"]=learned;}
+                        if let Some(learned)=self.creator_acquired_text(profile,&row["native"],digest,bytes,&request["textSpecialistRoute"],b,cancel)?{row["native"]["learnedInterpretation"]=learned;}
                     }
                     row
                 }
@@ -1186,7 +1189,19 @@ impl NativeSession{
                 return Err("E_INCOMPLETE: E09 does not own this derivative's actual full-file constructor".into());
             }
             if state["sourceEvidence"].is_null(){
-                let(observed,media)=self.creator_evidence(configuration,&request,&profile,b,cancel)?;
+                if state.get("textSpecialistRoute").is_none(){
+                    state["textSpecialistRoute"]=if self.source.reader.manifest().manifest.dependencies.is_empty()&&self.creator_acquired_text_card(&profile,b)?.is_some(){
+                        self.text_specialist_plan(&json!({"expected":self.source.revision()}),b)?["route"].clone()
+                    }else{Value::Null};
+                    // Journal the exact nonlegacy route before any learned
+                    // interpretation. Restart cannot select a new subset.
+                    if !state["textSpecialistRoute"].is_null(){return Ok(()); }
+                }
+                let mut routed=request.clone();if !state["textSpecialistRoute"].is_null(){
+                    self.validate_text_specialist_route("E09",&state["textSpecialistRoute"],b)?;
+                    routed["textSpecialistRoute"]=state["textSpecialistRoute"].clone();
+                }
+                let(observed,media)=self.creator_evidence(configuration,&routed,&profile,b,cancel)?;
                 if state["plan"]["originalPreservation"]["selector"].is_null(){
                     if let Some(original)=observed.as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
                         super::verify::check_original_exercise_inputs(&state["plan"],&original["native"],b)?;
@@ -1206,9 +1221,12 @@ impl NativeSession{
                 "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({})),
                 "retainedVocalKnowledge":state["retainedVocalKnowledge"]});
             if !induction_checkpoints.is_null(){inputs["inductionCheckpoints"]=induction_checkpoints;}
+            if !state["textSpecialistRoute"].is_null(){self.validate_text_specialist_route("E09",&state["textSpecialistRoute"],b)?;inputs["textSpecialistRoute"]=state["textSpecialistRoute"].clone();}
             let retained=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual full-file constructor input retention")?;
             let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":super::direct_experience::authored_seed(&request["seed"])?}),b,cancel.clone())?;
             self.check_output_retention(&output["dependencies"],"export",cancel)?;
+            crate::native_session::text_specialists::creator_receipt(&state["textSpecialistRoute"],&output["result"])?;
+            if !state["textSpecialistRoute"].is_null(){state["textSpecialistExecution"]=output["result"]["textSpecialistExecution"].clone();}
             if output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["state"]!="unaccepted-native-closure"||output["result"]["canonicalWrite"]!=false{
                 return Err("E_INTEGRITY: actual E09 full-file generation changed its native producer or publication state".into());
             }

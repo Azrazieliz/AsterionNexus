@@ -18,14 +18,14 @@ import java.io.RandomAccessFile
 internal class NexusDirectCreatorPerception private constructor(
     private val context:Context, private val pin:NexusPrivateReviewSource.Binding,
     private val signal:CancellationSignal, private val native:NativePackage,
-    private val card:NexusCreatorPerceptionCore.Card, work:Long
+    private val card:NexusCreatorPerceptionCore.Card, work:Long,private val specialistRoute:JSONObject?
 ){
     private val p=NexusCorpusProtocol
     private val effort=NexusCreatorPerceptionCore.Effort(work)
     private fun report(sha:String,modality:String)=JSONObject().put("schema","nexus.creator-acquired-observation/1")
         .put("sourceSha256",sha).put("producerRevision",pin.revision).put("modality",modality)
         .put("independentlyAccepted",false).put("claimsCanonicalTruth",false)
-        .put("windows",JSONArray())
+        .put("windows",JSONArray()).apply{specialistRoute?.let{put("textSpecialistSelection",it.getJSONArray("selected"))}}
     private fun invoke(report:JSONObject,scope:JSONObject,text:String,media:JSONObject?=null):Boolean{
         val operation=card.operations[report.getString("modality")]?:return false
         if(!effort.next())return false
@@ -33,6 +33,7 @@ internal class NexusDirectCreatorPerception private constructor(
         NexusPhoneBudget.ready(context,signal)
         val inputs=JSONObject().put("text",text).put("value_schema",card.schema())
         media?.let{inputs.put("media",it)}
+        specialistRoute?.let{inputs.put("textSpecialistRoute",it)}
         val row=JSONObject().put("operation",operation).put("scope",scope).put("inputSha256",p.digest(inputs))
         report.getJSONArray("windows").put(row)
         try{
@@ -40,6 +41,8 @@ internal class NexusDirectCreatorPerception private constructor(
                 .put("revision",pin.revision).put("inputs",inputs).toString()))
             require(response.getString("namespace")==pin.namespace&&response.getString("revision")==pin.revision)
             val actual=response.getJSONObject("result")
+            NexusTextSpecialistRouting.creatorReceipt(specialistRoute,actual)
+            row.put("textSpecialistExecution",actual.optJSONObject("textSpecialistExecution"))
             val receipt=response.getJSONObject("receipt")
             effort.record(Math.addExact(receipt.getLong("fuel"),receipt.getLong("hostWork")))
             row.put("outputSha256",p.digest(actual)).put("complete",actual.getBoolean("complete"))
@@ -47,7 +50,8 @@ internal class NexusDirectCreatorPerception private constructor(
                 .put("alternatives",NexusCreatorPerceptionCore.alternatives(actual,if(media==null)text else null))
             return actual.getBoolean("complete")&&row.getJSONArray("alternatives").length()>0
         }catch(e:OperationCanceledException){throw e}
-        catch(e:Exception){signal.throwIfCanceled();effort.record(0);row.put("complete",false).put("technicalState","acquired-observation-unavailable");return false}
+        catch(e:Exception){signal.throwIfCanceled();if(e.message?.contains("E_INTEGRITY: Creator acquired specialist execution receipt")==true)throw e
+            effort.record(0);row.put("complete",false).put("technicalState","acquired-observation-unavailable");return false}
     }
     fun text(sha:String,text:String):JSONObject{
         val result=report(sha,"text")
@@ -243,7 +247,7 @@ internal class NexusDirectCreatorPerception private constructor(
         return result
     }
     companion object{
-        fun open(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,native:NativePackage):NexusDirectCreatorPerception?{
+        fun open(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,native:NativePackage,specialistRoute:JSONObject?=null):NexusDirectCreatorPerception?{
             try{
                 val kept=NexusIntegratedExecutables.retained(c,pin);require(!kept.candidate)
                 fun q(op:String)=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
@@ -262,7 +266,7 @@ internal class NexusDirectCreatorPerception private constructor(
                 val cards=root.getJSONObject("content").getJSONArray("executable.production")
                 for(i in 0 until cards.length()){
                     val card=NexusCreatorPerceptionCore.Card.parse(record(cards.getString(i),"owned:production-interface"),exports)?:continue
-                    if(card.operations.isNotEmpty())return NexusDirectCreatorPerception(c,pin,signal,native,card,kept.admission.resources.getLong("work"))
+                    if(card.operations.isNotEmpty())return NexusDirectCreatorPerception(c,pin,signal,native,card,kept.admission.resources.getLong("work"),specialistRoute)
                 }
             }catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled()}
             return null

@@ -14,11 +14,13 @@ internal object NexusCapacityGrowthPlanner {
     data class Branch(
         val current:Long,val target:Long,val width:Int,val depth:Int,val newParameters:Long,
         val branchStorageWithMoments:Long,val reserveForRetainedAndCandidate:Long,
-        val activationWorkspaceEstimate:Long,val operationEstimate:Long,val branchesToTarget:Long
+        val activationWorkspaceEstimate:Long,val operationEstimate:Long,val branchesToTarget:Long,
+        val attentionHeads:Int=0,val attentionRank:Int=0
     ){
         fun receipt()=JSONObject().put("schema","nexus.progressive-specialist-capacity/1")
             .put("currentDeclaredParameters",current).put("engineeringTarget",target)
             .put("nextActualNewParameters",newParameters).put("newWidth",width).put("newDepth",depth)
+            .put("attentionHeads",attentionHeads).put("attentionRank",attentionRank)
             .put("newMasterAndMomentBytes",branchStorageWithMoments).put("trialStorageEstimate",reserveForRetainedAndCandidate)
             .put("activeActivationWorkspaceEstimate",activationWorkspaceEstimate).put("trainingOperationEstimate",operationEstimate)
             .put("similarlySizedIndependentBranchesToTargetEstimate",branchesToTarget)
@@ -44,6 +46,50 @@ internal object NexusCapacityGrowthPlanner {
         require(channels>0&&width>0&&depth>0)
         return Math.addExact(Math.addExact(channels,Math.multiplyExact(Math.multiplyExact(2L,channels),width)),
             Math.multiplyExact(depth-1,Math.addExact(Math.multiplyExact(width,width),width)))
+    }
+    /** Factorized attention uses independently learned Q/K/V and output
+     * projections. Rank is a resource-sensitive default, not a capacity limit;
+     * native plans can specify any positive legal rank. */
+    fun attentionRank(width:Long,heads:Int):Long{
+        require(width>0&&heads>0&&width%heads==0L)
+        return maxOf(heads.toLong(),(width/4/heads)*heads)
+    }
+    private fun autoHeads(width:Int):Int{
+        var a=width;var b=maxOf(1,width/128)
+        while(b>0){val r=a%b;a=b;b=r}
+        return a
+    }
+    fun nextContextual(current:Long,target:Long,channels:Long,positions:Long,baseDepth:Long,grant:Grant):Branch?{
+        val basic=next(current,target,channels,positions,baseDepth,grant)?:return null
+        // Search a feasible width/depth without watering down an existing
+        // model. If the grant cannot afford even one contextual layer, retain
+        // the independently trainable pointwise specialist alternative.
+        var width=basic.width
+        while(width>0){
+            val w=width.toLong();val heads=autoHeads(width);val rank=attentionRank(w,heads)
+            val actual=runCatching{
+                val base=deepParameters(channels,w,1)
+                val layer=Math.addExact(Math.addExact(Math.multiplyExact(w,w),w),Math.multiplyExact(Math.multiplyExact(4L,w),rank))
+                val workPer=Math.multiplyExact(positions,8L)
+                val attentionWork=Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,positions),rank),8L)
+                val layerWork=Math.addExact(Math.multiplyExact(layer,workPer),attentionWork)
+                val params=minOf(target-current,grant.additionalStorageBytes/40)
+                val depth=minOf(basic.depth.toLong(),1+(params-base)/layer,
+                    1+(grant.sliceWork-Math.multiplyExact(base,workPer))/layerWork)
+                val activation=Math.multiplyExact(Math.multiplyExact(positions,Math.addExact(w,rank)),32L)
+                if(base>params||depth<2||activation>grant.activeWorkspaceBytes)null else{
+                    val added=Math.addExact(base,Math.multiplyExact(depth-1,layer))
+                    val work=Math.addExact(Math.multiplyExact(base,workPer),Math.multiplyExact(depth-1,layerWork))
+                    val left=target-current
+                    Branch(current,target,width,depth.toInt(),added,Math.multiplyExact(added,20L),
+                        Math.multiplyExact(added,40L),activation,work,left/added+if(left%added==0L)0 else 1,
+                        heads,rank.toInt())
+                }
+            }.getOrNull()
+            if(actual!=null)return actual
+            width/=2
+        }
+        return basic
     }
     // Native admission will measure actual kernels; the estimates merely
     // choose a feasible initial proposal, not substitute for performance.

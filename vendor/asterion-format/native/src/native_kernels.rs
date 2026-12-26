@@ -484,6 +484,13 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("sequence.decode"|"sequence.encode")){
+        if let Some(route)=q["inputs"]["controls"].get("textSpecialistRoute"){
+            if q["kernel"]!="sequence.decode"||q["inputs"]["controls"].get("activeSpecialists").is_some(){return Err("E_TYPE: coherent acquired Writing route controls".into());}
+            let (selected,mut receipt)=crate::native_session::text_specialists::writing_program(program,route,&mut numeric,cancelled)?;
+            let mut value=crate::owned_decode::decode(&selected,&q["inputs"],&parameters,&mut numeric,cancelled)?;
+            crate::native_session::text_specialists::mark_writing_execution(&mut receipt,&value);
+            value["textSpecialistRouting"]=receipt;return Ok(value);
+        }
         let graph_key=if q["kernel"]=="sequence.decode"{"forward"}else{"encoder"};
         let mut routed=None;let mut report=None;
         if let Some(active)=q["inputs"]["controls"].get("activeSpecialists"){

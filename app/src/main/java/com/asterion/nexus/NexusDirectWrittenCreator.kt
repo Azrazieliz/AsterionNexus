@@ -243,6 +243,7 @@ internal object NexusDirectWrittenCreator {
                 fun validate(result:String):JsonObject{
                     val output=Json.parseToJsonElement(result).jsonObject.getValue("result").jsonObject
                     val out=JSONObject(output.toString())
+                    NexusTextSpecialistRouting.creatorReceipt(journal.retainedTextSpecialistRoute(),out)
                     require(out.getString("state")=="unaccepted-native-closure"&&out.getString("sourceRevision")==pin.revision&&
                         !out.getBoolean("canonicalWrite")&&out.getString("derivative")==profile)
                     return output.getValue("nativeCandidate").jsonObject.also{
@@ -251,7 +252,9 @@ internal object NexusDirectWrittenCreator {
                     }
                 }
                 val result=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){reader->
-                    NexusDirectCreatorPerception.open(c,pin,signal,reader)?.let{perception->
+                    val specialistRoute=journal.textSpecialistRoute(pin){NexusTextSpecialistRouting.plan(reader,pin)}
+                    specialistRoute?.let{inputs.put("textSpecialistRoute",it)}
+                    NexusDirectCreatorPerception.open(c,pin,signal,reader,specialistRoute)?.let{perception->
                         native.put("learnedInterpretation",perception.text(source.sha,source.text))
                     }
                     val raw=reader.request(JSONObject().put("method","nativeInvoke").put("operation","construct/file/$profile/main")

@@ -43,12 +43,13 @@ internal object NexusWritingCreative {
         }}
     }
     data class Outline(val literal:String,val operation:String,val captured:String,val digest:String,val complete:Boolean,
-                       val earlier:List<NexusWritingMemory.Excerpt> = emptyList()){
+                       val earlier:List<NexusWritingMemory.Excerpt> = emptyList(),val textSpecialistReceipt:String?=null){
         init{require(literal.isNotBlank()&&NexusCorpusProtocol.digest(literal)==digest&&listOf(operation,captured,digest).all{NexusCorpusProtocol.sha.matches(it)}&&
             earlier.map{it.section}==earlier.map{it.section}.distinct().sorted())}
         fun wire()=JSONObject().put("literal",literal).put("operationDigest",operation).put("capturedSha256",captured).put("literalSha256",digest).put("complete",complete).apply{
             if(earlier.isNotEmpty())put("earlierContinuity",JSONArray(earlier.map{pin->JSONObject().put("section",pin.section).put("sourceSha256",pin.sourceSha256)
                 .put("startByte",pin.startByte).put("bytes",pin.bytes).put("excerptSha256",pin.excerptSha256)}))
+            textSpecialistReceipt?.let{put("textSpecialistRouting",JSONObject(it))}
         }
         fun verifyEarlier(previous:List<Outline>){
             earlier.forEach{pin->
@@ -61,7 +62,7 @@ internal object NexusWritingCreative {
                 val pin=rows.getJSONObject(i);NexusWritingMemory.Excerpt(pin.getInt("section"),pin.getString("sourceSha256"),
                     pin.getInt("startByte"),pin.getInt("bytes"),pin.getString("excerptSha256"))
             }
-            fun read(row:JSONObject)=Outline(row.getString("literal"),row.getString("operationDigest"),row.getString("capturedSha256"),row.getString("literalSha256"),row.getBoolean("complete"),excerpts(row.optJSONArray("earlierContinuity")))
+            fun read(row:JSONObject)=Outline(row.getString("literal"),row.getString("operationDigest"),row.getString("capturedSha256"),row.getString("literalSha256"),row.getBoolean("complete"),excerpts(row.optJSONArray("earlierContinuity")),row.optJSONObject("textSpecialistRouting")?.let(NexusCorpusProtocol::canonical))
         }
     }
     fun genres(raw:String)=raw.split(',','\n').map(String::trim).filter(String::isNotEmpty).distinctBy{it.lowercase(java.util.Locale.ROOT)}

@@ -6,6 +6,7 @@ use super::finish::{contract, symbolically_bind};
 use super::*;
 #[path = "bootstrap_creator_graphs.rs"]
 mod graphs;
+#[path="bootstrap_creator_routing.rs"]mod routing;
 
 // Acquisition study, learned head, demonstrated competency, additional heads.
 const ROLES: [(&str, &str, &str, &[&str]); 8] = [
@@ -226,6 +227,7 @@ fn production(
     let profile = &arch["source"]["creatorProfile"];
     let n = dimension(&profile["context_capacity"])?;
     let mut observations = json!({});
+    let routed_heads=routing::declarations(em,ids,b)?;
     for modality in ["image", "audio", "video", "geometry", "text"] {
         let name = format!("interpret/{modality}");
         let decoder = format!("{modality}-source-interpretation");
@@ -245,6 +247,7 @@ fn production(
         }
         let mut program = templates["observations"][modality].take();
         symbolically_bind(&mut program, ids)?;
+        routing::bind(&mut program,&routed_heads,None,b)?;
         em.mechanism(
             &name,
             program,
@@ -269,6 +272,7 @@ fn production(
     let types = &templates["knowledge"];
     let mut controller = templates["construction"].clone();
     symbolically_bind(&mut controller, ids)?;
+    routing::bind(&mut controller,&routed_heads,None,b)?;
     let name = "produce/knowledge-proposal";
     let mid = em.mechanism(
         name,
@@ -285,14 +289,18 @@ fn production(
     for k in ["context", "native-construction"] {
         closure.push(json!({"table":"mechanisms","id":nonempty(ids,k)?}));
     }
-    let production=em.object("production","owned:production-interface",json!({
+    let mut production_card=json!({
         "title":"File Creator","actions":{"produce":{"operation":name,"mode":"creative"}},
         "actionLabels":{"produce":"Construct Knowledge"},"inputSlots":[],
         "parameterControls":[{"id":"derivative","label":"Knowledge type","type":"choice","choices":types},
             {"id":"instruction","label":"Construction brief","type":"text"}],
         "nativeStateRetained":true,"contextCapacity":n,"tokenCapacity":profile["token_capacity"],
         "observationWindows":profile["observation_profiles"],"interpretationOperations":observations,
-        "mechanism":mid,"independentAdmissionRequired":true}),b)?;
+        "mechanism":mid,"independentAdmissionRequired":true});
+    if routed_heads.as_object().is_some_and(|v|!v.is_empty()){
+        production_card["textSpecialistPolicy"]=json!(crate::native_session::text_specialists::POLICY);
+    }
+    let production=em.object("production","owned:production-interface",production_card,b)?;
     em.object("catalog","owned:request-catalog",json!({
         "namespace":namespace,"records":{"objects":[{"id":production,"label":"File Creator"}],
             "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
@@ -343,6 +351,7 @@ fn creator_grounding_context(base:Value,observation:Value)->Value{
 }
 fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&Value, trained:usize, b: &mut Budget<'_>) -> Result<()> {
     use std::io::Read;
+    let routed_heads=routing::declarations(em,ids,b)?;
     let compilers: [(&str, &[u8]);6] = [
         ("K01",include_bytes!("creator_provider_k01.json.gz")),
         ("K02",include_bytes!("creator_provider_k02.json.gz")),
@@ -436,6 +445,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                     "then":{"op":"creator.choose-grounded","original":variable("grounded"),"revised":corrected},
                     "else":variable("grounded")}});
         }
+        routing::bind(&mut decoder,&routed_heads,None,b)?;
         let decoder_id=em.mechanism(&name,decoder,"native.program",
             contract("e09",&name,&["captured_context"],&["complete","values","decode_policy","bounded_search"]),true,b)?;
         let roots=em.exports[&name]["closureRoots"].as_array_mut().ok_or("E_MODEL: Creator decoder roots")?;
@@ -473,6 +483,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                     "then":source_correction,"else":variable("captured_context")}}));
         }
         symbolically_bind(&mut program,&json!({"owner":ids["owner"],"direct-construction-decoder":decoder_id}))?;
+        routing::bind(&mut program,&routed_heads,Some(&decoder_id),b)?;
         let boundary=contract("e09",&name,&["evidence","objective","seed"],&["nativeCandidate"]);
         let mid=em.mechanism(&name,program,"native.program",boundary,true,b)?;
         em.records["mechanisms"][&mid]["payload"]["mode"]=json!("creative");

@@ -146,7 +146,7 @@ internal object NexusWritingSequence {
             }
         }
     }
-    private data class Prior(val rows:List<JSONObject>,val spans:Map<Pair<String,Long>,Span>)
+    private data class Prior(val rows:List<JSONObject>,val spans:Map<Pair<String,Long>,Span>,val textSpecialistRoute:JSONObject?)
 
     private data class RetainedParent(val file:File,val saved:NexusIntegratedResults.Saved,val native:JSONObject,val index:JSONObject)
 
@@ -195,7 +195,7 @@ internal object NexusWritingSequence {
             val part=E04Writing.Passage.read(index.getJSONObject(i))
             spans[part.sha to part.bytes]=Span(file,part.offset,part.bytes)
         }
-        return Prior(effectiveSections(native),spans)
+        return Prior(effectiveSections(native),spans,native.optJSONObject("textSpecialistRoute"))
     }
 
     internal fun verifyProtected(before:NexusControlAssets.Selected,after:NexusCreativeMedia.Asset,
@@ -333,6 +333,9 @@ internal object NexusWritingSequence {
             }
         }
         route?.mark(receipt)
+        val specialistJournal=if(signed!=null||route!=null)null else (plan.creative?.let{NexusTextSpecialistRouting.creative(c,pin,project,it)}
+            ?:AtomicFile(File(base,"$id.text-route")))
+        specialistJournal?.let{NexusTextSpecialistRouting.retained(it,pin)}?.let{receipt.put("textSpecialistRoute",it)}
         plan.parent?.let{receipt.put("parentResult",it.sha)}
         current()
         // Reopened child results still require checking the exact retained
@@ -348,6 +351,7 @@ internal object NexusWritingSequence {
             return@exclusive savedMessage(visible)
         }
         val previous=signedParent?:plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
+        val olderPlan=planFile(base,id).baseFile.exists()
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
@@ -431,6 +435,11 @@ internal object NexusWritingSequence {
         }
         NexusVisualKnowledge.read(c,pin,signal){native->
             signed?.readback?.invoke(native)
+            val specialistRoute=specialistJournal?.let{journal->NexusTextSpecialistRouting.freeze(journal,pin,olderPlan&&previous==null){
+                if(previous!=null)previous.textSpecialistRoute else NexusTextSpecialistRouting.plan(native,pin)
+            }}
+            if(previous!=null&&specialistJournal!=null)require(p.canonical(specialistRoute)==p.canonical(previous.textSpecialistRoute)){"The retained manuscript uses a different acquired specialist route."}
+            specialistRoute?.let{NexusTextSpecialistRouting.check(it,pin);receipt.put("textSpecialistRoute",it)}
             fun render(mode:String,index:Int,direction:String?,opening:String?,previousText:String?,draft:String?,change:String?=null,
                        earlier:JSONArray?=null,semantic:JSONArray?=null):JSONObject{
                 NexusPhoneBudget.ready(c,signal)
@@ -451,6 +460,7 @@ internal object NexusWritingSequence {
                             if(signed==null&&plan.creative!=null&&plan.earlier.isEmpty())put("retrievalContinuity",true)
                         }
                     }
+                specialistRoute?.let{request.put("textSpecialistRoute",it)}
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
                 var key=grantKey()
@@ -472,6 +482,7 @@ internal object NexusWritingSequence {
                         existing.get("qualityAccepted")==false&&existing.get("canonicalWrite")==false)
                     if(mode=="revise-context")require(existing.getInt("revisedContextBytes")>0)
                     checkEarlier(existing,earlier,request.optBoolean("retrievalContinuity"))
+                    NexusTextSpecialistRouting.writingReceipt(specialistRoute,existing)
                     val span=existing.getString("literalSha256") to p.integer(existing,"bytes",1L,max)
                     if(previous?.spans?.containsKey(span)==true){
                         literal(existing) // immutable retained parent, never repaired
@@ -490,6 +501,7 @@ internal object NexusWritingSequence {
                     "The native Writing result did not use the revised context"
                 }
                 checkEarlier(observed,earlier,request.optBoolean("retrievalContinuity"))
+                NexusTextSpecialistRouting.writingReceipt(specialistRoute,observed)
                 val text=observed.remove("text") as String
                 val bytes=p.utf8(text);val digest=observed.getString("literalSha256")
                 require(p.digest(text)==digest&&text.isNotBlank())

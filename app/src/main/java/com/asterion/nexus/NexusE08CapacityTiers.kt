@@ -17,7 +17,7 @@ internal object NexusE08CapacityTiers {
     fun bindWork(request:org.json.JSONObject,frozen:Boolean=false){
         val authority=request.getJSONObject("authority")
         val tier=get(request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optString("recognitionCapacityTier","historic"))
-        if(tier.id!="historic"&&!frozen&&!authority.has("maximumSliceWork"))
+        if((tier.id!="historic"||request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("pairedVisualGrowth"))&&!frozen&&!authority.has("maximumSliceWork"))
             authority.put("maximumSliceWork",workCeiling(authority.getLong("maximumStorageBytes")))
     }
 }

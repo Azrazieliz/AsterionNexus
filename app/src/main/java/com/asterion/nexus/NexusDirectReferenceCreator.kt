@@ -321,6 +321,7 @@ internal object NexusDirectReferenceCreator {
                 fun validate(raw:String):JsonObject{
                     val output=Json.parseToJsonElement(raw).jsonObject.getValue("result").jsonObject
                     val actual=JSONObject(output.toString())
+                    NexusTextSpecialistRouting.creatorReceipt(journal.retainedTextSpecialistRoute(),actual)
                     require(actual.getString("state")=="unaccepted-native-closure"&&actual.getString("derivative")==profile&&
                         actual.getString("sourceRevision")==pin.revision&&!actual.getBoolean("canonicalWrite"))
                     return output.getValue("nativeCandidate").jsonObject.also{
@@ -328,7 +329,9 @@ internal object NexusDirectReferenceCreator {
                     }
                 }
                 val raw=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){reader->
-                    NexusDirectCreatorPerception.open(c,pin,signal,reader)?.let{perception->
+                    val specialistRoute=journal.textSpecialistRoute(pin){NexusTextSpecialistRouting.plan(reader,pin)}
+                    specialistRoute?.let{inputs.put("textSpecialistRoute",it)}
+                    NexusDirectCreatorPerception.open(c,pin,signal,reader,specialistRoute)?.let{perception->
                         // Reference observations take priority over the brief in a reference construction.
                         for((i,ref) in uniqueRefs.withIndex()){
                             signal.throwIfCanceled()

@@ -85,10 +85,9 @@ def main():
         encoded=canonical(raw)+b'\n'
         if args.write:native.write_bytes(encoded)
         assert native.read_bytes()==encoded,'Files raw E08 template differs'
-        if tier!='historic':
-            native_full=ROOT/'vendor/asterion-format/native/src'/f'initial_recognition_{tier}.json'
-            if args.write:native_full.write_bytes(canonical(full)+b'\n')
-            assert native_full.read_bytes()==canonical(full)+b'\n'
+        native_full=ROOT/'vendor/asterion-format/native/src'/f'initial_recognition_{tier}.json'
+        if args.write:native_full.write_bytes(canonical(full)+b'\n')
+        assert native_full.read_bytes()==canonical(full)+b'\n'
         # Distinguish shared physical parameters, auxiliary head and serving
         # bank; both raw and full must fit the independently measured lease.
         def count(v):return sum(math.prod(r['shape']) for r in v['architecture']['parameters'].values())
@@ -124,7 +123,7 @@ internal object NexusE08CapacityTiers {
     fun bindWork(request:org.json.JSONObject,frozen:Boolean=false){
         val authority=request.getJSONObject("authority")
         val tier=get(request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optString("recognitionCapacityTier","historic"))
-        if(tier.id!="historic"&&!frozen&&!authority.has("maximumSliceWork"))
+        if((tier.id!="historic"||request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("pairedVisualGrowth"))&&!frozen&&!authority.has("maximumSliceWork"))
             authority.put("maximumSliceWork",workCeiling(authority.getLong("maximumStorageBytes")))
     }
 }

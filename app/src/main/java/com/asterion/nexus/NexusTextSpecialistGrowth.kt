@@ -86,10 +86,12 @@ internal object NexusTextSpecialistGrowth {
         // A serving mirror may have a longer token extent than the teacher.
         // Size against the largest actual graph, not the short training row.
         val positions=actual.maxOf{it.positions}
-        val capacity=NexusCapacityGrowthPlanner.next(current,NexusCapacityGrowthPlanner.nextTarget(current),primary.channels,
-            positions,baseDepth,grant)?:return null
+        val target=NexusCapacityGrowthPlanner.nextTarget(current)
+        val capacity=(if(primary.rank==3)NexusCapacityGrowthPlanner.nextContextual(current,target,primary.channels,positions,baseDepth,grant)
+            else NexusCapacityGrowthPlanner.next(current,target,primary.channels,positions,baseDepth,grant))?:return null
         val component=JSONObject().put("id","specialist-"+identity.take(80)).put("graph",primary.graph).put("edge",primary.edge)
-            .put("width",capacity.width).put("depth",capacity.depth).put("attentionHeads",0).put("causal",true).put("deepResidual",true).put("optionalSpecialist",true)
+            .put("width",capacity.width).put("depth",capacity.depth).put("attentionHeads",capacity.attentionHeads).put("causal",true).put("deepResidual",true).put("optionalSpecialist",true)
+        if(capacity.attentionRank>0)component.put("attentionRank",capacity.attentionRank)
         val mirrors=actual.drop(1)
         if(mirrors.isNotEmpty())component.put("mirrors",JSONArray(mirrors.map{JSONObject().put("graph",it.graph).put("edge",it.edge)}))
         val plan=JSONObject().put("schema","asterion.native-component-expansion-plan/1").put("components",JSONArray().put(component))

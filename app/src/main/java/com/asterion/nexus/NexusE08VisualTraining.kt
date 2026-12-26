@@ -15,6 +15,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.ailm.android.runtime.StandaloneRuntime
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -156,7 +157,12 @@ internal object NexusE08VisualTraining {
     // Only the native authenticated parent-address fields belong on wire.
     private fun wire(row:JSONObject)=JSONObject().put("job",row.getString("job"))
         .put("requestSha256",row.getString("requestSha256")).put("checkpointSha256",row.getString("checkpointSha256"))
-    fun head(c:Context):JSONObject?=Store(c).use{store->store.get(scope(c).key,"head")?.let(::JSONObject)?.let(::wire)}
+    data class VisualParent(val pin:JSONObject,val tier:String,val growth:JSONArray?)
+    fun parentSelection(c:Context):VisualParent?=Store(c).use{store->
+        val key=scope(c).key;val row=store.get(key,"head")?.let(::JSONObject)?:return@use null
+        VisualParent(wire(row),store.get(key,"capacityTier")?:"historic",row.optJSONObject(NexusE08PairedGrowth.FIELD)?.getJSONArray("components")?.let{JSONArray(it.toString())})
+    }
+    fun head(c:Context):JSONObject?=parentSelection(c)?.pin
     fun enrolledTier(c:Context):String?=Store(c).use{store->
         val key=scope(c).key
         store.get(key,"capacityTier")?:if(store.get(key,"head")!=null||store.get(key,"active")!=null)"historic" else null
@@ -221,8 +227,14 @@ internal object NexusE08VisualTraining {
         val parentRow=store.get(key,"head")?.let(::JSONObject)
         val parent=parentRow?.let(::wire)
         val tier=capacityTier(c,store,key)
+        val inheritedRoster=parentRow?.optJSONObject(NexusE08PairedGrowth.FIELD)?.getJSONArray("components")
+        val paired=if(old!=null)old.optJSONArray("pairedRoster") else inheritedRoster?:if(parent!=null&&tier.id=="historic"){
+            val template=c.assets.open("asterion/"+tier.raw).use{JSONObject(it.readBytes().toString(Charsets.UTF_8))}
+            NexusE08PairedGrowth.choose(template.getJSONObject("architecture"),NexusResidentBudget.unclaimed(c),NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir))
+        }else null
         val identity=JSONObject().put("schema","nexus.e08-visual-library-batch/1").put("scope",key).put("originalSha256",sha)
             .put("bytes",bytes).put("parent",parent?:JSONObject.NULL).put("template",tier.rawSha)
+        if(paired!=null)identity.put("pairedRoster",paired)
         val legacyBinding=p.digest(identity)
         val legacy=mode==1&&old!=null&&old.optString("job")==NexusWritingLibrarySamples.job(legacyBinding)
         var source=file
@@ -255,13 +267,17 @@ internal object NexusE08VisualTraining {
         if(mode<3&&file==null&&old?.optString("job")!=id)return null
         val active=JSONObject().put("job",id).put("maximum",maximum).put("binding",binding)
             .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).put("apertures",mode)
+        if(paired!=null)active.put("pairedRoster",paired)
         position?.let{active.put("first",it.next).put("total",it.total).put("width",it.width).put("height",it.height)}
         store.set(key,"active",active.toString())
         var verifiedPixels=emptySet<String>()
         fun enrollment(q:JSONObject){
             NexusLibraryLearningExecution.checkEnrollment(q,id,"E08",binding,maximum,listOf(sha))
             NexusCreatorTraining.visualTopology(q)
-            require(q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optString("recognitionCapacityTier","historic")==tier.id)
+            val architecture=q.getJSONObject("proposal").getJSONObject("architecture")
+            require(architecture.getJSONObject("source").optString("recognitionCapacityTier","historic")==tier.id)
+            val actual=NexusE08PairedGrowth.roster(architecture)
+            require(if(paired==null)actual==null else actual!=null&&actual.length()==paired.length()&&(0 until actual.length()).all{p.same(actual.getJSONObject(it),paired.getJSONObject(it))})
             if(mode>=3){
                 val windows=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONArray("visualWindows")
                 val grouped=(0 until windows.length()).map(windows::getJSONObject).groupBy{it.getString("pixelSha256")}
@@ -305,7 +321,8 @@ internal object NexusE08VisualTraining {
                             return@draft retain(checkNotNull(parentRow),pixels)
                     }
                     val graph=c.assets.open("asterion/"+tier.raw).use{it.readBytes()}
-                    NexusE08VisualSamples.request(graph,id,binding,sha,crops,maximum,parent,tier)
+                    if(paired!=null)NexusNativeHost.initialize(c)
+                    NexusE08VisualSamples.request(graph,id,binding,sha,crops,maximum,parent,tier,paired)
                 }else null
                 NexusLessonCustody.enroll(c,signal){
                     boundary();NexusNativeHost.initialize(c)

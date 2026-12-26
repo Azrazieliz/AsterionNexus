@@ -132,6 +132,11 @@ pub(crate) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             if mode!=true||replace||adapter||gated||factor{return Err("E_INCOMPATIBLE: deep specialist is an independent neutral additive component".into());}
             deep=true;true
         }else{false};
+        let attention_rank=if spec.get("attentionRank").is_some(){
+            fields.push("attentionRank");
+            if !deep_residual{return Err("E_INCOMPATIBLE: independently learned attention requires a lifted specialist".into());}
+            Some(positive(spec,"attentionRank")?)
+        }else{None};
         if spec.get("mirrors").is_some(){fields.push("mirrors");}
         if spec.get("spatialKernel").is_some(){fields.push("spatialKernel");}exact(spec,&fields)?;
         let id=name(spec,"id")?;
@@ -256,7 +261,7 @@ pub(crate) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         let mut new_nodes=Vec::new();let mut declarations=serde_json::Map::new();
         if deep_residual{
             if is_spatial{return Err("E_INCOMPATIBLE: deep lifted specialist currently uses exact sequence features".into());}
-            let branch=deep_specialist::build(&id,&last,&dimensions,width,depth,heads,causal,&residual_attributes,b)?;
+            let branch=deep_specialist::build(&id,&last,&dimensions,width,depth,heads,causal,attention_rank,&residual_attributes,b)?;
             for (key,descriptor) in &branch.parameters{
                 if target_index==0{
                     if proposal["architecture"]["parameters"].get(key).is_some()||result["architecture"]["parameters"].get(key).is_some()||!added.insert(key.clone()){

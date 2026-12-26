@@ -38,6 +38,8 @@ mod laboratory_eval;
 mod recognition_supervision;
 #[path = "initial_visual_pretraining.rs"]
 mod visual_pretraining;
+#[path = "initial_e08_paired_growth.rs"]
+mod paired_visual_growth;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
 pub(crate) use storage::{visual_fields,visual_field_pages,typed_geometry};
@@ -82,6 +84,7 @@ const RECEIPT: &str = "asterion.initial-native-progress/1";
 /// Pure source construction. The host signs the resulting proposal through
 /// the same acquisition authority; this confers no qualification or activation.
 pub(crate) fn construct_architecture(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if plan["schema"]==paired_visual_growth::PLAN{return paired_visual_growth::construct(proposal,plan,b);}
     architecture_growth::construct(proposal,plan,b)
 }
 
@@ -357,8 +360,8 @@ fn check_fields(row: &Value, maximum: u64, b: &mut Budget<'_>) -> Result<()> {
 // The application may narrow this policy in its signed proposal, never widen
 // it. This entry is a bounded component curriculum, not a bulk model import.
 fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
-    recognition_supervision::admit_batch(request)?;
-    if visual_pretraining::selected(request){visual_pretraining::admit(request)?;}
+    recognition_supervision::admit_batch(request,b)?;
+    if visual_pretraining::selected(request){visual_pretraining::admit(request,b)?;}
     if refinement::raw_writing_component(request){refinement::admit_writing_component(request)?;}
     refinement::admit_studio_voice_component(request)?;
     let limits = architecture_growth::limits(request,b);

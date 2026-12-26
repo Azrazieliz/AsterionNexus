@@ -20,6 +20,16 @@ internal class NexusDirectCreationJournal private constructor(
     val seed:String=state.getString("seed").also{require(p.sha.matches(it))}
     private val resultFile=AtomicFile(File(dir,"native-result.json"))
 
+    fun textSpecialistRoute(pin:NexusPrivateReviewSource.Binding,supply:()->JSONObject?):JSONObject?{
+        if(!state.has("textSpecialistRoute")){
+            // Old completed results retain their exact prior execution.
+            val route=if(state.has("resultSha256"))null else supply()
+            state.put("textSpecialistRoute",route?:JSONObject.NULL);NexusPhoneReview.save(control,state)
+        }
+        return state.optJSONObject("textSpecialistRoute")?.also{NexusTextSpecialistRouting.check(it,pin)}
+    }
+    fun retainedTextSpecialistRoute():JSONObject?=state.optJSONObject("textSpecialistRoute")
+
     fun completed(c:Context,producer:NexusPrivateReviewSource.Binding,profile:String,project:String,
                   signal:CancellationSignal):JSONObject?{
         val digest=state.optString("resultSha256").takeIf(p.sha::matches)?:return null

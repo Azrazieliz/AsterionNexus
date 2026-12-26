@@ -44,6 +44,8 @@ internal object NexusWritingCreativePlanning {
         fun free()=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
         val profiles=NexusWritingMemory.Cache(::free)
         NexusVisualKnowledge.read(c,pin,signal){native->
+            val route=NexusTextSpecialistRouting.freeze(NexusTextSpecialistRouting.creative(c,pin,project,request),pin,retained!=null){NexusTextSpecialistRouting.plan(native,pin)}
+            if(route!=null)outline.forEach{NexusTextSpecialistRouting.writingReceipt(route,it.wire())}
             while(outline.size<request.sections){
                 current();NexusPhoneBudget.ready(c,signal)
                 val number=outline.size+1
@@ -73,11 +75,13 @@ internal object NexusWritingCreativePlanning {
                         }
                     }
                 }
+                route?.let{input.put("textSpecialistRoute",it)}
                 val result=JSONObject(native.request(input.toString()))
                 require(result.getString("schema")=="asterion.writing-section/1"&&result.getString("revision")==pin.revision&&result.getString("namespace")==pin.namespace&&
                     !result.getBoolean("canonicalWrite")&&!result.getBoolean("qualityAccepted"))
+                NexusTextSpecialistRouting.writingReceipt(route,result)
                 val entry=NexusWritingCreative.Outline(result.getString("text"),result.getString("operationDigest"),result.getString("capturedSha256"),result.getString("literalSha256"),result.getBoolean("complete"),
-                    NexusWritingCreative.Outline.excerpts(result.optJSONArray("earlierContinuity")))
+                    NexusWritingCreative.Outline.excerpts(result.optJSONArray("earlierContinuity")),result.optJSONObject("textSpecialistRouting")?.let(p::canonical))
                 require(entry.earlier.isEmpty()||entry.earlier.map{it.section}==requested){"Native outline recalled different earlier passages."}
                 entry.verifyEarlier(outline)
                 current();outline.add(entry)

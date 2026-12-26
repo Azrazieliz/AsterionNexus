@@ -110,7 +110,12 @@ internal object NexusArchitectureEvolution {
             require(edge.matrix==null&&!gated&&!replace&&!matchResponse&&depth==1&&heads==0)
             component.put("adapter",true)
         }
-        if(optionalSpecialist){require(!replace&&edge.matrix==null);component.put("optionalSpecialist",true)}
+        if(optionalSpecialist){
+            require(!replace&&edge.matrix==null);component.put("optionalSpecialist",true)
+            if(heads>0&&depth>1&&!edge.spatial&&!gated&&!lowRankAdapter){
+                component.put("deepResidual",true).put("attentionRank",NexusCapacityGrowthPlanner.attentionRank(width.toLong(),heads))
+            }
+        }
         if(gated)component.put("gate","sigmoid-projection/1")
         if(edge.matrix!=null){
             require(!gated&&!matchResponse&&!replace&&depth==1&&heads==0&&width<=edge.maximumRank&&mirrors.isEmpty()){
@@ -183,7 +188,7 @@ internal object NexusArchitectureEvolution {
         val source=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         val old=prior.getJSONObject("proposal").getJSONObject("architecture")
         val selected=if(signed==null)localGrowth?:NexusIntegratedExecutables.expansion(c,profile)else null
-        val hasGrowth=old.getJSONObject("source").has("nativeEvolution")
+        val hasGrowth=old.getJSONObject("source").has("nativeEvolution")||(profile=="E08"&&old.getJSONObject("source").has(NexusE08PairedGrowth.FIELD))
         if(selected==null&&!hasGrowth){
             if(signed==null)NexusLearningDiagnosis.requirePrepared(c,profile,reviewed,prior)
             return
@@ -220,7 +225,7 @@ internal object NexusArchitectureEvolution {
                 "Component growth must retain the acquired $key contract. Prepare matching evidence before combining representation changes."
             }
         }
-        for(key in listOf("ownedArchitecture","parameterNames","nativeEvolution"))
+        for(key in listOf("ownedArchitecture","parameterNames","nativeEvolution",NexusE08PairedGrowth.FIELD))
             if(structural.has(key))current.put(key,structural.get(key))
         // Actual new evidence, its approval, labels and objective bindings
         // remain from today's intake; only authenticated computation migrates.

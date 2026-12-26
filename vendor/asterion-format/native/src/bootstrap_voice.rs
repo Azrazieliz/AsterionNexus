@@ -118,7 +118,26 @@ fn heads(
         return Err("E_MODEL: Voice acquired resource profile".into());
     }
     let mut refs = json!({});
-    for (key, g) in graphs::recover(arch, b)? {
+    // Only the exact compact acquisition derives a zero source tensor. Its
+    // independently observed waveform/latent targets remain unchanged.
+    // Existing signed packages are never modified; new lowering retains the
+    // actual learned affine bias instead of dropping a trained component.
+    let mut compact_zero=false;
+    if let Some(rows)=src["ownedAssets"]["initialVoice"]["observations"].as_object(){
+        for raw in rows.values().filter_map(Value::as_str){
+            if raw.contains("\"schema\":\"asterion.voice-flow-source/1\"")&&raw.contains("\"component\":\"waveform-flow\""){
+                let doc=parse(raw.as_bytes(),b)?;
+                if doc["schema"]=="asterion.voice-flow-source/1"&&doc["component"]=="waveform-flow"{compact_zero=true;break;}
+            }
+        }
+    }
+    let mut recovered=graphs::recover(arch,b)?;
+    if compact_zero&&profile["id"]=="nexus.voice.library48k.v2"{
+        let source=recovered.get("flow-source").ok_or("E_MODEL: compact Voice learned source flow")?;
+        let exact=graphs::compact_zero_source(source)?;
+        recovered.insert("flow",exact);
+    }
+    for (key, g) in recovered {
         let name = format!("owned/{id}/{key}");
         let graph = em.fill(arch, g)?;
         let ports = |v: &Value| -> Result<Vec<String>> {

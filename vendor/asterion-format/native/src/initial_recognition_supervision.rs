@@ -16,10 +16,10 @@ pub(super) fn two_dimensional(source: &Value) -> Result<bool> {
 /// Every wider semantic acquisition stage receives the complete ordered
 /// authorized original set. At sixteen scheduled updates there are four
 /// observations per role; longer curricula may admit more sources later.
-pub(super) fn admit_batch(q:&Value)->Result<()>{
+pub(super) fn admit_batch(q:&Value,b:&mut Budget<'_>)->Result<()>{
     let source=&q["proposal"]["architecture"]["source"];
     if q["profile"]!="E08"||source["purpose"]!="initial-owned-acquisition"{return Ok(())}
-    super::visual_pretraining::admit_fresh_full(q)?;
+    super::visual_pretraining::admit_fresh_full(q,b)?;
     if source["recognitionProfile"]["id"]!="visual-regions-64-v2"{return Ok(())}
     if !two_dimensional(source)?{return Err("E_EVIDENCE: wider E08 requires actual 2D supervision semantics".into())}
     let original=q["authority"]["originals"].as_array().filter(|v|!v.is_empty()&&v.len()<=4).ok_or("E_EVIDENCE: bounded E08 study batch")?;

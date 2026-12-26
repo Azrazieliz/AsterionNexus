@@ -1347,11 +1347,12 @@ internal object NexusCreatorTraining {
                     if(signedRequest!=null)signedRequest.json().getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
                         .optJSONObject("visualInitialization")?.let{e08Source.put("visualInitialization",it)}
                     else if(recovered==null&&NexusIntegratedExecutables.acquisition(c,"E08")==null)
-                        NexusE08VisualTraining.head(c)?.let{
-                            require(NexusE08VisualTraining.headTier(c)==e08Source.optString("recognitionCapacityTier","historic")){
+                        NexusE08VisualTraining.parentSelection(c)?.let{selected->
+                            require(selected.tier==e08Source.optString("recognitionCapacityTier","historic")){
                                 "The retained visual foundation belongs to a different source tier. Keep its exact paired recognition architecture."
                             }
-                            e08Source.put("visualInitialization",it)
+                            e08Source.put("visualInitialization",selected.pin)
+                            selected.growth?.let{roster->signal.throwIfCanceled();NexusNativeHost.initialize(c);NexusE08PairedGrowth.apply(reviewed,roster)}
                         }
                 }
             }
@@ -1369,6 +1370,13 @@ internal object NexusCreatorTraining {
             val architectureParent=localParent?:if(signedRequest==null&&recovered==null&&NexusIntegratedExecutables.operationalJournal(c,route.profile)!=null)
                 architectureSource(c,route.profile)else null
             NexusArchitectureEvolution.adapt(c,route.profile,reviewed,signedRequest?.json(),architectureParent,signal,localGrowth)
+            if(route.profile=="E08"&&signedRequest==null&&recovered==null&&architectureParent!=null&&localGrowth==null&&NexusIntegratedExecutables.expansion(c,"E08")==null){
+                val architecture=reviewed.getJSONObject("proposal").getJSONObject("architecture")
+                if(architecture.getJSONObject("source").getJSONObject("recognitionProfile").getString("id")=="visual-regions-64-v2")
+                    NexusE08PairedGrowth.choose(architecture,NexusResidentBudget.unclaimed(c),maximum)?.let{roster->
+                        signal.throwIfCanceled();NexusNativeHost.initialize(c);NexusE08PairedGrowth.apply(reviewed,roster)
+                    }
+            }
             recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
             if(localGrowth!=null)require(reviewed.getJSONObject("authority").optString("adapterFocus")=="new-components-only/1")
             val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)?:auto
@@ -2009,7 +2017,9 @@ internal object NexusCreatorTraining {
         val head=open(journal,STEPS,id);val request=head.request.json();val last=checkNotNull(head.previous)
         val summary=checkNotNull(head.summary);require(summary.getBoolean("complete")&&!summary.getBoolean("historical"))
         return JSONObject().put("topology",visualTopology(request)).put("job",id)
-            .put("requestSha256",sha(head.request.raw)).put("checkpointSha256",sha(last.raw))
+            .put("requestSha256",sha(head.request.raw)).put("checkpointSha256",sha(last.raw)).also{row->
+                request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject(NexusE08PairedGrowth.FIELD)?.let{row.put(NexusE08PairedGrowth.FIELD,p.copy(it))}
+            }
     }
     private fun advanceVisualParent(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal,full:Boolean=false):ByteArray{
         val source=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
@@ -2018,7 +2028,8 @@ internal object NexusCreatorTraining {
         val id=wanted.getString("job");require(id!=approved.getString("job")&&p.uuid.matches(id))
         return NexusCreatorDrafts(c,id).exclusive{
             val actual=visualTerminal(c,id,signal)
-            require((full||actual.getString("topology")==visualTopology(approved))&&actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256")){
+            require((full||actual.getString("topology")==visualTopology(approved)||NexusE08PairedGrowth.compatibleParent(actual.optJSONObject(NexusE08PairedGrowth.FIELD),source.optJSONObject(NexusE08PairedGrowth.FIELD)))&&
+                actual.getString("requestSha256")==wanted.getString("requestSha256")&&actual.getString("checkpointSha256")==wanted.getString("checkpointSha256")){
                 "The completed visual component parent changed."
             }
             val parent=Journal(c,id,signal=signal);val initial=parent.read(0);val checkpoint=parent.read(STEPS)

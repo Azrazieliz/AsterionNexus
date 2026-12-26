@@ -102,6 +102,44 @@ fn standalone(src: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// Compact recorded-source acquisition constructs this branch's source tensor
+/// as exact zeros, but its learned affine bias remains part of every velocity
+/// evaluation. A true zero-source producer must retain that bias. Broadcasting
+/// the verified per-channel row is algebraically identical to convolution on
+/// zeros and avoids loading the unused learned kernel on every flow stage.
+/// Legacy explicitly source-free curricula keep the earlier branch omission.
+pub(super) fn compact_zero_source(src:&Value)->Result<Value>{
+    let n=nodes(src)?;
+    if n.len()<4||n[0]["op"]!="conv"||key(&n[0],0)?!="state"||n[1]["op"]!="conv"||
+        n[1]["inputs"]!=json!(["source","parameter/waveform.source.weight","parameter/waveform.source.bias"])||
+        n[1]["attrs"]!=json!({"padding":[0],"stride":[1]})||n[2]["op"]!="add"||
+        n[2]["inputs"]!=json!([edge(0),edge(1)])||n[0]["shape"]!=n[1]["shape"]||
+        n[2]["shape"]!=n[1]["shape"]||src["inputs"]["source"]["shape"]!=src["inputs"]["state"]["shape"]{
+        return Err("E_MODEL: compact Voice zero-source affine topology".into());
+    }
+    let shape=n[1]["shape"].as_array().filter(|a|a.len()==3&&a.iter().all(|v|v.as_u64().is_some_and(|n|n>0)))
+        .ok_or("E_MODEL: compact Voice affine output shape")?;
+    let channels=shape[1].as_u64().unwrap();
+    let input=&src["inputs"]["source"]["shape"];
+    if shape[0]!=input[0]||shape[2]!=input[2]||
+        src["parameters"]["parameter/waveform.source.weight"]["shape"]!=json!([channels,input[1],1])||
+        src["parameters"]["parameter/waveform.source.bias"]["shape"]!=json!([channels]){
+        return Err("E_MODEL: compact Voice zero-source projection must be pointwise".into());
+    }
+    // The source is not an inference port. Prove neither it nor its omitted
+    // kernel has any other consumer; reject a topology where it does.
+    if n.iter().enumerate().any(|(i,node)|i!=1&&node["inputs"].as_array().is_some_and(|a|
+        a.iter().any(|arg|arg=="source"||arg=="parameter/waveform.source.weight"))){
+        return Err("E_MODEL: compact Voice source projection has another consumer".into());
+    }
+    let mut out=src.clone();
+    out["nodes"][1]=json!({"id":edge(1),"op":"reshape","inputs":["parameter/waveform.source.bias"],
+        "attrs":{"shape":[1,channels,1]},"shape":[1,channels,1]});
+    out["inputs"].as_object_mut().ok_or("E_MODEL: compact Voice input table")?.remove("source");
+    out["parameters"].as_object_mut().ok_or("E_MODEL: compact Voice parameter table")?.remove("parameter/waveform.source.weight");
+    Ok(out)
+}
+
 // The score controls note frames and pitch center. Preserve the observed
 // log-ratio head (trained separately from the free-speech pitch estimate).
 // Rebuild only the same unweighted port wiring as portable.voice.performance.
@@ -443,6 +481,22 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
 mod exact_nexus_voice_topology_tests{
     use super::*;
     #[test]
+    fn zero_source_affine_matches_the_native_reference_and_keeps_nonzero_bias()->Result<()>{
+        use crate::owned_inference::{primitive_reference,Tensor,Budget as Numeric};
+        use std::sync::atomic::AtomicBool;
+        let stop=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<20);
+        let state=Tensor::new(vec![1,3,4],vec![0.13;12])?;
+        let zero=Tensor::new(vec![1,2,4],vec![0.;8])?;
+        let weight=Tensor::new(vec![3,2,1],vec![0.5,-0.4,0.3,-1.2,0.7,0.9])?;
+        let bias=Tensor::new(vec![3],vec![0.1,-0.8,0.4])?;
+        let original=primitive_reference("conv",&[&zero,&weight,&bias],&json!({"padding":[0],"stride":[1]}),&mut b,&stop)?;
+        let legacy=primitive_reference("add",&[&state,&original],&json!({}),&mut b,&stop)?;
+        let compact=primitive_reference("reshape",&[&bias],&json!({"shape":[1,3,1]}),&mut b,&stop)?;
+        let exact=primitive_reference("add",&[&state,&compact],&json!({}),&mut b,&stop)?;
+        assert_eq!(legacy.values,exact.values);assert_ne!(exact.values,state.values);
+        assert!(compact.values.len()<original.values.len());Ok(())
+    }
+    #[test]
     #[ignore="requires the Nexus application checkout and exact authored Voice asset"]
     fn recover_all_fifteen_heads_from_the_actual_studio_graph()->Result<()>{
         use std::{path::Path,sync::atomic::AtomicBool};
@@ -456,6 +510,12 @@ mod exact_nexus_voice_topology_tests{
         assert_eq!(architecture["source"]["voiceCapacityEdition"],"nexus.voice.studio48k.v3");
         let heads=recover(architecture,&mut b)?;
         assert_eq!(heads.len(),15);
+        let zero=compact_zero_source(&heads["flow-source"])?;
+        assert_eq!(zero["parameters"]["parameter/waveform.source.bias"],heads["flow-source"]["parameters"]["parameter/waveform.source.bias"]);
+        assert!(zero["parameters"].get("parameter/waveform.source.weight").is_none());
+        assert!(zero["inputs"].get("source").is_none());
+        assert_eq!(zero["nodes"][1]["shape"],json!([1,384,1]));
+        assert_eq!(&zero["nodes"].as_array().unwrap()[2..],&heads["flow-source"]["nodes"].as_array().unwrap()[2..]);
         assert_eq!(heads["decode"]["inputs"]["latent"]["shape"],json!([1,16,1500]));
         assert_eq!(heads["performance-context"]["inputs"]["identity"]["shape"],json!([1,32,128]));
         assert_eq!(heads["performance"]["parameters"]["parameter/duration.weight"]["shape"],json!([1,768]));

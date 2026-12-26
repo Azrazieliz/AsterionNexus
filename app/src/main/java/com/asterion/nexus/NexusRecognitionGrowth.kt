@@ -85,14 +85,17 @@ internal object NexusRecognitionGrowth {
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         val w=width.toLong();val d=depth.toLong();val channels=role.channels;val positions=role.positions
         val lifts=Math.multiplyExact(channels,w);val hidden=Math.multiplyExact(w,w)
-        val count=Math.addExact(Math.addExact(channels,Math.multiplyExact(lifts,2L)),Math.multiplyExact(d-1,Math.addExact(hidden,w)))
-        val attention=if(heads==0)0L else Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,positions),w),Math.multiplyExact(d-1,8L))
+        val rank=if(heads>0&&depth>1)NexusCapacityGrowthPlanner.attentionRank(w,heads) else 0L
+        val projection=Math.multiplyExact(Math.multiplyExact(4L,w),rank)
+        val count=Math.addExact(Math.addExact(channels,Math.multiplyExact(lifts,2L)),
+            Math.multiplyExact(d-1,Math.addExact(Math.addExact(hidden,w),projection)))
+        val attention=if(heads==0)0L else Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,positions),rank),Math.multiplyExact(d-1,8L))
         val work=Math.addExact(Math.multiplyExact(Math.multiplyExact(count,positions),8L),attention)
         // Largest operator and retained activation history have different
         // residency from cumulative learned capacity; the actual scheduler
         // may stream/recompute these, but its proof must come from native.
         val largest=Math.multiplyExact(maxOf(lifts,if(depth>1)hidden else 0L),20L)
-        val activation=Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,w),d),32L)
+        val activation=Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,Math.addExact(w,rank)),d),32L)
         return Estimate(count,Math.multiplyExact(count,4L),Math.multiplyExact(count,16L),Math.multiplyExact(count,40L),largest,activation,work)
     }
     fun component(role:Role,width:Int,depth:Int,heads:Int=0,id:String=UUID.randomUUID().toString()):JSONObject{
@@ -100,7 +103,9 @@ internal object NexusRecognitionGrowth {
         require(id.matches(Regex("[A-Za-z0-9._-]{1,128}")))
         return JSONObject().put("id",id).put("graph",role.primary.graph).put("edge",role.primary.edge)
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",role.causal)
-            .put("deepResidual",true).put("optionalSpecialist",true).put("mirrors",JSONArray(role.mirrors.map(Anchor::wire)))
+            .put("deepResidual",true).put("optionalSpecialist",true).put("mirrors",JSONArray(role.mirrors.map(Anchor::wire))).also{
+                if(heads>0&&depth>1)it.put("attentionRank",NexusCapacityGrowthPlanner.attentionRank(width.toLong(),heads))
+            }
     }
     fun plan(role:Role,width:Int,depth:Int,heads:Int=0,grant:Grant?=null,id:String=UUID.randomUUID().toString()):JSONObject{
         val estimate=estimate(role,width,depth,heads)

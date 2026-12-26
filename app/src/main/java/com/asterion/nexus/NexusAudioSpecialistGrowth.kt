@@ -45,6 +45,7 @@ internal object NexusAudioSpecialistGrowth {
         val component=JSONObject().put("id",id).put("graph",member.graphs.first()).put("edge",anchors.first().getString("id"))
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",member.causal)
             .put("deepResidual",true).put("optionalSpecialist",true)
+        if(heads>0)component.put("attentionRank",NexusCapacityGrowthPlanner.attentionRank(width.toLong(),heads))
         if(anchors.size>1)component.put("mirrors",JSONArray().apply{
             for(i in 1 until anchors.size)put(JSONObject().put("graph",member.graphs[i]).put("edge",anchors[i].getString("id")))
         })
