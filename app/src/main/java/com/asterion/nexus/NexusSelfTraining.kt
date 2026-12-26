@@ -54,6 +54,7 @@ internal object NexusSelfTraining {
             .put("phase","queued").put("message","Preparing independent local exercises and tested outputs").put("requestedAt",at)
         if(profile=="E03")row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id))
         if(profile=="E06")row.put("voiceCampaign",id)
+        if(profile=="E09")row.put("creatorCampaign",id)
         NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
         save(c,profile,row);schedule(c,row);return id
     }
@@ -158,6 +159,7 @@ internal object NexusSelfTraining {
     private fun creator(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E09";val id=row.getString("id")
         if(row.optBoolean("structureCompleted")){
+            val campaign=row.optString("creatorCampaign",id)
             val fullSeen=row.optJSONObject("parent")?.optJSONArray("fullPairLearned")?.let{a->
                 (0 until a.length()).map(a::getString).toSet()}.orEmpty()
             val frozen=row.optJSONObject("fullCreatorPopulation")?:run{
@@ -169,7 +171,12 @@ internal object NexusSelfTraining {
                 val fullMaximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
                 NexusCreatorSpans.range(fullMaximum)
                 val at=System.currentTimeMillis()
-                val pair=NexusCreatorFullPair.selectCurriculum(c,id,false,s,fullSeen){candidate->
+                val pair=NexusSelfTrainingCoverage(c,"E09").use{coverage->
+                    coverage.mark(campaign,fullSeen,true)
+                    NexusCreatorFullPair.selectCurriculum(c,id,false,s,fullSeen,
+                        excluded={sha->coverage.excluded(campaign,sha)},selection={actual,remaining->
+                            row.put("creatorActualRoots",JSONArray(actual.toList())).put("creatorRemaining",remaining)
+                        }){candidate->
                     val measured=NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=candidate,graph=graph,measureEnvelope=true)
                         .getInt("envelopeBytes")
                     if(measured>NexusLocalCreatorGenesis.envelopeCapacity())false else{
@@ -178,9 +185,16 @@ internal object NexusSelfTraining {
                         p.utf8(actual.toString()).size<=NexusJournalWire.request
                     }
                 }
+                }
                 NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=pair,graph=graph).also{
                     row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing eight Creator roles, including the complete captured-context constructor pair.",s)
                 }
+            }
+            val actualRoots=row.optJSONArray("creatorActualRoots")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
+            if(row.optInt("creatorRound",0)>0&&actualRoots.isEmpty()){
+                NexusSelfTrainingCoverage(c,"E09").use{it.finish(campaign)}
+                record(c,row,"complete","All currently usable verified Creator output pairs have been processed. The independently tested learned state is retained.",s)
+                return false
             }
             // Freeze an independent work before the optimizer sees the new
             // construction exercises. Holdout bytes never enter prepare().
@@ -227,12 +241,20 @@ internal object NexusSelfTraining {
                 if(pair!=null){
                     val state=NexusPhoneReview.load(accepted(c,profile))?:JSONObject().put("lab",id)
                     val old=state.optJSONArray("fullPairLearned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
-                    state.put("fullPairLearned",JSONArray((old+fullSeen+NexusCreatorFullPair.learnedSources(pair)).sorted()))
+                    state.put("fullPairLearned",JSONArray((old+fullSeen+NexusCreatorFullPair.learnedSources(pair)-actualRoots).sorted()))
                         .put("fullPairComparison",p.digest(tested)).put("fullPairJob",intake.job)
                     NexusPhoneReview.save(accepted(c,profile),state)
                 }
             }else{
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"failed","Independent Creator comparison did not improve; previous usable edition retained.",result)
+            }
+            NexusSelfTrainingCoverage(c,"E09").use{coverage->
+                coverage.mark(campaign,actualRoots,improved)
+                if(!row.optBoolean("creatorRemaining"))coverage.finish(campaign)
+            }
+            if(row.optBoolean("creatorRemaining")&&actualRoots.isNotEmpty()){
+                nextCreatorRound(c,row,campaign,s)
+                return false
             }
             record(c,row,"complete",if(improved)"Native full Creator improved on separate measured exercises. Actual Knowledge quality still needs qualification."
                 else "Full Creator candidate retained; independent exercises did not improve, so no replacement was selected.",s)
@@ -303,19 +325,33 @@ internal object NexusSelfTraining {
             else "Previous tested structure component retained. Starting full Creator acquisition.",s)
         return true
     }
+    @Synchronized private fun nextCreatorRound(c:Context,row:JSONObject,campaign:String,s:CancellationSignal){
+        current(c,row,s)
+        val successor=JSONObject().put("schema","nexus.self-training/1").put("id",UUID.randomUUID().toString()).put("profile","E09")
+            .put("requestedAt",row.getLong("requestedAt")).put("creatorCampaign",campaign).put("creatorRound",Math.addExact(row.optInt("creatorRound",0),1))
+            .put("previousLab",row.getString("id")).put("structureCompleted",true).put("phase","queued")
+            .put("message","Continuing the full constructor with more independently verified Knowledge outputs.")
+        NexusPhoneReview.load(accepted(c,"E09"))?.let{successor.put("parent",it)}
+        NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
+        save(c,"E09",successor)
+        try{schedule(c,successor)}catch(error:Exception){
+            if(status(c,"E09")?.optString("id")==successor.getString("id"))save(c,"E09",row)
+            throw error
+        }
+    }
     private fun voice(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E06";val id=row.getString("id");val dir=directory(c,id)
         val prior=row.optJSONObject("parent")
         val seen=prior?.optJSONArray("learned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
         val campaign=row.optString("voiceCampaign",id)
-        val population=row.optJSONObject("population")?:NexusVoiceLabCoverage(c).use{coverage->
+        val population=row.optJSONObject("population")?:NexusSelfTrainingCoverage(c).use{coverage->
             coverage.mark(campaign,seen,true) // preserve exact older accepted receipts
             NexusVoiceLabDataset.population(c,dir,id,{sha->coverage.excluded(campaign,sha)},s)
         }.also{
             row.put("population",it);record(c,row,"preparing","Verified acoustic exercises and own outputs retained",s)
         }
         if(row.optInt("voiceRound",0)>0&&population.optInt("ownOutputCount")==0){
-            NexusVoiceLabCoverage(c).use{it.finish(campaign)}
+            NexusSelfTrainingCoverage(c).use{it.finish(campaign)}
             record(c,row,"complete","All available verified Voice outputs have been processed. The last independently improved component is retained.",s)
             return false
         }
@@ -323,7 +359,7 @@ internal object NexusSelfTraining {
         val roots=(0 until training.length()).map{training.getJSONObject(it).getString("sha256")}
         val holdout=(0 until evaluation.length()).map{evaluation.getJSONObject(it).getString("sha256")}
         require(roots.toSet().intersect(holdout.toSet()).isEmpty()&&seen.intersect(holdout.toSet()).isEmpty())
-        NexusVoiceLabCoverage(c).use{coverage->require(holdout.none{coverage.excluded(campaign,it)})}
+        NexusSelfTrainingCoverage(c).use{coverage->require(holdout.none{coverage.excluded(campaign,it)})}
         fun workGroups(a:JSONArray)= (0 until a.length()).map{a.getJSONObject(it).getString("work")}.toSet()
         require(workGroups(training).intersect(workGroups(evaluation)).isEmpty())
         val binding=p.digest(population)
@@ -387,12 +423,12 @@ internal object NexusSelfTraining {
                 .put("learned",JSONArray(roots)).put("comparison",p.digest(tested))
             live();NexusPhoneReview.save(accepted(c,profile),acceptedRow)
         }
-        NexusVoiceLabCoverage(c).use{it.mark(campaign,roots,approved)}
+        NexusSelfTrainingCoverage(c).use{it.mark(campaign,roots,approved)}
         if(population.optBoolean("remainingOwnOutputs")){
             nextVoiceRound(c,row,campaign,s)
             return false // successor owns its own signed journal and worker
         }
-        NexusVoiceLabCoverage(c).use{it.finish(campaign)}
+        NexusSelfTrainingCoverage(c).use{it.finish(campaign)}
         record(c,row,"complete",if(approved)"Acoustic component improved on independent tested exercises. Ready for compatible full Voice learning; identity and pronunciation are not certified."
             else "Candidate did not improve the independent acoustic tests. Kept the previous component.",s)
         return false

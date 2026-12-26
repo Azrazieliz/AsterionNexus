@@ -9,11 +9,12 @@ import android.database.sqlite.SQLiteOpenHelper
  * for this Train campaign only; accepted original bytes can be skipped in
  * subsequent campaigns. Actual model inheritance still requires the signed
  * native parent. Rows are indexed individually, never an ever-growing receipt. */
-internal class NexusVoiceLabCoverage(c:Context):SQLiteOpenHelper(c,"nexus-voice-lab-coverage.sqlite",null,1){
+internal class NexusSelfTrainingCoverage(c:Context,profile:String="E06"):SQLiteOpenHelper(c,
+    when(profile){"E06"->"nexus-voice-lab-coverage.sqlite";"E09"->"nexus-creator-lab-coverage.sqlite";else->error("Unsupported laboratory")},null,1){
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE coverage(scope TEXT NOT NULL, sha TEXT NOT NULL, PRIMARY KEY(scope,sha)) WITHOUT ROWID")
     }
-    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Voice lab coverage migration required")
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Laboratory coverage migration required")
     fun excluded(campaign:String,sha:String):Boolean{
         require(NexusCorpusProtocol.uuid.matches(campaign)&&NexusCorpusProtocol.sha.matches(sha))
         return readableDatabase.rawQuery("SELECT 1 FROM coverage WHERE sha=? AND scope IN ('accepted',?) LIMIT 1",arrayOf(sha,campaign)).use{it.moveToFirst()}

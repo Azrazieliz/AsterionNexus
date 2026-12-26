@@ -213,6 +213,24 @@ fn attention(q:&Tensor,k:&Tensor,v:&Tensor,mask:Option<&Tensor>,attrs:&Value,bud
     })();budget.release(scratch);outcome
 }
 
+/// Resolve one kernel ordinal directly into a source/target flat offset.
+/// The former innermost loop allocated two coordinate vectors per term,
+/// especially expensive for full-resolution image codecs and adjoints.
+/// Integer indexing only: the summation/scatter order and precision remain
+/// unchanged. Larger kernels use the same path, not a capped lookup table.
+pub(crate) fn convolution_offset(coordinate:&[usize],mut kernel_index:usize,kernel:&[usize],
+    stride:&[usize],padding:&[usize],bound:&[usize],bound_stride:&[usize])->Option<usize>{
+    let mut result=0usize;
+    for axis in (0..coordinate.len()).rev(){
+        let k=kernel_index%kernel[axis];kernel_index/=kernel[axis];
+        let p=coordinate[axis].checked_mul(stride[axis])?.checked_add(k)?;
+        let p=p.checked_sub(padding[axis])?;
+        if p>=bound[axis]{return None;}
+        result=result.checked_add(p.checked_mul(bound_stride[axis])?)?;
+    }
+    Some(result)
+}
+
 fn convolution(x:&Tensor,w:&Tensor,bias:Option<&Tensor>,attrs:&Value,transpose:bool,budget:&mut Budget,c:&AtomicBool)->Result<Tensor>{
     let dimensions=x.shape.len().checked_sub(2).ok_or("E_MODEL: convolution rank")?;
     if !(1..=3).contains(&dimensions)||w.shape.len()!=x.shape.len(){return Err("E_MODEL: convolution dimension".into());}
@@ -233,18 +251,16 @@ fn convolution(x:&Tensor,w:&Tensor,bias:Option<&Tensor>,attrs:&Value,transpose:b
     if transpose{
         for batch in 0..x.shape[0]{for ic in 0..input_channels{for input_index in 0..in_spatial{
             budget.charge(u64::try_from(output_channels*kernel_size)?,c)?;let coordinate=coordinates(input_index,&x.shape[2..]);
-            for oc in 0..output_channels{for ki in 0..kernel_size{let kc=coordinates(ki,kernel);let mut out=vec![0;dimensions];let mut inside=true;
-                for axis in 0..dimensions{let p=coordinate[axis]*stride[axis]+kc[axis];if p<padding[axis]||p-padding[axis]>=spatial[axis]{inside=false;break;}out[axis]=p-padding[axis];}
-                if inside{let oi=(batch*output_channels+oc)*out_spatial+offset(&out,&out_stride);
+            for oc in 0..output_channels{for ki in 0..kernel_size{
+                if let Some(target)=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&spatial,&out_stride){let oi=(batch*output_channels+oc)*out_spatial+target;
                     output[oi]+=x.values[(batch*input_channels+ic)*in_spatial+input_index]*w.values[(ic*output_channels+oc)*kernel_size+ki];}
             }}
         }}}
     }else{
         for batch in 0..x.shape[0]{for oc in 0..output_channels{for output_index in 0..out_spatial{
             budget.charge(u64::try_from(input_channels*kernel_size)?,c)?;let coordinate=coordinates(output_index,&spatial);let mut sum=bias.map_or(0.0,|b|b.values[oc]as f64);
-            for ic in 0..input_channels{for ki in 0..kernel_size{let kc=coordinates(ki,kernel);let mut input=vec![0;dimensions];let mut inside=true;
-                for axis in 0..dimensions{let p=coordinate[axis]*stride[axis]+kc[axis];if p<padding[axis]||p-padding[axis]>=x.shape[axis+2]{inside=false;break;}input[axis]=p-padding[axis];}
-                if inside{sum+=x.values[(batch*input_channels+ic)*in_spatial+offset(&input,&in_stride)]as f64*w.values[(oc*input_channels+ic)*kernel_size+ki]as f64;}
+            for ic in 0..input_channels{for ki in 0..kernel_size{
+                if let Some(source)=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&x.shape[2..],&in_stride){sum+=x.values[(batch*input_channels+ic)*in_spatial+source]as f64*w.values[(oc*input_channels+ic)*kernel_size+ki]as f64;}
             }}output[(batch*output_channels+oc)*out_spatial+output_index]=sum as f32;
         }}}
     }Tensor::new(shape,output)
@@ -654,4 +670,32 @@ pub fn integrate(mut state:Tensor,steps:usize,budget:&mut Budget,cancelled:&Atom
     })();
     budget.live_bytes=baseline;
     outcome
+}
+
+#[cfg(test)]
+mod convolution_offset_fixtures{
+    use super::*;
+    #[test]
+    fn exact_flat_offsets_for_padded_strided_full_kernels(){
+        for(bound,kernel,stride,pad)in [
+            (vec![513],vec![129],vec![2],vec![64]),
+            (vec![513,257],vec![3,5],vec![2,1],vec![1,2]),
+            (vec![7,11,13],vec![3,5,7],vec![2,1,3],vec![1,2,2])
+        ]{
+            let target:Vec<_>=bound.iter().zip(&kernel).zip(&stride).zip(&pad)
+                .map(|(((b,k),s),p)|(b+2*p-k)/s+1).collect();
+            let st=strides(&bound);
+            for position in 0..extent(&target).unwrap(){
+                let coordinate=coordinates(position,&target);
+                for ki in 0..extent(&kernel).unwrap(){
+                    let kc=coordinates(ki,&kernel);
+                    let reference:Option<Vec<_>>=coordinate.iter().enumerate().map(|(axis,q)|{
+                        (q*stride[axis]+kc[axis]).checked_sub(pad[axis]).filter(|p|*p<bound[axis])
+                    }).collect();
+                    assert_eq!(convolution_offset(&coordinate,ki,&kernel,&stride,&pad,&bound,&st),
+                        reference.map(|v|offset(&v,&st)));
+                }
+            }
+        }
+    }
 }

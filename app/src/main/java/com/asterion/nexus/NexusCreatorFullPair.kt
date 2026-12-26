@@ -93,10 +93,12 @@ internal object NexusCreatorFullPair {
         return exercise(bank,id,true,profile=profile(training))
     }
     fun selectCurriculum(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet(),
+                         excluded:(String)->Boolean={false},selection:(Set<String>,Boolean)->Unit={_,_->},
                          fits:((JSONObject)->Boolean)?=null):JSONObject{
         s.throwIfCanceled()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         val tested=mutableListOf<JSONObject>()
+        var remaining=false
         if(!heldOut)for(kind in profiles){
             // Search the actual specialty until an eligible exact example
             // exists. An early oversized or missing pair must not hide a
@@ -104,8 +106,11 @@ internal object NexusCreatorFullPair {
             val priority=compareBy<JSONObject>{it.getString("fileSha256") in learned}
                 .thenByDescending{it.optBoolean("operationalTestPassed")}.thenByDescending{it.getInt("ownerRating")}
                 .thenBy{it.getString("fileSha256")}
+            var offered=0
+            val candidates=NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned,profile=kind,
+                excluded={sha->sha in learned||excluded(sha)}).iterator()
             val chosen=NexusCreatorCandidateSearch.choose(
-                NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned,profile=kind),priority,
+                candidates.asSequence().onEach{if(it.optString("trainingPair").isNotBlank())offered++},priority,
                 eligible={row->
                     val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:return@choose false
                     require(p.digest(raw)==row.getString("trainingPairSha256"))
@@ -119,10 +124,15 @@ internal object NexusCreatorFullPair {
                     // hash; a fresh operation-tested pair is optimal here.
                     row.getString("fileSha256") !in learned&&row.optBoolean("operationalTestPassed")
                 })
-            chosen?.let{row->tested+=wrap(row.getString("trainingPair"),row.getString("fileSha256"),
-                p.digest(row.getString("namespace")),row.getString("observationSha256"))}
+            chosen?.let{row->
+                tested+=wrap(row.getString("trainingPair"),row.getString("fileSha256"),
+                    p.digest(row.getString("namespace")),row.getString("observationSha256"))
+                if(offered>1||candidates.hasNext())remaining=true
+            }
         }
-        return curriculum(bank,id,heldOut,learned,tested)
+        val bundle=curriculum(bank,id,heldOut,learned,tested)
+        selection(learnedSources(bundle).intersect(tested.map{it.getString("sourceSha256")}.toSet()),remaining)
+        return bundle
     }
 
     fun select(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet()):JSONObject{

@@ -11,7 +11,7 @@ internal object NexusVoiceLabCoverageFixture{
         val second=UUID.randomUUID().toString()
         val root=NexusCorpusProtocol.digest(first+"/test")
         val unrelated=NexusCorpusProtocol.digest(second+"/other")
-        NexusVoiceLabCoverage(context).use{coverage->
+        NexusSelfTrainingCoverage(context).use{coverage->
             try{
                 check(!coverage.excluded(first,root))
                 coverage.mark(first,listOf(root),false)

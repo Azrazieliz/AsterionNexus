@@ -166,7 +166,8 @@ pub(super) fn forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[us
         let Some(tile)=make(op,start,count,s,shape,attrs,p,false,b,c)?else{return Ok(None);};
         let args=tile.args.iter().collect::<Vec<_>>();
         let mut stats=Stats::default();let mut original=Vec::new();original.try_reserve_exact(tile.take)?;
-        for index in start..start+tile.take{original.push(forward_scalar(op,index,s,shape,attrs,p,&mut stats,b,c)?);}
+        let conv=if matches!(op,"conv"|"conv_transpose"){Some(ConvolutionAxes::new(s,shape,attrs)?)}else{None};
+        for index in start..start+tile.take{original.push(forward_scalar(op,index,s,shape,attrs,conv.as_ref(),p,&mut stats,b,c)?);}
         let expected=if tile.window.is_some(){original.iter().map(|x|*x as f64).collect::<Vec<_>>()}
             else{let reference=super::forward::primitive_reference(op,&args,&tile.attrs,b,c)?;
                 let mut values=reference.values.into_iter().map(f64::from).collect::<Vec<_>>();

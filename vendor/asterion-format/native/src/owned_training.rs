@@ -166,7 +166,7 @@ fn slot(value:&Value,shape:&[usize])->Result<Vec<f64>>{
 
 /// Initial randomness is a named counter stream pinned by the file, parameter
 /// identity and explicit acquisition seed. It is not a pretrained parameter.
-struct Initializer{seed:String,kind:String,low:f64,high:f64}
+struct Initializer{prefix:Sha256,kind:String,low:f64,high:f64}
 impl Initializer{
     fn new(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let shape=integers(&descriptor["shape"])?;
@@ -178,13 +178,22 @@ impl Initializer{
             "uniform"=>{let low=number(initial,"low",0.0)?;let high=number(initial,"high",1.0)?;if low>=high{return Err("E_MODEL: initializer interval".into());}(low,high)},
             "normal"=>{let standard=number(initial,"standard_deviation",1.0)?;if standard<=0.0{return Err("E_MODEL: positive initializer scale".into());}(number(initial,"mean",0.0)?,standard)},
             _=>return Err("E_INCOMPLETE: inherited parameters require their actual independently owned byte descriptors".into()),
-        };Ok(Self{seed,kind:kind.into(),low,high})
+        };
+        // The named digest is a full 64-byte ASCII SHA block. The old
+        // per-value implementation recompressed this invariant block for
+        // both Box-Muller lanes across every large tensor. Clone the exact
+        // initialized digest state; random bytes and signed lineage do not
+        // change.
+        let mut prefix=Sha256::new();prefix.update(seed.as_bytes());
+        Ok(Self{prefix,kind:kind.into(),low,high})
     }
     fn work(&self)->u64{match self.kind.as_str(){"constant"=>1,"uniform"=>128,_=>256}}
     fn value(&self,i:usize)->Result<f32>{
-        let uniform=|lane:u64|->f64{let mut h=Sha256::new();h.update(self.seed.as_bytes());h.update((i as u64).to_le_bytes());h.update(lane.to_le_bytes());
+        if self.kind=="constant"{let result=self.low as f32;if !result.is_finite(){return Err("E_NUMERIC: initialized parameter is nonfinite".into());}return Ok(result);}
+        let mut prefix=self.prefix.clone();prefix.update((i as u64).to_le_bytes());
+        let uniform=|lane:u64|->f64{let mut h=prefix.clone();h.update(lane.to_le_bytes());
             let bytes=h.finalize();let word=u64::from_le_bytes(bytes[..8].try_into().expect("SHA-256 prefix"));((word>>11)as f64+0.5)/((1u64<<53)as f64)};
-        let value=match self.kind.as_str(){"constant"=>self.low,"uniform"=>self.low+(self.high-self.low)*uniform(0),
+        let value=match self.kind.as_str(){"uniform"=>self.low+(self.high-self.low)*uniform(0),
             "normal"=>self.low+self.high*libm::sqrt(-2.0*libm::log(uniform(0)))*libm::cos(2.0*std::f64::consts::PI*uniform(1)),
             _=>return Err("E_INVARIANT: validated initializer".into())}as f32;
         if !value.is_finite(){return Err("E_NUMERIC: initialized parameter is nonfinite".into());}Ok(value)
@@ -1253,4 +1262,27 @@ pub(crate) fn oversized_parameter_fixture(store:&dyn CheckpointStorage,b:&mut Bu
     let observed=store.load_f32(&output,b,c)?;
     let expected=(0..4).chain((rows-1)*4..rows*4).map(|i|(i%13)as f32/16.0).collect::<Vec<_>>();
     assert_eq!(observed.values,expected);assert!(b.peak_bytes<=b.max_bytes);Ok(())
+}
+
+#[cfg(test)]
+mod initializer_prefix_fixtures{
+    use super::*;
+    #[test]
+    fn prehashed_named_initializers_preserve_every_tested_float_bit(){
+        let seed="5a".repeat(32);
+        let mut prefix=Sha256::new();prefix.update(seed.as_bytes());
+        for kind in ["constant","uniform","normal"]{
+            let init=Initializer{prefix:prefix.clone(),kind:kind.into(),low:-0.125,high:0.03125};
+            for i in (0..100_000).chain([usize::MAX/2,usize::MAX]){
+                let uniform=|lane:u64|->f64{
+                    let mut h=Sha256::new();h.update(seed.as_bytes());h.update((i as u64).to_le_bytes());h.update(lane.to_le_bytes());
+                    let bytes=h.finalize();let word=u64::from_le_bytes(bytes[..8].try_into().unwrap());
+                    ((word>>11)as f64+0.5)/((1u64<<53)as f64)
+                };
+                let expected=match kind{"constant"=>init.low,"uniform"=>init.low+(init.high-init.low)*uniform(0),
+                    "normal"=>init.low+init.high*libm::sqrt(-2.0*libm::log(uniform(0)))*libm::cos(2.0*std::f64::consts::PI*uniform(1)),_=>unreachable!()}as f32;
+                assert_eq!(init.value(i).unwrap().to_bits(),expected.to_bits());
+            }
+        }
+    }
 }

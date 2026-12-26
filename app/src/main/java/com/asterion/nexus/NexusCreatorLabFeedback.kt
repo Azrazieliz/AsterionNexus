@@ -154,13 +154,14 @@ internal object NexusCreatorLabFeedback {
         return testedConstructionSequence(c,s,learned,profile).take(maximum).toList()
     }
     fun testedConstructionSequence(c:Context,s:CancellationSignal,learned:Set<String> = emptySet(),
-                                   profile:String?=null):Sequence<JSONObject>{
+                                   profile:String?=null,excluded:(String)->Boolean={false}):Sequence<JSONObject>{
         // Rank exact independent constructions from the current store;
         // unrated verified outputs remain eligible. No owner rating is a
         // target or factual label. A damaged revision does not block others.
         return NexusKnowledgeFiles.entries(c,s).asSequence().filter{it.optString("profile") in setOf("K01","K02","K03","K04","K05","K06")&&
             (profile==null||it.optString("profile")==profile)}
-            .map{row->val pin=NexusKnowledgeFiles.binding(row);pin to NexusKnowledgeRatings.get(c,pin)}
+            .map{row->NexusKnowledgeFiles.binding(row)}.filterNot{excluded(it.sha)}
+            .map{pin->pin to NexusKnowledgeRatings.get(c,pin)}
             .sortedWith(compareBy<Pair<NexusPrivateReviewSource.Binding,Int>>{it.first.sha in learned}
                 .thenByDescending{it.second}.thenBy{it.first.sha})
             .mapNotNull{(pin,rating)->

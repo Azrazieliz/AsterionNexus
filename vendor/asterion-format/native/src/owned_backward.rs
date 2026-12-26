@@ -2,7 +2,7 @@
 //! by owned_inference. Domain graphs and objectives are supplied by the file;
 //! this module owns no learned topology or parameters. Discrete index/mask
 //! operations have explicit zero derivatives, never a fabricated estimator.
-use crate::{owned_inference::{Tensor,Budget,extent,integer,integers,number,coordinates,strides,offset,broadcast_index},Result};
+use crate::{owned_inference::{Tensor,Budget,extent,integer,integers,number,coordinates,strides,offset,broadcast_index,convolution_offset},Result};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
@@ -219,7 +219,7 @@ pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],at
             })();b.release(scratch);result?;
         },
         "conv"|"conv_transpose"=>{
-            let(x,w)=(args[0],args[1]);let transposed=op=="conv_transpose";let dimensions=x.shape.len()-2;
+            let(x,w)=(args[0],args[1]);let transposed=op=="conv_transpose";
             let stride=integers(&attrs["stride"])?;let padding=integers(&attrs["padding"])?;let kernel=&w.shape[2..];let kernel_size=extent(kernel)?;
             let(input_channels,output_channels)=(x.shape[1],out.shape[1]);let in_spatial=extent(&x.shape[2..])?;let out_spatial=extent(&out.shape[2..])?;
             let in_stride=strides(&x.shape[2..]);let out_stride=strides(&out.shape[2..]);
@@ -227,18 +227,16 @@ pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],at
             if transposed{
                 for batch in 0..x.shape[0]{for ic in 0..input_channels{for index in 0..in_spatial{
                     b.charge(product(&[output_channels,kernel_size,12])?,c)?;let coordinate=coordinates(index,&x.shape[2..]);let xi=(batch*input_channels+ic)*in_spatial+index;
-                    for oc in 0..output_channels{for ki in 0..kernel_size{let kc=coordinates(ki,kernel);let mut target=vec![0;dimensions];let mut inside=true;
-                        for axis in 0..dimensions{let p=coordinate[axis]*stride[axis]+kc[axis];if p<padding[axis]||p-padding[axis]>=out.shape[axis+2]{inside=false;break;}target[axis]=p-padding[axis];}
-                        if inside{let oi=(batch*output_channels+oc)*out_spatial+offset(&target,&out_stride);let wi=(ic*output_channels+oc)*kernel_size+ki;
+                    for oc in 0..output_channels{for ki in 0..kernel_size{
+                        if let Some(target)=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&out.shape[2..],&out_stride){let oi=(batch*output_channels+oc)*out_spatial+target;let wi=(ic*output_channels+oc)*kernel_size+ki;
                             add(0,xi,g[oi]*w.values[wi]as f64)?;add(1,wi,g[oi]*x.values[xi]as f64)?;}
                     }}
                 }}}
             }else{
                 for batch in 0..x.shape[0]{for oc in 0..output_channels{for index in 0..out_spatial{
                     b.charge(product(&[input_channels,kernel_size,12])?,c)?;let coordinate=coordinates(index,&out.shape[2..]);let oi=(batch*output_channels+oc)*out_spatial+index;
-                    for ic in 0..input_channels{for ki in 0..kernel_size{let kc=coordinates(ki,kernel);let mut source=vec![0;dimensions];let mut inside=true;
-                        for axis in 0..dimensions{let p=coordinate[axis]*stride[axis]+kc[axis];if p<padding[axis]||p-padding[axis]>=x.shape[axis+2]{inside=false;break;}source[axis]=p-padding[axis];}
-                        if inside{let xi=(batch*input_channels+ic)*in_spatial+offset(&source,&in_stride);let wi=(oc*input_channels+ic)*kernel_size+ki;
+                    for ic in 0..input_channels{for ki in 0..kernel_size{
+                        if let Some(source)=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&x.shape[2..],&in_stride){let xi=(batch*input_channels+ic)*in_spatial+source;let wi=(oc*input_channels+ic)*kernel_size+ki;
                             add(0,xi,g[oi]*w.values[wi]as f64)?;add(1,wi,g[oi]*x.values[xi]as f64)?;}
                     }}
                 }}}
