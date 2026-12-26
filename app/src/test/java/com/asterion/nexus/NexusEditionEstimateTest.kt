@@ -36,6 +36,18 @@ class NexusEditionEstimateTest{
         assertEquals(grant.workCeiling,grant.work)
         assertTrue(runCatching{NexusEditionEstimate.suggest(weights,parent,10*mib,400*mib,8L shl 30)}.isFailure)
     }
+    @Test fun newAutomaticCreationUsesMeasuredPackageAndLiveHeadroom(){
+        val measured=NexusPhoneBudget.Edition(64*mib,128*mib,memory=192*mib)
+        val small=NexusEditionEstimate.automaticCreationLimits(measured,2L shl 30)
+        val large=NexusEditionEstimate.automaticCreationLimits(measured,8L shl 30)
+        assertEquals(measured.source,small.source)
+        assertEquals(measured.memory,small.memory)
+        assertTrue(small.candidate>=measured.candidate)
+        assertTrue(small.work>measured.work)
+        assertTrue(large.output>small.output&&large.scratch>small.scratch&&large.work>small.work)
+        assertTrue(large.peak+large.output+large.scratch<=8L shl 30)
+        assertTrue(runCatching{NexusEditionEstimate.automaticCreationLimits(measured,100*mib)}.isFailure)
+    }
     @Test fun measuredApprovalsCannotSilentlyFollowADifferentParentOrInterpreter(){
         val pins=NexusEditionEstimate.Basis("E03","head","earlier","writing")
         pins.checkSource("E03","head","writing");pins.checkParent("earlier")

@@ -10,7 +10,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
-import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -267,9 +266,13 @@ internal object NexusDirectReferenceCreator {
                     require(refs.isNotEmpty()){"No attributed public image was found. Add an exact Character reference from the Library or device."}
                 }
                 val uniqueRefs=refs.distinctBy{it.sha}
-                val target=UUID.randomUUID().toString()
-                val seed=p.digest(target+":"+uniqueRefs.joinToString(":"){it.sha})
                 val sourceText=buildString{append(title);series?.let{append("\nSeries: ").append(it)};if(brief.isNotBlank())append("\n").append(brief)}
+                val journal=NexusDirectCreationJournal.open(c,pin,profile,project,JSONObject()
+                    .put("title",title).put("briefSha256",p.digest(sourceText)).put("identity",identity?:JSONObject.NULL)
+                    .put("references",JSONArray(uniqueRefs.map{it.sha})).put("publicEvidence",JSONArray(publicEvidence.map{it.sha}.distinct())),signal)
+                journal.completed(c,pin,profile,project,signal)?.let{return@use it}
+                val target=journal.namespace
+                val seed=journal.seed
                 val written=mutableListOf(NexusDirectWrittenCreator.chunkRow(p.utf8(sourceText)))
                 val evidence=JSONArray()
                 fun row(sha:String,bytes:Long,mime:String,kind:String,observed:JSONObject):JSONObject{
@@ -311,18 +314,22 @@ internal object NexusDirectReferenceCreator {
                 val inputs=JSONObject().put("evidence",evidence).put("objective",objective).put("seed",seed).put("revision",pin.revision)
                     .put("deterministic",true).put("mediaAssets",JSONObject()).put("acquiredAssets",JSONObject()).put("acquiredGraphs",JSONObject())
                     .put("fittedKnowledge",JSONObject()).put("reconstruction",JSONObject()).put("retainedVocalKnowledge",JSONObject())
-                val raw=NexusVisualKnowledge.read(c,pin,signal){it.request(JSONObject().put("method","nativeInvoke")
-                    .put("operation","construct/file/$profile/main").put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())}
-                val output=Json.parseToJsonElement(raw).jsonObject.getValue("result").jsonObject
-                val actual=JSONObject(output.toString())
-                require(actual.getString("state")=="unaccepted-native-closure"&&actual.getString("derivative")==profile&&
-                    actual.getString("sourceRevision")==pin.revision&&!actual.getBoolean("canonicalWrite"))
-                val native=output.getValue("nativeCandidate").jsonObject
-                require(native.getValue("namespace").jsonPrimitive.content==target)
+                fun validate(raw:String):JsonObject{
+                    val output=Json.parseToJsonElement(raw).jsonObject.getValue("result").jsonObject
+                    val actual=JSONObject(output.toString())
+                    require(actual.getString("state")=="unaccepted-native-closure"&&actual.getString("derivative")==profile&&
+                        actual.getString("sourceRevision")==pin.revision&&!actual.getBoolean("canonicalWrite"))
+                    return output.getValue("nativeCandidate").jsonObject.also{
+                        require(it.getValue("namespace").jsonPrimitive.content==target)
+                    }
+                }
+                val raw=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){it.request(JSONObject().put("method","nativeInvoke")
+                    .put("operation","construct/file/$profile/main").put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())}},{validate(it)})
+                val native=validate(raw)
                 val sources=Sources(title,profile,series,identity,uniqueRefs,written)
                 val assembled=NexusDirectWrittenCreator.assembleEvidence(native,profile,written,sources.roots)
                 NexusKnowledgeFiles.materialize(c,pin,assembled,raw,signal,
-                    delivery=NexusIntegratedResults.Delivery(pin,project),referenceSources=sources)
+                    delivery=NexusIntegratedResults.Delivery(pin,project),referenceSources=sources).also(journal::finish)
             }
         }
     }

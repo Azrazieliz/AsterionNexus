@@ -90,6 +90,24 @@ internal object NexusEditionEstimate {
         return defaults.copy(memory=memory,work=defaults.workCeiling)
     }
 
+    /** An automatic, newly issued local edition has two distinct demands:
+     * preparation of the signed package and subsequent creative operation.
+     * Keep the measured source/parent requirement and derive headroom from
+     * the live volume rather than giving every new producer the historic
+     * 1-billion-work / 256-MiB-output opening. Existing explicit grants
+     * and installed editions never pass through this function. */
+    internal fun automaticCreationLimits(measured:NexusPhoneBudget.Edition,spendable:Long):NexusPhoneBudget.Edition{
+        val available=NexusPhoneBudget.automaticStudyMaximumFrom(spendable)
+        require(measured.peak<=available){"Not enough available storage for the measured edition and recovery reserve"}
+        val margin=available-measured.peak
+        val candidate=Math.addExact(measured.candidate,margin/4)
+        val remaining=available-Math.addExact(measured.source,candidate)
+        val ordinary=NexusPhoneBudget.Edition(measured.source,candidate,memory=measured.memory,
+            output=maxOf(NexusCreatorSpans.MIN_BYTES,remaining/2),
+            scratch=maxOf(NexusCreatorSpans.MIN_BYTES,remaining/4))
+        return ordinary.copy(work=ordinary.workCeiling)
+    }
+
     /** Called under the same per-role learning lease as preparation. The
      * sorted job leases prevent an E07 handoff racing this measurement. */
     fun inspect(c:Context,profile:String,checkpoint:String,signal:CancellationSignal):Suggestion {

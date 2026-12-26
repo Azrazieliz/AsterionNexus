@@ -84,3 +84,30 @@ the compiler. An isolated real-source test passed all six derivative
 contracts and both compact encodings of all thirteen authored exercises.
 Native library source compilation and three focused Android/JVM grant and
 retry tests passed. This does not establish a trained production result.
+
+## Creation recovery and execution headroom
+
+The ordinary artwork, realistic-image, Geometry and Animation workers
+and the existing durable native production worker now use the same
+classification of live device pressure as training, including wrapped
+native errors. A temporary interruption retries the exact same request;
+an immutable signed resource limit or integrity error remains visible
+instead of triggering an indefinite retry. Completed native output is
+reused on the existing production frontiers.
+
+Ordinary E09 direct creation now persists an exact producer, source and
+objective identity with a stable target namespace and seed. Once the
+native constructor returns a complete unaccepted closure, its exact
+signed receipt binding is retained until materialization succeeds. A
+retry reopens an already materialized result or uses the exact native
+closure without running the learned decoder again. This is not a claim
+that an in-progress native decode can be resumed partway through its
+token frontier. Explicitly selected Android originals retain durable
+read access when the provider supports it.
+
+An automatically issued new local executable uses measured signed
+checkpoint/package size and actual spendable device storage to derive
+its opening, including production work, output and scratch headroom.
+Explicit owner/campaign grants and retained installed editions are
+unchanged. These are execution resource limits, not content restrictions
+or an assertion that the producer has demonstrated domain competence.

@@ -22,8 +22,6 @@ import java.nio.file.Path
  * verifies the real container before the application's current pointer moves. */
 internal object NexusIntegratedLearning {
     private val p = NexusCorpusProtocol
-    private const val MAX_SOURCE = 128L shl 20
-    private const val MAX_CANDIDATE = 256L shl 20
     private val writers=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val nativeStage=Regex("""\.asterion-stage-[a-zA-Z0-9]{6}""")
     private val nativePortable=Regex("""\.tmp[a-zA-Z0-9]{6}""")
@@ -216,18 +214,22 @@ internal object NexusIntegratedLearning {
                     }
                     return
                 }
-                val proposed=if(allowance==null)
-                    NexusImprovementCampaign.preparation(c,profile,learned,signal,allowCampaignBudget)else null
-                val limits=allowance?:proposed?.limits?:NexusPhoneBudget.Edition(MAX_SOURCE,MAX_CANDIDATE)
-                val basis=measured?:proposed?.basis
                 val resolver=writingFor(c,profile)
-                basis?.checkSource(profile,digest,resolver?.getString("checkpointSha256"))
-                if(basis!=null)basis.checkParent(NexusIntegratedExecutables.preparationHead(c,profile)?.sha)
                 if(requiresWriting(profile)&&resolver==null){
                     NexusIntegratedExecutables.learning(c,profile,learned.getString("job"),"learned",
                         "Checkpoint retained. Waiting for the integrated Writing interpreter’s learned state.",learned)
                     return
                 }
+                val proposed=if(allowance==null){
+                    NexusImprovementCampaign.preparation(c,profile,learned,signal,allowCampaignBudget)
+                        ?:NexusEditionEstimate.inspect(c,profile,digest,signal).let{estimate->
+                            estimate.copy(limits=NexusEditionEstimate.automaticCreationLimits(estimate.limits,estimate.available))
+                        }
+                }else null
+                val limits=allowance?:checkNotNull(proposed).limits
+                val basis=measured?:proposed?.basis
+                basis?.checkSource(profile,digest,resolver?.getString("checkpointSha256"))
+                if(basis!=null)basis.checkParent(NexusIntegratedExecutables.preparationHead(c,profile)?.sha)
                 val jobs=listOfNotNull(learned.getString("job"),resolver?.getString("job")).distinct().sorted()
                 fun leased(index:Int,operation:()->Unit){
                     if(index==jobs.size)operation()

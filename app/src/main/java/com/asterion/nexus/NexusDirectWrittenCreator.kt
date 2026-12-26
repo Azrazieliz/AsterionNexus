@@ -9,7 +9,6 @@ import kotlinx.serialization.json.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
-import java.util.UUID
 
 /** Ordinary local authoring: the user's selection and Create action supply
  * the complete UTF-8 original. No external plan, trust document, hand-made
@@ -115,8 +114,11 @@ internal object NexusDirectWrittenCreator {
     private fun construct(c:Context,pin:NexusPrivateReviewSource.Binding,source:Source,mime:String,profile:String,
                           project:String,signal:CancellationSignal):JSONObject{
                 val bytes=p.utf8(source.text).size.toLong()
-                val namespace=UUID.randomUUID().toString()
-                val seed=p.digest(namespace+":"+source.sha)
+                val journal=NexusDirectCreationJournal.open(c,pin,profile,project,JSONObject().put("name",source.name)
+                    .put("sourceSha256",source.sha).put("mime",mime),signal)
+                journal.completed(c,pin,profile,project,signal)?.let{return it}
+                val namespace=journal.namespace
+                val seed=journal.seed
                 val approval=JSONObject().put("schema","nexus.local-written-authoring/1").put("sourceSha256",source.sha)
                     .put("producer",pin.namespace).put("revision",pin.revision).put("target",namespace)
                     .put("purpose","private-knowledge-construction")
@@ -142,19 +144,23 @@ internal object NexusDirectWrittenCreator {
                     .put("seed",seed).put("revision",pin.revision).put("deterministic",true)
                     .put("mediaAssets",JSONObject()).put("acquiredAssets",JSONObject()).put("acquiredGraphs",JSONObject())
                     .put("fittedKnowledge",JSONObject()).put("reconstruction",JSONObject()).put("retainedVocalKnowledge",JSONObject())
-                val result=NexusVisualKnowledge.read(c,pin,signal){reader->
+                fun validate(result:String):JsonObject{
+                    val output=Json.parseToJsonElement(result).jsonObject.getValue("result").jsonObject
+                    val out=JSONObject(output.toString())
+                    require(out.getString("state")=="unaccepted-native-closure"&&out.getString("sourceRevision")==pin.revision&&
+                        !out.getBoolean("canonicalWrite")&&out.getString("derivative")==profile)
+                    return output.getValue("nativeCandidate").jsonObject.also{
+                        require(it.getValue("namespace").jsonPrimitive.content==namespace)
+                    }
+                }
+                val result=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){reader->
                     reader.request(JSONObject().put("method","nativeInvoke").put("operation","construct/file/$profile/main")
                         .put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())
-                }
-                val output=Json.parseToJsonElement(result).jsonObject.getValue("result").jsonObject
-                val out=JSONObject(output.toString())
-                require(out.getString("state")=="unaccepted-native-closure"&&out.getString("sourceRevision")==pin.revision&&
-                    !out.getBoolean("canonicalWrite")&&out.getString("derivative")==profile)
-                val actual=output.getValue("nativeCandidate").jsonObject
-                require(actual.getValue("namespace").jsonPrimitive.content==namespace)
+                }},{validate(it)})
+                val actual=validate(result)
                 val assembled=assemble(actual,source,profile)
                 return NexusKnowledgeFiles.materialize(c,pin,assembled,result,signal,
                     delivery=NexusIntegratedResults.Delivery(pin,project),
-                    writtenSource=source.takeIf{profile=="K02"},conceptSource=source.takeIf{profile!="K02"})
+                    writtenSource=source.takeIf{profile=="K02"},conceptSource=source.takeIf{profile!="K02"}).also(journal::finish)
     }
 }

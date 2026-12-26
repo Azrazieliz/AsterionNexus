@@ -67,6 +67,42 @@ internal object NexusKnowledgeFiles {
         return metadata(c,pin)
     }
 
+    /** Recover the exact direct-creation head if publication completed before
+     * its private job acknowledgement. Never return another revision as the
+     * result of a retained request. Reopen its actual signed native closure. */
+    internal fun recoverDirectCreation(c:Context,namespace:String,producer:NexusPrivateReviewSource.Binding,
+                                       profile:String,project:String,digest:String,completed:String?,
+                                       signal:CancellationSignal):JSONObject?{
+        val directory=folder(c,namespace)
+        val head=selected(c,directory)
+        val row=if(completed!=null){
+            require(p.sha.matches(completed))
+            read(File(directory,completed+".json")).also{require(metadata(c,binding(it)).getString("sha256")==completed)}
+        }else head?:return null
+        require(row.getString("namespace")==namespace&&row.getString("profile")==profile&&
+            row.getString("producerSha256")==producer.sha&&row.getString("producerRevision")==producer.revision&&
+            row.optString("project")==project&&row.getString("creationResultSha256")==digest)
+        val pin=binding(row);file(c,pin)
+        NexusVisualKnowledge.read(c,pin,signal){native->
+            val closure=JSONObject(native.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
+            val report=closure.getJSONObject("report")
+            require(closure.getBoolean("complete")&&report.getString("namespace")==namespace&&
+                report.getString("revision")==pin.revision&&report.getString("profile")==profile)
+        }
+        if(head!=null&&binding(head)==pin)NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
+        return row
+    }
+
+    /** A later explicit Create may recreate an intentionally removed result;
+     * a half-present or inconsistent retained file is not proof of removal. */
+    internal fun directCreationRemoved(c:Context,namespace:String,sha:String):Boolean{
+        require(p.sha.matches(sha))
+        val directory=folder(c,namespace)
+        val metadata=File(directory,sha+".json")
+        if(metadata.exists()||File(metadata.path+".bak").exists()||File(directory,sha+".asterion").exists())return false
+        return selected(c,directory)?.getString("sha256")!=sha
+    }
+
     /** Only explicit choices in the study form must still be selected.
      * Inherited dependencies are historical pins and may be off the head. */
     fun requireStudySelection(c:Context,row:JSONObject):NexusPrivateReviewSource.Binding{

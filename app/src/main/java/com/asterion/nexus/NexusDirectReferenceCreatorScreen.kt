@@ -36,8 +36,10 @@ import org.json.JSONObject
     BackHandler{if(running!=null)running?.cancel()else onBack()}
     val chooser=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
         if(running==null){
-            sources=ArrayList((sources+uris.filter{it.scheme=="content"}.map(Uri::toString)).distinct())
-            saved=null;message=""
+            val selected=uris.filter{it.scheme=="content"}
+            val retained=selected.map{runCatching{NexusRetainedRead.retain(activity.applicationContext,it)}.isSuccess}
+            sources=ArrayList((sources+selected.map(Uri::toString)).distinct())
+            saved=null;message=if(retained.all{it})"" else "Some providers may require you to select the same references again after reopening."
         }
     }
     Surface(Modifier.fillMaxSize()){
@@ -77,7 +79,8 @@ import org.json.JSONObject
                     catch(e:NexusApprovedCreateEdition.Unavailable){message=e.message.orEmpty()}
                     catch(e:Exception){message=if(signal.isCanceled)"Stopped." else
                         if(e.message?.startsWith("No attributed public image")==true)e.message.orEmpty()
-                        else "Creator could not construct the complete $type from these references. No incomplete Knowledge was saved."}
+                        else if(NexusResidentBudget.retryablePressure(e))"Temporarily interrupted. Create resumes the same retained construction."
+                        else "Creator could not construct the complete $type. "+(e.message?.take(220)?:"The originals are unchanged.")}
                     finally{if(running===signal)running=null}
                 }
             }){Text("Create")}
