@@ -25,6 +25,12 @@ impl LocalMap{
         b.charge((values.len() as u64).checked_mul(8).ok_or("E_LIMIT: actual local K01 feature work")?,0)?;
         Ok(Self{c,w:lw,h:lh,values,support,moments})
     }
+    pub(crate) fn retained_bytes(&self)->Result<u64>{
+        let values=(self.values.capacity()as u64).checked_add(self.support.capacity()as u64)
+            .and_then(|v|v.checked_add(self.moments.mean.capacity()as u64)).and_then(|v|v.checked_add(self.moments.spread.capacity()as u64))
+            .and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: retained acquired local feature bank")?;
+        Ok(values)
+    }
     fn value(&self,k:usize,i:usize)->f64{self.values[k*self.support.len()+i]}
     fn normalized(&self)->Vec<f64>{
         let n=self.support.len();let mut result=vec![0.;self.values.len()];

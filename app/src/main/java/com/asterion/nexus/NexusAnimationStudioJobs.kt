@@ -149,7 +149,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     .put("mode","inspect").put("studioControls",true).put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace)}}
                 val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,model)).second
                 val legacy=runCatching{NexusCreativeRig.reopen(file,model)}.isSuccess;signal.throwIfCanceled()
-                val anchor=if(!legacy&&selected.none{it.optString("profile")=="K06"})NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
+                val anchor=if(!legacy&&refs.isEmpty()&&selected.none{it.optString("profile")=="K06"})NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
                 val guide=if(selected.none{it.optString("profile")=="K06"})NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,::progress)else null
                 progress("Solving the actual model's rig over the selected duration")
                 val surface=if(legacy)NexusAnimationRigMotion.construct(c,model,project,selected,total,fps,loop,signal,guide?.law)

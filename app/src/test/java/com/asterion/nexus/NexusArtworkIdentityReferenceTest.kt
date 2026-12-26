@@ -55,4 +55,19 @@ class NexusArtworkIdentityReferenceTest {
         assertNull(NexusArtworkIdentityReference.compareFeedback(JSONArray().put(row("A",1.0)),old))
     }
 
+    @Test fun fineRecoveryNeedsMeasuredLocalSupportAndActualCurrentParentObservation(){
+        val plan=JSONObject().put("schema",NexusArtworkIdentityReference.FEEDBACK_PLAN).put("parentRasterSha256","ab".repeat(32))
+            .put("delta",JSONArray(listOf(10.0))).put("local",JSONObject().put("status","measured").put("cells",JSONArray()))
+        assertFalse(NexusArtworkIdentityReference.hasLocalDirection(plan))
+        plan.getJSONObject("local").getJSONArray("cells").put(JSONObject().put("index",1))
+        assertTrue(NexusArtworkIdentityReference.hasLocalDirection(plan))
+        val source=JSONObject().put("views",JSONArray().put(JSONObject()).put(JSONObject()))
+        val receipt=JSONObject().put("schema",NexusArtworkIdentityReference.ACQUISITION).put("bankKey","cd".repeat(32))
+            .put("actualIndependentViews",2).put("sourceEncoderCallsThisRun",0).put("currentParentEncoderCalls",1)
+            .put("actualRetainedReferenceReuse",true).put("parentRasterSha256","ab".repeat(32))
+        assertSame(receipt,NexusArtworkIdentityReference.verifyAcquisition(plan,source,receipt))
+        receipt.put("currentParentEncoderCalls",0)
+        assertTrue(runCatching{NexusArtworkIdentityReference.verifyAcquisition(plan,source,receipt)}.isFailure)
+    }
+
 }

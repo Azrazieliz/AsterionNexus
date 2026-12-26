@@ -492,7 +492,8 @@ internal object NexusProgressiveCanvas {
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
             if(nativePlan.visualReferences.length()>0)record.put("artworkIdentityReferenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN)
-                .put("artworkIdentityReferenceSources",NexusArtworkIdentityReference.manifest(nativePlan.visualReferences))
+                .put("artworkIdentityReferenceSources",NexusArtworkIdentityReference.manifest(nativePlan.visualReferences)).also{
+                    if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1)it.put("artworkFineReferenceProtocol",NexusArtworkIdentityReference.FINE)}
             nativePlan.physicalReference?.let{record.put("artworkPhysicalReferenceProtocol",NexusArtworkPhysicalReference.VIEW).put("artworkPhysicalAuthority",it.getJSONObject("authority"))
                 if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1&&NexusArtworkPhysicalReference.detailAdmitted(it,width,height))record.put("artworkPhysicalDetailProtocol",NexusArtworkPhysicalReference.DETAIL)}
         }else if(artworkCorrection){
@@ -531,7 +532,7 @@ internal object NexusProgressiveCanvas {
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
-                    dir.listFiles()?.filter{it.name.matches(Regex("(?:artwork-specialist-[0-9a-f]{64}|artwork-packed-route|artwork-k01-reference-[0-9a-f]{64}|artwork-k01-feedback-[0-9a-f]{64}|artwork-physical-detail-route-[0-9a-f]{64})\\.signed(?:\\.new|\\.bak)?"))}
+                    dir.listFiles()?.filter{it.name.matches(Regex("(?:artwork-specialist-[0-9a-f]{64}|artwork-packed-route|artwork-k01-reference-[0-9a-f]{64}|artwork-k01-feedback-[0-9a-f]{64}|artwork-physical-detail-route-[0-9a-f]{64}|artwork-k01-fine-route-[0-9a-f]{64})\\.signed(?:\\.new|\\.bak)?"))}
                         ?.forEach{if(it.canonicalFile==it&&it.isFile)it.delete()}
                 }
                 val previousPublication=if(measurement==null)NexusPhoneReview.load(publish)else null
@@ -745,13 +746,34 @@ internal object NexusProgressiveCanvas {
                     fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
                     var identityPlans:JSONArray?=null
                     var identityParent:String?=null
+                    var fineReference=false
+                    var fineReferenceFallbacks=JSONObject()
+                    var fineReferenceRoute:AtomicFile?=null
+                    var referenceAcquisition:JSONArray?=null
+                    var referencePlanReopened=false
+                    fun beginFineReference(active:Boolean){
+                        fineReference=active;fineReferenceFallbacks=JSONObject();fineReferenceRoute=null
+                        if(active){val proof=AtomicFile(File(dir,"artwork-k01-fine-route-$layoutSeed.signed"));fineReferenceRoute=proof
+                            NexusPhoneReview.load(proof)?.let{prior->
+                                require(prior.getString("schema")==NexusArtworkIdentityReference.FINE&&prior.getString("work")==workId&&prior.getString("seed")==layoutSeed&&prior.getString("parentRasterSha256")==identityParent)
+                                fineReferenceFallbacks=prior.getJSONObject("fallbacks")
+                            }}
+                    }
+                    fun deferFineReference(key:String,reason:String){
+                        fineReferenceFallbacks.put(key,reason)
+                        NexusPhoneReview.save(checkNotNull(fineReferenceRoute),JSONObject().put("schema",NexusArtworkIdentityReference.FINE).put("work",workId).put("seed",layoutSeed)
+                            .put("parentRasterSha256",identityParent).put("fallbacks",fineReferenceFallbacks))
+                    }
                     var identityWindows=0L;var identityRequests=0L;var identityCells=0L;var identityCodes=0L;var identityLocalCells=0L;var identityLocalCodes=0L
                     fun identityUse():JSONObject?=identityPlans?.let{plans->JSONObject().put("schema",NexusArtworkIdentityReference.FEEDBACK_PLAN)
                         .put("parentRasterSha256",identityParent).put("plans",plans).put("requestBoundWindows",identityRequests)
                         .put("observedNativeWindowsThisRun",identityWindows).put("changedLatentCellsThisRun",identityCells)
                         .put("changedLatentCodesThisRun",identityCodes).put("localChangedLatentCellsThisRun",identityLocalCells)
-                        .put("localChangedLatentCodesThisRun",identityLocalCodes).put("namedPartEstablished",false).put("identityEstablished",false)}
+                        .put("localChangedLatentCodesThisRun",identityLocalCodes).put("namedPartEstablished",false).put("identityEstablished",false)
+                        .put("currentParentLocalOnly",fineReference).put("actualFineFallbackWindows",fineReferenceFallbacks).put("referencePlanReopened",referencePlanReopened)
+                        .also{row->referenceAcquisition?.let{row.put("referenceAcquisition",it)}}}
                     fun referencePlans(parent:Layer,parentSha:String):JSONArray?{
+                        referenceAcquisition=null;referencePlanReopened=false
                         val nativePlan=nativeArtwork?:return null
                         val artworkPlan=artwork?:return null
                         val refs=nativePlan.visualReferences
@@ -768,19 +790,21 @@ internal object NexusProgressiveCanvas {
                                 require(plan.getString("schema")==NexusArtworkIdentityReference.FEEDBACK_PLAN)
                                 NexusArtworkIdentityReference.verifyPlan(plan,checkNotNull(sourceById[id]),subjects.single{it.id==id},parentSha,pin.revision,spec.getString("artworkHead"))
                             }
+                            referenceAcquisition=prior.optJSONArray("referenceAcquisition");referencePlanReopened=true
                             return plans.takeIf{it.length()>0}
                         }
-                        val plans=JSONArray();val unsettled=JSONArray()
+                        val plans=JSONArray();val unsettled=JSONArray();val acquisitions=JSONArray()
                         RandomAccessFile(parent.file,"r").use{file->for(subject in subjects){
                             signal.throwIfCanceled();val source=sourceById[subject.id]?:continue
                             val crop=NexusArtworkIdentityReference.parent(file,parent.w,parent.h,subject,subjects,source.getInt("side"),parentSha,signal::throwIfCanceled)?:continue
-                            val q=request("artworkIdentityReferencePlan").put("referenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN).put("identity",subject.id).put("knowledgePin",source.getJSONObject("knowledgePin"))
+                            val q=request("artworkIdentityReferencePlan").put("referenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN).put("referenceAcquisitionReceipt",true).put("identity",subject.id).put("knowledgePin",source.getJSONObject("knowledgePin"))
                                 .put("artworkConstruction",construction).put("knowledge",regional).put("bounds",JSONArray(subject.box))
                                 .put("parent",crop).put("references",source.getJSONArray("views"))
                             try{
                                 val text=q.toString();require(text.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact K01 reference projection request"}
                                 progress("Observing the selected Character’s visual reference through the acquired image encoder")
-                                val plan=JSONObject(native.request(text));require(plan.getString("schema")==NexusArtworkIdentityReference.FEEDBACK_PLAN);NexusArtworkIdentityReference.verifyPlan(plan,source,subject,parentSha,pin.revision,spec.getString("artworkHead"))
+                                val reply=JSONObject(native.request(text));val plan=reply.getJSONObject("plan");require(plan.getString("schema")==NexusArtworkIdentityReference.FEEDBACK_PLAN);NexusArtworkIdentityReference.verifyPlan(plan,source,subject,parentSha,pin.revision,spec.getString("artworkHead"))
+                                acquisitions.put(NexusArtworkIdentityReference.verifyAcquisition(plan,source,reply.getJSONObject("referenceAcquisition")))
                                 if(NexusArtworkIdentityReference.hasDirection(plan)||NexusArtworkIdentityReference.hasAssessment(plan))plans.put(plan)else unsettled.put(JSONObject().put("identity",subject.id).put("state","no-supported-latent-direction"))
                             }catch(e:Exception){signal.throwIfCanceled();val message=e.message.orEmpty()
                                 if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_INCONCLUSIVE")||message.contains("E_UNAVAILABLE")||message.contains("E_PENDING")))throw e
@@ -789,7 +813,8 @@ internal object NexusProgressiveCanvas {
                         }}
                         // Freeze actual optional choices once for this exact work/parent.
                         NexusPhoneReview.save(proof,JSONObject().put("schema",NexusArtworkIdentityReference.FEEDBACK_PLAN).put("work",workId).put("revision",pin.revision)
-                            .put("head",spec.getString("artworkHead")).put("parentRasterSha256",parentSha).put("plans",plans).put("unsettled",unsettled))
+                            .put("head",spec.getString("artworkHead")).put("parentRasterSha256",parentSha).put("plans",plans).put("unsettled",unsettled).put("referenceAcquisition",acquisitions))
+                        referenceAcquisition=acquisitions
                         return plans.takeIf{it.length()>0}
                     }
                     /** Observe actual rendered candidates through the same acquired
@@ -904,8 +929,11 @@ internal object NexusProgressiveCanvas {
                             q.put("artworkCorrection",true)
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
                         }
+                        val fineWindow="$w/$h/$x/$y"
                         if(src!=null){
-                            identityPlans?.let{q.put("artworkIdentityReferencePlans",it).put("artworkIdentityParent",checkNotNull(identityParent))}
+                            identityPlans?.let{plans->if(!fineReference||!fineReferenceFallbacks.has(fineWindow)){
+                                q.put("artworkIdentityReferencePlans",plans).put("artworkIdentityParent",checkNotNull(identityParent))
+                                if(fineReference)q.put("artworkFineReference",true)}}
                             styleFrame?.let{q.put("artworkStyleRankFrame",it)}
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
@@ -915,6 +943,7 @@ internal object NexusProgressiveCanvas {
                             // actual transport envelope at a large native head.
                             // Keep the baseline path and report actual requests.
                             q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent")
+                            if(fineReference){q.remove("artworkFineReference");deferFineReference(fineWindow,"transport-capacity")}
                         }
                         val physicalWindow="$w/$h/$x/$y"
                         val detailSource=physicalDetailSource
@@ -942,6 +971,7 @@ internal object NexusProgressiveCanvas {
                             q.optJSONObject("artworkStyleRankFrame")?.let{NexusArtworkStyleRank.verify(it,r.getJSONObject("artworkStyleTransport"))}
                             q.optJSONArray("artworkIdentityReferencePlans")?.let{plans->
                                 val actual=r.getJSONObject("artworkIdentityReference");NexusArtworkIdentityReference.verifyApplied(plans,q.getString("artworkIdentityParent"),actual)
+                                if(q.optBoolean("artworkFineReference"))require(actual.getBoolean("localOnly")&&actual.getLong("changedLatentCodes")==actual.getLong("localChangedCodes"))
                                 identityWindows++;identityCells+=actual.getLong("changedLatentCells");identityCodes+=actual.getLong("changedLatentCodes");identityLocalCells+=actual.getLong("localChangedCells");identityLocalCodes+=actual.getLong("localChangedCodes")
                             }
                             q.optJSONObject("artworkPhysicalDetail")?.let{detail->
@@ -973,7 +1003,10 @@ internal object NexusProgressiveCanvas {
                             // actual resource envelope won't fit this window,
                             // render the signed local field instead. A failed
                             // attempt does not advance the exact window journal.
-                            if(q.has("artworkPhysicalDetail")){
+                            if(q.has("artworkFineReference")){
+                                val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCONCLUSIVE").firstOrNull{message.contains(it)}?:throw e
+                                deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent");execute()
+                            }else if(q.has("artworkPhysicalDetail")){
                                 val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCOMPLETE","E_TYPE","E_SHAPE","E_RANGE","E_GEOMETRY","E_NUMERIC","E_UNSUPPORTED","E_INCONSISTENT","E_UNACCEPTED").firstOrNull{message.contains(it)}?:throw e
                                 deferPhysicalDetail(physicalWindow,reason);q.remove("artworkPhysicalDetail");execute()
                             }else{
@@ -1361,7 +1394,12 @@ internal object NexusProgressiveCanvas {
                                 val parentSha=styleScan?.rasterSha256?:rasterDigest(parent,signal)
                                 styleFrame=globalStyleRule?.let{styleScan?.observation?.frame(it)}
                                 val parentObservation=observation
+                                val hasPhysicalFine=phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&record.has("artworkPhysicalDetailProtocol")&&artwork.renderingProtocol=="coverage-native/2"
+                                val fineAttempt=if(phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&record.has("artworkFineReferenceProtocol")){
+                                    if(hasPhysicalFine){if(artwork.candidates>2)2 else -1}else 1
+                                }else -1
                                 val selectedReferencePlans=if(phase==NexusArtworkPlan.Phase.IDENTITY_GEOMETRY)referencePlans(parent,parentSha)else null
+                                val finePlans=if(fineAttempt>=1)referencePlans(parent,parentSha)else null
                                 if(selectedReferencePlans!=null){acquiredIdentityEvidence=selectedReferencePlans;retainedIdentityFeedback=referenceAssessment(parent,parentSha,acquiredIdentityEvidence)}
                                 val trial=coverLayer(File(dir,"artwork-candidate.rgba"),width,height)
                                 val winner=coverLayer(File(dir,"artwork-winner-${phase.ordinal}.rgba"),width,height)
@@ -1378,9 +1416,13 @@ internal object NexusProgressiveCanvas {
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
                                     contextWindows=0;styleWindows=0;identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0
                                     wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0
-                                    identityPlans=if(attempt==1)selectedReferencePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
-                                        .filter(NexusArtworkIdentityReference::hasDirection)).takeIf{it.length()>0}} else null;identityParent=if(identityPlans!=null)parentSha else null
-                                    val physicalFine=if(phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&attempt==1&&record.has("artworkPhysicalDetailProtocol")&&artwork.renderingProtocol=="coverage-native/2")nativeArtwork?.physicalReference else null
+                                    val detailAttempt=phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&attempt==fineAttempt&&finePlans!=null
+                                    identityPlans=if(detailAttempt)finePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
+                                        .filter(NexusArtworkIdentityReference::hasLocalDirection)).takeIf{it.length()>0}}
+                                    else if(attempt==1)selectedReferencePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
+                                        .filter(NexusArtworkIdentityReference::hasDirection)).takeIf{it.length()>0}} else null
+                                    identityParent=if(identityPlans!=null)parentSha else null;beginFineReference(detailAttempt&&identityPlans!=null)
+                                    val physicalFine=if(hasPhysicalFine&&attempt==1)nativeArtwork?.physicalReference else null
                                     beginPhysicalDetail(physicalFine)
                                     val contextScale=if(identityPlans==null&&artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&
                                         phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))if(attempt%2==1)1.5 else 2.0 else null
@@ -1429,7 +1471,7 @@ internal object NexusProgressiveCanvas {
                                         best=measured;bestAudit=audit;bestSeed=layoutSeed;bestSpecialist=specialist;bestReferenceFeedback=referenceFeedback
                                     }
                                 }
-                                identityPlans=null;identityParent=null;beginPhysicalDetail(null)
+                                identityPlans=null;identityParent=null;beginFineReference(false);beginPhysicalDetail(null)
                                 trial.file.delete()
                                 val candidate=checkNotNull(best)
                                 val regression=NexusSceneGoals.changes(parentObservation,candidate).getJSONArray("losses")

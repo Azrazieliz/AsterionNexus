@@ -3,6 +3,7 @@
 //! semantic recognition verdict, pose transfer, or copied reference pixels.
 use crate::{Result,operative::Budget};
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet};
 const PLAN:&str="asterion.artwork-k01-latent-reference-plan/1";
 pub(super) const LOCAL_PLAN:&str="asterion.artwork-k01-latent-reference-plan/2";
@@ -14,6 +15,38 @@ fn sha(v:&Value)->Result<&str>{v.as_str().filter(|s|s.len()==64&&s.bytes().all(|
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: Artwork reference latent".into())}
 fn pin(v:&Value)->Result<()>{if v["profile"]!="K01"||v["namespace"].as_str().is_none_or(str::is_empty){return Err("E_SCOPE: actual K01 reference pin".into());}for k in ["revision","sha256","manifestChunk"]{sha(&v[k])?;}Ok(())}
 #[derive(Clone,Debug)]pub(super) struct Moments{pub mean:Vec<f64>,pub spread:Vec<f64>}
+/// The exact independent source bank key is distinct from any generated
+/// parent. Match the actual selected signed source, complete ordered original
+/// and projection roster, raw bytes, exact applied style rules and producer
+/// grid. No stale parent coordinates can be cached here.
+pub(super) fn reference_source(knowledge:&Value,rows:&[Value],style_rules:&Value,revision:&str,head:&str,grid:[usize;5],b:&mut Budget<'_>)->Result<(String,Vec<Value>)>{
+    pin(knowledge)?;if rows.len()<2{return Err("E_INCONCLUSIVE: independent K01 visual reference roster".into());}
+    let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();let mut proof=Vec::new();
+    for row in rows{b.check()?;
+        let original=sha(&row["originalSha256"])?;let projection=sha(&row["projectionSha256"])?;
+        if !originals.insert(original)||!projections.insert(projection){return Err("E_EVIDENCE: duplicate K01 visual source".into());}
+        let w=row["width"].as_u64().filter(|v|*v>0&&*v<=grid[0]as u64).ok_or("E_SHAPE: actual K01 reference projection width")?;
+        let h=row["height"].as_u64().filter(|v|*v>0&&*v<=grid[1]as u64).ok_or("E_SHAPE: actual K01 reference projection height")?;
+        let raw=row["rgba"].as_str().filter(|v|w.checked_mul(h).and_then(|n|n.checked_mul(8))==Some(v.len()as u64)).ok_or("E_SHAPE: actual K01 reference projection bytes")?;
+        let mut digest=Sha256::new();let decode=|v:u8|match v{b'0'..=b'9'=>Some(v-b'0'),b'a'..=b'f'=>Some(v-b'a'+10),_=>None};
+        // Bounded streaming validation, never a second full decoded raster.
+        for chunk in raw.as_bytes().chunks(8192){b.charge(chunk.len()as u64+1,0)?;let mut buf=[0u8;4096];let mut len=0;
+            for pair in chunk.chunks_exact(2){buf[len]=decode(pair[0]).zip(decode(pair[1])).map(|(a,z)|a*16+z).ok_or("E_TYPE: actual K01 projection hex")?;len+=1;}digest.update(&buf[..len]);}
+        if format!("{:x}",digest.finalize())!=projection{return Err("E_INTEGRITY: exact K01 cached source projection changed".into());}
+        proof.push(json!({"originalSha256":original,"projectionSha256":projection,"width":w,"height":h}));
+    }
+    let key=crate::operative::digest_metered("artwork-k01-independent-reference-bank/1",&json!({"knowledge":knowledge,"references":proof,"styleRules":style_rules,"producerRevision":revision,"artworkHead":head,"grid":grid}),&mut |n|b.charge(n,0))?;
+    Ok((key,proof))
+}
+pub(super) fn retained_bank_bytes(moments:&Vec<Moments>,maps:&Vec<LocalMap>,proof:&Vec<Value>,b:&mut Budget<'_>)->Result<u64>{
+    let mut bytes=(moments.capacity()as u64).checked_mul(std::mem::size_of::<Moments>()as u64)
+        .and_then(|v|v.checked_add((maps.capacity()as u64).checked_mul(std::mem::size_of::<LocalMap>()as u64)?))
+        .and_then(|v|v.checked_add((proof.capacity()as u64).checked_mul(std::mem::size_of::<Value>()as u64)?)).ok_or("E_LIMIT: retained K01 reference vectors")?;
+    for row in moments{bytes=bytes.checked_add((row.mean.capacity()as u64).checked_add(row.spread.capacity()as u64).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: retained reference moments")?).ok_or("E_LIMIT: retained reference moment bank")?;}
+    for map in maps{bytes=bytes.checked_add(map.retained_bytes()?).ok_or("E_LIMIT: retained reference feature bank")?;}
+    for row in proof{bytes=bytes.checked_add(crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: exact retained reference proof")?;}
+    Ok(bytes)
+}
 /// Pool only actual covered latent cells. This removes translation/pose
 /// coordinates from the reference descriptor without inventing invariant
 /// identity or forcing a reference pose onto the generated subject.
@@ -136,6 +169,9 @@ fn inside(bounds:[f64;4],x:f64,y:f64)->bool{x>=bounds[0]&&x<bounds[2]&&y>=bounds
 /// explicitly authored subject contributes. Mixed subjects within a latent
 /// cell receive no delta; no geometry warp or synthesized alpha is involved.
 pub(super) fn apply(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize,cw:usize,ch:usize,boxes:&[(String,[f64;4])],plans:&Value,revision:&str,head:&str,parent_sha:&str,style:&Value,b:&mut Budget<'_>)->Result<Applied>{
+    apply_mode(latent,rgba,w,h,x,y,cw,ch,boxes,plans,revision,head,parent_sha,style,false,b)
+}
+pub(super) fn apply_mode(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize,cw:usize,ch:usize,boxes:&[(String,[f64;4])],plans:&Value,revision:&str,head:&str,parent_sha:&str,style:&Value,local_only:bool,b:&mut Budget<'_>)->Result<Applied>{
     let [1,c,lh,lw]:[usize;4]=serde_json::from_value(latent["shape"].clone())? else{return Err("E_SHAPE: acquired Artwork source latent".into())};
     if c==0||lh==0||lw==0||cw==0||ch==0||w==0||h==0||rgba.len()!=w.checked_mul(h).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: reference conditioning raster")?{return Err("E_SHAPE: Artwork reference conditioning grid".into());}
     let plans=plans.as_array().ok_or("E_TYPE: actual Artwork reference plans")?;let mut lookup=BTreeMap::new();
@@ -146,9 +182,15 @@ pub(super) fn apply(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize
         pin(&row["knowledge"])?;let identity=row["identity"].as_str().ok_or("E_TYPE: actual Artwork reference identity")?;
         let(bounds_index,(_,bounds))=boxes.iter().enumerate().find(|(_,pair)|pair.0==identity).ok_or("E_SCOPE: Artwork reference identity is not explicitly bound")?;
         if row["bounds"].as_array().and_then(|v|v.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()).as_deref()!=Some(bounds.as_slice()){return Err("E_STALE: Artwork reference subject bounds changed".into());}
-        let delta=row["delta"].as_array().filter(|v|v.len()==c).ok_or("E_SHAPE: Artwork reference channel delta")?.iter().map(finite).collect::<Result<Vec<_>>>()?;
+        let mut delta=row["delta"].as_array().filter(|v|v.len()==c).ok_or("E_SHAPE: Artwork reference channel delta")?.iter().map(finite).collect::<Result<Vec<_>>>()?;
         let field=if matches!(row["schema"].as_str(),Some(LOCAL_PLAN|FEEDBACK_PLAN)){let field=local::Field::parse(&row["local"],c,row["referenceViews"].as_array().ok_or("E_EVIDENCE: local K01 source roster")?.len())?;
             if field.grid()!=(lw,lh){return Err("E_SHAPE: exact acquired K01 producer grid".into());}Some(field)}else{None};
+        if local_only{
+            if row["schema"]!=FEEDBACK_PLAN||row["local"]["status"]!="measured"{return Err("E_SCOPE: current-parent measured local reference detail".into());}
+            // Fine construction adds independently corroborated local detail
+            // only. Unsupported cells get no global channel displacement.
+            delta.fill(0.);
+        }
         if lookup.insert(bounds_index,(delta,field)).is_some(){return Err("E_CONFLICT: more than one Artwork reference plan for a subject".into());}
     }
     let cells=lh.checked_mul(lw).ok_or("E_LIMIT: Artwork latent cell extent")?;
@@ -187,6 +229,33 @@ pub(super) fn apply(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize
     fn knowledge()->Value{json!({"profile":"K01","namespace":"asterion:K01/example","revision":"aa".repeat(32),"sha256":"bb".repeat(32),"manifestChunk":"cc".repeat(32)})}
     fn views()->Vec<Value>{vec![json!({"originalSha256":"01".repeat(32),"projectionSha256":"02".repeat(32)}),json!({"originalSha256":"03".repeat(32),"projectionSha256":"04".repeat(32)})]}
     fn parent()->Value{json!({"parentRasterSha256":"05".repeat(32),"projectionSha256":"06".repeat(32)})}
+    #[test]fn independent_reference_cache_key_excludes_parent_but_requires_exact_raw_source_style_producer()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let mut rows=Vec::new();for (i,bytes) in [[255u8,0,0,255],[0u8,0,255,255]].into_iter().enumerate(){
+            rows.push(json!({"originalSha256":format!("{:02x}",i+1).repeat(32),"projectionSha256":format!("{:x}",Sha256::digest(bytes)),"width":1,"height":1,
+                "rgba":bytes.iter().map(|v|format!("{v:02x}")).collect::<String>()}));}
+        let style=json!([{"model":{"kind":"Tone"},"strength":0.5}]);let (key,proof)=reference_source(&knowledge(),&rows,&style,"rev","head",[4,4,2,2,2],&mut b)?;
+        assert_eq!(proof.len(),2);assert!(!proof[0].as_object().unwrap().contains_key("rgba"));
+        assert_eq!(reference_source(&knowledge(),&rows,&style,"rev","head",[4,4,2,2,2],&mut b)?.0,key);
+        assert_ne!(reference_source(&knowledge(),&rows,&style,"other","head",[4,4,2,2,2],&mut b)?.0,key);
+        assert_ne!(reference_source(&knowledge(),&rows,&json!([{"model":{"kind":"Tone"},"strength":0.8}]),"rev","head",[4,4,2,2,2],&mut b)?.0,key);
+        rows[0]["rgba"]=json!("00ff00ff");assert!(reference_source(&knowledge(),&rows,&style,"rev","head",[4,4,2,2,2],&mut b).is_err());Ok(())
+    }
+    #[test]fn fine_reference_applies_only_current_parent_local_witnesses_no_global_shift()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let make=|values:Vec<f64>,b:&mut Budget<'_>|->Result<LocalMap>{let tensor=json!({"shape":[1,1,1,4],"values":values});let alpha=[1.;4];let m=moments(&tensor,&alpha,4,1,b)?;LocalMap::read(&tensor,&alpha,4,1,m,b)};
+        let sources=vec![make(vec![0.,1.,2.,3.],&mut b)?,make(vec![3.,0.,2.,1.],&mut b)?];let current=make(vec![10.,20.,30.,40.],&mut b)?;
+        let refs=vec![Moments{mean:vec![0.5],spread:vec![2.]},Moments{mean:vec![1.],spread:vec![2.]}];
+        let bounds=[0.,0.,1.,1.];let mut actual_parent=parent();actual_parent["parentRasterSha256"]=json!("09".repeat(32));
+        let mut plan=seal_local("A",&knowledge(),&actual_parent,&views(),bounds,vec![10.],&sources,&current,"rev","head",&Value::Null,&mut b)?;
+        // Genuine independent matching fields from the actual current parent.
+        plan=seal_feedback(plan,&refs,1.,&mut b)?;
+        let boxes=vec![("A".to_owned(),bounds)];let original=json!({"shape":[1,1,1,4],"values":[10.,20.,30.,40.]});let mut latent=original.clone();
+        let rgba=vec![255u8;4*4];let plans=json!([plan]);
+        let result=apply_mode(&mut latent,&rgba,4,1,0,0,4,1,&boxes,&plans,"rev","head",actual_parent["parentRasterSha256"].as_str().unwrap(),&Value::Null,true,&mut b)?;
+        assert!(result.local_channels>0&&result.local_channels==result.channels);assert!(latent["values"].as_array().unwrap().iter().zip(original["values"].as_array().unwrap()).all(|(a,z)|a.as_f64().unwrap()<=z.as_f64().unwrap()));
+        assert!(apply_mode(&mut latent,&rgba,4,1,0,0,4,1,&boxes,&plans,"rev","head",parent()["parentRasterSha256"].as_str().unwrap(),&Value::Null,true,&mut b).is_err());Ok(())
+    }
     #[test]fn feedback_measures_actual_stable_view_residual_and_excludes_unstable_channels()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
         let refs=vec![Moments{mean:vec![0.,-4.],spread:vec![2.,1.]},Moments{mean:vec![0.5,4.],spread:vec![2.,1.]}];

@@ -19,6 +19,9 @@ pub(super) struct ArtworkGlobalReferenceCache{
 pub(super) struct ArtworkPhysicalDetailCache{
     prepared:physical_reference::PreparedDetail,_reservation:memory::Reservation,
 }
+pub(super) struct ArtworkK01ReferenceCache{
+    observed:Vec<identity_reference::Moments>,local:Vec<identity_reference::LocalMap>,proof:Vec<Value>,_reservation:memory::Reservation,
+}
 pub(super) struct ArtworkContextCache{
     pub(super) key:String,
     pub(super) primary:Value,
@@ -505,7 +508,7 @@ impl NativeSession{
                 return Err("E_STALE: Artwork reference parent crop does not match authored bounds".into());}
             for row in characters{if scene_review::subject_bounds(scene,operative::field(row,"id")?,b)?.is_none(){return Err("E_INCONCLUSIVE: unbound competing Artwork subjects".into());}}
             let workspace=(w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(200)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Artwork reference encoder workspace")?;
-            let _held=self.reserve_external(workspace)?;
+            let _held=match self.reserve_external(workspace){Ok(v)=>v,Err(_)=>{self.artwork_k01_reference_cache.borrow_mut().clear();self.reserve_external(workspace)?}};
             let style=identity_reference::style_pin(&q["knowledge"])?;
             let style_rules=Value::Array(q["knowledge"].as_array().into_iter().flatten().filter(|r|r["profile"]=="K04"&&r["model"]["kind"]=="Tone").cloned().collect());
             let feedback=q["referenceProtocol"]==identity_reference::FEEDBACK_PLAN;
@@ -513,11 +516,19 @@ impl NativeSession{
             let local_protocol=!evaluating&&(q["referenceProtocol"]==identity_reference::LOCAL_PLAN||feedback);
             if (evaluating&&!feedback)||(q.get("referenceProtocol").is_some()&&!local_protocol&&!evaluating){return Err("E_SCOPE: actual K01 local reference protocol".into());}
             let rows=if evaluating{&[][..]}else{q["references"].as_array().filter(|r|r.len()>=2).ok_or("E_INCONCLUSIVE: independent K01 visual references required")?.as_slice()};
+            let bank=if feedback&&!evaluating{Some(identity_reference::reference_source(&q["knowledgePin"],rows,&style_rules,self.source.revision(),label,[w,h,lc,lw,lh],b)?)}else{None};
+            let cached=bank.as_ref().and_then(|(key,_)|self.artwork_k01_reference_cache.borrow_mut().remove(key));
+            let reused=cached.is_some();
             let _retained_local=if local_protocol{
+                let maps=if reused{1}else{(rows.len()as u64).checked_add(1).ok_or("E_LIMIT: actual K01 source count")?};
                 let bytes=(lc as u64).checked_mul(lh as u64).and_then(|n|n.checked_mul(lw as u64))
-                    .and_then(|n|n.checked_mul((rows.len() as u64).checked_add(1)?)).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: actual K01 local feature bank")?;
-                Some(self.reserve_external(bytes)?)
+                    .and_then(|n|n.checked_mul(maps)).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: actual K01 local feature bank")?;
+                Some(match self.reserve_external(bytes){Ok(v)=>v,Err(_)=>{
+                    // Existing unrelated feature banks are optional. Admission
+                    // is governed by actual memory rather than identity count.
+                    self.artwork_k01_reference_cache.borrow_mut().clear();self.reserve_external(bytes)?}})
             }else{None};
+            let source_attempts=std::cell::Cell::new(0u64);let parent_attempts=std::cell::Cell::new(0u64);
             let observe=|view:&Value,reference:bool,b:&mut Budget<'_>|->Result<(identity_reference::Moments,Option<identity_reference::LocalMap>,f64,String)>{
                 if view["width"].as_u64().is_some_and(|v|v>w as u64)||view["height"].as_u64().is_some_and(|v|v>h as u64){return Err("E_UNAVAILABLE: actual acquired reference encoder grid smaller than observed projection".into());}
                 let (u,v)=(axis(&view["width"],w)?,axis(&view["height"],h)?);
@@ -529,7 +540,11 @@ impl NativeSession{
                 let pixels=media["values"].as_array_mut().filter(|v|v.len()==w*h*4).ok_or("E_SHAPE: actual Artwork reference projection")?;
                 let alpha=pixels[3*w*h..].iter().map(|v|Ok(((sample(v)?+1.)*0.5)as f32)).collect::<Result<Vec<_>>>()?;
                 if channels==3{pixels.truncate(w*h*3);media["shape"]=json!([1,channels,h,w]);}
-                let mut result=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":media}}),b,cancel.clone())?;
+                let request=json!({"operation":op("source-encode"),"inputs":{"media":media}});
+                let attempts=if reference{&source_attempts}else{&parent_attempts};attempts.set(attempts.get().checked_add(1).ok_or("E_LIMIT: actual K01 encoder calls")?);
+                let mut result=match self.invoke_metered(&request,b,cancel.clone()){Ok(v)=>v,Err(e)=>{
+                    let msg=e.to_string();if self.artwork_k01_reference_cache.borrow().is_empty()||!(msg.contains("memory")||msg.contains("workspace")||msg.contains("resident")||msg.contains("allocation")){return Err(e);}
+                    self.artwork_k01_reference_cache.borrow_mut().clear();attempts.set(attempts.get().checked_add(1).ok_or("E_LIMIT: actual K01 encoder retries")?);self.invoke_metered(&request,b,cancel.clone())?}};
                 self.check_output_retention(&result["dependencies"],"export",&cancel)?;
                 if result["namespace"]!=self.source.namespace()||result["revision"]!=self.source.revision(){return Err("E_STALE: Artwork reference encoder changed".into());}
                 let latent=result["result"]["outputs"]["latent"].take();
@@ -547,13 +562,37 @@ impl NativeSession{
                 let result=identity_reference::assess(plan,&moments,support,&support_sha,&q["candidate"],self.source.revision(),label,&style,b)?;
                 b.output(&result)?;return Ok(result);
             }
-            let mut observed=Vec::new();let mut local_views=Vec::new();let mut proofs=Vec::new();
-            for view in rows{b.check()?;let(moments,local,_,_)=observe(view,true,b)?;observed.push(moments);if let Some(local)=local{local_views.push(local);}proofs.push(json!({"originalSha256":view["originalSha256"],"projectionSha256":view["projectionSha256"],"width":view["width"],"height":view["height"]}));}
+            let (observed,local_views,proofs,retained)=if let Some(cached)=cached{
+                if bank.as_ref().is_none_or(|(_,proof)|*proof!=cached.proof){return Err("E_INTEGRITY: cached K01 reference roster changed".into());}
+                (cached.observed,cached.local,cached.proof,Some(cached._reservation))
+            }else{
+                let mut observed=Vec::new();let mut local_views=Vec::new();let mut proofs=Vec::new();
+                for view in rows{b.check()?;let(moments,local,_,_)=observe(view,true,b)?;observed.push(moments);if let Some(local)=local{local_views.push(local);}proofs.push(json!({"originalSha256":view["originalSha256"],"projectionSha256":view["projectionSha256"],"width":view["width"],"height":view["height"]}));}
+                (observed,local_views,proofs,None)
+            };
+            // Every phase encodes its actual current parent anew. Only the
+            // independently observed K01 source maps are retained.
             let(parent,parent_map,parent_support,_)=observe(&q["parent"],false,b)?;
             let delta=identity_reference::direction(&observed,&parent)?;
             let result=if local_protocol{identity_reference::seal_local(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map.ok_or("E_EVIDENCE: exact K01 parent local feature bank")?,self.source.revision(),label,&style,b)?}
                 else{identity_reference::seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,self.source.revision(),label,&style,b)?};
             let result=if feedback{identity_reference::seal_feedback(result,&observed,parent_support,b)?}else{result};
+            drop(_retained_local);
+            let mut bank_retained=false;
+            if let Some((key,_))=&bank{
+                let reservation=retained.or_else(||identity_reference::retained_bank_bytes(&observed,&local_views,&proofs,b).ok()
+                    .and_then(|bytes|bytes.checked_add((std::mem::size_of::<ArtworkK01ReferenceCache>()+key.len()+4096)as u64))
+                    .and_then(|bytes|self.reserve_external(bytes).ok()));
+                if let Some(reservation)=reservation{
+                    self.artwork_k01_reference_cache.borrow_mut().insert(key.clone(),ArtworkK01ReferenceCache{observed,local:local_views,proof:proofs,_reservation:reservation});bank_retained=true;
+                }
+            }
+            let result=if feedback&&q["referenceAcquisitionReceipt"]==true{
+                json!({"plan":result,"referenceAcquisition":{"schema":"asterion.artwork-k01-reference-acquisition/1","bankKey":bank.as_ref().map(|(key,_)|key),
+                    "actualIndependentViews":rows.len(),"sourceEncoderCallsThisRun":if reused{0}else{rows.len()},"currentParentEncoderCalls":1,
+                    "sourceEncoderAttemptedInvocations":source_attempts.get(),"parentEncoderAttemptedInvocations":parent_attempts.get(),"actualRetainedReferenceReuse":reused,
+                    "bankRetained":bank_retained,"parentRasterSha256":q["parent"]["parentRasterSha256"]}})
+            }else{result};
             b.output(&result)?;return Ok(result);
         }
         if q["mode"]=="artworkPreferenceObservation"{
@@ -655,19 +694,20 @@ impl NativeSession{
         let lattice_decode=lattice_kind==Some("decode");
         let n=w*h;
         let reserve=(n*channels*240+lc*lh*lw*192+slots*dim*192+1048576)as u64;
-        let _held=self.reserve_external(reserve)?;
+        let _held=match self.reserve_external(reserve){Ok(v)=>v,Err(_)=>{
+            *self.artwork_physical_detail_cache.borrow_mut()=None;self.artwork_k01_reference_cache.borrow_mut().clear();self.reserve_external(reserve)?}};
         b.charge((n*1024+lc*lh*lw*2048+slots*dim*12)as u64,0)?;
         let call=|name:&str,input:Value,b:&mut Budget<'_>|->Result<Value>{
             let request=json!({"operation":op(name),"inputs":input});
             let mut r=match self.invoke_metered(&request,b,cancel.clone()){
                 Ok(v)=>v,Err(e)=>{
-                    let msg=e.to_string();if self.artwork_physical_detail_cache.borrow().is_none()||
+                    let msg=e.to_string();if (self.artwork_physical_detail_cache.borrow().is_none()&&self.artwork_k01_reference_cache.borrow().is_empty())||
                         !(msg.contains("memory")||msg.contains("workspace")||msg.contains("resident")||msg.contains("allocation")){return Err(e);}
                     // The already admitted input is unchanged. Free optional
                     // physical preparation before retrying the exact same
                     // acquired source/flow/decoder call, never duplicate the
                     // large tensor or substitute a different render.
-                    *self.artwork_physical_detail_cache.borrow_mut()=None;
+                    *self.artwork_physical_detail_cache.borrow_mut()=None;self.artwork_k01_reference_cache.borrow_mut().clear();
                     self.invoke_metered(&request,b,cancel.clone())?
                 }
             };
@@ -696,8 +736,11 @@ impl NativeSession{
         }else{None};
         if !matches!(q["artworkOverview"]["schema"].as_str(),Some(global_reference::SCHEMA|physical_reference::VIEW)){*self.artwork_global_reference_cache.borrow_mut()=None;}
         let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut _global_latent_copy=None;
-        if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(ArtworkPhase::IdentityGeometry)||stage!="refine"||texture_requested||global_weight.is_some()){
-            return Err("E_SCOPE: actual K01 reference-conditioned identity candidate".into());}
+        let fine_reference=q["artworkFineReference"]==true;
+        let reference_phase=if fine_reference{ArtworkPhase::FineConstruction}else{ArtworkPhase::IdentityGeometry};
+        if fine_reference&&q.get("artworkIdentityReferencePlans").is_none(){return Err("E_SCOPE: actual current-parent fine reference plans required".into());}
+        if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(reference_phase)||stage!="refine"||texture_requested||global_weight.is_some()){
+            return Err("E_SCOPE: actual K01 reference-conditioned identity or fine candidate".into());}
         if q.get("artworkPhysicalDetail").is_some()&&(!studio||!creative_coverage||correction||texture_requested||global_weight.is_some()||lattice_kind.is_some()||
             artwork!=Some(ArtworkPhase::FineConstruction)||stage!="refine"||q.get("artworkIdentityReferencePlans").is_some()){
             return Err("E_SCOPE: actual authored fine-construction local physical hypothesis".into());}
@@ -869,13 +912,13 @@ impl NativeSession{
             args["source"]=encoded["outputs"]["latent"].take();
             if args["source"]["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: encoded parent".into())}
             if let Some(plans)=q.get("artworkIdentityReferencePlans"){
-                if !studio||!creative_coverage||artwork!=Some(ArtworkPhase::IdentityGeometry)||stage!="refine"||global_weight.is_some(){return Err("E_SCOPE: actual K01 reference-conditioned identity candidate".into());}
+                if !studio||!creative_coverage||artwork!=Some(reference_phase)||stage!="refine"||global_weight.is_some(){return Err("E_SCOPE: actual K01 reference-conditioned candidate".into());}
                 let scene=&q["artworkConstruction"]["scene"];let mut boxes=Vec::new();
                 for row in q["artworkConstruction"]["characters"].as_array().ok_or("E_TYPE: actual Artwork reference subjects")?{
                     let identity=operative::field(row,"id")?;let bounds=scene_review::subject_bounds(scene,identity,b)?.ok_or("E_INCONCLUSIVE: unbound Artwork competing subject")?;boxes.push((identity.to_owned(),bounds));
                 }
                 let style=identity_reference::style_pin(&q["knowledge"])?;
-                reference_applied=Some(identity_reference::apply(&mut args["source"],&rgba,w,h,x,y,cw,ch,&boxes,plans,self.source.revision(),label,operative::field(q,"artworkIdentityParent")?,&style,b)?);
+                reference_applied=Some(identity_reference::apply_mode(&mut args["source"],&rgba,w,h,x,y,cw,ch,&boxes,plans,self.source.revision(),label,operative::field(q,"artworkIdentityParent")?,&style,fine_reference,b)?);
             }
             if let Some(detail)=q.get("artworkPhysicalDetail"){
                 if detail["schema"]!=physical_reference::DETAIL{return Err("E_SCOPE: exact authored physical detail protocol".into());}
@@ -1130,6 +1173,7 @@ impl NativeSession{
             let local=q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().any(|r|matches!(r["schema"].as_str(),Some(identity_reference::LOCAL_PLAN|identity_reference::FEEDBACK_PLAN)));
             answer["artworkIdentityReference"]=json!({"schema":if local{"asterion.artwork-k01-latent-reference-applied/2"}else{"asterion.artwork-k01-latent-reference-applied/1"},"parentRasterSha256":q["artworkIdentityParent"],
                 "planDigests":q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().map(|r|r["digest"].clone()).collect::<Vec<_>>(),"changedLatentCells":actual.cells,"changedLatentCodes":actual.channels,"subjectCells":actual.identities,"identityEstablished":false});
+            if fine_reference{answer["artworkIdentityReference"]["localOnly"]=json!(true);}
             if local{answer["artworkIdentityReference"]["localChangedCells"]=json!(actual.local_cells);answer["artworkIdentityReference"]["localChangedCodes"]=json!(actual.local_channels);answer["artworkIdentityReference"]["namedPartEstablished"]=json!(false);}
         }
         if let Some(mut detail)=physical_detail_receipt{detail["preparedSceneRetained"]=json!(self.artwork_physical_detail_cache.borrow().is_some());answer["artworkPhysicalDetail"]=detail;}

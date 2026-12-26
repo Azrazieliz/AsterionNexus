@@ -16,6 +16,7 @@ internal object NexusAnimationGeneralRig {
     private val store=NexusAnimationTakes
     internal const val SCHEMA="asterion.e04-general-rig-clip/1"
     data class Clip(val key:String,val file:File,val sha:String,val bytes:Long,val receipt:JSONObject)
+    data class Opening(val rgba:ByteArray,val registration:JSONObject)
     private fun folder(c:Context,pin:NexusPrivateReviewSource.Binding)=store.directory(store.base(c,pin),"general-rig-clips")
     private fun verifyBytes(file:File,size:Long,sha:String,signal:CancellationSignal){
         require(file.isFile&&file.canonicalFile==file&&file.length()==size&&p.sha.matches(sha))
@@ -39,13 +40,16 @@ internal object NexusAnimationGeneralRig {
             }
         }
     }
-    fun opening(c:Context,pin:NexusPrivateReviewSource.Binding,source:NexusIntegratedResults.Saved,project:String,w:Int,h:Int,signal:CancellationSignal):ByteArray{
+    fun opening(c:Context,pin:NexusPrivateReviewSource.Binding,source:NexusIntegratedResults.Saved,project:String,w:Int,h:Int,signal:CancellationSignal):Opening{
         val file=owner(c,source,project,signal)
-        val rendered=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-render").put("rest",true)
+        val rendered=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-render").put("rest",true).put("registerOpening",true)
             .put("width",w).put("height",h).put("fps",24).put("offset",0).put("count",1)
             .put("stageCamera",E04Shot(frames=1).camera(0,1)).put("stagePlacements",JSONArray().put(JSONArray(E04Surface.neutral))))
         val rgba=NexusAnimationSequence.unpack(rendered.getString("orderedRgba"),Math.multiplyExact(Math.multiplyExact(w,h),4));require(NexusAnimationSequence.sha(rgba)==rendered.getString("sha256"))
-        return rgba
+        val registration=rendered.getJSONObject("openingRegistration");val canvas=registration.getJSONArray("canvas")
+        require(registration.getString("schema")=="e04.actual-model-opening-camera/1"&&registration.getString("originalSha256")==source.sha&&
+            registration.getString("rasterSha256")==rendered.getString("sha256")&&canvas.length()==2&&canvas.getInt(0)==w&&canvas.getInt(1)==h)
+        return Opening(rgba,registration)
     }
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,source:NexusIntegratedResults.Saved,project:String,knowledge:List<JSONObject>,
                 generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):E04Surface{

@@ -122,6 +122,19 @@ internal object NexusArtworkIdentityReference {
             for(j in 0 until witnesses.length()){val pair=witnesses.getJSONArray(j);val v=pair.getInt(0);val cell=pair.getLong(1);require(pair.length()==2&&v in 0 until reference.length()&&distinct.add(v)&&cell>=0&&cell<grid(reference.getJSONArray(v)))}
         }
     }
+    const val ACQUISITION="asterion.artwork-k01-reference-acquisition/1"
+    const val FINE="asterion.artwork-current-parent-local-detail/1"
+    fun hasLocalDirection(plan:JSONObject)=plan.optString("schema")==FEEDBACK_PLAN&&plan.optJSONObject("local")?.optString("status")=="measured"&&
+        plan.optJSONObject("local")?.optJSONArray("cells")?.length()?.let{it>0}==true
+    fun verifyAcquisition(plan:JSONObject,source:JSONObject,actual:JSONObject):JSONObject{
+        val views=source.getJSONArray("views").length();val reused=actual.getBoolean("actualRetainedReferenceReuse")
+        require(actual.getString("schema")==ACQUISITION&&p.sha.matches(actual.getString("bankKey"))&&actual.getInt("actualIndependentViews")==views&&
+            actual.getInt("sourceEncoderCallsThisRun")==if(reused)0 else views)
+        require(actual.getInt("currentParentEncoderCalls")==1&&actual.getString("parentRasterSha256")==plan.getString("parentRasterSha256")&&
+            (actual.optLong("sourceEncoderAttemptedInvocations",actual.getLong("sourceEncoderCallsThisRun"))>=actual.getLong("sourceEncoderCallsThisRun"))&&
+            actual.optLong("parentEncoderAttemptedInvocations",1)>=1)
+        return actual
+    }
     fun hasAssessment(plan:JSONObject)=plan.optString("schema")==FEEDBACK_PLAN&&plan.optJSONArray("envelope")?.length()?.let{it>0}==true
     fun verifyAssessment(plan:JSONObject,crop:JSONObject,actual:JSONObject):JSONObject{
         val raw=bytes(crop.getString("rgba"));require(raw.size%4==0)

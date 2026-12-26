@@ -9,6 +9,7 @@ use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_general_stage.rs"]mod stage;
 #[path="native_animation_motion_field.rs"]mod motion_field;
+#[path="native_animation_registered_camera.rs"]mod registered;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -107,19 +108,28 @@ impl Law{
         let z=trace.get(i+1).copied().flatten()?;Some([a[0]+(z[0]-a[0])*t,a[1]+(z[1]-a[1])*t])
     }
 }
-fn projected_error(rig:&Rig,world:&[Matrix],targets:&[Option<Vec3>])->f64{rig.joints.iter().zip(targets).map(|(&i,target)|target.map_or(0.,|p|{let a=origin(world[i]);(a[0]-p[0]).powi(2)+(a[1]-p[1]).powi(2)})).sum()}
+fn residual(point:Vec3,target:Vec3,camera:Option<&registered::Projection>,travel:Vec3)->Option<(f64,Vec3)>{
+    if let Some(camera)=camera{return camera.residual(add(point,travel),target);}
+    let f=[target[0]-point[0],target[1]-point[1],0.];Some((dot(f,f),f))
+}
+fn projected_error(rig:&Rig,world:&[Matrix],targets:&[Option<Vec3>],camera:Option<&registered::Projection>,travel:Vec3)->f64{
+    rig.joints.iter().zip(targets).map(|(&i,target)|target.map_or(0.,|p|residual(origin(world[i]),p,camera,travel).map_or(f64::INFINITY,|v|v.0))).sum()
+}
 /// Analytic Jacobian over the original affine parent basis. The torque is
 /// obtained from descendant moments in one reverse hierarchy traversal;
 /// nonuniform inherited scale is not silently discarded or normalized.
 fn solve(rig:&Rig,initial:&[Quat],target:&[Option<Vec3>],span:f64,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Quat>,f64,f64)>{
-    let mut q=initial.to_vec();let mut world=rig.world(&q,b,c)?;let before=projected_error(rig,&world,target);let mut error=before;
+    solve_with_camera(rig,initial,target,span,None,ZERO,b,c)
+}
+fn solve_with_camera(rig:&Rig,initial:&[Quat],target:&[Option<Vec3>],span:f64,camera:Option<&registered::Projection>,travel:Vec3,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Quat>,f64,f64)>{
+    let mut q=initial.to_vec();let mut world=rig.world(&q,b,c)?;let before=projected_error(rig,&world,target,camera,travel);let mut error=before;
     if !error.is_finite(){return Err("E_NUMERIC: actual projected motion objective".into());}
     let n=world.len();let prior=span*span*0.001;
     let objective=|pose:&[Quat],e:f64|e+prior*pose.iter().zip(initial).map(|(a,z)|{let d=(0..4).map(|k|a[k]*z[k]).sum::<f64>().clamp(-1.,1.);1.-d*d}).sum::<f64>();
     let mut cost=objective(&q,error);
     while error>span*span*1e-14&&b.max_work.saturating_sub(b.work)>(n as u64).saturating_mul(4096){b.charge((n as u64).checked_mul(768).ok_or("E_LIMIT: general rig Jacobian")?,c)?;
         let mut force=vec![ZERO;n];let mut position=vec![ZERO;n];let mut square=vec![0.;n];let mut mass=vec![0.;n];let mut moments=vec![[[0.;3];3];n];
-        for (&node,t) in rig.joints.iter().zip(target){if let Some(p)=t{let x=origin(world[node]);let f=[p[0]-x[0],p[1]-x[1],0.];force[node]=f;position[node]=x;square[node]=dot(x,x);mass[node]=1.;
+        for (&node,t) in rig.joints.iter().zip(target){if let Some(p)=t{let x=origin(world[node]);let (_,f)=residual(x,*p,camera,travel).ok_or("E_NUMERIC: valid actual projected trajectory residual")?;force[node]=f;position[node]=x;square[node]=dot(x,x);mass[node]=1.;
             moments[node]=std::array::from_fn(|i|std::array::from_fn(|j|x[i]*f[j]));}}
         for &i in rig.order.iter().rev(){if let Some(p)=rig.parents[i]{force[p]=add(force[p],force[i]);position[p]=add(position[p],position[i]);square[p]+=square[i];mass[p]+=mass[i];for r in 0..3{for k in 0..3{moments[p][r][k]+=moments[i][r][k];}}}}
         let mut steps=Vec::new();for &i in &rig.joints{b.charge(256,c)?;let p=origin(world[i]);let parent=rig.parents[i].map_or(identity(),|p|world[p]);let inv=inverse(parent)?;
@@ -133,7 +143,7 @@ fn solve(rig:&Rig,initial:&[Quat],target:&[Option<Vec3>],span:f64,b:&mut Numeric
         let mut line=1.;let mut accepted=None;
         while line>=1./1024.{b.charge(q.len()as u64*24,c)?;
             let trial=q.iter().zip(&steps).map(|(&q,&d)|if norm(d)>0.{qnormalize(qmul(qstep(d,norm(d)*line),q))}else{Ok(q)}).collect::<Result<Vec<_>>>()?;
-            let posed=rig.world(&trial,b,c)?;let value=projected_error(rig,&posed,target);
+            let posed=rig.world(&trial,b,c)?;let value=projected_error(rig,&posed,target,camera,travel);
             if value<error-span*span*1e-14&&objective(&trial,value)<cost-span*span*1e-14{accepted=Some((trial,posed,value));break;}line*=0.5;
         }
         let Some((trial,posed,value))=accepted else{break;};let gain=error-value;cost=objective(&trial,value);q=trial;world=posed;error=value;
@@ -150,12 +160,17 @@ impl Track{
         self.times.push(clock);self.values.extend_from_slice(values);Ok(())
     }
 }
-fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
+fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
     if frames<2||fps==0{return Err("E_CLOCK: actual E04 animation duration".into());}
     let laws=rows(rules)?.iter().map(|v|Law::read(v,b,c)).collect::<Result<Vec<_>>>()?;if laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
     let rest=rig.joints.iter().map(|&i|origin(rig.rest[i])).collect::<Vec<_>>();let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];for p in &rest{for i in 0..2{lo[i]=lo[i].min(p[i]);hi[i]=hi[i].max(p[i]);}}
-    let span=(hi[0]-lo[0]).max(hi[1]-lo[1]);if span<=0.||!span.is_finite(){return Err("E_EVIDENCE: no measurable projected rig extent".into());}
-    let center=[(hi[0]+lo[0])/2.,(hi[1]+lo[1])/2.];let screen=rest.iter().map(|p|[0.5+(p[0]-center[0])*0.8/span,0.5-(p[1]-center[1])*0.8/span]).collect::<Vec<_>>();
+    let span=if camera.is_some(){let low=rest.iter().map(|p|p[2]).fold(f64::INFINITY,f64::min);let high=rest.iter().map(|p|p[2]).fold(f64::NEG_INFINITY,f64::max);
+        (hi[0]-lo[0]).hypot(hi[1]-lo[1]).hypot(high-low)}else{(hi[0]-lo[0]).max(hi[1]-lo[1])};
+    if span<=0.||!span.is_finite(){return Err("E_EVIDENCE: no measurable projected rig extent".into());}
+    let center=[(hi[0]+lo[0])/2.,(hi[1]+lo[1])/2.];
+    let projected=rest.iter().map(|p|if let Some(camera)=camera{camera.screen(*p)}else{Some([0.5+(p[0]-center[0])*0.8/span,0.5-(p[1]-center[1])*0.8/span])}).collect::<Vec<_>>();
+    let screen=projected.iter().map(|p|p.unwrap_or([-1.;2])).collect::<Vec<_>>();
+    if camera.is_some()&&projected.iter().all(Option::is_none){return Err("E_EVIDENCE: actual original rig has no projected opening joints".into());}
     let n=rig.joints.len();let bytes=(n as u64).checked_mul(frames as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: actual portable pose key bank")?;
     let path_bytes=laws.iter().try_fold(0u64,|sum,m|(m.tracks.len()as u64+1).checked_mul(n as u64).and_then(|v|v.checked_mul(32)).and_then(|v|sum.checked_add(v)).ok_or("E_LIMIT: actual observed rig paths"))?;
     b.reserve(bytes.checked_add(path_bytes).and_then(|v|v.checked_add(rig.locals.len()as u64*2048)).ok_or("E_LIMIT: actual general rig solver workspace")?)?;
@@ -164,7 +179,7 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b
     let (refined_intervals,heldout,grid_error,measured_error)=laws.iter().flat_map(|law|law.measured.iter()).filter(|v|v.accepted).fold((0usize,0usize,0.,0.),|(f,n,a,z),v|(f+1,n+v.pairs,a+v.grid_error,z+v.measured_error));
     let actual_joint_intervals=paths.iter().try_fold(0usize,|sum,row|sum.checked_add(row.1).ok_or("E_LIMIT: actual fitted joint paths"))?;
     let mut tracks=rig.joints.iter().map(|&node|Track{node,path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
-    let mut travel=Track{node:usize::MAX,path:"translation",times:Vec::new(),values:Vec::new(),width:3};let mut last_travel=[0.;2];let mut q=vec![QID;n];let mut before=0.;let mut after=0.;let mut observed=0usize;
+    let mut travel=Track{node:usize::MAX,path:"translation",times:Vec::new(),values:Vec::new(),width:3};let mut last_travel=[0.;2];let mut last_registered=ZERO;let mut q=vec![QID;n];let mut before=0.;let mut after=0.;let mut observed=0usize;
     let forward=if mirror{frames.div_ceil(2)}else{frames};if mirror&&(!closed||forward<2){return Err("E_CLOCK: generated reflected motion requires an actual forward interval".into());}
     let mut history=Vec::<(Vec<Quat>,Vec3)>::new();
     if mirror{b.reserve(bytes)?;}
@@ -172,13 +187,19 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b
         let root_motion;
         if mirror&&frame>=forward{let (pose,root)=&history[frames-1-frame];q.clone_from(pose);root_motion=*root;}
         else{
-        let mut target=vec![None;n];let mut root=[0.;2];let mut roots=0usize;
-        for i in 0..n{let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k].0[i],frame,forward,fps as f64,closed&&!mirror,screen[i]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
-            if mass>0.{let delta=sum.map(|v|v/mass.max(1.));target[i]=Some(delta);observed+=1;if rig.joint_parents[i].is_none(){root[0]+=delta[0];root[1]+=delta[1];roots+=1;}}
-        }if roots>0{last_travel=root.map(|v|v/roots as f64);}
-        root_motion=[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.];
-        let desired=target.iter().enumerate().map(|(i,v)|v.map(|d|add(rest[i],[(d[0]-last_travel[0])*span/0.8,-(d[1]-last_travel[1])*span/0.8,0.]))).collect::<Vec<_>>();
-        if frame!=0&&!(closed&&!mirror&&frame==frames-1){let (next,a,z)=solve(rig,&q,&desired,span,b,c)?;q=next;before+=a;after+=z;}else{q.fill(QID);}
+        let mut target=vec![None;n];let mut root=[0.;2];let mut registered_root=ZERO;let mut roots=0usize;
+        for i in 0..n{if projected[i].is_none(){continue;}let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k].0[i],frame,forward,fps as f64,closed&&!mirror,screen[i]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
+            if mass>0.{let delta=sum.map(|v|v/mass.max(1.));target[i]=Some(delta);observed+=1;if rig.joint_parents[i].is_none(){
+                if let Some(camera)=camera{let point=[screen[i][0]+delta[0],screen[i][1]+delta[1]];
+                    if let Some(world)=camera.unproject_at_rest_depth(point,rest[i]){registered_root=add(registered_root,sub(world,rest[i]));roots+=1;}
+                }else{root[0]+=delta[0];root[1]+=delta[1];roots+=1;}
+            }}
+        }if roots>0{if camera.is_some(){last_registered=scale(registered_root,1./roots as f64);}else{last_travel=root.map(|v|v/roots as f64);}}
+        if camera.is_some()&&(frame==0||closed&&!mirror&&frame==frames-1){last_registered=ZERO;}
+        root_motion=if camera.is_some(){last_registered}else{[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.]};
+        let desired=target.iter().enumerate().map(|(i,v)|v.map(|d|if let Some(camera)=camera{camera.target([screen[i][0]+d[0],screen[i][1]+d[1]])}
+            else{add(rest[i],[(d[0]-last_travel[0])*span/0.8,-(d[1]-last_travel[1])*span/0.8,0.])})).collect::<Vec<_>>();
+        if frame!=0&&!(closed&&!mirror&&frame==frames-1){let (next,a,z)=if camera.is_some(){solve_with_camera(rig,&q,&desired,span,camera,root_motion,b,c)?}else{solve(rig,&q,&desired,span,b,c)?};q=next;before+=a;after+=z;}else{q.fill(QID);}
         if mirror{history.push((q.clone(),root_motion));}
         }
         for (i,&node) in rig.joints.iter().enumerate(){let local=rig.animated[node].unwrap();let mut rotation=qnormalize(qmul(q[i],local.rotation))?.map(|v|v as f32);
@@ -199,6 +220,9 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b
     if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose or root travel".into());}
     let mut witness=json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
         "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
+    if camera.is_some(){witness["actualOpeningProjection"]=json!({"actualRegisteredOpening":true,"projectedOpeningJoints":projected.iter().filter(|v|v.is_some()).count(),
+        "metricResidualSpace":"opening-camera-reference-depth-plane","fullPerspectiveJacobian":true,"rootDepthAssumption":"original-opening-camera-plane",
+        "sourceCameraMotionIndependentlyObserved":false,"actualAuthoredRenderCameraSeparate":true,"jointVisibilityIndependentlyEstablished":false,"depthMotionIndependentlyObserved":false});}
     if measured_intervals>0{witness["actualRasterAnchorFit"]=json!({"intervals":measured_intervals,"selectedIntervals":refined_intervals,"actualJointPathIntervals":actual_joint_intervals,
         "heldoutAnchorPairs":heldout,"baselineHeldoutSquaredError":grid_error,"actualPositionHeldoutSquaredError":measured_error,"heldoutSameRasterNotIndependentCapture":true,"extrapolationClaimed":false});}
     Ok((tracks,travel_values,witness))
@@ -251,7 +275,11 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
 fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
     let (doc,json,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
-    let rig=Rig::read(&doc,&json,bin,b,c)?;let description=rig.description();let (tracks,_,witness)=motion(&rig,rules,frames,fps,closed,mirror,b,c)?;
+    let rig=Rig::read(&doc,&json,bin,b,c)?;let description=rig.description();
+    let registered=rows(rules)?.iter().filter_map(|row|row["model"].get("registeredOpening")).collect::<Vec<_>>();
+    if !registered.is_empty()&&(registered.len()!=1||rows(rules)?.len()!=1){return Err("E_SCOPE: one exact original registered motion guide".into());}
+    let camera=registered.first().map(|row|registered::Projection::read(row,raw,&rig,&doc,bin,b,c)).transpose()?;
+    let (tracks,_,witness)=motion(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),b,c)?;
     let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;Ok((result,json!({"rig":description,"motion":witness})))
 }
 
@@ -319,10 +347,15 @@ fn render(raw:&[u8],source_size:usize,q:&Value,stage_cameras:Option<&[[f64;7]]>,
         Some(rows.iter().map(|row|Ok(serde_json::from_value::<[f64;7]>(row.clone())?)).collect::<Result<Vec<_>>>()?)
     }else{None};
     let mut camera_hash=Sha256::new();let mut camera_frames=Vec::new();let fixed_camera_sha=format!("{:x}",Sha256::digest(serde_json::to_vec(&camera)?));
+    let register=q["registerOpening"]==true;
+    if register&&(!(q["rest"]==true)||count!=1||first!=0||clip_first!=0||stage_cameras.is_none()){return Err("E_SCOPE: registered original stage opening only".into());}
+    let mut opening=None;
     let mut rgba=Vec::with_capacity(bytes);let mut frames=Vec::new();let mut visible=0u64;let mut beyond=0u64;
     for i in first..first.checked_add(count).ok_or("E_CLOCK: actual general render sample")?{
         let stage=stage_cameras.zip(stage_placements.as_ref()).map(|(samples,placements)|stage::StageCamera::new(samples[i-first],placements[i-first],rest_center,rest_span,span)).transpose()?;
         let active_camera=stage.map(|v|v.value()).transpose()?.unwrap_or_else(||camera.clone());
+        if register{opening=Some(json!({"schema":"e04.actual-model-opening-camera/1","originalSha256":q["sourceSha256"],"camera":active_camera,
+            "modelBounds":bounds,"stagePose":stage_cameras.unwrap()[0],"placement":stage_placements.as_ref().unwrap()[0],"canvas":[w,h]}));}
         if stage.is_some(){let digest=Sha256::digest(serde_json::to_vec(&active_camera)?);camera_hash.update(digest);camera_frames.push(format!("{:x}",digest));}
         let mut view=crate::scene_asset::NativeView::from_value(&json!({"mode":"surface","yaw":0.,"pitch":0.,"zoom":1.,"background":[0,0,0,0],"camera":active_camera,"loopAnimation":false,"animation":slot,"time":clip_first.checked_add(i-first).ok_or("E_CLOCK: actual shared rig sample")? as f64/fps as f64}))?;
         view.loop_animation=false;
@@ -346,7 +379,8 @@ fn render(raw:&[u8],source_size:usize,q:&Value,stage_cameras:Option<&[[f64;7]]>,
     if !hit{*retained=Some(asset);}
     let mut result=json!({"schema":"asterion.e04-general-rig-render/1","width":w,"height":h,"offset":first,"count":count,"fps":fps,"orderedRgba":encoded,"sha256":sha,
         "frames":frames,"cameraSha256":camera_sha,"cameraFrames":camera_frames,"actualNativeMaterialAndSkinRenderer":true,"nativePreparationReused":hit,"stageProjection":stage_cameras.is_some(),"actualFrontDepthBeforeDeclaredPlane":visible,"actualFrontDepthBeyondDeclaredPlane":beyond,"learnedPlateMetricDepthKnown":false,"qualityAccepted":false});
-    if q.get("clipOffset").is_some(){result["clipOffset"]=json!(clip_first);}Ok(result)
+    if q.get("clipOffset").is_some(){result["clipOffset"]=json!(clip_first);}
+    if let Some(mut opening)=opening{opening["rasterSha256"]=json!(sha);result["openingRegistration"]=opening;}Ok(result)
 }
 
 #[cfg(unix)]
@@ -483,6 +517,59 @@ mod tests{
         let next_cut=render(&[],output.len(),&q,Some(&camera),Some(source),&mut retained,&mut b,&c)?;
         assert_eq!(next_cut["offset"],0);assert_eq!(next_cut["clipOffset"],2);
         assert_eq!(next_cut["sha256"],uninterrupted["sha256"]);assert_ne!(next_cut["sha256"],first["sha256"]);
+        Ok(())
+    }
+    fn enclosing_fixture()->Result<Vec<u8>>{
+        let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;let mut j:Value=serde_json::from_slice(&glb.json)?;
+        let mut bin=glb.bin.as_deref().unwrap().to_vec();
+        let positions=[-2f32,-1.,-0.5,4.,-1.,0.5,1.,6.,0.];
+        for (i,p) in positions.into_iter().enumerate(){bin[i*4..i*4+4].copy_from_slice(&p.to_le_bytes());}
+        j["accessors"][0]["min"]=json!([-2,-1,-0.5]);j["accessors"][0]["max"]=json!([4,6,0.5]);
+        let mut head=serde_json::to_vec(&j)?;while head.len()%4!=0{head.push(b' ');}let total=28+head.len()+bin.len();
+        let mut out=Vec::new();for v in [0x46546c67u32,2,total as u32,head.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}
+        out.extend(head);out.extend_from_slice(&(bin.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bin);Ok(out)
+    }
+    #[test]fn actual_rendered_opening_receipt_rederives_the_same_registered_projection()->Result<()>{
+        let cancel=AtomicBool::new(false);let raw=enclosing_fixture()?;let mut numeric=Numeric::new(1<<28,1<<29);
+        let stage=[[0.1,-0.05,1.3,-0.02,0.04,18.,68.]];
+        let q=json!({"width":120,"height":80,"count":1,"offset":0,"fps":24,"rest":true,"registerOpening":true,
+            "sourceSha256":format!("{:x}",Sha256::digest(&raw)),"stagePlacements":[[0.02,0.0,-0.55,0.9,17.,-24.,5.]]});
+        let mut retained=None;let observed=render(&raw,raw.len(),&q,Some(&stage),None,&mut retained,&mut numeric,&cancel)?;
+        let mut record=observed["openingRegistration"].clone();assert_eq!(record["rasterSha256"],observed["sha256"]);
+        record["guideOpeningSha256"]=record["rasterSha256"].clone();
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();let mut b=Numeric::new(1<<28,1<<29);
+        let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&cancel)?;
+        let camera=registered::Projection::read(&record,&raw,&rig,&doc,bin,&mut b,&cancel)?;
+        assert!(rig.joints.iter().all(|i|camera.screen(origin(rig.rest[*i])).is_some()));
+        Ok(())
+    }
+    #[test]fn registered_original_projection_drives_portable_motion_and_rejects_changed_camera()->Result<()>{
+        let c=AtomicBool::new(false);let raw=enclosing_fixture()?;let mut b=Numeric::new(1<<28,1<<29);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&c)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&c)?;let bounds=registered::bounds(&rig,&doc,bin,&mut b,&c)?;
+        assert_eq!(bounds,[[-2.,-1.,-0.5],[4.,6.,0.5]]);
+        let center=scale(add(bounds[0],bounds[1]),0.5);let diag=norm(sub(bounds[1],bounds[0]));
+        let pose=[0.1,-0.05,1.3,-0.02,0.04,18.,68.];let placement=[0.02,0.0,-0.55,0.9,17.,-24.,5.];
+        let camera=stage::StageCamera::new(pose,placement,center,diag,diag)?.value()?;
+        // Camera/geometry are actual source-derived, but the small source
+        // fixture can replace the full renderer's raster receipt boundary.
+        let record=json!({"schema":"e04.actual-model-opening-camera/1","originalSha256":format!("{:x}",Sha256::digest(&raw)),
+            "rasterSha256":"a".repeat(64),"guideOpeningSha256":"a".repeat(64),"modelBounds":bounds,"stagePose":pose,"placement":placement,"camera":camera,"canvas":[120,80]});
+        let projection=registered::Projection::read(&record,&raw,&rig,&doc,bin,&mut b,&c)?;
+        let root=origin(rig.rest[rig.joints[0]]);let initial=projection.screen(root).ok_or("actual original root in registered camera")?;
+        assert_ne!(initial,[0.5,0.9]);
+        let field=(0..16).map(|i|json!([if i/4<2{0.018}else{0.005},0.007])).collect::<Vec<_>>();
+        let mut rule=json!([{"strength":1.,"model":{"kind":"Motion","fps":24,"tracks":[field.clone(),field.clone(),field]}}]);
+        let (generic,_)=produce(&raw,&rule,4,24,false,false,&mut Numeric::new(1<<28,1<<29),&c)?;
+        rule[0]["model"]["registeredOpening"]=record.clone();
+        let (actual,witness)=produce(&raw,&rule,4,24,false,false,&mut Numeric::new(1<<28,1<<29),&c)?;
+        assert_ne!(actual,generic);assert_eq!(witness["motion"]["actualOpeningProjection"]["projectedOpeningJoints"],2);
+        assert!(witness["motion"]["projectedSquaredErrorAfter"].as_f64().unwrap()<=witness["motion"]["projectedSquaredErrorBefore"].as_f64().unwrap());
+        let final_=gltf::binary::Glb::from_slice(&actual)?;assert_eq!(final_.bin.as_deref().unwrap().get(..bin.len()),Some(bin));
+        rule[0]["model"]["registeredOpening"]["camera"]["verticalFovDegrees"]=json!(95.);
+        assert!(produce(&raw,&rule,4,24,false,false,&mut Numeric::new(1<<28,1<<29),&c).is_err());
         Ok(())
     }
     #[test]fn actual_position_motion_field_changes_the_portable_joint_trajectory()->Result<()>{
