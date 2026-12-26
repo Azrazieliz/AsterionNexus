@@ -44,7 +44,7 @@ internal object NexusVoicePhrasePlan {
         return if(lo==0)0 else bounds[lo-1]
     }
     fun draft(script:String,bytesPerPhrase:Int,check:()->Unit={},literalText:Boolean=false):Draft{
-        require(bytesPerPhrase>0&&script.length<=131072&&utf8At(script).last()<=131072)
+        require(bytesPerPhrase>0);NexusVoiceScript.admit(script)
         val result=ArrayList<String>()
         var created=0
         for(raw in script.lines()){
@@ -79,9 +79,8 @@ internal object NexusVoicePhrasePlan {
             }
             created=Math.addExact(created,parts-1)
         }
-        require(result.count{it.isNotBlank()}<=1024){"Keep at most 1,024 phrases in this retained performance."}
         val next=result.joinToString("\n")
-        require(utf8At(next).last()<=131072){"The proposed editable dialogue is larger than the retained script allowance."}
+        NexusVoiceScript.admit(next)
         return Draft(next,created)
     }
 
@@ -104,7 +103,6 @@ internal object NexusVoicePhrasePlan {
                 ?:error("The acquired Voice cannot yet plan this complete text segment: "+text.take(80))
             val left=text.substring(0,cut).trimEnd();val right=text.substring(cut).trimStart()
             require(left.isNotEmpty()&&right.isNotEmpty())
-            require(output.size+pending.size+2<=1024){"The actual native plan exceeds one retained performance; split it into separate takes."}
             pending.addFirst(right);pending.addFirst(left)
         }
         return Draft(output.joinToString("\n"),output.size-rows.size)

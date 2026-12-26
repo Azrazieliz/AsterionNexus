@@ -302,8 +302,8 @@ internal object NexusPhoneReview {
             (state.getString("phase")=="delivered"||state.getInt("remaining")>0||
                 NexusCreatorReviewRecovery.eligible(state,pin.profile))
     }
-    internal fun save(file:AtomicFile,body:JSONObject){
-        val bytes=NexusSymbolicRequest.signed(body)
+    internal fun save(file:AtomicFile,body:JSONObject,maximumBytes:Int=8 shl 20){
+        val bytes=NexusSymbolicRequest.signed(body,maximumBytes)
         val out=file.startWrite()
         try{
             out.write(Base64.encode(keys.sign(bytes),Base64.NO_WRAP));out.write(10);out.write(bytes)

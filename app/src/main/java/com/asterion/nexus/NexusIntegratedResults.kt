@@ -92,7 +92,7 @@ internal object NexusIntegratedResults {
     // Only a sealed transaction can survive interrupted publication. A receipt
     // must not be visible to startup recovery while it is still being written.
     private fun publish(c:Context,dir:File,id:String,bytes:ByteArray,beforeRename:()->Unit={}){
-        room(dir,0)
+        require(NexusPhoneBudget.spendable(dir)>=bytes.size.toLong()){"Free space for the exact result receipt"}
         val pending=File(dir,"receipt.pending")
         pending.outputStream().use{it.write(bytes);it.fd.sync()}
         check(pending.renameTo(File(dir,"receipt.json")))
@@ -415,7 +415,7 @@ internal object NexusIntegratedResults {
         if(saved.profile!="E08"||saved.mime!="application/json")return null
         val(actual,source)=resolve(c,uri(c,saved));require(actual==saved)
         val receipt=File(source.parentFile,"receipt.json")
-        require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..METADATA)
+        require(receipt.isFile&&receipt.canonicalFile==receipt&&NexusJournalWire.admitLocal(receipt.length()))
         val row=JSONObject(receipt.readText())
         require(row.getString("id")==saved.id&&row.getString("revision")==saved.revision&&
             row.getString("executableSha256")==saved.producer)
@@ -460,7 +460,7 @@ internal object NexusIntegratedResults {
             item.namespace==pin.namespace&&item.revision==pin.revision&&item.producer==pin.sha&&item.project.orEmpty()==delivery.project.orEmpty())
         delivery.signedIdentification?.let{task->
             val receipt=File(File(root(c),delivery.outputId),"receipt.json")
-            require(receipt.isFile&&receipt.length() in 1..8L*1024*1024)
+            require(receipt.isFile&&NexusJournalWire.admitLocal(receipt.length()))
             require(p.same(JSONObject(receipt.readText()).getJSONObject("signedIdentification"),task.receipt()))
         }
         val pages=observations(c,item,signal)
@@ -654,7 +654,7 @@ internal object NexusIntegratedResults {
         val sha=record.getString("waveSha256")
         if(directory.exists()){
             val receipt=File(directory,"receipt.json")
-            require(receipt.canonicalFile==receipt&&receipt.isFile&&receipt.length() in 1..METADATA)
+            require(receipt.canonicalFile==receipt&&receipt.isFile&&NexusJournalWire.admitLocal(receipt.length()))
             val row=JSONObject(receipt.readText())
             require(p.same(row.getJSONObject("nativeResult"),record))
             val file=readFiles(row,id).single()
@@ -971,7 +971,8 @@ internal object NexusIntegratedResults {
             .put("project",project.orEmpty()).put("created",System.currentTimeMillis()).put("files",JSONArray().put(asset))
             .put("nativeResult",record).put("qualityAccepted",false).put("knowledgeFile",false)
         val bytes=p.utf8(receipt.toString())
-        require(bytes.size<=8*1024*1024)
+        if(pin.profile in setOf("E05","E06"))require(NexusJournalWire.admitLocal(bytes.size.toLong()))
+        else require(bytes.size<=8*1024*1024)
         publish(c,dir,id,bytes){if(pin.profile in setOf("E05","E06"))NexusSoundLibrary.markPending(c,receipt)
             if(pin.profile=="E07")NexusWritingLibrary.markPending(c,receipt)}
     }
@@ -1172,13 +1173,13 @@ internal object NexusIntegratedResults {
     internal fun receiptRows(directory:File):List<Saved>{
         val receipt=File(directory,"receipt.json")
         require(directory.canonicalFile==directory&&directory.isDirectory&&receipt.canonicalFile==receipt&&
-            receipt.isFile&&receipt.length() in 1..METADATA)
+            receipt.isFile&&NexusJournalWire.admitLocal(receipt.length()))
         return readFiles(JSONObject(receipt.readText()),directory.name)
     }
     internal fun evolutionReceipt(c:Context,id:String,sha:String,signal:CancellationSignal):JSONObject{
         require(p.uuid.matches(id)&&p.sha.matches(sha))
         val directory=File(root(c),id);val receipt=File(directory,"receipt.json")
-        require(directory.canonicalFile==directory&&receipt.canonicalFile==receipt&&receipt.isFile&&receipt.length() in 1..METADATA)
+        require(directory.canonicalFile==directory&&receipt.canonicalFile==receipt&&receipt.isFile&&NexusJournalWire.admitLocal(receipt.length()))
         val raw=receipt.readBytes()
         require(p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==sha){"Production observation changed"}
         val row=JSONObject(raw.toString(Charsets.UTF_8));require(row.getString("id")==id)
@@ -1210,7 +1211,7 @@ internal object NexusIntegratedResults {
             if(!p.uuid.matches(id)||directory.canonicalFile!=directory||!directory.isDirectory)return
             runCatching{
                 val receipt=File(directory,"receipt.json")
-                require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+                require(receipt.isFile&&receipt.canonicalFile==receipt&&NexusJournalWire.admitLocal(receipt.length()))
                 val row=JSONObject(receipt.readText())
                 require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id&&
                     row.getString("profile") in NexusIntegratedExecutables.profiles)

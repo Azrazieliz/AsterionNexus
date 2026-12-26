@@ -28,12 +28,20 @@ internal object NexusVoiceScript {
         require(notes.isEmpty()||phones.size==notes.size)
         return JSONObject().put("language",locale).put("text",text).put("phones",JSONArray(phones)).put("notes",JSONArray(notes))
     }
+    // A take can span arbitrary numbers of independently synthesized phrases.
+    // Only the live editor/JSON allocation and the edition's per-phrase
+    // numerical shape constrain a resident draft.
+    fun admit(script:String){
+        if(script.isEmpty())return
+        NexusJournalWire.admit(script.length,Int.MAX_VALUE,32)
+    }
     fun rows(script:String,literal:Boolean):List<JSONObject>{
-        require(script.length<=131072){"This script exceeds the private text allowance."}
+        admit(script)
         val bytes=script.toByteArray(Charsets.UTF_8)
-        require(bytes.size<=131072&&bytes.toString(Charsets.UTF_8)==script){"Use at most 131,072 complete UTF-8 bytes."}
-        val lines=script.lineSequence().filter{it.isNotBlank()}.take(1025).toList()
-        require(lines.size in 1..1024){"Use 1–1,024 nonempty phrase lines."}
+        require(bytes.toString(Charsets.UTF_8)==script){"Use complete UTF-8 text."}
+        val lines=script.lineSequence().filter{it.isNotBlank()}.toList()
+        require(lines.isNotEmpty()){"Enter at least one phrase."}
+        require(NexusJournalWire.admitLocal(Math.multiplyExact(lines.size.toLong(),256L),2))
         return lines.mapIndexed{i,line->
             try {
                 if(literal)JSONObject().put("language","").put("text",line.trim())

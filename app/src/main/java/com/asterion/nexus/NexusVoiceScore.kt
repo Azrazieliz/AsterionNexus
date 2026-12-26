@@ -26,7 +26,7 @@ internal object NexusVoiceScore {
                measured:Boolean,check:()->Unit={},phraseSequence:Boolean=false):Bounds {
         val rate=inventory.rate
         require(rate in 1..384000&&inventory.capacity>0&&inventory.samples>0&&inventory.textBytes>0)
-        require(lines.size in 1..1024&&pause in 0..5000)
+        require(lines.isNotEmpty()&&pause in 0..5000)
         if(measured){
             reviewedScript(lines,pause,phraseSequence)
             require(rate in 8000..48000&&inventory.samples>=128){
@@ -136,7 +136,7 @@ internal object NexusVoiceScore {
         }
         if(reviewed&&sung)require(frame>=128){"Include at least 128 frames in a reviewed sung phrase."}
         val line="$language | $text | "+ids.joinToString(" ")+(if(sung)" | "+notes.joinToString(" ")else "")
-        require(NexusCorpusProtocol.utf8(line).size<=131072){"This phrase exceeds the editable script allowance."}
+        NexusVoiceScript.admit(line)
         return line
     }
 
@@ -146,10 +146,7 @@ internal object NexusVoiceScore {
         }
         require(line.isNotBlank()&&line.none{it=='\n'||it=='\r'})
         val next=if(script.isBlank())line else script+(if(script.endsWith('\n')||script.endsWith('\r'))"" else "\n")+line
-        require(next.length<=131072&&NexusCorpusProtocol.utf8(next).size<=131072&&
-            next.lineSequence().filter{it.isNotBlank()}.take(1025).count()<=1024){
-            "The complete script cannot hold another phrase. Your draft was kept."
-        }
+        NexusVoiceScript.admit(next)
         return next
     }
 
@@ -167,6 +164,7 @@ internal object NexusVoiceScore {
             val text="${rows.size} phrases · ${clock.sung} sung · $timing"
             Preview(text,if(clock.minimumMiB>limit)
                 "The notes and pauses alone need at least ${clock.minimumMiB} MiB. Shorten this take or change the limit." else null)
-        }catch(e:IllegalArgumentException){Preview("",e.message?:"Check the explicit words, phones and notes.")}
+        }catch(e:NexusResidentBudget.MemoryPressure){Preview("","Live memory is insufficient to inspect this draft.")}
+        catch(e:IllegalArgumentException){Preview("",e.message?:"Check the explicit words, phones and notes.")}
     }
 }

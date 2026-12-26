@@ -35,7 +35,7 @@ internal object NexusVoiceRetake {
             origin.keys().asSequence().toSet()==setOf("base","basePhrase","replacement","replacementPhrase","deltaFrames"))
         require(p.sha.matches(origin.getString("base"))&&p.sha.matches(origin.getString("replacement")))
         p.integer(origin,"basePhrase",1,record.getJSONArray("phrases").length().toLong())
-        p.integer(origin,"replacementPhrase",1,1024)
+        p.integer(origin,"replacementPhrase",1,Int.MAX_VALUE.toLong())
         val delta=p.integer(origin,"deltaFrames",-Int.MAX_VALUE.toLong(),Int.MAX_VALUE.toLong())
         val edited=p.integer(record,"frames",1,Int.MAX_VALUE.toLong())
         require(edited-delta in 1..Int.MAX_VALUE.toLong()&&record.getString("scriptDigest")==p.digest(origin))
@@ -59,7 +59,7 @@ internal object NexusVoiceRetake {
         require(current==f)
         NexusIntegratedResults.verify(path,f,signal)
         val receipt=File(path.parentFile,"receipt.json")
-        require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+        require(receipt.isFile&&receipt.canonicalFile==receipt&&NexusJournalWire.admitLocal(receipt.length()))
         val root=JSONObject(receipt.readText())
         val record=root.getJSONObject("nativeResult")
         require(root.getString("id")==f.id&&root.getString("project")==f.project&&
@@ -72,7 +72,7 @@ internal object NexusVoiceRetake {
         NexusSoundWaveContainer.requireSavedExtent(total.toLong(),channels,f.bytes,record.opt("wavePadBytes"))
         var end=0
         var chain=record.getString("audioWork").also{require(p.sha.matches(it))}
-        val rows=record.getJSONArray("phrases");require(rows.length() in 1..1024)
+        val rows=record.getJSONArray("phrases");require(rows.length()>0)
         val phrases=List(rows.length()){i->
             signal.throwIfCanceled()
             val row=rows.getJSONObject(i)

@@ -381,3 +381,11 @@ signed mathematical geometry carriers, not falsely complete K01 files. The
 remaining dedicated retained E08 page test requires an actual independently
 qualified model result not available on the host. This evidence does not
 establish full end-to-end phone behavior or final creative quality.
+
+### Additional production extent corrections
+
+Local Creator feedback retains complete exact proposals and construction pairs independently of the current native training request window. New automatic acquisition admissions use current physical storage, not the first seed's historical free-space snapshot. Existing signed jobs retain their immutable grants.
+
+The ordinary E06 phrase editor and planner no longer reject 131,072-byte scripts or 1,024-phrase performances. Actual per-phrase signed inventory extents remain enforced; aggregate text and local timeline materialization use measured device heap and storage. The default WAV allowance is the RIFF format boundary, not the old 256 MiB example allowance; exact RIFF representation and owner-selected lower allowances remain enforced. The new host planner fixture retains all 1,800 lines of a script exceeding 131,072 UTF-8 bytes (9 focused JVM tests passed). It is not a synthesized audiobook or Android qualification.
+
+The newest Rust native host CDylib built successfully. The actual signed seed-prefix integration passed (1 test, 116.307 s), reopening and advancing the retained initializer without treating step zero as learned parameters. Ordinary production quality and full numerical artwork learning remain unqualified.

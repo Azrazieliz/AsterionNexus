@@ -103,6 +103,23 @@ class NexusCreatorAcquisitionTest {
         for (i in 1 until input.length()) assertEquals(input.getInt(i), labels.getInt(i - 1))
     }
 
+    @Test fun structureExamplesSpanLargeDocumentsRatherThanRejectingFourMiB() {
+        val raw = ByteArray(5 * 1024 * 1024) { 'a'.code.toByte() }
+        raw[0] = '{'.code.toByte()
+        raw[raw.lastIndex] = '}'.code.toByte()
+        var samples = 0
+        var first = -1
+        var last = -1
+        NexusCreatorExamples.text(raw, true, 3) { input, labels ->
+            if (samples == 0) first = input.first().toInt()
+            last = labels.last().toInt()
+            samples++
+        }
+        assertEquals(3, samples)
+        assertEquals('{'.code + 8, first)
+        assertEquals('}'.code + 8, last)
+    }
+
     @Test fun rejectUnboundEvidenceAndSyntheticFallbacks() {
         val study = NexusCreatorCurriculum(job, "E07", binding, 1)
         assertTrue(runCatching { study.request() }.isFailure)

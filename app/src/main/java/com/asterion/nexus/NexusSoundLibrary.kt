@@ -121,7 +121,7 @@ internal object NexusSoundLibrary{
         val (exact,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved))
         require(exact==saved)
         val receipt=File(file.parentFile,"receipt.json")
-        require(receipt.isFile&&receipt.canonicalFile==receipt.absoluteFile&&receipt.length() in 1..8L*1024*1024)
+        require(receipt.isFile&&receipt.canonicalFile==receipt.absoluteFile&&NexusJournalWire.admitLocal(receipt.length()))
         val row=JSONObject(receipt.readText());val native=row.getJSONObject("nativeResult")
         require(pendingAll(row).any{it==Pending(saved.id,saved.sha,saved.file,saved.profile)}){"The selected file is not an ordinary retained audio artifact."}
         require(row.getString("executableSha256")==saved.producer&&row.getString("revision")==saved.revision&&

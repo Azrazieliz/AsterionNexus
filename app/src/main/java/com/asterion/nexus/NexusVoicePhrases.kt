@@ -66,7 +66,7 @@ internal object NexusVoicePhrases {
     }
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
-                signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
+                signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
                 literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
@@ -174,7 +174,7 @@ internal object NexusVoicePhrases {
                     val requestId=p.digest(request)
                     val prior=try{
                         checkpoint.openRead().use{
-                            require(it.channel.size() in 1..(1L shl 20))
+                            require(NexusJournalWire.admitLocal(it.channel.size()))
                             JSONObject(it.readBytes().toString(Charsets.UTF_8))
                         }
                     }catch(e:java.io.FileNotFoundException){if(checkpoint.baseFile.exists())throw e else null}
@@ -244,8 +244,14 @@ internal object NexusVoicePhrases {
                         record.put("pcmDigest",NexusVoicePhraseAudio.write(out,offset,next,silence,pcm,block,check))
                     }
                     val bytes=p.utf8(record.toString())
-                    recordBytes+=bytes.size
-                    require(bytes.size<=1024*1024&&recordBytes<=6L*1024*1024){"Split this work to fit the retained timeline allowance"}
+                    recordBytes=Math.addExact(recordBytes,bytes.size.toLong())
+                    require(NexusJournalWire.admitLocal(recordBytes)){
+                        "The retained timeline exceeds this device's addressable memory."
+                    }
+                    require(NexusPhoneBudget.spendable(dir)>=bytes.size.toLong()&&
+                        NexusPhoneBudget.spendable(dir)>=Math.multiplyExact(recordBytes,2L)){
+                        "Free space for the retained phrase journal and final receipt; completed audio is kept."
+                    }
                     if(prior==null){
                         signal.throwIfCanceled()
                         out.fd.sync()
@@ -306,7 +312,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var eventChoice by remember(pin){mutableStateOf<NexusVoiceDirections.EventChoice?>(null)}
     var eventPicker by remember(pin){mutableStateOf(false)}
     var gap by remember{mutableStateOf(if(measured)"0" else "120")}
-    var maximum by remember{mutableStateOf("256")}
+    var maximum by remember{mutableStateOf("4096")}
     var status by remember{mutableStateOf("")}
     var inventory by remember{mutableStateOf<NexusVoiceInventory.Snapshot?>(null)}
     var characters by remember{mutableStateOf(emptyList<JSONObject>())}
@@ -355,8 +361,16 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                 try{
                     val original=withContext(Dispatchers.IO){
                         c.contentResolver.openInputStream(uri)?.use{input->
-                            val bytes=input.readNBytes(131073)
-                            require(bytes.size<=131072){"Open a shorter text section for this edition."}
+                            val output=java.io.ByteArrayOutputStream()
+                            val block=ByteArray(65536)
+                            val job=kotlinx.coroutines.currentCoroutineContext()
+                            while(true){
+                                job.ensureActive()
+                                val n=input.read(block);if(n<0)break;if(n==0)continue
+                                NexusJournalWire.admit(Math.addExact(output.size(),n),Int.MAX_VALUE,32)
+                                output.write(block,0,n)
+                            }
+                            val bytes=output.toByteArray()
                             String(bytes,Charsets.UTF_8).also{require(it.toByteArray(Charsets.UTF_8).contentEquals(bytes)){"Choose UTF-8 text."}}
                         }?:error("The text original could not be opened.")
                     }
@@ -430,8 +444,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         if(!simpleTask)Text(if(phraseSequence)"Reviewed production: one phrase or two lines in the same language and delivery mode. Set the pause to 0 for a direct join or single line. Only seed 0 and reviewed Knowledge are used. Listen to check the words and performance." else if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
         OutlinedTextField(script,{next->
-            if(next.length<=131072){script=next;eventChoice=null;suggested=null}
-            else status="That text exceeds this workspace’s allowance. Your earlier draft was kept."
+            try{NexusVoiceScript.admit(next);script=next;eventChoice=null;suggested=null}
+            catch(_:NexusResidentBudget.MemoryPressure){status="Not enough live memory for this draft. Your earlier text was kept."}
         },enabled=idle,singleLine=measured&&!phraseSequence,minLines=if(phraseSequence)2 else if(measured)1 else 4,
             label={Text(if(eventChoice!=null)"Vocal expression" else if(simpleTask)"Words to speak" else if(phraseSequence)"One or two phrases" else if(measured)"One phrase" else "Phrases")})
         if(phraseSequence)OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Between lines · 0–5000 milliseconds")})
@@ -491,7 +505,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         val limit=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
         if(showDetails) {
             OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
-            Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV and 16 MiB of timelines and receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
+            Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV, actual timelines and recovery receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
         }
         val pause=gap.toIntOrNull()?.takeIf{it in 0..5000}
         if(pause==null)Text("Use a pause from 0 to 5,000 milliseconds.",color=MaterialTheme.colorScheme.error)

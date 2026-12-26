@@ -72,7 +72,7 @@ internal object NexusSymbolicRequest {
         return Sample(size,NexusCorpusProtocol.hex(digest.digest()))
     }
 
-    fun signed(value:JSONObject)=exact(value,8 shl 20)
+    fun signed(value:JSONObject,maximum:Int=8 shl 20)=exact(value,maximum)
     private fun exact(staged: JSONObject,maximum:Int): ByteArray {
         // Count actual UTF-8 before extending the buffer. Do not keep a
         // request-sized StringBuilder, String and encoded copy all at once.

@@ -82,6 +82,21 @@ internal object NexusJournalWire {
         return NexusCorpusProtocol.utf8(text).also{admit(it.size,envelope,4)}
     }
 
+    /** Local on-disk records are not JNI messages. Their materialization
+     * is bounded by the current heap and Java array representation only. */
+    fun residentLimit(copies:Int):Int{
+        require(copies>0)
+        val vm=Runtime.getRuntime()
+        val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+        return minOf(Int.MAX_VALUE.toLong(),free/copies).takeIf{it>0}?.toInt()
+            ?:throw NexusResidentBudget.MemoryPressure()
+    }
+    fun admitLocal(bytes:Long,copies:Int=8):Boolean{
+        if(bytes<=0||bytes>Int.MAX_VALUE)return false
+        admit(bytes.toInt(),Int.MAX_VALUE,copies)
+        return true
+    }
+
     fun admit(bytes: Int, limit: Int, copies: Int = 4) {
         require(bytes > 0 && copies > 0)
         if (bytes > limit) throw NexusResidentBudget.MemoryPressure()

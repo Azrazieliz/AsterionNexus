@@ -18,7 +18,9 @@ internal object NexusCreatorExamples {
         if (count == 1) limit / 2 else (limit.toLong() * i / (count - 1)).toInt()
 
     fun text(data: ByteArray, structured: Boolean, count: Int, emit: (List<Number>, List<Number>) -> Unit) {
-        require(data.size in 32..4_194_304)
+        // A 29-byte window is the numerical training format, not a document size ceiling.
+        require(data.size >= 29 && count in 1..NexusCreatorCurriculum.STEPS)
+        NexusJournalWire.admit(data.size,Int.MAX_VALUE,4)
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data))
         require(text.none { it.isISOControl() && !it.isWhitespace() } && text.any { !it.isWhitespace() })
         // This is a structure-continuation objective, not permission to load

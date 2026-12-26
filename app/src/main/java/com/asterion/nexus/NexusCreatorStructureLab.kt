@@ -31,7 +31,7 @@ internal object NexusCreatorStructureLab {
     internal fun testedSample(item:JSONObject):JSONObject?{
         val full=item.optString("fullProposal").takeIf{it.isNotBlank()}
         val structure=full?:item.getJSONObject("structure").toString()
-        if(p.utf8(structure).size !in 1..NexusJournalWire.request)return null
+        if(p.utf8(structure).size !in 29..NexusJournalWire.request)return null
         if(full!=null)require(NexusCreatorIntake.hash(p.utf8(full))==item.getString("proposalSha256"))
         return sample(item.getString("namespace"),structure,if(full!=null)"reopened-complete-native-proposal" else "native-tested-output")
             .put("fileSha256",item.getString("fileSha256")).put("revision",item.getString("revision"))

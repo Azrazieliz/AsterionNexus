@@ -60,11 +60,11 @@ internal object NexusAudioPublication {
             p.sha.matches(record.getString("waveSha256")))
         signal.throwIfCanceled()
         NexusPhoneReview.save(receipt(dir,work),JSONObject().put("schema",SCHEMA).put("work",work)
-            .put("bytes",wave.length()).put("result",record))
+            .put("bytes",wave.length()).put("result",record),NexusJournalWire.residentLimit(8))
     }
 
     fun saved(c:Context,pin:NexusPrivateReviewSource.Binding,dir:File,work:String,project:String?):NexusIntegratedResults.Saved{
-        val row=checkNotNull(NexusPhoneReview.load(receipt(dir,work)))
+        val row=checkNotNull(NexusPhoneReview.load(receipt(dir,work),Int.MAX_VALUE.toLong(),true))
         val record=row.getJSONObject("result")
         require(row.getString("schema")==SCHEMA&&row.getString("work")==work&&record.getString("audioWork")==work&&
             record.optString("productionProject")==project.orEmpty())
@@ -79,7 +79,7 @@ internal object NexusAudioPublication {
     fun recoverWithin(c:Context,pin:NexusPrivateReviewSource.Binding,dir:File,wave:File,work:String,
                       project:String?,signal:CancellationSignal,recheck:()->Unit,
                       checkRequest:(JSONObject,Long)->Unit):Boolean{
-        val sealed=NexusPhoneReview.load(receipt(dir,work))?:return false
+        val sealed=NexusPhoneReview.load(receipt(dir,work),Int.MAX_VALUE.toLong(),true)?:return false
         val record=sealed.getJSONObject("result")
         val length=sealed.getLong("bytes")
         require(sealed.getString("schema")==SCHEMA&&sealed.getString("work")==work&&record.getString("audioWork")==work)

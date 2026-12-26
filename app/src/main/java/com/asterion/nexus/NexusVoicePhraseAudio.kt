@@ -69,7 +69,7 @@ internal object NexusVoicePhraseAudio {
                         work:String,expectedChain:String,rows:JSONArray,pad:Int,block:ByteArray,
                         check:()->Unit):String{
         require(gap>=0L&&p.sha.matches(revision)&&p.sha.matches(work)&&p.sha.matches(expectedChain)&&
-            rows.length() in 1..1024&&block.isNotEmpty())
+            rows.length()>0&&block.isNotEmpty())
         check()
         val left=NexusSoundWaveContainer.requireSavedExtent(frames.toLong(),channels,file.length(),pad.takeIf{it!=0})
         require(left==pad)

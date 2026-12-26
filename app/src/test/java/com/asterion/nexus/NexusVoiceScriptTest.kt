@@ -28,6 +28,19 @@ class NexusVoiceScriptTest {
         assertEquals("|||",NexusVoiceScript.rows("|||",literal=true).single().getString("text"))
     }
 
+    @Test fun fullPerformanceDoesNotStopAtOldTextOrPhraseCeilings(){
+        val text=(0 until 1800).joinToString("\n"){i->"Phrase $i "+("complete original words ".repeat(5)).trim()}
+        assertTrue(text.toByteArray(Charsets.UTF_8).size>131072)
+        val rows=NexusVoiceScript.rows(text,true)
+        assertEquals(1800,rows.size)
+        assertEquals(text.lines().last(),rows.last().getString("text"))
+        val plan=NexusVoicePhrasePlan.draft(text,1000,literalText=true)
+        assertEquals(text,plan.text)
+        val measured=NexusVoicePhrasePlan.measuredDraft(text){true}
+        assertEquals(text,measured.text)
+        assertEquals(0,measured.created)
+    }
+
     @Test fun onlyChangedInterpretationUsesANewRetainedWorkIdentity(){
         assertNull(NexusVoiceScript.interpretation("Normal speech.",literal=true))
         assertNull(NexusVoiceScript.interpretation("en | Speech | 1",literal=false))
