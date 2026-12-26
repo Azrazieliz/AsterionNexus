@@ -95,7 +95,7 @@ class NativeSoundVoiceAuthority(SoundVoiceAuthority):
         self.trust={self.namespace:["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
 
     def evaluate(self,expression,*,extra_functions=None,audio_bytes=None):
-        item=WorkItem("authored-sound-voice-authority","E06","original",None,(),self.namespace,"test",
+        item=WorkItem("authored-sound-voice-authority","K07","original",None,(),self.namespace,"test",
             ("native-semantic-invariant",),{"export_policy":{},"maximum_input_bytes":32<<20},1)
         assembly=Assembly(item,Budget(512<<20,1_000_000_000,512<<20),self.namespace)
         dependencies=[]
@@ -108,11 +108,16 @@ class NativeSoundVoiceAuthority(SoundVoiceAuthority):
         assembly.program("regression",Program(record(value=expression),{**source_functions(LIMITS),**binding_functions(),
             **sound_mode_functions(),**remix_functions(self.namespace,{"sample_rate":48000}),**(extra_functions or {})}),
             ordinary_contract("regression","sound-source",[],["value"]),dependencies=dependencies)
+        # Sign the ordinary profile root as the writer requires; this is a
+        # deliberately narrow native regression carrier, not an acquired
+        # production edition or a substitute for one.
+        profile=assembly.object("asterion.profile","asterion:profile",{"content":{},"data":{"taxonomy":{"families":{},"terms":{},"candidates":{}}},"operations":assembly.operations})
         native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
-        self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"E06",
+        native["exports"]["asterion.profile"]={**native["profile_export"],"object":profile}
+        self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"K07","budget":{"work":1_000_000_000,"read_bytes":128<<20,"output_bytes":64<<20,"memory_bytes":512<<20,"depth":512,"branches":1_000_000},
             "signingKeyFile":str(self.key),"trustedKeys":self.trust,"records":native["records"],"chunks":native["chunks"],
             "exports":native["exports"],"ownedRoots":native["ownedRoots"],"evidenceRoots":[],"validationReceipts":[]})
-        with self.library.open(path,trustedKeys=self.trust,compute=True) as session:
+        with self.library.open(path,trustedKeys=self.trust,compute=True,budget={"work":1_000_000_000,"read_bytes":128<<20,"output_bytes":64<<20,"memory_bytes":512<<20,"depth":512,"branches":1_000_000}) as session:
             return session.request({"method":"nativeInvoke","operation":"regression","inputs":{}})["result"]["value"]
 
     def prepare(self,value):
@@ -145,6 +150,14 @@ class NativeSoundVoiceAuthority(SoundVoiceAuthority):
         value=performance()
         expected=prepare_passages(value,**LIMITS,budget=Budget(1<<20,100_000,1<<20))
         self.assertEqual(self.prepare(value),expected)
+        passage=value["source"]["vocal"]["passages"][0]
+        passage.update(locale="ja-JP",pronunciationContext=[{"text":"雪","reading":"ゆき"}])
+        expected=prepare_passages(value,**LIMITS,budget=Budget(1<<20,100_000,1<<20))
+        self.assertEqual(self.prepare(value),expected)
+        for override in ({"locale":""},{"locale":123},{"pronunciationContext":"bad"}):
+            changed=performance();changed["source"]["vocal"]["passages"][0].update(override)
+            with self.assertRaises(OwnedFault):self.prepare(changed)
+            with self.assertRaises(OwnedFault):prepare_passages(changed,**LIMITS,budget=Budget(1<<20,100_000,1<<20))
 
     def test_native_binding_preserves_artist_conflict_and_exact_voice_scope(self):
         score=performance()["realization"]

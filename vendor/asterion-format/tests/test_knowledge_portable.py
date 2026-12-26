@@ -289,7 +289,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         build={"objects":draft,"content":{"character.details":["plate-1"]},"roots":["fit","check"],
                "data":{"character":{"nativePlateRequests":[{"object":"plate-1","request":request}],
                                     "nativePlateAcquisition":policy}}}
-        work=Program(R(objects=Call("plate.materialize",I("/objects"),I("/content"),I("/data"),I("/roots"))),
+        work=Program(R(objects=Call("plate.materialize",I("/objects"),I("/content"),I("/data"),I("/roots"),C([]))),
                      plate_assembly_functions())
         fitted=self.invoke(work,build,["objects"])["objects"]
         self.assertEqual(fitted[0]["id"],"plate-1")

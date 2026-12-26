@@ -75,6 +75,9 @@ def prepare_passages(performance, *, maximum_passages, maximum_events, maximum_t
     for passage in passages:
         budget.charge(work=1+len(passage["events"])+len(passage["lyrics"]))
         text=passage["text"];selected=passage["events"]
+        locale=passage.get("locale");context=passage.get("pronunciationContext",[])
+        if (locale is not None and (not isinstance(locale,str) or not locale or len(locale.encode())>128)) or not isinstance(context,list) or len(context)>maximum_events:
+            raise OwnedFault("invalid_performance","Vocal passage locale or pronunciation context is invalid")
         if passage["id"] in identities or not isinstance(text,str) or not text or len(text.encode())>maximum_text_bytes or not selected:
             raise OwnedFault("invalid_performance","Vocal passage identity or complete literal text is invalid")
         identities.add(passage["id"])
@@ -108,7 +111,7 @@ def prepare_passages(performance, *, maximum_passages, maximum_events, maximum_t
         elif passage["mode"]!="speech" or lyrics or any(row["kind"]!="acoustic-event" for row in selected_events):
             raise OwnedFault("invalid_performance","Spoken source windows require actual unpitched acoustic events")
         result.append({"id":passage["id"],"text":text,"instruction":passage["instruction"],"score":{"kind":passage["mode"],"notes":notes},
-            "startSample":int(start*rate),"endSample":int(end*rate),"sourceEvents":selected})
+            "locale":locale,"pronunciationContext":context,"startSample":int(start*rate),"endSample":int(end*rate),"sourceEvents":selected})
     if used!=set(events):
         raise OwnedFault("incomplete_performance","Voice cooperation omitted an audible source event")
     return result

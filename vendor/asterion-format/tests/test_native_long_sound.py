@@ -49,16 +49,21 @@ class NativeLongSound(unittest.TestCase):
         self.trust={self.namespace:["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
 
     def evaluate(self,expression):
-        item=WorkItem("authored-native-long-sound","E05","original",None,(),self.namespace,"test",("actual-temporal-arithmetic",),{"export_policy":{},"maximum_input_bytes":8<<20},1)
+        item=WorkItem("authored-native-long-sound","K07","original",None,(),self.namespace,"test",("actual-temporal-arithmetic",),{"export_policy":{},"maximum_input_bytes":8<<20},1)
         assembly=Assembly(item,Budget(128<<20,100_000_000,128<<20),self.namespace)
         functions=structural_functions(PLAN);temporal_functions(functions,PROFILE,PLAN);boundary_functions(functions,PROFILE)
         assembly.program("regression",Program(R(value=expression),functions),ordinary_contract("regression","sound-clock",[],["value"]))
+        # Sign the ordinary profile root as the writer requires; this is a
+        # deliberately narrow native regression carrier, not an acquired
+        # production edition or a substitute for one.
+        profile=assembly.object("asterion.profile","asterion:profile",{"content":{},"data":{"taxonomy":{"families":{},"terms":{},"candidates":{}}},"operations":assembly.operations})
         native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
-        self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"E05","signingKeyFile":str(self.key),
+        native["exports"]["asterion.profile"]={**native["profile_export"],"object":profile}
+        self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"K07","budget":{"work":1_000_000_000,"read_bytes":128<<20,"output_bytes":64<<20,"memory_bytes":512<<20,"depth":512,"branches":1_000_000},"signingKeyFile":str(self.key),
             "trustedKeys":self.trust,"records":native["records"],"chunks":native["chunks"],"exports":native["exports"],"ownedRoots":native["ownedRoots"],"evidenceRoots":[],"validationReceipts":[]})
-        with self.library.open(path,trustedKeys=self.trust,compute=True) as session:
+        with self.library.open(path,trustedKeys=self.trust,compute=True,budget={"work":1_000_000_000,"read_bytes":128<<20,"output_bytes":64<<20,"memory_bytes":512<<20,"depth":512,"branches":1_000_000}) as session:
             return session.request({"method":"nativeInvoke","operation":"regression","inputs":{},
-                "budget":{"work":100_000_000,"read_bytes":32<<20,"memory_bytes":128<<20,"output_bytes":8<<20,"depth":512,"branches":1_000_000}})["result"]["value"]
+                "budget":{"work":1_000_000_000,"read_bytes":128<<20,"memory_bytes":512<<20,"output_bytes":8<<20,"depth":512,"branches":1_000_000}})["result"]["value"]
 
     def test_long_span_return_is_checked_on_actual_event_values(self):
         score=native_score();result=self.evaluate(Call("long-sound.admit",C(score)))

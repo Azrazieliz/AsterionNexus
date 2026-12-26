@@ -790,12 +790,26 @@ class Assembly:
 
     def finish(self):
         self.data["constructionUncertainty"] = deepcopy(self.uncertainty)
+        # Assembly is also the native executable provider's shared writer.
+        # A supplied profile contract is authoritative; Python's eager
+        # dict.get default must not try the Knowledge-only DOMAIN table for
+        # E01–E09 even when that explicit contract exists.
+        profile_contract = self.item.objective.get("profile_contract")
+        if profile_contract is None:
+            derivative = self.item.derivative
+            if derivative in DOMAIN:
+                domain = DOMAIN[derivative]
+            elif derivative in {f"E{i:02}" for i in range(1, 10)}:
+                domain = derivative.lower()
+            else:
+                fail("unknown_derivative", "No profile contract domain for this Asterion derivative", derivative=derivative)
+            profile_contract = ordinary_contract(domain, "profile", [], ["native"])
         return {"namespace": self.namespace, "content": self.content, "data": self.data,
                 "operations": self.operations, "records": self.records, "chunks": self.chunks,
                 "ownedRoots": sorted(self.owned_roots), "exports": self.exports, "identities": self.identities,
                 "dependencies": self.dependencies, "uncertainty": self.uncertainty,
                 "owned_models": self.owned_models, "pending_owned_operations": self.pending_operations,
-                "profile_export": {"contract": self.item.objective.get("profile_contract", ordinary_contract(DOMAIN[self.item.derivative], "profile", [], ["native"])),
+                "profile_export": {"contract": profile_contract,
                                    "policy": self.item.objective["export_policy"],
                                    "closureRoots": [{"table": kind, "id": identity} for kind, records in self.records.items() for identity in records]}}
 

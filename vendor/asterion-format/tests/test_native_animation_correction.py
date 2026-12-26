@@ -21,7 +21,7 @@ class NativeAnimationCorrection(unittest.TestCase):
             "region":{"shape":[1,3],"values":[False,True,True]},
             "earlierEditable":[True,True,False], "currentEditable":None, "protection":None}
         program = Program(R(result={"op":"media.splice-animation","request":I()}))
-        outcome = self.invoke(program,inputs,["result"])["result"]
+        outcome = self.invoke(program,inputs,["result"],nullable=("currentEditable","protection"))["result"]
         expected = list(original)
         for index in (4, 13):
             expected[index] = proposal[index]
@@ -43,7 +43,7 @@ class NativeAnimationCorrection(unittest.TestCase):
 
         program=Program(R(formats=admitted_additional_spatial_formats(I("/request"),I("/prior"))))
         def formats(request,prior):
-            return self.invoke(program,{"request":request,"prior":prior},["formats"])["formats"]
+            return self.invoke(program,{"request":request,"prior":prior},["formats"],nullable=("prior",))["formats"]
 
         prior={"exportFormat":"apng","additionalConventionalEncodings":[
             {"format":"mov","mime":"video/quicktime","sha256":"1"*64},
@@ -66,7 +66,7 @@ class NativeAnimationCorrection(unittest.TestCase):
         program=Program(R(clock=Call("motion.protected-edit-clock",I("/prior"),I("/duration"),I("/policy"))),
             {"motion.protected-edit-clock":selector})
         def clock(prior,duration,policy):
-            return self.invoke(program,{"prior":prior,"duration":duration,"policy":policy},["clock"])["clock"]
+            return self.invoke(program,{"prior":prior,"duration":duration,"policy":policy},["clock"],nullable=("prior","duration"))["clock"]
 
         previous={"mechanicalPlan":{"duration":{"numerator":6,"denominator":1},"periodic":True}}
         expected={"duration":{"numerator":6,"denominator":1},"policy":"periodic"}
@@ -83,10 +83,10 @@ class NativeAnimationCorrection(unittest.TestCase):
             "firstFrame":1,"lastFrameExclusive":2,"observeOnly":True,
             "region":{"shape":[1,2],"values":[True,False]}, "earlierEditable":None,"currentEditable":None,"protection":None}
         program=Program(R(result={"op":"media.splice-animation","request":I()}))
-        self.assertEqual(self.invoke(program,request,["result"])["result"]["media"],request["proposed"])
+        self.assertEqual(self.invoke(program,request,["result"],nullable=("earlierEditable","currentEditable","protection"))["result"]["media"],request["proposed"])
         request["proposed"]["values"][0]=9
         with self.assertRaisesRegex(Exception,"Motion-bound appearance proposal changes protected"):
-            self.invoke(program,request,["result"])
+            self.invoke(program,request,["result"],nullable=("earlierEditable","currentEditable","protection"))
 
     def test_short_standalone_protection_is_retained_and_missing_history_fails_closed(self):
         from asterion.owned.animation_correction_native import animation_correction_functions
@@ -103,17 +103,17 @@ class NativeAnimationCorrection(unittest.TestCase):
                 "media":{"shape":shape,"values":[0,0,0,0]}}}
         request["prior"]["durations"]=request["durations"]
         request["edit"]["source"]={"namespace":"authored-short-correction","revision":"previous","object":"prior"}
-        request["prior"]["editable"]=self.invoke(mask_program,request,["editable"])["editable"]
+        request["prior"]["editable"]=self.invoke(mask_program,request,["editable"],nullable=("nativeEditable","currentProtection"))["editable"]
         self.assertEqual(request["prior"]["editable"],[True,False])
         correct=Program(R(result=Call("animation.correct",I("/proposed"),I("/durations"),I("/edit"),I("/nativeEditable"),
             I("/currentProtection"),I("/nativeEditable"),I("/nativeEditable"),I("/prior"),I("/authority"))),functions)
-        result=self.invoke(correct,request,["result"])["result"]
+        result=self.invoke(correct,request,["result"],nullable=("nativeEditable","currentProtection"))["result"]
         self.assertEqual(result["media"]["values"],[1,0,1,0])
         self.assertEqual(result["editable"],[True,False])
         request["prior"]["sourceBinding"]={"kind":"original-artwork","sha256":"a"*64}
         with self.assertRaisesRegex(Exception,"compatible-independent-native-presentation-and-exact-clock"):
-            self.invoke(correct,request,["result"])
+            self.invoke(correct,request,["result"],nullable=("nativeEditable","currentProtection"))
         request["prior"]["sourceBinding"]=provenance
         del request["prior"]["editable"]
         with self.assertRaisesRegex(Exception,"lacks the signed prior editable domain"):
-            self.invoke(correct,request,["result"])
+            self.invoke(correct,request,["result"],nullable=("nativeEditable","currentProtection"))

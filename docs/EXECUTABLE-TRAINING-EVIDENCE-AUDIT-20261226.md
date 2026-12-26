@@ -141,3 +141,42 @@ gradients, masked/all-masked cases and individual finite perturbations.
 The complete native library compiled. These measured figures describe
 that kernel fixture, not a claimed sixfold end-to-end device speedup;
 a replay of the exact signed initial acquisition is the next check.
+
+### Authenticated before/after integrated acquisition replay
+
+The exact same sealed four-update E09 training slice, same signer, request,
+original sample files, initial parameters and native algorithm, was replayed
+against the newly compiled host runtime. All 168 tensor SHA-256 values match
+the earlier checkpoint exactly; the entire last-step record and checkpoint
+state match as well. Only execution counters and metered work differ.
+
+| CPU dispatch measurement | Before (s) | After (s) |
+| --- | ---: | ---: |
+| Attention backward | 216.709 | 120.030 |
+| Attention forward | 88.834 | 80.967 |
+| All measured native dispatch | 318.345 | 215.652 |
+
+This is a 32.26% reduction in measured integrated dispatch time on the same
+synthetic exercise, while the optimized replay wall time was 248.614 s.
+The earlier work meter was 10,116,419,497; now 9,893,076,982. Full phone
+training throughput, acquired production quality, and real owner Library
+performance remain separate qualification requirements.
+
+### Production regression correction
+
+The shared Python package assembler eagerly evaluated a Knowledge-only
+fallback even when any executable supplied an explicit profile contract.
+It now preserves that contract and supports E01–E09 defaults in their own
+native domains. A new exhaustive K01–K07/E01–E09 contract test covers all
+sixteen types, explicit and default routes, and an unknown-type error.
+
+The independent Sound/Voice clock reference had not caught up with the
+native multilingual fields. The reference now independently validates and
+carries locale and pronunciation context, with native equality and invalid
+input counterexamples. Corrected old mathematical fixtures to match the
+current signed profile/nullable inputs and the Character plate materializer's
+independent evidence parameter. Neither fixture claims complete executable
+production. The 112-case run reached 110 passing; its two failures were the
+stale four-argument Character fixture and unsupplied JavaScript runtime.
+After the actual fixture fix and providing the installed JavaScript
+runtime, both exact cases passed on the same native binary.
