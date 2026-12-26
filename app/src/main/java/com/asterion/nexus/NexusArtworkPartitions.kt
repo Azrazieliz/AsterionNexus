@@ -439,8 +439,8 @@ internal object NexusArtworkPartitions {
                 val pin=NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,request,null);targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return AnimationProgress("Retaining independent animation populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                val priority=prior?.takeIf{roleSelection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY}
-                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job)}
+                val priority=prior?.takeIf{NexusTrainingEvidencePriority.supports(roleSelection.optString(NexusTrainingEvidencePriority.FIELD))}
+                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job,roleSelection.optString(NexusTrainingEvidencePriority.FIELD))}
                 priority.use{reader->store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
@@ -672,8 +672,8 @@ internal object NexusArtworkPartitions {
                 val pin=NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,request,null);targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return SoundProgress("Retaining independent sound populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                val priority=prior?.takeIf{roleSelection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY}
-                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job)}
+                val priority=prior?.takeIf{NexusTrainingEvidencePriority.supports(roleSelection.optString(NexusTrainingEvidencePriority.FIELD))}
+                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job,roleSelection.optString(NexusTrainingEvidencePriority.FIELD))}
                 priority.use{reader->store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN sound_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
@@ -720,8 +720,8 @@ internal object NexusArtworkPartitions {
                 targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return Progress("Retaining independent Artwork populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                val priority=prior?.takeIf{selection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY}
-                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job)}
+                val priority=prior?.takeIf{NexusTrainingEvidencePriority.supports(selection.optString(NexusTrainingEvidencePriority.FIELD))}
+                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job,selection.optString(NexusTrainingEvidencePriority.FIELD))}
                 priority.use{reader->store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,prior?.proof,selection,{asset->
                     db.rawQuery("SELECT CASE WHEN a.grouped=0 THEN 'deferred' ELSE c.role END,a.fresh FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{
                         require(it.moveToFirst());val role=it.getString(0)

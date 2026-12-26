@@ -7,6 +7,9 @@ use serde_json::{json,Value};
 pub(super) fn input()->Value{
     json!({"op":"get","value":{"op":"input","path":""},"path":"/voiceContinuity","default":{"op":"const","value":null}})
 }
+pub(super) fn rows_input()->Value{
+    json!({"op":"get","value":{"op":"input","path":""},"path":"/voiceCausalRows","default":{"op":"const","value":null}})
+}
 pub(super) fn bind(program:&mut Value,capacity:usize,width:usize)->Result<()>{
     if width<8||capacity==0{return Err("E_MODEL: causal Voice conditioning dimensions".into());}
     let count=capacity.checked_mul(width).ok_or("E_LIMIT: causal Voice conditioning dimensions")?;
@@ -20,7 +23,7 @@ pub(super) fn bind(program:&mut Value,capacity:usize,width:usize)->Result<()>{
                 // Replace only the explicitly learned eight continuity
                 // coordinates. Additional specialist features from the
                 // current performance remain present on wider architectures.
-                fields.insert("identity".into(),json!({
+                let fallback=json!({
                     "op":"if","condition":{"op":"compare","operator":"eq","args":[prior,{"op":"const","value":null}]},
                     "then":old,"else":{"op":"assert","code":"actual-causal-voice-coordinate-count",
                         "condition":{"op":"compare","operator":"eq","args":[{"op":"length","value":prior},{"op":"const","value":8}]},
@@ -29,7 +32,23 @@ pub(super) fn bind(program:&mut Value,capacity:usize,width:usize)->Result<()>{
                                 "itemName":"causalIndex","body":{"op":"if",
                                     "condition":{"op":"compare","operator":"lt","numeric":"exact-real","args":[column,{"op":"const","value":8}]},
                                     "then":{"op":"at","value":prior,"key":column},
-                                    "else":{"op":"at","value":{"op":"get","path":"/values","value":old},"key":index}}}}}}}));
+                                    "else":{"op":"at","value":{"op":"get","path":"/values","value":old},"key":index}}}}}}});
+                // New controller accepts actual per-phone causal rows measured
+                // by the native production wrapper from a first rendered take.
+                // Null rows retain prior-phrase/learned fallback continuity.
+                let rows=rows_input();
+                let row=json!({"op":"at","value":rows,"key":{"op":"integer","operator":"div","args":[index,{"op":"const","value":width}]}});
+                let expected=json!({"op":"const","value":count/width});
+                fields.insert("identity".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[rows,{"op":"const","value":null}]},
+                    "then":fallback,"else":{"op":"assert","code":"exact-voice-causal-row-capacity","condition":{"op":"compare","operator":"eq","args":[{"op":"length","value":rows},expected]},
+                    "value":{"op":"let","bindings":[{"name":"causalFallback","value":fallback}],"body":{"op":"record","fields":{
+                        "shape":{"op":"get","path":"/shape","value":old},"values":{"op":"map","value":{"op":"range","start":{"op":"const","value":0},"end":{"op":"const","value":count}},
+                            "itemName":"causalIndex","body":{"op":"if","condition":{"op":"compare","operator":"lt","numeric":"exact-real","args":[column,{"op":"const","value":8}]},
+                                "then":{"op":"if","condition":{"op":"compare","operator":"eq","args":[row,{"op":"const","value":null}]},
+                                     "then":{"op":"at","value":{"op":"get","path":"/values","value":{"op":"var","name":"causalFallback"}},"key":index},
+                                     "else":{"op":"assert","code":"exact-voice-causal-phone-coordinates","condition":{"op":"compare","operator":"eq","args":[{"op":"length","value":row},{"op":"const","value":8}]},
+                                         "value":{"op":"at","value":row,"key":column}}},
+                                "else":{"op":"at","value":{"op":"get","path":"/values","value":{"op":"var","name":"causalFallback"}},"key":index}}}}}}}}));
                 return 1;
             }
             return fields.values_mut().map(|z|patch(z,count,width)).sum()
@@ -41,6 +60,7 @@ pub(super) fn bind(program:&mut Value,capacity:usize,width:usize)->Result<()>{
     let fields=program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields")
         .filter(|f|f.is_object()).ok_or("E_MODEL: Voice causal provenance")?;
     fields["causalVoiceContinuity"]=input();
+    fields["causalVoiceRows"]=rows_input();
     Ok(())
 }
 
@@ -58,6 +78,7 @@ pub(super) fn bind(program:&mut Value,capacity:usize,width:usize)->Result<()>{
                 if matches!(x["name"].as_str(),Some("brief"|"pronunciation"|"ids"|"phones"|"performance"|"timeline")){assert_eq!(x,y);}
             }
             assert_eq!(program.pointer("/body/value/body/body/fields/objects/items/1/fields/payload/fields/causalVoiceContinuity"),Some(&input()));
+            assert_eq!(program.pointer("/body/value/body/body/fields/objects/items/1/fields/payload/fields/causalVoiceRows"),Some(&rows_input()));
             let text=serde_json::to_string(&program)?;
             assert!(text.contains("actual-causal-voice-coordinate-count")&&text.contains("causalIndex"));
             assert!(bind(&mut program,32,16).is_err());

@@ -305,7 +305,7 @@ fn narrative_groups(carriage:&Value,memory:&Value,parser_pin:&str,brief:&str,b:&
         return Err("E_SCOPE: manuscript-local narrative context only".into());}
     let current=carriage["currentSection"].as_u64().ok_or("E_TYPE: narrative section")?;
     let terms=|text:&str|text.split(|ch:char|!ch.is_alphanumeric()).filter(|s|!s.is_empty()).map(str::to_lowercase).collect::<BTreeSet<_>>();
-    let wanted=terms(brief);let mut groups=BTreeMap::<String,(usize,u64,Vec<Value>)>::new();let mut last=0;
+    let wanted=terms(brief);let mut groups=BTreeMap::<String,(usize,u64,Vec<Value>,BTreeSet<String>)>::new();let mut last=0;
     for row in carriage["sources"].as_array().ok_or("E_TYPE: narrative source rows")?{
         let section=row["section"].as_u64().filter(|n|*n>last&&*n<current).ok_or("E_SCOPE: actual chronological narrative source")?;last=section;
         // A previous parser's unqualified interpretation is not reusable as
@@ -331,12 +331,33 @@ fn narrative_groups(carriage:&Value,memory:&Value,parser_pin:&str,brief:&str,b:&
                 .map(|term|terms(term).intersection(&wanted).count()).sum::<usize>();
             let span=claim["spanSha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_TYPE: narrative span pin")?;
             let record=json!([section,commitment,claim["speaker"],atom,source,span]);retain(&record,b,c)?;
-            let group=groups.entry(key).or_insert((0,0,Vec::new()));group.0=group.0.max(relevance);group.1=group.1.max(section);group.2.push(record);
+            let group=groups.entry(key).or_insert((0,0,Vec::new(),BTreeSet::new()));group.0=group.0.max(relevance);group.1=group.1.max(section);group.2.push(record);
+            // Exact typed identity labels are weak retrieval links only. They
+            // preserve surrounding narrative context across predicate and
+            // scope changes; they do not prove co-reference or world facts.
+            for arg in args.iter().filter(|arg|arg.get("entity").is_some()){
+                let identity=digest("manuscript-typed-retrieval-entity/1",arg,b,c)?;
+                if group.3.insert(identity){b.reserve(128)?;}
+            }
         }
     }
-    let mut ranked=groups.into_values().collect::<Vec<_>>();
-    ranked.sort_by(|a,z|(z.0,z.1).cmp(&(a.0,a.1)));
-    Ok(ranked.into_iter().map(|(_,_,mut records)|{records.sort_by_key(|r|r[0].as_u64());records.dedup();records}).collect())
+    let ranked=groups.into_values().collect::<Vec<_>>();
+    // Multi-source graph traversal through exact typed entities. One entity
+    // is expanded once, avoiding pairwise graph edge materialization even
+    // when a protagonist occurs in thousands of different propositions.
+    let mut entity_index=BTreeMap::<&str,Vec<usize>>::new();
+    for (i,group) in ranked.iter().enumerate(){for entity in &group.3{b.charge(1,c)?;b.reserve(24)?;entity_index.entry(entity).or_default().push(i);}}
+    let mut distances=vec![usize::MAX;ranked.len()];let mut queue=std::collections::VecDeque::new();
+    for (i,group) in ranked.iter().enumerate(){if group.0>0{distances[i]=0;queue.push_back(i);}}
+    let mut visited_entities=BTreeSet::<&str>::new();
+    while let Some(i)=queue.pop_front(){for entity in &ranked[i].3{
+        b.charge(1,c)?;if !visited_entities.insert(entity){continue;}
+        for &peer in &entity_index[entity.as_str()]{b.charge(1,c)?;if distances[peer]==usize::MAX{distances[peer]=distances[i].saturating_add(1);queue.push_back(peer);}}
+    }}
+    drop(visited_entities);drop(entity_index);
+    let mut ranked=ranked.into_iter().zip(distances).collect::<Vec<_>>();
+    ranked.sort_by(|(a,ad),(z,zd)|ad.cmp(zd).then_with(||z.0.cmp(&a.0)).then_with(||z.1.cmp(&a.1)));
+    Ok(ranked.into_iter().map(|((_,_,mut records,_),_)|{records.sort_by_key(|r|r[0].as_u64());records.dedup();records}).collect())
 }
 fn narrative_context(program:&Value,context:&mut Value,carriage:&Value,memory:&Value,protocol:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let parser_pin=digest("writing-actual-semantic-parser/1",&protocol["parser"],b,c)?;
@@ -358,32 +379,32 @@ fn narrative_context(program:&Value,context:&mut Value,carriage:&Value,memory:&V
     })};
     let baseline=count(context,b,c)?;
     if baseline>=capacity{return Ok(report);}
-    // Estimate a maximal byte-limited prefix, then use exact BPE counts to
-    // find an intact group prefix that fits. No single fact is truncated and
-    // all prior variants of each chosen family stay together.
+    // Select complete ranked proposition families with the real tokenizer.
+    // A very large high-ranked family must not block all smaller relevant
+    // families; skip it explicitly and continue. Byte-only tokenizers can
+    // compute exact serialized length without rerunning BPE for every trial.
     let max_piece=pieces.values().map(Vec::len).max().unwrap_or(1);
     let byte_bound=capacity.saturating_sub(2).saturating_mul(max_piece);
-    let base_bytes=serde_json::to_vec(context)?.len();
-    let mut estimate=base_bytes;let mut top=0;
-    for group in &groups{
-        let bytes=serde_json::to_vec(group)?.len();b.charge(bytes as u64,c)?;
-        estimate=estimate.saturating_add(bytes+1);if estimate>byte_bound{break;}top+=1;
-    }
-    let with_prefix=|n:usize|json!({"schema":"asterion.manuscript-narrative/1",
+    let simple_bytes=max_piece==1&&tokenizer["merges"].as_array().is_some_and(|v|v.is_empty());
+    let template=json!({"schema":"asterion.manuscript-narrative/1",
         "epistemic":"prior-unaccepted-parser-readback; circumstances may change; quoted and hypothetical statements are not world facts",
-        "columns":["section","commitment","speaker","atom","literalSha256","spanSha256"],
-        "propositionFamilies":groups[..n]});
-    let mut low=0;let mut high=top;
-    while low<high{
-        let mid=low+(high-low+1)/2;
-        context["manuscriptNarrative"]=with_prefix(mid);
-        if count(context,b,c)?<=capacity{low=mid;}else{high=mid-1;}
+        "columns":["section","commitment","speaker","atom","literalSha256","spanSha256"],"propositionFamilies":[]});
+    context["manuscriptNarrative"]=template;
+    let mut used=serde_json::to_vec(context)?.len();let mut selected=0usize;let mut selected_claims=0usize;let mut omitted=0usize;
+    for group in &groups{
+        let bytes=serde_json::to_vec(group)?.len();b.charge(bytes as u64+1,c)?;
+        let more=bytes.saturating_add(usize::from(selected>0));let extent=used.saturating_add(more);
+        if extent>byte_bound{omitted+=1;continue;}
+        context["manuscriptNarrative"]["propositionFamilies"].as_array_mut().ok_or("E_TYPE: actual manuscript families")?.push(json!(group));
+        let fits=if simple_bytes{extent.saturating_add(2)<=capacity}else{count(context,b,c)?<=capacity};
+        if fits{used=extent;selected+=1;selected_claims+=group.len();}
+        else{context["manuscriptNarrative"]["propositionFamilies"].as_array_mut().unwrap().pop();omitted+=1;}
     }
-    if low==0{context.as_object_mut().ok_or("E_TYPE: Writing context record")?.remove("manuscriptNarrative");return Ok(report);}
-    context["manuscriptNarrative"]=with_prefix(low);
+    if selected==0{context.as_object_mut().ok_or("E_TYPE: Writing context record")?.remove("manuscriptNarrative");return Ok(report);}
     let tokens=count(context,b,c)?;
-    if tokens>capacity{context.as_object_mut().ok_or("E_TYPE: Writing context record")?.remove("manuscriptNarrative");return Ok(report);}
-    report["included"]=json!(groups[..low].iter().map(Vec::len).sum::<usize>());report["applied"]=json!(true);
+    if tokens>capacity{return Err("E_INTEGRITY: exact narrative admission changed".into());}
+    report["included"]=json!(selected_claims);report["applied"]=json!(true);
+    report["selectedFamilies"]=json!(selected);report["omittedFamilies"]=json!(omitted);
     report["tokenCount"]=json!(tokens);report["capacity"]=json!(capacity);Ok(report)
 }
 
@@ -586,6 +607,18 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
         let reading=json!({"clauses":[{"claims":[{"atom":first},{"atom":second}]}]});
         let memory=open_reading_memory(&reading,&mut b,&c)?.unwrap();
         assert_eq!(memory["signatures"],roles);assert_eq!(memory["facts"],json!([]));assert_eq!(memory["rules"],json!([]));
+        Ok(())
+    }
+    #[test]fn narrative_graph_recovers_older_related_scope_before_unrelated_recency()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);let parser="a".repeat(64);
+        let atom=|predicate:&str,scope:&str,left:&str,right:&str|json!({"predicate":predicate,"scope":scope,"negative":false,"arguments":[{"entity":left,"type":"person"},{"entity":right,"type":"object"}]});
+        let row=|section:u64,atom:Value|json!({"section":section,"literalSha256":"c".repeat(64),"parserProgramDigest":parser,
+            "claims":[{"atom":atom,"commitment":"asserted","speaker":Value::Null,"spanSha256":"b".repeat(64)}]});
+        let memory=json!({"signatures":{"seeks":["person","object"],"holds":["person","object"]}});
+        let carry=json!({"schema":"asterion.writing-narrative-carriage/1","currentSection":8,"canonicalWrite":false,"independentAcceptance":false,"sources":[
+            row(1,atom("holds","earlier","A","map")),row(2,atom("seeks","current","A","key")),row(7,atom("holds","remote","B","cup"))]});
+        let groups=narrative_groups(&carry,&memory,&parser,"Return to the key",&mut b,&c)?;
+        assert_eq!(groups.iter().map(|g|g[0][0].as_u64().unwrap()).collect::<Vec<_>>(),[2,1,7]);
         Ok(())
     }
     #[test]fn keeps_acquired_temporal_polarities_and_quoted_speaker_together()->Result<()>{

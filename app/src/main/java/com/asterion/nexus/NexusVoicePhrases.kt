@@ -211,6 +211,18 @@ internal object NexusVoicePhrases {
                                 if(selected)require(nonregressive&&p.same(checkNotNull(z),it.getJSONObject("articulationFit")))
                                 else require(p.same(a,it.getJSONObject("articulationFit")))
                             }
+                            proof.optJSONObject("causalRefinement")?.let{causal->
+                                require(causal.getString("policy")=="asterion.voice-intra-phrase-causal-refinement/1"&&
+                                    causal.getString("sourceWavSha256")==baseline&&causal.getString("candidateWavSha256")==candidate&&
+                                    p.sha.matches(causal.getString("conditioningDigest"))&&causal.getLong("observedRows")>0L&&
+                                    causal.getBoolean("sameSeed")&&!causal.getBoolean("usesFutureTarget")&&!causal.getBoolean("claimsCanonicalIdentity"))
+                                require(causal.isNull("candidateObservationDigest")==causal.isNull("meanNormalizedPrefixDrift"))
+                                if(!causal.isNull("candidateObservationDigest"))require(p.sha.matches(causal.getString("candidateObservationDigest"))&&
+                                    causal.getDouble("meanNormalizedPrefixDrift").let{n->n.isFinite()&&n>=0.0})
+                                if(selected)require(!causal.isNull("candidateObservationDigest")&&
+                                    it.getString("intraPhraseConditioningDigest")==causal.getString("conditioningDigest"))
+                                else require(!it.has("intraPhraseConditioningDigest"))
+                            }
                             if(selected)require(candidate!=baseline&&(acousticImprovement||articulatedImprovement&&
                                 proof.getDouble("candidateError")<=proof.getDouble("baselineError")+1e-6))
                         }

@@ -354,6 +354,7 @@ fn window(
         let width=dimension(&spec["context_width"])?;
         causal_program::bind(&mut program,usize::try_from(cap)?,usize::try_from(width)?)?;
         templates["productionContract"]["inputs"]["voiceContinuity"]=super::finish::contract("e06","produce/voice",&["voiceContinuity"],&[])["inputs"]["voiceContinuity"].clone();
+        templates["productionContract"]["inputs"]["voiceCausalRows"]=super::finish::contract("e06","produce/voice",&["voiceCausalRows"],&[])["inputs"]["voiceCausalRows"].clone();
     }
     crate::knowledge_media::bind(&mut program,&mut templates["productionContract"],
         super::finish::contract("e06","produce/voice",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
@@ -414,6 +415,7 @@ fn window(
     }
     if causal_continuity{
         production_card["causalContinuityPolicy"]=json!("asterion.voice-causal-continuity/1");
+        production_card["intraPhraseCausalPolicy"]=json!("asterion.voice-intra-phrase-causal-refinement/1");
     }
     if measured_performance{
         // Signed proof that the learned acoustic columns correspond to the
