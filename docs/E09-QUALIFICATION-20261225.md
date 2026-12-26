@@ -683,3 +683,25 @@ between initial and retained numerical evaluations, rather than silently
 imposing the historical small-exercise budget on broader studies.
 See the separate cross-executable evidence audit for remaining shared
 and domain-specific qualification.
+
+### Domain-specific retained-output feedback (00:19 UTC)
+
+The Creator laboratory now attempts available actual retained native
+operations instead of treating a structurally admissible file as proof of
+domain performance: Character vocal-availability readback, Theme version
+resolution, Art Style application only on an actual retained prepared
+study with protected-feature comparison, Artist source-support extent,
+and Motion periodic-field closure. The existing K02 independently
+authored rule evaluation is retained. Missing suitable observations are
+reported as unavailable, not fabricated; an attempted failed operation
+is recorded as such. These checks are scoped operational sanity evidence,
+not factual truth or artistic quality acceptance.
+
+The six-domain curriculum now independently looks for actual retained
+examples in each profile, rather than a global shortlist that could be
+dominated by one file type. It prioritizes successful operational checks
+and previously unused examples, preserving owner ratings as preferences.
+Structurally useful examples remain eligible; no content or application
+generation restrictions were added. Three focused JVM trial-selector and
+result-interpretation tests passed, including contrary results and absent
+observations. The actual user's Library was not accessed for these tests.

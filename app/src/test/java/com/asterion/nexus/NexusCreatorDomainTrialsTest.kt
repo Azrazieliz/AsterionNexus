@@ -1,0 +1,64 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Only the local trial selector and result interpretation are exercised.
+ * Native product quality remains independently observed at runtime. */
+class NexusCreatorDomainTrialsTest {
+    private fun obj(s:String)=JSONObject(s)
+    private fun exports(op:String)=JSONObject().put(op,JSONObject())
+    private fun evaluate(profile:String,data:String,op:String,result:(JSONObject)->JSONObject)=
+        NexusCreatorDomainTrials.evaluate(profile,obj(data),exports(op),{}){actual,input->
+            assertEquals(op,actual);result(input)
+        }
+
+    @Test fun characterAndThemeCompareActualRetainedData(){
+        val character=evaluate("K01","""{"character":{"voice":{"availability":{"state":"missing"}}}}""","character.voice.status"){
+            obj("""{"availability":{"state":"missing"}}""")
+        }
+        assertEquals(1,character.getInt("passed"))
+        val mismatch=evaluate("K01","""{"character":{"voice":{"availability":{"state":"missing"}}}}""","character.voice.status"){
+            obj("""{"availability":{"state":"ready"}}""")
+        }
+        assertEquals(0,mismatch.getInt("passed"))
+        val theme=evaluate("K03","""{"theme":{"defaultVersion":"tea","versions":{"tea":{}}}}""","theme.resolve"){
+            assertEquals("tea",it.getString("version"));obj("""{"version":"tea","content":{},"systems":{}}""")
+        }
+        assertEquals(1,theme.getInt("passed"))
+        assertFalse(theme.getBoolean("productionQualityAccepted"))
+    }
+
+    @Test fun styleUsesOnlyActualStudyAndPreservesProtectedFeatures(){
+        val unavailable=evaluate("K04","""{"style":{"studies":{}}}""","style.apply"){
+            fail("No invented study may be invoked");JSONObject()
+        }
+        assertEquals(0,unavailable.getInt("total"))
+        val style=evaluate("K04","""{"style":{"studies":{"actual":{"native":{"width":2},"protectedFeatures":["form"]}}}}""","style.apply"){
+            assertEquals(2,it.getJSONObject("native").getInt("width"))
+            obj("""{"native":{"width":4},"protectedFeatures":["form"],"receiverModified":false}""")
+        }
+        assertEquals(1,style.getInt("passed"))
+    }
+
+    @Test fun artistExtentAndMotionClosureAreTestedWithoutGeneration(){
+        val artist=evaluate("K05","""{"artist":{"eras":{"authored":{}}}}""","artist.source-extent"){
+            assertEquals("authored",it.getString("era"))
+            obj("""{"renderTailSeconds":{"numerator":1,"denominator":4},"scope":"owned-era-source-support-upper-bound","evidence":[]}""")
+        }
+        assertEquals(1,artist.getInt("passed"))
+        val motion=evaluate("K06","""{"motion":{"drivers":{"oscillation":{"basis":"harmonic","period":[2,1]}}}}""","motion.evaluate"){
+            val t=it.getDouble("time")
+            assertTrue(t==0.0||t==2.0)
+            obj("""{"receiverModified":false,"drivers":[{"id":"oscillation","value":[1.0],"derivative":[0.0]}]}""")
+        }
+        assertEquals(1,motion.getInt("passed"))
+        val broken=evaluate("K06","""{"motion":{"drivers":{"oscillation":{"basis":"harmonic","period":[2,1]}}}}""","motion.evaluate"){
+            JSONObject().put("receiverModified",false).put("drivers",JSONArray().put(JSONObject().put("id","oscillation")
+                .put("value",JSONArray().put(it.getDouble("time"))).put("derivative",JSONArray().put(0))))
+        }
+        assertEquals(0,broken.getInt("passed"))
+    }
+}

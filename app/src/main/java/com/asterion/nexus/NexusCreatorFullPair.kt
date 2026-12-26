@@ -84,7 +84,9 @@ internal object NexusCreatorFullPair {
         s.throwIfCanceled()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         val tested=mutableListOf<JSONObject>()
-        if(!heldOut)for(row in NexusCreatorLabFeedback.testedConstructions(c,s,24,learned)){
+        if(!heldOut)for(kind in profiles)for(row in NexusCreatorLabFeedback.testedConstructions(c,s,4,learned,profile=kind)
+            .sortedWith(compareBy<JSONObject>{it.getString("fileSha256") in learned}
+                .thenByDescending{it.optBoolean("operationalTestPassed")}.thenByDescending{it.getInt("ownerRating")})){
             val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:continue
             require(p.digest(raw)==row.getString("trainingPairSha256"))
             // Six exact examples must fit the existing signed lesson envelope.
@@ -92,7 +94,7 @@ internal object NexusCreatorFullPair {
             // authorized course; never truncate or rewrite them.
             if(p.utf8(raw).size>NexusCreatorApproval.MAX_BYTES/18)continue
             val wrapped=wrap(raw,row.getString("fileSha256"),p.digest(row.getString("namespace")),row.getString("observationSha256"))
-            if(profile(wrapped) in profiles&&tested.none{profile(it)==profile(wrapped)})tested+=wrapped
+            if(profile(wrapped)==kind&&tested.none{profile(it)==profile(wrapped)})tested+=wrapped
         }
         return curriculum(bank,id,heldOut,learned,tested)
     }

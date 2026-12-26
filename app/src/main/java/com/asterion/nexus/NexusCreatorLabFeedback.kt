@@ -85,7 +85,7 @@ internal object NexusCreatorLabFeedback {
     fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject{
         val row=NexusKnowledgeFiles.metadata(c,pin)
         val existing=NexusPhoneReview.load(record(c,pin.sha))
-        if(existing!=null&&existing.optString("schema")=="nexus.creator-laboratory-observation/2"){
+        if(existing!=null&&existing.optString("schema")=="nexus.creator-laboratory-observation/3"){
             require(existing.getString("revision")==pin.revision&&existing.getString("namespace")==pin.namespace)
             return existing
         }
@@ -103,7 +103,7 @@ internal object NexusCreatorLabFeedback {
             query.remove("manifestChunk")
             val objects=JSONObject(native.request(query.put("operation","get").put("kind","objects").put("id",root).toString()))
             require(objects.getJSONArray("records").length()==1&&objects.getJSONArray("records").getJSONObject(0).getString("id")==root)
-            val observation=JSONObject().put("schema","nexus.creator-laboratory-observation/2").put("namespace",pin.namespace).put("revision",pin.revision)
+            val observation=JSONObject().put("schema","nexus.creator-laboratory-observation/3").put("namespace",pin.namespace).put("revision",pin.revision)
                 .put("sha256",pin.sha).put("profile",pin.profile).put("manifestChunk",row.getString("manifestChunk"))
                 .put("nativeClosureVerified",true).put("profileObject",root).put("manifestDigest",p.digest(manifest))
                 .put("semanticAssertionTruthVerified",false).put("productionQualityAccepted",false)
@@ -113,6 +113,13 @@ internal object NexusCreatorLabFeedback {
             observation.put("testedNativeStructure",JSONObject().put("profile",pin.profile)
                 .put("operations",JSONArray(actual.getJSONObject("operations").keys().asSequence().sorted().toList()))
                 .put("contentRoles",JSONArray(actual.getJSONObject("content").keys().asSequence().sorted().toList())))
+            val operational=NexusCreatorDomainTrials.evaluate(pin.profile,actual.optJSONObject("data")?:JSONObject(),
+                manifest.getJSONObject("exports"),s::throwIfCanceled){operation,input->
+                val response=JSONObject(native.request(JSONObject().put("method","nativeInvoke")
+                    .put("operation",operation).put("inputs",input).toString()))
+                response.getJSONObject("result")
+            }
+            observation.put("domainOperationTests",operational)
             if(pin.profile=="K02"){
                 val policy=objects.getJSONArray("records").getJSONObject(0).getJSONObject("payload")
                     .optJSONObject("data")?.optJSONObject("methodology")?.optJSONObject("writtenPolicy")
@@ -141,12 +148,14 @@ internal object NexusCreatorLabFeedback {
         }
         s.throwIfCanceled();NexusPhoneReview.save(record(c,pin.sha),measured);return measured
     }
-    fun testedConstructions(c:Context,s:CancellationSignal,maximum:Int,learned:Set<String> = emptySet()):List<JSONObject>{
+    fun testedConstructions(c:Context,s:CancellationSignal,maximum:Int,learned:Set<String> = emptySet(),
+                            profile:String?=null):List<JSONObject>{
         require(maximum>0)
         // Rank exact independent constructions from the current store;
         // unrated verified outputs remain eligible. No owner rating is a
         // target or factual label. A damaged revision does not block others.
-        return NexusKnowledgeFiles.entries(c,s).asSequence().filter{it.optString("profile") in setOf("K01","K02","K03","K04","K05","K06")}
+        return NexusKnowledgeFiles.entries(c,s).asSequence().filter{it.optString("profile") in setOf("K01","K02","K03","K04","K05","K06")&&
+            (profile==null||it.optString("profile")==profile)}
             .map{row->val pin=NexusKnowledgeFiles.binding(row);pin to NexusKnowledgeRatings.get(c,pin)}
             .sortedWith(compareBy<Pair<NexusPrivateReviewSource.Binding,Int>>{it.first.sha in learned}
                 .thenByDescending{it.second}.thenBy{it.first.sha})
@@ -157,8 +166,13 @@ internal object NexusCreatorLabFeedback {
                 val structure=test.optJSONObject("testedNativeStructure")?:return@mapNotNull null
                 val output=JSONObject().put("native",structure)
                 test.optJSONObject("testedRuleStructure")?.let{output.put("writtenRules",it)}
-                JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha)
+                val operational=test.optJSONObject("domainOperationTests")
+                val written=test.optJSONObject("writtenTrials")
+                val checkedDomain=(operational?.optInt("total")?:0)>0&&operational?.optInt("passed")==operational?.optInt("total")||
+                    (written?.optInt("total")?:0)>0&&written?.optInt("matched")==written?.optInt("total")
+                JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha).put("profile",pin.profile)
                     .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",rating)
+                    .put("operationalTestPassed",checkedDomain)
                     .apply{runCatching{retainedConstruction(c,pin)}.getOrNull()?.let{full->put("fullProposal",full.getString("proposal"))
                         .put("proposalSha256",full.getString("proposalSha256"))
                         full.optString("trainingPair").takeIf{it.isNotBlank()}?.let{pair->
