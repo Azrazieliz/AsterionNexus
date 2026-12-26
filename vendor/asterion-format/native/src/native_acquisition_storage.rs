@@ -519,8 +519,13 @@ impl Storage{
                 if row[key]["dtype"]!=dtype||row[key]["shape"]!=row["tensor"]["shape"]{
                     return Err("E_INTEGRITY: seed master and optimizer representations differ".into())
                 }
-                self.validate_record(&row[key],key=="second",b,c)?;
             }
+            self.validate_record(&row["tensor"],false,b,c)?;
+            // Identical immutable optimizer records have exactly the same
+            // shape, full digest and ordered authorized spans. The stronger
+            // variance validation authenticates both records in one scan.
+            self.validate_record(&row["second"],true,b,c)?;
+            if row["first"]!=row["second"]{self.validate_record(&row["first"],false,b,c)?;}
         }
         self.publish_parameters(checkpoint,b,c)
     }

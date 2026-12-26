@@ -5,7 +5,7 @@
 //! inputs. A returned checkpoint is unaccepted private state, never a release.
 use crate::{owned_inference::{self as forward,Tensor,ParameterSource,Budget,extent,integers,integer,number},Result};
 use serde_json::{json,Value};
-use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
+use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use sha2::{Digest as HashDigest,Sha256};
 #[path="owned_training_ordered.rs"]
 pub(crate) mod ordered;
@@ -199,6 +199,44 @@ impl Initializer{
         if !value.is_finite(){return Err("E_NUMERIC: initialized parameter is nonfinite".into());}Ok(value)
     }
 }
+// The counter stream is independent at every index. Workers fill disjoint
+// pieces of an ordered buffer; the signed bytes, seed and optimizer history
+// are therefore independent of the number of available CPU cores.
+fn initial_block(init:&Initializer,start:usize,n:usize,parallelism:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>{
+    start.checked_add(n).ok_or("E_LIMIT: initializer block extent")?;
+    b.charge((n as u64).checked_mul(init.work()).ok_or("E_LIMIT: initializer work")?,c)?;
+    let mut values=Vec::new();values.try_reserve_exact(n)?;values.resize(n,0.0);
+    const STACK:u64=512<<10;
+    let workers=if init.work()==1{1}else{parallelism.min(n.div_ceil(8192))
+        .min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes)/STACK).unwrap_or(usize::MAX)).max(1)};
+    if workers==1{
+        for (i,value) in values.iter_mut().enumerate(){if i%1024==0{b.charge(0,c)?;}*value=init.value(start+i)?;}
+        return Ok(values);
+    }
+    let stacks=(workers as u64).checked_mul(STACK).ok_or("E_LIMIT: initializer thread stacks")?;
+    b.reserve(stacks)?;
+    let result=std::thread::scope(|scope|->Result<()>{
+        let width=n.div_ceil(workers);
+        let mut pending=Vec::new();
+        for (part,values) in values.chunks_mut(width).enumerate(){
+            let first=start+part*width;
+            pending.push(std::thread::Builder::new().name("asterion-init".into()).stack_size(STACK as usize).spawn_scoped(scope,move||->std::result::Result<(),String>{
+                for (i,value) in values.iter_mut().enumerate(){
+                    if i%1024==0&&c.load(Ordering::Relaxed){return Err("E_CANCELLED".into());}
+                    *value=init.value(first+i).map_err(|e|e.to_string())?;
+                }Ok(())
+            })?);
+        }
+        let mut failure=None;
+        for worker in pending{
+            let error=match worker.join(){Ok(Ok(()))=>None,Ok(Err(e))=>Some(e),Err(_)=>Some("E_INTERNAL: initializer worker failed".into())};
+            if failure.is_none(){failure=error;}
+        }
+        if let Some(error)=failure{return Err(error.into());}b.charge(0,c)
+    });
+    b.release(stacks);result?;Ok(values)
+}
+
 pub(crate) fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
     let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;let initializer=Initializer::new(name,descriptor,seed,b,c)?;
     let mut values=Vec::with_capacity(n);
@@ -211,7 +249,12 @@ pub(crate) fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c
 pub(crate) fn initialize_record(name:&str,descriptor:&Value,seed:&Value,store:&dyn CheckpointStorage,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let shape=integers(&descriptor["shape"])?;
     let init=Initializer::new(name,descriptor,seed,b,c)?;
-    let tensor=b.with_live_scope(|b|store.generate_f32(&shape,init.work(),&mut |i|init.value(i),b,c))?;
+    let parallelism=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(1);
+    let tensor=b.with_live_scope(|b|{
+        if parallelism>1&&init.work()>1&&extent(&shape)?>8192&&b.max_bytes.saturating_sub(b.live_bytes)>=8<<20{
+            store.write_f32_blocks(&shape,&mut |start,n,b,c|initial_block(&init,start,n,parallelism,b,c),b,c)
+        }else{store.generate_f32(&shape,init.work(),&mut |i|init.value(i),b,c)}
+    })?;
     let zero=b.with_live_scope(|b|store.zero_f64(&shape,b,c))?;
     Ok(json!({"step":0,"acquisition":{"updates":0,"evidence":[],"objectives":[]},"tensor":tensor,"first":zero,"second":zero}))
 }
@@ -1267,6 +1310,20 @@ pub(crate) fn oversized_parameter_fixture(store:&dyn CheckpointStorage,b:&mut Bu
 #[cfg(test)]
 mod initializer_prefix_fixtures{
     use super::*;
+    #[test]
+    fn parallel_initialization_retains_order_and_exact_counter_bytes(){
+        let mut prefix=Sha256::new();prefix.update("5a".repeat(32).as_bytes());
+        let init=Initializer{prefix,kind:"normal".into(),low:-0.125,high:0.03125};
+        let cancel=AtomicBool::new(false);let mut serial=Budget::new(32<<20,1<<30);
+        let mut parallel=Budget::new(32<<20,1<<30);
+        let a=initial_block(&init,8191,65_539,1,&mut serial,&cancel).unwrap();
+        let z=initial_block(&init,8191,65_539,8,&mut parallel,&cancel).unwrap();
+        assert_eq!(a.iter().map(|v|v.to_bits()).collect::<Vec<_>>(),z.iter().map(|v|v.to_bits()).collect::<Vec<_>>());
+        assert_eq!(serial.work,parallel.work);
+        assert_eq!(parallel.live_bytes,0);
+        cancel.store(true,Ordering::Relaxed);
+        assert!(initial_block(&init,0,65_539,8,&mut parallel,&cancel).is_err());
+    }
     #[test]
     fn prehashed_named_initializers_preserve_every_tested_float_bit(){
         let seed="5a".repeat(32);
