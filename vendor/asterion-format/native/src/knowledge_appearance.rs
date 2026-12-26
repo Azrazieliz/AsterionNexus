@@ -72,14 +72,25 @@ fn dist(a:Rgb,b:Rgb)->f64{(0..3).map(|c|(a[c]-b[c]).powi(2)).sum::<f64>()}
 fn closest(colors:&[Rgb],p:Rgb)->usize{
     (0..colors.len()).min_by(|&a,&b|dist(colors[a],p).total_cmp(&dist(colors[b],p))).unwrap_or_default()
 }
+const UNOBSERVED:usize=usize::MAX;
 fn graph(pixels:&[Rgb],w:usize,h:usize,b:&mut Budget<'_>)->Result<(Graph,Vec<usize>)>{
-    if w<2||h<2||pixels.len()!=w*h{return Err("E_SHAPE: appearance grid".into())}
-    let mut colors=vec![pixels[0]];
+    graph_masked(pixels,w,h,None,b)
+}
+// A partial view keeps exact coordinates in the complete subject frame.
+// Masked pixels are unobserved, not a black/background cluster. They
+// contribute neither colour, mass nor contact to the measured graph.
+fn graph_masked(pixels:&[Rgb],w:usize,h:usize,visible:Option<&[bool]>,b:&mut Budget<'_>)->Result<(Graph,Vec<usize>)>{
+    if w<2||h<2||w.checked_mul(h)!=Some(pixels.len())||visible.is_some_and(|v|v.len()!=pixels.len()){return Err("E_SHAPE: appearance grid".into())}
+    let observed=|i:usize|visible.is_none_or(|v|v[i]);
+    let first=(0..pixels.len()).find(|&i|observed(i)).ok_or("E_INCONCLUSIVE: no visible Character support")?;
+    let mut colors=vec![pixels[first]];
     let mut labels=vec![0;pixels.len()];
+    if visible.is_some(){for(i,label)in labels.iter_mut().enumerate(){if !observed(i){*label=UNOBSERVED;}}}
     for _ in 1..8{
         b.charge(pixels.len()as u64*260,0)?;
-        let mut farthest=0.;let mut next=pixels[0];
-        for &p in pixels{
+        let mut farthest=0.;let mut next=pixels[first];
+        for (i,&p) in pixels.iter().enumerate(){
+            if !observed(i){continue;}
             let d=dist(p,colors[closest(&colors,p)]);
             if d>farthest{farthest=d;next=p;}
         }
@@ -91,6 +102,7 @@ fn graph(pixels:&[Rgb],w:usize,h:usize,b:&mut Budget<'_>)->Result<(Graph,Vec<usi
         let mut sums=vec![[0.;3];colors.len()];let mut counts=vec![0;colors.len()];
         let mut changed=false;
         for (i,&p) in pixels.iter().enumerate(){
+            if !observed(i){continue;}
             let j=closest(&colors,p);changed|=labels[i]!=j;labels[i]=j;
             for k in 0..3{sums[j][k]+=p[k];}counts[j]+=1;
         }
@@ -100,13 +112,14 @@ fn graph(pixels:&[Rgb],w:usize,h:usize,b:&mut Budget<'_>)->Result<(Graph,Vec<usi
     let mut regions=colors.into_iter().map(|color|Region{color,centroid:[0.;2],variance:[0.;2],area:0.,border:0.}).collect::<Vec<_>>();
     let mut counts=[[0usize;8];8];
     for (i,&label) in labels.iter().enumerate(){
+        if label==UNOBSERVED{continue;}
         let r=&mut regions[label];let(x,y)=(i%w,i/w);
         let point=[(x as f64+0.5)/w as f64,(y as f64+0.5)/h as f64];
         for k in 0..2{r.centroid[k]+=point[k];r.variance[k]+=point[k]*point[k];}
         r.area+=1.;
         if x==0||x+1==w||y==0||y+1==h{r.border+=1.;}
         for j in [if x>0{i-1}else{i},if y>0{i-w}else{i}]{
-            let other=labels[j];if label!=other{counts[label.min(other)][label.max(other)]+=1;}
+            let other=labels[j];if other!=UNOBSERVED&&label!=other{counts[label.min(other)][label.max(other)]+=1;}
         }
     }
     let mut contacts=Vec::new();
@@ -193,29 +206,36 @@ fn parse(row:&Value)->Result<Appearance>{
     Ok(a)
 }
 fn grid(t:&Value,b:&mut Budget<'_>)->Result<(Graph,Vec<usize>,usize)>{
+    grid_masked(t,None,b)
+}
+fn grid_masked(t:&Value,visible:Option<&[bool]>,b:&mut Budget<'_>)->Result<(Graph,Vec<usize>,usize)>{
     let shape=t["shape"].as_array().filter(|s|s.len()==4&&s[0]==1&&matches!(s[1].as_u64(),Some(3|4))).ok_or("E_TYPE: NCHW Character observation")?;
-    let dim=|i:usize|shape[i].as_u64().filter(|x|(2..=65536).contains(x)).ok_or("E_SHAPE: Character image");
-    let (w,h)=(dim(3)?as usize,dim(2)?as usize);
-    let n=w.checked_mul(h).filter(|n|*n<=1<<22&&(*n as u64)*64+262144<=b.limits.memory_bytes).ok_or("E_LIMIT: appearance image")?;
-    let v=t["values"].as_array().filter(|v|v.len()==n*shape[1].as_u64().unwrap_or(0)as usize).ok_or("E_SHAPE: image samples")?;
+    let dim=|i:usize|shape[i].as_u64().filter(|x|*x>=2).and_then(|v|usize::try_from(v).ok()).ok_or("E_SHAPE: Character image");
+    let (w,h)=(dim(3)?,dim(2)?);
+    let n=w.checked_mul(h).filter(|n|(*n as u64).checked_mul(64).and_then(|v|v.checked_add(262144)).is_some_and(|v|v<=b.limits.memory_bytes))
+        .ok_or("E_RESOURCE_EXHAUSTED: appearance image workset")?;
+    let v=t["values"].as_array().filter(|v|n.checked_mul(shape[1].as_u64().unwrap_or(0)as usize)==Some(v.len())).ok_or("E_SHAPE: image samples")?;
     let mut pixels=Vec::with_capacity(n);
     for i in 0..n{
         let mut p=[0.;3];
         for c in 0..3{p[c]=(v[c*n+i].as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: image sample")?.clamp(-1.,1.)+1.)*0.5;}
         pixels.push(p);
     }
-    let (g,l)=graph(&pixels,w,h,b)?;Ok((g,l,n))
+    let (g,l)=graph_masked(&pixels,w,h,visible,b)?;Ok((g,l,n))
 }
 pub(crate) fn constrain(source:&Value,target:&mut Value,row:&Value,b:&mut Budget<'_>)->Result<()>{
+    constrain_masked(source,target,row,None,b)
+}
+fn constrain_masked(source:&Value,target:&mut Value,row:&Value,visible:Option<&[bool]>,b:&mut Budget<'_>)->Result<()>{
     let a=parse(row)?;
     let strength=row["strength"].as_f64().filter(|s|(0.0..=1.0).contains(s)).ok_or("E_RANGE: appearance strength")?;
-    let (g,labels,n)=grid(source,b)?;
+    let (g,labels,n)=grid_masked(source,visible,b)?;
     let matches=reciprocal(&a,&g,b)?;
     let mut corrections=[[0.;3];8];
     let out=target["values"].as_array_mut().filter(|v|v.len()==n*3||v.len()==n*4).ok_or("E_SHAPE: appearance output")?;
     let mut counts=[0usize;8];
     for (i,&j) in labels.iter().enumerate(){
-        if out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.){continue}
+        if j==UNOBSERVED||out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.){continue}
         counts[j]+=1;
         for c in 0..3{corrections[j][c]+=out[c*n+i].as_f64().ok_or("E_TYPE: visual output")?;}
     }
@@ -257,7 +277,7 @@ pub(crate) fn constrain(source:&Value,target:&mut Value,row:&Value,b:&mut Budget
     }
     if !active.iter().any(|&x|x){return Err("E_INCONCLUSIVE: generated image has no compatible Character regions".into())}
     for (i,&j) in labels.iter().enumerate(){
-        if !active[j]||(out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.)){continue}
+        if j==UNOBSERVED||!active[j]||(out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.)){continue}
         for c in 0..3{out[c*n+i]=json!((out[c*n+i].as_f64().ok_or("E_TYPE: image")?+corrections[j][c]).clamp(-1.,1.));}
     }
     Ok(())
@@ -357,20 +377,23 @@ fn relative_measure(a:&Appearance,projected:&Appearance,observed:&Graph,mapping:
 /// mean-preserving change; actual independent raster review decides whether
 /// the proposal improves the production.
 pub(crate) fn constrain_context(source:&Value,target:&mut Value,row:&Value,knowledge:&Value,construction:&Value,b:&mut Budget<'_>)->Result<Value>{
+    constrain_context_masked(source,target,row,knowledge,construction,None,b)
+}
+pub(crate) fn constrain_context_masked(source:&Value,target:&mut Value,row:&Value,knowledge:&Value,construction:&Value,visible:Option<&[bool]>,b:&mut Budget<'_>)->Result<Value>{
     let scope=style_scope(knowledge,construction)?;
     let StyleScope::Numeric(style)=scope else{
-        return match scope{StyleScope::Unstyled=>{constrain(source,target,row,b)?;Ok(json!({"scope":"unstyled-appearance"}))},
+        return match scope{StyleScope::Unstyled=>{constrain_masked(source,target,row,visible,b)?;Ok(json!({"scope":"unstyled-appearance"}))},
             _=>Ok(json!({"scope":"typed-style-preserved","relativeColorEvidenceAvailable":false,"colorCorrectionPerformed":false}))};
     };
     let a=parse(row)?;let projected=projected_palette(&a,style,b)?;
-    let (observed,labels,n)=grid(source,b)?;let (mapping,geometry,variation)=styled_correspondence(&projected,&observed,b)?;
+    let (observed,labels,n)=grid_masked(source,visible,b)?;let (mapping,geometry,variation)=styled_correspondence(&projected,&observed,b)?;
     if variation{return Ok(json!({"scope":"geometry-supported-palette-variation","geometry":geometry,"relativeColorEvidenceAvailable":false,
         "colorCorrectionPerformed":false,"absoluteCanonicalRecolor":false,"canonicalIdentityEstablished":false}));}
     let out=target["values"].as_array_mut().filter(|v|v.len()==n*3||v.len()==n*4).ok_or("E_SHAPE: styled Character target")?;
     let mut sums=[[0.;3];8];let mut counts=[0usize;8];
     for (i,&j) in labels.iter().enumerate(){
         if i%2048==0{b.check()?;}
-        if out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.){continue;}
+        if j==UNOBSERVED||out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.){continue;}
         counts[j]+=1;for c in 0..3{sums[j][c]+=out[c*n+i].as_f64().ok_or("E_TYPE: styled Character output")?;}
     }
     let strength=row["strength"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: Character strength")?;
@@ -391,7 +414,7 @@ pub(crate) fn constrain_context(source:&Value,target:&mut Value,row:&Value,knowl
     let divisor:[f64;3]=std::array::from_fn(|c|degree.iter().map(|n|n[c]).max().unwrap_or(0).max(1)as f64);
     for (i,&j) in labels.iter().enumerate(){
         if i%2048==0{b.check()?;}
-        if out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.){continue;}
+        if j==UNOBSERVED||out.len()==4*n&&out[3*n+i].as_f64()==Some(-1.){continue;}
         for c in 0..3{if degree[j][c]>0{
             let delta=corrections[j][c]/divisor[c];
             out[c*n+i]=json!((out[c*n+i].as_f64().ok_or("E_TYPE: styled Character pixel")?+delta).clamp(-1.,1.));
@@ -685,11 +708,14 @@ pub(crate) fn audit(pixels:&[Rgb],w:usize,h:usize,row:&Value,b:&mut Budget<'_>)-
     audit_context(pixels,w,h,row,&Value::Null,&Value::Null,b)
 }
 pub(crate) fn audit_context(pixels:&[Rgb],w:usize,h:usize,row:&Value,knowledge:&Value,construction:&Value,b:&mut Budget<'_>)->Result<Value>{
+    audit_context_masked(pixels,w,h,row,knowledge,construction,None,b)
+}
+pub(crate) fn audit_context_masked(pixels:&[Rgb],w:usize,h:usize,row:&Value,knowledge:&Value,construction:&Value,visible:Option<&[bool]>,b:&mut Budget<'_>)->Result<Value>{
     let a=parse(row)?;
     let scope=style_scope(knowledge,construction)?;
     let projected=if let StyleScope::Numeric(style)=scope{Some(projected_palette(&a,style,b)?)}else{None};
     let model=projected.as_ref().unwrap_or(&a);
-    let (observed,_)=graph(pixels,w,h,b)?;
+    let (observed,_)=graph_masked(pixels,w,h,visible,b)?;
     let color_weight=if matches!(scope,StyleScope::Typed){0.}else{1.};
     let (mapping,style_geometry,variation)=if matches!(scope,StyleScope::Numeric(_)){
         let (mapping,geometry,variation)=styled_correspondence(model,&observed,b)?;(mapping,Some(geometry),variation)
@@ -720,7 +746,10 @@ pub(crate) fn audit_context(pixels:&[Rgb],w:usize,h:usize,row:&Value,knowledge:&
     };
     Ok(json!({"geometry":geometry,"missingStableRegions":missing,"lostContacts":broken,
         "maxCenterDrift":displacement,"excessColorDistance":color_residual,"colorEvidenceScope":color_scope,
-        "relativeColorOrdersObserved":tested,"relativeColorOrdersExpected":expected,"absoluteColorCompared":matches!(scope,StyleScope::Unstyled)}))
+        "relativeColorOrdersObserved":tested,"relativeColorOrdersExpected":expected,"absoluteColorCompared":matches!(scope,StyleScope::Unstyled),
+        "observationScope":if visible.is_some(){"partially-visible-subject"}else{"complete-bounded-subject"},
+        "visibleSamples":visible.map_or(pixels.len(),|v|v.iter().filter(|x|**x).count()),
+        "unobservedSamples":visible.map_or(0,|v|v.iter().filter(|x|!**x).count())}))
 }
 
 /// Compare regions across original projections without assigning body-part
@@ -829,6 +858,25 @@ mod scene_relation_tests{
     }
     fn pixels(t:&Value)->Vec<Rgb>{let values=t["values"].as_array().unwrap();let n=32*32;
         (0..n).map(|i|std::array::from_fn(|c|(values[c*n+i].as_f64().unwrap()+1.)*0.5)).collect()}
+    #[test]
+    fn occluded_pixels_never_enter_observed_character_geometry_or_style_correction()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:1_000_000_000,..Limits::default()},&cancel);
+        let reference=scene(false);let (model,_)=construct("CH1",&[reference.clone(),reference.clone(),reference.clone()],&mut b)?;
+        let character=json!({"model":model,"profile":"K01","strength":1.});
+        let visible=(0..1024).map(|i|i%32<16).collect::<Vec<_>>();
+        let mut hidden=reference.clone();for(i,p)in hidden.iter_mut().enumerate(){if !visible[i]{*p=[0.99,0.01,0.95];}}
+        let (a,labels)=graph_masked(&reference,32,32,Some(&visible),&mut b)?;
+        let (z,other_labels)=graph_masked(&hidden,32,32,Some(&visible),&mut b)?;
+        assert_eq!(serde_json::to_value(a)?,serde_json::to_value(z)?);assert_eq!(labels,other_labels);
+        assert!(labels.iter().enumerate().all(|(i,&label)|(label==UNOBSERVED)==!visible[i]));
+        let audit_a=audit_context_masked(&reference,32,32,&character,&Value::Null,&Value::Null,Some(&visible),&mut b)?;
+        let audit_z=audit_context_masked(&hidden,32,32,&character,&Value::Null,&Value::Null,Some(&visible),&mut b)?;
+        assert_eq!(audit_a,audit_z);assert_eq!(audit_a["visibleSamples"],512);
+        let source=tensor(&hidden);let mut proposed=source.clone();
+        let _=constrain_context_masked(&source,&mut proposed,&character,&Value::Null,&Value::Null,Some(&visible),&mut b)?;
+        for c in 0..3{for i in 0..1024{if !visible[i]{assert_eq!(source["values"][c*1024+i],proposed["values"][c*1024+i]);}}}
+        Ok(())
+    }
     #[test]
     fn selected_style_palette_is_not_replaced_by_unstyled_character_colors()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:1_000_000_000,..Limits::default()},&cancel);

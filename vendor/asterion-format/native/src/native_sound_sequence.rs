@@ -251,7 +251,12 @@ impl NativeSession{
         if q["mode"]=="inspect"{
             let mut result=json!({"revision":self.source.revision(),"frames":frames,"prefix":prefix,"sampleRate":rate,"channels":channels,
                 "scoreCapacity":layout.score,"formCapacity":layout.form,"contextCapacity":layout.context,"workspaceBytes":reserve});
-            if history::supported(self,layout){result["causalHistoryPolicy"]=json!(history::POLICY);}
+            if history::supported(self,layout){
+                result["causalHistoryPolicy"]=json!(history::POLICY);
+                if self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-forecast",layout.label)){
+                    result["acousticMacroForecastPolicy"]=json!(crate::owned_sound_corpus::future_plan::MACRO_POLICY);
+                }
+            }
             // The default inspection response participates in existing journal
             // identities. Only the prospective UI asks for these extra fields.
             if q["describePrompt"]==true {
@@ -300,24 +305,40 @@ impl NativeSession{
         let state=if history::supported(self,layout){history::State::open(q,layout,self.source.revision(),b)?}else{None};
         let (mut conditioned,history_receipt)=if let Some(state)=&state{state.condition(phrase,layout,b)?}else{(phrase.to_owned(),None)};
         let mut forecast_receipt=None;
+        let mut macro_receipt=None;
         // A newly acquired, explicitly forecast-supervised edition can plan
         // a transition from actual previous PCM before synthesizing samples.
         // No prospective descriptor is taken from a future rendered target.
+        let macro_op=format!("owned/{}/acoustic-macro-forecast",layout.label);
+        let macro_supported=self.source.reader.manifest().manifest.exports.contains_key(&macro_op)&&q.get("prefix").is_some();
         let forecast_op=format!("owned/{}/acoustic-transition-forecast",layout.label);
         if history_receipt.is_some()&&self.source.reader.manifest().manifest.exports.contains_key(&forecast_op){
             if let Some(history)=conditioned.strip_prefix("H:").and_then(|s|s.split_once('\n')).map(|(h,_)|h){
                 if conditioned.len()+4+2<=layout.score{
+                    let context_digest=operative::digest("acoustic-macro-plan-context",&json!([prompt,phrase]))?;
+                    let maximum_delivery=frames-prefix+(rate as usize*3/1000).min(prefix/4).min((frames-prefix-2)/2);
+                    let maximum_delivery=maximum_delivery.min(q["stream"]["remaining"].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(maximum_delivery)) as u64;
+                    let origin=state.as_ref().map(history::State::position).unwrap_or(0);
+                    let horizon=crate::owned_sound_corpus::future_plan::macro_frames(rate as u64)?;
+                    let macro_eligible=macro_supported&&origin>=horizon&&horizon>=maximum_delivery;
+                    let cached=if macro_eligible{state.as_ref().and_then(|state|state.macro_plan(&context_digest,maximum_delivery))}else{None};
+                    if let Some(mut plan)=cached{
+                        let label=operative::field(&plan,"category")?.chars().next().ok_or("E_MODEL: retained macro category")?;
+                        let next=crate::owned_sound_corpus::future_plan::macro_conditioned(history,label,phrase)?;
+                        plan["reused"]=json!(true);
+                        conditioned=next;macro_receipt=Some(plan);
+                    }else{
                     let limits=b.limits.clone();
                     b.limits.work=b.work+limits.work.saturating_sub(b.work)/3;
                     b.limits.read_bytes=b.read_bytes+limits.read_bytes.saturating_sub(b.read_bytes)/3;
                     b.limits.output_bytes=b.output_bytes+limits.output_bytes.saturating_sub(b.output_bytes)/3;
                     let result=(||->Result<(String,Value)>{
                         use crate::owned_sound_corpus::future_plan as plan;
-                        let prefix=plan::prefix(history)?;
+                        let prefix=if macro_eligible{plan::macro_prefix(history)?}else{plan::prefix(history)?};
                         let encoded=self.sound_sequence_tokens(layout,&prefix,layout.form,false,b)?;
                         let row=encoded.targets.len().checked_sub(1).ok_or("E_MODEL: causal forecast next token")?;
                         let mut inputs=ctx.clone();inputs["tokens"]=encoded.input;
-                        let response=call("acoustic-transition-forecast",inputs,b)?;
+                        let response=call(if macro_eligible{"acoustic-macro-forecast"}else{"acoustic-transition-forecast"},inputs,b)?;
                         let logits=&response["outputs"]["logits"];let classes=dimension(&logits["shape"][2])?;
                         let start=row.checked_mul(classes).ok_or("E_LIMIT: acoustic forecast logits row")?;
                         let end=start.checked_add(classes).ok_or("E_LIMIT: acoustic forecast logits extent")?;
@@ -335,19 +356,26 @@ impl NativeSession{
                             candidates.push((label,score));
                         }
                         let (label,support)=plan::choose(&candidates)?;
-                        let next=plan::conditioned(history,label,phrase)?;
-                        Ok((next,json!({"policy":plan::POLICY,"category":label.to_string(),"relativeCategorySupport":support,
+                        let next=if macro_eligible{plan::macro_conditioned(history,label,phrase)?}else{plan::conditioned(history,label,phrase)?};
+                        let mut proof=json!({"policy":if macro_eligible{plan::MACRO_POLICY}else{plan::POLICY},
+                            "category":label.to_string(),"relativeCategorySupport":support,
                             "historyStateDigest":history_receipt.as_ref().and_then(|r|r.get("stateDigest")),
                             "prefixDigest":operative::digest("acoustic-forecast-prefix",&json!(prefix))?,
-                            "usesFutureTarget":false,"independentQualityAccepted":false})))
+                            "usesFutureTarget":false,"independentQualityAccepted":false});
+                        if macro_eligible{
+                            proof["plannedAt"]=json!(origin);proof["expiresAt"]=json!(origin.checked_add(plan::macro_frames(rate as u64)?).ok_or("E_LIMIT: macro forecast end")?);
+                            proof["contextDigest"]=json!(context_digest);proof["reused"]=json!(false);
+                        }
+                        Ok((next,proof))
                     })();
                     b.limits=limits;
                     match result{
-                        Ok((next,proof))=>{conditioned=next;forecast_receipt=Some(proof);}
+                        Ok((next,proof))=>{conditioned=next;if macro_eligible{macro_receipt=Some(proof);}else{forecast_receipt=Some(proof);}}
                         Err(error) if error.to_string().contains("E_RESOURCE_EXHAUSTED")||error.to_string().contains("E_BUDGET")=>{
                             forecast_receipt=Some(json!({"policy":crate::owned_sound_corpus::future_plan::POLICY,"state":"insufficient-operation-resources"}));
                         }
                         Err(error)=>return Err(error),
+                    }
                     }
                 }
             }
@@ -425,6 +453,7 @@ impl NativeSession{
         let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         controls::receipt(q,&mut result,channels,b)?;
+        if let Some(plan)=macro_receipt{result["acousticMacroPlan"]=plan;}
         if let Some(state)=state{let updated=state.from_delivery(&result,b)?;result["history"]=updated;}
         if let Some(receipt)=history_receipt{result["historyConditioning"]=receipt;}
         if let Some(mut receipt)=forecast_receipt{

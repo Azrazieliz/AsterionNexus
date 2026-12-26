@@ -346,6 +346,37 @@ fn observed_future(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,tar
     })?;
     b.charge(used.get(),0)?;Ok(result)
 }
+/// Source-clock macro lesson centered within the actual decoded window.
+/// The long-form target follows history only; waveform supervision uses
+/// this category only for local novel intervals genuinely within its span.
+fn macro_lesson(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,target_rate:usize,prefix:usize,
+    target_frames:usize,capacity:usize,for_waveform:bool,b:&mut Budget<'_>)->Result<Option<(String,char,Value)>>{
+    let (_,frames)=dimensions(raw)?;
+    let channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: macro source channels")? as usize;
+    let observed=source["window"]["validExtent"][1].as_u64().filter(|n|*n>0&&*n<=frames as u64).ok_or("E_CLOCK: macro source frames")? as usize;
+    let rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: macro source rate")?;
+    let span=usize::try_from(future_plan::macro_frames(rate)?)?;
+    let origin=observed/2;
+    if origin<span||origin.checked_add(span).is_none_or(|n|n>observed){return Ok(None)}
+    if for_waveform{
+        let start=projection["sourceStart"].as_u64().ok_or("E_CLOCK: macro actual projection start")? as usize;
+        let local_start=start.checked_add(usize::try_from((prefix as u128*rate as u128)/target_rate as u128)?).ok_or("E_LIMIT: macro local start")?;
+        let local_end=start.checked_add(usize::try_from((target_frames as u128*rate as u128).div_ceil(target_rate as u128))?).ok_or("E_LIMIT: macro local end")?;
+        if local_start<origin||local_end>origin+span{return Ok(None)}
+    }
+    let extent=frames.checked_mul(channels).ok_or("E_LIMIT: macro actual sample extent")?;
+    let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+    let label=future_plan::macro_observed(&raw.values[..extent],&valid.values[..extent],channels,frames,origin,rate,&|work|{
+        b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: macro source work")?;
+        if next>remaining{return Err("E_RESOURCE_EXHAUSTED: macro observed acoustic evidence".into());}used.set(next);Ok(())
+    })?;
+    b.charge(used.get(),0)?;
+    let Some(label)=label else{return Ok(None)};
+    let (history,pin)=causal_training_history(raw,valid,source,&json!({"sourceStart":origin}),target_rate,0,capacity,b)?;
+    Ok(history.map(|history|(history,label,json!({"policy":future_plan::MACRO_POLICY,"history":pin,
+        "sourceIntervalFrames":span,"sourceRate":rate,"category":label.to_string(),
+        "targetInPredictorContext":false,"supervisedWaveformCondition":for_waveform}))))
+}
 fn encoded(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
     let mut text=raw;let out=loop{let ids=crate::owned_decode::literal_observed_tokens(text.as_bytes(),lex,&mut n,c)?;if ids.len()<=cap{break ids;}let Some((i,_))=text.char_indices().last()else{return Err("E_CAPACITY: Sound observation tokens".into());};text=&text[..i];};
@@ -362,6 +393,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let raw=tensor_for(&row["fields"]["media"],&Value::Null)?;let raw_valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;let (media,valid,projection)=normalize(&raw,&raw_valid,&source,rate,n,b)?;
         let (mut brief,structure,mut observation)=observed_terms(row,&source,&projection,&media,&valid,rate,b)?;
         let future_enabled=a["source"]["soundAcousticForecast"]==future_plan::POLICY;
+        let macro_enabled=a["source"]["soundAcousticMacroForecast"]==future_plan::MACRO_POLICY;
         let prefix=a["source"]["soundProfile"]["long_form"]["prefixSamples"].as_u64().ok_or("E_MODEL: Sound prefix")? as usize;
         let score_cap=a["source"]["soundProfile"]["token_capacity"].as_u64().ok_or("E_MODEL: Sound score extent")? as usize;
         let mut forecast_label=None;
@@ -378,7 +410,14 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             // hierarchy lessons. Only the single new category is supervised
             // on a forecast lesson; historical tokens are causal inputs.
             let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
-            if future_enabled&&ordinal.wrapping_add(round)%2==0{
+            let mode=ordinal.wrapping_add(round)%(if macro_enabled{3}else{2});
+            if macro_enabled&&mode==1{
+                if let Some((history,label,pin))=macro_lesson(&raw,&raw_valid,&source,&projection,rate,prefix,n,score_cap/3,false,b)?{
+                    let plan_text=format!("{}{label}",future_plan::macro_prefix(&history)?);
+                    if plan_text.len()+1<=cap{forecast_label=Some(label);observation["acousticMacroForecast"]=pin;Some(plan_text)}
+                    else{Some(text)}
+                }else{Some(text)}
+            }else if future_enabled&&mode==0{
                 let (history,pin)=causal_training_history(&raw,&raw_valid,&source,&projection,rate,prefix,score_cap/3,b)?;
                 if let (Some(history),Some(label))=(history,observed_future(&raw,&raw_valid,&source,&projection,rate,prefix,b)?){
                     let plan_text=format!("{}{label}",future_plan::prefix(&history)?);
@@ -396,7 +435,13 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             let prefix=a["source"]["soundProfile"]["long_form"]["prefixSamples"].as_u64().ok_or("E_MODEL: Sound prefix")? as usize;
             let (history,receipt)=causal_training_history(&raw,&raw_valid,&source,&projection,rate,prefix,cap/3,b)?;
             observation["causalHistory"]=receipt;
-            if future_enabled{
+            let macro_observation=if macro_enabled{macro_lesson(&raw,&raw_valid,&source,&projection,rate,prefix,n,cap/3,true,b)?}else{None};
+            if let Some((_,label,pin))=macro_observation.as_ref(){
+                if let Some(history)=&history{
+                    observation["acousticMacroPlanCondition"]=pin.clone();
+                    future_plan::macro_conditioned(history,*label,&structure)?
+                }else{structure.clone()}
+            }else if future_enabled{
                 if let (Some(history),Some(label))=(&history,observed_future(&raw,&raw_valid,&source,&projection,rate,prefix,b)?){
                     let conditioned=future_plan::conditioned(history,label,&structure)?;
                     observation["acousticPlanCondition"]=json!({"policy":future_plan::POLICY,"observedCategory":label.to_string(),

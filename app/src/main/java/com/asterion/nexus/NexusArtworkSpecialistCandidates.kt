@@ -27,6 +27,22 @@ internal object NexusArtworkSpecialistCandidates {
 
     data class Catalog(val roster:Set<String>,val preferFull:Boolean){
         companion object{
+            /** The exact signed plan outlives fluctuating memory and process
+             * restarts. A current native inspection must still prove the
+             * same source's actual topology; only the resource observation
+             * may differ from the original admitted route preference. */
+            fun retained(live:JSONObject?,prior:JSONObject?):JSONObject?{
+                if(prior==null)return live
+                require(live!=null)
+                val old=native(prior);val now=native(live)
+                require(old.roster==now.roster)
+                for(name in listOf("flow","flow-source")){
+                    val a=prior.getJSONObject("heads").getJSONObject(name)
+                    val b=live.getJSONObject("heads").getJSONObject(name)
+                    for(key in listOf("totalParameterElements","baseParameterElements"))require(a.getLong(key)==b.getLong(key))
+                }
+                return prior
+            }
             fun native(spec:JSONObject?):Catalog{
                 if(spec==null)return Catalog(emptySet(),true)
                 require(spec.getString("schema")=="asterion.artwork-specialist-catalog/1"&&spec.get("competenceVerified")==false)

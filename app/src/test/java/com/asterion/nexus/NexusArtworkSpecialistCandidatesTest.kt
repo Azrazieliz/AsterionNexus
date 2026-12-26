@@ -61,6 +61,13 @@ class NexusArtworkSpecialistCandidatesTest {
             })
         val catalog=NexusArtworkSpecialistCandidates.Catalog.native(spec)
         assertFalse(catalog.preferFull)
+        val current=JSONObject(spec.toString()).put("availableWorkingBytes",100000L)
+        assertTrue(NexusArtworkSpecialistCandidates.Catalog.native(current).preferFull)
+        val retained=NexusArtworkSpecialistCandidates.Catalog.retained(current,spec)
+        assertFalse(NexusArtworkSpecialistCandidates.Catalog.native(retained).preferFull)
+        val changed=JSONObject(current.toString())
+        changed.getJSONObject("heads").getJSONObject("flow").put("totalParameterElements",1001L)
+        assertThrows(IllegalArgumentException::class.java){NexusArtworkSpecialistCandidates.Catalog.retained(changed,spec)}
         val plan=NexusArtworkSpecialistCandidates.Plan(catalog.roster,3,1,null,null,catalog.preferFull)
         assertEquals(1,plan.active(0)!!.size)
         assertEquals(emptySet<String>(),plan.active(1))

@@ -63,36 +63,63 @@ pub(super) fn subject_bounds(scene:&Value,identity:&str,b:&mut Budget<'_>)->Resu
                 let a:[f64;4]=a;
                 if a.iter().all(|v|(0.0..=1.0).contains(v))&&a[0]<a[2]&&a[1]<a[3]&&!matches.contains(&a){matches.push(a);}
             }}
-            pending.extend(fields.values());
+            // K03 artworkObservation regions may identify a subregion
+            // of a Character (hair, sleeve, reflection). They are not a
+            // second competing full-subject box.
+            pending.extend(fields.iter().filter(|(key,_)|key.as_str()!="artworkObservation").map(|(_,value)|value));
         }else if let Some(rows)=node.as_array(){pending.extend(rows);}
     }
     Ok(if matches.len()==1{matches.pop()}else{None})
 }
-fn subject_audit(q:&Value,pixels:&[Rgb],w:usize,h:usize,b:&mut Budget<'_>,errors:&mut BTreeMap<String,f64>)->Result<Value>{
+fn subject_audit(q:&Value,pixels:&[Rgb],rgba:&[u8],w:usize,h:usize,b:&mut Budget<'_>,errors:&mut BTreeMap<String,f64>)->Result<Value>{
     let Some(characters)=q["artworkConstruction"]["characters"].as_array()else{return Ok(Value::Null)};
     if characters.len()<2{return Ok(Value::Null)}
     let scene=&q["artworkConstruction"]["scene"];
+    let mut boxes=Vec::new();
+    for subject in characters{boxes.push(subject_bounds(scene,crate::operative::field(subject,"id")?,b)?);}
+    let swatches=if super::subject_support::intersections(&boxes){
+        super::theme_raster::subject_swatches(&q["artworkConstruction"],&q["knowledge"],b)?
+    }else{Vec::new()};
     let mut observed=Vec::new();
     for (i,subject) in characters.iter().enumerate(){
         b.check()?;
         let identity=crate::operative::field(subject,"id")?;
-        let Some(bounds)=subject_bounds(scene,identity,b)?else{observed.push(json!({"identity":identity,"state":"unlocalized"}));continue};
+        let Some(bounds)=boxes[i]else{observed.push(json!({"identity":identity,"state":"unlocalized"}));continue};
         if subject["appearance"].is_null(){observed.push(json!({"identity":identity,"state":"no-measured-appearance","bounds":bounds}));continue;}
-        let x=(bounds[0]*w as f64).floor()as usize;let y=(bounds[1]*h as f64).floor()as usize;
-        let right=((bounds[2]*w as f64).ceil()as usize).min(w);let bottom=((bounds[3]*h as f64).ceil()as usize).min(h);
-        if right-x<2||bottom-y<2{observed.push(json!({"identity":identity,"state":"unresolved-raster-support","bounds":bounds}));continue}
+        let support=super::subject_support::visible(identity,i,&boxes,&swatches,rgba,w,h,b)?.ok_or("E_INTEGRITY: bound subject disappeared")?;
+        let [x,y,right,bottom]=support.bounds;let partial=support.mask.is_some();
+        if partial{
+            errors.insert(format!("identity/subject-{i}/unresolved-visible-support"),
+                1.-support.visible_count()as f64/((right-x)*(bottom-y)).max(1)as f64);
+        }
+        if right-x<2||bottom-y<2||support.visible_count()==0{observed.push(json!({"identity":identity,"state":"unresolved-raster-support","bounds":bounds,
+            "unassignedOverlapPixels":support.overlap-support.observed_overlap}));continue}
         let mut crop=Vec::with_capacity((right-x)*(bottom-y));
         for yy in y..bottom{b.check()?;crop.extend_from_slice(&pixels[yy*w+x..yy*w+right]);}
-        let expected=crate::knowledge_appearance::audit_context(&crop,right-x,bottom-y,&json!({"model":subject["appearance"],"strength":1}),&q["knowledge"],&q["artworkConstruction"],b)?;
-        identity_errors(&expected,&format!("identity/subject-{i}"),errors)?;
+        let expected=crate::knowledge_appearance::audit_context_masked(&crop,right-x,bottom-y,&json!({"model":subject["appearance"],"strength":1}),&q["knowledge"],&q["artworkConstruction"],support.mask.as_deref(),b)?;
+        if partial{
+            // The unobserved part of an overlapping subject cannot vote
+            // against identity, anatomy or canonical colour. Only actual
+            // visible residuals and unresolved coverage enter selection.
+            if let Some(residual)=expected["excessColorDistance"].as_f64(){
+                errors.insert(format!("identity/subject-{i}/visible-color-residual"),residual);
+            }
+            if expected["colorEvidenceScope"]=="exact-K04-relative-color-order"{
+                let seen=expected["relativeColorOrdersObserved"].as_u64().unwrap_or(0);
+                errors.insert(format!("identity/subject-{i}/unresolved-relative-orders"),
+                    expected["relativeColorOrdersExpected"].as_u64().unwrap_or(0).saturating_sub(seen)as f64);
+            }
+        }else{identity_errors(&expected,&format!("identity/subject-{i}"),errors)?;}
         // Every selected Character's appearance is a competing interpretation
         // of this same bounded observed region. Report ambiguity, never claim
         // that a colour correspondence proves canonical identity.
-        let loss=|row:&Value|->Result<f64>{Ok(super::sample(&row["missingStableRegions"])?+super::sample(&row["lostContacts"])?+
-            row["excessColorDistance"].as_f64().unwrap_or(0.)+super::sample(&row["maxCenterDrift"])?) };
+        let loss=|row:&Value|->Result<f64>{Ok(if partial{
+            row["excessColorDistance"].as_f64().unwrap_or(0.)+row["geometry"]["disagreements"].as_f64().unwrap_or(0.)
+        }else{super::sample(&row["missingStableRegions"])?+super::sample(&row["lostContacts"])?+
+            row["excessColorDistance"].as_f64().unwrap_or(0.)+super::sample(&row["maxCenterDrift"])?})};
         let base=loss(&expected)?;let mut alternatives=Vec::new();let mut competing=false;
         for (j,other) in characters.iter().enumerate(){if i==j||other["appearance"].is_null(){continue}
-            let competing_audit=crate::knowledge_appearance::audit_context(&crop,right-x,bottom-y,&json!({"model":other["appearance"],"strength":1}),&q["knowledge"],&q["artworkConstruction"],b)?;
+            let competing_audit=crate::knowledge_appearance::audit_context_masked(&crop,right-x,bottom-y,&json!({"model":other["appearance"],"strength":1}),&q["knowledge"],&q["artworkConstruction"],support.mask.as_deref(),b)?;
             let residual=loss(&competing_audit)?;
             let comparable=expected["excessColorDistance"].is_null()==competing_audit["excessColorDistance"].is_null()&&
                 expected["relativeColorOrdersObserved"]==competing_audit["relativeColorOrdersObserved"];
@@ -101,7 +128,9 @@ fn subject_audit(q:&Value,pixels:&[Rgb],w:usize,h:usize,b:&mut Budget<'_>,errors
         }
         errors.insert(format!("identity/subject-{i}/competing-region"),if competing{1.}else{0.});
         observed.push(json!({"identity":identity,"bounds":bounds,"observed":expected,"alternatives":alternatives,
-            "state":if competing{"ambiguous-appearance"}else{"bounded-appearance-observed"},"canonicalIdentityProved":false}));
+            "exclusiveVisiblePixels":support.exclusive,"observedOverlapPixels":support.observed_overlap,
+            "unassignedOverlapPixels":support.overlap-support.observed_overlap,
+            "state":if competing{"ambiguous-appearance"}else if partial{"partially-visible-appearance-observed"}else{"bounded-appearance-observed"},"canonicalIdentityProved":false}));
     }
     Ok(json!(observed))
 }
@@ -117,7 +146,7 @@ pub(super) fn workspace(q:&Value)->Result<u64>{
     let theme=&q["artworkConstruction"]["themeRasterSource"];
     let theme_items=theme["regions"].as_array().map_or(0,Vec::len).checked_add(theme["relations"].as_array().map_or(0,Vec::len))
         .ok_or("E_LIMIT: Theme raster observation roster")? as u64;
-    let pixel_bytes=SCENE_PIXEL_BYTES+(if subjects>0||appearance{96}else{0})+(if theme.is_object(){40}else{0});
+    let pixel_bytes=SCENE_PIXEL_BYTES+(if subjects>0||appearance{96}else{0})+(if subjects>1{32}else{0})+(if theme.is_object(){40}else{0});
     pixels.checked_mul(pixel_bytes).and_then(|v|v.checked_add(parts.checked_add(links)?.checked_add(theme_items)?.checked_mul(SCENE_ITEM_BYTES)?))
         .and_then(|v|v.checked_add(FIXED_BYTES)).ok_or_else(||"E_LIMIT: complete scene review allocation".into())
 }
@@ -401,11 +430,12 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         }
     }
     let mut identity=Value::Null;
-    if let Some(row)=q["knowledge"].as_array().and_then(|a|a.iter().find(|r|r["profile"]=="K01")){
+    if let Some(row)=q["knowledge"].as_array().and_then(|a|a.iter().find(|r|r["profile"]=="K01"))
+        .filter(|_|q["artworkConstruction"]["characters"].as_array().is_none_or(|rows|rows.len()<2)){
         identity=crate::knowledge_appearance::audit_context(&pixels,w,h,row,&q["knowledge"],&q["artworkConstruction"],b)?;
         identity_errors(&identity,"identity",&mut errors)?;
     }
-    let subjects=subject_audit(q,&pixels,w,h,b,&mut errors)?;
+    let subjects=subject_audit(q,&pixels,&bytes,w,h,b,&mut errors)?;
     let theme_observation=super::theme_raster::observe(&q["artworkConstruction"],&q["knowledge"],&pixels,&edge,&bytes,w,h,&mut errors,b)?;
     let hierarchy=cells.iter().map(|v|(v[0]/energy[0].max(1e-8)-v[2]/energy[2].max(1e-8)).abs()).sum::<f64>()*0.5;
     let sampling=q.get("observationSampling").map(|v|v.as_str().ok_or("E_TYPE: canvas observation sampling")).transpose()?;
@@ -459,6 +489,32 @@ mod e01_identity_observation_fixtures {
         assert_eq!(errors["identity/geometry-unresolved"],2.);
         assert_eq!(errors["identity/geometry-disagreements"],1.);
         assert!(!errors.contains_key("identity/geometry"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]mod subject_overlap_tests{
+    use super::*;
+    #[test]fn actual_partial_subject_audit_does_not_penalize_unobserved_identity_regions()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1_000_000_000,..Default::default()},&cancel);
+        let teaching=(0..1024).map(|i|if (6..12).contains(&(i%32))&&(8..20).contains(&(i/32)){[0.8,0.2,0.2]}
+            else if (20..26).contains(&(i%32))&&(8..20).contains(&(i/32)){[0.2,0.2,0.8]}else{[0.45;3]}).collect::<Vec<_>>();
+        let (a,_)=crate::knowledge_appearance::construct("CH1",&[teaching.clone(),teaching.clone(),teaching.clone()],&mut b)?;
+        let (z,_)=crate::knowledge_appearance::construct("CH2",&[teaching.clone(),teaching.clone(),teaching],&mut b)?;
+        let q=json!({"artworkConstruction":{"characters":[{"id":"CH1","appearance":a},{"id":"CH2","appearance":z}],
+            "scene":{"subjects":[{"characterIdentity":"CH1","bounds":[0.,0.,0.75,1.]},{"characterIdentity":"CH2","bounds":[0.25,0.,1.,1.]}],
+                "artworkObservation":{"regions":[{"characterIdentity":"CH1","bounds":[0.1,0.2,0.3,0.4]}]}}}});
+        let (w,h)=(32,32);let rgba=(0..w*h).flat_map(|i|if i%w<16{[120,35,45,255]}else{[50,55,180,255]}).collect::<Vec<_>>();
+        let pixels=rgba.chunks_exact(4).map(|c|std::array::from_fn(|i|f64::from(c[i])/255.)).collect::<Vec<_>>();
+        let mut errors=BTreeMap::new();let out=subject_audit(&q,&pixels,&rgba,w,h,&mut b,&mut errors)?;
+        for row in out.as_array().unwrap(){
+            assert_eq!(row["exclusiveVisiblePixels"],8*h);assert_eq!(row["observedOverlapPixels"],0);
+            assert_eq!(row["unassignedOverlapPixels"],16*h);
+            assert_eq!(row["observed"]["observationScope"],"partially-visible-subject");assert_eq!(row["canonicalIdentityProved"],false);
+        }
+        assert!(!errors.keys().any(|key|key.contains("missingStableRegions")||key.contains("lostContacts")));
+        assert!(errors.keys().any(|key|key.contains("unresolved-visible-support")));
         Ok(())
     }
 }

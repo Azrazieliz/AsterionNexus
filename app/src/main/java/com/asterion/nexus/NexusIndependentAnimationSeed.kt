@@ -59,7 +59,7 @@ internal object NexusIndependentAnimationSeed {
                 access.getLong("maximumStoreBytes")).key
             JSONObject().put("schema","nexus.independent-animation-training-source/1")
                 .put("namespace",namespace).put("publicKey",key).put("authorityEpoch",System.currentTimeMillis())
-                .put("spatialSourceTier",tier).put("admission",access).also{write(f,it)}
+                .put("spatialSourceTier",tier).put("admission",access).apply{if(!previous)put("progressiveCorpusEnrollment","asterion.progressive-corpus-enrollment/1")}.also{write(f,it)}
         }
         require(row.getString("schema")=="nexus.independent-animation-training-source/1"&&
             row.getString("publicKey")==NexusExecutableKeys.retainedPublicKey(c))
@@ -83,6 +83,7 @@ internal object NexusIndependentAnimationSeed {
                     .put("namespace",namespace).put("profile","E04").put("authorityEpoch",row.getLong("authorityEpoch"))
                     .put("maximumCandidateBytes",limit).put("budget",budget).put("path",target.path).put("stagingPath",stage.path)
                     .put("standaloneAnimationTrainingSeed",true).put("spatialSourceTier",tier)
+                    .apply{if(row.has("progressiveCorpusEnrollment"))put("progressiveCorpusEnrollment",row.getString("progressiveCorpusEnrollment"))}
                 NexusExecutableKeys.withSigner(c){signer->
                     val actual=NexusFirstFiles.constructIntegrated(request.put("signingKeyFile",signer.path).toString(),signal)
                     require(actual.getBoolean("nativeProfileValid")&&actual.getBoolean("closureVerified")&&!actual.getBoolean("published")&&
@@ -90,12 +91,14 @@ internal object NexusIndependentAnimationSeed {
                 }
             }
             val inspected=inspect(c,stage,namespace,trust,tier,signal)
+            require(inspected.third.has("baseArchitectureLimits")==row.has("progressiveCorpusEnrollment"))
             val committed=NexusNativeMigration.commitAnimationSeed(c,stage,namespace,inspected.first,trust,signal)
             row.put("revision",inspected.first).put("sha",inspected.second);write(f,row)
             committed
         }
         val checked=inspect(c,file,namespace,trust,tier,signal)
-        require(checked.first==row.getString("revision")&&checked.second==row.getString("sha"))
+        require(checked.first==row.getString("revision")&&checked.second==row.getString("sha")&&
+            checked.third.has("baseArchitectureLimits")==row.has("progressiveCorpusEnrollment"))
         // Only retire the separate stage after reopening the exact durable
         // working source and saving its signed identity.
         if(stage.isFile&&android.system.Os.stat(stage.path).st_ino==android.system.Os.stat(file.path).st_ino)
@@ -126,6 +129,8 @@ internal object NexusIndependentAnimationSeed {
                     require(sources.length()==1)
                     val operation=sources.keys().next()
                     val profile=JSONObject(sources.getJSONObject(operation).toString())
+                    require(profile.has("baseArchitectureLimits")==marker.has("progressiveEnrollment"))
+                    if(marker.has("progressiveEnrollment"))require(marker.getString("progressiveEnrollment")=="asterion.progressive-corpus-enrollment/1")
                     marker.optJSONObject("sourceTier")?.let{profile.put("sourceTier",it)}
                     val acquisition=NexusStandaloneSeedProgram.resolve("E04",namespace,data,exports){kind,id->
                         val opened=JSONObject(native.request(query("get").put("kind",kind).put("id",id).put("limit",1).toString())).getJSONArray("records")

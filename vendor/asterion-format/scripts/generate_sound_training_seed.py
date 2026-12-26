@@ -40,7 +40,7 @@ def architecture_program(template,name):
             state=const("unaccepted-owned-architecture"),canonicalWrite=const(False),acquisitionPerformed=const(False),
             requiredVerification=const(["actual-optimize","reopen-closure","independent-sound-quality-evaluation"])))}
 
-def build(studio=True,tier=None,forecast=False):
+def build(studio=True,tier=None,forecast=False,macro=False):
     # Fresh sources use directly authored higher-capacity specialists. The
     # historical exact seed is reproducible only on explicit request; no
     # retained approved study is silently assigned a new graph.
@@ -61,9 +61,11 @@ def build(studio=True,tier=None,forecast=False):
     profile={"id":"sound-corpus-stereo-48k","extent":[16384],"context_capacity":256,"token_capacity":384,
         "construction":{"nodes":32,"label_tokens":128},"long_form":{"formTokenCapacity":512,"prefixSamples":4096},"steps":24,"maximum_steps":64}
     template=sound_template(spec,profile,architecture_limits=limits,maximum_sample_bytes=32<<20,specialist_dimensions=specialists)
-    edition="nexus.sound."+(tier or "studio")+(".v2" if forecast else ".v1") if tier or forecast else None
+    forecast=forecast or macro
+    edition="nexus.sound."+(tier or "studio")+(".v3" if macro else ".v2" if forecast else ".v1") if tier or forecast else None
     if edition is not None:template["architecture"]["source"]["soundCapacityEdition"]=edition
     if forecast:template["architecture"]["source"]["soundAcousticForecast"]="asterion.sound-acoustic-forecast/1"
+    if macro:template["architecture"]["source"]["soundAcousticMacroForecast"]="asterion.sound-acoustic-macro-forecast/1"
     template["architecture"]["source"].update(purpose="owned-sound-corpus-acquisition",ownedAssets={"tokenizer":{"merges":[]}})
     for stage in template["stages"]:
         for objective in stage["objectives"]:
@@ -109,8 +111,9 @@ if __name__=="__main__":
     parser.add_argument("--output",type=Path)
     parser.add_argument("--tier",choices=("concert","symphonic"))
     parser.add_argument("--forecast",action="store_true")
+    parser.add_argument("--macro",action="store_true")
     args=parser.parse_args()
-    if (args.tier or args.forecast) and (args.legacy or args.output is None):parser.error("Direct tiers require explicit output and cannot replace a historical seed")
+    if (args.tier or args.forecast or args.macro) and (args.legacy or args.output is None):parser.error("Direct tiers require explicit output and cannot replace a historical seed")
     if args.legacy and args.output is None:parser.error("--legacy requires an explicit --output path; do not overwrite the studio seed")
     out=args.output or Path(__file__).resolve().parents[1]/"native/src/sound_training_seed.json.gz"
     if args.legacy:
@@ -119,6 +122,6 @@ if __name__=="__main__":
         archived=Path(__file__).resolve().parents[1]/"native/src/sound_training_seed_library_v1.json.gz"
         raw=archived.read_bytes();data=gzip.decompress(raw);out.write_bytes(raw)
     else:
-        data=json.dumps(build(tier=args.tier,forecast=args.forecast),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+        data=json.dumps(build(tier=args.tier,forecast=args.forecast,macro=args.macro),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
         out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
     print("Source-only E05 curriculum",len(data),"bytes; compressed",out.stat().st_size)

@@ -47,12 +47,29 @@ pub(super) fn capacity(layout:&Layout)->usize{layout.score/3}
 pub(super) fn supported(session:&NativeSession,layout:&Layout)->bool{
     layout.channels==2&&capacity(layout)>=28&&session.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/causal-history-score-context",layout.label))
 }
+fn validate_macro(row:&Value,position:u64,rate:u64)->Result<Value>{
+    use crate::owned_sound_corpus::future_plan as plan;
+    let start=row["plannedAt"].as_u64().ok_or("E_CLOCK: macro plan origin")?;
+    let end=row["expiresAt"].as_u64().ok_or("E_CLOCK: macro plan horizon")?;
+    let label=row["category"].as_str().filter(|s|s.len()==1&&plan::LABELS.contains(&s.as_bytes()[0])).ok_or("E_TYPE: macro plan category")?;
+    if row["policy"]!=plan::MACRO_POLICY||start>position||end<=position||end-start!=plan::macro_frames(rate)?{
+        return Err("E_CLOCK: macro plan must bind an actual observed stream interval".into());
+    }
+    for key in ["contextDigest","prefixDigest","historyStateDigest"]{let _=super::super::canvas::bytes(operative::field(row,key)?,32)?;}
+    let support=row["relativeCategorySupport"].as_f64().filter(|v|v.is_finite()&&*v>0.&&*v<=1.).ok_or("E_NUMERIC: macro category support")?;
+    if row["usesFutureTarget"]!=false{return Err("E_EVIDENCE: macro plan must remain causal".into())}
+    Ok(json!({"policy":plan::MACRO_POLICY,"plannedAt":start,"expiresAt":end,"category":label,
+        "contextDigest":row["contextDigest"],"prefixDigest":row["prefixDigest"],"historyStateDigest":row["historyStateDigest"],
+        "relativeCategorySupport":support,"usesFutureTarget":false,"independentQualityAccepted":false}))
+}
 #[derive(Clone)]
 pub(super) struct State{
     history:CausalHistory,
     root:String,
     revision:String,
     digest:String,
+    macro_plan:Option<Value>,
+    rate:u64,
 }
 impl State{
     pub(super) fn open(q:&Value,layout:&Layout,revision:&str,b:&mut Budget<'_>)->Result<Option<Self>>{
@@ -63,7 +80,7 @@ impl State{
             // Older host clients remain functional. Only a genuinely new
             // stream can start a complete history; never invent past frames.
             if position!=0{return Ok(None);}
-            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new()}));
+            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,rate:layout.rate as u64}));
         };
         let body=&raw["body"];
         let _=super::super::canvas::bytes(operative::field(body,"lastPcmSha256")?,32)?;
@@ -84,8 +101,15 @@ impl State{
             if last.abs()>1.{return Err("E_EVIDENCE: causal last sample".into());}
             history.last[ch]=last;
         }
-        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into()}))
+        let macro_plan=body.get("macroPlan").map(|v|validate_macro(v,position,layout.rate as u64)).transpose()?;
+        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,rate:layout.rate as u64}))
     }
+    pub(super) fn macro_plan(&self,context:&str,maximum_delivery:u64)->Option<Value>{
+        let row=self.macro_plan.as_ref()?;
+        if row["contextDigest"]!=context||self.history.frames.checked_add(maximum_delivery)? > row["expiresAt"].as_u64()?{return None}
+        Some(row.clone())
+    }
+    pub(super) fn position(&self)->u64{self.history.frames}
     /// Preserve the user's complete score. Reduce history resolution before
     /// sacrificing score tokens. The acquired byte-complete tokenizer cannot
     /// expand the conservative UTF-8 byte budget.
@@ -127,16 +151,33 @@ impl State{
     }
     fn sealed(&self,last_sha:&str)->Result<Value>{
         let h=&self.history;
-        let body=json!({"schema":POLICY,"root":self.root,"revision":self.revision,"position":h.frames,"channels":h.channels,
+        let mut body=json!({"schema":POLICY,"root":self.root,"revision":self.revision,"position":h.frames,"channels":h.channels,
             "cellFrames":h.cell_frames,"maximumCells":h.maximum_cells,"cells":h.cells.iter().map(cell).collect::<Vec<_>>(),
             "partial":cell(&h.partial),"last":h.last.map(bits),"lastPcmSha256":last_sha});
+        if let Some(plan)=&self.macro_plan{
+            if plan["expiresAt"].as_u64().is_some_and(|end|end>h.frames){body["macroPlan"]=plan.clone();}
+        }
         Ok(json!({"digest":operative::digest(DOMAIN,&body)?,"body":body}))
+    }
+    fn bind_macro(&mut self,raw:Option<&Value>)->Result<()>{
+        if let Some(raw)=raw{
+            let plan=validate_macro(raw,self.history.frames,self.rate)?;
+            let origin=plan["plannedAt"].as_u64().unwrap();
+            if origin==self.history.frames{
+                if plan["historyStateDigest"]!=self.digest{return Err("E_INTEGRITY: macro plan did not use this observed history".into())}
+            }else if self.macro_plan.as_ref()!=Some(&plan){
+                return Err("E_INTEGRITY: retained macro plan changed before its actual horizon".into())
+            }
+            self.macro_plan=Some(plan);
+        }else{self.macro_plan=None;}
+        Ok(())
     }
     pub(super) fn from_delivery(mut self,result:&Value,b:&mut Budget<'_>)->Result<Value>{
         let delivery=&result["delivery"];
         let frames=dimension(&delivery["frames"])?;
         let extent=frames.checked_mul(self.history.channels).ok_or("E_LIMIT: causal delivered PCM")?;
         let values=result["pcm24"].as_array().and_then(|v|v.get(..extent)).ok_or("E_EVIDENCE: causal exact delivered PCM")?;
+        self.bind_macro(result.get("acousticMacroPlan"))?;
         let hash=self.append_samples(values.iter().map(|v|Ok(v.as_i64().filter(|n|(-8388608..8388608).contains(n)).ok_or("E_TYPE: causal PCM24")? as i32)),frames,b)?;
         if delivery["sha256"]!=hash{return Err("E_INTEGRITY: causal history disagrees with delivered bytes".into());}
         self.sealed(&hash)
@@ -147,6 +188,7 @@ impl State{
         let bytes=frames.checked_mul(self.history.channels).and_then(|v|v.checked_mul(3)).ok_or("E_LIMIT: causal replay bytes")?;
         b.charge(bytes as u64*4,0)?;
         let raw=super::super::canvas::bytes(operative::field(q,"pcm24Hex")?,bytes)?;
+        self.bind_macro(q.get("acousticMacroPlan"))?;
         let hash=self.append_samples(raw.chunks_exact(3).map(|p|{
             let code=i32::from_le_bytes([p[0],p[1],p[2],if p[2]&0x80!=0{255}else{0}]);Ok(code)
         }),frames,b)?;

@@ -147,7 +147,7 @@ fn check_reading(text:&str,reading:&Value,memory:&Value,parser_pin:&str,literal:
         "canonicalWrite":false,"independentAcceptance":false}))
 }
 
-fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn observe_single(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(text.len()as u64+1,c)?;
     let literal=format!("{:x}",Sha256::digest(text.as_bytes()));
     let parser=&protocol["parser"];
@@ -194,6 +194,60 @@ fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&
         "parserQualityMeasured":false,"independentAcceptance":false,"canonicalWrite":false});
     if record_frontier{observation["frontierComplete"]=json!(decoded["complete"]==true);}
     Ok(observation)
+}
+
+// A parser window is an acquired graph extent, not the limit of literary
+// material. Locate exact scalar boundaries and prefer sentence/paragraph
+// boundaries where possible; an arbitrary split is explicitly uncertain.
+fn parser_windows(text:&str,capacity:usize,mut count:impl FnMut(&str)->Result<usize>)->Result<Vec<(usize,usize,usize,usize,bool)>>{
+    let mut bounds=text.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(text.len());
+    let mut windows=Vec::new();let mut start=0usize;let total=bounds.len()-1;
+    while start<total{
+        let fits=|end:usize,count:&mut dyn FnMut(&str)->Result<usize>|->Result<bool>{Ok(count(&text[bounds[start]..bounds[end]])?<=capacity)};
+        let mut good=start+1;if !fits(good,&mut count)?{return Err("E_CAPACITY: one literal Unicode scalar exceeds acquired parser extent".into());}
+        let mut bad=None;let mut probe=good;
+        while probe<total{
+            probe=total.min(start.saturating_add((probe-start).saturating_mul(2)));
+            if fits(probe,&mut count)?{good=probe;}else{bad=Some(probe);break;}
+        }
+        if let Some(mut bad)=bad{while bad-good>1{let mid=good+(bad-good)/2;if fits(mid,&mut count)?{good=mid;}else{bad=mid;}}}
+        let mut end=good;let mut strong=end==total;
+        if !strong{
+            // A punctuation split is a boundary candidate, not knowledge of
+            // quotation or narrative scope. No cross-window entailment claim.
+            for k in (start+1..=good).rev(){
+                let ch=text[bounds[k-1]..bounds[k]].chars().next().unwrap();
+                if matches!(ch,'\n'|'.'|'!'|'?'|'。'|'！'|'？')&&fits(k,&mut count)?{end=k;strong=true;break;}
+            }
+        }
+        windows.push((start,end,bounds[start],bounds[end],strong));start=end;
+    }
+    Ok(windows)
+}
+fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let one=observe_single(record_frontier,text,memory,protocol,source,b,c)?;
+    if one["sourceExceedsParserCapacity"]!=true{return Ok(one)}
+    let parser=&protocol["parser"];
+    let capacity=usize::try_from(protocol["sourceTokenCapacity"].as_u64().ok_or("E_MODEL: acquired semantic input capacity")?)?;
+    b.reserve((text.len()as u64).checked_mul(64).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: literary window bounds")?)?;
+    let windows=parser_windows(text,capacity,|part|super::literal_observed_tokens(part.as_bytes(),&parser["tokenizer"],b,c).map(|t|t.len()))?;
+    let mut records=Vec::new();let mut all_executed=true;let mut all_complete=true;let mut local_opposition=0usize;let mut prior_strong=true;
+    for (a,z,byte_a,byte_z,strong) in windows{
+        b.charge(1,c)?;
+        let literal=&text[byte_a..byte_z];
+        let observation=b.with_live_scope(|b|observe_single(record_frontier,literal,memory,protocol,source,b,c))?;
+        all_executed&=observation["observerExecuted"]==true;
+        all_complete&=observation["sourceConsistencyComplete"]==true;
+        if observation["contradicted"]==true{local_opposition+=1;}
+        let row=json!({"globalScalarStart":a,"globalScalarEnd":z,"globalByteStart":byte_a,"globalByteEnd":byte_z,
+            "leftBoundaryCandidate":prior_strong,"rightBoundaryCandidate":strong,"observation":observation});
+        retain(&row,b,c)?;records.push(row);prior_strong=strong;
+    }
+    let report=json!({"literalSha256":one["literalSha256"],"parserProgramDigest":one["parserProgramDigest"],"acquiredComponent":protocol["acquiredComponent"],
+        "readings":[],"windowObservations":records,"observerExecuted":all_executed,"sourceConsistencyComplete":false,
+        "contradicted":false,"windowLocalOppositionCount":local_opposition,"everyWindowLocallyComplete":all_complete,
+        "frontierComplete":false,"crossWindowSemanticContinuityUnverified":true,"sameOwner":true,"canonicalWrite":false,"independentAcceptance":false});
+    retain(&report,b,c)?;Ok(report)
 }
 
 // Source-backed prose observations are a manuscript-local temporal view,
@@ -417,6 +471,16 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
 
 
 #[cfg(test)]mod narrative_tests{
+    #[test]fn complete_multilingual_windows_do_not_drop_unicode_or_overflow_the_parser(){
+        let text="雪が降る。 The second sentence continues for a very long time. Fin.";
+        let ranges=super::parser_windows(text,16,|part|Ok(part.len()+2)).unwrap();
+        let mut cursor=0;let mut rebuilt=String::new();let mut forced=0;
+        for (start,end,a,z,strong) in ranges{
+            assert_eq!(a,cursor);assert!(end>start);assert!(z-a+2<=16);assert!(text.is_char_boundary(a)&&text.is_char_boundary(z));
+            rebuilt.push_str(&text[a..z]);cursor=z;if !strong{forced+=1;}
+        }
+        assert_eq!(rebuilt,text);assert!(forced>0);
+    }
     use super::*;
     fn atom(negative:bool)->Value{json!({"predicate":"holds","scope":"scene-one","negative":negative,"arguments":[{"entity":"A","type":"character"},{"entity":"key","type":"object"}]})}
     fn claim(negative:bool,kind:&str,speaker:Value)->Value{json!({"atom":atom(negative),"commitment":kind,"speaker":speaker,"spanSha256":"b".repeat(64)})}

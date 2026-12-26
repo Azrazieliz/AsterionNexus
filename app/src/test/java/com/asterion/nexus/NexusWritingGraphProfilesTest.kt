@@ -13,6 +13,10 @@ class NexusWritingGraphProfilesTest{
         assertTrue(big.bankParameters>1_900_000_000L)
         assertTrue(big.largestStageParameters<big.bankParameters)
         assertTrue(big.libraryParameters<big.largestStageParameters)
+        val direct=NexusWritingGraphProfiles.DEEP_LITERARY
+        assertEquals(direct,NexusWritingGraphProfiles.fresh(direct.storageEstimate,direct.activeWorkingFloor))
+        assertEquals(big,NexusWritingGraphProfiles.fresh(direct.storageEstimate,big.activeWorkingFloor))
+        assertTrue(direct.bankParameters>4_000_000_000L&&direct.libraryParameters<direct.largestStageParameters)
     }
     @Test fun retainedGraphRestorationDoesNotSilentlyChooseDifferentDimensions(){
         val old=NexusWritingGraphProfiles.frozen(JSONObject())

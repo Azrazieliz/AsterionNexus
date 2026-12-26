@@ -48,9 +48,9 @@ internal object NexusIndependentSoundSeed {
      * possible rollback copies are separate from active memory; native
      * runtime grants still decide actual feasible computation. */
     internal fun directTier(storage:Long,memory:Long):String?=when{
-        storage>=40L*2_187_258_626L&&memory>=768L*MIB -> "nexus.sound.symphonic.v2"
-        storage>=40L*767_780_610L&&memory>=512L*MIB -> "nexus.sound.concert.v2"
-        else -> "nexus.sound.studio.v2"
+        storage>=40L*2_187_258_626L&&memory>=768L*MIB -> "nexus.sound.symphonic.v3"
+        storage>=40L*767_780_610L&&memory>=512L*MIB -> "nexus.sound.concert.v3"
+        else -> "nexus.sound.studio.v3"
     }
     @Synchronized fun open(c:Context,signal:CancellationSignal):Edition{
         NexusNativeHost.initialize(c);signal.throwIfCanceled()
@@ -58,10 +58,14 @@ internal object NexusIndependentSoundSeed {
         val row=read(f)?:run{
             val namespace=UUID.randomUUID().toString();val key=NexusExecutableKeys.publicKey(c)
             val grant=admission(c,namespace,key)
+            val previous=NexusIntegratedExecutables.hasRetainedState(c,"E05")||NexusIntegratedExecutables.acquisition(c,"E05")!=null
             JSONObject().put("schema","nexus.independent-sound-training-source/1")
                 .put("namespace",namespace).put("publicKey",key).put("authorityEpoch",System.currentTimeMillis())
                 .put("admission",grant).apply{
-                    directTier(grant.getLong("maximumStoreBytes"),minOf(NexusResidentBudget.unclaimed(c),grant.getJSONObject("resources").getLong("memory_bytes")))?.let{put("capacityEdition",it)}
+                    if(!previous){
+                        put("progressiveCorpusEnrollment","asterion.progressive-corpus-enrollment/1")
+                        directTier(grant.getLong("maximumStoreBytes"),minOf(NexusResidentBudget.unclaimed(c),grant.getJSONObject("resources").getLong("memory_bytes")))?.let{put("capacityEdition",it)}
+                    }
                 }.also{write(f,it)}
         }
         require(row.getString("schema")=="nexus.independent-sound-training-source/1"&&
@@ -84,7 +88,8 @@ internal object NexusIndependentSoundSeed {
                 val request=p.copy(trust.trust).put("construct",true).put("edit",true)
                     .put("namespace",namespace).put("profile","E05").put("authorityEpoch",row.getLong("authorityEpoch"))
                     .put("maximumCandidateBytes",limit).put("budget",budget).put("path",target.path).put("stagingPath",stage.path)
-                    .put("standaloneSoundTrainingSeed",true).apply{if(row.has("capacityEdition"))put("soundCapacityEdition",row.getString("capacityEdition"))}
+                    .put("standaloneSoundTrainingSeed",true).apply{if(row.has("capacityEdition"))put("soundCapacityEdition",row.getString("capacityEdition"))
+                        if(row.has("progressiveCorpusEnrollment"))put("progressiveCorpusEnrollment",row.getString("progressiveCorpusEnrollment"))}
                 NexusExecutableKeys.withSigner(c){signer->
                     val actual=NexusFirstFiles.constructIntegrated(request.put("signingKeyFile",signer.path).toString(),signal)
                     require(actual.getBoolean("nativeProfileValid")&&actual.getBoolean("closureVerified")&&!actual.getBoolean("published")&&
@@ -92,12 +97,14 @@ internal object NexusIndependentSoundSeed {
                 }
             }
             val inspected=inspect(c,stage,namespace,trust,signal,row.optString("capacityEdition").takeIf{it.isNotEmpty()})
+            require(inspected.third.has("baseArchitectureLimits")==row.has("progressiveCorpusEnrollment"))
             val committed=NexusNativeMigration.commitSoundSeed(c,stage,namespace,inspected.first,trust,signal)
             row.put("revision",inspected.first).put("sha",inspected.second);write(f,row)
             committed
         }
         val checked=inspect(c,file,namespace,trust,signal,row.optString("capacityEdition").takeIf{it.isNotEmpty()})
-        require(checked.first==row.getString("revision")&&checked.second==row.getString("sha"))
+        require(checked.first==row.getString("revision")&&checked.second==row.getString("sha")&&
+            checked.third.has("baseArchitectureLimits")==row.has("progressiveCorpusEnrollment"))
         // Only retire the separate stage after reopening the exact durable
         // working source and saving its signed identity.
         if(stage.isFile&&android.system.Os.stat(stage.path).st_ino==android.system.Os.stat(file.path).st_ino)
@@ -128,6 +135,8 @@ internal object NexusIndependentSoundSeed {
                     require(sources.length()==1)
                     val operation=sources.keys().next()
                     val profile=JSONObject(sources.getJSONObject(operation).toString())
+                    require(profile.has("baseArchitectureLimits")==marker.has("progressiveEnrollment"))
+                    if(marker.has("progressiveEnrollment"))require(marker.getString("progressiveEnrollment")=="asterion.progressive-corpus-enrollment/1")
                     val acquisition=NexusStandaloneSeedProgram.resolve("E05",namespace,data,exports){kind,id->
                         val opened=JSONObject(native.request(query("get").put("kind",kind).put("id",id).put("limit",1).toString())).getJSONArray("records")
                         require(opened.length()==1);opened.getJSONObject(0)

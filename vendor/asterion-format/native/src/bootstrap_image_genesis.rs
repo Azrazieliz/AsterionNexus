@@ -100,7 +100,18 @@ fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&st
         let ports = |k: &str| -> Result<Vec<&str>> {
             Ok(object(&graph, k)?.keys().map(String::as_str).collect())
         };
-        let boundary = |inputs: &[&str], outputs: &[&str]| contract(domain, name, inputs, outputs);
+        let boundary = |inputs: &[&str], outputs: &[&str]| {
+            let mut boundary=contract(domain,name,inputs,outputs);
+            // Native flow steps and optional packed/flow specialists use the
+            // kernel's existing tensor/controls envelope. A flat-only signed
+            // precondition would reject that actual execution before dispatch.
+            if matches!(key,"flow"|"flow-source"|"texture-detail"){
+                boundary["preconditions"]=json!(inputs.iter().map(|name|json!({"op":"or","terms":[
+                    {"op":"present","value":{"path":format!("/{name}")}},
+                    {"op":"present","value":{"path":format!("/tensors/{name}")}}]})).collect::<Vec<_>>());
+            }
+            boundary
+        };
         let (program, kernel, c) = match key {
             "context" => {
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",

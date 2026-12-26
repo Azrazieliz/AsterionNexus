@@ -137,8 +137,43 @@ fn literal_span<'a>(literal:&'a str,boundaries:&[usize],a:usize,z:usize)->Result
 }
 fn compact_narrative_observation(literal:&str,readback:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     use std::collections::BTreeMap;
-    if readback["observerExecuted"]!=true||readback["boundedSearch"]["truncated"]!=false||
-        readback["literalSha256"]!=sha_text(literal)||!pin(&readback["parserProgramDigest"]){return Ok(None);}
+    if readback["observerExecuted"]!=true||readback["literalSha256"]!=sha_text(literal)||!pin(&readback["parserProgramDigest"]){return Ok(None);}
+    if let Some(windows)=readback["windowObservations"].as_array(){
+        // Carry only exact, locally agreed claims from the acquired parser,
+        // never transform multiple windows into alternative whole readings.
+        // A claim touching a forced boundary lacks its full context.
+        let mut bounds=literal.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(literal.len());
+        let mut cursor=0usize;let mut claims=Vec::new();let mut alternatives=0usize;
+        for window in windows{
+            b.charge(1,0)?;
+            let start=usize::try_from(window["globalScalarStart"].as_u64().ok_or("E_SCOPE: narrative window start")?)?;
+            let end=usize::try_from(window["globalScalarEnd"].as_u64().ok_or("E_SCOPE: narrative window end")?)?;
+            if start!=cursor||end<=start||end>=bounds.len()||window["globalByteStart"]!=bounds[start]||window["globalByteEnd"]!=bounds[end]{
+                return Err("E_INTEGRITY: narrative windows do not cover the exact literal".into());
+            }
+            cursor=end;
+            let observation=&window["observation"];
+            if observation["parserProgramDigest"]!=readback["parserProgramDigest"]||observation.get("windowObservations").is_some(){
+                return Err("E_INTEGRITY: narrative window acquired parser identity".into());
+            }
+            let part=&literal[bounds[start]..bounds[end]];
+            if let Some(local)=compact_narrative_observation(part,observation,b)?{
+                alternatives=alternatives.checked_add(local["alternatives"].as_u64().unwrap_or(0)as usize).ok_or("E_LIMIT: local narrative alternatives")?;
+                for claim in local["claims"].as_array().into_iter().flatten(){
+                    let a=usize::try_from(claim["span"][0].as_u64().ok_or("E_SCOPE: local narrative claim start")?)?;
+                    let z=usize::try_from(claim["span"][1].as_u64().ok_or("E_SCOPE: local narrative claim end")?)?;
+                    if (a==0&&start>0&&window["leftBoundaryCandidate"]!=true)||(z==end-start&&end<bounds.len()-1&&window["rightBoundaryCandidate"]!=true){continue;}
+                    let mut global=claim.clone();global["span"]=json!([start+a,start+z]);claims.push(global);
+                }
+            }
+        }
+        if cursor!=bounds.len()-1{return Err("E_INCOMPLETE: narrative literal window coverage".into());}
+        if claims.is_empty(){return Ok(None)}
+        return Ok(Some(json!({"schema":"asterion.writing-narrative-observation/1","literalSha256":sha_text(literal),
+            "parserProgramDigest":readback["parserProgramDigest"],"alternatives":alternatives,"claims":claims,
+            "windowLocalObservation":true,"crossWindowSemanticContinuityUnverified":true,"independentAcceptance":false,"canonicalWrite":false})))
+    }
+    if readback["boundedSearch"]["truncated"]!=false{return Ok(None)}
     let Some(readings)=readback["readings"].as_array().filter(|v|!v.is_empty())else{return Ok(None)};
     let mut bounds=literal.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(literal.len());
     let mut agreed:Option<BTreeMap<String,Value>>=None;
@@ -408,6 +443,24 @@ mod tests{
         let source="Unrelated introduction. He\u{301}loi\u{308}se hid the map. Irrelevant ending.";
         let (offset,literal)=relevant_excerpt(source,"Héloïse",20,&mut b)?;
         assert!(literal.contains("He\u{301}loi\u{308}se"));assert_eq!(&source[offset..offset+literal.len()],literal);Ok(())
+    }
+
+    #[test]
+    fn narrative_window_carry_uses_global_unicode_positions_without_promoting_boundary_fragments()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let parser="a".repeat(64);let first="雪。";let second="The key fell.";let literal=format!("{first}{second}");
+        let window=|part:&str,start:usize,byte_start:usize,left:bool,right:bool,span_start:usize,span_end:usize|{
+            let span=part.chars().skip(span_start).take(span_end-span_start).collect::<String>();
+            json!({"globalScalarStart":start,"globalScalarEnd":start+part.chars().count(),"globalByteStart":byte_start,"globalByteEnd":byte_start+part.len(),
+                "leftBoundaryCandidate":left,"rightBoundaryCandidate":right,"observation":{"literalSha256":sha_text(part),"parserProgramDigest":parser,
+                    "observerExecuted":true,"boundedSearch":{"truncated":false},"readings":[{"check":{"completeLiteralCoverage":true,
+                    "claims":[{"claim":{"predicate":"test"},"literal":{"commitment":"asserted","speaker":null,"span":{"start":span_start,"end":span_end,"text":span}}}]}}]}})
+        };
+        let receipt=json!({"literalSha256":sha_text(&literal),"parserProgramDigest":parser,"observerExecuted":true,"windowObservations":[
+            window(first,0,0,true,false,0,2),window(second,2,first.len(),false,true,4,7)]});
+        let carried=compact_narrative_observation(&literal,&receipt,&mut b)?.unwrap();
+        assert_eq!(carried["claims"].as_array().unwrap().len(),1);assert_eq!(carried["claims"][0]["span"],json!([6,9]));
+        assert_eq!(carried["claims"][0]["spanSha256"],sha_text("key"));assert_eq!(carried["crossWindowSemanticContinuityUnverified"],true);Ok(())
     }
 
     #[test]

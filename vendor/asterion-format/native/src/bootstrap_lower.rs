@@ -1397,6 +1397,32 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
 /// preparation mechanisms. This is intentionally not an acquired producer.
 /// Only source definitions baked from Asterion's native graph algebra enter
 /// this path. No E09, external model, weights or caller-supplied graph.
+/// A wider structural enrollment offer is not an allocation. Fresh hosted
+/// source editions keep the actual base declaration separate; ordinary
+/// training independently admits a real resource-sized topology.
+fn progressive_corpus_offer(q:&Value,definition:&Value)->Result<Option<Value>>{
+    let Some(mode)=q.get("progressiveCorpusEnrollment")else{return Ok(None)};
+    if mode!="asterion.progressive-corpus-enrollment/1"{return Err("E_TYPE: exact progressive corpus enrollment mode".into());}
+    let rows=definition["programs"].as_array().ok_or("E_MODEL: actual corpus source programs")?;
+    let enrollments=rows.iter().filter(|row|row["kernel"]=="tensor.acquire").collect::<Vec<_>>();
+    let row=enrollments.first().filter(|_|enrollments.len()==1).ok_or("E_MODEL: unique actual corpus acquisition program")?;
+    let limits=&row["program"]["architectureLimits"];
+    let fields=["maximum_nodes","maximum_parameters","maximum_tensor_elements","maximum_total_elements"];
+    if limits.as_object().is_none_or(|m|m.len()!=fields.len())||fields.iter().any(|key|limits[*key].as_u64().is_none_or(|n|n==0||n>((1u64<<53)-1))){
+        return Err("E_MODEL: complete exact base corpus topology offer".into());
+    }
+    Ok(Some(limits.clone()))
+}
+fn widen_progressive_corpus_program(program:&mut Value,base:Option<&Value>)->Result<()>{
+    if let Some(base)=base{
+        if &program["architectureLimits"]!=base{return Err("E_INTEGRITY: exact corpus base topology offer changed".into());}
+        for field in ["maximum_nodes","maximum_parameters","maximum_tensor_elements","maximum_total_elements"]{
+            program["architectureLimits"][field]=json!((1u64<<53)-1);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     use std::io::Read;
     if q["profile"]!="E03"||q["standaloneGeometryTrainingSeed"]!=true||q["standaloneImageTrainingSeed"]==true||
@@ -1438,6 +1464,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
             return Err("E_RESOURCE_EXHAUSTED: direct source needs physical master, Adam and rollback storage".into());
         }
     }
+    let progressive_base=progressive_corpus_offer(q,&definition)?;
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
     let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
@@ -1457,6 +1484,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         let name=nonempty(row,"operation")?;let kernel=nonempty(row,"kernel")?;
         if !matches!(kernel,"native.program"|"tensor.acquire"|"media.decode"){return Err("E_INTEGRITY: source-only geometry operation".into());}
         let mut program=row["program"].clone();bind_geometry_decoder(&mut program,&enrolled_decoder)?;
+        if kernel=="tensor.acquire"{widen_progressive_corpus_program(&mut program,progressive_base.as_ref())?;}
         let id=em.mechanism(name,program,kernel,row["contract"].clone(),true,b)?;
         if name==decoder{enrolled_decoder=id.clone();}
         if name==prep{
@@ -1470,6 +1498,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         }
     }
     let mut marker=json!({"schema":"asterion.standalone-geometry-training-source/1","profile":"E03"});
+    if progressive_base.is_some(){marker["progressiveEnrollment"]=json!("asterion.progressive-corpus-enrollment/1");}
     if let Some(tier)=source_tier{marker["sourceTier"]=tier;}
     let production=em.object("geometry-training","owned:production-interface",json!({
         "title":"Geometry training","status":"untrained-source",
@@ -1480,7 +1509,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
     let evolution=em.object("geometry-evolution","owned:evolution-evidence",json!({"title":"First geometry training source",
         "status":"untrained-source","independentAcceptance":"required"}),b)?;
     let policies=&definition["geometryCorpusPreparations"];
-    let root=em.object("asterion.profile","asterion:profile",json!({
+    let mut profile_data=json!({
         "content":{"executable.production":[production],"executable.mechanisms":[study],"executable.evolution":[evolution]},
         "operations":em.ops,"data":{"domain":"E03","ownedModelState":"untrained-source","standaloneGeometrySeed":marker,
             "architectureProviderOperations":{"E03":[architecture]},"portableProviderOperations":{"E03":[construction]},
@@ -1492,7 +1521,9 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
                 "geometryVisitSchedule":"per-corpus-epoch"},(metadata):{"mechanism":em.ops[metadata],"modality":"native-record","canonicalWrite":false}},
             "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: geometry acquisition enrollment")?},
             "fullProductionClosurePendingIndependentAcquisition":true}
-    }),b)?;
+    });
+    if let Some(base)=progressive_base{profile_data["data"]["geometryCorpusTrainingProfiles"][architecture]["baseArchitectureLimits"]=base;}
+    let root=em.object("asterion.profile","asterion:profile",profile_data,b)?;
     let mut closure=vec![json!({"table":"objects","id":root})];
     for id in em.ops.as_object().ok_or("E_INTEGRITY: geometry source operation table")?.values(){closure.push(json!({"table":"mechanisms","id":id}));}
     em.exports["asterion.profile"]=json!({"object":root,"contract":definition["profileContract"],"policy":{"scope":"private","publication":false},"closureRoots":closure});
@@ -1508,6 +1539,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
     }
     let mut result=q.clone();result.as_object_mut().ok_or("E_TYPE: geometry seed")?.remove("standaloneGeometryTrainingSeed");
     result.as_object_mut().ok_or("E_TYPE: source tier request")?.remove("spatialSourceTier");
+    result.as_object_mut().unwrap().remove("progressiveCorpusEnrollment");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneGeometrySeed":marker});
     // The parsed definition and emitter templates have been replaced by the
@@ -1561,6 +1593,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
             return Err("E_RESOURCE_EXHAUSTED: direct source needs physical master, Adam and rollback storage".into());
         }
     }
+    let progressive_base=progressive_corpus_offer(q,&definition)?;
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
     let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
@@ -1580,6 +1613,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
         let name=nonempty(row,"operation")?;let kernel=nonempty(row,"kernel")?;
         if !matches!(kernel,"native.program"|"tensor.acquire"|"media.decode"){return Err("E_INTEGRITY: source-only animation operation".into());}
         let mut program=row["program"].clone();bind_animation_decoder(&mut program,&enrolled_decoder)?;
+        if kernel=="tensor.acquire"{widen_progressive_corpus_program(&mut program,progressive_base.as_ref())?;}
         let id=em.mechanism(name,program,kernel,row["contract"].clone(),true,b)?;
         if name==decoder{enrolled_decoder=id.clone();}
         if name==prep{
@@ -1593,6 +1627,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
         }
     }
     let mut marker=json!({"schema":"asterion.standalone-animation-training-source/1","profile":"E04"});
+    if progressive_base.is_some(){marker["progressiveEnrollment"]=json!("asterion.progressive-corpus-enrollment/1");}
     if let Some(tier)=source_tier{marker["sourceTier"]=tier;}
     let production=em.object("animation-training","owned:production-interface",json!({
         "title":"Animation training","status":"untrained-source",
@@ -1602,7 +1637,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
         "status":"source-constructed","mechanism":[em.ops[architecture]],"competencies":["animation-acquisition"]}),b)?;
     let evolution=em.object("animation-evolution","owned:evolution-evidence",json!({"title":"First animation training source",
         "status":"untrained-source","independentAcceptance":"required"}),b)?;
-    let root=em.object("asterion.profile","asterion:profile",json!({
+    let mut profile_data=json!({
         "content":{"executable.production":[production],"executable.mechanisms":[study],"executable.evolution":[evolution]},
         "operations":em.ops,"data":{"domain":"E04","ownedModelState":"untrained-source","standaloneAnimationSeed":marker,
             "architectureProviderOperations":{"E04":[architecture]},"portableProviderOperations":{"E04":[construction]},
@@ -1612,7 +1647,9 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
                 "animationVisitSchedule":"per-corpus-epoch"},(metadata):{"mechanism":em.ops[metadata],"modality":"native-record","canonicalWrite":false}},
             "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: animation acquisition enrollment")?},
             "fullProductionClosurePendingIndependentAcquisition":true}
-    }),b)?;
+    });
+    if let Some(base)=progressive_base{profile_data["data"]["animationCorpusTrainingProfiles"][architecture]["baseArchitectureLimits"]=base;}
+    let root=em.object("asterion.profile","asterion:profile",profile_data,b)?;
     let mut closure=vec![json!({"table":"objects","id":root})];
     for id in em.ops.as_object().ok_or("E_INTEGRITY: animation source operation table")?.values(){closure.push(json!({"table":"mechanisms","id":id}));}
     em.exports["asterion.profile"]=json!({"object":root,"contract":definition["profileContract"],"policy":{"scope":"private","publication":false},"closureRoots":closure});
@@ -1628,6 +1665,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
     }
     let mut result=q.clone();result.as_object_mut().ok_or("E_TYPE: animation seed")?.remove("standaloneAnimationTrainingSeed");
     result.as_object_mut().ok_or("E_TYPE: source tier request")?.remove("spatialSourceTier");
+    result.as_object_mut().unwrap().remove("progressiveCorpusEnrollment");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneAnimationSeed":marker});
     // The parsed definition and emitter templates have been replaced by the
@@ -1654,6 +1692,9 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     let tier=q.get("soundCapacityEdition").and_then(Value::as_str);
     let (source,required_storage,required_memory)=match tier{
         None=>(include_bytes!("sound_training_seed.json.gz").as_slice(),0,0),
+        Some("nexus.sound.studio.v3")=>(include_bytes!("sound_training_seed_studio_v3.json.gz").as_slice(),0,0),
+        Some("nexus.sound.concert.v3")=>(include_bytes!("sound_training_seed_concert_v3.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
+        Some("nexus.sound.symphonic.v3")=>(include_bytes!("sound_training_seed_symphonic_v3.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),
         Some("nexus.sound.studio.v2")=>(include_bytes!("sound_training_seed_studio_v2.json.gz").as_slice(),0,0),
         Some("nexus.sound.concert.v2")=>(include_bytes!("sound_training_seed_concert_v2.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
         Some("nexus.sound.symphonic.v2")=>(include_bytes!("sound_training_seed_symphonic_v2.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),
@@ -1669,6 +1710,7 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled sound source definition".into());}
     let mut definition=super::parse(&raw,b)?;
     if definition["profile"]!="E05"||tier.is_some_and(|id|definition["capacityEdition"]!=id){return Err("E_INTEGRITY: bundled sound source profile".into());}
+    let progressive_base=progressive_corpus_offer(q,&definition)?;
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
     let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
@@ -1688,6 +1730,7 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
         let name=nonempty(row,"operation")?;let kernel=nonempty(row,"kernel")?;
         if !matches!(kernel,"native.program"|"tensor.acquire"|"media.decode"){return Err("E_INTEGRITY: source-only sound operation".into());}
         let mut program=row["program"].clone();bind_sound_decoder(&mut program,&enrolled_decoder)?;
+        if kernel=="tensor.acquire"{widen_progressive_corpus_program(&mut program,progressive_base.as_ref())?;}
         let id=em.mechanism(name,program,kernel,row["contract"].clone(),true,b)?;
         if name==decoder{enrolled_decoder=id.clone();}
         if name==prep{
@@ -1701,6 +1744,7 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
         }
     }
     let mut marker=json!({"schema":"asterion.standalone-sound-training-source/1","profile":"E05"});
+    if progressive_base.is_some(){marker["progressiveEnrollment"]=json!("asterion.progressive-corpus-enrollment/1");}
     if let Some(id)=tier{marker["capacityEdition"]=json!(id);marker["capacityLedger"]=definition["capacityLedger"].clone();}
     let production=em.object("sound-training","owned:production-interface",json!({
         "title":"Sound training","status":"untrained-source",
@@ -1710,7 +1754,7 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
         "status":"source-constructed","mechanism":[em.ops[architecture]],"competencies":["sound-acquisition"]}),b)?;
     let evolution=em.object("sound-evolution","owned:evolution-evidence",json!({"title":"First sound training source",
         "status":"untrained-source","independentAcceptance":"required"}),b)?;
-    let root=em.object("asterion.profile","asterion:profile",json!({
+    let mut profile_data=json!({
         "content":{"executable.production":[production],"executable.mechanisms":[study],"executable.evolution":[evolution]},
         "operations":em.ops,"data":{"domain":"E05","ownedModelState":"untrained-source","standaloneSoundSeed":marker,
             "architectureProviderOperations":{"E05":[architecture]},"portableProviderOperations":{"E05":[construction]},
@@ -1720,7 +1764,9 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
                 "soundVisitSchedule":"per-corpus-epoch"},(metadata):{"mechanism":em.ops[metadata],"modality":"native-record","canonicalWrite":false}},
             "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: sound acquisition enrollment")?},
             "fullProductionClosurePendingIndependentAcquisition":true}
-    }),b)?;
+    });
+    if let Some(base)=progressive_base{profile_data["data"]["soundCorpusTrainingProfiles"][architecture]["baseArchitectureLimits"]=base;}
+    let root=em.object("asterion.profile","asterion:profile",profile_data,b)?;
     let mut closure=vec![json!({"table":"objects","id":root})];
     for id in em.ops.as_object().ok_or("E_INTEGRITY: sound source operation table")?.values(){closure.push(json!({"table":"mechanisms","id":id}));}
     em.exports["asterion.profile"]=json!({"object":root,"contract":definition["profileContract"],"policy":{"scope":"private","publication":false},"closureRoots":closure});
@@ -1736,6 +1782,7 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     }
     let mut result=q.clone();result.as_object_mut().ok_or("E_TYPE: sound seed")?.remove("standaloneSoundTrainingSeed");
     result.as_object_mut().unwrap().remove("soundCapacityEdition");
+    result.as_object_mut().unwrap().remove("progressiveCorpusEnrollment");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneSoundSeed":marker});
     // The parsed definition and emitter templates have been replaced by the

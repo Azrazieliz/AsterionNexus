@@ -255,8 +255,9 @@ internal object NexusProgressiveCanvas {
             w,h,next.w,next.h,true,signal::throwIfCanceled))
     }
     private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:NexusCanvasWindowJournal,edit:Rect?,signal:CancellationSignal,
-                       progress:(String)->Unit,creativeCoverage:Boolean=false,contextScale:Double?=null,overlap:NexusArtworkOverlapEvidence?=null,generate:(Int,Int,ByteArray,WiderView?)->ByteArray):Int{
-        val xs=origins(next.w,tw);val ys=origins(next.h,th)
+                       progress:(String)->Unit,creativeCoverage:Boolean=false,contextScale:Double?=null,overlap:NexusArtworkOverlapEvidence?=null,packingPhase:Int=1,generate:(Int,Int,ByteArray,WiderView?)->ByteArray):Int{
+        val xs=if(packingPhase==1)origins(next.w,tw)else NexusArtworkPackedGrid.origins(next.w,tw,packingPhase).starts
+        val ys=if(packingPhase==1)origins(next.h,th)else NexusArtworkPackedGrid.origins(next.h,th,packingPhase).starts
         val sums=FloatArray(next.w*th*4);val mass=FloatArray(next.w*th)
         val row=ByteArray(next.w*4);val base=ByteArray(next.w*4)
         val wx=FloatArray(tw){sin(Math.PI*(it+0.5)/tw).toFloat().let{v->v*v}}
@@ -516,12 +517,12 @@ internal object NexusProgressiveCanvas {
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
-                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak")){
+                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak")){
                         if(privateReview!=null&&name=="output.png")continue
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
-                    dir.listFiles()?.filter{it.name.matches(Regex("artwork-specialist-[0-9a-f]{64}\\.signed(?:\\.new|\\.bak)?"))}
+                    dir.listFiles()?.filter{it.name.matches(Regex("(?:artwork-specialist-[0-9a-f]{64}|artwork-packed-route)\\.signed(?:\\.new|\\.bak)?"))}
                         ?.forEach{if(it.canonicalFile==it&&it.isFile)it.delete()}
                 }
                 val previousPublication=if(measurement==null)NexusPhoneReview.load(publish)else null
@@ -583,11 +584,20 @@ internal object NexusProgressiveCanvas {
                     var activeArtworkRoute=artwork?.activeSpecialists
                     var currentSpecialistCandidate:NexusArtworkSpecialistCandidates.Candidate?=null
                     var retainedSpecialistWinner:NexusArtworkSpecialistCandidates.Winner?=null
+                    val flowPlanFile=AtomicFile(File(dir,"artwork-flow-route-plan.signed"))
+                    val publishedFlowCatalog=previousPublication?.optJSONObject("record")?.optJSONObject("artworkSpecialistCatalog")
+                    val privateFlowCatalog=if(artwork!=null&&previousPublication==null)NexusPhoneReview.load(flowPlanFile)?.let{plan->
+                        require(plan.getString("schema")=="nexus.artwork-flow-route-plan/1"&&plan.getString("work")==workId&&
+                            plan.getString("revision")==pin.revision)
+                        plan.getJSONObject("catalog")
+                    }else null
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision).also{q->
                         if(artworkRouting){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
                             approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}
                             activeArtworkRoute?.let{q.put("artworkSpecialists",JSONArray(it.sorted()))}
-                            if(mode=="inspect"&&artwork!=null&&previousPublication==null)q.put("artworkSpecialistCatalog",true)}}
+                            if(mode=="inspect"&&artwork!=null&&(previousPublication==null||publishedFlowCatalog!=null))q.put("artworkSpecialistCatalog",true)
+                            if(mode=="inspect"&&artwork!=null&&(previousPublication==null||previousPublication.optJSONObject("record")?.optJSONObject("artworkPackedTextureDetail")?.has("specialistMaterialization")==true))
+                                q.put("artworkPackedSpecialistCatalog",true)}}
                     fun requireSpecialistRoute(answer:JSONObject){
                         activeArtworkRoute?.let{expected->
                             val route=answer.getJSONObject("artworkSpecialistRouting")
@@ -598,7 +608,12 @@ internal object NexusProgressiveCanvas {
                         }
                     }
                     val spec=JSONObject(native.request(request("inspect").toString()))
-                    val specialistCatalog=NexusArtworkSpecialistCandidates.Catalog.native(spec.optJSONObject("artworkSpecialistCatalog"))
+                    val pinnedFlowCatalog=NexusArtworkSpecialistCandidates.Catalog.retained(spec.optJSONObject("artworkSpecialistCatalog"),
+                        publishedFlowCatalog?:privateFlowCatalog)
+                    val specialistCatalog=NexusArtworkSpecialistCandidates.Catalog.native(pinnedFlowCatalog)
+                    if(pinnedFlowCatalog!=null&&specialistCatalog.roster.isNotEmpty()&&previousPublication==null&&privateFlowCatalog==null)
+                        NexusPhoneReview.save(flowPlanFile,JSONObject().put("schema","nexus.artwork-flow-route-plan/1")
+                            .put("work",workId).put("revision",pin.revision).put("catalog",pinnedFlowCatalog))
                     fun specialistPlan(phase:Int):NexusArtworkSpecialistCandidates.Plan?=artwork?.let{
                         NexusArtworkSpecialistCandidates.Plan(specialistCatalog.roster,it.candidates,phase,
                             it.activeSpecialists,retainedSpecialistWinner,specialistCatalog.preferFull)
@@ -624,7 +639,7 @@ internal object NexusProgressiveCanvas {
                             .put("requested",request).put("winner",retained.receipt()))
                         return retained
                     }
-                    if(specialistCatalog.roster.isNotEmpty())record.put("artworkSpecialistCatalog",spec.getJSONObject("artworkSpecialistCatalog"))
+                    if(specialistCatalog.roster.isNotEmpty())record.put("artworkSpecialistCatalog",checkNotNull(pinnedFlowCatalog))
                     NexusCanvasRefinement.requireNative(spec)
                     val tw=spec.getInt("width");val th=spec.getInt("height")
                     val fixed=route?.let{
@@ -713,6 +728,7 @@ internal object NexusProgressiveCanvas {
                     var currentPhase:NexusArtworkPlan.Phase?=if(artwork!=null)NexusArtworkPlan.Phase.FOUNDATION else null
                     var enhancement=false
                     var textureCodec=false;var packedTexture=false
+                    var packedRoute:NexusArtworkPackedRoute.Selection?=null
                     var contextWindows=0L
                     fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?,overview:WiderView?=null):ByteArray{
                         signal.throwIfCanceled()
@@ -726,7 +742,8 @@ internal object NexusProgressiveCanvas {
                             q.put("artworkPhase",phase)
                             if(artwork.renderingProtocol=="coverage-native/2")q.put("artworkCompositor","coverage-native/2")
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
-                            if(textureCodec){q.put("artworkTextureCodec",true);if(packedTexture)q.put("artworkTexturePacked",true)}
+                            if(textureCodec){q.put("artworkTextureCodec",true);if(packedTexture){q.put("artworkTexturePacked",true)
+                                packedRoute?.let{q.put("artworkTextureSpecialists",it.wire())}}}
                             else artwork.steps?.let{q.put("artworkSteps",it)}
                         }
                         if(artworkCorrection){
@@ -751,6 +768,7 @@ internal object NexusProgressiveCanvas {
                                 (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==packedTexture&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
+                            if(textureCodec&&packedTexture)packedRoute?.observe(r.getJSONObject("artworkTextureSpecialistRouting"))
                             if(q.has("artworkOverview"))require(r.getJSONObject("artworkContextFusion").getString("schema")=="asterion.artwork-local-global-field/1"&&
                                 r.getJSONObject("artworkContextFusion").getBoolean("sameStateAndTime"))
                             rgba(r.getString("rgba"))
@@ -1214,6 +1232,17 @@ internal object NexusProgressiveCanvas {
                                 val tag=if(packed)"packed" else "codec"
                                 val texture=coverLayer(File(dir,if(packed)"artwork-packed-texture.rgba" else "artwork-texture.rgba"),width,height)
                                 textureCodec=true;packedTexture=packed
+                                val packedProof=AtomicFile(File(dir,"artwork-packed-route.signed"))
+                                val priorPackedProof=if(packed)NexusPhoneReview.load(packedProof)?.takeIf{it.optString("work")==workId&&it.optString("revision")==pin.revision&&
+                                    it.optJSONObject("selection")?.optString("sourceRasterSha256")==rawAudit.getString("rgbaSha256")}else null
+                                val priorPackedPlan=priorPackedProof?.optJSONObject("selection")?:previousPublication?.optJSONObject("record")
+                                    ?.optJSONObject("artworkPackedTextureDetail")?.optJSONObject("specialistSelection")
+                                packedRoute=if(packed)NexusArtworkPackedRoute.Selection.from(spec.optJSONObject("artworkPackedSpecialistCatalog"),rawAudit.getString("rgbaSha256"),priorPackedPlan)else null
+                                packedRoute?.let{selected->
+                                    if(priorPackedProof==null)NexusPhoneReview.save(packedProof,JSONObject()
+                                        .put("schema","nexus.artwork-packed-specialist-proof/1").put("work",workId).put("revision",pin.revision).put("selection",selected.plan()))
+                                }
+                                val firstWindow=journal.index
                                 layoutSeed=p.digest(record.getString("seed")+if(packed)"/acquired-packed-texture/$rawSha" else "/acquired-texture/$rawSha")
                                 progress(if(packed)"Comparing acquired multilevel packed detail" else "Comparing acquired same-original texture reconstruction")
                                 fun replaceTextureWinner(next:Layer,seen:JSONObject,audit:JSONObject,reason:String){
@@ -1226,7 +1255,7 @@ internal object NexusProgressiveCanvas {
                                     record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy",reason)
                                 }
                                 try{
-                                    refine(raw,texture,tw,th,journal,null,signal,progress,true){x,y,data,view->
+                                    refine(raw,texture,tw,th,journal,null,signal,progress,true,packingPhase=packedRoute?.packingPhase?:1){x,y,data,view->
                                         generate(journal,"refine",width,height,x,y,data,view)
                                     }
                                     val measured=observe(texture,rawObservation)
@@ -1239,6 +1268,18 @@ internal object NexusProgressiveCanvas {
                                         (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured)||NexusArtworkAudit.preferableTexture(selectedAudit,measuredAudit))
                                     val textureReceipt=JSONObject().put("rawSha256",rawSha).put("observation",measured)
                                         .put("fullRaster",measuredAudit).put("selected",choose).put("unanchoredSelected",choose).put("acquired",true)
+                                    packedRoute?.let{selected->
+                                        val previous=priorPackedProof?.optJSONObject("materialization")
+                                        val routeReceipt=selected.recover(previous,measuredAudit.getString("rgbaSha256"),journal.index-firstWindow)
+                                        if(routeReceipt.getBoolean("allWindowsObserved"))NexusPhoneReview.save(packedProof,JSONObject()
+                                            .put("schema","nexus.artwork-packed-specialist-proof/1").put("work",workId).put("revision",pin.revision).put("selection",selected.plan()).put("materialization",routeReceipt))
+                                        val phase=selected.packingPhase
+                                        textureReceipt.put("specialistSelection",selected.plan()).put("specialistMaterialization",routeReceipt)
+                                            .put("packingGrid",JSONObject().put("phase",phase)
+                                                .put("horizontalAligned",NexusArtworkPackedGrid.origins(width,tw,phase).aligned)
+                                                .put("verticalAligned",NexusArtworkPackedGrid.origins(height,th,phase).aligned)
+                                                .put("sameWindowCount",true))
+                                    }
                                     record.put(detailKey,textureReceipt)
                                     if(choose)replaceTextureWinner(texture,measured,measuredAudit,"acquired-texture-$tag")
                                     // The independently acquired fine band can be useful even if
@@ -1283,7 +1324,7 @@ internal object NexusProgressiveCanvas {
                                         record.put(detailKey,JSONObject().put("rawSha256",rawSha).put("acquired",true)
                                             .put("selected",false).put("status","temporarily-unavailable"))
                                     }
-                                }finally{textureCodec=false;packedTexture=false}
+                                }finally{textureCodec=false;packedTexture=false;packedRoute=null}
                               }
                             }
                             record.put("artworkFullRaster",preferenceObservation(layer,selectedAudit))
@@ -1344,7 +1385,7 @@ internal object NexusProgressiveCanvas {
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
-                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))if(privateReview==null||name!="output.png")File(dir,name).delete()
+                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))if(privateReview==null||name!="output.png")File(dir,name).delete()
                     }
                 }
             }

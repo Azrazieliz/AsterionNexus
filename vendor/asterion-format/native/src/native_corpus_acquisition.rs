@@ -10,6 +10,7 @@ use super::learning_cycle::Work;
 #[path="native_corpus_prepared_cache.rs"]mod prepared_cache;
 #[path="native_corpus_consumption.rs"]mod consumption;
 #[path="native_acquisition_schedule.rs"]mod scheduling;
+#[path="owned_corpus_domain_growth.rs"]mod domain_growth;
 
 /// The original file-owned provider result stays intact. A separately
 /// verified host growth/retention proposal, when present, is the operative
@@ -117,7 +118,7 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
                 if detail_upgrade{policy.remove("localDetail");}if review_upgrade{policy.remove("reviewedRegions");}if orientation_upgrade{policy.remove("orientedDetail");}
             }
         }result};
-    if profile_without_schedule(&a["source"])!=profile_without_schedule(&z["source"])||a["source"]["animationProfile"]!=z["source"]["animationProfile"]||a["source"]["geometryProfile"]!=z["source"]["geometryProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
+    if profile_without_schedule(&a["source"])!=profile_without_schedule(&z["source"])||a["source"]["animationProfile"]!=z["source"]["animationProfile"]||a["source"]["geometryProfile"]!=z["source"]["geometryProfile"]||a["source"]["soundProfile"]!=z["source"]["soundProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
     let stage_semantics=|q:&Value|{let mut rows=q["acquisition"]["stages"].clone();
         if image{if let Some(rows)=rows.as_array_mut(){for stage in rows{if let Some(row)=stage.as_object_mut(){row.remove("weight");}}}}rows};
     if stage_semantics(old)!=stage_semantics(new){return Err("E_MODEL: incremental acquisition stage objectives changed".into());}
@@ -1732,9 +1733,15 @@ impl NativeSession{
         let override_base=base!=*provider;
         let retained=||if override_base{Some(base.clone())}else{None};
         let Some(growth)=state["request"].get("specialistCapacityGrowth") else{return Ok((retained(),retention,None,None));};
-        if !image{return Err("E_PERMISSION: direct Artwork specialty growth profile".into());}
         let current=declared_parameters(&base)?;let target=next_capacity_target(current)?;
-        let anchor=crate::owned_artwork_corpus::growth::anchors(&base,b)?;
+        let family=if image{None}else{
+            let components=base["architecture"]["programs"].as_object().ok_or("E_MODEL: actual domain graph roster")?
+                .values().flat_map(|graph|graph["nodes"].as_array().into_iter().flatten())
+                .filter_map(|row|row["attrs"]["optionalSpecialist"].as_str()).collect::<BTreeSet<_>>();
+            Some(domain_growth::rotating_family(&base,components.len()as u64,b)?)
+        };
+        let anchor=if image{crate::owned_artwork_corpus::growth::anchors(&base,b)?}
+            else{domain_growth::anchors(&base,family.as_deref(),b)?};
         let shape=crate::owned_inference::integers(&anchor["shape"])?;
         let [batch,tokens,channels]:[usize;3]=shape.try_into().map_err(|_|"E_SHAPE: actual latent specialist grid")?;
         let positions=(batch as u64).checked_mul(tokens as u64).ok_or("E_LIMIT: actual latent positions")?;
@@ -1761,11 +1768,14 @@ impl NativeSession{
         let layer=width.checked_mul(width).and_then(|n|n.checked_add(width)).ok_or("E_LIMIT: real hidden layer dimensions")?;
         let depth=(1+(cap-base_count)/layer).min((base["architecture"]["source"]["ownedArchitecture"]["depth"].as_u64().unwrap_or(1)as f64*expansion)as u64);
         if depth<2{return Ok((retained(),retention,None,deferred()));}
-        let id=format!("capacity-{}",operative::field(state,"requestDigest")?.chars().take(24).collect::<String>());
+        let suffix=operative::field(state,"requestDigest")?.chars().take(24).collect::<String>();
+        let id=if let Some(family)=&family{format!("capacity-{family}-{suffix}")}else{format!("capacity-{suffix}")};
         let specs=json!([{"id":id,"width":width,"depth":depth}]);
-        let plan=crate::owned_artwork_corpus::growth::plan(&base,&specs,b)?;
+        let plan=if let Some(family)=&family{domain_growth::plan(&base,family,&specs,b)?}
+            else{crate::owned_artwork_corpus::growth::plan(&base,&specs,b)?};
         let expanded=super::initial_acquisition::construct_architecture(&base,&plan,b)?;
-        let new_slots=crate::owned_artwork_corpus::growth::exact_successor(&base,&expanded,&expanded,b)?;
+        let new_slots=if image{crate::owned_artwork_corpus::growth::exact_successor(&base,&expanded,&expanded,b)?}
+            else{domain_growth::exact_successor(&base,&expanded,&expanded,b)?};
         let actual=declared_parameters(&expanded)?;
         let new_parameters=actual.checked_sub(current).ok_or("E_INTEGRITY: positive actual specialist expansion")?;
         if new_parameters!=base_count+(depth-1)*layer{return Err("E_INTEGRITY: actual deep specialist count differs from its proposed matrix dimensions".into());}
@@ -1781,7 +1791,7 @@ impl NativeSession{
         }
         let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
         let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
-        let record=json!({"schema":"asterion.progressive-image-specialist-growth/1","plan":plan,"baseProposalDigest":base_digest,
+        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"plan":plan,"baseProposalDigest":base_digest,
             "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
             "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":target,
             "branchMasterAndMomentBytes":new_parameters.checked_mul(20).ok_or("E_LIMIT: logical specialty storage")?,
@@ -1799,15 +1809,37 @@ impl NativeSession{
                     .map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: actual specialist identity"))
                     .collect::<std::result::Result<BTreeSet<_>,_>>()?;
                 if selected.is_empty(){return Err("E_MODEL: empty new specialist parameter roster".into());}
-                let mut group=BTreeSet::new();
+                let mut group=BTreeSet::new();let mut active_graphs=BTreeSet::new();
                 for stage in checked.recipe["stages"].as_array().ok_or("E_MODEL: actual specialist stages")?{
                     let graph=checked.graphs.get(operative::field(stage,"graph")?).ok_or("E_MODEL: actual specialist teaching graph")?;
                     if graph["parameters"].as_object().is_some_and(|map|map.values().any(|d|
                         d["acquisitionKey"].as_str().is_some_and(|k|selected.contains(k)))){
                         group.insert(operative::field(stage,"corpus")?.to_owned());
+                        active_graphs.insert(operative::field(stage,"graph")?.to_owned());
                     }
                 }
                 if group.is_empty(){return Err("E_MODEL: specialist expansion has no actual teaching stage".into());}
+                if growth["schema"]=="asterion.progressive-domain-specialist-growth/1"{
+                    // Multiple spatial/audio roles may teach from one source
+                    // corpus. Bind the actual graph incidence, not the corpus
+                    // name alone, and give new components the existing
+                    // authorized curriculum rather than repeatedly checking
+                    // every unrelated role on every original.
+                    let steps=checked.recipe["steps"].as_u64().ok_or("E_MODEL: exact specialist curriculum extent")?;
+                    let maximum=configuration["graphAcquisition"]["maximumScheduleWeight"].as_u64().ok_or("E_RESOURCE: authorized specialist schedule")?;
+                    if steps>maximum{return Err("E_RESOURCE_EXHAUSTED: exact specialist teaching schedule grant".into());}
+                    let stages=checked.recipe["stages"].as_array_mut().ok_or("E_MODEL: actual specialist stage map")?;
+                    let taught=stages.iter().filter(|row|row["graph"].as_str().is_some_and(|name|active_graphs.contains(name))).count()as u64;
+                    let mandatory=stages.len()as u64-taught;
+                    let directed=steps.checked_sub(mandatory).filter(|n|*n>=taught&&taught>0).ok_or("E_MODEL: specialist teaching schedule cannot reach all selected roles")?;
+                    let mut remainder=directed%taught;
+                    for row in stages{
+                        let active=row["graph"].as_str().is_some_and(|name|active_graphs.contains(name));
+                        let weight=if active{let extra=u64::from(remainder>0);remainder=remainder.saturating_sub(1);directed/taught+extra}else{1};
+                        row["weight"]=json!(weight);
+                    }
+                    checked.recipe["refinementGraphs"]=json!(active_graphs);
+                }
                 checked.recipe["exclusiveParameters"]=json!(selected);
                 checked.recipe["refinementFocus"]=json!("new-components-only/1");
                 checked.recipe["refinementGroup"]=json!(group);
@@ -1963,8 +1995,13 @@ impl NativeSession{
             }
             incremental_parent(request,job)?;
             if let Some(growth)=request.get("specialistCapacityGrowth"){
-                if !matches!(derivative,"E01"|"E02")||request["mode"]!="original"||
-                    growth.as_object().is_none_or(|v|v.len()!=2)||growth["schema"]!="asterion.progressive-image-specialist/1"||
+                let valid=match derivative{
+                    "E01"|"E02"=>growth["schema"]=="asterion.progressive-image-specialist/1",
+                    "E03"|"E04"|"E05"=>growth["schema"]=="asterion.progressive-domain-specialist/1"&&request.get("incrementalParent").is_some(),
+                    _=>false,
+                };
+                if !valid||request["mode"]!="original"||
+                    growth.as_object().is_none_or(|v|v.len()!=2)||
                     growth["maximumTrainingWork"].as_u64().is_none_or(|n|n==0){
                     return Err("E_PERMISSION: exact resource-admitted Artwork specialist expansion request".into());
                 }
@@ -2180,7 +2217,7 @@ impl NativeSession{
             let derived;
             let base=if let Some(value)=growth.get("baseProposal"){value}else{
                 let provider=&state["proposal"]["result"]["architectureProposal"];
-                derived=incremental_base(old,provider,true,b)?.0;
+                derived=incremental_base(old,provider,matches!(old["architecture"]["profile"].as_str(),Some("E01"|"E02")),b)?.0;
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived
@@ -2188,7 +2225,9 @@ impl NativeSession{
             let mut fresh=compatible(old,base,b)?;
             if json!(fresh)!=growth["packedParameters"]{return Err("E_INTEGRITY: exact packed growth roster".into());}
             let rebuilt=super::initial_acquisition::construct_architecture(base,&growth["plan"],b)?;
-            let deep=crate::owned_artwork_corpus::growth::exact_successor(base,next,&rebuilt,b)?;
+            let deep=if matches!(old["architecture"]["profile"].as_str(),Some("E01"|"E02")){
+                crate::owned_artwork_corpus::growth::exact_successor(base,next,&rebuilt,b)?
+            }else{domain_growth::exact_successor(base,next,&rebuilt,b)?};
             if json!(deep)!=growth["deepParameters"]||deep.iter().any(|name|fresh.contains(name)){
                 return Err("E_INTEGRITY: exact deep growth roster".into());
             }

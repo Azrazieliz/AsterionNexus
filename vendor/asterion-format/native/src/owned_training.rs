@@ -887,8 +887,10 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                         selected.remove(key);
                     }
                 }
-                let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"]&&
-                    !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]));
+                let frozen=!focused.is_empty()&&if let Some(graphs)=recipe.get("refinementGraphs"){
+                    !graphs.as_array().is_some_and(|rows|rows.contains(&stage["graph"]))
+                }else{stage["corpus"]!=recipe["refinementFocus"]&&
+                    !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]))};
                 let selected=if frozen{BTreeSet::new()}else{selected};
                 for key in &selected{b.reserve(key.len()as u64+96)?;}
                 let elements=sum(&selected)?;
@@ -917,8 +919,10 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 else{&samples[rows[usize::try_from(ordinal)?]]};
             let resized=crate::owned_decode::creator_windows::training_graph(graph,stage,sample,b,c)?;
             let graph=resized.as_ref().unwrap_or(graph);
-            let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"]&&
-                !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]));
+            let frozen=!focused.is_empty()&&if let Some(graphs)=recipe.get("refinementGraphs"){
+                !graphs.as_array().is_some_and(|rows|rows.contains(&stage["graph"]))
+            }else{stage["corpus"]!=recipe["refinementFocus"]&&
+                !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]))};
             let none=BTreeSet::new();
             let active=if frozen{&none}else{stage_update_rosters.get(name).unwrap_or(updates)};
             if let Some(disk)=disk.as_mut(){

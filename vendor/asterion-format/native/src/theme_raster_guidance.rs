@@ -7,7 +7,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use sha2::{Digest,Sha256};
 const SCHEMA:&str="asterion.theme-raster-observation/1";
 type Rgb=[f64;3];
-#[derive(Clone)]struct Region{id:String,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
+#[derive(Clone)]struct Region{id:String,identity:Option<String>,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
 #[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,range:[f64;2],strength:f64}
 struct Projection{regions:Vec<Region>,relations:Vec<Relation>,authority:Value}
 fn bounds(value:&Value)->Option<[f64;4]>{
@@ -44,7 +44,7 @@ fn projection(construction:&Value,knowledge:&Value)->Option<Projection>{
     if !style&&actual!=source{return None;}
     let styled_anchors=if actual["schema"]==SCHEMA&&actual["relations"]==source["relations"]{
         let same=actual["regions"].as_array().zip(source["regions"].as_array()).is_some_and(|(a,z)|a.len()==z.len()&&a.iter().zip(z).all(|(a,z)|
-            ["id","bounds","scope","geometryTolerance"].iter().all(|key|a[*key]==z[*key])));
+            ["id","characterIdentity","bounds","scope","geometryTolerance"].iter().all(|key|a[*key]==z[*key])));
         same.then_some(&actual["regions"])
     }else{None};
     let numeric_style=knowledge.as_array().is_some_and(|v|v.iter().any(|r|r["model"]["kind"]=="Tone"&&r["strength"].as_f64().is_some_and(|n|n>0.)));
@@ -61,7 +61,7 @@ fn projection(construction:&Value,knowledge:&Value)->Option<Projection>{
             // transformed visual anchor. The geometry/relations must match.
             styled_anchors.and_then(|rows|rows.get(index)).filter(|other|other["swatch"]!=row["swatch"]).and_then(|r|rgb(&r["swatch"]))
         }else{None};
-        regions.push(Region{id,bounds:bounds(&row["bounds"])?,swatch:anchor,tolerance,geometry_tolerance,plane:scope=="image-plane"});
+        regions.push(Region{id,identity:row["characterIdentity"].as_str().filter(|v|!v.is_empty()).map(str::to_owned),bounds:bounds(&row["bounds"])?,swatch:anchor,tolerance,geometry_tolerance,plane:scope=="image-plane"});
     }
     let mut relations=Vec::new();let mut unique=BTreeSet::new();
     for row in source["relations"].as_array()?{
@@ -87,6 +87,18 @@ fn admit(construction:&Value,b:&mut Budget<'_>)->Result<()> {
         }
         b.charge(extent.saturating_add(rows.saturating_mul(128)),0)?;
     }Ok(())
+}
+/// A visible overlap may only use an actual signed K03 region that binds
+/// the exact K01 identity and exposes a colour anchor valid in the chosen
+/// K04 style. No binding is inferred from region names or owner order.
+pub(super) struct SubjectSwatch{pub identity:String,pub bounds:[f64;4],pub color:Rgb,pub tolerance2:f64}
+pub(super) fn subject_swatches(construction:&Value,knowledge:&Value,b:&mut Budget<'_>)->Result<Vec<SubjectSwatch>>{
+    admit(construction,b)?;
+    let Some(plan)=projection(construction,knowledge)else{return Ok(Vec::new());};
+    Ok(plan.regions.into_iter().filter_map(|row|{
+        if row.plane{return None;}
+        Some(SubjectSwatch{identity:row.identity?,bounds:row.bounds,color:row.swatch?,tolerance2:row.tolerance*row.tolerance})
+    }).collect())
 }
 /// A source-bound Theme focus route has direct influence on the distribution
 /// of fine construction in the existing renderer, even before a local raster
@@ -201,6 +213,26 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
     fn raster(swapped:bool)->(Vec<Rgb>,Vec<f64>,Vec<u8>){let mut p=Vec::new();let mut edge=Vec::new();let mut bytes=Vec::new();
         for i in 0..64{let left=(i%8)<4;let red=left!=swapped;let color=if red{[1.,0.,0.]}else{[0.,0.,1.]};
             p.push(color);edge.push(if red{0.6}else{0.2});bytes.extend(if red{[255,0,0,255]}else{[0,0,255,255]});} (p,edge,bytes)}
+    #[test]fn overlap_swatch_requires_exact_identity_binding_and_style_valid_anchor()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();
+        c["themeRasterSource"]["regions"][0]["characterIdentity"]=json!("CH1");
+        c["scene"]["artworkObservation"]=c["themeRasterSource"].clone();
+        let wire=serde_json::to_string(&c["themeRasterSource"])?;
+        c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));c["themeRasterWire"]=json!(wire);
+        let swatches=subject_swatches(&c,&Value::Null,&mut b)?;
+        assert_eq!(swatches.len(),1);assert_eq!(swatches[0].identity,"CH1");
+        c["styleAuthority"]=json!({"profile":"K04"});
+        c["themeRasterSource"]["regions"][0]["swatchInvariant"]=json!(false);
+        c["scene"]["artworkObservation"]=c["themeRasterSource"].clone();
+        let wire=serde_json::to_string(&c["themeRasterSource"])?;
+        c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));c["themeRasterWire"]=json!(wire);
+        assert!(subject_swatches(&c,&Value::Null,&mut b)?.is_empty());
+        // A style cannot silently assign another Character to a signed region.
+        c["scene"]["artworkObservation"]["regions"][0]["swatch"]=json!("ee3333");
+        c["scene"]["artworkObservation"]["regions"][0]["characterIdentity"]=json!("CH2");
+        assert!(subject_swatches(&c,&Value::Null,&mut b)?.is_empty());
+        Ok(())
+    }
     #[test]fn exact_theme_geometry_and_reflected_luminance_change_actual_raster_selection()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let c=construction();
         let (p,e,r)=raster(false);let mut errors=BTreeMap::new();let observed=observe(&c,&Value::Null,&p,&e,&r,8,8,&mut errors,&mut b)?;

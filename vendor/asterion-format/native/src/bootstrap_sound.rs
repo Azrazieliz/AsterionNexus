@@ -639,6 +639,12 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
         planned["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
         out.insert("acoustic-transition-forecast".into(),planned);
     }
+    if arch["source"]["soundAcousticMacroForecast"]==crate::owned_sound_corpus::future_plan::MACRO_POLICY {
+        let mut planned=out.get("long-form").ok_or("E_MODEL: acquired macro Sound forecast head")?.clone();
+        let name=format!("owned/{label}/acoustic-macro-forecast");planned["operation"]=json!(name);
+        planned["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
+        out.insert("acoustic-macro-forecast".into(),planned);
+    }
     // The continuation stage receives causal H: form prefixes from actual
     // preceding source samples. Publish the exact score-context graph under
     // a distinct operation so old editions cannot be misidentified as trained.

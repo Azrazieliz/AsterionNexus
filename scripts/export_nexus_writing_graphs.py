@@ -28,6 +28,7 @@ def main():
         ('v2',256,8,8,128,True),
         ('v3',768,16,12,256,True),
         ('v4',1024,24,16,512,True),
+        ('v5',1280,32,20,768,True),
     ]
     for version,width,depth,heads,ctx,exact in profiles:
         spec = Architecture('E07', width=width, depth=depth, heads=heads, context_width=ctx, vocabulary=264,

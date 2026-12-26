@@ -33,7 +33,9 @@ internal object NexusCreatorIntake {
         LARGE_CONSTRUCTION("nexus.creator.native-construction.v6","asterion/creator-graphs-v6.json",
             "a6be8c914fd3ae895eb42258900892aaf27e1ac6266bf436872db7473bacb069",1380896,64,2048,477485919,251224832),
         FRONTIER("nexus.creator.native-frontier.v7","asterion/creator-graphs-v7.json",
-            "614086e3b17c167240a0bbce5be19bf5dfb7ceb24fcd68cd094a14b665099988",1771124,64,2048,1128766303,596985856);
+            "614086e3b17c167240a0bbce5be19bf5dfb7ceb24fcd68cd094a14b665099988",1771124,64,2048,1128766303,596985856),
+        DEEP_CONSTRUCTION("nexus.creator.native-deep-semantic.v8","asterion/creator-graphs-v8.json",
+            "07d9b6d246677cb087a3917d89915c3787b1408a7cfdac3f9c740dfd2e0f2db8",1969952,64,2048,2748079199,1435606528);
         val detailObservation get()=this>=DETAIL
         val semanticCapacity get()=this>=SEMANTIC
         // Exact parameter bank distinct from the largest actual acquired

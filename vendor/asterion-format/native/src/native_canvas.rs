@@ -2,6 +2,7 @@
 //! host supplies exact source windows, never parameters or graph programs.
 use super::*;
 #[path="native_scene_review.rs"] mod scene_review;
+#[path="native_subject_support.rs"] mod subject_support;
 #[path="theme_raster_guidance.rs"] mod theme_raster;
 #[path="native_canvas_analytic.rs"] mod analytic;
 use sha2::{Digest as _,Sha256};
@@ -185,8 +186,8 @@ fn refined_detail(parent:&[u8],w:usize,h:usize,i:usize,channel:usize,
     Ok((value-mean/support)-(f64::from(parent[4*i+channel])-old/support)+prediction)
 }
 
-/// Reconcile measured per-Character appearance only inside an explicitly
-/// bound, non-overlapping subject region of the chosen global composition.
+/// Reconcile measured per-Character appearance inside explicitly bound
+/// visible subject support, including interacting/overlapping poses.
 /// This is an actual optional numerical operator, not identity inference:
 /// no guessed placement, global palette application or invented masks.
 fn reconcile_artwork_subjects(q:&Value,w:usize,h:usize,b:&mut Budget<'_>)->Result<Value>{
@@ -201,19 +202,21 @@ fn reconcile_artwork_subjects(q:&Value,w:usize,h:usize,b:&mut Budget<'_>)->Resul
         b.check()?;let id=operative::field(row,"id")?;
         bounds.push(scene_review::subject_bounds(scene,id,b)?);
     }
+    let swatches=if subject_support::intersections(&bounds){
+        theme_raster::subject_swatches(&q["artworkConstruction"],&q["knowledge"],b)?
+    }else{Vec::new()};
     let mut receipts=Vec::new();
     for (index,row) in characters.iter().enumerate(){
         b.check()?;let id=operative::field(row,"id")?;
         let Some(box_) = bounds[index] else {receipts.push(json!({"identity":id,"state":"unlocalized"}));continue;};
         if row["appearance"].is_null(){receipts.push(json!({"identity":id,"state":"no-measured-appearance","bounds":box_}));continue;}
         if row["appearance"]["identity"].as_str()!=Some(id){return Err("E_INTEGRITY: Artwork subject and acquired appearance identity disagree".into());}
-        if bounds.iter().enumerate().any(|(i,other)|i!=index&&other.is_some_and(|o|box_[0]<o[2]&&o[0]<box_[2]&&box_[1]<o[3]&&o[1]<box_[3])){
-            receipts.push(json!({"identity":id,"state":"overlapping-subject-support","bounds":box_}));continue;
+        let support=subject_support::visible(id,index,&bounds,&swatches,&raw,w,h,b)?.ok_or("E_INTEGRITY: bound subject disappeared")?;
+        let [x,y,right,bottom]=support.bounds;let (u,v)=(right-x,bottom-y);
+        if u<2||v<2||support.visible_count()==0{
+            receipts.push(json!({"identity":id,"state":"unresolved-raster-support","bounds":box_,
+                "unassignedOverlapPixels":support.overlap-support.observed_overlap}));continue;
         }
-        let (x,y)=((box_[0]*w as f64).floor()as usize,(box_[1]*h as f64).floor()as usize);
-        let (right,bottom)=(((box_[2]*w as f64).ceil()as usize).min(w),((box_[3]*h as f64).ceil()as usize).min(h));
-        let (u,v)=(right-x,bottom-y);
-        if u<8||v<8{receipts.push(json!({"identity":id,"state":"unresolved-raster-support","bounds":box_}));continue;}
         let area=u*v;
         b.charge((area as u64).checked_mul(64).ok_or("E_LIMIT: Artwork regional reconciliation")?,0)?;
         let mut values=Vec::with_capacity(area*4);
@@ -230,7 +233,7 @@ fn reconcile_artwork_subjects(q:&Value,w:usize,h:usize,b:&mut Budget<'_>)->Resul
         let source=json!({"shape":[1,4,v,u],"values":values});
         let mut proposed=json!({"shape":[1,4,v,u],"values":straight});
         let model=json!({"model":row["appearance"],"strength":1});
-        let constrained=crate::knowledge_appearance::constrain_context(&source,&mut proposed,&model,&q["knowledge"],&q["artworkConstruction"],b);
+        let constrained=crate::knowledge_appearance::constrain_context_masked(&source,&mut proposed,&model,&q["knowledge"],&q["artworkConstruction"],support.mask.as_deref(),b);
         let cooperation=match constrained{
             Ok(receipt)=>receipt,
             Err(e) if e.to_string().starts_with("E_INCONCLUSIVE:")=>{
@@ -239,11 +242,13 @@ fn reconcile_artwork_subjects(q:&Value,w:usize,h:usize,b:&mut Budget<'_>)->Resul
             Err(e)=>return Err(e),
         };
         let p=proposed["values"].as_array().filter(|v|v.len()==area*4).ok_or("E_SHAPE: Artwork regional appearance output")?;
+        let distance= support.distance(b)?;
         let mut changed=0u64;
         for yy in 0..v{b.check()?;for xx in 0..u{
             let i=yy*u+xx;let at=4*((y+yy)*w+x+xx);
-            if raw[at+3]==0{continue;}
-            let edge=xx.min(u-1-xx).min(yy.min(v-1-yy));
+            if raw[at+3]==0||!support.allows(i){continue;}
+            let edge=xx.min(u-1-xx).min(yy.min(v-1-yy))
+                .min(distance.as_ref().map_or(usize::MAX,|d|d[i].saturating_sub(1)));
             let feather=(u.min(v)/12).max(1);
             let gain=(edge as f64/feather as f64).min(1.0);
             let mut actual=false;
@@ -255,7 +260,10 @@ fn reconcile_artwork_subjects(q:&Value,w:usize,h:usize,b:&mut Budget<'_>)->Resul
             }
             if actual{changed+=1;}
         }}
-        receipts.push(json!({"identity":id,"state":"observed-regional-appearance-proposal","bounds":box_,"changedPixels":changed,"styleCooperation":cooperation}));
+        receipts.push(json!({"identity":id,"state":if support.mask.is_some(){"partially-visible-appearance-proposal"}else{"observed-regional-appearance-proposal"},
+            "bounds":box_,"changedPixels":changed,"exclusiveVisiblePixels":support.exclusive,
+            "observedOverlapPixels":support.observed_overlap,"unassignedOverlapPixels":support.overlap-support.observed_overlap,
+            "styleCooperation":cooperation}));
     }
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: Artwork regional response")?,0)?;
     let hex=b"0123456789abcdef";let mut encoded=String::with_capacity(n*8);
@@ -398,14 +406,42 @@ impl NativeSession{
         }else{None};
         let texture_available=texture_scale.is_some();
         let packed_requested=q["artworkTexturePacked"]==true;
+        let mut packed_catalog=Value::Null;
         let packed_available=if texture_available&&(q["mode"]=="inspect"||packed_requested)&&manifest.exports.contains_key(&op("texture-detail")){
             match self.canvas_program(&op("texture-detail"),b){
-                Ok(graph)=>graph["artworkDetailPacking"]["schema"]=="asterion.artwork-packed-detail/1"&&
-                    graph["inputs"]["media"]["shape"]==json!([1,channels,h,w])&&graph["outputs"]["media"].is_string()&&graph["outputs"]["residual"].is_string(),
+                Ok(graph)=>{
+                    let valid=graph["artworkDetailPacking"]["schema"]=="asterion.artwork-packed-detail/1"&&
+                        graph["inputs"]["media"]["shape"]==json!([1,channels,h,w])&&graph["outputs"]["media"].is_string()&&graph["outputs"]["residual"].is_string();
+                    if valid&&q["mode"]=="inspect"&&(q["artworkSpecialistCatalog"]==true||q["artworkPackedSpecialistCatalog"]==true)&&graph["artworkDetailPacking"]["deepSpecialists"].is_array(){
+                        let bytes=self.available_memory()?.min(b.limits.memory_bytes)/2;
+                        let mut numeric=crate::owned_inference::Budget::new(bytes,b.limits.work.saturating_sub(b.work));
+                        let (_,base)=crate::owned_inference::route_specialists(&graph,&json!([]),&mut numeric,b.cancellation())?;
+                        b.charge(numeric.work,0)?;
+                        let packing=&graph["artworkDetailPacking"];
+                        let base_factors=packing["levels"].as_array().ok_or("E_MODEL: actual signed packed base levels")?.iter()
+                            .map(|r|r["factor"].as_u64().filter(|v|*v>=2&&*v<=i32::MAX as u64).ok_or("E_MODEL: signed packed base factor"))
+                            .collect::<std::result::Result<Vec<_>,_>>()?;
+                        let mut specialist_factors=serde_json::Map::new();
+                        for row in packing["deepSpecialists"].as_array().ok_or("E_MODEL: actual packed deep specialist factors")?{
+                            let id=operative::field(row,"id")?;
+                            let factor=row["factor"].as_u64().filter(|v|*v>=2&&*v<=i32::MAX as u64).ok_or("E_MODEL: signed packed specialist factor")?;
+                            if specialist_factors.insert(id.to_owned(),json!(factor)).is_some(){return Err("E_MODEL: repeated signed packed specialist factor".into());}
+                        }
+                        let declared:BTreeSet<String>=serde_json::from_value(base["declared"].clone())?;
+                        if specialist_factors.keys().cloned().collect::<BTreeSet<_>>()!=declared{return Err("E_MODEL: exact packed specialist lattice roster".into());}
+                        packed_catalog=json!({"schema":"asterion.artwork-packed-specialist-catalog/1","declared":base["declared"],
+                            "baseFactors":base_factors,"specialistFactors":specialist_factors,"grid":[w,h],
+                            "totalParameterElements":base["totalParameterElements"],"baseParameterElements":base["activeParameterElements"],
+                            "availableWorkingBytes":bytes,"competenceVerified":false});
+                    }
+                    valid
+                },
                 Err(error) if !packed_requested&&error.to_string().starts_with("E_UNAVAILABLE")=>false,
                 Err(error)=>return Err(error)
             }
         }else{false};
+        let packed_selection=q.get("artworkTextureSpecialists");
+        if packed_selection.is_some()&&!packed_requested{return Err("E_SCOPE: packed Artwork specialist selection requires acquired packed enhancement".into());}
         if packed_requested&&(!texture_requested||!packed_available){return Err("E_UNAVAILABLE: acquired packed Artwork detail specialist".into());}
         if texture_requested&&(!texture_available||!creative_coverage||correction||artwork!=Some(ArtworkPhase::Enhancement)||q["mode"]!="refine"||q.get("artworkOverview").is_some()){
             return Err("E_SCOPE: acquired same-original Artwork texture codec requires a creative enhancement window".into());
@@ -422,6 +458,7 @@ impl NativeSession{
             if !specialist_catalog.is_null(){config["artworkSpecialistCatalog"]=specialist_catalog;}
             if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
             if packed_available{config["artworkPackedTextureDetail"]=json!(true);}
+            if !packed_catalog.is_null(){config["artworkPackedSpecialistCatalog"]=packed_catalog;}
             if manifest.exports.contains_key(&format!("produce/drawing/{label}")){
                 config["artworkAnalyticFoundation"]=json!(true);
             }
@@ -556,7 +593,7 @@ impl NativeSession{
                 _=>return Err("E_SCOPE: wider context is only an early spatial/material proposal".into()),
             })
         }else{None};
-        let mut source=None;let mut executed_specialist_route=Value::Null;let mut packed_raster=None;
+        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;
         let specialist_selection=q.get("artworkSpecialists");
         let state=if lattice_decode{
             lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?
@@ -566,7 +603,16 @@ impl NativeSession{
             let input=json!({"media":{"shape":[1,channels,h,w],"values":values}});
             source=Some(rgba);
             if packed_requested{
+                let input=if let Some(active)=packed_selection{json!({"tensors":input,"controls":{"activeSpecialists":active}})}else{input};
                 let mut detail=call("texture-detail",input,b)?;
+                if let Some(active)=packed_selection{
+                    executed_packed_route=detail["specialistRouting"].take();
+                    let requested:BTreeSet<String>=serde_json::from_value(active.clone())?;
+                    let actual:BTreeSet<String>=serde_json::from_value(executed_packed_route["active"].clone())?;
+                    if executed_packed_route["schema"]!="asterion.explicit-specialist-route/1"||requested!=actual{
+                        return Err("E_INTEGRITY: actual packed Artwork specialist kernel route".into());
+                    }
+                }
                 let media=detail["outputs"]["media"].take();
                 if media["shape"]!=json!([1,channels,h,w])||detail["outputs"]["residual"]["shape"]!=json!([1,channels,h,w]){
                     return Err("E_SHAPE: actual packed Artwork learned reconstruction".into());
@@ -855,6 +901,7 @@ impl NativeSession{
         let mut answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
+        if !executed_packed_route.is_null(){answer["artworkTextureSpecialistRouting"]=executed_packed_route;}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true});}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
@@ -870,6 +917,35 @@ impl NativeSession{
 
 #[cfg(test)]
 mod coverage_tests{
+    #[test]fn actual_canvas_reconciles_exclusive_overlapping_character_regions_without_touching_intersection()->Result<()>{
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:1_000_000_000,memory_bytes:128<<20,..Default::default()},&c);
+        let reference=|right:bool|(0..1024).map(|i|{
+            let x=i%32;let y=i/32;
+            let (a,z)=if right{(18,26)}else{(5,14)};
+            if (a..a+5).contains(&x)&&(8..21).contains(&y){[0.8,0.2,0.2]}
+            else if (z..z+5).contains(&x)&&(8..21).contains(&y){[0.2,0.8,0.2]}
+            else{[0.45;3]}
+        }).collect::<Vec<_>>();
+        let a=reference(false);let z=reference(true);
+        let (a,_)=crate::knowledge_appearance::construct("CH1",&[a.clone(),a.clone(),a],&mut b)?;
+        let (z,_)=crate::knowledge_appearance::construct("CH2",&[z.clone(),z.clone(),z],&mut b)?;
+        let (w,h)=(64,32);let raw=(0..w*h).flat_map(|i|{
+            let x=i%w;let y=i/w;let band=(8..21).contains(&y);
+            if band&&((7..13).contains(&x)||(46..52).contains(&x)){[168,50,45,255]}
+            else if band&&((18..24).contains(&x)||(56..62).contains(&x)){[45,165,45,255]}
+            else{[115,115,115,255]}
+        }).collect::<Vec<_>>();
+        let hex=raw.iter().map(|x|format!("{x:02x}")).collect::<String>();
+        let q=json!({"rgba":hex,"artworkConstruction":{"characters":[{"id":"CH1","appearance":a},{"id":"CH2","appearance":z}],
+            "scene":{"subjects":[{"characterIdentity":"CH1","bounds":[0.,0.,0.625,1.]},{"characterIdentity":"CH2","bounds":[0.375,0.,1.,1.]}]}}});
+        let result=reconcile_artwork_subjects(&q,w,h,&mut b)?;
+        let out=bytes(result["rgba"].as_str().unwrap(),raw.len())?;
+        for y in 0..h{for x in 24..40{let i=4*(y*w+x);assert_eq!(&out[i..i+4],&raw[i..i+4]);}}
+        for row in result["subjects"].as_array().unwrap(){assert_eq!(row["state"],"partially-visible-appearance-proposal","{row}");
+            assert!(row["changedPixels"].as_u64().unwrap()>0,"{row}");assert_eq!(row["unassignedOverlapPixels"],16*h);}
+        assert_eq!(result["qualityAccepted"],false);Ok(())
+    }
+
     #[test]
     fn exact_f32_lattice_wire_has_no_implicit_quantization_or_nonfinite_values()->Result<()>{
         use std::sync::atomic::AtomicBool;

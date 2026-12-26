@@ -122,6 +122,8 @@ internal object NexusArrangement {
             }
             val layout=invoke(JSONObject().put("mode","inspect"))
             val causalHistoryAvailable=layout.optString("causalHistoryPolicy")=="asterion.causal-sound-history/1"&&route==null&&approvedTask==null
+            val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
+            val macroRecordMaximum=2048
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
             val rate=edition.rate;val channels=edition.channels
             val window=edition.window;val prefixFrames=edition.prefix
@@ -159,7 +161,7 @@ internal object NexusArrangement {
             val pulse=if(barMemory)NexusSoundPulse(rate,bpm,beats,bars,channels,window,prefixFrames) else null
             val recordBytes=allowance.recordBytes
             val records=allowance.records
-            val peak=allowance.peak
+            val peak=Math.addExact(allowance.peak,if(macroAvailable)Math.multiplyExact(records,(macroRecordMaximum+4).toLong())else 0L)
             progress("WAV $waveBytes bytes · estimated peak with journal $peak bytes")
             NexusPhoneBudget.ready(c,signal)
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
@@ -210,6 +212,7 @@ internal object NexusArrangement {
                 return log.length()>0L||sealed.isFile||backup.isFile
             }
             if(causalHistoryAvailable)record.put("causalHistoryPolicy","asterion.causal-sound-history/1")
+            if(macroAvailable)record.put("macroPlanJournalPolicy","asterion.sound-acoustic-macro-forecast/1")
             val candidates=NexusSoundWorkIdentity.candidates(record,maximumWave)
             val allowLegacy=durationUs==null&&!barMemory&&route==null&&approvedTask==null&&!causalHistoryAvailable
             val currentSelection=NexusSoundWorkIdentity.select(candidates,allowLegacy,::retained)
@@ -224,6 +227,8 @@ internal object NexusArrangement {
             require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
             val wave=File(dir,"stream.wav")
             val journal=File(dir,"windows")
+            val macroFile=File(dir,"macro-plans")
+            if(macroAvailable)require(macroFile.canonicalFile==macroFile&&(!macroFile.exists()||macroFile.isFile))
             RandomAccessFile(journal,"rw").use{log->
                 (log.channel.tryLock()?:error("Arrangement in use")).use lease@{
                     if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,
@@ -231,13 +236,16 @@ internal object NexusArrangement {
                         NexusSoundArrangementLookup.retain(c,basis,key,signal)
                         if(barMemory)NexusSoundPulse.clear(dir)
                         log.setLength(0);log.fd.sync()
+                        if(macroAvailable&&macroFile.isFile)macroFile.delete()
                         progress("Recovered the exact retained arrangement")
                         return@lease NexusAudioPublication.saved(c,pin,dir,key,project)
                     }
                     NexusAudioPublication.beforeWriting(wave)
                     val pulseLog=if(barMemory)NexusSoundPulse.Journal(dir,key,records,log.length()) else null
+                    (if(macroAvailable)RandomAccessFile(macroFile,"rw")else null).use{macroLog->
                     RandomAccessFile(wave,"rw").use{pcm->
-                        require(NexusPhoneBudget.spendable(dir)+minOf(pcm.length(),waveBytes)+minOf(log.length(),recordBytes*records)>=peak){
+                        require(NexusPhoneBudget.spendable(dir)+minOf(pcm.length(),waveBytes)+minOf(log.length(),recordBytes*records)+
+                            minOf(macroLog?.length()?:0L,Math.multiplyExact(records,(macroRecordMaximum+4).toLong()))>=peak){
                             "Insufficient working space for the WAV, journal, retained copy and recovery reserve"
                         }
                         pcm.seek(0);pcm.write(waveHeader)
@@ -255,9 +263,10 @@ internal object NexusArrangement {
                         fun historyStream(position:Int,count:Int)=JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
                             .put("position",position).put("remaining",count)
                         var chain=MessageDigest.getInstance("SHA-256").digest(p.utf8(key))
-                        fun hash(bytes:ByteArray,proof:ByteArray?):ByteArray{
+                        fun hash(bytes:ByteArray,proof:ByteArray?,macro:ByteArray?=null):ByteArray{
                             val d=MessageDigest.getInstance("SHA-256");d.update(chain)
                             if(proof!=null)d.update(proof)
+                            if(macro!=null)d.update(MessageDigest.getInstance("SHA-256").digest(macro))
                             return d.digest(bytes)
                         }
                         while(position<frames){
@@ -275,7 +284,15 @@ internal object NexusArrangement {
                                 val expected=ByteArray(32);log.readFully(expected)
                                 val data=ByteArray(Math.multiplyExact(stride,n))
                                 pcm.seek(start);pcm.readFully(data)
-                                chain=hash(data,proof)
+                                val macroBytes=macroLog?.let{file->
+                                    val size=file.readInt();require(size in 1..macroRecordMaximum&&file.length()-file.filePointer>=size)
+                                    ByteArray(size).also{file.readFully(it)}
+                                }
+                                val macroRow=macroBytes?.let{JSONObject(it.toString(Charsets.UTF_8))}
+                                val macroPcmSha=if(macroRow!=null)p.hex(MessageDigest.getInstance("SHA-256").digest(data))else null
+                                if(macroRow!=null)require(macroRow.getInt("ordinal")==ordinal&&macroRow.getInt("position")==position&&
+                                    macroRow.getInt("frames")==n&&macroRow.getString("pcmSha256")==macroPcmSha)
+                                chain=hash(data,proof,macroBytes)
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
                                 completeWave.update(data)
                                 if(causalHistory){
@@ -286,7 +303,11 @@ internal object NexusArrangement {
                                     val observation=JSONObject().put("mode","history-observe").put("stream",historyStream(position,n))
                                         .put("pcm24Hex",p.hex(data)).put("sha256",digest)
                                     history?.let{observation.put("history",it)}
+                                    macroRow?.optJSONObject("plan")?.let{observation.put("acousticMacroPlan",it)}
                                     history=observedHistory(invoke(observation).getJSONObject("history"),position+n,digest)
+                                    if(macroRow!=null)require(history!!.getString("digest")==macroRow.getString("historyDigest")){
+                                        "Recovered macro plan differs from its actual journaled history."
+                                    }
                                 }
                                 position+=n
                                 pulseLog?.advance(checkNotNull(span),n,checkNotNull(proof),position,chain)
@@ -345,10 +366,23 @@ internal object NexusArrangement {
                                             p.sha.matches(condition.getString("descriptorDigest")))
                                     }
                                 }
+                                val macroBytes=macroLog?.let{file->
+                                    val actual=checkNotNull(history)
+                                    val row=JSONObject().put("ordinal",ordinal).put("position",position).put("frames",n)
+                                        .put("pcmSha256",p.hex(MessageDigest.getInstance("SHA-256").digest(data)))
+                                        .put("historyDigest",actual.getString("digest"))
+                                        .put("plan",r.optJSONObject("acousticMacroPlan")?:JSONObject.NULL)
+                                    val bytes=p.utf8(p.canonical(row))
+                                    require(bytes.size in 1..macroRecordMaximum)
+                                    // Truncate only the uncommitted tail after replaying every
+                                    // earlier main-chain-verified sidecar row.
+                                    file.setLength(file.filePointer);file.writeInt(bytes.size);file.write(bytes);file.fd.sync()
+                                    bytes
+                                }
                                 signal.throwIfCanceled()
                                 pcm.seek(start);pcm.write(data)
                                 completeWave.update(data)
-                                chain=hash(data,proof)
+                                chain=hash(data,proof,macroBytes)
                                 // Publish a run of records only after the PCM bytes are durable.
                                 pcm.fd.sync()
                                 log.seek(offset);log.writeInt(n)
@@ -388,6 +422,8 @@ internal object NexusArrangement {
                         // Retention may share this immutable inode. Never
                         // truncate it after publication.
                     }
+                    }
+                    if(macroAvailable&&macroFile.isFile)macroFile.delete()
                     NexusAudioPublication.releaseWorkAlias(wave)
                     if(barMemory)NexusSoundPulse.clear(dir)
                     log.setLength(0);log.fd.sync()
