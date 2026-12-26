@@ -1051,7 +1051,7 @@ impl NativeSession{
             if compact_numerical{signature["preparedRepresentation"]=json!("f32le-hex/1");}
             Some(cache.key(&signature,b)?)
         }else{None};
-        let cached=match (cache_key.as_deref(),cache.as_deref()){
+        let cached=match (cache_key.as_deref(),cache.as_deref_mut()){
             (Some(key),Some(bank))=>bank.load(key,self,b)?,
             _=>None,
         };

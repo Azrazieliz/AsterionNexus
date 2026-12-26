@@ -62,6 +62,55 @@ pub(super) fn verify_retained_slots(root:&Path,checkpoint:&Value,weights_only:bo
     verify_component_slots(root,checkpoint,weights_only,&BTreeSet::new(),false,b)
 }
 
+/// An exact fully verified read-only slot may avoid rereading unchanged
+/// bytes in the same process, under the exclusive Work journal lease.
+/// This is not a portable proof: after process restart or any inode,
+/// timestamp, permission, size or span-roster change, hash the full slot
+/// again. Legacy writable/hard-linked spans always take the full path.
+#[cfg(unix)]
+fn immutable_slot_identity(root:&Path,record:&Value,slot:&str,width:usize,expected:u64,b:&mut Budget<'_>)->Result<Option<[u8;32]>>{
+    use std::os::unix::{ffi::OsStrExt,fs::MetadataExt};
+    let mut hash=Sha256::new();
+    let path=root.as_os_str().as_bytes();
+    hash.update((path.len()as u64).to_le_bytes());hash.update(path);
+    hash.update(slot.as_bytes());hash.update((width as u64).to_le_bytes());
+    hash.update(expected.to_le_bytes());hash.update(operative::field(record,"sha256")?.as_bytes());
+    let mut total=0u64;
+    let refs=record["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: missing retained rollback spans")?;
+    for reference in refs{
+        b.branch()?;b.charge(128,0)?;
+        let file=span_path(root,reference)?;let count=size(reference)?;
+        if count%width as u64!=0{return Err("E_INTEGRITY: rollback span alignment".into())}
+        total=total.checked_add(count).filter(|n|*n<=expected).ok_or("E_INTEGRITY: rollback span coverage")?;
+        let meta=match std::fs::symlink_metadata(&file){Ok(meta)=>meta,Err(_)=>return Ok(None)};
+        if !meta.file_type().is_file()||meta.len()!=count||meta.nlink()!=1||meta.mode()&0o222!=0{return Ok(None)}
+        hash.update(operative::field(reference,"sha256")?.as_bytes());
+        hash.update(operative::field(reference,"nativeDigest")?.as_bytes());hash.update(count.to_le_bytes());
+        for v in [meta.dev(),meta.ino(),meta.nlink(),meta.size(),meta.mode()as u64,
+            meta.mtime()as u64,meta.mtime_nsec()as u64,meta.ctime()as u64,meta.ctime_nsec()as u64]{hash.update(v.to_le_bytes());}
+    }
+    if total!=expected{return Err("E_INTEGRITY: exact full rollback parameter extent".into())}
+    Ok(Some(hash.finalize().into()))
+}
+#[cfg(not(unix))]
+fn immutable_slot_identity(_: &Path,_:&Value,_:&str,_:usize,_:u64,_:&mut Budget<'_>)->Result<Option<[u8;32]>>{Ok(None)}
+fn verified_slot_memo(key:[u8;32],remember:bool,memory:u64)->bool{
+    struct Memo{clock:u64,rows:BTreeMap<[u8;32],u64>}
+    static CACHE:std::sync::OnceLock<std::sync::Mutex<Memo>>=std::sync::OnceLock::new();
+    let capacity=usize::try_from(memory/64/128).unwrap_or(usize::MAX);
+    if capacity==0{return false}
+    let Ok(mut memo)=CACHE.get_or_init(||std::sync::Mutex::new(Memo{clock:0,rows:BTreeMap::new()})).lock()else{return false};
+    memo.clock=memo.clock.saturating_add(1);let tick=memo.clock;
+    if let Some(last)=memo.rows.get_mut(&key){*last=tick;return true}
+    if remember{
+        while memo.rows.len()>=capacity{
+            let Some(old)=memo.rows.iter().min_by_key(|(_,last)|*last).map(|(key,_)|*key)else{break};
+            memo.rows.remove(&old);
+        }
+        memo.rows.insert(key,tick);
+    }
+    false
+}
 /// Only refinement into a different job may discard incomplete slot pairs.
 /// Every surviving source span is still authenticated, even for discarded
 /// pairs. A missing tensor, wrong digest or malformed extent always fails.
@@ -79,6 +128,8 @@ pub(super) fn verify_component_slots(root:&Path,checkpoint:&Value,weights_only:b
             let mut missing=false;
             let record=&row[slot];let expected=(extent(&shape)?as u64).checked_mul(width as u64).ok_or("E_LIMIT: restored optimizer extent")?;
             if record["dtype"]!=dtype||integers(&record["shape"])?!=shape||record["bytes"].as_u64()!=Some(expected){return Err("E_INTEGRITY: restored optimizer representation".into());}
+            let immutable=if discard{None}else{immutable_slot_identity(root,record,slot,width,expected,b)?};
+            if immutable.is_some_and(|key|verified_slot_memo(key,false,b.limits.memory_bytes)){continue}
             let mut full=Sha256::new();let mut total=0u64;
             for reference in record["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: missing retained rollback spans")?{
                 let path=span_path(root,reference)?;let count=size(reference)?;
@@ -104,6 +155,11 @@ pub(super) fn verify_component_slots(root:&Path,checkpoint:&Value,weights_only:b
                     format!("{:x}",native.finalize())!=operative::field(reference,"nativeDigest")?{return Err("E_INTEGRITY: retained rollback native span digest".into());}
             }
             if total!=expected||!missing&&format!("{:x}",full.finalize())!=operative::field(record,"sha256")?{return Err("E_INTEGRITY: exact full rollback parameter digest".into());}
+            if let Some(key)=immutable{
+                if immutable_slot_identity(root,record,slot,width,expected,b)?==Some(key){
+                    verified_slot_memo(key,true,b.limits.memory_bytes);
+                }
+            }
         }
     }
     Ok(())
@@ -552,6 +608,16 @@ impl Storage{
                     self.read_span(span,b,c,|_|Ok(()))?;
                     let canonical=span_path(&self.root,span)?;let scratch=scratch_path(&self.root,span)?;
                     if canonical.exists(){return Err("E_CONFLICT: canonical span appeared inside exclusive work transaction".into());}
+                    // Only newly produced canonical assets are sealed. They
+                    // are never edited in place; future updates name a new
+                    // digest. Unix unlink still permits normal retirement.
+                    #[cfg(unix)]{
+                        use std::os::unix::fs::PermissionsExt;
+                        let mut permissions=std::fs::metadata(&scratch)?.permissions();
+                        permissions.set_mode(permissions.mode()&!0o222);
+                        std::fs::set_permissions(&scratch,permissions)?;
+                        File::open(&scratch)?.sync_all()?;
+                    }
                     operative::durable::replace(&scratch,&canonical)?;
                     self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.remove(key);
                 }

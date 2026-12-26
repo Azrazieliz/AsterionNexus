@@ -46,6 +46,43 @@ internal object NexusTrainingTelemetry {
             .put("boundaryProcessPssBytes",listOfNotNull(start.pssBytes,end.pssBytes).maxOrNull()?:JSONObject.NULL)
             .put("boundaryAvailableBytes",listOfNotNull(start.availableBytes,end.availableBytes).minOrNull()?:JSONObject.NULL)
     }
+    /** Attach authenticated native I/O counters. These count the native
+     * session's observed bytes, not total phone or Internet traffic. */
+    fun privateCost(observation:JSONObject,result:JSONObject,request:JSONObject):JSONObject {
+        for((target,source) in listOf("nativeReadBytes" to "bytesRead","nativeWriteBytes" to "bytesWritten","nativeWork" to "work")){
+            result.optLong(source,-1).takeIf{it>=0}?.let{observation.put(target,it)}
+        }
+        if(result.optBoolean("complete")){
+            val roots=request.getJSONObject("authority").getJSONArray("originals")
+            val allowed=(0 until roots.length()).map{roots.getString(it)}.toSet()
+            val samples=request.getJSONArray("samples")
+            val seen=HashSet<String>()
+            val visits=result.getJSONObject("checkpoint").getJSONObject("cursors")
+            val remaining=visits.keys().asSequence().associateWith{visits.getLong(it)}.toMutableMap()
+            for(i in 0 until samples.length()){
+                val sample=samples.getJSONObject(i);val stage=sample.getString("stage")
+                val count=remaining[stage]?:0L
+                if(count<=0)continue
+                remaining[stage]=count-1
+                val evidence=sample.getJSONArray("evidence")
+                for(j in 0 until evidence.length())evidence.getString(j).takeIf{it in allowed}?.let(seen::add)
+            }
+            observation.put("distinctOriginalsStudied",seen.size.toLong())
+        }
+        return observation
+    }
+    fun corpusCost(observation:JSONObject,progress:JSONObject):JSONObject {
+        progress.optJSONObject("resourceObservation")?.let{resource->
+            for((target,source) in listOf("nativeReadBytes" to "readBytes","nativeWriteBytes" to "outputBytes","nativeWork" to "work")){
+                resource.optLong(source,-1).takeIf{it>=0}?.let{observation.put(target,it)}
+            }
+        }
+        progress.optJSONObject("coverage")?.optJSONObject("corpora")?.let{corpora->
+            val total=corpora.keys().asSequence().fold(0L){n,id->Math.addExact(n,corpora.getJSONObject(id).getLong("distinctOccurrences"))}
+            observation.put("authenticatedCorpusOccurrences",total)
+        }
+        return observation
+    }
     @Synchronized fun retain(context: Context,profile:String,job:String,step:Long,observation:JSONObject) {
         if(observation.getLong("completedSteps")<=0)return
         // Measured observations are auxiliary: an unavailable sensor or
@@ -67,8 +104,54 @@ internal object NexusTrainingTelemetry {
                 .put("maximumBoundaryThermalStatus",maxOf(old.optInt("maximumBoundaryThermalStatus",-1),observation.optInt("boundaryThermalStatus",-1)))
                 .put("maximumBoundaryProcessPssBytes",maxOf(old.optLong("maximumBoundaryProcessPssBytes",0),observation.optLong("boundaryProcessPssBytes",0)))
                 .put("last",observation)
+            val io=observation.has("nativeReadBytes")&&observation.has("nativeWriteBytes")
+            result.put("nativeIoObservedIntervals",total("nativeIoObservedIntervals",if(io)1 else 0))
+            for(field in listOf("nativeReadBytes","nativeWriteBytes","nativeWork"))
+                result.put(field,total(field,observation.optLong(field,0L)))
+            for(field in listOf("distinctOriginalsStudied","authenticatedCorpusOccurrences")){
+                val value=observation.optLong(field,old.optLong(field,-1L))
+                if(value>=0)result.put(field,value)
+            }
             prefs.edit().putString(key,result.toString()).apply()
         }
+    }
+    /** Independent paired competence is kept separate from optimization
+     * loss. Only an exact completed job with complete timing observations
+     * receives acquisition-efficiency denominators. Each metric retains
+     * its original units and confidence bounds, not a fabricated universal score. */
+    fun efficiency(context:Context,profile:String,job:String,certificate:JSONObject,verified:JSONObject):JSONObject? {
+        val device=retained(context,profile,job)?:return null
+        if(verified.optString("schema")!="asterion.verified-competence/1"||verified.optString("profile")!=profile||
+            device.getLong("steps")!=device.getLong("lastStep"))return null
+        val metrics=certificate.getJSONObject("body").getJSONObject("review").getJSONObject("body")
+            .getJSONObject("decision").getJSONArray("metrics")
+        val seconds=device.getLong("wallNanoseconds")/1e9
+        if(seconds<=0.0)return null
+        val intervals=device.getLong("observations")
+        val joules=if(device.optLong("batteryObservedIntervals")==intervals)
+            device.getLong("deviceBatteryDischargeNwh")*3.6e-6 else 0.0
+        val bytes=if(device.optLong("nativeIoObservedIntervals")==intervals)
+            device.getLong("nativeReadBytes").toDouble()+device.getLong("nativeWriteBytes").toDouble() else 0.0
+        val originals=device.optLong("distinctOriginalsStudied",0L)
+        val occurrences=device.optLong("authenticatedCorpusOccurrences",0L)
+        val rows=org.json.JSONArray()
+        for(i in 0 until metrics.length()){
+            val metric=metrics.getJSONObject(i)
+            val gain=-metric.getDouble("pairedMean");val lower=-metric.getDouble("upperBound")
+            if(!gain.isFinite()||!lower.isFinite())continue
+            val row=JSONObject().put("metric",metric.getString("metric")).put("stratum",metric.getString("stratum"))
+                .put("independentGroups",metric.getLong("groups")).put("pairedGain",gain).put("conservativeGain",lower)
+                .put("gainPerTrainingSecond",gain/seconds).put("conservativeGainPerTrainingSecond",lower/seconds)
+            if(joules>0)row.put("gainPerObservedDeviceJoule",gain/joules)
+            if(bytes>0)row.put("gainPerNativeIoByte",gain/bytes)
+            if(originals>0)row.put("gainPerDistinctOriginalStudied",gain/originals)
+            if(occurrences>0)row.put("gainPerAuthenticatedCorpusOccurrence",gain/occurrences)
+            rows.put(row)
+        }
+        return JSONObject().put("schema","nexus.independently-measured-learning-efficiency/1")
+            .put("certificateDigest",verified.getString("certificateDigest")).put("job",job)
+            .put("candidateSha256",verified.getString("candidateSha256")).put("device",device)
+            .put("metrics",rows).put("energyScope","whole-device battery discharge between observed training boundaries")
     }
     fun retained(context:Context,profile:String,job:String):JSONObject?=
         context.applicationContext.getSharedPreferences("nexus-training-telemetry",Context.MODE_PRIVATE)

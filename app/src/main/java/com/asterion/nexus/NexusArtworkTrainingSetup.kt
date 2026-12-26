@@ -192,7 +192,7 @@ internal object NexusArtworkTrainingSetup {
         val frontiers=NexusNativeAcquisition.frontiers(c,g)
         return frontiers.length()>0&&frontiers.keys().asSequence().all{name->
             frontiers.getJSONObject(name).getJSONObject("admission").optJSONObject("artworkPartition")
-                ?.optJSONObject("sourceSelection")?.let{selection->val stable=p.copy(selection);if(profile in setOf("E04","E05"))stable.remove("census");p.same(stable,expected)}==true
+                ?.optJSONObject("sourceSelection")?.let{selection->val stable=p.copy(selection);if(profile in setOf("E04","E05"))stable.remove("census");stable.remove(NexusTrainingEvidencePriority.FIELD);p.same(stable,expected)}==true
         }
     }
     internal fun prior(c:Context,account:String,capturePin:String,signal:CancellationSignal,profile:String="E01"):Prior?{
@@ -244,7 +244,7 @@ internal object NexusArtworkTrainingSetup {
             .values.firstOrNull{rows->rows.size==3&&rows.map{r->r.getString("artworkPartitionRole")}.toSet()==roles.toSet()&&rows.all{r->
                 val witness=r.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition")
                 val parent=witness.optJSONObject("incrementalParent")
-                witness.optJSONObject("sourceSelection")?.let{p.same(it,NexusArtworkTrainingFolder.selection(c,profile,scope.account))}==true&&
+                witness.optJSONObject("sourceSelection")?.let{p.same(p.copy(it).apply{remove(NexusTrainingEvidencePriority.FIELD)},NexusArtworkTrainingFolder.selection(c,profile,scope.account))}==true&&
                     (if(prior==null)parent==null else parent!=null&&p.same(parent,prior.proof))
             }}?:return null
         for(row in set)require(NexusNativePreparation.requireLiveConnection(c,row,true,catalogue.id,catalogue.capture)==scope)

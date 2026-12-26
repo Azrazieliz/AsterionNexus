@@ -359,7 +359,7 @@ internal object NexusArtworkPartitions {
         require(parentJob.optBoolean("animationOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
-        val selection=NexusArtworkTrainingSetup.animationSelection()
+        val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.animationSelection(),prior)
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
@@ -439,11 +439,13 @@ internal object NexusArtworkPartitions {
                 val pin=NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,request,null);targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return AnimationProgress("Retaining independent animation populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
+                val priority=prior?.takeIf{roleSelection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY}
+                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job)}
+                priority.use{reader->store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
                             if(prior!=null&&role=="construction")if(r.getInt(2)==1)"construction-new"else"construction-replay"else role}}
-                },64,8,signal)}
+                },reader?.let{r->NexusCorpusStore.ArtworkPriority{asset->r.score(asset)}},64,8,signal)}}
             if(!admission.getBoolean("complete"))return AnimationProgress("Admitting the exact moving-image populations")
             current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
             audit(c,client,store,frontiers,signal);current(c,plan)
@@ -590,7 +592,7 @@ internal object NexusArtworkPartitions {
         require(parentJob.optBoolean("soundOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
-        val selection=NexusArtworkTrainingSetup.soundSelection()
+        val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.soundSelection(),prior)
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
@@ -670,11 +672,13 @@ internal object NexusArtworkPartitions {
                 val pin=NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,request,null);targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return SoundProgress("Retaining independent sound populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
+                val priority=prior?.takeIf{roleSelection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY}
+                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job)}
+                priority.use{reader->store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN sound_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
                             if(prior!=null&&role=="construction")if(r.getInt(2)==1)"construction-new"else"construction-replay"else role}}
-                },64,8,signal)}
+                },reader?.let{r->NexusCorpusStore.ArtworkPriority{asset->r.score(asset)}},64,8,signal)}}
             if(!admission.getBoolean("complete"))return SoundProgress("Admitting the exact audio populations")
             current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
             audit(c,client,store,frontiers,signal);current(c,plan)
@@ -694,7 +698,7 @@ internal object NexusArtworkPartitions {
         if(latest==null||latest.key!=parentJob.getString("inventoryKey")||latest.id!=parentJob.optString("reviewedInventoryId"))
             return Progress("Library observation advanced; preparing its current Artwork population",true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
-        val selection=NexusArtworkTrainingFolder.selection(c,profile,scope.account)
+        val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingFolder.selection(c,profile,scope.account),prior)
         val prior=NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,latest).capturePin,signal,profile)
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
@@ -716,12 +720,14 @@ internal object NexusArtworkPartitions {
                 targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return Progress("Retaining independent Artwork populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,prior?.proof,selection,{asset->
+                val priority=prior?.takeIf{selection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY}
+                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job)}
+                priority.use{reader->store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,prior?.proof,selection,{asset->
                     db.rawQuery("SELECT CASE WHEN a.grouped=0 THEN 'deferred' ELSE c.role END,a.fresh FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{
                         require(it.moveToFirst());val role=it.getString(0)
                         if(prior!=null&&role=="construction")if(it.getInt(1)==1)"construction-new" else "construction-replay" else role
                     }
-                },64,8,signal)}
+                },reader?.let{r->NexusCorpusStore.ArtworkPriority{asset->r.score(asset)}},64,8,signal)}}
             if(!admission.getBoolean("complete"))return Progress("Admitting independent Artwork populations")
             current(c,plan);val frontiers=JSONObject()
             for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",plan.requests.getString(role))

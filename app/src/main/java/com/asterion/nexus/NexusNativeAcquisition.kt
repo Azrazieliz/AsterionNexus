@@ -445,8 +445,11 @@ internal object NexusNativeAcquisition {
                                         val next=invoke("advance")
                                         val previousStep=latest.optJSONObject("progress")?.optLong("step",0L)?:0L
                                         val currentStep=next.optJSONObject("progress")?.optLong("step",0L)?:0L
-                                        if(currentStep>previousStep)NexusTrainingTelemetry.retain(c,g.request.getString("derivative"),g.job,currentStep,
-                                            NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),currentStep-previousStep))
+                                        if(currentStep>previousStep){
+                                            next.optJSONObject("progress")?.let{NexusTrainingEvidencePriority.observe(c,g.job,it)}
+                                            NexusTrainingTelemetry.retain(c,g.request.getString("derivative"),g.job,currentStep,
+                                                NexusTrainingTelemetry.corpusCost(NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),currentStep-previousStep),next.getJSONObject("progress")))
+                                        }
                                         val progressed=NexusNativeAdvancePolicy.acquisitionProgress(latest,next)
                                         latest=next
                                         NexusTrainingTelemetry.retained(c,g.request.getString("derivative"),g.job)?.let{

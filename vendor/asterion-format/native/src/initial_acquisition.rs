@@ -450,6 +450,21 @@ fn checkpoint(
     Ok(prior["checkpoint"].take())
 }
 
+fn memo_moment_signal(digest:&str,value:Option<bool>,limit:u64)->Option<bool>{
+    static CACHE:std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String,bool>>>=std::sync::OnceLock::new();
+    let capacity=usize::try_from(limit/64/128).unwrap_or(usize::MAX);
+    if capacity==0{return None}
+    let mut cache=CACHE.get_or_init(||std::sync::Mutex::new(std::collections::BTreeMap::new())).lock().ok()?;
+    if let Some(known)=cache.get(digest){return Some(*known)}
+    if let Some(signal)=value{
+        while cache.len()>=capacity{
+            let Some(key)=cache.keys().next().cloned()else{break};cache.remove(&key);
+        }
+        cache.insert(digest.to_owned(),signal);
+    }
+    None
+}
+
 fn measure(
     output: &mut Value,
     parameters: &Value,
@@ -482,8 +497,11 @@ fn measure(
         let (digest, signal) = if let Some(store) = disk {
             let record = &row["tensor"];
             let digest = operative::field(record, "sha256")?.to_owned();
-            let mut signal = false;
-            for (i, span) in row["second"]["nativeSpans"]
+            let second_digest=operative::field(&row["second"],"sha256")?;
+            b.charge(1,c)?;
+            let previous=memo_moment_signal(second_digest,None,b.max_bytes);
+            let mut signal=previous.unwrap_or(false);
+            if previous.is_none(){for (i, span) in row["second"]["nativeSpans"]
                 .as_array()
                 .ok_or("E_INTEGRITY: stored second moments")?
                 .iter()
@@ -502,6 +520,8 @@ fn measure(
                 if signal {
                     break;
                 }
+            }
+                memo_moment_signal(second_digest,Some(signal),b.max_bytes);
             }
             (digest, signal)
         } else {

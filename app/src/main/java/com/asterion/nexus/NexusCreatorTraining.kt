@@ -1050,16 +1050,17 @@ internal object NexusCreatorTraining {
                     advanceWritingParent(c,head.request,journal,head.approved,previous,signal,full=true) else advanceStored(journal,head.approved,previous,parent)})
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
-            NexusGenesisWriting.checkpoint(head.request, NexusJournalWire.decode(bytes, RESULT),
+            val decoded=NexusJournalWire.decode(bytes, RESULT)
+            NexusGenesisWriting.checkpoint(head.request, decoded,
                 next, requestSha, signer, previous?.let { sha(it.raw) },head.matrices)
             approve()
             val signed = pending ?: sign(bytes)
-            NexusLearningExperiment.record(head.request,next,signed.json())
+            NexusLearningExperiment.record(head.request,next,decoded)
             verifyStored(journal, head.approved, signed)
             approve()
             journal.commit(next, signed)
-            if(deviceStart!=null)NexusTrainingTelemetry.retain(c,"E07",id,next.toLong(),
-                NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()))
+            if(deviceStart!=null)runCatching{NexusTrainingTelemetry.retain(c,"E07",id,next.toLong(),
+                NexusTrainingTelemetry.privateCost(NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()),decoded,head.request))}
             previous = signed
             step = next
             // Return the confirmed boundary before asking for workspace
@@ -1436,16 +1437,17 @@ internal object NexusCreatorTraining {
                      else if(acousticParent!=null)advanceAcousticParent(c,head.request,journal,head.approved,previous,signal,fullVoice=true)
                      else advanceStored(journal,head.approved,previous,parent)})
                 signal.throwIfCanceled()
-                NexusFullAcquisition.checkpoint(route, head.request, NexusJournalWire.decode(bytes, RESULT),
+                val decoded=NexusJournalWire.decode(bytes, RESULT)
+                NexusFullAcquisition.checkpoint(route, head.request, decoded,
                     next, requestSha, signerSha, previous?.let { sha(it.raw) },head.matrices)
                 authorize()
                 val signed = pending ?: sign(bytes)
-                NexusLearningExperiment.record(head.request,next,signed.json())
+                NexusLearningExperiment.record(head.request,next,decoded)
                 verifyStored(journal, head.approved, signed)
                 authorize()
                 journal.commit(next, signed)
-                if(deviceStart!=null)NexusTrainingTelemetry.retain(c,route.profile,id,next.toLong(),
-                    NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()))
+                if(deviceStart!=null)runCatching{NexusTrainingTelemetry.retain(c,route.profile,id,next.toLong(),
+                    NexusTrainingTelemetry.privateCost(NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()),decoded,head.request))}
                 previous = signed
                 step = next
                 // Return the native-verified recovery boundary before
@@ -2137,7 +2139,8 @@ internal object NexusCreatorTraining {
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             beforeSlice()
-            val result = checkProgress(approved, NexusJournalWire.decode(bytes, if(stored) RESULT else 2 shl 20),
+            val decoded=NexusJournalWire.decode(bytes,if(stored) RESULT else 2 shl 20)
+            val result = checkProgress(approved, decoded,
                 requestSha, keySha, previous?.let { sha(it.raw) }, next)
             if (stored) require(result.getJSONObject("lastObservation").getBoolean("reportedOrdinalMatches")) {
                 "This runtime reported the wrong sample; no learning receipt was committed"
@@ -2146,8 +2149,8 @@ internal object NexusCreatorTraining {
             if (stored) verifyStored(journal, head.request, signed)
             if (oneStoredSlice) beforeSlice()
             journal.commit(next, signed)
-            if(deviceStart!=null)NexusTrainingTelemetry.retain(c,approved.getString("profile"),id,next.toLong(),
-                NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()))
+            if(deviceStart!=null)runCatching{NexusTrainingTelemetry.retain(c,approved.getString("profile"),id,next.toLong(),
+                NexusTrainingTelemetry.privateCost(NexusTrainingTelemetry.interval(deviceStart,NexusTrainingTelemetry.sample(c),(next-step).toLong()),decoded,approved))}
             previous = signed
             step = next
             summary = result.put("digest", sha(bytes))

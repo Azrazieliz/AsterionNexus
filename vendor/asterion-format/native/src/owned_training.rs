@@ -166,7 +166,34 @@ fn slot(value:&Value,shape:&[usize])->Result<Vec<f64>>{
 
 /// Initial randomness is a named counter stream pinned by the file, parameter
 /// identity and explicit acquisition seed. It is not a pretrained parameter.
-struct Initializer{prefix:Sha256,kind:String,low:f64,high:f64}
+struct Initializer{identity:String,prefix:Sha256,kind:String,low:f64,high:f64}
+/// Exact deterministic conclusions from this process, never an externally
+/// supplied shortcut. Capacity follows the live numerical memory grant;
+/// evicting a memo merely recalculates the same initializer.
+struct InitializerMemo{clock:u64,rows:BTreeMap<String,(String,u64)>}
+fn initializer_memo()->&'static std::sync::Mutex<InitializerMemo>{
+    static CACHE:std::sync::OnceLock<std::sync::Mutex<InitializerMemo>>=std::sync::OnceLock::new();
+    CACHE.get_or_init(||std::sync::Mutex::new(InitializerMemo{clock:0,rows:BTreeMap::new()}))
+}
+fn memo_initializer(identity:&str,digest:Option<&str>,b:&mut Budget,c:&AtomicBool)->Result<Option<String>>{
+    b.charge(1,c)?;
+    let capacity=usize::try_from(b.max_bytes/64/256).unwrap_or(usize::MAX);
+    if capacity==0{return Ok(None)}
+    let Ok(mut memo)=initializer_memo().lock()else{return Ok(None)};
+    memo.clock=memo.clock.saturating_add(1);let tick=memo.clock;
+    if let Some((value,last))=memo.rows.get_mut(identity){
+        if digest.is_some_and(|expected|expected!=value.as_str()){return Err("E_INTEGRITY: deterministic initializer changed within one runtime".into())}
+        *last=tick;return Ok(Some(value.clone()))
+    }
+    if let Some(value)=digest{
+        while memo.rows.len()>=capacity{
+            let Some(old)=memo.rows.iter().min_by_key(|(_,(_,time))|*time).map(|(key,_)|key.clone())else{break};
+            memo.rows.remove(&old);
+        }
+        memo.rows.insert(identity.to_owned(),(value.to_owned(),tick));
+    }
+    Ok(None)
+}
 impl Initializer{
     fn new(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let shape=integers(&descriptor["shape"])?;
@@ -185,7 +212,7 @@ impl Initializer{
         // initialized digest state; random bytes and signed lineage do not
         // change.
         let mut prefix=Sha256::new();prefix.update(seed.as_bytes());
-        Ok(Self{prefix,kind:kind.into(),low,high})
+        Ok(Self{identity:seed,prefix,kind:kind.into(),low,high})
     }
     fn work(&self)->u64{match self.kind.as_str(){"constant"=>1,"uniform"=>128,_=>256}}
     fn value(&self,i:usize)->Result<f32>{
@@ -255,6 +282,11 @@ pub(crate) fn initialize_record(name:&str,descriptor:&Value,seed:&Value,store:&d
             store.write_f32_blocks(&shape,&mut |start,n,b,c|initial_block(&init,start,n,parallelism,b,c),b,c)
         }else{store.generate_f32(&shape,init.work(),&mut |i|init.value(i),b,c)}
     })?;
+    // The stored initializer already streamed and hashed these exact
+    // values. Retain its identity/digest rather than generate the entire
+    // tensor a second time for the very first movement measurement.
+    let digest=field(&tensor,"sha256")?;
+    memo_initializer(&init.identity,Some(digest),b,c)?;
     let zero=b.with_live_scope(|b|store.zero_f64(&shape,b,c))?;
     Ok(json!({"step":0,"acquisition":{"updates":0,"evidence":[],"objectives":[]},"tensor":tensor,"first":zero,"second":zero}))
 }
@@ -263,13 +295,17 @@ pub(crate) fn initialize_record(name:&str,descriptor:&Value,seed:&Value,store:&d
 /// the training engine has streamed that parameter successfully.
 pub(crate) fn initializer_digest(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
-    let init=Initializer::new(name,descriptor,seed,b,c)?;let mut hash=Sha256::new();
+    let init=Initializer::new(name,descriptor,seed,b,c)?;
+    if let Some(digest)=memo_initializer(&init.identity,None,b,c)?{return Ok(digest)}
+    let mut hash=Sha256::new();
     for start in (0..n).step_by(4096){
         let end=(start+4096).min(n);
         b.charge(((end-start)as u64).checked_mul(init.work()+4).ok_or("E_LIMIT: streamed initializer digest")?,c)?;
         for i in start..end{hash.update(init.value(i)?.to_le_bytes());}
     }
-    Ok(format!("{:x}",hash.finalize()))
+    let digest=format!("{:x}",hash.finalize());
+    memo_initializer(&init.identity,Some(&digest),b,c)?;
+    Ok(digest)
 }
 
 /// Collect only this call's successful updates. Fold them into the established
@@ -1366,7 +1402,7 @@ mod initializer_prefix_fixtures{
     #[test]
     fn parallel_initialization_retains_order_and_exact_counter_bytes(){
         let mut prefix=Sha256::new();prefix.update("5a".repeat(32).as_bytes());
-        let init=Initializer{prefix,kind:"normal".into(),low:-0.125,high:0.03125};
+        let init=Initializer{identity:"5a".repeat(32),prefix,kind:"normal".into(),low:-0.125,high:0.03125};
         let cancel=AtomicBool::new(false);let mut serial=Budget::new(32<<20,1<<30);
         let mut parallel=Budget::new(32<<20,1<<30);
         let a=initial_block(&init,8191,65_539,1,&mut serial,&cancel).unwrap();
@@ -1382,7 +1418,7 @@ mod initializer_prefix_fixtures{
         let seed="5a".repeat(32);
         let mut prefix=Sha256::new();prefix.update(seed.as_bytes());
         for kind in ["constant","uniform","normal"]{
-            let init=Initializer{prefix:prefix.clone(),kind:kind.into(),low:-0.125,high:0.03125};
+            let init=Initializer{identity:seed.clone(),prefix:prefix.clone(),kind:kind.into(),low:-0.125,high:0.03125};
             for i in (0..100_000).chain([usize::MAX/2,usize::MAX]){
                 let uniform=|lane:u64|->f64{
                     let mut h=Sha256::new();h.update(seed.as_bytes());h.update((i as u64).to_le_bytes());h.update(lane.to_le_bytes());

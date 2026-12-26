@@ -73,15 +73,16 @@ fn account_stage(footprint:WorkFootprint,old:Option<u64>,length:u64,limit:u64)->
 }
 
 pub(super) struct Cache<'a>{
-    work:&'a Work,scope:String,slots:usize,limit:u64,entries:serde_json::Map<String,Value>,
+    work:&'a Work,scope:String,slots:usize,limit:u64,capacity:u64,clock:u64,entries:serde_json::Map<String,Value>,
     // Only during the sequential preparation loop under Work's exclusive
     // lock. Never signed, reused at reopen, or used to authorize source data.
     footprint:Option<WorkFootprint>,
 }
 impl<'a> Cache<'a>{
     pub(super) fn open(work:&'a Work,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<Self>{
-        // Half of each slot's share leaves room for atomic replacement
-        // inside the already granted private journal.
+        // Capacity is a real aggregate disk grant, not an equal slice
+        // assigned to every hash slot. A large prepared original may reuse
+        // available space left by smaller or inactive observations.
         let maximum=configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: current acquisition journal extent")?;
         let configured=configuration.get("preparedObservationCache");
         let (slots,capacity)=if let Some(option)=configured{
@@ -91,7 +92,11 @@ impl<'a> Cache<'a>{
                 .ok_or("E_RESOURCE: actual prepared observation cache exceeds its private journal share")?;
             (usize::try_from(count)?,capacity)
         }else{(DEFAULT_SLOTS,work.storage/8)};
-        let limit=(capacity/(2*slots as u64)).min(maximum).min(b.limits.memory_bytes/32);
+        // An individual entry must coexist with its atomic replacement
+        // and fit the measured live parse/verification workspace. The
+        // previous per-slot division by 32 prevented useful large samples
+        // from being retained even when nearly the entire cache was free.
+        let limit=(capacity/2).min(b.limits.memory_bytes/8);
         let raw=&state["preparedObservationCache"];
         let entries=if raw.is_null(){serde_json::Map::new()}else{
             if raw["schema"]!=CACHE_SCHEMA{return Err("E_INTEGRITY: unknown signed prepared observation cache scope".into());}
@@ -108,7 +113,8 @@ impl<'a> Cache<'a>{
         let scope=operative::digest("native-preparation-work-scope",&json!({
             "job":state["id"],"scope":state["scope"],"baseline":state["baseline"],"requestDigest":state["requestDigest"]
         }))?;
-        Ok(Self{work,scope,slots,limit,entries,footprint:None})
+        let clock=entries.values().filter_map(|row|row["lastUse"].as_u64()).max().unwrap_or(0);
+        Ok(Self{work,scope,slots,limit,capacity,clock,entries,footprint:None})
     }
     pub(super) fn index(self)->Value{if self.entries.is_empty(){Value::Null}else{json!({"schema":CACHE_SCHEMA,"slots":self.entries})}}
     pub(super) fn key(&self,source:&Value,b:&mut Budget<'_>)->Result<String>{
@@ -119,7 +125,7 @@ impl<'a> Cache<'a>{
             "numericCompiler":option_env!("ASTERION_NUMERIC_RUST_BUILD"),"numericFlags":option_env!("ASTERION_NUMERIC_RUST_FLAGS")}))
     }
     pub(super) fn maximum_entry(&self)->u64{self.limit.saturating_mul(3)}
-    pub(super) fn load(&self,key:&str,session:&NativeSession,b:&mut Budget<'_>)->Result<Option<(Value,memory::Reservation)>>{
+    pub(super) fn load(&mut self,key:&str,session:&NativeSession,b:&mut Budget<'_>)->Result<Option<(Value,memory::Reservation)>>{
         let name=slot(key,self.slots)?;
         let Some(row)=self.entries.get(&name).filter(|r|r["key"]==key)else{return Ok(None);};
         let size=row["bytes"].as_u64().ok_or("E_INTEGRITY: exact signed prepared observation extent")?;
@@ -154,6 +160,8 @@ impl<'a> Cache<'a>{
         let parsed:Value=serde_json::from_slice(&bytes)?;
         resident.shrink(crate::native_program::value_bytes(&parsed,b.limits.memory_bytes,0)?)?;
         if parsed["schema"]!=CACHE_SCHEMA||parsed["key"]!=key{return Err("E_INTEGRITY: committed preparation payload scope".into());}
+        self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: preparation cache recency")?;
+        self.entries.get_mut(&name).ok_or("E_INTEGRITY: current preparation slot")?["lastUse"]=json!(self.clock);
         Ok(Some((parsed,resident)))
     }
     pub(super) fn save(&mut self,key:&str,fields:&mut serde_json::Map<String,Value>,receipts:&mut Vec<Value>,session:&NativeSession,b:&mut Budget<'_>)->Result<()>{
@@ -163,13 +171,13 @@ impl<'a> Cache<'a>{
         for key in fields.keys(){
             b.branch()?;
             size=size.checked_add(key.len()as u64).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: exact prepared cache field roster")?;
-            if size>self.maximum_entry()||size>b.limits.memory_bytes/16{return Ok(());}
+            if size>self.maximum_entry()||size>b.limits.memory_bytes/4{return Ok(());}
         }
         for value in fields.values().chain(receipts.iter()){
             b.branch()?;
             size=size.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
                 .ok_or("E_LIMIT: exact prepared cache value size")?;
-            if size>self.maximum_entry()||size>b.limits.memory_bytes/16{return Ok(());}
+            if size>self.maximum_entry()||size>b.limits.memory_bytes/4{return Ok(());}
         }
         let _body=session.reserve_external(1024)?;
         with_slot_projection(key,fields,receipts,|body|{
@@ -188,11 +196,31 @@ impl<'a> Cache<'a>{
             let prior=slot_extent(&path)?;
             let discarded=slot_extent(&scratch)?;
             if discarded.is_some(){std::fs::remove_file(&scratch)?;}
-            let footprint=match (cached,discarded){
+            let mut footprint=match (cached,discarded){
                 (Some(footprint),Some(bytes))=>account_discard(footprint,bytes)?,
                 (Some(footprint),None)=>footprint,
                 (None,_)=>self.work.storage_footprint(b)?,
             };
+            // Retain original-derived observations under their exact signed
+            // digest. Evict least recently used disposable slots until the
+            // actual aggregate cache grant admits the new atomic write.
+            // A crash after eviction causes only a cache miss, not lost
+            // optimizer state or a change to any source authorization.
+            let mut occupied=self.entries.values().try_fold(0u64,|sum,row|
+                sum.checked_add(row["bytes"].as_u64().ok_or("E_INTEGRITY: cache slot extent")?).ok_or("E_LIMIT: preparation cache occupancy"))?;
+            while occupied.checked_add(length).is_none_or(|n|n>self.capacity)||
+                footprint.bytes.checked_add(length).is_none_or(|n|n>self.work.storage){
+                b.branch()?;
+                let victim=self.entries.iter().filter(|(slot,_)|*slot!=&name)
+                    .min_by_key(|(_,row)|row["lastUse"].as_u64().unwrap_or(0)).map(|(slot,_)|slot.clone());
+                let Some(victim)=victim else{self.footprint=Some(footprint);return Ok(())};
+                let row=self.entries.remove(&victim).ok_or("E_INTEGRITY: preparation cache victim")?;
+                occupied=occupied.checked_sub(row["bytes"].as_u64().ok_or("E_INTEGRITY: cache victim extent")?).ok_or("E_INTEGRITY: cache occupation")?;
+                for suffix in ["json","pending"]{
+                    let orphan=self.work.root.join(format!("prepared-observation-{victim}.{suffix}"));
+                    if let Some(size)=slot_extent(&orphan)?{std::fs::remove_file(orphan)?;footprint=account_discard(footprint,size)?;}
+                }
+            }
             let Some(committed)=account_stage(footprint,prior,length,self.work.storage)?else{
                 self.footprint=Some(footprint);return Ok(())
             };
@@ -208,7 +236,8 @@ impl<'a> Cache<'a>{
             if result.is_err(){let _=std::fs::remove_file(&scratch);}
             let digest=result?;
             self.footprint=Some(committed);
-            self.entries.insert(name,json!({"key":key,"bytes":length,"sha256":digest}));
+            self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: preparation cache recency")?;
+            self.entries.insert(name,json!({"key":key,"bytes":length,"sha256":digest,"lastUse":self.clock}));
             Ok(())
         })
     }

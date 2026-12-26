@@ -1412,6 +1412,13 @@ internal object NexusIntegratedExecutables {
         require(outcome(dir,pin.sha)==null){"This trial has a paired outcome. Replace it with a complete evaluator outcome."}
         NexusJointActivation.requireAuthority(certificate,s.optJSONObject("competenceAuthorities"))
         write(File(dir,pin.sha+".competence.json"),JSONObject().put("certificate",certificate).put("verification",verified))
+        // The signed report and candidate identity remain unchanged. An
+        // independent gain can be divided only by measurements of the exact
+        // journal that produced this candidate, never by declared capacity.
+        row.optJSONObject("journal")?.takeIf{it.optBoolean("complete")}?.let{journal->
+            runCatching{NexusTrainingTelemetry.efficiency(c,pin.profile,journal.getString("job"),certificate,verified)
+                ?.let{write(File(dir,pin.sha+".learning-efficiency.json"),it)}}
+        }
     }
     /** One durable identity write commits the evaluation, the active revision
      * and its continued-learning source. A report alone never selects a file. */

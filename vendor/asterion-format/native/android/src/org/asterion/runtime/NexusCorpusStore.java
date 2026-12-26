@@ -14,6 +14,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -91,8 +92,8 @@ public final class NexusCorpusStore implements Closeable {
             try{
                 int version=db.getVersion();
                 if(version==0)createSchema(db);
-                else if(version!=10)upgradeSchema(db,version);
-                if(version!=10)db.setVersion(10);
+                else if(version!=11)upgradeSchema(db,version);
+                if(version!=11)db.setVersion(11);
                 checkStorage();
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
@@ -124,7 +125,7 @@ public final class NexusCorpusStore implements Closeable {
     }
 
     private static void upgradeSchema(SQLiteDatabase database,int oldVersion){
-        if(oldVersion<1||oldVersion>9)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
+        if(oldVersion<1||oldVersion>10)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
         if(oldVersion==1)createObservedTables(database);
         if(oldVersion<3)createObservedAdmissions(database);
         if(oldVersion<4)createVerificationFrontier(database);
@@ -143,6 +144,8 @@ public final class NexusCorpusStore implements Closeable {
         db.execSQL("CREATE TABLE IF NOT EXISTS artwork_partition_deferred(run TEXT NOT NULL,plan TEXT NOT NULL,ordinal INTEGER NOT NULL,asset TEXT NOT NULL,PRIMARY KEY(run,plan,ordinal),UNIQUE(run,plan,asset),FOREIGN KEY(run,plan) REFERENCES artwork_partition_batches(run,plan) ON DELETE CASCADE)");
         db.execSQL("CREATE TABLE IF NOT EXISTS artwork_partition_incremental(run TEXT NOT NULL,plan TEXT NOT NULL,prior TEXT NOT NULL,fresh_count INTEGER NOT NULL DEFAULT 0,replay_offset INTEGER NOT NULL,PRIMARY KEY(run,plan),FOREIGN KEY(run,plan) REFERENCES artwork_partition_batches(run,plan) ON DELETE CASCADE)");
         db.execSQL("CREATE TABLE IF NOT EXISTS artwork_partition_source(run TEXT NOT NULL,plan TEXT NOT NULL,selection TEXT NOT NULL,excluded_count INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run,plan),FOREIGN KEY(run,plan) REFERENCES artwork_partition_batches(run,plan) ON DELETE CASCADE)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS artwork_partition_ranked_replay(run TEXT NOT NULL,plan TEXT NOT NULL,ordinal INTEGER NOT NULL,score REAL NOT NULL,tie INTEGER NOT NULL,processed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run,plan,ordinal),FOREIGN KEY(run,plan) REFERENCES artwork_partition_batches(run,plan) ON DELETE CASCADE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS artwork_partition_ranked_frontier ON artwork_partition_ranked_replay(run,plan,processed,score DESC,tie)");
     }
     private long deferredArtworkCount(String inventory,String plan){
         try(Cursor row=db.rawQuery("SELECT COUNT(*) FROM artwork_partition_deferred WHERE run=? AND plan=?",new String[]{inventory,plan})){
@@ -686,6 +689,7 @@ public final class NexusCorpusStore implements Closeable {
     }
 
     @FunctionalInterface public interface ArtworkRole { String role(JSONObject verifiedAsset)throws Exception; }
+    @FunctionalInterface public interface ArtworkPriority { double score(JSONObject verifiedAsset)throws Exception; }
     private static final String[] ARTWORK_ROLES={"construction","development","sealed"};
     /** Advance one frozen full admission into three exact, disjoint selections.
      * Role assignment is provided by the owner's retained group plan, never
@@ -708,12 +712,18 @@ public final class NexusCorpusStore implements Closeable {
     }
     public synchronized JSONObject admitArtworkPartitions(NexusCorpusClient client,String inventory,String parentSnapshot,
             String plan,JSONObject targets,JSONObject incremental,JSONObject sourceSelection,ArtworkRole selector,int pageSize,int maximumPages,CancellationSignal cancelled)throws IOException{
+        return admitArtworkPartitions(client,inventory,parentSnapshot,plan,targets,incremental,sourceSelection,selector,null,pageSize,maximumPages,cancelled);
+    }
+    public synchronized JSONObject admitArtworkPartitions(NexusCorpusClient client,String inventory,String parentSnapshot,
+            String plan,JSONObject targets,JSONObject incremental,JSONObject sourceSelection,ArtworkRole selector,ArtworkPriority priority,int pageSize,int maximumPages,CancellationSignal cancelled)throws IOException{
         try{
             NexusCorpusClient.digest(plan);
             NexusCorpusClient.require(client.isEmbedded()&&targets.length()==3&&selector!=null&&pageSize>0&&pageSize<=256&&maximumPages>0&&maximumPages<=128,"E_RESOURCE: exact Artwork partition activation");
             JSONObject parent=requireObservedAdmission(client,inventory,parentSnapshot);
             NexusCorpusClient.require(parent.optJSONObject("artworkPartition")==null,"E_SCOPE: partition the complete verified parent, not another partition");
             JSONObject observed=observedProgress(inventory);long total=parent.getLong("count");String parentDigest=parent.getString("digest");
+            final boolean ranked=incremental!=null&&sourceSelection!=null&&"observed-objective-difficulty/1".equals(sourceSelection.optString("replayOrdering"));
+            NexusCorpusClient.require(!ranked||priority!=null,"E_SCOPE: frozen difficulty ordering requires actual owner observation lookup");
             final long transferTotal=incremental==null?total:Math.multiplyExact(total,2L);
             long replayOffset=0;
             if(incremental!=null){
@@ -774,9 +784,26 @@ public final class NexusCorpusStore implements Closeable {
                 if(!materialized)continue;
                 boolean replay=incremental!=null&&first>=total;
                 long position=replay?(first-total+replayOffset)%total:first;
-                int pageCount=(int)Math.min(pageSize,Math.min(total-position,replay?transferTotal-first:total-first));
-                JSONArray rows=selectedAssets(inventory,parentSnapshot,position,pageCount);
-                NexusCorpusClient.require(rows.length()>0,"E_INTEGRITY: empty Artwork partition page");
+                JSONArray rows;
+                ArrayList<Long> replayOrdinals=new ArrayList<>();
+                if(ranked&&replay){
+                    rows=new JSONArray();
+                    // Indexed keyset: no OFFSET scan and no repeated scan of
+                    // fresh, excluded or held-out original metadata.
+                    try(Cursor frontier=db.rawQuery("SELECT ordinal FROM artwork_partition_ranked_replay WHERE run=? AND plan=? AND processed=0 ORDER BY score DESC,tie LIMIT "+pageSize,new String[]{inventory,plan})){
+                        while(frontier.moveToNext())replayOrdinals.add(frontier.getLong(0));
+                    }
+                    for(long ordinal:replayOrdinals){
+                        if(cancelled!=null)cancelled.throwIfCanceled();
+                        JSONArray exact=selectedAssets(inventory,parentSnapshot,ordinal,1);
+                        NexusCorpusClient.require(exact.length()==1,"E_INTEGRITY: missing ranked replay original");
+                        rows.put(exact.getJSONObject(0));
+                    }
+                }else{
+                    int pageCount=(int)Math.min(pageSize,Math.min(total-position,replay?transferTotal-first:total-first));
+                    rows=selectedAssets(inventory,parentSnapshot,position,pageCount);
+                    NexusCorpusClient.require(rows.length()>0,"E_INTEGRITY: empty Artwork partition page");
+                }
                 beginStorageTransaction();try{
                     long deferredInPage=0,freshInPage=0,excludedInPage=0;
                     for(int i=0;i<rows.length();i++){
@@ -791,8 +818,20 @@ public final class NexusCorpusStore implements Closeable {
                             if(!replay)excludedInPage++;continue;
                         }
                         if(incremental!=null){
-                            if(replay){if(!"construction-replay".equals(role))continue;role="construction";}
-                            else if("construction-replay".equals(role))continue;
+                            if(replay){
+                                if(ranked)NexusCorpusClient.require("construction-replay".equals(role),"E_STALE: ranked original changed construction role");
+                                if(!"construction-replay".equals(role))continue;
+                                role="construction";
+                            }
+                            else if("construction-replay".equals(role)){
+                                if(ranked){
+                                    double score=priority.score(asset);
+                                    NexusCorpusClient.require(Double.isFinite(score)&&score>=0,"E_NUMERIC: finite observed rehearsal difficulty");
+                                    long ordinal=position+i,tie=Math.floorMod(ordinal-replayOffset,total);
+                                    db.execSQL("INSERT OR IGNORE INTO artwork_partition_ranked_replay(run,plan,ordinal,score,tie) VALUES(?,?,?,?,?)",new Object[]{inventory,plan,ordinal,score,tie});
+                                }
+                                continue;
+                            }
                             else if("construction-new".equals(role)){role="construction";freshInPage++;}
                         }
                         if("deferred".equals(role)){
@@ -807,14 +846,21 @@ public final class NexusCorpusStore implements Closeable {
                         String chain=observedSelectionStep(destination.getString("digest"),match);long selected=destination.getLong("count");
                         db.execSQL("INSERT INTO observed_selection(run,snapshot,ordinal,asset) VALUES(?,?,?,?)",new Object[]{inventory,target,selected,id});
                         db.execSQL("UPDATE observed_admissions SET selected_count=?,chain=? WHERE run=? AND snapshot=? AND complete=0",new Object[]{selected+1,chain,inventory,target});
+                        if(ranked&&replay)db.execSQL("UPDATE artwork_partition_ranked_replay SET processed=1 WHERE run=? AND plan=? AND ordinal=? AND processed=0",new Object[]{inventory,plan,replayOrdinals.get(i)});
                     }
-                    long next=Math.addExact(first,rows.length());boolean all=next==transferTotal;
+                    long next=Math.addExact(first,rows.length());boolean all;
+                    if(ranked){
+                        all=next>=total;
+                        if(all)try(Cursor pending=db.rawQuery("SELECT 1 FROM artwork_partition_ranked_replay WHERE run=? AND plan=? AND processed=0 LIMIT 1",new String[]{inventory,plan})){all=!pending.moveToFirst();}
+                    }else all=next==transferTotal;
                     if(sourceSelection!=null&&excludedInPage>0)db.execSQL("UPDATE artwork_partition_source SET excluded_count=excluded_count+? WHERE run=? AND plan=?",new Object[]{excludedInPage,inventory,plan});
                     if(incremental!=null&&freshInPage>0)db.execSQL("UPDATE artwork_partition_incremental SET fresh_count=fresh_count+? WHERE run=? AND plan=?",new Object[]{freshInPage,inventory,plan});
                     if(all){long sum=0;for(String role:ARTWORK_ROLES){String target=targets.getString(role);long count=admission(inventory,target).getLong("count");
                             NexusCorpusClient.require(count>0,"E_EVIDENCE: fewer than three independent nonempty Artwork populations");sum=Math.addExact(sum,count);
                             db.execSQL("UPDATE observed_admissions SET next_observed=?,complete=1 WHERE run=? AND snapshot=?",new Object[]{observed.getLong("nextOrdinal"),inventory,target});}
-                        NexusCorpusClient.require(Math.addExact(Math.addExact(sum,deferredArtworkCount(inventory,plan)),excludedArtworkCount(inventory,plan))==total,"E_INTEGRITY: Artwork partition is not an exact coverage of the parent");}
+                        NexusCorpusClient.require(Math.addExact(Math.addExact(sum,deferredArtworkCount(inventory,plan)),excludedArtworkCount(inventory,plan))==total,"E_INTEGRITY: Artwork partition is not an exact coverage of the parent");
+                        if(ranked)db.execSQL("DELETE FROM artwork_partition_ranked_replay WHERE run=? AND plan=?",new Object[]{inventory,plan});
+                    }
                     db.execSQL("UPDATE artwork_partition_batches SET next_selected=?,complete=?,deferred_count=deferred_count+? WHERE run=? AND plan=? AND next_selected=?",new Object[]{next,all?1:0,deferredInPage,inventory,plan,first});
                     checkStorage();db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
