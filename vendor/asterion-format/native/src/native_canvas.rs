@@ -7,6 +7,7 @@ use super::*;
 #[path="native_canvas_analytic.rs"] mod analytic;
 #[path="artwork_identity_reference.rs"] mod identity_reference;
 #[path="artwork_global_reference.rs"] mod global_reference;
+#[path="artwork_physical_reference.rs"] mod physical_reference;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
@@ -128,7 +129,7 @@ fn source_value(pixel:&[u8],channel:usize)->f32{
 /// grid. Preserve coverage before colour interpolation; no external model or
 /// replacement pixels. This is a second conditioning view of the same scene.
 fn artwork_overview(overview:&Value,w:usize,h:usize,cw:usize,ch:usize,channels:usize,b:&mut Budget<'_>)->Result<Value>{
-    if !matches!(overview["schema"].as_str(),Some("asterion.artwork-parent-overview/1"|"asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3")){return Err("E_TYPE: Artwork overview protocol".into());}
+    if !matches!(overview["schema"].as_str(),Some("asterion.artwork-parent-overview/1"|"asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1")){return Err("E_TYPE: Artwork overview protocol".into());}
     let (u,v)=(axis(&overview["width"],w)?,axis(&overview["height"],h)?);
     let extent=overview["frame"].as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: Artwork parent overview frame")?;
     let (x,y,span_w,span_h)=(sample(&extent[0])?,sample(&extent[1])?,sample(&extent[2])?,sample(&extent[3])?);
@@ -472,6 +473,21 @@ impl NativeSession{
             }
         }
         if q["mode"]=="inspect"{return Ok(config)}
+        if q["mode"]=="artworkPhysicalReference"{
+            if !studio||artwork.is_some()||correction{return Err("E_SCOPE: authored Artwork physical reference observation".into());}
+            let dimensions=q["physicalCanvas"].as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: exact physical reference canvas")?;
+            let(cw,ch)=(axis(&dimensions[0],(i32::MAX as usize-1)/4)?,axis(&dimensions[1],i32::MAX as usize)?);
+            let wire=operative::field(q,"physicalReferenceWire")?;
+            b.charge((wire.len()as u64).checked_mul(8).ok_or("E_LIMIT: authored physical reference scope")?,0)?;
+            let seed=bytes(operative::field(q,"seed")?,32)?;
+            let available=self.available_memory()?.min(b.limits.memory_bytes);
+            let workspace=available.checked_sub((wire.len()as u64).checked_mul(4).ok_or("E_LIMIT: authored physical source memory")?).ok_or("E_RESOURCE_EXHAUSTED: exact physical source projection")?;
+            let _reservation=self.reserve_external(workspace)?;
+            let mut numeric=crate::owned_inference::Budget::new(workspace,b.limits.work.saturating_sub(b.work));
+            let result=physical_reference::render(&q["artworkConstruction"],wire,cw,ch,w,h,self.source.revision(),label,&seed,&mut numeric,&cancel);
+            b.record_observed(numeric.work,0,false)?;
+            let result=result?;b.output(&result)?;return Ok(result)
+        }
         if q["mode"]=="artworkIdentityReferencePlan"{
             if !studio||artwork.is_some()||correction{return Err("E_SCOPE: acquired K01 visual reference observation".into());}
             let identity=operative::field(q,"identity")?;let scene=&q["artworkConstruction"]["scene"];
@@ -647,8 +663,8 @@ impl NativeSession{
                 _=>return Err("E_SCOPE: wider context is only an early spatial/material proposal".into()),
             })
         }else{None};
-        if q["artworkOverview"]["schema"]!=global_reference::SCHEMA{*self.artwork_global_reference_cache.borrow_mut()=None;}
-        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut _global_latent_copy=None;
+        if !matches!(q["artworkOverview"]["schema"].as_str(),Some(global_reference::SCHEMA|physical_reference::VIEW)){*self.artwork_global_reference_cache.borrow_mut()=None;}
+        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut _global_latent_copy=None;
         if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(ArtworkPhase::IdentityGeometry)||stage!="refine"||texture_requested||global_weight.is_some()){
             return Err("E_SCOPE: actual K01 reference-conditioned identity candidate".into());}
         let specialist_selection=q.get("artworkSpecialists");
@@ -838,7 +854,11 @@ impl NativeSession{
             if !construction_pages.is_empty(){controls["artworkContexts"]=json!(construction_pages);}
             if let Some(weight)=global_weight{
                 let overview=&q["artworkOverview"];
-                let whole=if overview["schema"]==global_reference::SCHEMA{
+                let whole=if matches!(overview["schema"].as_str(),Some(global_reference::SCHEMA|physical_reference::VIEW)){
+                    if overview["schema"]==physical_reference::VIEW{
+                        if artwork!=Some(ArtworkPhase::MaterialLight){return Err("E_SCOPE: authored physical reference is a material-light candidate".into());}
+                        physical_reference_receipt=Some(physical_reference::verify(&q["artworkConstruction"],overview,self.source.revision(),label,cw,ch)?);
+                    }
                     let(u,v)=(axis(&overview["width"],w)?,axis(&overview["height"],h)?);
                     let raw=bytes(operative::field(overview,"rgba")?,u*v*4)?;
                     b.charge((raw.len() as u64).checked_mul(8).ok_or("E_LIMIT: whole Artwork projection verification")?,0)?;
@@ -894,7 +914,7 @@ impl NativeSession{
             args=json!({"tensors":args,"controls":controls});
         }
         let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
-        if matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"))&&evolved["artworkGlobalFrameExecuted"]!=true{
+        if matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"))&&evolved["artworkGlobalFrameExecuted"]!=true{
             return Err("E_INTEGRITY: aligned wider Artwork field was not executed".into());
         }
         if specialist_selection.is_some(){executed_specialist_route=evolved["specialistRouting"].take();}
@@ -1031,10 +1051,11 @@ impl NativeSession{
         }
         if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
-        if let Some(weight)=global_weight{let aligned=matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"));
+        if let Some(weight)=global_weight{let aligned=matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"));
             answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true,
                 "coordinateAligned":aligned,"exteriorState":if aligned{"deterministic-parent-conditioned-bridge"}else{"legacy-same-index"}});
-            if let Some(receipt)=global_reference_receipt{answer["artworkContextFusion"]["wholeParent"]=receipt;}}
+            if let Some(receipt)=global_reference_receipt{answer["artworkContextFusion"]["wholeParent"]=receipt;}
+            if let Some(receipt)=physical_reference_receipt{answer["artworkContextFusion"]["physicalReference"]=json!({"schema":physical_reference::RECEIPT,"source":receipt["source"],"projectionSha256":receipt["projectionSha256"],"physicalReceiptSha256":q["artworkOverview"]["physicalReceiptSha256"],"samplingComplete":true,"artisticAcceptance":"unreviewed"});}}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
         if lattice_decode{

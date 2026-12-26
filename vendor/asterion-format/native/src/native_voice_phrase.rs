@@ -9,6 +9,7 @@ use sha2::{Sha256,Digest as _};
 #[path="native_voice_continuity.rs"]mod continuity;
 #[path="voice_articulation_readback.rs"]mod articulation;
 #[path="voice_intra_phrase.rs"]mod intra;
+#[path="voice_singing_plan.rs"]mod singing;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -483,6 +484,7 @@ impl NativeSession{
             let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"maximumSamples":samples,
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
+            if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);}
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
             if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none(){result["continuityPolicy"]=json!(continuity::POLICY);
                 if config["causalTailProjection"]==causal_moments::TAIL_POLICY{result["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}}
@@ -491,6 +493,44 @@ impl NativeSession{
                 if let Some(route)=self.voice_specialist_plan(config,b)?{result["audioSpecialistRoute"]=route;}
             }
             b.output(&result)?;return Ok(result)
+        }
+        if q["mode"]=="plan-singing"{
+            // Deliberately separate construction from rendering: actual
+            // acquired linguistic, score and alignment heads must complete
+            // independent original planning before the native Voice decoder
+            // is allowed to receive a concrete per-phone performance clock.
+            if condition.is_some()||q.get("audioSpecialistRoute").is_some()||q["reviewTransition"]==true||config["automaticSinging"]["policy"]!=singing::POLICY{return Err("E_SCOPE: acquired original singing planner unavailable".into())}
+            let text=operative::field(q,"text")?;let instruction=operative::field(q,"instruction")?;
+            if text.trim().is_empty()||text.len()>bytes||instruction.len()>bytes{return Err("E_CAPACITY: original singing plan text".into())}
+            let card=&config["automaticSinging"];
+            let context=operative::field(card,"context")?;let phonology=operative::field(card,"phonology")?;
+            let operation=|role:&str|->Result<String>{let row=&card[role];let op=operative::field(row,"operation")?;
+                if manifest.exports.get(op).is_none_or(|v|row["mechanism"]!=v.object.to_string()){return Err("E_INTEGRITY: signed original singing planning head".into())}Ok(op.to_owned())};
+            let score=operation("score")?;let align=operation("alignment")?;
+            let invoke=|op:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+                let mut reply=self.invoke_metered(&json!({"operation":op,"inputs":inputs}),b,cancel.clone())?;
+                if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){return Err("E_STALE: original singing planning source".into())}
+                self.check_output_retention(&reply["dependencies"],"export",&cancel)?;Ok(reply["result"].take())
+            };
+            let decode=|op:&str,captured:Value,b:&mut Budget<'_>|->Result<Vec<Value>>{
+                let c=invoke(context,json!({"captured_context":captured}),b)?;
+                let d=invoke(op,json!({"context_tensor":c["context"],"context_mask":c["mask"]}),b)?;
+                if d["complete"]!=true{return Err("E_INCONCLUSIVE: acquired original singing decoder frontier".into())}
+                Ok(d["values"].as_array().ok_or("E_MODEL: actual original singing interpretations")?.iter().filter_map(|v|v.get("value").cloned()).collect())
+            };
+            let pronunciation=decode(phonology,json!({"transcript":text,"instruction":"","sourceScore":null}),b)?.into_iter()
+                .find(|v|singing::pronunciation(v,text,&languages,capacity).is_ok()).ok_or("E_INCONCLUSIVE: complete original singing pronunciation")?;
+            let mut captured=json!({"transcript":text,"instruction":instruction,"pronunciation":pronunciation});
+            if card["scoreDeliveryMode"]==true{captured["deliveryMode"]=json!("singing");}
+            let candidates=decode(&score,captured,b)?;
+            let score=candidates.into_iter().find(|v|singing::score(v,text,rate,capacity,samples).is_ok()).ok_or("E_INCONCLUSIVE: complete original singing score on supported phrase clock")?;
+            let candidates=decode(&align,json!({"transcript":text,"pronunciation":pronunciation,"score":score}),b)?;
+            let mut selected=None;
+            for alignment in candidates{if let Ok(mut plan)=singing::lower(&pronunciation,&score,&alignment,text,rate,capacity,samples){
+                plan["revision"]=json!(self.source.revision());plan["sampleRate"]=json!(rate);plan["pronunciation"]=pronunciation.clone();plan["originalScore"]=score.clone();plan["alignment"]=alignment;
+                selected=Some(plan);break;
+            }}
+            let output=selected.ok_or("E_INCONCLUSIVE: acquired original singing alignment and clock")?;b.output(&output)?;return Ok(output);
         }
         let learned_route=q.get("audioSpecialistRoute");
         if let Some(route)=learned_route{

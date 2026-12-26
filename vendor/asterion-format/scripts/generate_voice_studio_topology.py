@@ -4,7 +4,7 @@ from pathlib import Path
 from asterion.owned.contracts import Architecture
 from asterion.owned.bootstrap_voice import voice_template
 
-def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitch=False,spectral_envelope=False,causal_tail=False):
+def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitch=False,spectral_envelope=False,causal_tail=False,singing_planner=False):
     # Physical waveform and independently owned lexical/performance networks
     # grow along distinct axes while sharing a stable acquired context clock.
     spec=Architecture("E06",width=384,depth=12,heads=8,codec_widths=(32,64,96,128,192),
@@ -28,6 +28,7 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
         limits={**limits,"maximum_total_elements":4096<<20 if tier=="symphonic" else 2048<<20}
         profile={**profile,"graph_limits":limits}
         edition="nexus.voice."+tier+"48k.v1"
+    causal_tail=causal_tail or singing_planner
     spectral_envelope=spectral_envelope or causal_tail
     relative_pitch=relative_pitch or spectral_envelope
     expressive_pitch=expressive_pitch or relative_pitch
@@ -37,6 +38,7 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
     if relative_pitch:edition="nexus.voice.studio48k.v6" if tier is None else "nexus.voice."+tier+"48k.v4"
     if spectral_envelope:edition="nexus.voice.studio48k.v7" if tier is None else "nexus.voice."+tier+"48k.v5"
     if causal_tail:edition="nexus.voice.studio48k.v8" if tier is None else "nexus.voice."+tier+"48k.v6"
+    if singing_planner:edition="nexus.voice.studio48k.v9" if tier is None else "nexus.voice."+tier+"48k.v7"
     template=voice_template(spec,profile,limits=limits,specialist_dimensions=roots,capacity_edition=edition)
     if deployable_suffix:
         template["architecture"]["source"]["voiceDeployableContinuation"]="asterion.voice-observed-suffix-continuation/1"
@@ -47,6 +49,7 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
     if relative_pitch:template["architecture"]["source"]["voicePitchContour"]="asterion.voice-observed-relative-pitch-contour/1"
     if spectral_envelope:template["architecture"]["source"]["voiceSpectralEnvelope"]="asterion.voice-observed-spectral-envelope/1"
     if causal_tail:template["architecture"]["source"]["voiceCausalTail"]="asterion.voice-acoustic-short-tail/1"
+    if singing_planner:template["architecture"]["source"]["voiceSingingPlanner"]="asterion.voice-acquired-original-singing-plan/1"
     return template
 
 if __name__=="__main__":
@@ -58,6 +61,7 @@ if __name__=="__main__":
     parser.add_argument("--relative-pitch",action="store_true")
     parser.add_argument("--spectral-envelope",action="store_true")
     parser.add_argument("--causal-tail",action="store_true")
+    parser.add_argument("--singing-planner",action="store_true")
     args=parser.parse_args()
     file="voice-graphs-studio48k-v3.json" if args.tier is None else "voice-graphs-"+args.tier+"48k-v1.json"
     if args.deployable_suffix:file="voice-graphs-studio48k-v4.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v2.json.gz"
@@ -65,9 +69,10 @@ if __name__=="__main__":
     if args.relative_pitch:file="voice-graphs-studio48k-v6.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v4.json.gz"
     if args.spectral_envelope:file="voice-graphs-studio48k-v7.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v5.json.gz"
     if args.causal_tail:file="voice-graphs-studio48k-v8.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v6.json.gz"
+    if args.singing_planner:file="voice-graphs-studio48k-v9.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v7.json.gz"
     out=Path(__file__).resolve().parents[3]/"app/src/main/assets/asterion"/file
-    data=json.dumps(build(args.tier,args.deployable_suffix,args.expressive_pitch,args.relative_pitch,args.spectral_envelope,args.causal_tail),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
-    if args.deployable_suffix or args.expressive_pitch or args.relative_pitch or args.spectral_envelope or args.causal_tail:
+    data=json.dumps(build(args.tier,args.deployable_suffix,args.expressive_pitch,args.relative_pitch,args.spectral_envelope,args.causal_tail,args.singing_planner),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    if args.deployable_suffix or args.expressive_pitch or args.relative_pitch or args.spectral_envelope or args.causal_tail or args.singing_planner:
         import gzip
         out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
     else:out.write_bytes(data)

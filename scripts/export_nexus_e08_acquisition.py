@@ -130,14 +130,12 @@ internal object NexusE08CapacityTiers {
     fun workCeiling(store:Long):Long{
         require(store>0)
         val max=9007199254740991L
-        val conventional=16_000_000_000L+64L*minOf(store,(max-16_000_000_000L)/64)
-        // The acquired semantic graph can expand without proportionally
-        // expanding the visual pyramid. Size the allowance using its real
-        // operator estimate, not the historical bytes-to-work heuristic.
-        val exact=tiers.lastOrNull{it.storeBytes<=store}?.let{minOf(max,it.work.coerceAtMost(max/4)*4)}?:0L
-        return maxOf(conventional,exact)
+        // Match native private_work exactly. The topology estimate already
+        // includes forward and gradient arithmetic; do not multiply its
+        // cost so much that a viable paged semantic bank can never be chosen.
+        return 16_000_000_000L+64L*minOf(store,(max-16_000_000_000L)/64)
     }
-    fun select(memory:Long,store:Long,work:Long):Tier=tiers.lastOrNull{it.workspaceBytes<=memory&&it.storeBytes<=store&&4L*it.work<=work}?:tiers.first()
+    fun select(memory:Long,store:Long,work:Long):Tier=tiers.lastOrNull{it.workspaceBytes<=memory&&it.storeBytes<=store&&it.work<=work/2}?:tiers.first()
     fun bindWork(request:org.json.JSONObject,frozen:Boolean=false){
         val authority=request.getJSONObject("authority")
         val tier=get(request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optString("recognitionCapacityTier","historic"))

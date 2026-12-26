@@ -493,6 +493,7 @@ internal object NexusProgressiveCanvas {
             record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
             if(nativePlan.visualReferences.length()>0)record.put("artworkIdentityReferenceProtocol",NexusArtworkIdentityReference.SCHEMA)
                 .put("artworkIdentityReferenceSources",NexusArtworkIdentityReference.manifest(nativePlan.visualReferences))
+            nativePlan.physicalReference?.let{record.put("artworkPhysicalReferenceProtocol",NexusArtworkPhysicalReference.VIEW).put("artworkPhysicalAuthority",it.getJSONObject("authority"))}
         }else if(artworkCorrection){
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkCorrection",true).put("artworkHead",checkNotNull(approved?.grid?.artworkHead))
@@ -789,6 +790,37 @@ internal object NexusProgressiveCanvas {
                             .put("head",spec.getString("artworkHead")).put("parentRasterSha256",parentSha).put("plans",plans).put("unsettled",unsettled))
                         return plans.takeIf{it.length()>0}
                     }
+                    fun physicalReference(parentSha:String):WiderView?{
+                        val plan=nativeArtwork?:return null;val source=plan.physicalReference?:return null
+                        val authority=source.getJSONObject("authority");val sha=authority.getString("physicalSourceSha256")
+                        val proof=AtomicFile(File(dir,"artwork-physical-$sha.signed"));val previous=NexusPhoneReview.load(proof)
+                        val view=if(previous!=null){
+                            require(previous.getString("schema")==NexusArtworkPhysicalReference.VIEW&&previous.getString("work")==workId&&
+                                previous.getString("revision")==pin.revision&&previous.getString("head")==spec.getString("artworkHead")&&p.same(previous.getJSONObject("authority"),authority))
+                            previous.optJSONObject("projection")?.let{NexusArtworkPhysicalReference.verify(source,it,pin.revision,spec.getString("artworkHead"),width,height)}?:run{
+                                record.put("authoredPhysicalObservationStatus",JSONObject().put("sourceSha256",sha).put("state","unavailable").put("reason",previous.optString("reason")));return null
+                            }
+                        }else{
+                            val q=request("artworkPhysicalReference").put("artworkConstruction",plan.construction).put("physicalReferenceWire",source.getString("wire"))
+                                .put("physicalCanvas",JSONArray(listOf(width,height))).put("seed",p.digest(record.getString("seed")+"/authored-physical/"+sha))
+                            var deferred:String?=null
+                            val result=try{
+                                val text=q.toString();require(text.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact authored physical source transport"}
+                                progress("Observing the selected Theme's actual material, geometry and lighting")
+                                NexusArtworkPhysicalReference.verify(source,JSONObject(native.request(text)),pin.revision,spec.getString("artworkHead"),width,height)
+                            }catch(e:Exception){signal.throwIfCanceled();val msg=e.message.orEmpty()
+                                val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCOMPLETE","E_TYPE","E_SHAPE","E_EVIDENCE","E_RANGE","E_GEOMETRY","E_NUMERIC","E_UNSUPPORTED","E_INCONSISTENT","E_UNACCEPTED").firstOrNull{msg.contains(it)}?:throw e
+                                deferred=reason;null
+                            }
+                            NexusPhoneReview.save(proof,JSONObject().put("schema",NexusArtworkPhysicalReference.VIEW).put("work",workId).put("revision",pin.revision)
+                                .put("head",spec.getString("artworkHead")).put("authority",authority).put("projection",result?:JSONObject.NULL)
+                                .put("state",if(result==null)"unavailable" else "actual-rendered-source-observation").put("reason",deferred?:JSONObject.NULL))
+                            result?:run{record.put("authoredPhysicalObservationStatus",JSONObject().put("sourceSha256",sha).put("state","unavailable").put("reason",deferred));return null}
+                        }
+                        record.put("authoredPhysicalObservationStatus",JSONObject().put("sourceSha256",sha).put("state","actual-rendered-source-observation").put("physicalReceiptSha256",view.getString("physicalReceiptSha256")))
+                        val bound=p.copy(view).put("parentRasterSha256",parentSha)
+                        return WiderView(bound.getInt("width"),bound.getInt("height"),0.0,0.0,width.toDouble(),height.toDouble(),ByteArray(0),bound)
+                    }
                     fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?,overview:WiderView?=null):ByteArray{
                         signal.throwIfCanceled()
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
@@ -845,7 +877,8 @@ internal object NexusProgressiveCanvas {
                                 val actual=r.getJSONObject("artworkContextFusion")
                                 require(actual.getString("schema")=="asterion.artwork-local-global-field/1"&&actual.getBoolean("sameStateAndTime")&&actual.getBoolean("coordinateAligned"))
                                 val view=q.getJSONObject("artworkOverview")
-                                if(view.getString("schema")==NexusArtworkGlobalField.SCHEMA){
+                                if(view.getString("schema") in setOf(NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW)){
+                                    if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)NexusArtworkPhysicalReference.verifyApplied(view,actual.getJSONObject("physicalReference"),checkNotNull(nativeArtwork).construction.getJSONObject("themePhysicalAuthority"))
                                     val proof=actual.getJSONObject("wholeParent")
                                     val(keys,latent)=NexusArtworkGlobalField.verify(view,proof,wholeLatent,wholeKey)
                                     wholeKey=keys;wholeLatent=latent;wholeObserved++;if(proof.getBoolean("reusedEncoder"))wholeReused++
@@ -863,7 +896,7 @@ internal object NexusProgressiveCanvas {
                             if(!q.has("artworkOverview")||!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
                             q.remove("artworkOverview");execute()
                         }
-                        if(q.has("artworkOverview")){contextWindows++;if(q.getJSONObject("artworkOverview").getString("schema")==NexusArtworkGlobalField.SCHEMA)wholeRequests++}
+                        if(q.has("artworkOverview")){contextWindows++;if(q.getJSONObject("artworkOverview").getString("schema") in setOf(NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW))wholeRequests++}
                         if(q.has("artworkStyleRankFrame"))styleWindows++
                         if(q.has("artworkIdentityReferencePlans"))identityRequests++
                         return result
@@ -1261,7 +1294,8 @@ internal object NexusProgressiveCanvas {
                                     // Preserve the local/wider alternative. The third existing
                                     // candidate can see the same full-scene native representation
                                     // in every window, without rerunning its source encoder.
-                                    val whole=if(contextScale!=null&&attempt==2&&(width>tw||height>th)&&parent.w==width&&parent.h==height){
+                                    val physical=if(contextScale!=null&&phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&attempt==1)physicalReference(parentSha)else null
+                                    val whole=physical?:if(contextScale!=null&&attempt==2&&(width>tw||height>th)&&parent.w==width&&parent.h==height){
                                         val ow=(tw/4).coerceAtLeast(1);val oh=(th/4).coerceAtLeast(1)
                                         val fitted=NexusArtworkGlobalField.fit(width,height,ow,oh)
                                         if(fitted[2]<=width&&fitted[3]<=height){
@@ -1281,7 +1315,7 @@ internal object NexusProgressiveCanvas {
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
                                         .also{row->contextScale?.let{row.put("actualFusedWindows",contextWindows);if(whole==null)row.put("widerParentScale",it)}
-                                            whole?.whole?.let{view->row.put("globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
+                                            whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
                                                 put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}})}
                                             specialist?.let{row.put("specialistMaterialization",it.receipt())};styleUse()?.let{row.put("globalStyleRank",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}})
                                     val currentBest=best

@@ -23,7 +23,7 @@ internal object NexusVoiceScore {
         }
     }
     fun bounds(lines:List<JSONObject>,inventory:NexusVoiceInventory.Snapshot,pause:Int,
-               measured:Boolean,check:()->Unit={},phraseSequence:Boolean=false):Bounds {
+               measured:Boolean,check:()->Unit={},phraseSequence:Boolean=false,exactPause:((Int,Long)->Long)?=null):Bounds {
         val rate=inventory.rate
         require(rate in 1..384000&&inventory.capacity>0&&inventory.samples>0&&inventory.textBytes>0)
         require(lines.isNotEmpty()&&pause in 0..5000)
@@ -34,7 +34,9 @@ internal object NexusVoiceScore {
             }
         }
         val gap=(pause.toLong()*rate+500)/1000
-        var low=gap*(lines.size-1)
+        var low=if(exactPause==null)gap*(lines.size-1)else lines.indices.fold(0L){total,index->
+            val n=exactPause(index,gap);require(n>=0);Math.addExact(total,n)
+        }
         var high=low
         var sung=0
         val languages=HashSet<String>()

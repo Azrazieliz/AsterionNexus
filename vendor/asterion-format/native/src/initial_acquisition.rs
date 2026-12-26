@@ -42,6 +42,8 @@ mod visual_pretraining;
 mod paired_visual_growth;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
+#[path = "initial_seed_prefix.rs"]
+mod seed_prefix;
 pub(crate) use storage::{visual_fields,visual_field_pages,visual_selected_page,typed_geometry};
 #[path = "initial_refinement.rs"]
 mod refinement;
@@ -507,6 +509,7 @@ fn measure(
     parameters: &Value,
     seed: &Value,
     disk: Option<&dyn CheckpointStorage>,
+    seed_origins:Option<&Value>,
     b: &mut Numeric,
     c: &AtomicBool,
 ) -> Result<()> {
@@ -523,7 +526,9 @@ fn measure(
         )?)? as u64;
         let held=if disk.is_some(){4096}else{n.checked_mul(8).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: initializer comparison")?};
         b.reserve(held)?;
-        let origin = owned_training::initializer_digest(name, descriptor, seed, b, c)?;
+        let origin=if let Some(origins)=seed_origins{
+            let expected=operative::field(origins,name)?;let _:Digest=expected.parse()?;expected.to_owned()
+        }else{owned_training::initializer_digest(name, descriptor, seed, b, c)?};
         let hash = |tensor: &Tensor| {
             let mut digest = Sha256::new();
             for v in &tensor.values {
@@ -663,11 +668,18 @@ fn advance_with_recovery(
     let signer = signer.to_string();
     let mut base=Value::Null;
     let mut recovery_base=Value::Null;
-    let mut warm=None;
+    let mut warm=None;let mut prior_seed=None;let mut seed_origins=None;
     let saved = if previous.is_empty() {
         Value::Null
     } else {
         let mut prior = parse(previous, &mut b)?;
+        if prior["schema"]==seed_prefix::SCHEMA{
+            if !seed_prefix::selected(&request)||!grant.is_some_and(|g|!g.verify)||parent.is_some()||recovered.is_some()||prompt.is_some(){
+                return Err("E_PERMISSION: a seed receipt is only fresh private preparation".into());
+            }
+            prior_seed=Some(prior);Value::Null
+        }else{
+        seed_origins=prior.get("seedOrigins").cloned();
         if prompt.is_some()
             && (prior["complete"] != true
                 || prior["gradientMovement"] != true
@@ -681,8 +693,16 @@ fn advance_with_recovery(
         base=prior.get("refinementBase").cloned().unwrap_or(Value::Null);
         recovery_base=prior.get("recoveryBase").cloned().unwrap_or(Value::Null);
         checkpoint(&mut prior, &request, &revision, &signer, grant)?
+        }
     };
     let checked = admit(&request, &mut b)?;
+    if let Some(origins)=&seed_origins{
+        let keys=checked.recipe["trainable"].as_array().ok_or("E_MODEL: seed-origin roster")?;
+        if !seed_prefix::selected(&request)||origins.as_object().is_none_or(|rows|rows.len()!=keys.len()||
+            keys.iter().any(|key|key.as_str().is_none_or(|name|rows.get(name).and_then(Value::as_str).is_none_or(|s|s.parse::<Digest>().map_or(true,|d|d==Digest::default()))))){
+            return Err("E_INTEGRITY: exact signed fresh initialized origin roster".into());
+        }
+    }
     let mut held = value_bytes(&checked.program, b.limits.memory_bytes, 0)?;
     for v in checked
         .graphs
@@ -700,6 +720,16 @@ fn advance_with_recovery(
         .ok_or("E_RESOURCE_EXHAUSTED: acquisition memory after topology")?;
     let private = if let Some(g) = grant {
         let work = g.open(&request, &mut b)?;
+        if !g.verify&&saved.is_null()&&parent.is_none()&&recovered.is_none()&&seed_prefix::selected(&request){
+            match seed_prefix::prepare(&work,&request,&checked,&revision,&signer,prior_seed.as_ref(),&mut b,cancel)?{
+                seed_prefix::Preparation::Pending(receipt)=>{
+                    let length=host::count_json(&receipt,journal.progress as u64,cancel)?;
+                    b.charge((length as u64).div_ceil(4),0)?;
+                    return host::encode_json(&receipt,length,cancel);
+                },
+                seed_prefix::Preparation::Ready(bank,origins)=>{warm=Some(bank);seed_origins=Some(origins);}
+            }
+        }
         if g.verify {
             storage::verify(&work, &request, &saved, &mut b)?;
             if let Some(text) = prompt {
@@ -794,6 +824,7 @@ fn advance_with_recovery(
         &checked.parameters,
         &inputs["recipe"]["seed"],
         disk,
+        seed_origins.as_ref(),
         &mut numeric,
         cancel,
     )?;
@@ -835,10 +866,11 @@ fn advance_with_recovery(
         output["improvementEvaluated"]=json!(false);
     }
     if !recovery_base.is_null(){output["recoveryBase"]=recovery_base;output["improvementEvaluated"]=json!(false);}
+    if let Some(origins)=seed_origins{output["seedOrigins"]=origins;}
     output["job"] = request["job"].take();
     output["profile"] = request["profile"].take();
     output["requestSha256"] = json!(revision);
-    output["previousSha256"] = if previous.is_empty() {
+    output["previousSha256"] = if previous.is_empty()||prior_seed.is_some() {
         Value::Null
     } else {
         json!(format!("{:x}", Sha256::digest(previous)))

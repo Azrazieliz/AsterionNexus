@@ -12,6 +12,7 @@ mod observation;
 mod events;
 #[path = "bootstrap_voice_observer.rs"]
 mod observer;
+#[path="bootstrap_voice_singing.rs"]mod singing;
 
 // Curriculum, required study competency and its actual recovered mechanism.
 const ROLES: [(&str, &str, &[&str]); 9] = [
@@ -140,6 +141,12 @@ fn heads(
     for (key, g) in recovered {
         let name = format!("owned/{id}/{key}");
         let graph = em.fill(arch, g)?;
+        if src["voiceSingingPlanner"]=="asterion.voice-acquired-original-singing-plan/1"&&matches!(key,"singing-score"|"singing-alignment"){
+            let operation=format!("owned/{id}/{key}-plan");
+            let decoder=singing::decoder(key,graph.clone(),src,tokenizer)?;
+            let mechanism=em.mechanism(&operation,decoder,"sequence.decode",contract("e06",&operation,&["context_tensor","context_mask"],&["complete","values","decode_policy","bounded_search"]),true,b)?;
+            refs["automaticSingingHeads"][key]=json!({"operation":operation,"mechanism":mechanism});
+        }
         let ports = |v: &Value| -> Result<Vec<String>> {
             Ok(object(v, "inputs")?.keys().cloned().collect())
         };
@@ -411,6 +418,15 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    if src["voiceSingingPlanner"]=="asterion.voice-acquired-original-singing-plan/1"{
+        let id=nonempty(profile,"id")?;
+        let mut delivery_mode=false;
+        for raw in src["ownedAssets"]["initialVoice"]["observations"].as_object().into_iter().flatten().filter_map(|(_,v)|v.as_str()){
+            if raw.contains("\"component\":\"singing-score\""){let doc=parse(raw.as_bytes(),b)?;if doc["component"]=="singing-score"{delivery_mode=doc["captured_context"].get("deliveryMode").is_some();}}
+        }
+        production_card["automaticSinging"]=json!({"policy":src["voiceSingingPlanner"],"scoreDeliveryMode":delivery_mode,"context":format!("owned/{id}/context"),"phonology":format!("owned/{id}/phonology"),
+            "score":refs["automaticSingingHeads"]["singing-score"],"alignment":refs["automaticSingingHeads"]["singing-alignment"]});
+    }
     if routing{
         production_card["audioSpecialistHeads"]=refs["audioSpecialistHeads"].clone();
         production_card["audioSpecialistPolicy"]=json!(crate::native_session::sound_sequence::specialists::POLICY);

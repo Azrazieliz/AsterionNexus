@@ -113,7 +113,7 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                     Row(Modifier.fillMaxWidth()){
                         Checkbox(selected,{take->voices=if(take)voices+VoiceChoice(d)else voices.filterNot{it.direction==d};result=null},enabled=active==null)
                         Column(Modifier.weight(1f).padding(top=8.dp)){
-                            Text(if(d.event!=null)"Saved vocal expression"else if(d.literal)"Saved speech"else "Saved controlled vocal performance",style=MaterialTheme.typography.titleMedium)
+                            Text(if(d.event!=null)"Saved vocal expression"else if(d.singingPlan!=null)"Saved original sung performance"else if(d.literal)"Saved speech"else "Saved controlled vocal performance",style=MaterialTheme.typography.titleMedium)
                             Text(d.script.lineSequence().firstOrNull().orEmpty().take(80),style=MaterialTheme.typography.bodySmall)
                         }
                     }

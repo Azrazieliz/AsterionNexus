@@ -204,3 +204,83 @@ pub(super) fn evaluate_output(q:&Value,literal:&str,guidance:Value,b:&mut Budget
         Ok(())
     }
 }
+
+/// Only actual failed author-owned binding rules can motivate a corrective
+/// retake. Unknown semantic observations and preferences alone never veto
+/// a passage or modify the owner's intended creative scope.
+pub(super) fn revision_feedback(q:&Value,literal:&str,evidence:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if evidence["schema"]!="asterion.writing-methodology-observation/1"||evidence["literalSha256"]!=digest(literal){return Ok(None)}
+    let policies=policies(q,b)?;let mut failed=Vec::new();
+    for policy in policies{
+        b.branch()?;
+        let Some(observed)=evidence["policies"].as_array().and_then(|rows|rows.iter().find(|r|r["namespace"]==policy.row["namespace"]&&r["revision"]==policy.row["revision"]))else{continue};
+        if observed["policyDigest"]!=operative::digest_metered("writing-authored-methodology-policy/1",policy.policy,&mut|n|b.charge(n,0))?{return Err("E_INTEGRITY: revised Writing policy digest".into())}
+        let Some(trace)=observed["evaluation"]["trace"].as_array()else{continue};
+        for row in trace{
+            b.branch()?;
+            if row["kind"]!="constraint"||row["status"]!="not-satisfied"{continue}
+            let rule=policy.policy["rules"].as_array().and_then(|rows|rows.iter().find(|r|r["id"]==row["rule"])).ok_or("E_INTEGRITY: actual failed Methodology rule")?;
+            if rule["span"]!=row["span"]{return Err("E_INTEGRITY: failed Methodology source span changed".into())}
+            let start=usize::try_from(rule["span"]["startByte"].as_u64().ok_or("E_SCOPE: failed Methodology byte start")?)?;
+            let end=usize::try_from(rule["span"]["endByte"].as_u64().ok_or("E_SCOPE: failed Methodology byte end")?)?;
+            let source=policy.source.get(start..end).ok_or("E_EVIDENCE: exact failed Methodology source")?;
+            b.charge(source.len()as u64,0)?;
+            failed.push(json!({"namespace":policy.row["namespace"],"revision":policy.row["revision"],"rule":rule["id"],"authorSourceSpan":source,
+                "spanSha256":digest(source),"condition":rule["condition"]}));
+        }
+    }
+    Ok((!failed.is_empty()).then_some(json!({"failedConstraints":failed,"actualLiteralFacts":evidence["observedFacts"],
+        "ownerContext":evidence["case"],"meaningOrQualityIndependentlyEstablished":false})))
+}
+/// Strict partial order over independently observed immutable policy traces.
+/// No aggregate numerical quality score; no newly failed/unresolved
+/// previously satisfied binding or preference may buy an apparent repair.
+pub(super) fn compare_revision(before:&Value,after:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut repaired=Vec::new();let mut losses=Vec::new();
+    let (Some(a),Some(z))=(before["policies"].as_array(),after["policies"].as_array())else{return Ok(json!({"improved":false,"state":"unobserved-policy"}))};
+    if a.len()!=z.len(){return Ok(json!({"improved":false,"state":"policy-roster-changed"}))}
+    for (old,new)in a.iter().zip(z){
+        b.branch()?;
+        if ["namespace","revision","sha256","policyDigest"].iter().any(|key|old[*key]!=new[*key]){
+            return Ok(json!({"improved":false,"state":"policy-authority-changed"}))
+        }
+        let (Some(left),Some(right))=(old["evaluation"]["trace"].as_array(),new["evaluation"]["trace"].as_array())else{return Ok(json!({"improved":false,"state":"unobserved-trace"}))};
+        if left.len()!=right.len(){return Ok(json!({"improved":false,"state":"rule-roster-changed"}))}
+        let observed=|v:&Value|matches!(v["status"].as_str(),Some("satisfied"|"exempt"));
+        for (x,y)in left.iter().zip(right){
+            b.branch()?;
+            if ["rule","kind","span"].iter().any(|key|x[*key]!=y[*key]){return Ok(json!({"improved":false,"state":"rule-scope-changed"}))}
+            let pin=json!({"namespace":old["namespace"],"rule":x["rule"]});
+            if x["kind"]=="constraint"&&x["status"]=="not-satisfied"&&observed(y){repaired.push(pin.clone());}
+            if (observed(x)&&!observed(y))||(x["kind"]=="constraint"&&x["status"]!="not-satisfied"&&y["status"]=="not-satisfied")||
+                (x["kind"]=="constraint"&&x["status"]=="not-satisfied"&&y["status"]=="insufficient-observation"){
+                losses.push(pin);
+            }
+        }
+    }
+    Ok(json!({"improved":!repaired.is_empty()&&losses.is_empty(),"repairedExactConstraints":repaired,"lostOrObscuredRules":losses}))
+}
+#[cfg(test)]mod revision_tests{
+    use super::*;
+    #[test]fn feedback_and_admission_use_actual_failed_owner_binding_not_unknown_quality()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source="Two lines. Keep two words. Unknown meaning.";
+        let rule=|id:&str,span:&str,path:&str,value:Value|{let a=source.find(span).unwrap();json!({"id":id,"kind":"constraint","span":{"startByte":a,"endByte":a+span.len()},
+            "condition":{"from":"native","path":path,"op":"eq","value":value}})};
+        let policy=json!({"schema":"asterion.written-method-rules/6","source":source,"rules":[
+            rule("lines","Two lines.","/writing/metrics/lineCount",json!(2)),rule("words","Keep two words.","/writing/metrics/wordCount",json!(2)),
+            rule("meaning","Unknown meaning.","/writing/meaning",json!(true))]});
+        let q=json!({"mode":"open","writingContext":{"kind":"light-novel","phase":"production"},
+            "knowledge":[{"profile":"K02","namespace":"native-K02","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64),
+                "writtenSourceSha256":digest(source),"writtenPolicy":policy}]});
+        let before=evaluate_output(&q,"雪 gate",Value::Null,&mut b)?;
+        let feedback=revision_feedback(&q,"雪 gate",&before,&mut b)?.unwrap();
+        assert_eq!(feedback["failedConstraints"].as_array().unwrap().len(),1);assert_eq!(feedback["failedConstraints"][0]["authorSourceSpan"],"Two lines.");
+        let good=evaluate_output(&q,"雪\ngate",Value::Null,&mut b)?;
+        assert_eq!(compare_revision(&before,&good,&mut b)?["improved"],true);
+        let bad=evaluate_output(&q,"雪\ngate dawn",Value::Null,&mut b)?;
+        assert_eq!(compare_revision(&before,&bad,&mut b)?["improved"],false);
+        assert!(revision_feedback(&q,"雪\ngate",&good,&mut b)?.is_none());
+        Ok(())
+    }
+}

@@ -5,6 +5,7 @@ use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::atomic::AtomicBool};
 #[path="native_geometry_rig_proposal.rs"]mod rig_proposal;
+#[path="native_geometry_seam_proposal.rs"]mod seam_proposal;
 
 #[derive(Default)]
 struct Counts {
@@ -340,12 +341,31 @@ pub(super) fn diagnose(asset:&Value,repair:bool,b:&mut Budget,c:&AtomicBool)->Re
         b.charge(8,c)?;
         let solid=asset["surfaceConstruction"]["components"].as_array().is_some_and(|requirements|
             requirements.iter().any(|row|row["component"]==part["id"]&&row["solidBoundary"]=="alternating-material-nesting"));
-        let (diagnosis,changes)=component(part,solid,b,c)?;
+        let (diagnosis,original_changes)=component(part,solid,b,c)?;
+        let mut seam=None;
+        if diagnosis.hard()==0&&diagnosis.unused==0&&asset["solidReconstruction"].is_null(){
+            if let Some(rows)=asset["surfaceConstruction"]["components"].as_array(){let mut matching=rows.iter().filter(|row|row["component"]==part["id"]);
+                if let Some(requirements)=matching.next(){if matching.next().is_none(){seam=seam_proposal::plan(part,requirements,solid,b,c)?;}}
+            }
+        }
         let duplicates=redundant_faces(asset,part,&diagnosis,b,c)?;
         redundant=redundant.checked_add(duplicates.len()as u64).ok_or("E_LIMIT: redundant geometry faces")?;
         hard=hard.checked_add(diagnosis.hard()-duplicates.len()as u64).ok_or("E_LIMIT: geometry defects")?;
         unused=unused.checked_add(diagnosis.unused).ok_or("E_LIMIT: geometry vertices")?;
-        flips=flips.checked_add(diagnosis.flips).ok_or("E_LIMIT: geometry winding")?;
+        let mut seam_evidence=Value::Null;
+        let (effective_flips,changes)=if let Some(weld)=seam{
+            let (after,changes)=component(&weld.part,solid,b,c)?;
+            seam_evidence=weld.evidence;let evidence_bytes=crate::native_program::value_bytes(&seam_evidence,b.max_bytes,0)?;
+            if repair{
+                repaired["components"][index]=weld.part;
+                let requirements=repaired["surfaceConstruction"]["components"].as_array_mut().ok_or("E_INTERNAL: actual seam owner")?;
+                *requirements.iter_mut().find(|row|row["component"]==part["id"]).ok_or("E_INTERNAL: actual seam requirement")?=weld.requirements;
+            }
+            // Output remains separately accounted below. A dry candidate
+            // never retains its duplicate JSON mesh after the topology proof.
+            b.release(weld.memory);b.reserve(evidence_bytes)?;(after.flips,changes)
+        }else{(diagnosis.flips,original_changes)};
+        flips=flips.checked_add(effective_flips).ok_or("E_LIMIT: geometry winding")?;
         let mut orphans=Vec::new();
         if repair{
             let triangles=repaired["components"][index]["triangles"].as_array_mut().ok_or("E_INTERNAL: diagnosed triangles")?;
@@ -377,7 +397,7 @@ pub(super) fn diagnose(asset:&Value,repair:bool,b:&mut Budget,c:&AtomicBool)->Re
                 orphan_count=orphan_count.checked_add(orphans.len()as u64).ok_or("E_LIMIT: compacted proposal vertices")?;
             }
         }
-        reports.push(json!({"component":part["id"],"diagnosis":diagnosis.json(),"exactRedundantFaceOrdinals":duplicates,"unreferencedVertexOrdinalsRemoved":orphans}));
+        reports.push(json!({"component":part["id"],"diagnosis":diagnosis.json(),"exactRedundantFaceOrdinals":duplicates,"unreferencedVertexOrdinalsRemoved":orphans,"exactSeamAliases":seam_evidence}));
     }
     if components.is_empty(){hard+=1;}
     // Derived bind/skin fields are corrected only after exact orphan/face
@@ -398,6 +418,40 @@ mod tests{
     fn asset(faces:Value)->Value{
         json!({"components":[{"id":"cloth","vertices":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],
             "triangles":faces,"uv":[[0,0],[1,0],[1,1],[0,1]],"material":0}],"materials":[{"id":"cloth"}]})
+    }
+    #[test] fn exact_generated_chart_aliases_restore_declared_surface_without_changing_corners()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let source=json!({"components":[{"id":"panel","vertices":[[0,0,0],[1,0,0],[1,1,0],[0,0,0],[1,1,0],[0,1,0]],
+            "triangles":[[0,1,2],[3,4,5]],"normals":vec![[0,0,1];6],"uv":[[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]],
+            "weights":vec![[0.6,0.4];6],"joint_indices":vec![[0,1];6],"material":0,"faceMaterials":[0,1]}],
+            "materials":[{"id":"panel"},{"id":"trim"}],"surfaceConstruction":{"components":[{"component":"panel","connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "faceLabels":["panel","trim"],"protectedVertices":[],"featureEdges":[],"targetEdgeLength":1.,"uvMode":"preserve"}]}});
+        let trial=diagnose(&source,false,&mut b,&c)?;assert_eq!(trial["components"][0]["exactSeamAliases"]["pairedBoundaryEdges"],1);
+        let result=diagnose(&source,true,&mut b,&c)?;let target=&result["asset"]["components"][0];
+        assert_eq!(target["vertices"].as_array().unwrap().len(),4);assert_eq!(target["triangles"],json!([[0,1,2],[0,2,3]]));
+        assert_eq!(target["faceMaterials"],source["components"][0]["faceMaterials"]);
+        assert_eq!(result["asset"]["surfaceConstruction"],source["surfaceConstruction"]);
+        assert_eq!(result["components"][0]["exactSeamAliases"]["allSourceCornerAttributesUnchanged"],true);
+        assert_eq!(diagnose(&result["asset"],false,&mut b,&c)?["hardDefects"],0);
+        let mut distinct=source.clone();distinct["components"][0]["uv"][3]=json!([0.25,0.25]);
+        assert!(diagnose(&distinct,true,&mut b,&c)?["components"][0]["exactSeamAliases"].is_null());
+        let mut protected=source.clone();protected["surfaceConstruction"]["components"][0]["protectedVertices"]=json!([0]);
+        assert!(diagnose(&protected,true,&mut b,&c)?["components"][0]["exactSeamAliases"].is_null());
+        let mut authored=source.clone();authored["surfaceConstruction"]["components"][0]["connectedComponents"]=json!(2);authored["surfaceConstruction"]["components"][0]["boundaryLoops"]=json!(2);
+        assert!(diagnose(&authored,true,&mut b,&c)?["components"][0]["exactSeamAliases"].is_null());Ok(())
+    }
+    #[test] fn corrected_chart_aliases_pass_independent_native_open_topology()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let source=json!({"components":[{"id":"panel","vertices":[[0,0,0],[1,0,0],[1,1,0],[0,0,0],[1,1,0],[0,1,0]],
+            "triangles":[[0,1,2],[3,4,5]],"normals":vec![[0,0,1];6],"uv":[[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]],"material":0}],
+            "materials":[{"id":"panel"}],"surfaceConstruction":{"components":[{"component":"panel","connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "faceLabels":["panel","panel"],"protectedVertices":[],"featureEdges":[],"targetEdgeLength":1.,"uvMode":"preserve"}]}});
+        let result=diagnose(&source,true,&mut b,&c)?;let target=&result["asset"]["components"][0];
+        let points=target["vertices"].as_array().unwrap().iter().map(|v|vec3(v).unwrap()).collect::<Vec<_>>();
+        let triangles=target["triangles"].as_array().unwrap().iter().map(|v|triple(v,points.len()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(crate::owned_surface::inspect_measured_open_topology(&points,&triangles,&mut b,&c)?,[1,1,0]);
+        let tree=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i].map(|v|points[v])),&mut b,&c)?;
+        let (_,findings)=tree.surface_intersections(&triangles,64,1,&mut b,&c)?;assert!(findings.is_empty());Ok(())
     }
     #[test] fn actual_decoded_proposal_corrects_bind_world_rig_before_surface_preparation()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);

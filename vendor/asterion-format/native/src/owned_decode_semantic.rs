@@ -10,6 +10,7 @@ use sha2::{Digest,Sha256};
 
 #[path="owned_semantic_focus.rs"]mod focus;
 #[path="owned_writing_correction.rs"]mod correction;
+#[path="owned_writing_trajectory.rs"]mod trajectory;
 
 const PROTOCOL:&str="asterion.writing-semantic-production/1";
 
@@ -363,6 +364,7 @@ fn narrative_context(program:&Value,context:&mut Value,carriage:&Value,memory:&V
     let parser_pin=digest("writing-actual-semantic-parser/1",&protocol["parser"],b,c)?;
     let brief=context["brief"].as_str().ok_or("E_TYPE: complete Writing context brief")?;
     let groups=narrative_groups(carriage,memory,&parser_pin,brief,b,c)?;
+    if carriage["trajectoryPolicy"]=="source-state-trajectories/1"{return trajectory::condition(program,context,groups,&parser_pin,b,c)}
     let available=groups.iter().map(Vec::len).sum::<usize>();
     let mut report=json!({"schema":"asterion.writing-narrative-conditioning/1","available":available,"included":0,
         "parserProgramDigest":parser_pin,"applied":false,"independentAcceptance":false,"canonicalWrite":false});

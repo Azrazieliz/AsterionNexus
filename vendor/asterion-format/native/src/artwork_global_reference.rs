@@ -17,7 +17,7 @@ pub(super) fn fit(cw:usize,ch:usize,u:usize,v:usize)->Result<[usize;4]>{
 pub(super) struct Observation{pub key:String,pub parent:String,pub projection:String,pub fitted:[usize;4],pub u:usize,pub v:usize}
 impl Observation{
     pub fn parse(q:&Value,raw:&[u8],cw:usize,ch:usize,u:usize,v:usize,revision:&str,head:&str)->Result<Self>{
-        if q["schema"]!=SCHEMA||q["frame"]!=json!([0,0,cw,ch])||q["width"]!=u||q["height"]!=v||
+        if !matches!(q["schema"].as_str(),Some(SCHEMA|"asterion.artwork-physical-reference/1"))||q["frame"]!=json!([0,0,cw,ch])||q["width"]!=u||q["height"]!=v||
             raw.len()!=u.checked_mul(v).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: actual whole Artwork projection")?{
             return Err("E_SHAPE: exact whole Artwork source projection".into());}
         let fitted=fit(cw,ch,u,v)?;
@@ -27,6 +27,7 @@ impl Observation{
         let [left,top,fw,fh]=fitted;
         for (i,p)in raw.chunks_exact(4).enumerate(){let x=i%u;let y=i/u;if (x<left||x>=left+fw||y<top||y>=top+fh)&&p!=[0,0,0,0]{return Err("E_EVIDENCE: whole Artwork letterbox must not introduce exterior pixels".into());}}
         let mut h=Sha256::new();h.update(b"asterion.artwork-whole-parent-encoder/1");for s in [revision,head,parent.as_str(),digest.as_str()]{h.update((s.len()as u64).to_le_bytes());h.update(s.as_bytes());}
+        if q["schema"]=="asterion.artwork-physical-reference/1"{for s in [q["schema"].as_str().unwrap_or(""),q["physicalSourceSha256"].as_str().unwrap_or(""),q["physicalReceiptSha256"].as_str().unwrap_or("")]{h.update((s.len()as u64).to_le_bytes());h.update(s.as_bytes());}}
         for n in [cw,ch,u,v,left,top,fw,fh]{h.update((n as u64).to_le_bytes());}
         Ok(Self{key:hex(&h.finalize()),parent,projection:digest,fitted,u,v})
     }

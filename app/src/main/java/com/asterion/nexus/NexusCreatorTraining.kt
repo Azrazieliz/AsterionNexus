@@ -222,6 +222,32 @@ internal object NexusCreatorTraining {
             }
         }
 
+        /** Step-zero preparation is separately signed and atomically
+         * replaceable. It never advances the optimizer journal and cannot
+         * be confused with a completed acquired edition. */
+        fun seedPrefix(request:Signed):Signed?{
+            val file=AtomicFile(File(dir,"seed-prefix.signed"))
+            if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
+            return readSigned(file,1).also{
+                val row=it.json();require(row.getString("schema")=="asterion.initial-native-seed-prefix/1"&&
+                    row.getJSONObject("identity").getString("job")==id&&
+                    row.getJSONObject("identity").getString("requestSha256")==sha(request.raw)&&
+                    row.getInt("optimizerStep")==0&&!row.getBoolean("acquisitionPerformed"))
+            }
+        }
+        fun retainSeedPrefix(request:Signed,raw:ByteArray,prior:Signed?):Signed{
+            checkActive();val signed=sign(raw);val row=signed.json();val identity=row.getJSONObject("identity")
+            require(row.getString("schema")=="asterion.initial-native-seed-prefix/1"&&identity.getString("job")==id&&
+                identity.getString("requestSha256")==sha(request.raw)&&row.getInt("optimizerStep")==0&&!row.getBoolean("acquisitionPerformed"))
+            val initialized=row.getInt("initialized");val total=row.getInt("total")
+            require(initialized in 1..total&&row.getBoolean("complete")== (initialized==total))
+            if(prior!=null){val old=prior.json();require(initialized>old.getInt("initialized")&&total==old.getInt("total")&&
+                p.same(old.getJSONObject("identity"),identity))}
+            publishSigned(AtomicFile(File(dir,"seed-prefix.signed")),1,signed)
+            return checkNotNull(seedPrefix(request)).also{require(sha(it.raw)==sha(raw))}
+        }
+        fun beforeSeed(maximum:Long){checkActive();NexusPhoneBudget.ready(telemetryContext,signal?:CancellationSignal())
+            NexusCreatorSpans.admit(telemetryContext.noBackupFilesDir.canonicalFile,id,maximum,signal)}
         fun recovery():Signed?{
             val file=AtomicFile(File(dir,"recovery.signed"));val alias=prefix+"recovery"
             val exists=file.baseFile.exists()||File(file.baseFile.path+".bak").exists()
@@ -909,9 +935,24 @@ internal object NexusCreatorTraining {
                 previous?.raw,previous?.proof,journal.publicKey(),journal.spans,maximum,
                 recovered.raw,recovered.proof)
         }
-        return if(parent==null)storedBridge("advanceStored").invoke(null,request.raw,request.proof,previous?.raw,previous?.proof,
+        if(parent!=null)return parent.refine(request.raw,request.proof,previous?.raw,previous?.proof,journal.publicKey(),journal.spans)
+        val bridge=storedBridge("advanceStored")
+        val source=request.json().getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        val spec=source.getJSONObject("ownedArchitecture")
+        val direct=(source.optJSONObject("creatorProfile")?.optString("id")=="nexus.creator.native-specialist-foundation.v9"||
+            (spec.optString("profile")=="E07"&&spec.optInt("width")==1536&&spec.optInt("depth")==40&&spec.optInt("context_width")==1024))&&
+            source.optString("purpose")=="initial-owned-acquisition"&&!source.has("nativeEvolution")
+        if(previous!=null||!direct)return bridge.invoke(null,request.raw,request.proof,previous?.raw,previous?.proof,
             journal.publicKey(),journal.spans,maximum) as ByteArray
-        else parent.refine(request.raw,request.proof,previous?.raw,previous?.proof,journal.publicKey(),journal.spans)
+        var seed=journal.seedPrefix(request)
+        while(true){
+            journal.beforeSeed(maximum)
+            val raw=bridge.invoke(null,request.raw,request.proof,seed?.raw,seed?.proof,
+                journal.publicKey(),journal.spans,maximum) as ByteArray
+            val row=NexusJournalWire.decode(raw,RESULT)
+            if(row.optString("schema")!="asterion.initial-native-seed-prefix/1")return raw
+            seed=journal.retainSeedPrefix(request,raw,seed)
+        }
     }
 
     private fun verifyStored(journal: Journal, request: Signed, checkpoint: Signed) {

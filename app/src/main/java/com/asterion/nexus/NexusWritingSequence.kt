@@ -362,6 +362,27 @@ internal object NexusWritingSequence {
             if(retained!=null){require(p.same(retained,expected));true}
             else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
         }else false
+        // Freeze verified native Methodology retakes before the first
+        // ordinary creative section. Existing/signed plans keep their exact
+        // historical requests, and a missing scratch replay must reproduce
+        // the immutable retained attempt receipt rather than retry differently.
+        val adaptiveMethodology=if(signed==null&&route==null&&plan.creative!=null&&
+            (0 until knowledge.length()).any{knowledge.getJSONObject(it).has("writtenPolicy")}){
+            val file=AtomicFile(File(base,"$id.methodology-revision-policy"))
+            val expected=JSONObject().put("schema","nexus.writing-methodology-revision/1")
+                .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
+        val narrativeTrajectories=if(signed==null&&route==null&&plan.creative!=null){
+            val file=AtomicFile(File(base,"$id.narrative-trajectory-policy"))
+            val expected=JSONObject().put("schema","nexus.writing-narrative-trajectory/1")
+                .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
@@ -424,7 +445,7 @@ internal object NexusWritingSequence {
                         // original passages can actually be selected below.
                         val eligible=passages.mapTo(hashSetOf()){it.section}
                         NexusWritingSemanticRecall.evidence(query,source(index,resolved(index)),source(1,resolved(1)),
-                            candidates.map{(number,row)->source(number,row)},free/16).filterKeys{it in eligible}
+                            candidates.map{(number,row)->source(number,row)},free/16,trajectoryAware=narrativeTrajectories).filterKeys{it in eligible}
                     }else emptyMap()
                     return NexusWritingMemory.select(query,passages,remaining,typed).map{it.section}
                 }
@@ -433,7 +454,8 @@ internal object NexusWritingSequence {
                     fun observationPin(row:JSONObject)=row.optJSONObject("narrativeObservation")?.let{p.digest(it)}.orEmpty()
                     fun sourcePin(number:Int,row:JSONObject){signal.throwIfCanceled();roster.update(p.utf8("$number:${row.getString("literalSha256")}:${row.getLong("bytes")}:${observationPin(row)}\n"))}
                     sourcePin(1,resolved(1));for((number,row)in candidates)sourcePin(number,row);sourcePin(index,resolved(index))
-                    val descriptor=p.digest(JSONObject().put("plan",id).put("section",index+1).put("direction",direction).put("preceding",p.digest(preceding)).put("priorRoster",p.hex(roster.digest())))
+                    val descriptor=p.digest(JSONObject().put("plan",id).put("section",index+1).put("direction",direction).put("preceding",p.digest(preceding)).put("priorRoster",p.hex(roster.digest()))
+                        .apply{if(narrativeTrajectories)put("trajectoryPolicy","source-state-trajectories/1")})
                     val journal=AtomicFile(File(base,"$id.$index.$descriptor.recall"))
                     fun journalBudget()=((vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/12).coerceIn(1,Int.MAX_VALUE.toLong()).toInt()
                     val saved=NexusPhoneReview.load(journal,(journalBudget().toLong()+512).coerceAtMost(Int.MAX_VALUE.toLong()),checkCapacity=true)
@@ -512,6 +534,8 @@ internal object NexusWritingSequence {
                         }
                     }
                 specialistRoute?.let{request.put("textSpecialistRoute",it)}
+                if(adaptiveMethodology)request.put("methodologyAdaptiveRevision","native-verified/1")
+                if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
                 var key=grantKey()
@@ -542,6 +566,14 @@ internal object NexusWritingSequence {
                     if(NexusWritingSectionScratch.retained(base,existing,signal::throwIfCanceled))return existing
                     progress("Recovering the exact native Writing section "+(index+1))
                 }
+                if(adaptiveMethodology&&existing!=null){
+                    val replay=checkNotNull(existing.optJSONObject("methodologyAdaptiveEvidence")){
+                        "The retained native Methodology revision receipt is missing."
+                    }
+                    require(replay.getString("schema")=="asterion.writing-methodology-revision/1"&&
+                        replay.getString("selectedCaptureSha256")==existing.getString("capturedSha256"))
+                    request.put("methodologyAdaptiveReplay",replay)
+                }
                 val wire=request.toString()
                 admit(p.utf8(wire).size.toLong())
                 current()
@@ -553,6 +585,15 @@ internal object NexusWritingSequence {
                 }
                 checkEarlier(observed,earlier,request.optBoolean("retrievalContinuity"))
                 NexusTextSpecialistRouting.writingReceipt(specialistRoute,observed)
+                if(adaptiveMethodology){
+                    val revision=observed.getJSONObject("methodologyAdaptiveEvidence")
+                    require(revision.getString("schema")=="asterion.writing-methodology-revision/1"&&
+                        revision.getString("selectedCaptureSha256")==observed.getString("capturedSha256")&&
+                        !revision.getBoolean("qualityAccepted")&&!revision.getBoolean("canonicalWrite"))
+                    existing?.optJSONObject("methodologyAdaptiveEvidence")?.let{prior->require(p.same(prior,revision)){
+                        "The native Methodology attempt sequence did not reproduce."
+                    }}
+                }
                 val text=observed.remove("text") as String
                 val bytes=p.utf8(text);val digest=observed.getString("literalSha256")
                 require(p.digest(text)==digest&&text.isNotBlank())

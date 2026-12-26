@@ -44,4 +44,19 @@ class NexusWritingSemanticRecallTest {
         assertNotEquals(evidence.getValue(2).keys,evidence.getValue(3).keys)
         assertTrue(NexusWritingSemanticRecall.evidence(query,prior,null,listOf(valid,attributed),1).isEmpty())
     }
+    @Test fun trajectoryRecallsEarlierScopedStatesEvenWithoutEntityOrLexicalEdges(){
+        val a=JSONObject().put("literal",7).put("type","quantity")
+        val b=JSONObject().put("literal","green").put("type","color")
+        val prior=source(8,claim("signal",a,b))
+        val earlierClaim=claim("signal",a,b,true,"quoted","Observer")
+        earlierClaim.getJSONObject("atom").put("scope","opening")
+        val earlier=source(2,earlierClaim)
+        val unrelated=source(3,claim("signal",JSONObject().put("literal",8).put("type","quantity"),b,true))
+        val query=NexusWritingMemory.profile("return to the harbour")
+        assertTrue(NexusWritingSemanticRecall.evidence(query,prior,null,listOf(earlier,unrelated),1_000_000L).isEmpty())
+        val evidence=NexusWritingSemanticRecall.evidence(query,prior,null,listOf(earlier,unrelated),1_000_000L,trajectoryAware=true)
+        assertEquals(setOf(2),evidence.keys)
+        assertTrue(evidence.getValue(2).values.single()>1.0)
+    }
+
 }

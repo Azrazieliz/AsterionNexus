@@ -312,7 +312,9 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 "source":"same-region-exact-source-pixels"},
             "color":{"space":"actual-decoded-code-values","sampleConvention":"normalized-decoded-rgba8",
             "sourceBitDepth":depth,"quantilePositions":probabilities,"channels":&statistics[..3],"chromaticity":&statistics[3..],
-            "status":if row.count>=minimum{"observed-inferred"}else{"insufficient-evidence"}}}));
+            "status":if row.count>=minimum{"observed-inferred"}else{"insufficient-evidence"}}});
+        if let Some(witness)=witnesses.next(){landmark_stream::attach(&mut region_result,witness,&digest,region)?;}
+        rows.push(region_result);
     }
     b.check()?;
     Ok(json!({"sourceSha256":digest,"sourceExtent":[h,w],"regions":rows,"completeOriginalCoverage":true,

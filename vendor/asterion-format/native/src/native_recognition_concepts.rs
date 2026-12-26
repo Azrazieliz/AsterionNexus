@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 #[path="native_identity_metric.rs"]mod identity_metric;
 #[path="native_identity_aperture.rs"]mod identity_aperture;
 #[path="native_recognition_cache.rs"]mod fit_cache;
+#[path="native_attribute_projection.rs"]mod attribute_projection;
 use sha2::{Digest,Sha256};
 
 fn vector(v: &Value) -> Result<Vec<f64>> {
@@ -267,7 +268,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v1");
     fit_cache::field(&mut identity_hash,&fit_cache::finish(aperture_hash));
     let identity_digest=fit_cache::finish(identity_hash);
-    let digests=class_hashes.into_iter().map(|(key,h)|(key,fit_cache::finish(h))).collect::<BTreeMap<_,_>>();
+    let digests=class_hashes.into_iter().map(|(key,mut h)|{fit_cache::field(&mut h,"attribute-projection/v1");(key,fit_cache::finish(h))}).collect::<BTreeMap<_,_>>();
     let prior=&payload["fitReuse"];
     let prior_model=&prior["model"];
     let prior_cache=&prior["cache"];
@@ -278,6 +279,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         for row in prior_model["concepts"].as_array().into_iter().flatten(){
             let (Some(sc),Some(term))=(row["scope"].as_str(),row["term"].as_str())else{continue;};
             let key=(sc.to_owned(),term.to_owned());
+            if prior["retryIdentity"]==true&&row["attributeProjectionState"]=="resource-pending"{continue;}
             let Some(digest)=digests.get(&key)else{continue;};
             let bytes=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0);
             let Ok(bytes)=bytes else{continue;};
@@ -348,6 +350,58 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             "canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false}),
         Err(error)=>return Err(error),
     };
+    // Evaluate additional attribute directions on exact explicit source groups.
+    // Keep this separate from identity probability/calibration and preserve
+    // the existing bank when the independent branch cannot be qualified.
+    let mut projections=BTreeMap::new();
+    let mut projection_pending=BTreeSet::new();
+    let mut all_remaining_pending=false;
+    let mut current:Option<(&str,&str)>=None;
+    let mut samples=Vec::new();
+    let mut projection_held=0u64;
+    let mut work_remaining=b.max_work.saturating_sub(b.work);
+    for ((sc,term,source,positive),(embedding,count)) in &grouped{
+        let key=(sc.as_str(),term.as_str());
+        if current!=Some(key){
+            if let Some((scope,term))=current.take(){
+                let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),work_remaining);
+                let result=attribute_projection::fit(&samples,&mut sub,c);
+                b.charge(sub.work,c)?;work_remaining=work_remaining.saturating_sub(sub.work);
+                match result{
+                    Ok(v) if !v.is_null()=>{
+                        if let Ok(extent)=crate::native_program::value_bytes(&v,b.max_bytes.saturating_sub(b.live_bytes),0){
+                            if b.reserve(extent).is_ok(){projections.insert((scope.to_owned(),term.to_owned()),v);}
+                            else{projection_pending.insert((scope.to_owned(),term.to_owned()));}
+                        }else{projection_pending.insert((scope.to_owned(),term.to_owned()));}
+                    },
+                    Ok(_)=>{},
+                    Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>{projection_pending.insert((scope.to_owned(),term.to_owned()));},
+                    Err(e)=>return Err(e),
+                }
+                samples.clear();b.release(projection_held);projection_held=0;
+            }
+        }
+        if *count==0||identity_metric::identity(term)||reused.contains_key(&(sc.clone(),term.clone())){continue;}
+        current=Some(key);
+        if b.reserve(128).is_err(){samples.clear();b.release(projection_held);projection_held=0;current=None;all_remaining_pending=true;break;}
+        projection_held+=128;samples.push(attribute_projection::Sample{source,positive:*positive,embedding});
+    }
+    if let Some((sc,term))=current{
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),work_remaining);
+        let result=attribute_projection::fit(&samples,&mut sub,c);b.charge(sub.work,c)?;
+        match result{
+            Ok(v) if !v.is_null()=>{
+                if let Ok(extent)=crate::native_program::value_bytes(&v,b.max_bytes.saturating_sub(b.live_bytes),0){
+                    if b.reserve(extent).is_ok(){projections.insert((sc.to_owned(),term.to_owned()),v);}
+                    else{projection_pending.insert((sc.to_owned(),term.to_owned()));}
+                }else{projection_pending.insert((sc.to_owned(),term.to_owned()));}
+            },
+            Ok(_)=>{},
+            Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>{projection_pending.insert((sc.to_owned(),term.to_owned()));},
+            Err(e)=>return Err(e),
+        }
+    }
+    drop(samples);b.release(projection_held);
     drop(grouped);b.release(grouped_held);
     let reused_count=reused.len();
     let mut models=reused;
@@ -356,9 +410,13 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         // counterexamples. Retain one-sided support, but do not infer absence.
         let positive=if normalize(&mut class.positive){json!(class.positive)}else{Value::Null};
         let negative=if normalize(&mut class.negative){json!(class.negative)}else{Value::Null};
-        let row=json!({"scope":sc,"term":term,"positive":positive,"negative":negative,
+        let mut row=json!({"scope":sc,"term":term,"positive":positive,"negative":negative,
             "positiveSources":class.pos,"negativeSources":class.neg,
             "positiveModes":mode_rows(class.positive_modes),"negativeModes":mode_rows(class.negative_modes)});
+        if let Some(projection)=projections.remove(&(sc.clone(),term.clone())){row["attributeProjection"]=projection;}
+        else if !identity_metric::identity(&term)&&(all_remaining_pending||projection_pending.contains(&(sc.clone(),term.clone()))){
+            row["attributeProjectionState"]=json!("resource-pending");
+        }
         models.insert((sc,term),row);
     }
     // Disposable cache state is not a production model, confidence
@@ -382,8 +440,9 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if e.to_string().starts_with("E_BUDGET"){cache["state"]=json!("partial-cache-resource-pending");}
         else{return Err(e);}
     }
+    let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending");
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
-        "concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
+        "attributeProjectionPending":attribute_pending,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
 }
 fn similarity(a:&[f64],v:&Value,population:&Value,weights:Option<&[f64]>)->Result<Option<f64>>{
@@ -439,7 +498,7 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let result=identity_aperture::priority(model,&raw,source,&mut sub,c);b.charge(sub.work,c)?;
         match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>Vec::new(),Err(e)=>return Err(e)}
     }else{Vec::new()};
-    let mut x=raw;
+    let mut x=raw.clone();
     if !adapt(&mut x,&model["population"][sc])?{return Ok(json!([]));}
     if model["dimensions"][sc]!=json!(x.len()) {return Ok(json!([]));}
     let mut proposals=Vec::new();
@@ -472,8 +531,18 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let p=mode_similarity(&x,row,"positive",&model["population"][sc],None,b,c)?;
         let n=mode_similarity(&x,row,"negative",&model["population"][sc],None,b,c)?;
         if let (Some(p),Some(n))=(p,n){
-            if p>n{proposals.push(json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
-                "margin":p-n,"status":"learned-concept-proposal","calibrated":false}));}
+            let projection=if identity_metric::identity(term){None}else{attribute_projection::score(&row["attributeProjection"],&raw,b,c)?};
+            if p>n||projection.is_some_and(|v|v>0.){
+                let mut proposal=json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
+                    "margin":p-n,"status":"learned-concept-proposal","calibrated":false});
+                if let Some(score)=projection{
+                    proposal["attributeProjectionMargin"]=json!(score);
+                    proposal["retrievalBasis"]=json!(if p>n{"coherent-angular-modes"}else{"qualified-source-disjoint-attribute-projection"});
+                    proposal["competingNegativeEvidence"]=json!(p<=n||score<=0.);
+                    proposal["exclusionAuthority"]=json!(false);
+                }
+                proposals.push(proposal);
+            }
         }else if let (Some(p),None)=(p,n){
             // Early positive-only teaching can still improve retrieval,
             // without a fabricated contrasting class. Keep the nearest
@@ -603,6 +672,27 @@ mod tests{
         q["source"]=json!("2".repeat(64));q["embedding"]=json!([1.,0.,0.]);assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
         q["source"]=json!("8".repeat(64));q["model"]["concepts"][0]["positiveModes"][0]["distinctOriginals"]=json!(9);
         assert!(predict(&q,&mut b,&c).is_err());
+    }
+    #[test]fn ordinary_reviewed_attribute_proposal_retains_competing_unqualified_geometry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);let edition="a".repeat(64);
+        let rows=json!([
+            {"term":"SA01","scope":"subject","source":"1".repeat(64),"positive":true,"embedding":[1.,0.2,0.]},
+            {"term":"SA01","scope":"subject","source":"2".repeat(64),"positive":true,"embedding":[-1.,0.2,0.]},
+            {"term":"SA01","scope":"subject","source":"3".repeat(64),"positive":false,"embedding":[0.,-0.2,1.]},
+            {"term":"SA01","scope":"subject","source":"5".repeat(64),"positive":false,"embedding":[0.,-0.2,-1.]},
+            {"term":"SA01","scope":"subject","source":"4".repeat(64),"positive":true,"embedding":[0.,0.2,1.]},
+            {"term":"SA01","scope":"subject","source":"8".repeat(64),"positive":false,"embedding":[1.,-0.2,0.]}
+        ]);
+        let model=fit(&json!({"edition":edition,"examples":rows}),&mut b,&c).unwrap();
+        assert_eq!(model["concepts"][0]["attributeProjection"]["improvedOriginals"],2);
+        let q=json!({"model":model,"edition":edition,"scope":"subject","source":"9".repeat(64),"embedding":[0.,0.1,-1.]});
+        let found=predict(&q,&mut b,&c).unwrap();
+        assert_eq!(found[0]["retrievalBasis"],"qualified-source-disjoint-attribute-projection");
+        assert_eq!(found[0]["competingNegativeEvidence"],true);
+        assert_eq!(found[0]["calibrated"],false);assert_eq!(found[0]["exclusionAuthority"],false);
+        assert!(found[0]["margin"].as_f64().unwrap()<0.);
+        let mut familiar=q;familiar["source"]=json!("1".repeat(64));
+        assert_eq!(predict(&familiar,&mut b,&c).unwrap(),json!([]));
     }
     #[test]fn ordinary_reviewed_identity_prediction_uses_frozen_assessed_multi_candidate_frontier(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);

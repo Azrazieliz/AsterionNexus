@@ -5,6 +5,7 @@ use super::*;
 use sha2::{Digest as _,Sha256};
 use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_methodology.rs"]mod methodology;
+#[path="native_writing_revision.rs"]mod revision;
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
     operative::field(q,key).and_then(|s|if s.trim().is_empty(){Err("E_TYPE: nonempty writing instruction".into())}else{Ok(s)})
@@ -251,8 +252,10 @@ fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
             "parserProgramDigest":observation["parserProgramDigest"],"claims":checked}));}
     }
     if output.is_empty(){return Ok(None);}
-    Ok(Some(json!({"schema":"asterion.writing-narrative-carriage/1","currentSection":ordinal,"sources":output,
-        "epistemic":"source-bound-retained-producer-readback","independentAcceptance":false,"canonicalWrite":false})))
+    let mut carriage=json!({"schema":"asterion.writing-narrative-carriage/1","currentSection":ordinal,"sources":output,
+        "epistemic":"source-bound-retained-producer-readback","independentAcceptance":false,"canonicalWrite":false});
+    if q["manuscriptTrajectoryPolicy"]=="source-state-trajectories/1"{carriage["trajectoryPolicy"]=q["manuscriptTrajectoryPolicy"].clone();}
+    Ok(Some(carriage))
 }
 
 impl NativeSession{
@@ -329,6 +332,155 @@ impl NativeSession{
         Err("E_CAPACITY: no room for both continuity excerpts and the full new direction".into())
     }
 
+    /// Re-invoke the same signed E07 production head only for actual
+    /// definite authored constraint failures. Every accepted iteration
+    /// strictly repairs the native trace without a verified regression.
+    /// The finite failed-rule roster, not a demonstration iteration cap,
+    /// terminates the search. Exact prior attempt receipts control replay.
+    fn methodology_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,guidance:&Value,
+        b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,String,Option<Value>,Option<Value>)>{
+        let mut captured=sha_text(base_capture);
+        if q["methodologyAdaptiveRevision"]!="native-verified/1"||guidance.is_null(){return Ok((observed,captured,None,None))}
+        let resource=|error:&str|["E_RESOURCE_EXHAUSTED:","E_BUDGET:","E_CAPACITY:","E_LIMIT:"].iter().any(|prefix|error.starts_with(*prefix));
+        let replay=q.get("methodologyAdaptiveReplay");
+        if let Some(replay)=replay{
+            if replay["schema"]!="asterion.writing-methodology-revision/1"||replay["baseCaptureSha256"]!=captured||replay["attempts"].as_array().is_none(){
+                return Err("E_INTEGRITY: exact retained methodology retake replay".into())
+            }
+        }
+        let base_operation=operative::digest_metered("production-probe",&observed["result"],&mut|n|b.charge(n,0))?;
+        let initial=observed["result"]["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: initial Writing candidate")?;
+        let base_literal=sha_text(text(&initial["value"],"text")?);
+        if replay.is_some_and(|r|r["baseOperationDigest"]!=base_operation||r["baseLiteralSha256"]!=base_literal){
+            return Err("E_INTEGRITY: methodology retake replay initial operation changed".into())
+        }
+        let mut attempts=Vec::new();let mut selected_evidence=None;
+        let mut stop="no-definite-constraint-failure";
+        let expected=replay.and_then(|r|r["attempts"].as_array());
+        loop{
+            b.check()?;
+            if let Some(expected)=expected{
+                if attempts.len()==expected.len(){stop=replay.unwrap()["stop"].as_str().ok_or("E_INTEGRITY: exact methodology replay stop")?;break}
+            }
+            if observed["result"]["complete"]!=true{stop="incomplete-result";break}
+            let current=observed["result"]["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: selected Writing candidate")?;
+            let literal=text(&current["value"],"text")?;
+            if selected_evidence.is_none(){
+                match methodology::evaluate_output(q,literal,guidance.clone(),b){
+                    Ok(evidence)=>selected_evidence=Some(evidence),
+                    Err(error)if resource(&error.to_string())&&replay.is_none()=>{stop="resource-pending";break},
+                    Err(error)=>return Err(error)
+                }
+            }
+            let evidence=selected_evidence.as_ref().unwrap();
+            let feedback=match methodology::revision_feedback(q,literal,evidence,b){
+                Ok(Some(feedback))=>feedback,Ok(None)=>{break},
+                Err(error)if resource(&error.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(error)=>return Err(error)
+            };
+            // The complete owner capture and complete current literal are
+            // indispensable. Never shorten the correction subject or invent
+            // a summary to squeeze it into the acquired decoder.
+            let feedback_wire=serde_json::to_string(&feedback)?;
+            let capture_extent=base_capture.len().checked_add(literal.len()).and_then(|n|n.checked_add(feedback_wire.len())).and_then(|n|n.checked_add(512))
+                .ok_or("E_LIMIT: actual corrective Writing context")?;
+            if capture_extent as u64>b.limits.memory_bytes{
+                if replay.is_some(){return Err("E_RESOURCE_EXHAUSTED: reproduce exact corrective context".into())}
+                stop="actual-context-capacity-pending";break
+            }
+            let correction=format!("{base_capture}
+Correct only actual failed authored Methodology constraints in the following draft. Preserve its narrative, scoped facts, voice and all already satisfied rules.
+Actual measured failures:
+{feedback_wire}
+Complete draft to revise:
+{literal}");
+            let bound=match self.probe_input_slots("produce/document","tokens",b){
+                Ok(bound)=>bound,Err(error)if resource(&error.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(error)=>return Err(error)
+            };
+            let serialized=serde_json::to_string(&correction)?;
+            match self.probe_text("produce/document",&serialized,bound,true,b){
+                Ok(_)=>{},
+                Err(error)if resource(&error.to_string())&&replay.is_none()=>{stop="actual-context-capacity-pending";break},
+                Err(error)=>return Err(error)
+            }
+            let correction_digest=sha_text(&correction);
+            let mut revised_request=request.clone();revised_request["inputs"]["captured_context"]=json!(correction);
+            let previous_extent=crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?;
+            let evidence_extent=crate::native_program::value_bytes(evidence,b.limits.memory_bytes,0)?;
+            let (_,previous_output)=crate::native_program::canonical_extent(&observed["result"],b.limits.memory_bytes,0)?;
+            let (_,evidence_output)=crate::native_program::canonical_extent(evidence,b.limits.memory_bytes,0)?;
+            let (_,attempts_extent)=crate::native_program::canonical_extent(&json!(attempts),b.limits.memory_bytes,0)?;
+            let (_,feedback_extent)=crate::native_program::canonical_extent(&feedback,b.limits.memory_bytes,0)?;
+            let retained_output=previous_output.checked_add((literal.len()as u64).checked_mul(6).ok_or("E_LIMIT: literal receipt extent")?).and_then(|n|n.checked_add(evidence_output.checked_mul(2)?))
+                .and_then(|n|n.checked_add(attempts_extent.checked_mul(2)?)).and_then(|n|n.checked_add(feedback_extent.checked_mul(2)?))
+                .and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained Writing correction output")?;
+            // Main section delivery still charges exact literal/semantic
+            // digest work. Do not spend that known obligation on optional
+            // retakes, even if a nested invocation runs out of budget.
+            let retained_work=retained_output.checked_mul(16).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: retained Writing delivery work")?;
+            let retained_memory=previous_extent.checked_mul(2).and_then(|n|n.checked_add(evidence_extent.checked_mul(2)?))
+                .and_then(|n|n.checked_add(serialized.len()as u64*3)).ok_or("E_LIMIT: retained Writing correction memory")?;
+            let old_output=b.limits.output_bytes;let old_work=b.limits.work;
+            if old_output.saturating_sub(b.output_bytes)<=retained_output||b.limits.memory_bytes<=retained_memory||
+                old_work.saturating_sub(b.work)<=retained_work{
+                if replay.is_some(){return Err("E_RESOURCE_EXHAUSTED: reproduce retained methodology retake".into())}
+                stop="resource-pending";break
+            }
+            let _retained=match self.reserve_external(retained_memory){
+                Ok(held)=>held,Err(error)if resource(&error.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(error)=>return Err(error)
+            };
+            b.limits.output_bytes=old_output-retained_output;b.limits.work=old_work-retained_work;
+            let computation=b.with_memory_cap(b.limits.memory_bytes-retained_memory,|b|{
+                let alternate=self.invoke_metered(&revised_request,b,cancel.clone())?;
+                if alternate["namespace"]!=self.source.namespace()||alternate["revision"]!=self.source.revision(){return Err("E_STALE: Writing changed during retake".into())}
+                self.check_output_retention(&alternate["dependencies"],"local",cancel)?;
+                let result=&alternate["result"];
+                if !q["textSpecialistRoute"].is_null(){crate::native_session::text_specialists::writing_receipt(&q["textSpecialistRoute"],&result["textSpecialistRouting"])?;}
+                let first=result["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: no corrected Writing candidate")?;
+                let alternate_literal=text(&first["value"],"text")?;
+                let alternate_evidence=methodology::evaluate_output(q,alternate_literal,guidance.clone(),b)?;
+                let comparison=methodology::compare_revision(evidence,&alternate_evidence,b)?;
+                let old_observation=compact_narrative_observation(literal,&current["semanticReadback"],b)?;
+                let new_observation=compact_narrative_observation(alternate_literal,&first["semanticReadback"],b)?;
+                let preservation=revision::preserve(literal,alternate_literal,old_observation.as_ref(),new_observation.as_ref(),b)?;
+                let candidate_digest=operative::digest_metered("production-probe",result,&mut|n|b.charge(n,0))?;
+                let eligible=result["complete"]==true&&comparison["improved"]==true&&preservation["preserved"]==true;
+                let receipt=json!({"priorLiteralSha256":sha_text(literal),"correctionCaptureSha256":correction_digest,"candidateLiteralSha256":sha_text(alternate_literal),
+                    "candidateOperationDigest":candidate_digest,"comparison":comparison,"preservation":preservation,"selected":eligible});
+                Ok((alternate,alternate_evidence,receipt))
+            });
+            b.limits.output_bytes=old_output;b.limits.work=old_work;
+            let (alternate,alternate_evidence,mut receipt)=match computation{
+                Ok(v)=>v,
+                Err(error)if resource(&error.to_string())&&replay.is_none()=>{stop="resource-pending";break},
+                Err(error)if error.to_string().starts_with("E_INCOMPLETE:")&&replay.is_none()=>{stop="incomplete-corrective-result";break},
+                Err(error)=>return Err(error)
+            };
+            // The selected output must itself remain deliverable under the
+            // actual remaining output grant. A larger candidate cannot
+            // consume the prior result's retained delivery authority.
+            if receipt["selected"]==true{
+                let (_,next_result)=crate::native_program::canonical_extent(&alternate["result"],b.limits.memory_bytes,0)?;
+                let (_,next_evidence)=crate::native_program::canonical_extent(&alternate_evidence,b.limits.memory_bytes,0)?;
+                let next_extent=next_result.checked_add(next_evidence)
+                    .and_then(|n|n.checked_add(attempts_extent+8192)).ok_or("E_LIMIT: corrected Writing output extent")?;
+                if next_extent>old_output.saturating_sub(b.output_bytes)||next_extent.saturating_mul(16)>old_work.saturating_sub(b.work){
+                    receipt["selected"]=json!(false);receipt["deliveryGrantInsufficient"]=json!(true);}
+
+            }
+            if expected.is_some_and(|rows|rows.get(attempts.len())!=Some(&receipt)){return Err("E_INTEGRITY: exact methodology retake outcome changed".into())}
+            let accepted=receipt["selected"]==true;attempts.push(receipt);
+            if !accepted{stop="no-verified-improvement";break}
+            observed=alternate;selected_evidence=Some(alternate_evidence);captured=correction_digest;
+        }
+        let receipt=json!({"schema":"asterion.writing-methodology-revision/1","baseCaptureSha256":sha_text(base_capture),"baseOperationDigest":base_operation,
+            "baseLiteralSha256":base_literal,"attempts":attempts,"stop":stop,"selectedCaptureSha256":captured,"qualityAccepted":false,"canonicalWrite":false});
+        if replay.is_some_and(|r|r!=&receipt){return Err("E_INTEGRITY: exact retained methodology retake receipt changed".into())}
+        // An exact replay with no extra attempts still needs its ordinary
+        // selected-literal evaluation. Auxiliary evidence never substitutes
+        // a different result.
+        Ok((observed,captured,selected_evidence,Some(receipt)))
+    }
+
     pub(crate) fn writing_section(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
@@ -352,7 +504,6 @@ impl NativeSession{
                     }
                 })?
             }else{(base,Value::Null)};
-            let input_digest=format!("{:x}",Sha256::digest(capture.as_bytes()));
             let mut inputs=json!({"captured_context":capture});
             let carriage=narrative_carriage(q,b)?;
             if let Some(rules)=q.get("knowledge"){
@@ -385,6 +536,9 @@ impl NativeSession{
                 return Err("E_STALE: Writing changed during generation".into())
             }
             self.check_output_retention(&observed["dependencies"],"local",&cancel)?;
+            if !specialist_route.is_null(){crate::native_session::text_specialists::writing_receipt(specialist_route,&observed["result"]["textSpecialistRouting"])?;}
+            let base_capture=request["inputs"]["captured_context"].as_str().ok_or("E_INTEGRITY: actual Writing capture")?;
+            let (observed,input_digest,retake_evidence,retake_receipt)=self.methodology_retake(q,&request,base_capture,observed,&methodology_guidance,b,&cancel)?;
             let result=&observed["result"];
             if !specialist_route.is_null(){crate::native_session::text_specialists::writing_receipt(specialist_route,&result["textSpecialistRouting"])?;}
             let first=result["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: no finished Writing literal")?;
@@ -400,10 +554,12 @@ impl NativeSession{
                 if let Some(observation)=compact_narrative_observation(literal,&first["semanticReadback"],b)?{answer["narrativeObservation"]=observation;}
                 if let Some(report)=result["semanticProduction"].get("manuscriptNarrative"){answer["narrativeConditioning"]=report.clone();}
             }
+            if let Some(receipt)=retake_receipt{answer["methodologyAdaptiveEvidence"]=receipt;}
             if !methodology_guidance.is_null(){
                 let pending=||json!({"schema":"asterion.writing-methodology-observation/1","state":"resource-pending",
                     "literalSha256":answer["literalSha256"],"qualityAccepted":false,"canonicalWrite":false,"outputVetoed":false});
-                let evidence=match methodology::evaluate_output(q,literal,methodology_guidance,b){
+                let evaluation=if let Some(evidence)=retake_evidence{Ok(evidence)}else{methodology::evaluate_output(q,literal,methodology_guidance,b)};
+                let evidence=match evaluation{
                     Ok(evidence)=>{
                         let remaining=b.limits.output_bytes.saturating_sub(b.output_bytes);
                         let (_,extent)=crate::native_program::canonical_extent(&answer,b.limits.memory_bytes,0)?;

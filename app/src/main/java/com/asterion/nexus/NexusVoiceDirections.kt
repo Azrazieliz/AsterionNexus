@@ -17,7 +17,7 @@ internal object NexusVoiceDirections {
     }
     data class Direction(val producer:String,val revision:String,val project:String,val script:String,
                          val literal:Boolean,val seed:String,val pauseMs:Int,val maximumMiB:Long,
-                         val character:String?,val listenerText:Boolean,val originalScript:String?=null,val event:EventChoice?=null){
+                         val character:String?,val listenerText:Boolean,val originalScript:String?=null,val event:EventChoice?=null,val singingPlan:String?=null){
         init{
             require(NexusCorpusProtocol.sha.matches(producer)&&NexusCorpusProtocol.sha.matches(revision))
             require(character==null||NexusCorpusProtocol.sha.matches(character))
@@ -25,11 +25,12 @@ internal object NexusVoiceDirections {
             NexusVoiceScript.rows(script,literal)
             originalScript?.let{NexusVoiceScript.rows(it,literal)}
             require(event==null||literal&&!listenerText&&NexusVoiceScript.rows(event.line,false).single().getString("text")==script)
+            singingPlan?.let{require(literal&&event==null);NexusOriginalSingingPlan.read(it,script,producer,revision)}
         }
         fun wire()=JSONObject().put("schema","nexus.voice-direction/1").put("producer",producer)
             .put("revision",revision).put("project",project).put("script",script).put("literal",literal)
             .put("seed",seed).put("pauseMs",pauseMs).put("maximumMiB",maximumMiB)
-            .put("character",character?:JSONObject.NULL).put("listenerText",listenerText).apply{originalScript?.let{put("originalScript",it)};event?.let{put("event",it.wire())}}
+            .put("character",character?:JSONObject.NULL).put("listenerText",listenerText).apply{originalScript?.let{put("originalScript",it)};event?.let{put("event",it.wire())};singingPlan?.let{put("singingPlan",JSONObject(it))}}
         fun matches(pin:NexusPrivateReviewSource.Binding,project:String,literal:Boolean)=
             pin.profile=="E06"&&producer==pin.sha&&revision==pin.revision&&this.project==project&&this.literal==literal
     }
@@ -38,7 +39,7 @@ internal object NexusVoiceDirections {
         return Direction(row.getString("producer"),row.getString("revision"),row.getString("project"),
             row.getString("script"),row.getBoolean("literal"),row.getString("seed"),row.getInt("pauseMs"),
             row.getLong("maximumMiB"),row.optString("character").takeUnless{row.isNull("character")},row.getBoolean("listenerText"),row.optString("originalScript").takeIf{row.has("originalScript")},
-            row.optJSONObject("event")?.let{EventChoice(it.getInt("phone"),it.getString("line"))})
+            row.optJSONObject("event")?.let{EventChoice(it.getInt("phone"),it.getString("line"))},row.optJSONObject("singingPlan")?.let{NexusCorpusProtocol.canonical(it)})
     }
     private fun prefs(c:Context,project:String)=c.getSharedPreferences(
         "nexus-voice-direction-"+NexusCorpusProtocol.digest(project),Context.MODE_PRIVATE)

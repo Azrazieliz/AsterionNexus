@@ -11,7 +11,7 @@ import org.json.JSONObject
 internal object NexusArtworkKnowledge {
     private val p=NexusCorpusProtocol
     data class Source(val row:JSONObject,val data:JSONObject,val exports:Set<String>,val pin:JSONObject)
-    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray,val visualReferences:JSONArray=JSONArray())
+    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray,val visualReferences:JSONArray=JSONArray(),val physicalReference:JSONObject?=null)
     fun compatible(row:JSONObject)=when(row.optString("profile")){
         "K01","K03","K04"->true
         "K02"->row.optBoolean("visual")
@@ -144,6 +144,7 @@ internal object NexusArtworkKnowledge {
         if(characters.length()>0)context.put("characters",characters)
         val theme=sources.singleOrNull{it.pin.getString("profile")=="K03"}
         var scene:JSONObject?=null
+        var physicalReference:JSONObject?=null
         if(theme!=null){
             // Supply the authored semantic label to the learned literal
             // conditioner as well as the actual native Theme construction.
@@ -190,6 +191,7 @@ internal object NexusArtworkKnowledge {
                 scene=nativeScene
                 if(profile in setOf("E01","E02")){
                     context.put("themeAuthority",p.copy(theme.pin).put("version",version).put("constructionDigest",constructionDigest))
+                    physicalReference=NexusArtworkPhysicalReference.capture(originalScene,context.getJSONObject("themeAuthority"))
                     // Optional actual observable projection from the verified
                     // Theme scene, frozen before Style can transform rendering.
                     nativeScene.optJSONObject("artworkObservation")?.takeIf{it.optString("schema")=="asterion.theme-raster-observation/1"}
@@ -245,7 +247,18 @@ internal object NexusArtworkKnowledge {
                 if(style.row.optBoolean("visual"))context.put("styleStudy",style.row.getString("title")).put("styleAuthority",style.pin)
             }
         }
-        if(scene!=null)context.put("scene",scene)
+        if(scene!=null){
+            physicalReference=physicalReference?.takeIf{NexusArtworkPhysicalReference.unchanged(it,checkNotNull(scene))}
+            physicalReference?.let{source->
+                // The exact authored geometry is consumed once by the
+                // physical renderer. Repeated learned construction pages
+                // retain its actual compact descriptors and signed source,
+                // never a fabricated replacement scene or raw triangle text.
+                context.put("themePhysicalAuthority",source.getJSONObject("authority"))
+                scene=p.copy(checkNotNull(scene)).apply{remove("physicalScene");put("physicalSceneEvidence",NexusArtworkPhysicalReference.summary(source))}
+            }
+            context.put("scene",scene)
+        }
         if(profile in setOf("E03","E04")){
             // Preserve a selected Methodology's actual typed procedures;
             // it is not merely an instruction label supplied by the UI.
@@ -286,6 +299,6 @@ internal object NexusArtworkKnowledge {
                 NexusArtworkIdentityReference.source(identity,source.pin,actual)?.let{visualReferences.put(it)}
             }
         }
-        return Prepared(rules,context,evidence,visualReferences)
+        return Prepared(rules,context,evidence,visualReferences,physicalReference)
     }
 }

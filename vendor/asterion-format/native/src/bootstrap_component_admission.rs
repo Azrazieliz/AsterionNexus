@@ -315,23 +315,27 @@ impl<'a> Model<'a> {
         let src = &arch["source"];
         let recognition_2d = super::recognition_supervision::two_dimensional(src)?;
         let voice_suffix=profile=="E06"&&src["voiceDeployableContinuation"]=="asterion.voice-observed-suffix-continuation/1"&&
-            matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v4"|"nexus.voice.concert48k.v2"|"nexus.voice.symphonic48k.v2"|"nexus.voice.studio48k.v5"|"nexus.voice.concert48k.v3"|"nexus.voice.symphonic48k.v3"|"nexus.voice.studio48k.v6"|"nexus.voice.concert48k.v4"|"nexus.voice.symphonic48k.v4"|"nexus.voice.studio48k.v7"|"nexus.voice.concert48k.v5"|"nexus.voice.symphonic48k.v5"|"nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"));
+            matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v4"|"nexus.voice.concert48k.v2"|"nexus.voice.symphonic48k.v2"|"nexus.voice.studio48k.v5"|"nexus.voice.concert48k.v3"|"nexus.voice.symphonic48k.v3"|"nexus.voice.studio48k.v6"|"nexus.voice.concert48k.v4"|"nexus.voice.symphonic48k.v4"|"nexus.voice.studio48k.v7"|"nexus.voice.concert48k.v5"|"nexus.voice.symphonic48k.v5"|"nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"|"nexus.voice.studio48k.v9"|"nexus.voice.concert48k.v7"|"nexus.voice.symphonic48k.v7"));
         if src.get("voiceDeployableContinuation").is_some()&&!voice_suffix{return Err("E_MODEL: exact observed Voice suffix curriculum edition".into());}
         let expressive_pitch=matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v5"|"nexus.voice.concert48k.v3"|"nexus.voice.symphonic48k.v3"));
-        let relative_pitch=matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v6"|"nexus.voice.concert48k.v4"|"nexus.voice.symphonic48k.v4"|"nexus.voice.studio48k.v7"|"nexus.voice.concert48k.v5"|"nexus.voice.symphonic48k.v5"|"nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"));
+        let relative_pitch=matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v6"|"nexus.voice.concert48k.v4"|"nexus.voice.symphonic48k.v4"|"nexus.voice.studio48k.v7"|"nexus.voice.concert48k.v5"|"nexus.voice.symphonic48k.v5"|"nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"|"nexus.voice.studio48k.v9"|"nexus.voice.concert48k.v7"|"nexus.voice.symphonic48k.v7"));
         if expressive_pitch!=(src["voicePitchContour"]=="asterion.voice-observed-pitch-contour/1")||
             relative_pitch!=(src["voicePitchContour"]=="asterion.voice-observed-relative-pitch-contour/1")||
             src.get("voicePitchContour").is_some()&&!expressive_pitch&&!relative_pitch||(expressive_pitch||relative_pitch)&&(!voice_suffix||src["ownedArchitecture"]["context_width"].as_u64().is_none_or(|n|n<96)){
             return Err("E_MODEL: exact observed Voice expressive pitch edition".into());
         }
-        let spectral=matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v7"|"nexus.voice.concert48k.v5"|"nexus.voice.symphonic48k.v5"|"nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"));
+        let spectral=matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v7"|"nexus.voice.concert48k.v5"|"nexus.voice.symphonic48k.v5"|"nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"|"nexus.voice.studio48k.v9"|"nexus.voice.concert48k.v7"|"nexus.voice.symphonic48k.v7"));
         if spectral!=(src["voiceSpectralEnvelope"]=="asterion.voice-observed-spectral-envelope/1")||src.get("voiceSpectralEnvelope").is_some()&&!spectral||
             spectral&&(!relative_pitch||src["ownedArchitecture"]["context_width"].as_u64().is_none_or(|n|n<128)){
             return Err("E_MODEL: exact observed Voice spectral envelope edition".into());
         }
-        let tail=matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"));
+        let tail=matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"|"nexus.voice.studio48k.v9"|"nexus.voice.concert48k.v7"|"nexus.voice.symphonic48k.v7"));
         if tail!=(src["voiceCausalTail"]=="asterion.voice-acoustic-short-tail/1")||src.get("voiceCausalTail").is_some()&&!tail||tail&&!spectral{
             return Err("E_MODEL: exact observed Voice causal tail edition".into());
+        }
+        let singing=matches!(src["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v9"|"nexus.voice.concert48k.v7"|"nexus.voice.symphonic48k.v7"));
+        if singing!=(src["voiceSingingPlanner"]=="asterion.voice-acquired-original-singing-plan/1")||src.get("voiceSingingPlanner").is_some()&&!singing||singing&&!tail{
+            return Err("E_MODEL: exact acquired original singing planner edition".into());
         }
         let spec = &src["ownedArchitecture"];
         if src["author"] != "asterion-developed"

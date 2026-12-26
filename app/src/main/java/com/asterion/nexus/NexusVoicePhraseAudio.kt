@@ -72,7 +72,7 @@ internal object NexusVoicePhraseAudio {
 
     fun finalizedDigest(file:RandomAccessFile,frames:Int,rate:Int,channels:Int,gap:Long,revision:String,
                         work:String,expectedChain:String,count:Int,readRow:(Int)->org.json.JSONObject,pad:Int,block:ByteArray,
-                        check:()->Unit):String{
+                        check:()->Unit,exactPause:((Int,Long)->Long)?=null):String{
         require(gap>=0L&&p.sha.matches(revision)&&p.sha.matches(work)&&p.sha.matches(expectedChain)&&
             count>0&&block.isNotEmpty())
         check()
@@ -90,7 +90,8 @@ internal object NexusVoicePhraseAudio {
         for(i in 0 until count){
             check()
             val row=readRow(i)
-            val silence=if(i==0)0L else gap
+            val silence=exactPause?.invoke(i,gap)?:if(i==0)0L else gap
+            require(silence>=0L)
             val start=Math.addExact(end,silence)
             val n=p.integer(row.getJSONObject("timeline"),"end",1L,frames.toLong())
             require(row.get("revision")==revision&&row.getInt("channels")==channels&&row.getInt("sampleRate")==rate&&

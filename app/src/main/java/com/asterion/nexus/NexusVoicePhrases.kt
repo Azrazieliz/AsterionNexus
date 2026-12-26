@@ -83,13 +83,15 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(!literalText||permit==null){"Reviewed Voice uses its existing signed phrase format."}
-        val lines=scriptRows(script,literalText)
-        val reference=if(listening)lines.joinToString(" "){it.getString("text")}.also{
+        require(singingPlan==null||literalText&&permit==null&&approvedTask==null){"Use an independently planned original vocal performance in the general Voice edition."}
+        val originalSinging=singingPlan?.let{NexusOriginalSingingPlan.read(it,script,pin.sha,pin.revision)}
+        val lines=originalSinging?.rows?:scriptRows(script,literalText)
+        val reference=if(listening)(originalSinging?.literalPhrases?.joinToString(" ")?:lines.joinToString(" "){it.getString("text")}).also{
             NexusListeningReview.requireReference(it)
         }else null
         val route=NexusMeasuredProduction.current(c,pin,permit)
@@ -120,6 +122,7 @@ internal object NexusVoicePhrases {
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
+        originalSinging?.let{identity.put("originalSingingPlanDigest",it.digest)}
         route?.mark(identity)
         approvedTask?.let{identity.put("signedTask",it.witness())}
         if(requiredVoice!=null)identity.put("vocalConditionReadbackPolicy",NexusVoiceConditionReadback.POLICY)
@@ -267,7 +270,7 @@ internal object NexusVoicePhrases {
             val inventory=NexusVoiceInventory.read(limits,pin.revision)
             val rate=inventory.rate
             val maximum=inventory.samples.toLong()
-            val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled,route?.phraseSequence==true)
+            val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled,route?.phraseSequence==true,originalSinging?.let{it::pause})
             val gap=clock.gap
             val lower=clock.minimumWave
             require(lower<=maximumWave){"Allow at least ${clock.minimumMiB} MiB for the notes and pauses."}
@@ -307,6 +310,11 @@ internal object NexusVoicePhrases {
                     if(requiredVoice!=null)NexusVoiceConditionReadback.requirePhrase(record,requiredVoice,knowledge)
                     val n=record.getJSONObject("timeline").getInt("end")
                     val count=record.getInt("channels")
+                    if(originalSinging!=null){
+                        val notes=line.getJSONArray("notes")
+                        val exact=(0 until notes.length()).fold(0L){total,j->Math.addExact(total,notes.getJSONObject(j).getLong("samples"))}
+                        require(n.toLong()==exact){"The sung render shifted the exact planned note clock."}
+                    }
                     require(n in 1..maximum&&count in 1..8&&record.getInt("sampleRate")==rate&&record.getString("revision")==pin.revision)
                     if(route!=null)require(count==2&&rate in 8000..48000&&n>=128){"This vocal output falls outside the signed review conditions."}
                     if(route!=null&&lines.size==2){
@@ -318,7 +326,7 @@ internal object NexusVoicePhrases {
                     }
                     if(index==0)channels=count
                     require(count==channels){"Vocal channel layout changed"}
-                    val pause=if(index==0)0 else gap.toInt()
+                    val pause=Math.toIntExact(originalSinging?.pause(index,gap)?:if(index==0)0L else gap)
                     val firstFrame=Math.addExact(frames,pause)
                     val lastFrame=Math.addExact(firstFrame,n)
                     val words=Math.multiplyExact(channels,n)
@@ -339,10 +347,12 @@ internal object NexusVoicePhrases {
                         require(samples.length()==words)
                         rendered.remove("pcm24")
                         rendered.put("previous",chain).put("request",requestId).put("offset",offset).put("startFrame",firstFrame)
+                        originalSinging?.let{rendered.put("originalSingingPlan",it.evidence[index])}
                         return samples
                     }
                     val check=signal::throwIfCanceled
                     if(prior!=null){
+                        originalSinging?.let{require(p.same(it.evidence[index],prior.getJSONObject("originalSingingPlan")))}
                         require(prior.getString("request")==requestId&&prior.getString("previous")==chain&&
                             prior.getLong("offset")==offset&&prior.getInt("startFrame")==firstFrame)
                         val expected=prior.getString("pcmDigest")
@@ -407,7 +417,7 @@ internal object NexusVoicePhrases {
                     NexusArrangement.header(frames,rate,channels),signal::throwIfCanceled)
                 if(pad!=0)identity.put("wavePadBytes",pad)
                 NexusVoicePhraseAudio.finalizedDigest(out,frames,rate,channels,gap,pin.revision,key,chain,
-                    lines.size,{i->NexusVoiceTimeline.read(dir,i)},pad,block,signal::throwIfCanceled)
+                    lines.size,{i->NexusVoiceTimeline.read(dir,i)},pad,block,signal::throwIfCanceled,originalSinging?.let{it::pause})
             }
             signal.throwIfCanceled()
             // The grant is for this explicit render, not part of the seeded
@@ -453,6 +463,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var seed by remember{mutableStateOf(if(measured)"0" else "1")}
     var listening by remember{mutableStateOf(false)}
     var eventChoice by remember(pin){mutableStateOf<NexusVoiceDirections.EventChoice?>(null)}
+    var singingMode by remember(pin){mutableStateOf(false)}
+    var retainedSinging by remember(pin){mutableStateOf<String?>(null)}
     var eventPicker by remember(pin){mutableStateOf(false)}
     var gap by remember{mutableStateOf(if(measured)"0" else "120")}
     var maximum by remember{mutableStateOf("4096")}
@@ -531,6 +543,13 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         Text(if(!simpleTask)
             "Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces."
         else "Enter or open the words. Choose a Character voice if desired, then create the performance.")
+        if(simpleTask&&inventory?.automaticSinging==true){
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                FilterChip(!singingMode,{singingMode=false},enabled=idle,label={Text("Speak")})
+                FilterChip(singingMode,{singingMode=true;eventChoice=null},enabled=idle,label={Text("Sing")})
+            }
+            if(singingMode)Text("Enter your original words. Voice constructs and aligns a new sung performance using its acquired native score and pronunciation planners.",style=MaterialTheme.typography.bodySmall)
+        }
         if(simpleTask){
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 TextButton(enabled=idle,onClick={importText.launch(arrayOf("text/plain"))}){Text("Open text")}
@@ -546,7 +565,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         }
         if(!measured)savedDirection?.let{plan->
             TextButton(enabled=idle,onClick={
-                script=plan.script;eventChoice=plan.event;seed=plan.seed;gap=plan.pauseMs.toString();maximum=plan.maximumMiB.toString();listening=plan.listenerText
+                script=plan.script;eventChoice=plan.event;singingMode=plan.singingPlan!=null;retainedSinging=plan.singingPlan;seed=plan.seed;gap=plan.pauseMs.toString();maximum=plan.maximumMiB.toString();listening=plan.listenerText
                 chosen=characters.singleOrNull{it.optString("sha256")==plan.character}
                 missingVoice=plan.character?.takeIf{chosen==null};suggested=null
                 status=if(missingVoice!=null)"The original Character revision is unavailable. Select a replacement explicitly." else "Exact retained performance reopened."
@@ -569,7 +588,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                         TextButton(onClick={
                             try{
                                 val line=NexusVoiceScore.line(checkNotNull(inventory),label,listOf(NexusVoiceScore.Pick(phone,null,null)),false)
-                                eventChoice=NexusVoiceDirections.EventChoice(phone.id,line)
+                                singingMode=false;eventChoice=NexusVoiceDirections.EventChoice(phone.id,line)
                                 script=label;listening=false;suggested=null;status="Acquired expression selected."
                             }catch(e:Exception){status=e.message?:"Expression unavailable."}
                             eventPicker=false
@@ -690,20 +709,26 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             scope.launch{
                 try{
                     val expression=eventChoice
+                    val isSinging=simpleTask&&singingMode&&expression==null
+                    val originalPlan=if(isSinging)withContext(Dispatchers.IO){
+                        retainedSinging?.takeIf{runCatching{NexusOriginalSingingPlan.read(it,script,pin.sha,pin.revision)}.isSuccess}
+                            ?:NexusOriginalSingingPlan.compose(c,pin,script,signal){step->scope.launch(Dispatchers.Main){if(active===signal)status=step}}
+                    }else null
+                    if(originalPlan!=null)retainedSinging=originalPlan
                     val prepared=expression?.line?:automatic?.text?:script
-                    val exactScript=if(simpleTask&&expression==null&&inventory?.nativePlanner==true)withContext(Dispatchers.IO){
+                    val exactScript=if(isSinging)script else if(simpleTask&&expression==null&&inventory?.nativePlanner==true)withContext(Dispatchers.IO){
                         NexusVoicePhrases.measuredPlan(c,pin,prepared,signal){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }else prepared
                     val direction=if(!measured)NexusVoiceDirections.Direction(pin.sha,pin.revision,project,if(expression!=null)script else exactScript,simpleTask,seed,
                         checkNotNull(pause),checkNotNull(limit),chosen?.getString("sha256"),listening,
-                        script.takeIf{expression==null&&it!=exactScript},expression)else null
+                        script.takeIf{expression==null&&it!=exactScript},expression,originalPlan)else null
                     val selected=chosen
                     if(direction!=null)savedDirection=direction
                     val saved=withContext(Dispatchers.IO){
                         direction?.let{NexusVoiceDirections.save(c,it)}
-                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null){step->
+                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null,singingPlan=originalPlan){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }
