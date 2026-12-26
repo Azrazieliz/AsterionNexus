@@ -5,6 +5,7 @@ use crate::{Result,operative::{self,Budget},owned_graph::Checked,owned_artwork_f
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_form_hierarchy.rs"]mod hierarchy;
+#[path="sound_future_plan.rs"]pub(crate) mod future_plan;
 pub(crate) use hierarchy::{contour_distance as acoustic_contour_distance,CausalHistory,Cell as SoundHistoryCell};
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E05"&&a["source"]["purpose"]=="owned-sound-corpus-acquisition"}
@@ -328,6 +329,23 @@ fn causal_training_history(raw:&Tensor,valid:&Tensor,source:&Value,projection:&V
     b.charge(work.get(),0)?;
     Ok((text,receipt))
 }
+/// Independent next interval supervision at the actual source clock. Use
+/// no resampled interpolation in the causal predictor's history.
+fn observed_future(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,target_rate:usize,prefix:usize,b:&mut Budget<'_>)->Result<Option<char>>{
+    let (_,frames)=dimensions(raw)?;
+    let channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: forecast channels")? as usize;
+    let rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: forecast original rate")?;
+    let span=usize::try_from((prefix as u128*rate as u128)/target_rate as u128)?;
+    let start=projection["sourceStart"].as_u64().ok_or("E_CLOCK: forecast original start")? as usize;
+    let boundary=start.checked_add(span).ok_or("E_LIMIT: forecast source boundary")?;
+    let extent=frames.checked_mul(channels).ok_or("E_LIMIT: forecast sample extent")?;
+    let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+    let result=future_plan::observed(&raw.values[..extent],&valid.values[..extent],channels,frames,boundary,span,&|work|{
+        b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: forecast evidence work")?;
+        if next>remaining{return Err("E_RESOURCE_EXHAUSTED: forecast acoustic evidence".into());}used.set(next);Ok(())
+    })?;
+    b.charge(used.get(),0)?;Ok(result)
+}
 fn encoded(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
     let mut text=raw;let out=loop{let ids=crate::owned_decode::literal_observed_tokens(text.as_bytes(),lex,&mut n,c)?;if ids.len()<=cap{break ids;}let Some((i,_))=text.char_indices().last()else{return Err("E_CAPACITY: Sound observation tokens".into());};text=&text[..i];};
@@ -343,6 +361,10 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
     for ((name,ordinal),shared) in rows.iter_mut(){b.check()?;let stage=checked.recipe["stages"].as_array().and_then(|r|r.iter().find(|s|s["name"]==*name)).ok_or("E_MODEL: Sound stage")?;let role=operative::field(stage,"graph")?;let graph=&checked.graphs[role];let row=Arc::get_mut(shared).ok_or("E_INVARIANT: Sound sample alias")?;let source=actual(row)?.clone();
         let raw=tensor_for(&row["fields"]["media"],&Value::Null)?;let raw_valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;let (media,valid,projection)=normalize(&raw,&raw_valid,&source,rate,n,b)?;
         let (mut brief,structure,mut observation)=observed_terms(row,&source,&projection,&media,&valid,rate,b)?;
+        let future_enabled=a["source"]["soundAcousticForecast"]==future_plan::POLICY;
+        let prefix=a["source"]["soundProfile"]["long_form"]["prefixSamples"].as_u64().ok_or("E_MODEL: Sound prefix")? as usize;
+        let score_cap=a["source"]["soundProfile"]["token_capacity"].as_u64().ok_or("E_MODEL: Sound score extent")? as usize;
+        let mut forecast_label=None;
         let form=if role=="long-form-sound"{
             let cap=graph["inputs"]["form"]["shape"][1].as_u64().ok_or("E_MODEL: Sound form extent")? as usize;
             let (text,receipt)=observed_form_hierarchy(&raw,&raw_valid,&source,cap.checked_add(1).ok_or("E_LIMIT: Sound form target")?,b)?;
@@ -352,14 +374,36 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             // Retain the same user-visible tokenizer/graph and local flow curriculum.
             brief=format!("Observed Sound form position {} permille. {}",(1000u128*first as u128/frames as u128),brief);
             observation["formWindow"]=receipt;
-            Some(text)
+            // Alternate independently observed forecast lessons with complete
+            // hierarchy lessons. Only the single new category is supervised
+            // on a forecast lesson; historical tokens are causal inputs.
+            let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
+            if future_enabled&&ordinal.wrapping_add(round)%2==0{
+                let (history,pin)=causal_training_history(&raw,&raw_valid,&source,&projection,rate,prefix,score_cap/3,b)?;
+                if let (Some(history),Some(label))=(history,observed_future(&raw,&raw_valid,&source,&projection,rate,prefix,b)?){
+                    let plan_text=format!("{}{label}",future_plan::prefix(&history)?);
+                    if plan_text.len()+1<=cap{
+                        forecast_label=Some(label);
+                        observation["acousticForecast"]=json!({"policy":future_plan::POLICY,"history":pin,
+                            "nextCategory":label.to_string(),"targetInPredictorContext":false});
+                        Some(plan_text)
+                    }else{Some(text)}
+                }else{Some(text)}
+            }else{Some(text)}
         }else{None};
         let score_text=if role=="audio-continuation"{
             let cap=graph["inputs"]["score_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound history score extent")? as usize;
             let prefix=a["source"]["soundProfile"]["long_form"]["prefixSamples"].as_u64().ok_or("E_MODEL: Sound prefix")? as usize;
             let (history,receipt)=causal_training_history(&raw,&raw_valid,&source,&projection,rate,prefix,cap/3,b)?;
             observation["causalHistory"]=receipt;
-            history.map(|form|format!("H:{form}\n{structure}")).unwrap_or_else(||structure.clone())
+            if future_enabled{
+                if let (Some(history),Some(label))=(&history,observed_future(&raw,&raw_valid,&source,&projection,rate,prefix,b)?){
+                    let conditioned=future_plan::conditioned(history,label,&structure)?;
+                    observation["acousticPlanCondition"]=json!({"policy":future_plan::POLICY,"observedCategory":label.to_string(),
+                        "supervisedCondition":true,"futureUsedForCausalHistory":false});
+                    conditioned
+                }else{history.map(|form|format!("H:{form}\n{structure}")).unwrap_or_else(||structure.clone())}
+            }else{history.map(|form|format!("H:{form}\n{structure}")).unwrap_or_else(||structure.clone())}
         }else{structure.clone()};
         let fields=row["fields"].as_object_mut().ok_or("E_MODEL: actual Sound fields")?;fields.clear();
         if role=="audio-codec" {put(fields,"media",rec(&media.shape,media.values.clone()))?;put(fields,"media_valid",rec(&valid.shape,valid.values.clone()))?;}
@@ -372,7 +416,16 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                     b.record_observed(numeric.work,0,false)?;
                     if ids.len()>cap+1{return Err("E_INTEGRITY: Sound form must retain complete original observations".into());}
                     ids.into_iter().map(|id|id as i64).collect()
-                }else{encoded(&structure,cap+1,&lex,b)?};if seq.len()<2{return Err("E_EVIDENCE: actual Sound observation sequence".into());}let mut x=seq[..seq.len()-1].to_vec();let mut y=seq[1..].to_vec();x.resize(cap,0);y.resize(cap,-100);put(fields,key,json!({"shape":[1,cap],"dtype":"int32","values":x}))?;put(fields,"targets",json!({"shape":[1,cap],"dtype":"int32","values":y}))?;
+                }else{encoded(&structure,cap+1,&lex,b)?};if seq.len()<2{return Err("E_EVIDENCE: actual Sound observation sequence".into());}let mut x=seq[..seq.len()-1].to_vec();let mut y=seq[1..].to_vec();
+                if let Some(label)=forecast_label{
+                    // The byte-complete seed tokenizer must retain a single
+                    // category token at the exact next-position objective.
+                    let at=y.len().checked_sub(2).ok_or("E_MODEL: forecast target position")?;
+                    let category=encoded(&label.to_string(),3,&lex,b)?;
+                    if category.len()!=3||y[at]!=category[1]{return Err("E_MODEL: exact one-token acoustic forecast category".into());}
+                    for (i,v) in y.iter_mut().enumerate(){if i!=at{*v=-100;}}
+                }
+                x.resize(cap,0);y.resize(cap,-100);put(fields,key,json!({"shape":[1,cap],"dtype":"int32","values":x}))?;put(fields,"targets",json!({"shape":[1,cap],"dtype":"int32","values":y}))?;
             }else{
                 let token_count=graph["inputs"]["score_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound acoustic description extent")? as usize;let mut tokens=encoded(&score_text,token_count,&lex,b)?;tokens.resize(token_count,0);put(fields,"score_tokens",json!({"shape":[1,token_count],"dtype":"int32","values":tokens}))?;
                 if cp["cursors"]["stage-2"].as_u64().unwrap_or(0)==0{return Err("E_INCOMPLETE: actual acquired audio codec required".into());}

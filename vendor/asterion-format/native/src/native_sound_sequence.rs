@@ -298,7 +298,60 @@ impl NativeSession{
         }
         if q["mode"]!="continue"&&q["mode"]!="pulse"{return Err("E_TYPE: Sound operation".into())}
         let state=if history::supported(self,layout){history::State::open(q,layout,self.source.revision(),b)?}else{None};
-        let (conditioned,history_receipt)=if let Some(state)=&state{state.condition(phrase,layout,b)?}else{(phrase.to_owned(),None)};
+        let (mut conditioned,history_receipt)=if let Some(state)=&state{state.condition(phrase,layout,b)?}else{(phrase.to_owned(),None)};
+        let mut forecast_receipt=None;
+        // A newly acquired, explicitly forecast-supervised edition can plan
+        // a transition from actual previous PCM before synthesizing samples.
+        // No prospective descriptor is taken from a future rendered target.
+        let forecast_op=format!("owned/{}/acoustic-transition-forecast",layout.label);
+        if history_receipt.is_some()&&self.source.reader.manifest().manifest.exports.contains_key(&forecast_op){
+            if let Some(history)=conditioned.strip_prefix("H:").and_then(|s|s.split_once('\n')).map(|(h,_)|h){
+                if conditioned.len()+4+2<=layout.score{
+                    let limits=b.limits.clone();
+                    b.limits.work=b.work+limits.work.saturating_sub(b.work)/3;
+                    b.limits.read_bytes=b.read_bytes+limits.read_bytes.saturating_sub(b.read_bytes)/3;
+                    b.limits.output_bytes=b.output_bytes+limits.output_bytes.saturating_sub(b.output_bytes)/3;
+                    let result=(||->Result<(String,Value)>{
+                        use crate::owned_sound_corpus::future_plan as plan;
+                        let prefix=plan::prefix(history)?;
+                        let encoded=self.sound_sequence_tokens(layout,&prefix,layout.form,false,b)?;
+                        let row=encoded.targets.len().checked_sub(1).ok_or("E_MODEL: causal forecast next token")?;
+                        let mut inputs=ctx.clone();inputs["tokens"]=encoded.input;
+                        let response=call("acoustic-transition-forecast",inputs,b)?;
+                        let logits=&response["outputs"]["logits"];let classes=dimension(&logits["shape"][2])?;
+                        let start=row.checked_mul(classes).ok_or("E_LIMIT: acoustic forecast logits row")?;
+                        let end=start.checked_add(classes).ok_or("E_LIMIT: acoustic forecast logits extent")?;
+                        let values=logits["values"].as_array().and_then(|v|v.get(start..end))
+                            .filter(|_|logits["shape"]==json!([1,layout.form,classes])).ok_or("E_MODEL: acquired forecast logits")?;
+                        let mut candidates=Vec::new();
+                        for byte in plan::LABELS{
+                            let label=*byte as char;
+                            let candidate=self.sound_sequence_tokens(layout,&format!("{prefix}{label}"),layout.form,false,b)?;
+                            if candidate.targets.len()!=encoded.targets.len()+1||candidate.targets[..row]!=encoded.targets[..row]{
+                                return Err("E_INTEGRITY: forecast tokens changed their observed causal prefix".into());
+                            }
+                            let token=candidate.targets[row];
+                            let score=values.get(token).and_then(Value::as_f64).ok_or("E_MODEL: actual forecast category score")?;
+                            candidates.push((label,score));
+                        }
+                        let (label,support)=plan::choose(&candidates)?;
+                        let next=plan::conditioned(history,label,phrase)?;
+                        Ok((next,json!({"policy":plan::POLICY,"category":label.to_string(),"relativeCategorySupport":support,
+                            "historyStateDigest":history_receipt.as_ref().and_then(|r|r.get("stateDigest")),
+                            "prefixDigest":operative::digest("acoustic-forecast-prefix",&json!(prefix))?,
+                            "usesFutureTarget":false,"independentQualityAccepted":false})))
+                    })();
+                    b.limits=limits;
+                    match result{
+                        Ok((next,proof))=>{conditioned=next;forecast_receipt=Some(proof);}
+                        Err(error) if error.to_string().contains("E_RESOURCE_EXHAUSTED")||error.to_string().contains("E_BUDGET")=>{
+                            forecast_receipt=Some(json!({"policy":crate::owned_sound_corpus::future_plan::POLICY,"state":"insufficient-operation-resources"}));
+                        }
+                        Err(error)=>return Err(error),
+                    }
+                }
+            }
+        }
         ctx["tokens"]=self.sound_sequence_tokens(&layout,&conditioned,layout.score,true,b)?.input;
         let head=if history_receipt.is_some(){"causal-history-score-context"}else{"score-context"};
         let mut condition=call(head,ctx,b)?;
@@ -374,6 +427,7 @@ impl NativeSession{
         controls::receipt(q,&mut result,channels,b)?;
         if let Some(state)=state{let updated=state.from_delivery(&result,b)?;result["history"]=updated;}
         if let Some(receipt)=history_receipt{result["historyConditioning"]=receipt;}
+        if let Some(receipt)=forecast_receipt{result["acousticForecast"]=receipt;}
         b.output(&result)?;Ok(result)
     }
 }

@@ -130,6 +130,35 @@ fn evidence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Val
 // remains unchanged so existing acquired token graphs remain compatible.
 enum MotionPixels<'a>{Training{media:&'a Tensor,valid:&'a Tensor},Generated(&'a [u8]),
     Reader(&'a dyn Fn(usize,usize)->Option<[f32;4]>)}
+// Local shape and colour are the reusable correspondence representation.
+// A single achromatic affine illumination law may explain exposure/contrast
+// changes, but independent per-channel fitting would erase material identity.
+#[derive(Clone,Copy)]
+struct MotionSignature{mean:f64,sigma:f64}
+impl MotionSignature{
+    fn luminance(p:[f32;4])->f64{0.2126*p[0]as f64+0.7152*p[1]as f64+0.0722*p[2]as f64}
+    fn new(patch:&[[f32;4];25])->Self{
+        let mean=patch.iter().map(|p|Self::luminance(*p)).sum::<f64>()/25.;
+        let sigma=libm::sqrt(patch.iter().map(|p|(Self::luminance(*p)-mean).powi(2)).sum::<f64>()/25.);
+        Self{mean,sigma}
+    }
+    fn cost(self,source:&[[f32;4];25],observed:&[[f32;4];25])->f64{
+        let raw=source.iter().zip(observed).map(|(a,z)|(0..4).map(|c|(a[c]-z[c]).abs()as f64).sum::<f64>()).sum::<f64>();
+        let target=Self::new(observed);
+        if self.sigma<0.035||target.sigma<0.035{return raw;}
+        let gain=target.sigma/self.sigma;let scale=libm::sqrt(gain);
+        let offset=target.mean-gain*self.mean;
+        // Symmetric residual in common contrast coordinates. The same
+        // scalar law applies to all pigments; alpha is never relit.
+        // Penalize very different appearance rather than declare colour
+        // arbitrary, and keep the raw match when no correction is needed.
+        let penalty=2.*libm::log(gain).abs()+2.*(offset/scale).abs();
+        let normalized=source.iter().zip(observed).map(|(a,z)|{
+            (0..3).map(|c|(gain*a[c]as f64+offset-z[c]as f64).abs()/scale).sum::<f64>()+(a[3]-z[3]).abs()as f64
+        }).sum::<f64>()+penalty;
+        raw.min(normalized)
+    }
+}
 struct MotionRaster<'a>{pixels:MotionPixels<'a>,frames:usize,h:usize,w:usize}
 impl MotionRaster<'_>{
     fn pixel(&self,t:usize,pixel:usize)->Option<[f32;4]>{
@@ -162,36 +191,49 @@ impl MotionRaster<'_>{
         (spread>=0.8).then_some(sample)
     }
     fn best(&self,from:usize,to:usize,point:[i64;2],b:&mut Budget<'_>)->Result<Option<([i64;2],f64)>>{
-        let extent=[self.w as i64,self.h as i64];
-        // Coarse grid scales to the actual sampled raster. This is a
-        // search-spacing heuristic, not a resolution or displacement cap.
+        // Search the actual supported raster at a coarse spacing, not a
+        // fixed quarter-image displacement envelope. Retain multiple
+        // distinct hypotheses when coarse texture aliases; a finer sample
+        // must independently establish the eventual identity.
         let mut stride=((self.w.max(self.h).div_ceil(32)).next_power_of_two())as i64;
-        let mut seed=[0,0];let mut first=true;
+        let mut seeds=vec![[0i64;2]];let mut first=true;
         loop{
             let pixel_step=(stride/2).max(1);
             let mut candidates=Vec::new();
             if let Some(source)=self.patch(from,point,pixel_step){
-                let radius=if first{8}else{4};
-                let centre=seed.map(|n|n/stride*stride);
-                for y in -radius..=radius{b.check()?;for x in -radius..=radius{
-                    b.charge(250,0)?;
-                    let d=[centre[0]+x*stride,centre[1]+y*stride];
-                    if (0..2).any(|axis|d[axis].abs()>extent[axis]/4){continue;}
-                    let Some(observed)=self.patch(to,[point[0]+d[0],point[1]+d[1]],pixel_step)else{continue;};
-                    let cost=source.iter().zip(&observed).map(|(a,z)|(0..4).map(|c|(a[c]-z[c]).abs()as f64).sum::<f64>()).sum::<f64>();
-                    candidates.push((cost,d));
-                }}
+                let descriptor=MotionSignature::new(&source);
+                let mut visited=std::collections::BTreeSet::new();
+                // All candidate centres must leave real patch support.
+                let lo=[(2*pixel_step-point[0]).div_euclid(stride),
+                        (2*pixel_step-point[1]).div_euclid(stride)];
+                let hi=[(self.w as i64-1-2*pixel_step-point[0]).div_euclid(stride),
+                        (self.h as i64-1-2*pixel_step-point[1]).div_euclid(stride)];
+                for seed in &seeds{
+                    let center=seed.map(|n|n.div_euclid(stride));
+                    let (xmin,xmax,ymin,ymax)=if first{(lo[0],hi[0],lo[1],hi[1])}else{
+                        ((center[0]-4).max(lo[0]),(center[0]+4).min(hi[0]),(center[1]-4).max(lo[1]),(center[1]+4).min(hi[1]))
+                    };
+                    for y in ymin..=ymax{b.check()?;for x in xmin..=xmax{
+                        let d=[x*stride,y*stride];
+                        if !visited.insert(d){continue;}
+                        b.charge(768,0)?;
+                        let Some(observed)=self.patch(to,[point[0]+d[0],point[1]+d[1]],pixel_step)else{continue;};
+                        candidates.push((descriptor.cost(&source,&observed),d));
+                    }}
+                }
             }
             candidates.sort_unstable_by(|a,z|a.0.total_cmp(&z.0).then_with(||a.1.cmp(&z.1)));
-            let accepted=candidates.first().and_then(|&(cost,d)|{
+            if stride==1{return Ok(candidates.first().and_then(|&(cost,d)|{
                 let runner=candidates.get(1)?.0;
-                // The source is normalized signed RGBA (-1 to 1). Reject
-                // flat/repetitive/occluded patches instead of learning zero.
                 let margin=runner-cost;
                 (cost<18.8&&margin>=0.58).then_some((d,margin*127.5/100.))
-            });
-            if stride==1{return Ok(accepted);}
-            if let Some((d,_))=accepted{seed=d;}
+            }));}
+            let mut next=Vec::<[i64;2]>::new();
+            for (_,d) in candidates{
+                if next.iter().any(|q|(q[0]-d[0]).abs().max((q[1]-d[1]).abs())<=stride){continue;}
+                next.push(d);if next.len()==3{break;}
+            }
+            if !next.is_empty(){seeds=next;}
             first=false;stride/=2;
         }
     }
@@ -263,7 +305,7 @@ fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Resul
         appearance.push(if n==0{Value::Null}else{json!([rgba[0]/n,rgba[1]/n,rgba[2]/n,(n as f64*64./region as f64).round().max(1.)as u64])});
     }
     Ok((json!({"kind":"reversible-screen-correspondence","grid":[4,4],"intervals":rows,"cameraMotionKnown":false,
-        "measuredCanvas":[w,h],"finalSample":"consecutive-prepared-canvas-pixels","previewUsedAsEvidence":false}),
+        "measuredCanvas":[w,h],"finalSample":"consecutive-prepared-canvas-pixels","correspondenceRepresentation":"photometric-shared-luminance-reciprocal-branches/1","previewUsedAsEvidence":false}),
         json!({"kind":"motion","displacementMilliAndSupport":direction}),json!({"kind":"opening-spatial-raster","rgbAndSupport":appearance})))
 }
 /// Coarse normalized correspondence for the actual decoded adjacent
@@ -306,7 +348,7 @@ pub(crate) fn generated_motion_guide(raw:&[u8],w:usize,h:usize,f:usize,fps:u32,b
     let end=phase.len()-1;for(i,v)in phase.iter_mut().enumerate(){*v=if total>0.{*v/total}else{i as f64/end as f64};}
     Ok((json!({"kind":"Motion","fps":fps,"tracks":tracks,"phase":phase,"cycle":false}),
         json!({"schema":"asterion.generated-screen-motion-observation/2","intervals":intervals,"measuredCanvas":[w,h],
-            "finalSample":"consecutive-generated-canvas-pixels","previewUsedAsEvidence":false,"independentMotionCapture":false,"metricMotionEstablished":false})))
+            "finalSample":"consecutive-generated-canvas-pixels","correspondenceRepresentation":"photometric-shared-luminance-reciprocal-branches/1","previewUsedAsEvidence":false,"independentMotionCapture":false,"metricMotionEstablished":false})))
 }
 
 // Signed metadata enriches the actual moving-image direction without
@@ -505,6 +547,31 @@ mod tests{
         assert_eq!(law["tracks"][1][6],json!([0.,0.]));
         assert_eq!(proof["measuredCanvas"],json!([96,80]));
         assert_eq!(proof["independentMotionCapture"],false);
+        Ok(())
+    }
+    #[test]
+    fn distant_motion_under_illumination_change_preserves_identity_without_opaque_ghosts()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let(w,h)=(144usize,96usize);let offset=[48usize,8usize];let mut bytes=vec![0u8;2*w*h*4];
+        let pixel=|x:usize,y:usize,c:usize|{
+            let v=(x as u64).wrapping_mul(0x9e3779b97f4a7c15)^(y as u64).wrapping_mul(0xbf58476d1ce4e5b9)^(c as u64).wrapping_mul(0x94d049bb133111eb);
+            40+((v^(v>>23)^(v>>37))%121)as u8
+        };
+        for y in 0..h{for x in 0..w{
+            let i=(y*w+x)*4;
+            for c in 0..3{bytes[i+c]=pixel(x,y,c);}bytes[i+3]=255;
+            if x+offset[0]<w&&y+offset[1]<h{
+                let j=(w*h+(y+offset[1])*w+x+offset[0])*4;
+                for c in 0..3{bytes[j+c]=((pixel(x,y,c)as f64*1.12)+47.).round()as u8;}bytes[j+3]=255;
+            }
+        }}
+        let raster=MotionRaster{pixels:MotionPixels::Generated(&bytes),frames:2,h,w};
+        let (motion,_)=raster.reciprocal(0,1,[48,40],&mut b)?.expect("visible identity under changed illumination");
+        assert_eq!(motion,[offset[0]as f64/w as f64,offset[1]as f64/h as f64]);
+        bytes[((w*h+(40+offset[1])*w+48+offset[0])*4)+3]=0;
+        let raster=MotionRaster{pixels:MotionPixels::Generated(&bytes),frames:2,h,w};
+        assert!(raster.reciprocal(0,1,[48,40],&mut b)?.is_none());
         Ok(())
     }
     #[test]

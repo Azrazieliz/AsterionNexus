@@ -30,12 +30,12 @@ bool fixture_point(uint32_t);
 #endif
 struct QFailure:std::runtime_error {int code;QFailure(int c,const char*m):runtime_error(m),code(c){}};
 static void qcheck(Qnn_ErrorHandle_t status,const char*where){if(status!=QNN_SUCCESS)throw QFailure(AST_UNSUPPORTED,where);}
-// Forward primitives and explicitly lowered FP16 matrix adjoints only.
+// Forward primitives and explicit FP16 matrix / same-shape product adjoints.
 // This backend is not an autodifferentiator or optimizer.
 static const char*operation(uint32_t op){switch(op){
     case AST_ADD:return QNN_OP_ELEMENT_WISE_ADD;case AST_SUB:return QNN_OP_ELEMENT_WISE_SUBTRACT;
     case AST_MUL:return QNN_OP_ELEMENT_WISE_MULTIPLY;case AST_DIV:return QNN_OP_ELEMENT_WISE_DIVIDE;
-    case AST_RELU:return QNN_OP_RELU;case AST_SIGMOID:return QNN_OP_SIGMOID;
+    case AST_RELU:return QNN_OP_RELU;case AST_SIGMOID:case AST_SILU:return QNN_OP_SIGMOID;
     case AST_TANH:return QNN_OP_TANH;
 #ifdef QNN_OP_ELEMENT_WISE_EXP
     case AST_EXP:return QNN_OP_ELEMENT_WISE_EXP;
@@ -150,6 +150,23 @@ static AstTensorV1 matrix_view(AstTensorV1 t,uint32_t batches,uint32_t rows,uint
 }
 static AstDispatchV1 lower_adjoint(const AstDispatchV1&r){
     if(r.stage!=AST_BACKWARD)return r;
+    if(r.operation==AST_MUL){
+        if(r.precision!=AST_F16||r.input_count!=2||r.argument>1)
+            throw QFailure(AST_UNSUPPORTED,"HTP product adjoint requires two real FP16 operands");
+        auto equal=[](const AstTensorV1&a,const AstTensorV1&b){
+            return a.rank==b.rank&&a.count==b.count&&a.rank<=16&&
+                std::equal(a.dims,a.dims+a.rank,b.dims);
+        };
+        // Same-shape pointwise dX=dY*Y and dY=dOut*X need no
+        // independently rounded reduction. Broadcasting stays on the
+        // existing reference/GPU path.
+        if(!equal(r.inputs[0],r.inputs[1])||!equal(r.inputs[0],r.inputs[4])||!equal(r.inputs[0],r.output))
+            throw QFailure(AST_UNSUPPORTED,"HTP product adjoint cannot broadcast or reduce");
+        AstDispatchV1 m=r;m.stage=AST_FORWARD;m.input_count=2;
+        for(auto&t:m.inputs)t=AstTensorV1{};
+        m.inputs[0]=r.inputs[4];m.inputs[1]=r.inputs[1-r.argument];
+        return m;
+    }
     if(r.precision!=AST_F16||(r.input_count!=2&&!(r.operation==AST_LINEAR&&r.input_count==3))||r.argument>1||
        (r.operation!=AST_LINEAR&&r.operation!=AST_MATMUL))
         throw QFailure(AST_UNSUPPORTED,"HTP backward supports explicit FP16 two-input matrix adjoints only");
@@ -235,6 +252,16 @@ struct Driver {
             if(r.operation==AST_LINEAR||r.operation==AST_MATMUL){np=2;for(uint32_t i=0;i<2;++i){params[i].paramType=QNN_PARAMTYPE_SCALAR;params[i].name=i==0?QNN_OP_MAT_MUL_PARAM_TRANSPOSE_IN0:QNN_OP_MAT_MUL_PARAM_TRANSPOSE_IN1;params[i].scalarParam.dataType=QNN_DATATYPE_BOOL_8;params[i].scalarParam.bool8Value=r.stage==AST_BACKWARD?r.params[i]!=0:(i==1&&r.operation==AST_LINEAR);}}
             if(r.operation==AST_LINEAR&&r.input_count==3){Qnn_Tensor_t intermediate=g->tensors[3];intermediate.v1.id=5;intermediate.v1.name="matrix_before_bias";intermediate.v1.type=QNN_TENSOR_TYPE_NATIVE;qcheck(runtime->api.tensorCreateGraphTensor(g->graph,&intermediate),"QNN HTP fused intermediate");
                 node(*g,"owned_matrix",type,g->tensors.data(),2,&intermediate,params.data(),np);Qnn_Tensor_t add[2]={intermediate,g->tensors[2]};node(*g,"owned_bias",QNN_OP_ELEMENT_WISE_ADD,add,2,&g->tensors[3]);}
+            else if(r.operation==AST_SILU){
+                if(r.input_count!=1||r.precision!=AST_F16)throw QFailure(AST_UNSUPPORTED,"HTP SiLU requires exact FP16 input");
+                // One resident HTP graph: sigmoid and product share the
+                // actual native intermediate without another host transfer.
+                Qnn_Tensor_t intermediate=g->tensors[1];intermediate.v1.id=5;intermediate.v1.name="owned_silu_sigmoid";intermediate.v1.type=QNN_TENSOR_TYPE_NATIVE;
+                qcheck(runtime->api.tensorCreateGraphTensor(g->graph,&intermediate),"QNN HTP fused SiLU intermediate");
+                node(*g,"owned_silu_gate",QNN_OP_SIGMOID,g->tensors.data(),1,&intermediate,nullptr,0);
+                Qnn_Tensor_t operands[2]={g->tensors[0],intermediate};
+                node(*g,"owned_silu_product",QNN_OP_ELEMENT_WISE_MULTIPLY,operands,2,&g->tensors[1],nullptr,0);
+            }
             else node(*g,"owned_operation",type,g->tensors.data(),r.input_count,&g->tensors[r.input_count],params.data(),np);
             qcheck(runtime->api.graphFinalize(g->graph,nullptr,nullptr),"QNN HTP graphFinalize");}
         // A cache binary is erased only after synchronous SDK import.

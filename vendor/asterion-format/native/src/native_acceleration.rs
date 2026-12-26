@@ -25,7 +25,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
+pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -194,7 +194,7 @@ impl State {
                 let mut routes=Vec::new();let mut unique=std::collections::BTreeSet::new();
                 for choice in choices{if choice.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"backend"|"precision"|"quantization"))){return Err("E_NUMERIC: exact actual numerical route".into());}let backend=match choice["backend"].as_str(){Some("vulkan")=>1,Some("qnn-htp")=>2,Some("cpu-neon")=>3,_=>return Err("E_NUMERIC: unsupported actual accelerator identity".into())};
                     let precision=match choice["precision"].as_str(){Some("float32")=>1,Some("float16")=>2,Some("int8")=>3,_=>return Err("E_NUMERIC: exact selected numerical precision required".into())};
-                    if backend!=2&&precision!=1||backend==2&&precision==1||backend==3&&stage!="forward"||backend==2&&stage!="forward"&&!(stage=="backward"&&precision==2&&matches!(op.as_str(),"linear"|"batch_matmul")){return Err("E_NUMERIC: backend precision/phase unavailable; HTP backward is explicit FP16 matrix arithmetic only".into());}
+                    if backend!=2&&precision!=1||backend==2&&precision==1||backend==3&&stage!="forward"||backend==2&&stage!="forward"&&!(stage=="backward"&&precision==2&&matches!(op.as_str(),"linear"|"batch_matmul"|"mul")){return Err("E_NUMERIC: backend precision/phase unavailable; HTP backward is explicit FP16 matrix or same-shape product arithmetic only".into());}
                     if precision!=3&&choice.get("quantization").is_some(){return Err("E_NUMERIC: floating-point route cannot silently reinterpret quantization".into());}
                     if !unique.insert((backend,precision)){return Err("E_NUMERIC: repeated accelerator route".into());}
                     routes.push(Route{backend,precision,quantization:choice.get("quantization").cloned().unwrap_or(Value::Null)});
@@ -228,7 +228,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic,"actualKernelVariants":v.kernels})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"selectiveForward":{"omittedObjectiveUnrelatedNodes":self.pruned_forward_nodes},"selectiveReverse":{"omittedDifferentiableAdjoints":self.pruned_adjoint_edges,"omittedReverseNodes":self.pruned_reverse_nodes},"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; split reduction proposals are checked but authoritative ordered sums are published"},
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":if self.qnn_product_adjoint_used{"accepted-explicit-FP16-matrix-or-same-shape-product-adjoints"}else{"accepted-explicit-FP16-matrix-adjoints-only"},"qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"selectiveForward":{"omittedObjectiveUnrelatedNodes":self.pruned_forward_nodes},"selectiveReverse":{"omittedDifferentiableAdjoints":self.pruned_adjoint_edges,"omittedReverseNodes":self.pruned_reverse_nodes},"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; split reduction proposals are checked but authoritative ordered sums are published"},
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),
@@ -246,9 +246,10 @@ impl State {
 }
 fn backend(x:u32)->&'static str{match x{1=>"vulkan",2=>"qnn-htp",3=>"cpu-neon",_=>"cpu-reference"}}
 fn precision(x:u32)->&'static str{match x{2=>"float16",3=>"int8",_=>"float32"}}
-pub(crate) const TRAINING_MODE:&str="asterion.heterogeneous-training/2";
+pub(crate) const TRAINING_MODE:&str="asterion.heterogeneous-training/3";
+const TRAINING_MODE_V2:&str="asterion.heterogeneous-training/2";
 const TRAINING_MODE_V1:&str="asterion.heterogeneous-training/1";
-pub(crate) fn training_mode(mode:&Value)->bool{mode==TRAINING_MODE||mode==TRAINING_MODE_V1}
+pub(crate) fn training_mode(mode:&Value)->bool{mode==TRAINING_MODE||mode==TRAINING_MODE_V2||mode==TRAINING_MODE_V1}
 /// Ordinary acquisition, distinct from strict one-matrix diagnostics. FP16
 /// is admitted only after comparison to the independently computed reference;
 /// unsupported kernels fall back without changing the model or optimizer.
@@ -261,7 +262,7 @@ pub(crate) fn training_policy(mode:&Value)->Result<Value>{
             "routes":routes,"absoluteTolerance":absolute,"relativeTolerance":relative,
             "verification":"all-output-elements","required":false,"maximumDispatchNanoseconds":2_000_000_000u64
         });
-        if mode==TRAINING_MODE{
+        if mode!=TRAINING_MODE_V1{
             // Existing independent qualification machinery must establish
             // the exact device, shapes, graph, value domain and guard scope.
             // Without a matching signed proof every output is compared.
@@ -281,11 +282,25 @@ pub(crate) fn training_policy(mode:&Value)->Result<Value>{
             "forward":rule(json!([gpu]),0.00001,0.0001),
             "backward":rule(json!([gpu]),0.00001,0.0001)}));
     }
+    if mode==TRAINING_MODE{
+        // The driver already has actual explicit FP16 forward lowerings.
+        // SiLU now fuses its nonlinear gate and product within one HTP graph.
+        // Use the ordinary measured cost/reference controller rather than
+        // assuming an accelerator wins every inexpensive tensor operation.
+        for op in ["add","sub","div","relu","sigmoid","silu","tanh","exp","log","sqrt"]{
+            operations.insert(op.into(),json!({
+                "forward":rule(json!([npu,gpu]),0.0001,0.001),
+                "backward":rule(json!([gpu]),0.00001,0.001)}));
+        }
+        operations.insert("mul".into(),json!({
+            "forward":rule(json!([npu,gpu]),0.0001,0.001),
+            "backward":rule(json!([npu,gpu]),0.00001,0.001)}));
+    }
     // GPU proposes an update, while the independent CPU f64 master slots
     // and rounded master weights remain authoritative.
     let mut update=rule(json!([gpu]),0.000001,0.0001);
     update["verification"]=json!("all-output-elements");
-    if mode==TRAINING_MODE{update.as_object_mut().unwrap().remove("exactBoundaryGuards");}
+    if mode!=TRAINING_MODE_V1{update.as_object_mut().unwrap().remove("exactBoundaryGuards");}
     operations.insert("adamw".into(),json!({"update":update}));
     let value=json!({"schema":"asterion.acceleration-policy/1","operations":operations});
     State::default().configure(&json!({"accelerationPolicy":value}))?;
@@ -813,7 +828,8 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
         let works=args.iter().enumerate().map(|(i,t)|work(op,args,attrs,t.values.len(),1,i)).collect::<Result<Vec<_>>>()?;
         let routes=args.iter().enumerate().map(|(i,_)|{
             let allowed=rule.routes.iter().filter(|r|r.backend==1||r.backend==2&&r.precision==2&&i<2&&
-                (op=="linear"&&matches!(args.len(),2|3)||op=="batch_matmul"&&args.len()==2)).cloned().collect::<Vec<_>>();
+                (op=="linear"&&matches!(args.len(),2|3)||op=="batch_matmul"&&args.len()==2||
+                    op=="mul"&&args.len()==2&&args[0].shape==args[1].shape&&args[0].shape==out.shape)).cloned().collect::<Vec<_>>();
             b.acceleration.ranked(op,1,i,args,&allowed,works[i])
         }).collect::<Vec<_>>();
         let mut candidates=args.iter().map(|t|Tensor{shape:t.shape.clone(),values:vec![0.0;t.values.len()]}).collect::<Vec<_>>();
@@ -841,7 +857,7 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
         }
         cancellation(c)?;
         if accepted.iter().all(Option::is_some){
-            if accepted.iter().flatten().any(|r|r.backend==2){b.acceleration.qnn_adjoint_used=true;}
+            if accepted.iter().flatten().any(|r|r.backend==2){b.acceleration.qnn_adjoint_used=true;if op=="mul"{b.acceleration.qnn_product_adjoint_used=true;}}
             return Ok(Some(AcceptedAdjoints{values:candidates.into_iter().map(|t|t.values.into_iter().map(f64::from).collect()).collect(),
                 exact_host_linear_bias:false}));
         }
@@ -1043,8 +1059,21 @@ mod source_authored_tests {
     }
 
     #[test]
-    fn qnn_backward_policy_is_limited_to_explicit_fp16_matrix_adjoints(){
-        for(op,precision,allowed)in [("linear","float16",true),("batch_matmul","float16",true),("linear","int8",false),("relu","float16",false)]{
+    fn ordinary_v3_extends_actual_native_routes_without_reinterpreting_retained_modes(){
+        let one=training_policy(&json!(TRAINING_MODE_V1)).unwrap();
+        let two=training_policy(&json!(TRAINING_MODE_V2)).unwrap();
+        let three=training_policy(&json!(TRAINING_MODE)).unwrap();
+        assert!(one["operations"].get("mul").is_none());
+        assert!(two["operations"].get("mul").is_none());
+        assert_eq!(two["operations"]["linear"],three["operations"]["linear"]);
+        assert_eq!(two["operations"]["adamw"],three["operations"]["adamw"]);
+        assert_eq!(three["operations"]["silu"]["forward"]["routes"][0]["backend"],"qnn-htp");
+        assert_eq!(three["operations"]["mul"]["backward"]["routes"][0]["backend"],"qnn-htp");
+        assert_eq!(three["operations"]["silu"]["backward"]["routes"][0]["backend"],"vulkan");
+    }
+    #[test]
+    fn qnn_backward_policy_is_limited_to_explicit_fp16_owned_adjoints(){
+        for(op,precision,allowed)in [("linear","float16",true),("batch_matmul","float16",true),("mul","float16",true),("mul","int8",false),("linear","int8",false),("relu","float16",false)]{
             let rule=json!({"routes":[{"backend":"qnn-htp","precision":precision}],"absoluteTolerance":0.001,"relativeTolerance":0.001,"verification":"all-output-elements","required":true,"maximumDispatchNanoseconds":1_000_000});
             let mut ops=serde_json::Map::new();ops.insert(op.to_owned(),json!({"backward":rule}));
             let p=json!({"schema":"asterion.acceleration-policy/1","operations":ops});
