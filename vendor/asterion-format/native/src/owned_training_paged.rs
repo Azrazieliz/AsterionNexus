@@ -427,6 +427,65 @@ fn attention_forward_run(index:usize,count:usize,s:&[Vec<usize>],attrs:&Value,
     })
 }
 
+/// CPU convolution stripes consume each authenticated weight once for a
+/// horizontal output band. A lane retains exactly the scalar reference's
+/// bias, channel and kernel contribution order in f64. The band never
+/// crosses a spatial row, channel or batch; actual memory determines width.
+/// Arbitrary stride, padding and kernel extent are supported; a tight grant
+/// falls back to the existing complete scalar operation.
+fn convolution_forward_run(index:usize,count:usize,s:&[Vec<usize>],shape:&[usize],axes:&ConvolutionAxes,
+    p:&mut Pages<'_>,output:&mut Vec<f32>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let input=&s[0][2..];let spatial=&shape[2..];let kernel=&s[1][2..];
+    let last=input.len()-1;let stride=axes.stride[last];let pad=axes.pad[last];
+    let (ic,oc)=(s[0][1],shape[1]);let (ins,outs,ks)=(axes.input_size,axes.output_size,axes.kernel_size);
+    let batch=index/(oc*outs);let channel=index/outs%oc;
+    let coord=spatial_coordinate(index%outs,spatial);let column=coord[last];
+    let map_bytes=(ks as u64).checked_mul(std::mem::size_of::<Option<(usize,usize,usize)>>()as u64).ok_or("E_LIMIT: convolution stripe geometry")?;
+    let room=b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(128<<10).saturating_sub(map_bytes);
+    let lanes=count.min(spatial[last]-column).min(usize::try_from(room/8).unwrap_or(usize::MAX));
+    if lanes<2{return Ok(false);}
+    b.with_live_scope(|b|{
+        b.reserve(map_bytes.checked_add((lanes as u64).checked_mul(8).ok_or("E_LIMIT: convolution stripe")?).ok_or("E_LIMIT: convolution stripe workspace")?)?;
+        let mut mapping=Vec::new();mapping.try_reserve_exact(ks)?;
+        let far=input[last].checked_sub(1).and_then(|n|n.checked_add(pad)).ok_or("E_LIMIT: convolution stripe bound")?;
+        for ki in 0..ks{
+            b.charge(0,c)?;
+            let first=column.checked_mul(stride).and_then(|n|n.checked_add(ki%kernel[last])).ok_or("E_LIMIT: convolution stripe offset")?;
+            let begin=pad.saturating_sub(first).div_ceil(stride).min(lanes);
+            let end=if first>far{0}else{((far-first)/stride).saturating_add(1).min(lanes)};
+            let mut start=coord;start[last]+=begin;
+            let lane=if begin<end{convolution_offset(&start[..input.len()],ki,kernel,&axes.stride,&axes.pad,input,&axes.input_stride).map(|src|(begin,end,src))}else{None};
+            mapping.push(lane);
+        }
+        count_work(lanes,1,b,c)?;
+        let bias=if s.len()==3{p.get(2,channel,b,c)?}else{0.0};
+        let mut sums=vec![bias;lanes];let mut weights=[0.0f64;64];
+        // Channel and kernel order identical to forward_scalar, including
+        // omitted padding rather than adding an artificial zero product.
+        for ch in 0..ic{
+            count_work(lanes.checked_mul(ks).ok_or("E_LIMIT: convolution stripe work")?,2,b,c)?;
+            for first in (0..ks).step_by(weights.len()){
+                let size=(ks-first).min(weights.len());
+                p.copy_range(1,(channel*ic+ch)*ks+first,&mut weights[..size],b,c)?;
+                for j in 0..size{
+                    let Some((mut lane,end,src))=mapping[first+j]else{continue};
+                    let mut pos=(batch*ic+ch)*ins+src;
+                    while lane<end{
+                        b.charge(0,c)?;
+                        let values=p.window(0,pos,b,c)?;
+                        let take=((values.len()-1)/stride+1).min(end-lane).min(8192);
+                        for (k,sum) in sums[lane..lane+take].iter_mut().enumerate(){*sum+=values[k*stride]*weights[j];}
+                        lane+=take;
+                        if lane<end{pos=pos.checked_add(take.checked_mul(stride).ok_or("E_LIMIT: convolution stripe step")?).ok_or("E_LIMIT: convolution stripe position")?;}
+                    }
+                }
+            }
+        }
+        for sum in sums{let value=sum as f32;if !value.is_finite(){return Err("E_NUMERIC: paged convolution output".into());}output.push(value);}
+        Ok(true)
+    })
+}
+
 pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],expected:&[usize],attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let s=shape_list(records)?;let shapes=s.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if forward::primitive_shape_only(op,&shapes,attrs)?!=expected{return Err("E_MODEL: paged forward topology".into());}
@@ -460,6 +519,7 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
             if b.acceleration.requires_device(op,"forward"){return Err("E_RESOURCE_EXHAUSTED: required device route cannot fit a mathematically complete admitted tile".into());}
             let before=b.work;let clock=std::time::Instant::now();
             if op=="attention"{attention_forward_run(index,n-values.len(),&s,attrs,&mut pages,&mut stats,&mut values,b,c)?;}
+            else if op=="conv"&&convolution_forward_run(index,n-values.len(),&s,expected,conv.as_ref().ok_or("E_INVARIANT: admitted convolution axes")?,&mut pages,&mut values,b,c)?{}
             else if !matches!(op,"linear"|"batch_matmul")||
                 !matrix_cpu::forward(op,index,n-values.len(),&s,&mut pages,&mut values,b,c)?{
                 let value=forward_scalar(op,index,&s,expected,attrs,conv.as_ref(),&mut pages,&mut stats,b,c)?;
@@ -716,19 +776,54 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
             }}}
             if cached{b.release(bytes);}
         },
-        "conv"|"conv_transpose"=>{let transposed=op=="conv_transpose";let stride=integers(&attrs["stride"])?;let pad=integers(&attrs["padding"])?;
-            let kernel=&s[1][2..];let ks=extent(kernel)?;let ins=extent(&s[0][2..])?;let outs=extent(&shape[2..])?;let(ic,oc)=(s[0][1],shape[1]);
-            let in_stride=strides(&s[0][2..]);let out_stride=strides(&shape[2..]);
-            if s.len()==3{for batch in 0..s[0][0]{for channel in 0..oc{for index in 0..outs{add!(2,channel,g!((batch*oc+channel)*outs+index));}}}}
-            if transposed{for batch in 0..s[0][0]{for i in 0..ic{for index in 0..ins{
-                count_work(oc.checked_mul(ks).ok_or("E_LIMIT: transpose convolution reverse")?,12,b,c)?;let coord=coordinates(index,&s[0][2..]);let xi=(batch*ic+i)*ins+index;let x=v!(0,xi);
-                for o in 0..oc{for ki in 0..ks{if let Some(target)=convolution_offset(&coord,ki,kernel,&stride,&pad,&shape[2..],&out_stride){
-                    let oi=(batch*oc+o)*outs+target;let wi=(i*oc+o)*ks+ki;let g=g!(oi);add!(0,xi,g*v!(1,wi));add!(1,wi,g*x);}}}
-            }}}}else{for batch in 0..s[0][0]{for o in 0..oc{for index in 0..outs{
-                count_work(ic.checked_mul(ks).ok_or("E_LIMIT: convolution reverse")?,12,b,c)?;let coord=coordinates(index,&shape[2..]);let oi=(batch*oc+o)*outs+index;let g=g!(oi);
-                for i in 0..ic{for ki in 0..ks{if let Some(source)=convolution_offset(&coord,ki,kernel,&stride,&pad,&s[0][2..],&in_stride){
-                    let xi=(batch*ic+i)*ins+source;let wi=(o*ic+i)*ks+ki;add!(0,xi,g*v!(1,wi));add!(1,wi,g*v!(0,xi));}}}
-            }}}}
+        "conv"|"conv_transpose"=>{
+            let transposed=op=="conv_transpose";let axes=ConvolutionAxes::new(&s,shape,attrs)?;
+            let kernel=&s[1][2..];let input=&s[0][2..];let spatial=&shape[2..];
+            let (ks,ins,outs)=(axes.kernel_size,axes.input_size,axes.output_size);let(ic,oc)=(s[0][1],shape[1]);
+            let dx=!selective||mapping[0].is_some();let dw=!selective||mapping[1].is_some();
+            let factor=if dx&&dw{12}else{8};let out_stride=strides(spatial);
+            if s.len()==3&&(!selective||mapping[2].is_some()){
+                for batch in 0..s[0][0]{for channel in 0..oc{for index in 0..outs{add!(2,channel,g!((batch*oc+channel)*outs+index));}}}
+            }
+            // Without a selected input or weight adjoint, a bias-only
+            // update never visits convolution tensors. For the remaining
+            // cases cache geometry once per spatial location and borrow
+            // complete contiguous weight rows only when dX actually needs
+            // them. Preserve the reference's scatter order even when
+            // parameter edges alias one shared destination accumulator.
+            if dx||dw{
+                if transposed{for batch in 0..s[0][0]{for i in 0..ic{for index in 0..ins{
+                    count_work(oc.checked_mul(ks).ok_or("E_LIMIT: transpose convolution reverse")?,factor,b,c)?;
+                    let position=spatial_coordinate(index,input);let coord=&position[..input.len()];let xi=(batch*ic+i)*ins+index;
+                    let x=if dw{v!(0,xi)}else{0.0};let mut offsets=[usize::MAX;64];let mut weights=[0.0f64;64];
+                    if ks<=offsets.len(){for ki in 0..ks{offsets[ki]=convolution_offset(coord,ki,kernel,&axes.stride,&axes.pad,spatial,&out_stride).unwrap_or(usize::MAX);}}
+                    for o in 0..oc{for first in (0..ks).step_by(weights.len()){
+                        let take=(ks-first).min(weights.len());let wi=(i*oc+o)*ks+first;
+                        if dx{p.copy_range(1,wi,&mut weights[..take],b,c)?;}
+                        for j in 0..take{let ki=first+j;
+                            let target=if ks<=offsets.len(){(offsets[ki]!=usize::MAX).then_some(offsets[ki])}
+                                else{convolution_offset(coord,ki,kernel,&axes.stride,&axes.pad,spatial,&out_stride)};
+                            if let Some(target)=target{let g=g!((batch*oc+o)*outs+target);
+                                if dx{add!(0,xi,g*weights[j]);}if dw{add!(1,wi+j,g*x);}}
+                        }
+                    }}
+                }}}}else{for batch in 0..s[0][0]{for o in 0..oc{for index in 0..outs{
+                    count_work(ic.checked_mul(ks).ok_or("E_LIMIT: convolution reverse")?,factor,b,c)?;
+                    let position=spatial_coordinate(index,spatial);let coord=&position[..input.len()];let g=g!((batch*oc+o)*outs+index);
+                    let mut offsets=[usize::MAX;64];let mut weights=[0.0f64;64];
+                    if ks<=offsets.len(){for ki in 0..ks{offsets[ki]=convolution_offset(coord,ki,kernel,&axes.stride,&axes.pad,input,&axes.input_stride).unwrap_or(usize::MAX);}}
+                    for i in 0..ic{for first in (0..ks).step_by(weights.len()){
+                        let take=(ks-first).min(weights.len());let wi=(o*ic+i)*ks+first;
+                        if dx{p.copy_range(1,wi,&mut weights[..take],b,c)?;}
+                        for j in 0..take{let ki=first+j;
+                            let source=if ks<=offsets.len(){(offsets[ki]!=usize::MAX).then_some(offsets[ki])}
+                                else{convolution_offset(coord,ki,kernel,&axes.stride,&axes.pad,input,&axes.input_stride)};
+                            if let Some(source)=source{let xi=(batch*ic+i)*ins+source;
+                                if dx{add!(0,xi,g*weights[j]);}if dw{add!(1,wi+j,g*v!(0,xi));}}
+                        }
+                    }}
+                }}}}
+            }
         },
         "reshape"=>{for i in 0..n{if i%8192==0{b.charge(1,c)?;}add!(0,i,g!(i));}},
         "transpose"=>{let perm=integers(&attrs["permutation"])?;let stride=strides(&s[0]);for i in 0..n{b.charge(1,c)?;let target=coordinates(i,shape);let mut source=vec![0;target.len()];

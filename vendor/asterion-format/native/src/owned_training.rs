@@ -1324,6 +1324,8 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         ("linear",vec![vec![3,4],vec![2,4],vec![2]],json!({})),
         ("batch_matmul",vec![vec![2,3,4],vec![2,4,5]],json!({})),
         ("conv",vec![vec![1,2,4],vec![3,2,3],vec![3]],json!({"stride":[1],"padding":[1]})),
+        ("conv",vec![vec![2,3,7,13],vec![4,3,3,5],vec![4]],json!({"stride":[2,1],"padding":[1,2]})),
+        ("conv",vec![vec![1,2,5,4,11],vec![3,2,3,2,3]],json!({"stride":[1,2,2],"padding":[2,0,1]})),
         ("conv_transpose",vec![vec![1,2,3],vec![2,3,3],vec![3]],json!({"stride":[2],"padding":[1]})),
         ("softmax",vec![vec![2,3]],json!({"axis":1})),
         ("rms_norm",vec![vec![2,3],vec![3]],json!({"epsilon":1e-6})),
