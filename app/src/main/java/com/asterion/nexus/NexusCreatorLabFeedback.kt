@@ -86,6 +86,7 @@ internal object NexusCreatorLabFeedback {
                 pair["context"] is JsonObject){
                 val rawPair=p.utf8(pair.toString())
                 body.put("trainingPairSha256",retainPayload(c,fileSha,"pair",rawPair,s)).put("trainingPairBytes",rawPair.size.toLong())
+                    .put("teachingAttribution",NexusCreatorTeachingAttribution.assess(proposal,pair,proof))
             }
         }
         NexusPhoneReview.save(construction(c,row.getString("sha256")),body)
@@ -119,7 +120,7 @@ internal object NexusCreatorLabFeedback {
     fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject{
         val row=NexusKnowledgeFiles.metadata(c,pin)
         val existing=NexusPhoneReview.load(record(c,pin.sha))
-        if(existing!=null&&existing.optString("schema")=="nexus.creator-laboratory-observation/3"){
+        if(existing!=null&&existing.optString("schema")=="nexus.creator-laboratory-observation/4"){
             require(existing.getString("revision")==pin.revision&&existing.getString("namespace")==pin.namespace)
             return existing
         }
@@ -137,7 +138,7 @@ internal object NexusCreatorLabFeedback {
             query.remove("manifestChunk")
             val objects=JSONObject(native.request(query.put("operation","get").put("kind","objects").put("id",root).toString()))
             require(objects.getJSONArray("records").length()==1&&objects.getJSONArray("records").getJSONObject(0).getString("id")==root)
-            val observation=JSONObject().put("schema","nexus.creator-laboratory-observation/3").put("namespace",pin.namespace).put("revision",pin.revision)
+            val observation=JSONObject().put("schema","nexus.creator-laboratory-observation/4").put("namespace",pin.namespace).put("revision",pin.revision)
                 .put("sha256",pin.sha).put("profile",pin.profile).put("manifestChunk",row.getString("manifestChunk"))
                 .put("nativeClosureVerified",true).put("profileObject",root).put("manifestDigest",p.digest(manifest))
                 .put("semanticAssertionTruthVerified",false).put("productionQualityAccepted",false)
@@ -154,6 +155,7 @@ internal object NexusCreatorLabFeedback {
                 response.getJSONObject("result")
             }
             observation.put("domainOperationTests",operational)
+                .put("testedOperationSource",NexusCreatorDomainTrials.sourceProjection(pin.profile,actual.optJSONObject("data")?:JSONObject()))
             if(pin.profile=="K02"){
                 val policy=objects.getJSONArray("records").getJSONObject(0).getJSONObject("payload")
                     .optJSONObject("data")?.optJSONObject("methodology")?.optJSONObject("writtenPolicy")
@@ -223,7 +225,25 @@ internal object NexusCreatorLabFeedback {
                             .put("proposalSha256",full.getString("proposalSha256"))}
                         full.optString("trainingPair").takeIf{it.isNotBlank()}?.let{pair->
                             require(p.digest(pair)==full.getString("trainingPairSha256"))
-                            put("trainingPair",pair).put("trainingPairSha256",full.getString("trainingPairSha256"))
+                            val sourceProposal=full.optString("proposal").takeIf{it.isNotBlank()}
+                            val comparisonBytes=Math.addExact(full.optLong("proposalBytes",sourceProposal?.length?.toLong()?.times(4)?:0),
+                                full.optLong("trainingPairBytes",pair.length.toLong()*4))
+                            val fits=sourceProposal!=null&&NexusJournalWire.admitLocal(comparisonBytes,12)
+                            val proposal=if(fits)Json.parseToJsonElement(checkNotNull(sourceProposal)).jsonObject else null
+                            val pairValue=if(fits)Json.parseToJsonElement(pair).jsonObject else null
+                            val attribution=full.optJSONObject("teachingAttribution")?:proposal?.let{
+                                NexusCreatorTeachingAttribution.assess(it,checkNotNull(pairValue),null)
+                            }?:JSONObject().put("schema",NexusCreatorTeachingAttribution.SCHEMA)
+                                .put("state","exact-proposal-unavailable").put("eligibleForIndependentOperationTest",false)
+                            put("teachingAttribution",attribution)
+                            // An exact signed attribution never substitutes
+                            // for the original decoder and final proposal bytes.
+                            if(attribution.optString("schema")==NexusCreatorTeachingAttribution.SCHEMA&&
+                                attribution.optBoolean("eligibleForIndependentOperationTest")&&proposal!=null&&
+                                NexusCreatorTeachingAttribution.sameTree(checkNotNull(pairValue).getValue("tree").jsonObject,proposal)&&
+                                NexusCreatorDomainTrials.matchesTestedSource(pin.profile,JSONObject(proposal.toString()),test)){
+                                put("trainingPair",pair).put("trainingPairSha256",full.getString("trainingPairSha256"))
+                            }
                         }}}
             }.distinctBy{it.getString("namespace")}
     }

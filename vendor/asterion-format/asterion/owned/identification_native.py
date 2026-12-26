@@ -207,6 +207,14 @@ def candidate_priority_functions():
                 {"op":"and","items":[compare("ne",get(var("association_term"),"/lifecycle","active"),const("retired")),
                     compare("eq",get(at(get(definition,"/families"),get(var("association_term"),"/family")),"/scope"),const("subject"))]}),
             const(False)),const(True))
+    contrast=get(proposed,"/identityContrastEvidence",None)
+    contrast_margin=get(contrast,"/margin",None)
+    qualified_contrast={"op":"and","items":[compare("eq",get(contrast,"/sourceDisjoint",False),const(True)),
+        compare("eq",get(contrast,"/confidenceCalibrated",None),const(False)),
+        compare("eq",get(contrast,"/exclusionAuthority",None),const(False)),
+        get({"op":"match","value":contrast_margin,"pattern":{"$var":"typed","$type":"number"}},"/matched")]}
+    contrast_negative=branch(qualified_contrast,compare("lt",contrast_margin,const(0.0)),const(False))
+    contrast_positive=branch(qualified_contrast,compare("gt",contrast_margin,const(0.0)),const(False))
     functions["candidate.priority-identities"]=function(["subject","taxonomy_definition"],branch(
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),
         {"op":"unique","value":map_(filter_(get(subject,"/reviewedConceptProposals",[]),"proposal",
@@ -215,7 +223,7 @@ def candidate_priority_functions():
                 compare("ne",get(subject,"/region",None),const(None)),
                 compare("eq",get(proposed,"/region",None),get(subject,"/region",None)),
                 compare("in",get(proposed,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
-                compare("eq",get(proposed,"/calibrated"),const(False)),association_active,compare("gt",length(proposed_id),const(2))]},
+                compare("eq",get(proposed,"/calibrated"),const(False)),association_active,compare("eq",contrast_negative,const(False)),compare("gt",length(proposed_id),const(2))]},
                 compare("eq",{"op":"text.slice","value":proposed_id,"start":const(0),"end":const(2)},const("CH")),const(False))),
             "proposal",proposed_id)},const([])))
     # The reviewed retrieval routes use overlapping teaching originals;
@@ -238,12 +246,13 @@ def candidate_priority_functions():
             compare("eq",get(proposed,"/exclusionAuthority",None),const(False)),
             compare("ne",get(proposed,"/competingNegativeEvidence",False),const(True)),
             compare("in",get(proposed,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
-            {"op":"or","items":[diagonal,descriptor,aperture]}]})
+            {"op":"or","items":[diagonal,descriptor,aperture,contrast_positive]}]})
     functions["candidate.reviewed-corroboration"]=function(["subject","candidateIdentity"],bind([
         ("matches",reviewed_matches),
         ("routes",{"op":"unique","value":{"op":"fold","value":var("matches"),"initial":const([]),"itemName":"proposal",
             "body":concat(var("acc"),branch(diagonal,const(["held-reviewed-diagonal"]),const([])),
-                branch(descriptor,const(["held-reviewed-descriptor"]),const([])),branch(aperture,const(["held-reviewed-apertures"]),const([])))}}),
+                branch(descriptor,const(["held-reviewed-descriptor"]),const([])),branch(aperture,const(["held-reviewed-apertures"]),const([])),
+                branch(contrast_positive,const(["held-reviewed-identity-contrast"]),const([])))}}),
     ],branch(compare("gt",length(var("routes")),const(0)),record(
         identity=var("candidateIdentity"),subject=get(subject,"/identity"),region=get(subject,"/region"),routes=var("routes"),
         scope=const("reviewed-retrieval-priority-not-probability"),independentProbabilities=const(False),canonicalWrite=const(False)),const(None))))

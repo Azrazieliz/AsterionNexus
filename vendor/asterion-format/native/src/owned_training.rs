@@ -924,7 +924,9 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let mut optimizer_element_steps=0u64;let mut optimizer_tensor_steps=0u64;let mut optimizer_steps_executed=0u64;
         let mut teaching=cadence::SliceCadence::default();
         let observe_teaching=crate::native_acceleration::teaching_observation(&program["policy"]["trainingAcceleration"]);
+        let observe_cost=program["policy"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE;
         for step in start..end{
+            let cost_started=observe_cost.then(||(b.work,std::time::Instant::now()));
             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
             let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).map(Arc::as_ref).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
@@ -995,6 +997,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                     }
                 }
                 if observe_teaching{teaching.observe(stage,&last,!updated.is_empty(),b,c)?;}
+                if let Some((before,clock))=cost_started{teaching.cost(step+1,b.work.saturating_sub(before),clock.elapsed().as_nanos().min(9_007_199_254_740_991)as u64,b,c)?;}
                 changed.extend(updated);
                 cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
             }
@@ -1061,6 +1064,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 Ok(json!({"step":step+1,"stage":name,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":objective_digest}))
             })();b.live_bytes=frame;last=result?;
             if observe_teaching{teaching.observe(stage,&last,!frozen&&!active.is_empty(),b,c)?;}
+            if let Some((before,clock))=cost_started{teaching.cost(step+1,b.work.saturating_sub(before),clock.elapsed().as_nanos().min(9_007_199_254_740_991)as u64,b,c)?;}
             b.reserve(lineage.held.checked_sub(before).ok_or("E_INVARIANT: retained lineage grew during update")?)?;
             cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);
         }

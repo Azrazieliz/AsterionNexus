@@ -544,6 +544,12 @@ internal object NexusArtworkTrainingSetup {
                 .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",if(focus!=null||seed.profile.has("baseArchitectureLimits"))steps else stages.size.toLong())
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
             .put("derivatives",JSONArray().put("E04")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
+        // A stage-major video course revisits the same prepared original in
+        // several independent teachers. Allocate a disposable signed cache
+        // according to the actual course, metadata and retained disk grant.
+        // Missing/evicted slots still execute the original full teacher.
+        val cacheEntries=minOf(8192L,configuration.getLong("maximumStateBytes")/2048,maxOf(32L,minOf(trainingCount,1024L)*8))
+        if(cacheEntries>0)configuration.put("preparedObservationCache",JSONObject().put("maximumEntries",cacheEntries).put("maximumBytes",store/8))
         val goals=JSONObject().put("schema","asterion.e04-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E04").put("namespace",target).put("identity","Animation").put("mode","original")

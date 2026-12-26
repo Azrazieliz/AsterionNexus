@@ -37,6 +37,20 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
     data class Comparison(val baseline:Decision,val scope:Scope,val alternative:Output,val reading:Int,
                           val proof:JSONObject,val reinspection:JSONObject?)
     companion object{
+        /** Explicit selected identity is the only negative teaching source.
+         * Unknown/abstained classifications do not assert every CH absent.
+         * A confirmed replacement disproves only a complete previously
+         * identified CH on this same revalidated region. */
+        fun identityTeachingLabels(choice:String,selected:String,baseline:JSONObject?):List<Pair<String,Boolean>>{
+            val valid=Regex("CH[0-9]+")
+            if(!selected.matches(valid))return emptyList()
+            if(choice=="reject")return listOf(selected to false)
+            if(choice!="propose-candidate")return emptyList()
+            val old=baseline?.optString("identity")?.takeIf{it.matches(valid)&&it!=selected&&
+                baseline.optString("status")=="identified-inferred"&&baseline.opt("complete")==true}
+            return listOf(selected to true)+listOfNotNull(old?.let{it to false})
+        }
+
         private val hex=Regex("[0-9a-f]{64}")
         internal fun validateTaxonomyTermPin(value:JSONObject){
             val term=value.getString("term");val family=value.getString("family")
@@ -332,29 +346,42 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         return state
     }
 
+    private data class TeachingProjection(val key:String,val vector:String,val support:String?)
+    // Disposable same-dialog exact aperture reuse. Only one current
+    // projection is retained; no ceiling is placed on owner teaching.
+    private var teachingProjection:TeachingProjection?=null
     /** A selected native subject is pinned by its concrete region, not
      * a legacy UI array position. Export only the actual acquired numerical
      * representation for local reviewed-concept learning. */
-    private fun teachingRows(fresh:Decision,original:Original,receipt:JSONObject,terms:List<Pair<String,Boolean>>):List<JSONObject>{
+    @Synchronized private fun teachingRows(fresh:Decision,original:Original,receipt:JSONObject,terms:List<Pair<String,Boolean>>):List<JSONObject>{
         if(terms.isEmpty())return emptyList()
         val region=fresh.subject.offer.getInt("region")
-        val features=pointer(fresh.output.id,"/payload/observations/features") as? JSONObject?:return emptyList()
-        val measurements=JSONArray()
-        for(i in 0 until features.getJSONArray("shape").getInt(1)){
-            val fields=JSONObject()
-            if(i==region)for(field in listOf("color","shape","texture")){
-                runCatching{pointer(fresh.output.id,"/payload/measurements/measurements/$i/$field")}.getOrNull()?.let{fields.put(field,it)}
-            }
-            measurements.put(fields)
-        }
-        val projection=request(JSONObject().put("method","nativeRecognitionConcepts").put("mode","project")
-            .put("expected",revision).put("features",features).put("regions",JSONArray(listOf(region))).put("measurements",measurements))
-        val vector=projection.optJSONArray("embedding")?:return emptyList()
         val aperture=fresh.subject.offer.getString("subject")
+        // The caller has just reopened this exact checkpoint, subject and
+        // source. Reuse its numerical representation for another explicit
+        // label without rereading the entire feature tensor or reprojecting.
+        val key=digest(JSONObject().put("namespace",namespace).put("revision",revision).put("checkpoint",fresh.output.witness)
+            .put("object",fresh.output.id).put("source",original.sha256).put("location",original.sourceKey)
+            .put("sourceRevision",original.sourceRevision?:JSONObject.NULL).put("region",region).put("subject",aperture))
+        val retained=teachingProjection?.takeIf{it.key==key}
+        val vector=retained?.vector?:run{
+            val features=pointer(fresh.output.id,"/payload/observations/features") as? JSONObject?:return emptyList()
+            val measurements=JSONArray()
+            for(i in 0 until features.getJSONArray("shape").getInt(1)){
+                val fields=JSONObject()
+                if(i==region)for(field in listOf("color","shape","texture")){
+                    runCatching{pointer(fresh.output.id,"/payload/measurements/measurements/$i/$field")}.getOrNull()?.let{fields.put(field,it)}
+                }
+                measurements.put(fields)
+            }
+            val projection=request(JSONObject().put("method","nativeRecognitionConcepts").put("mode","project")
+                .put("expected",revision).put("features",features).put("regions",JSONArray(listOf(region))).put("measurements",measurements))
+            projection.optJSONArray("embedding")?.toString()?:return emptyList()
+        }
         // Only a reviewed aperture's exact original-coordinate run list may
         // enter later visual generation learning. Legacy/projected masks and
         // untransportable evidence remain unavailable, never approximated.
-        val support=try{
+        val support=retained?.support?:try{
             val root="/payload/measurements/measurements/$region"
             val source=pointer(fresh.output.id,"$root/source") as? JSONObject
             require(source?.optString("sha256")==original.sha256)
@@ -362,24 +389,35 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
             val extent=pointer(fresh.output.id,"$root/support/sourceExtent") as JSONArray
             val runs=pointer(fresh.output.id,"$root/support/sourcePixelRuns") as JSONArray
             val count=(pointer(fresh.output.id,"$root/support/sourcePixelCount") as Number).toLong()
-            NexusReviewedVisualRegion.capture(original.sha256,extent,runs,count,region,aperture)
+            NexusReviewedVisualRegion.capture(original.sha256,extent,runs,count,region,aperture).toString()
         }catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(_:Exception){null}
+        teachingProjection=TeachingProjection(key,vector,support)
         return terms.distinct().map{(term,positive)->JSONObject().put("schema","nexus.e08-region-review-teaching/1")
             .put("namespace",namespace).put("revision",revision).put("source",original.sha256)
             .put("sourceLocation",original.sourceKey)
             .put("aperture",fresh.subject.offer.getString("subject")).put("term",term).put("scope","subject")
-            .put("positive",positive).put("embedding",vector).put("reviewReceipt",digest(receipt))
+            .put("positive",positive).put("embedding",JSONArray(vector)).put("reviewReceipt",digest(receipt))
             .put("event",receipt.getString("event")).put("canonicalWrite",false)
-            .also{row->support?.let{row.put("sourceSupport",it)}}}
+            .also{row->support?.let{row.put("sourceSupport",JSONObject(it))}}}
     }
     fun teaching(original:Original,decision:Decision,receipt:JSONObject):List<JSONObject>{
-        if(receipt.getString("choice")!="propose-candidate")return emptyList()
+        val choice=receipt.getString("choice")
+        if(choice !in setOf("propose-candidate","reject")||receipt.optJSONObject("candidate")==null)return emptyList()
         val fresh=exactDecision(decision,original)
-        require(receipt.getJSONObject("subject").getString("subject")==fresh.subject.offer.getString("subject"))
-        val term=receipt.getJSONObject("candidate").getString("identity")
-        if(!term.matches(Regex("CH[0-9]+")))return emptyList()
-        return teachingRows(fresh,original,receipt,listOf(term to true))
+        val selected=receipt.getJSONObject("candidate")
+        val page=if(selected.isNull("pageIndex"))null else selected.getInt("pageIndex")
+        val actual=candidates(fresh,page).getOrNull(selected.getInt("index"))?:error("Exact reviewed candidate unavailable")
+        require(receipt.getString("sourceKey")==original.sourceKey&&receipt.getString("sha256")==original.sha256&&
+            receipt.getLong("bytes")==original.bytes&&(if(original.sourceRevision==null)receipt.isNull("sourceRevision") else receipt.getString("sourceRevision")==original.sourceRevision)&&
+            receipt.get("canonicalWrite")==false&&receipt.get("independentAcceptance")==false&&receipt.get("learningAuthorized")==false&&
+            receipt.getString("namespace")==namespace&&receipt.getString("revision")==revision&&
+            receipt.getString("decisionDigest")==digest(fresh.value)&&digest(receipt.getJSONObject("taskCheckpoint"))==digest(fresh.output.witness)&&
+            digest(receipt.getJSONObject("subject"))==digest(fresh.subject.offer)&&receipt.getString("object")==fresh.output.id&&
+            selected.getString("candidateDigest")==digest(actual.row)&&selected.getString("identity")==actual.row.getString("identity")&&
+            digest(selected.optJSONObject("descriptor"))==digest(actual.descriptor)){"Exact candidate teaching receipt changed"}
+        val labels=identityTeachingLabels(choice,selected.getString("identity"),fresh.value)
+        return teachingRows(fresh,original,receipt,labels)
     }
     /** An explicit owner confirms a single currently visible native term.
      * Do not interpret generic subject confirmation as accepting every
@@ -485,7 +523,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
      * persisting. The caller separately re-proves the selected original. */
     fun review(original:Original,decision:Decision,choice:String,candidate:Candidate?,event:String=UUID.randomUUID().toString(),reviewedAt:Long=System.currentTimeMillis()):JSONObject{
         require(choice in setOf("confirm-observation","reject","abstain","propose-candidate"))
-        require((choice=="propose-candidate")== (candidate!=null))
+        require(if(choice=="propose-candidate")candidate!=null else choice=="reject"||candidate==null)
         val fresh=exactDecision(decision,original)
         val latest=fresh.output;val scope=fresh.subject
         val selected=candidate?.let{prior->
@@ -494,7 +532,12 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
                 (actual.row.opt("identity") as? String)?.isNotBlank()==true){"Native candidate changed or lacks an identity"}
             JSONObject().put("index",actual.index).put("pageIndex",actual.pageIndex?:JSONObject.NULL)
                 .put("descriptor",actual.descriptor?:JSONObject.NULL).put("identity",actual.row.getString("identity"))
-                .put("candidateDigest",digest(actual.row)).put("evidence",actual.row)
+                .put("candidateDigest",digest(actual.row)).apply{
+                    // The exact page/row digest is sufficient to reopen a
+                    // hard-negative cue; do not duplicate a potentially
+                    // huge graph in every negative review receipt.
+                    if(choice=="propose-candidate")put("evidence",actual.row)
+                }
         }
         val summary=JSONObject()
         fresh.value?.let{v->for(key in listOf("subject","identity","status","complete","knownness","calibration","taxonomyRevision"))if(v.has(key))summary.put(key,v.get(key))}

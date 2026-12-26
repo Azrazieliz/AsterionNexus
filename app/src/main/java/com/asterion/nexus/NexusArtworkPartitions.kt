@@ -370,7 +370,7 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.animationSelection(),prior)
-        if(selection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY)prior?.let{
+        if(NexusTrainingEvidencePriority.exact(selection.optString(NexusTrainingEvidencePriority.FIELD)))prior?.let{
             NexusAnimationReplayFocus.marker(c,it)?.let{focus->selection.put(NexusAnimationReplayFocus.FIELD,focus)}
         }
         NexusNativeHost.initialize(c)
@@ -607,7 +607,7 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.soundSelection(),prior)
-        if(selection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY)prior?.let{
+        if(NexusTrainingEvidencePriority.exact(selection.optString(NexusTrainingEvidencePriority.FIELD)))prior?.let{
             NexusTrainingEvidencePriority.soundFocus(c,it.job)?.let{focus->selection.put(NexusSoundReplayFocus.FIELD,focus)}
         }
         NexusNativeHost.initialize(c)

@@ -309,6 +309,45 @@ fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Resul
         "measuredCanvas":[w,h],"finalSample":"consecutive-prepared-canvas-pixels","correspondenceRepresentation":"photometric-shared-luminance-reciprocal-branches/1","previewUsedAsEvidence":false}),
         json!({"kind":"motion","displacementMilliAndSupport":direction}),json!({"kind":"opening-spatial-raster","rgbAndSupport":appearance})))
 }
+/// A prepared media window, not a provider handle or a stage label, is
+/// the unit of reusable motion observation. Include every actual projected
+/// float and validity bit: changed sampling, alpha or rational clock support
+/// must never incorrectly reuse a prior observation.
+fn correspondence_identity(source:&Value,media:&Tensor,valid:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<Value>{
+    use sha2::{Digest,Sha256};
+    let mut hash=Sha256::new();hash.update(b"asterion.e04-exact-correspondence-raster/1");
+    for tensor in [media,valid]{
+        hash.update((tensor.shape.len()as u64).to_le_bytes());
+        for extent in &tensor.shape{hash.update((*extent as u64).to_le_bytes());}
+        hash.update((tensor.values.len()as u64).to_le_bytes());
+        for block in tensor.values.chunks(4096){b.charge(block.len()as u64,0)?;b.check()?;for value in block{hash.update(value.to_le_bytes());}}
+    }
+    hash.update((times.len()as u64).to_le_bytes());
+    for t in times{b.charge(1,0)?;hash.update(t.to_le_bytes());}
+    Ok(json!({"schema":"asterion.e04-original-motion-observation-cache/1","original":source["sha256"],"clock":source["clock"],
+        "window":source["window"],"selection":source["selection"],"projectedRasterAndMaskSha256":format!("{:x}",hash.finalize())}))
+}
+/// A private cache may only supply the exact native-produced compact facts.
+/// The cache never reads or replaces a source grant, learns anything, or
+/// changes the observation body submitted to the actual teacher.
+pub(crate) type CorrespondenceMemo<'a>=dyn FnMut(&Value,Option<Value>,&mut Budget<'_>)->Result<Option<Value>>+'a;
+fn observed_correspondence(source:&Value,media:&Tensor,valid:&Tensor,times:&[f64],remember:bool,
+    memo:&mut CorrespondenceMemo<'_>,b:&mut Budget<'_>)->Result<(Value,Value,Value)>{
+    if !remember{return correspondence(media,valid,times,b);}
+    let identity=correspondence_identity(source,media,valid,times,b)?;
+    let mut record=if let Some(value)=memo(&identity,None,b)?{value}else{
+        let (tracks,motion,scene)=correspondence(media,valid,times,b)?;
+        let value=json!({"tracks":tracks,"motion":motion,"scene":scene});
+        memo(&identity,Some(value),b)?.ok_or("E_INVARIANT: native Animation observation cache did not return its input")?
+    };
+    if record.as_object().is_none_or(|rows|rows.len()!=3)||record["tracks"]["kind"]!="reversible-screen-correspondence"||
+        record["tracks"]["correspondenceRepresentation"]!="photometric-shared-luminance-reciprocal-branches/1"||
+        record["tracks"]["intervals"].as_array().is_none_or(|rows|rows.len()!=times.len()-1)||
+        record["motion"]["kind"]!="motion"||record["scene"]["kind"]!="opening-spatial-raster"{
+        return Err("E_INTEGRITY: exact native retained Animation correspondence facts".into());
+    }
+    Ok((record["tracks"].take(),record["motion"].take(),record["scene"].take()))
+}
 /// Coarse normalized correspondence for the actual decoded adjacent
 /// source pictures used by temporal retiming. Borrow the existing raster
 /// reader instead of decoding/reformatting entire animation windows.
@@ -421,13 +460,14 @@ pub(crate) fn slice_ceiling(a:&Value,r:&Value,cp:&Value,counts:&BTreeMap<String,
     }pos-=w;}
     Err("E_INVARIANT: temporal curriculum stage".into())
 }
-pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointStorage,rows:&mut BTreeMap<(String,u64),Arc<Value>>,maximum:u64,b:&mut Budget<'_>)->Result<u64>{
+pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointStorage,rows:&mut BTreeMap<(String,u64),Arc<Value>>,maximum:u64,memo:&mut CorrespondenceMemo<'_>,b:&mut Budget<'_>)->Result<u64>{
     if !enabled(a){return Ok(0);}
     let mut held=0u64;
     for ((name,ordinal),shared) in rows.iter_mut(){
         b.check()?;let stage=checked.recipe["stages"].as_array().and_then(|s|s.iter().find(|s|s["name"]==*name)).ok_or("E_MODEL: animation stage")?;
         let role=operative::field(stage,"graph")?;let graph=&checked.graphs[role];let codec=&checked.graphs["temporal-codec"];
         let row=Arc::get_mut(shared).ok_or("E_INVARIANT: aliased animation study")?;
+        let remember=row.as_object_mut().and_then(|row|row.remove("animationObservationReuseAuthorized")).is_some_and(|value|value==true);
         let source=actual_source(row)?.clone();
         let (metadata_terms,mut direction)=animation_direction(row,operative::field(&source,"sha256")?,b)?;
         let mut media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
@@ -459,7 +499,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 Ok(n/d)
             }).collect::<Result<Vec<f64>>>()?};
             let (image,activity,support,observation)=evidence(&media,&valid,&times,b)?;
-            let (tracks,motion,scene)=if role=="edit-localization"{(Value::Null,Value::Null,Value::Null)}else{correspondence(&media,&valid,&times,b)?};
+            let (tracks,motion,scene)=if role=="edit-localization"{(Value::Null,Value::Null,Value::Null)}else{observed_correspondence(&source,&media,&valid,&times,remember,memo,b)?};
             let tokenizer=crate::native_session::artwork_corpus_tokenizer(a,b)?;
             let elapsed=times.last().copied().unwrap()-times[0];
             let brief=format!("Animate {} observed frames over {:.6} seconds; preserve spatial appearance.",times.len(),elapsed);
@@ -551,6 +591,33 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn same_exact_prepared_window_reuses_observed_correspondence_and_changed_mask_clock_miss()->Result<()>{
+        use std::{cell::{Cell,RefCell},collections::BTreeMap};
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let (w,h)=(64usize,48usize);let p=w*h;let mut values=vec![0.;8*p];let support=vec![1.;8*p];
+        for c in 0..4{for y in 0..h{for x in 0..w{
+            let i=y*w+x;let v=if c==3{1.}else{(((x*13+y*7+c*17+x*y)%137)as f32/68.)-1.};
+            values[c*2*p+i]=v;if x+2<w&&y+2<h{values[c*2*p+p+(y+2)*w+x+2]=v;}
+        }}}
+        let shape=vec![1,4,2,h,w];let media=Tensor::new(shape.clone(),values)?;let mut valid=Tensor::new(shape,support)?;
+        let source=json!({"sha256":"native-fixture-original","clock":{"frameClockDigest":"whole-clock"},"window":{"coordinateSystem":"native-canvas"},"selection":{"visit":0}});
+        let bank=RefCell::new(BTreeMap::<String,Value>::new());let saves=Cell::new(0u64);let loads=Cell::new(0u64);
+        let mut memo=|identity:&Value,produced:Option<Value>,_b:&mut Budget<'_>|->Result<Option<Value>>{
+            let key=serde_json::to_string(identity)?;
+            if let Some(value)=produced{saves.set(saves.get()+1);bank.borrow_mut().insert(key,value.clone());Ok(Some(value))}
+            else{loads.set(loads.get()+1);Ok(bank.borrow().get(&key).cloned())}
+        };
+        let start=b.work;let first=observed_correspondence(&source,&media,&valid,&[0.,0.04],true,&mut memo,&mut b)?;let cold=b.work-start;
+        let start=b.work;let same=observed_correspondence(&source,&media,&valid,&[0.,0.04],true,&mut memo,&mut b)?;let hit=b.work-start;
+        assert_eq!(first,same);assert_eq!(saves.get(),1);assert_eq!(loads.get(),2);assert!(hit<cold, "cache hit {hit}, cold {cold}");
+        for c in 0..4{valid.values[c*2*p+p+2*w+2]=0.;}
+        observed_correspondence(&source,&media,&valid,&[0.,0.04],true,&mut memo,&mut b)?;assert_eq!(saves.get(),2);
+        observed_correspondence(&source,&media,&valid,&[0.,0.05],true,&mut memo,&mut b)?;assert_eq!(saves.get(),3);
+        observed_correspondence(&source,&media,&valid,&[0.,0.05],false,&mut memo,&mut b)?;assert_eq!(saves.get(),3);assert_eq!(loads.get(),4);
+        println!("exact compact observation cold_work={cold} hit_work={hit}");Ok(())
+    }
     #[test]
     fn generated_guide_reuses_native_pixel_motion_and_distinguishes_transparent_holds()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);

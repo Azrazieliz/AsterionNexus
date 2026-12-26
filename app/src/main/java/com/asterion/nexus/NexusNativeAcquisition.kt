@@ -38,7 +38,7 @@ internal object NexusNativeAcquisition {
         val config=j.getJSONObject("acquisition")
         require(config.keys().asSequence().toSet().all{it in setOf("executionAuthorized","acquisitionAuthorized","constructionGrant",
             "corpora","protectedGroups","graphAcquisition","derivatives","resourceCapabilities","maximumStateBytes","maximumJournalBytes",
-            "acquisitionRollbackGenerations","acquisitionProtectedStates","artworkLocalizedReplay")})
+            "acquisitionRollbackGenerations","acquisitionProtectedStates","artworkLocalizedReplay","preparedObservationCache")})
         for(key in listOf("executionAuthorized","acquisitionAuthorized","constructionGrant"))
             require(config.get(key)==true){"Explicit acquisition and construction authority required: "+key}
         val stateBytes=positive(config,"maximumStateBytes")
@@ -47,6 +47,14 @@ internal object NexusNativeAcquisition {
         // are admitted only by the actual signed memory and journal grants.
         val stateGrant=maxOf(64L*1024*1024,trust.resources.getLong("memory_bytes")/8)
         require(stateBytes<=stateGrant&&positive(config,"maximumJournalBytes")>=stateBytes)
+        config.optJSONObject("preparedObservationCache")?.let{cache->
+            require(cache.keys().asSequence().toSet()==setOf("maximumEntries","maximumBytes"))
+            // Identical limits to the native signed disposable cache; no
+            // corpus or training population is limited by the slot count.
+            NexusCorpusProtocol.integer(cache,"maximumEntries",1,minOf(8192L,stateBytes/2048))
+            NexusCorpusProtocol.integer(cache,"maximumBytes",0,config.getLong("maximumJournalBytes")/4)
+        }
+        require(!config.has("preparedObservationCache")||config.optJSONObject("preparedObservationCache")!=null)
         if(config.has("acquisitionRollbackGenerations"))NexusCorpusProtocol.integer(config,"acquisitionRollbackGenerations",2,Long.MAX_VALUE)
         config.optJSONArray("acquisitionProtectedStates")?.let{pins->
             val values=(0 until pins.length()).map{pins.getString(it)}

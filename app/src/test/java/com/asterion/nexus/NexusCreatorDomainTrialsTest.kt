@@ -44,18 +44,20 @@ class NexusCreatorDomainTrialsTest {
     }
 
     @Test fun artistExtentAndMotionClosureAreTestedWithoutGeneration(){
-        val artist=evaluate("K05","""{"artist":{"eras":{"authored":{}}}}""","artist.source-extent"){
+        val artist=evaluate("K05","""{"artist":{"eras":{"authored":{"arrangement":{"instruments":{"voice":{"sourceBoundary":{"operation":"artist.articulate","renderTailSeconds":{"numerator":1,"denominator":4},"evidence":["original"]}}}}}}}}""","artist.source-extent"){
             assertEquals("authored",it.getString("era"))
-            obj("""{"renderTailSeconds":{"numerator":1,"denominator":4},"scope":"owned-era-source-support-upper-bound","evidence":[]}""")
+            obj("""{"renderTailSeconds":{"numerator":1,"denominator":4},"scope":"owned-era-source-support-upper-bound","evidence":[{"instrument":"voice","sourceBoundary":{"operation":"artist.articulate","renderTailSeconds":{"numerator":1,"denominator":4},"evidence":["original"]}}]}""")
         }
         assertEquals(1,artist.getInt("passed"))
-        val motion=evaluate("K06","""{"motion":{"drivers":{"oscillation":{"basis":"harmonic","period":[2,1]}}}}""","motion.evaluate"){
+        val motion=evaluate("K06","""{"motion":{"drivers":{"oscillation":{"basis":"harmonic","period":[2,1],"offset":[1.0],"harmonics":[{"order":1,"sin":[0.5],"cos":[0.0]}]}}}}""","motion.evaluate"){
             val t=it.getDouble("time")
-            assertTrue(t==0.0||t==2.0)
-            obj("""{"receiverModified":false,"drivers":[{"id":"oscillation","value":[1.0],"derivative":[0.0]}]}""")
+            val angle=Math.PI*t
+            JSONObject().put("receiverModified",false).put("drivers",JSONArray().put(JSONObject().put("id","oscillation")
+                .put("value",JSONArray().put(1.0+0.5*kotlin.math.sin(angle)))
+                .put("derivative",JSONArray().put(0.5*Math.PI*kotlin.math.cos(angle)))))
         }
         assertEquals(1,motion.getInt("passed"))
-        val broken=evaluate("K06","""{"motion":{"drivers":{"oscillation":{"basis":"harmonic","period":[2,1]}}}}""","motion.evaluate"){
+        val broken=evaluate("K06","""{"motion":{"drivers":{"oscillation":{"basis":"harmonic","period":[2,1],"offset":[1.0],"harmonics":[{"order":1,"sin":[0.5],"cos":[0.0]}]}}}}""","motion.evaluate"){
             JSONObject().put("receiverModified",false).put("drivers",JSONArray().put(JSONObject().put("id","oscillation")
                 .put("value",JSONArray().put(it.getDouble("time"))).put("derivative",JSONArray().put(0))))
         }

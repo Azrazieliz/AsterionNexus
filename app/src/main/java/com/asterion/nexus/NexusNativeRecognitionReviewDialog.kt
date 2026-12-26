@@ -326,7 +326,10 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
                 heading("Candidate "+(index+1))
                 summary(row,listOf("identity","status","probability","score","complete","knownness","character","conflicts","evidence","calibration"))
                 button("Inspect candidate evidence"){details("Candidate evidence",row)}
-                if(!identity.isNullOrBlank())button("Propose "+identity){save(d,"propose-candidate",candidate)}
+                if(!identity.isNullOrBlank()){
+                    button("Propose "+identity){save(d,"propose-candidate",candidate)}
+                    if(identity.matches(Regex("CH[0-9]+")))button("Not this Character · "+identity){save(d,"reject",candidate)}
+                }
             }
             val total=d.value?.optJSONArray("candidatePages")?.length()?:0
             if(page!=null&&page>0)button("Previous evidence page"){candidatePage(d,page-1)}
@@ -503,7 +506,8 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         // never replace an existing receipt with differing reviewed evidence.
         val reviewedAt=System.currentTimeMillis()
         job("Rechecking original and exact native checkpoint…",{
-            val now=capture();require(now==original){"Selected original or source location changed; reopen review"}
+            val now=NexusNativeArtworkProvider.revalidateReviewOriginal(activity.applicationContext,uri,name,session.reviewReadBytes,original,cancel)
+            require(now==original){"Selected original or source location changed; reopen review"}
             val receipt=review.review(now,d,choice,candidate,event,reviewedAt)
             val id=persist(now,event,receipt)
             val teaching=try{review.teaching(now,d,receipt)}catch(_:Exception){emptyList()}
@@ -515,7 +519,9 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             id to taught
         }){saved->
             clear();text("Owner review saved · local receipt ${saved.first}\n"+
-                if(saved.second)"Selected subject retained for future recognition learning. No canonical write." else "No canonical write was made.")
+                if(saved.second&&choice=="reject")"The exact rejected Character is retained as a contrast for future recognition. No canonical write."
+                else if(saved.second)"Selected subject retained for future recognition learning. No canonical write."
+                else "No canonical write was made.")
             button("Return to decision"){renderDecision(d)}
             button("View saved reviews"){history(Long.MAX_VALUE)}
         }

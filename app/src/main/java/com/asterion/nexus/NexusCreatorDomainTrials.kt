@@ -15,21 +15,56 @@ internal object NexusCreatorDomainTrials {
             row.optString("id").takeIf{it.isNotBlank()}?.let{it to row}}}
         else->emptyList()
     }
-    private fun ratio(value:Any?):Double?=when(value){
-        is Number->value.toDouble().takeIf{it.isFinite()}
-        is JSONObject->(value.opt("numerator") as? Number)?.toDouble()?.let{a->
-            (value.opt("denominator") as? Number)?.toDouble()?.takeIf{it>0&&it.isFinite()}?.let{(a/it).takeIf(Double::isFinite)}}
-        is JSONArray->if(value.length()==2)(value.opt(0) as? Number)?.toDouble()?.let{a->
-            (value.opt(1) as? Number)?.toDouble()?.takeIf{it>0&&it.isFinite()}?.let{(a/it).takeIf(Double::isFinite)}}else null
-        else->null
-    }
-    private fun equalVector(a:JSONArray?,b:JSONArray?):Boolean{
-        if(a==null||b==null||a.length()==0||a.length()!=b.length())return false
-        return (0 until a.length()).all{i->
-            val x=(a.opt(i) as? Number)?.toDouble()?:return@all false
-            val y=(b.opt(i) as? Number)?.toDouble()?:return@all false
-            x.isFinite()&&y.isFinite()&&kotlin.math.abs(x-y)<=1e-9*maxOf(1.0,kotlin.math.abs(x),kotlin.math.abs(y))
+    /** Exact source values actually used by each independent trial. A
+     * lowered file may contain operative support absent from the model's
+     * proposal, so bind these source roots before attributing the operation. */
+    fun sourceProjection(profile:String,data:JSONObject):JSONObject{
+        val out=JSONObject()
+        when(profile){
+            "K01"->data.optJSONObject("character")?.optJSONObject("voice")?.optJSONObject("availability")?.let{
+                out.put("character.voice.status",p.digest(it))
+            }
+            "K02"->data.optJSONObject("methodology")?.optJSONObject("writtenPolicy")?.let{
+                out.put("methodology.evaluate-written",p.digest(it))
+            }
+            "K03"->data.optJSONObject("theme")?.let{theme->
+                val version=theme.optString("defaultVersion")
+                if(version.isNotBlank()&&entries(theme.opt("versions")).any{it.first==version})
+                    out.put("theme.resolve",p.digest(JSONObject().put("defaultVersion",version).put("versions",theme.get("versions"))))
+            }
+            "K04"->data.optJSONObject("style")?.let{style->
+                val entry=entries(style.opt("studies")).firstOrNull{(_,study)->
+                    study.optJSONObject("native")!=null&&study.opt("protectedFeatures") is JSONArray}
+                if(entry!=null)out.put("style.apply",p.digest(JSONObject().put("id",entry.first).put("study",entry.second)))
+            }
+            "K05"->data.optJSONObject("artist")?.let{artist->
+                val sources=entries(artist.opt("eras")).filter{NexusCreatorArtistExtent.applicable(it.second)}
+                if(sources.isNotEmpty())out.put("artist.source-extent",p.digest(JSONObject().put("eras",
+                    JSONObject().apply{sources.forEach{(id,era)->put(id,era)}})))
+            }
+            "K06"->data.optJSONObject("motion")?.let{motion->
+                val drivers=entries(motion.opt("drivers"))
+                if(drivers.any{(_,driver)->NexusCreatorMotionQualification.probes(driver).isNotEmpty()})
+                    out.put("motion.evaluate",p.digest(JSONObject().put("drivers",motion.get("drivers"))))
+            }
         }
+        return out
+    }
+    fun matchesTestedSource(profile:String,proposal:JSONObject,test:JSONObject):Boolean{
+        val known=test.optJSONObject("testedOperationSource")?:return false
+        val data=proposal.optJSONObject("data")?:return false
+        val projected=sourceProjection(profile,data)
+        if(known.length()==0)return false
+        val expected=mutableSetOf<String>()
+        val domain=test.optJSONObject("domainOperationTests")?.optJSONArray("tests")
+        if(domain!=null)for(i in 0 until domain.length()){
+            val row=domain.getJSONObject(i)
+            if(row.optBoolean("passed"))expected+=row.getString("operation")
+        }
+        val written=test.optJSONObject("writtenTrials")
+        if((written?.optInt("total")?:0)>0&&written?.optInt("matched")==written?.optInt("total"))
+            expected+="methodology.evaluate-written"
+        return expected.isNotEmpty()&&expected.all{key->known.has(key)&&projected.has(key)&&known.getString(key)==projected.getString(key)}
     }
 
     fun evaluate(profile:String,data:JSONObject,exports:JSONObject,checkpoint:()->Unit,
@@ -74,31 +109,24 @@ internal object NexusCreatorDomainTrials {
                 }
             }
             "K05"->data.optJSONObject("artist")?.let{artist->
-                entries(artist.opt("eras")).firstOrNull()?.let{(era,_)->
-                    test("artist.source-extent","actual retained era source-support computation"){
+                entries(artist.opt("eras")).filter{NexusCreatorArtistExtent.applicable(it.second)}.forEach{(era,source)->
+                    test("artist.source-extent","independent exact rational extent and actual source provenance: $era"){
                         val out=invoke("artist.source-extent",JSONObject().put("era",era))
-                        val tail=ratio(out.opt("renderTailSeconds"))
-                        tail!=null&&tail>=0&&out.optString("scope")=="owned-era-source-support-upper-bound"&&
-                            out.optJSONArray("evidence")!=null
+                        NexusCreatorArtistExtent.compare(source,out)
                     }
                 }
             }
             "K06"->data.optJSONObject("motion")?.let{motion->
-                val chosen=entries(motion.opt("drivers")).firstOrNull{(_,driver)->
-                    driver.optString("basis") in setOf("harmonic","periodic-cubic")&&
-                        (ratio(driver.opt("period"))?:0.0)>0}
-                if(chosen!=null){
-                    val (id,driver)=chosen;val period=checkNotNull(ratio(driver.opt("period")))
-                    test("motion.evaluate","numeric closure of the actual retained periodic field"){
-                        fun field(time:Double):JSONObject?{
-                            val out=invoke("motion.evaluate",JSONObject().put("time",time))
-                            if(out.getBoolean("receiverModified"))return null
-                            val fields=out.getJSONArray("drivers")
-                            return (0 until fields.length()).map(fields::getJSONObject).singleOrNull{it.optString("id")==id}
-                        }
-                        val a=field(0.0);val b=field(period)
-                        a!=null&&b!=null&&equalVector(a.optJSONArray("value"),b.optJSONArray("value"))&&
-                            equalVector(a.optJSONArray("derivative"),b.optJSONArray("derivative"))
+                // Group shared clocks before invocation. Keep only the
+                // current full evaluator reply, not N copies of N drivers.
+                val clocks=linkedMapOf<Double,MutableList<Pair<String,JSONObject>>>()
+                for((id,driver) in entries(motion.opt("drivers")))for(time in NexusCreatorMotionQualification.probes(driver))
+                    clocks.getOrPut(time){mutableListOf()}.add(id to driver)
+                if(clocks.isNotEmpty())test("motion.evaluate","independent interior values and physical derivatives across actual authored cycles"){
+                    clocks.all{(time,drivers)->
+                        checkpoint()
+                        val out=invoke("motion.evaluate",JSONObject().put("time",time))
+                        drivers.all{(id,driver)->NexusCreatorMotionQualification.compare(driver,id,time,out)}
                     }
                 }
             }

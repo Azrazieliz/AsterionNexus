@@ -305,7 +305,11 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     for (key,hash) in attribute_aperture_hashes {
         fit_cache::field(class_hashes.entry(key).or_default(),&fit_cache::finish(hash));
     }
-    let digests=class_hashes.into_iter().map(|(key,mut h)|{fit_cache::field(&mut h,"attribute-projection-and-apertures/v2");(key,fit_cache::finish(h))}).collect::<BTreeMap<_,_>>();
+    let digests=class_hashes.into_iter().map(|(key,mut h)|{
+        fit_cache::field(&mut h,"attribute-projection-and-apertures/v2");
+        if key.0=="subject"&&identity_metric::identity(&key.1){fit_cache::field(&mut h,"identity-reviewed-contrast/v1");}
+        (key,fit_cache::finish(h))
+    }).collect::<BTreeMap<_,_>>();
     let prior=&payload["fitReuse"];
     let prior_model=&prior["model"];
     let prior_cache=&prior["cache"];
@@ -316,7 +320,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         for row in prior_model["concepts"].as_array().into_iter().flatten(){
             let (Some(sc),Some(term))=(row["scope"].as_str(),row["term"].as_str())else{continue;};
             let key=(sc.to_owned(),term.to_owned());
-            if prior["retryIdentity"]==true&&(row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"){continue;}
+            if prior["retryIdentity"]==true&&(row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"||row["identityContrastState"]=="resource-pending"){continue;}
             let Some(digest)=digests.get(&key)else{continue;};
             let bytes=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0);
             let Ok(bytes)=bytes else{continue;};
@@ -418,7 +422,13 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
                 samples.clear();b.release(projection_held);projection_held=0;
             }
         }
-        if *count==0||identity_metric::identity(term)||reused.contains_key(&(sc.clone(),term.clone())){continue;}
+        let identity=identity_metric::identity(term);
+        // CH-specific contrast learns only actual owner-reviewed positive
+        // and negative originals. Positive-only identity retrieval retains
+        // its established independent ranking and incurs no extra fitting.
+        let eligible_identity=identity&&sc=="subject"&&bank.get(&(sc.clone(),term.clone()))
+            .is_some_and(|class|class.pos.len()>=2&&class.neg.len()>=2);
+        if *count==0||(identity&&!eligible_identity)||reused.contains_key(&(sc.clone(),term.clone())){continue;}
         current=Some(key);
         if b.reserve(128).is_err(){samples.clear();b.release(projection_held);projection_held=0;current=None;all_remaining_pending=true;break;}
         projection_held+=128;samples.push(attribute_projection::Sample{source:qualification_groups.get(source).ok_or("E_INTEGRITY: missing reviewed source group")?,positive:*positive,embedding});
@@ -492,9 +502,17 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let mut row=json!({"scope":sc,"term":term,"positive":positive,"negative":negative,
             "positiveSources":class.pos,"negativeSources":class.neg,
             "positiveModes":mode_rows(class.positive_modes),"negativeModes":mode_rows(class.negative_modes)});
-        if let Some(projection)=projections.remove(&(sc.clone(),term.clone())){row["attributeProjection"]=projection;}
-        else if !identity_metric::identity(&term)&&(all_remaining_pending||projection_pending.contains(&(sc.clone(),term.clone()))){
-            row["attributeProjectionState"]=json!("resource-pending");
+        let identity=sc=="subject"&&identity_metric::identity(&term);
+        if let Some(projection)=projections.remove(&(sc.clone(),term.clone())){
+            if identity{
+                let groups=["positiveSources","negativeSources"].into_iter().flat_map(|key|row[key].as_array().into_iter().flatten())
+                    .filter_map(|source|source.as_str().and_then(|s|qualification_groups.get(s))).collect::<BTreeSet<_>>();
+                row["identityContrast"]=projection;
+                row["identityContrastReviewedGroups"]=json!(groups);
+            }else{row["attributeProjection"]=projection;}
+        }else if all_remaining_pending||projection_pending.contains(&(sc.clone(),term.clone())){
+            if !identity_metric::identity(&term){row["attributeProjectionState"]=json!("resource-pending");}
+            else if identity&&row["positiveSources"].as_array().is_some_and(|v|v.len()>=2)&&row["negativeSources"].as_array().is_some_and(|v|v.len()>=2){row["identityContrastState"]=json!("resource-pending");}
         }
         if let Some(aperture)=apertures.remove(&(sc.clone(),term.clone())){row["attributeAperture"]=aperture;}
         else if sc=="subject"&&!identity_metric::identity(&term)&&(aperture_index_pending||aperture_pending.contains(&(sc.clone(),term.clone()))){
@@ -502,6 +520,43 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
         models.insert((sc,term),row);
     }
+    // Retain only source group aliases relevant to actually qualified
+    // identity contrast. A disjoint held original cannot become production
+    // evidence merely because the same reviewed work has another locator.
+    let contrast_groups=if models.values().any(|row|row["identityContrast"].is_object()){
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let result=(||->Result<Value>{
+            let mut used=BTreeSet::new();
+            for row in models.values(){
+                for group in row["identityContrastReviewedGroups"].as_array().into_iter().flatten(){
+                    sub.charge(1,c)?;let group=text(group)?;
+                    if used.insert(group){sub.reserve(192)?;}
+                }
+            }
+            let mut groups=serde_json::Map::new();
+            for (source,group)in &qualification_groups{
+                sub.charge(1,c)?;
+                if used.contains(group.as_str()){sub.reserve(256)?;groups.insert(source.clone(),json!(group));}
+            }
+            Ok(Value::Object(groups))
+        })();b.charge(sub.work,c)?;
+        match result{
+            Ok(v)=>{let extent=crate::native_program::value_bytes(&v,b.max_bytes.saturating_sub(b.live_bytes),0);
+                if let Ok(bytes)=extent{if b.reserve(bytes).is_ok(){Some(v)}else{None}}else{None}},
+            Err(e) if e.to_string().starts_with("E_BUDGET")=>None,Err(e)=>return Err(e),
+        }
+    }else{Some(json!({}))};
+    let contrast_groups=match contrast_groups{
+        Some(value)=>value,
+        None=>{
+            for row in models.values_mut().filter(|row|row["identityContrast"].is_object()){
+                row.as_object_mut().unwrap().remove("identityContrast");
+                row.as_object_mut().unwrap().remove("identityContrastReviewedGroups");
+                row["identityContrastState"]=json!("resource-pending");
+            }
+            json!({})
+        }
+    };
     // Disposable cache state is not a production model, confidence
     // estimate or signed file. The Android host strips this field before
     // invoking any actual recognition operation.
@@ -529,8 +584,9 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
         Err(e)=>return Err(e),
     };
-    let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending");
+    let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"||row["identityContrastState"]=="resource-pending");
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
+        "identityContrastSourceGroups":contrast_groups,
         "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
         "attributeProjectionPending":attribute_pending,"associationPending":association_pending,"reviewedAssociations":associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
@@ -611,6 +667,7 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let mut proposals=Vec::new();
     let mut positive_only=BTreeMap::<String,(f64,Value)>::new();
     let mut identity_retrieval=Vec::<(f64,Value)>::new();
+    let mut identity_contrasts=BTreeMap::<String,f64>::new();
     for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
         b.charge(x.len() as u64,c)?;
         if row["scope"]!=sc{continue;}
@@ -619,6 +676,15 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
         if sources("positiveSources")||sources("negativeSources")||
             row["attributeAperture"]["reviewedExactSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))){continue;}
         let term=text(&row["term"])?;
+        if sc=="subject"&&identity_metric::identity(term){
+            let group=model["identityContrastSourceGroups"][source].as_str().unwrap_or(source);
+            let familiar=row["identityContrastReviewedGroups"].as_array().is_some_and(|groups|groups.iter().any(|g|g.as_str()==Some(group)));
+            if !familiar{
+                if let Some(margin)=attribute_projection::score(&row["identityContrast"],&raw,b,c)?{
+                    identity_contrasts.insert(term.to_owned(),margin);
+                }
+            }
+        }
         if let (Some(metric),Some(features))=(&metric,&identity_x){
             if metric.contains(term){
                 // Positive prototype rank is assessed against the exact
@@ -716,6 +782,24 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
         let extra=reviewed_association::priorities(model,&proposals,source,&mut sub,c);b.charge(sub.work,c)?;
         match extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")=>{},Err(e)=>return Err(e)}
     }
+    // Independently assessed CH contrast is scheduling evidence only.
+    // It may recover a held-positive identity omitted by positive-only
+    // ranking, or demote a learned false match. Never remove any canonical
+    // candidate or modify a calibrated graph probability/owner threshold.
+    for(term,margin)in identity_contrasts{
+        let mut present=false;
+        for row in proposals.iter_mut().filter(|row|row["term"]==term){
+            present=true;
+            row["identityContrastEvidence"]=json!({"margin":margin,"sourceDisjoint":true,
+                "confidenceCalibrated":false,"exclusionAuthority":false});
+            if margin<0.{row["competingNegativeEvidence"]=json!(true);}
+        }
+        if margin>0.&&!present{
+            proposals.push(json!({"term":term,"scope":"subject","status":"learned-positive-retrieval","calibrated":false,
+                "exclusionAuthority":false,"retrievalBasis":"held-reviewed-identity-contrast",
+                "identityContrastEvidence":{"margin":margin,"sourceDisjoint":true,"confidenceCalibrated":false,"exclusionAuthority":false}}));
+        }
+    }
     Ok(json!(proposals))
 }
 
@@ -735,6 +819,31 @@ mod tests{
         let expected=queries.as_array().unwrap().iter().map(|q|predict(&json!({"edition":edition,"source":source,
             "model":model,"scope":q["scope"],"embedding":q["embedding"]}),&mut b,&c).unwrap()).collect::<Vec<_>>();
         assert_eq!(actual,json!(expected));
+    }
+    #[test]fn explicit_reviewed_false_identity_qualifies_contrast_without_probability(){
+        let ids=["11","22","33","55","44","88"].map(|s|s.repeat(32));
+        let vectors=[[1.,0.2,0.],[-1.,0.2,0.],[0.,-0.2,1.],[0.,-0.2,-1.],[0.,0.2,1.],[1.,-0.2,0.]];
+        let rows=vectors.iter().enumerate().map(|(i,v)|json!({"term":"CH10","scope":"subject","source":ids[i],
+            "aperture":"exact-region","positive":matches!(i,0|1|4),"embedding":v})).collect::<Vec<_>>();
+        let edition="1".repeat(64);let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let model=fit(&json!({"edition":edition,"examples":rows}),&mut b,&c).unwrap();
+        let row=&model["concepts"][0];
+        assert_eq!(row["identityContrast"]["improvedOriginals"],2);
+        let q=json!({"model":model,"edition":edition,"scope":"subject","source":"6".repeat(64),"embedding":[0.4,0.2,1.]});
+        let found=predict(&q,&mut b,&c).unwrap();
+        let candidate=found.as_array().unwrap().iter().find(|r|r["term"]=="CH10").unwrap();
+        assert!(candidate["identityContrastEvidence"]["margin"].as_f64().unwrap()>0.);
+        assert_eq!(candidate["identityContrastEvidence"]["confidenceCalibrated"],false);
+        // A held-qualified negative is evidence against early scheduling,
+        // never a canonical exclusion or an identity posterior.
+        let margin=attribute_projection::score(&row["identityContrast"],&[0.4,-0.2,1.],&mut b,&c).unwrap().unwrap();
+        assert!(margin<0.);
+        let mut linked=rows.clone();
+        linked.push(json!({"term":"SP9","scope":"subject","source":"9".repeat(64),"qualificationGroup":ids[0],
+            "aperture":"linked-review","positive":true,"embedding":[0.4,0.2,1.]}));
+        let model=fit(&json!({"edition":edition,"examples":linked}),&mut b,&c).unwrap();
+        let found=predict(&json!({"model":model,"edition":edition,"scope":"subject","source":"9".repeat(64),"embedding":[0.4,0.2,1.]}),&mut b,&c).unwrap();
+        assert!(found.as_array().unwrap().iter().all(|r|r["term"]!="CH10"||r["identityContrastEvidence"].is_null()));
     }
     #[test] fn new_concept_recognizes_unseen_embedding_and_does_not_cross_scope(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);

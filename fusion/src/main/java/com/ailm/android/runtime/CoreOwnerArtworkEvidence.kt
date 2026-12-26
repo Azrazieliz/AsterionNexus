@@ -316,6 +316,9 @@ internal object CoreOwnerArtworkEvidence {
         val proposals=evidence.optJSONArray("learnedConceptProposals")
         for(i in 0 until (proposals?.length()?:0)){
             val row=proposals!!.getJSONObject(i)
+            val contrast=row.optJSONObject("identityContrastEvidence")
+            if(contrast!=null&&contrast.optBoolean("sourceDisjoint")&&contrast.opt("confidenceCalibrated")==false&&
+                contrast.opt("exclusionAuthority")==false&&contrast.optDouble("margin",0.0)<0.0)continue
             val label=if(row.optString("scope")=="image")"Illustration" else "Subject "+(row.optInt("subjectIndex")+1)
             // Numerical retrieval proposals are explicitly distinct from the
             // calibrated taxonomy observations above.

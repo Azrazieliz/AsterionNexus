@@ -72,6 +72,18 @@ internal object NexusNativeReviewEvidence{
         P.require(review.getString("choice") in (setOf("confirm-observation","reject","abstain","propose-candidate")+
             NexusNativeRecognitionReview.correctionChoices),
             "INTEGRITY","Unknown owner recognition disposition")
+        if(review.getString("choice")=="reject")review.optJSONObject("candidate")?.let{candidate->
+            val descriptor=candidate.optJSONObject("descriptor");val page=if(candidate.isNull("pageIndex"))null else candidate.getInt("pageIndex")
+            val subject=review.getJSONObject("subject")
+            P.require(candidate.getString("identity").matches(Regex("CH[0-9]+"))&&candidate.getInt("index")>=0&&
+                P.sha.matches(candidate.getString("candidateDigest"))&&review.optJSONObject("selectedAttribute")==null&&
+                review.optJSONObject("selectedTaxonomyTeaching")==null&&
+                (if(page==null)descriptor==null else page>=0&&descriptor!=null&&descriptor.getString("kind")=="candidate-comparisons"&&
+                    descriptor.getJSONObject("selection").getString("subject")==subject.getString("subject")&&
+                    descriptor.getJSONObject("selection").getInt("reading")==review.getInt("reading")&&
+                    descriptor.getJSONObject("selection").getInt("ordinal")==page),
+                "INTEGRITY","Stored rejected Character does not bind the exact reviewed candidate page")
+        }
         review.optJSONObject("selectedAttribute")?.let{chosen->
             val positive=chosen.getBoolean("positive")
             val subject=review.getJSONObject("subject")

@@ -16,16 +16,18 @@ import kotlin.math.sqrt
 internal object NexusTrainingEvidencePriority {
     const val FIELD="replayOrdering"
     const val POLICY="observed-exact-view-learning-progress/3"
+    const val RESOURCE_POLICY="observed-exact-view-resource-yield/4"
     const val PREVIOUS_POLICY="observed-objective-learning-progress/2"
     const val LEGACY_POLICY="observed-objective-difficulty/1"
-    fun supports(policy:String)=policy==POLICY||policy==PREVIOUS_POLICY||policy==LEGACY_POLICY
+    fun exact(policy:String)=policy==POLICY||policy==RESOURCE_POLICY
+    fun supports(policy:String)=exact(policy)||policy==PREVIOUS_POLICY||policy==LEGACY_POLICY
     private val protocol=NexusCorpusProtocol
-    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,3){
+    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE stage(job TEXT NOT NULL,name TEXT NOT NULL,mean REAL NOT NULL,observations INTEGER NOT NULL,last_step INTEGER NOT NULL,PRIMARY KEY(job,name))")
             db.execSQL("CREATE TABLE evidence(job TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,score REAL NOT NULL,observations INTEGER NOT NULL,PRIMARY KEY(job,sha,name))")
             db.execSQL("CREATE INDEX evidence_job_sha ON evidence(job,sha)")
-            createAdaptive(db);createExactViews(db)
+            createAdaptive(db);createExactViews(db);createResources(db)
         }
         private fun createAdaptive(db:SQLiteDatabase){
             // The bank is an independently acquired lineage, never a global
@@ -41,14 +43,43 @@ internal object NexusTrainingEvidencePriority {
             db.execSQL("CREATE INDEX exact_view_bank_sha ON exact_view_evidence(bank,sha)")
             db.execSQL("CREATE TABLE prepared_view(bank TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,view TEXT NOT NULL,last_loss REAL NOT NULL,PRIMARY KEY(bank,sha,name,objective,view))")
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..2&&new==3)
-            if(old==1)createAdaptive(db)
-            createExactViews(db)
-            // Preserve observed original-level difficulty. Historical
-            // different-window changes cannot establish paired progress.
-            db.execSQL("INSERT INTO exact_view_evidence(bank,sha,name,objective,difficulty,paired_change,priority,observations,paired,views) SELECT bank,sha,name,objective,difficulty,0,difficulty,observations,0,0 FROM objective_evidence")
+        private fun createResources(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE resource_stage(bank TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,mean_work REAL NOT NULL,mean_ns REAL NOT NULL,observations INTEGER NOT NULL,PRIMARY KEY(bank,name,objective))")
+            db.execSQL("CREATE TABLE resource_evidence(bank TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,mean_work REAL NOT NULL,mean_ns REAL NOT NULL,observations INTEGER NOT NULL,PRIMARY KEY(bank,sha,name,objective))")
         }
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+            require(old in 1..3&&new==4)
+            if(old==1)createAdaptive(db)
+            if(old<=2){
+                createExactViews(db)
+                // Historical different-window changes cannot establish paired progress.
+                db.execSQL("INSERT INTO exact_view_evidence(bank,sha,name,objective,difficulty,paired_change,priority,observations,paired,views) SELECT bank,sha,name,objective,difficulty,0,difficulty,observations,0,0 FROM objective_evidence")
+            }
+            // Historical unmetered steps are not assigned invented costs.
+            createResources(db)
+        }
+    }
+    private val resourceJoin=" LEFT JOIN resource_evidence r ON r.bank=e.bank AND r.sha=e.sha AND r.name=e.name AND r.objective=e.objective LEFT JOIN resource_stage w ON w.bank=e.bank AND w.name=e.name AND w.objective=e.objective"
+    // Compare actual numerical work only against the same objective's own
+    // observed work baseline. Keep costly hard cases eligible; this is a
+    // bounded ordering adjustment, not a quality score or acceptance gate.
+    private val resourceScore="CASE WHEN r.mean_work>0 AND w.mean_work>0 THEN e.priority*(0.5+w.mean_work/(w.mean_work+r.mean_work)) ELSE e.priority END"
+    internal fun resourcePriority(priority:Double,baseline:Double?,actual:Double?):Double{
+        require(priority.isFinite()&&priority>=0)
+        if(baseline==null||actual==null||!baseline.isFinite()||!actual.isFinite()||baseline<=0||actual<=0)return priority
+        val scale=maxOf(baseline,actual);val left=baseline/scale;val right=actual/scale
+        return priority*(0.5+left/(left+right))
+    }
+    private fun hasResource(db:SQLiteDatabase,bank:String):Boolean=db.rawQuery("SELECT 1 FROM resource_evidence WHERE bank=? LIMIT 1",arrayOf(bank)).use{it.moveToFirst()}
+    private fun retainCost(db:SQLiteDatabase,table:String,keys:List<String>,work:Double,elapsed:Double){
+        require(table in setOf("resource_stage","resource_evidence"))
+        val columns=if(table=="resource_stage")listOf("bank","name","objective")else listOf("bank","sha","name","objective")
+        require(keys.size==columns.size&&work>0&&elapsed>0)
+        val old=db.rawQuery("SELECT mean_work,mean_ns,observations FROM $table WHERE "+columns.joinToString(" AND "){"$it=?"},keys.toTypedArray()).use{
+            if(it.moveToFirst())Triple(it.getDouble(0),it.getDouble(1),it.getLong(2))else null}
+        val n=Math.addExact(old?.third?:0L,1L);val divisor=minOf(n,32L)
+        val mw=old?.let{it.first+(work-it.first)/divisor}?:work;val mt=old?.let{it.second+(elapsed-it.second)/divisor}?:elapsed
+        db.execSQL("INSERT OR REPLACE INTO $table ("+columns.joinToString(",")+",mean_work,mean_ns,observations) VALUES ("+List(columns.size+3){"?"}.joinToString(",")+")",(keys+listOf(mw,mt,n)).toTypedArray())
     }
     private data class Evidence(val loss:Double,val difficulty:Double,val change:Double,val count:Long)
     private data class ExactEvidence(val difficulty:Double,val change:Double,val count:Long,val paired:Long,val views:Long)
@@ -150,7 +181,12 @@ internal object NexusTrainingEvidencePriority {
                     val nextMean=if(meanPrior==null)loss else meanPrior+(loss-meanPrior)/minOf(nStage,32L)
                     db.execSQL("INSERT OR REPLACE INTO objective_stage(bank,name,objective,mean,observations) VALUES(?,?,?,?,?)",
                         arrayOf(inherited,stage,objective,nextMean,nStage))
+                    val numericalWork=last.optLong("numericalWorkUnits",-1L).toDouble()
+                    val numericalTime=last.optLong("numericalElapsedNanoseconds",-1L).toDouble()
+                    val metered=numericalWork>0&&numericalTime>0
+                    if(metered)retainCost(db,"resource_stage",listOf(inherited,stage,objective),numericalWork,numericalTime)
                     for(sha in identities){
+                        if(metered)retainCost(db,"resource_evidence",listOf(inherited,sha,stage,objective),numericalWork,numericalTime)
                         val old=db.rawQuery("SELECT last_loss,difficulty,change_score,observations FROM objective_evidence WHERE bank=? AND sha=? AND name=? AND objective=?",
                             arrayOf(inherited,sha,stage,objective)).use{if(it.moveToFirst())Evidence(it.getDouble(0),it.getDouble(1),it.getDouble(2),it.getLong(3))else null}
                         val n=Math.addExact(old?.count?:0L,1L)
@@ -197,7 +233,7 @@ internal object NexusTrainingEvidencePriority {
             val lineage=bank(db,prior.job)
             val exact=lineage?.let{db.rawQuery("SELECT 1 FROM exact_view_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
             val adaptive=lineage?.let{db.rawQuery("SELECT 1 FROM objective_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
-            if(exact)POLICY else if(adaptive)PREVIOUS_POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
+            if(exact&&lineage!=null&&hasResource(db,lineage))RESOURCE_POLICY else if(exact)POLICY else if(adaptive)PREVIOUS_POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
         }}.getOrNull()
         return if(policy!=null)JSONObject(base.toString()).put(FIELD,policy)else base
     }
@@ -228,7 +264,9 @@ internal object NexusTrainingEvidencePriority {
             require((soundGroup==null&&animationGroup==null)||roles.isNotEmpty())
             val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
             val args=(listOf(lineage)+roles).toTypedArray()
-            val population="SELECT e.sha,MAX(e.priority) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=?$clause GROUP BY e.sha"
+            val metered=hasResource(db,lineage)
+            val score=if(metered)resourceScore else "e.priority"
+            val population="SELECT e.sha,MAX($score) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+(if(metered)resourceJoin else "")+" WHERE e.bank=?$clause GROUP BY e.sha"
             val baseline=db.rawQuery("SELECT COUNT(*),AVG(priority) FROM ($population)",args).use{
                 if(!it.moveToFirst()||it.getLong(0)==0L||it.isNull(1))return@use null
                 it.getLong(0) to it.getDouble(1)
@@ -245,7 +283,7 @@ internal object NexusTrainingEvidencePriority {
     class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY,private val soundGroup:String?=null,private val animationGroup:String?=null):java.io.Closeable {
         private val helper=Database(c)
         private val localized=NexusArtworkLocalizedReplay.Reader(c,job)
-        private val adaptiveBank=if(policy==POLICY||policy==PREVIOUS_POLICY)bank(helper.readableDatabase,job)else null
+        private val adaptiveBank=if(exact(policy)||policy==PREVIOUS_POLICY)bank(helper.readableDatabase,job)else null
         fun score(asset:JSONObject):Double {
             val sha=asset.getString("originalSha256")
             if(localized.available){localized.priority(sha)?.let{return 1.0+it/(1.0+it)};return genericScore(asset).let{it/(1.0+it)}}
@@ -254,10 +292,13 @@ internal object NexusTrainingEvidencePriority {
         private fun genericScore(asset:JSONObject):Double {
             val sha=asset.getString("originalSha256")
             adaptiveBank?.let{lineage->
-                val table=if(policy==POLICY)"exact_view_evidence" else "objective_evidence"
-                val roles=if(policy==POLICY)(soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty())else emptyList()
+                val table=if(exact(policy))"exact_view_evidence" else "objective_evidence"
+                val roles=if(exact(policy))(soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty())else emptyList()
                 val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
-                val observed=helper.readableDatabase.rawQuery("SELECT MAX(e.priority) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? AND e.sha=?$clause",(listOf(lineage,sha)+roles).toTypedArray()).use{
+                val metered=policy==RESOURCE_POLICY
+                val score=if(metered)resourceScore else "e.priority"
+                val query="SELECT MAX($score) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+(if(metered)resourceJoin else "")+" WHERE e.bank=? AND e.sha=?$clause"
+                val observed=helper.readableDatabase.rawQuery(query,(listOf(lineage,sha)+roles).toTypedArray()).use{
                     if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else null
                 }
                 return observed?.takeIf{it.isFinite()&&it>=0}?:ln1p(1.0)

@@ -199,6 +199,21 @@ class NativeRecognitionReductionTests(unittest.TestCase):
             extra_functions=candidate_priority_functions())
         self.assertEqual(actual,["CH10"])
 
+    def test_held_identity_contrast_demotes_learned_priority_without_excluding_roster(self):
+        taxonomy={"canonicalIndex":{"namespaces":{"CH":{"state":"active"}}},"terms":{},"families":{}}
+        def proposal(identity,margin,qualified=True):
+            return {"term":identity,"subject":"first","region":0,"scope":"subject","status":"learned-positive-retrieval",
+                "calibrated":False,"exclusionAuthority":False,"retrievalBasis":"held-reviewed-identity-contrast",
+                "identityContrastEvidence":{"margin":margin,"sourceDisjoint":qualified,"confidenceCalibrated":False,"exclusionAuthority":False}}
+        subject={"identity":"first","region":0,"reviewedConceptProposals":[proposal("CH10",-0.2),proposal("CH20",0.3),proposal("CH30",-0.5,False)]}
+        roster=[{"identity":"CH10"},{"identity":"CH20"},{"identity":"CH30"}]
+        actual=self.invoke(record(priority=call("candidate.priority-identities",const(subject),const(taxonomy)),
+            corroborated=call("candidate.reviewed-corroboration",const(subject),const("CH20")),
+            remaining=call("candidate.unvisited",const(roster),const(["CH20","CH30"]))),extra_functions=candidate_priority_functions())
+        self.assertEqual(actual["priority"],["CH20","CH30"])
+        self.assertEqual(actual["remaining"],[{"identity":"CH10"}])
+        self.assertEqual(actual["corroborated"]["routes"],["held-reviewed-identity-contrast"])
+
     def test_missing_comparison_prevents_an_identity_even_with_a_high_leading_score(self):
         scan = empty_scan()
         scan.update(complete=True, pages=[{"resource": "actual-retained-page"}], summary={"count": 2, "scored": 1, "missing": 1,

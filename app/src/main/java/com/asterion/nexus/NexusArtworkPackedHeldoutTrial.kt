@@ -227,7 +227,23 @@ internal object NexusArtworkPackedHeldoutTrial {
             val proof=JSONObject().put("schema",SCHEMA).put("candidate",opening.pin.sha).put("incumbent",incumbent.sha).put("incumbentApproved",priorOpening==null)
                 .put("observations",observations).put("sameSourceSeedRouteAndNativeGrid",true).put("localDetailClearlyImproved",improved&&same)
                 .put("incumbentUnchanged",true).put("semanticIdentityEstablished",false).put("generalArtisticQualityEstablished",false).put("activationAuthorized",false)
-            save(c,id,"complete",if(improved&&same)"Independent matched detail improved without measured regression; full artistic qualification remains required." else "No clear matched detail improvement. The operational edition remains unchanged.",proof)
+            if(improved&&same&&priorOpening==null){
+                // Full private progression is consequential enough to run
+                // only after independent local improvement. Its original
+                // incumbent render and fixed source evaluator are retained.
+                save(c,id,"running","Independent detail improved. Checking one matching prior full creation.",proof)
+                var lastFullUpdate=0L
+                val full=try{NexusArtworkMatchedFullReview.run(c,id,opening,incumbent,signal){message->
+                    val now=android.os.SystemClock.elapsedRealtime();if(now-lastFullUpdate>=1500L){lastFullUpdate=now;save(c,id,"running",message,proof)}
+                }}
+                catch(e:android.os.OperationCanceledException){throw e}
+                catch(e:Exception){signal.throwIfCanceled();if(NexusGeometryHeldoutTrial.retryable(e))throw e
+                    JSONObject().put("state","inconclusive").put("reason",e.message?:"Matched full creation unavailable")}
+                proof.put("matchedFullCreation",full)
+                val clearer=full.optBoolean("clearMeasuredPreservationGain")
+                save(c,id,"complete",if(clearer)"Independent detail and matched full-frame preservation improved. Artistic approval still required."
+                    else "Independent detail improved; full-frame preservation is not established. The operational edition remains unchanged.",proof)
+            }else save(c,id,"complete",if(improved&&same)"Independent matched detail improved without measured regression; full artistic qualification remains required." else "No clear matched detail improvement. The operational edition remains unchanged.",proof)
         }catch(e:android.os.OperationCanceledException){throw e}
         catch(e:Exception){if(signal.isCanceled)throw android.os.OperationCanceledException()
             if(NexusGeometryHeldoutTrial.retryable(e))throw e

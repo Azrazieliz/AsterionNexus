@@ -1055,7 +1055,7 @@ impl NativeSession{
         }
         Ok(json!({"namespace":result["namespace"],"revision":result["revision"],"object":result["object"],"count":result["count"],"indexDigest":result["indexDigest"]}))
     }
-    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,artwork_visit:Option<u64>,artwork_role:Option<&str>,mut cache:Option<&mut prepared_cache::Cache<'_>>,nexus_index:&mut nexus::IndexRead,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,artwork_visit:Option<u64>,artwork_role:Option<&str>,allow_animation_memo:bool,mut cache:Option<&mut prepared_cache::Cache<'_>>,nexus_index:&mut nexus::IndexRead,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
         let metric=character_identity.is_some();
         let purpose=if metric{"construct_owned_file"}else{"train_owned_candidate"};
@@ -1304,6 +1304,7 @@ impl NativeSession{
             _=>None,
         };
         let mut fields=serde_json::Map::new();let mut receipts=Vec::new();let mut used=BTreeSet::new();let mut bytes=0u64;let mut field_retention=Vec::new();
+        let mut animation_observation_reuse=false;
         if let Some((mut cached,resident,historical_media))=cached{
             // A historical projection is not a source lease. Reestablish
             // live export retention on each exact consumed source and
@@ -1390,6 +1391,7 @@ impl NativeSession{
                         if observed.get(field)!=Some(expected){return Err("E_INTEGRITY: retained prepared original/selection changed".into());}
                     }
                 }
+                if observed["modality"]=="video"&&sources[source]["kind"]=="original-media"{animation_observation_reuse=true;}
                 observed.insert("resource".into(),handle.clone());
                 receipts.push(std::mem::take(record));
             }
@@ -1410,7 +1412,9 @@ impl NativeSession{
                 // parameters and owned evidence. Local-only temporary clipping
                 // cannot be widened into an exported acquisition artifact.
                 self.check_output_retention(&output["dependencies"],"export",cancel)?;
-                transferable&=prepared_cache::original_only(&output["dependencies"],handle);
+                let original_only=prepared_cache::original_only(&output["dependencies"],handle);
+                transferable&=original_only;
+                if original_only&&enrolled["modality"]=="video"&&sources[source]["kind"]=="original-media"{animation_observation_reuse=true;}
                 if output["result"]["canonicalWrite"]!=false||output["result"]["empiricalTruthNotInvented"]!=true||output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["source"]["resource"]!=*handle{
                     return Err("E_INTEGRITY: actual raw preparation lost original authority, source or selection".into());
                 }
@@ -1495,6 +1499,12 @@ impl NativeSession{
         sample["fields"]=Value::Object(fields);
         if let Some(replay)=localized_replay{crate::owned_artwork_corpus::replay::verify(&replay,&receipts)?;sample["artworkLocalizedReplay"]=replay;}
         sample["preparation"]=Value::Array(receipts);
+        // Private only: the actual E04 teacher removes this marker before
+        // the sample is consumed. The source must have granted remembrance
+        // and actual original-only export retention, including cache hits.
+        if allow_animation_memo&&cache_key.is_some()&&animation_observation_reuse{
+            sample["animationObservationReuseAuthorized"]=json!(true);
+        }
         if !metric_ports.is_empty(){sample["characterMetricPorts"]=json!(metric_ports);}
         if !metric_occurrences.is_empty(){sample["characterMetricNativeOccurrences"]=Value::Object(metric_occurrences);}
         if !metric_media_occurrences.is_empty(){sample["characterMetricMediaOccurrences"]=Value::Object(metric_media_occurrences);}
@@ -2896,7 +2906,7 @@ impl NativeSession{
                     if !metric&&metric_exclusion.is_null()&&!metric_roots.is_empty(){
                         metric_exclusion=json!({"groups":metric_groups,"evidence":metric_roots});
                     }
-                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,None,None,&mut nexus_index,b,&cancel)?;
+                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,None,false,None,&mut nexus_index,b,&cancel)?;
                     initial_bindings.insert((corpus,ordinal),json!({"corpus":corpus,"ordinal":ordinal,"sampleDigest":sample["sampleDigest"],
                         "use":reference["use"],"requestedRoots":reference_roots(reference)?.map(|roots|roots.into_iter().collect::<Vec<_>>()),
                         "observedRoots":sample["evidence"]}));
@@ -3075,7 +3085,7 @@ impl NativeSession{
                     let actual=if let Some(row)=prepared.get(&alias_key){
                         Arc::clone(row)
                     }else{
-                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],visit,role,Some(&mut preparation_cache),&mut nexus_index,b,&cancel)?;
+                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],visit,role,crate::owned_animation_corpus::enabled(&proposal["architecture"]),Some(&mut preparation_cache),&mut nexus_index,b,&cancel)?;
                         let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
                         if sample_bytes>maximum_sample_bytes{
                             return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
@@ -3091,9 +3101,9 @@ impl NativeSession{
                     rows.insert((name,ordinal),actual);
                 }
                 drop(prepared);drop(nexus_index);
-                // Close the preparation-only inventory before numeric
-                // storage or consumed-corpus staging can mutate this journal.
-                let prepared_index=preparation_cache.index();
+                // The compact original-derived E04 motion observations may
+                // be cached during the following projection. Its private
+                // footprint is refreshed before any post-preparation write.
                 held=held.checked_add(crate::native_program::value_bytes(&checked.program,b.limits.memory_bytes,0)?).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: complete owned acquisition context")?;
                 for graph in checked.graphs.values(){held=held.checked_add(crate::native_program::value_bytes(graph,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: complete owned graph context")?;}
                 let _context=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: actual acquisition context residency")?)?;
@@ -3105,6 +3115,11 @@ impl NativeSession{
                 let geometry_projection=crate::owned_geometry_corpus_flow::enabled(&proposal["architecture"]);
                 let animation_projection=crate::owned_animation_corpus::enabled(&proposal["architecture"]);
                 let sound_projection=crate::owned_sound_corpus::enabled(&proposal["architecture"]);
+                let mut animation_cache_residency=Vec::new();
+                // No prepared-cache disk writes while codec Storage has a
+                // live journal/storage census. Compact candidate slots are
+                // staged in admitted memory and committed after projection.
+                let mut animation_pending=BTreeMap::new();
                 let derived=if artwork_projection||geometry_projection||animation_projection||sound_projection{
                     let projection=acquisition_storage::Storage::open(&work.root,work.storage,(!inherited_checkpoint.is_null()).then_some(inherited_checkpoint),b)?;
                     let metadata=b.limits.memory_bytes/16;
@@ -3115,14 +3130,56 @@ impl NativeSession{
                     let available=self.available_memory()?.min(b.limits.memory_bytes);
                     let result=b.with_memory_cap(available,|b|if geometry_projection{
                         crate::owned_geometry_corpus_flow::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)
-                    }else if sound_projection{crate::owned_sound_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)}else if animation_projection{crate::owned_animation_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)}else{crate::owned_artwork_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)});
+                    }else if sound_projection{crate::owned_sound_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)}else if animation_projection{crate::owned_animation_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,
+                        &mut |identity,produced,b|{
+                            let signature=json!({"producer":self.source.namespace(),"revision":self.source.revision(),"purpose":"train_owned_candidate","animationObservation":identity});
+                            let key=prepared_cache::portable_key(&signature,b)?;
+                            if let Some(value)=produced{
+                                let bytes=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;
+                                if bytes<=preparation_cache.maximum_entry(){
+                                    if let Ok(resident)=self.reserve_external(bytes.saturating_add(1024)){
+                                        animation_pending.insert(key,(value.clone(),resident));
+                                    }
+                                }
+                                Ok(Some(value))
+                            }else{
+                                if let Some((value,_))=animation_pending.get(&key){
+                                    let bytes=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+                                    if let Ok(resident)=self.reserve_external(bytes){animation_cache_residency.push(resident);return Ok(Some(value.clone()));}
+                                }
+                                let loaded=match preparation_cache.load(&key,Some(&key),self,b){
+                                    Ok(value)=>value,Err(e) if e.to_string().starts_with("E_RESOURCE_EXHAUSTED:")=>None,Err(e)=>return Err(e),
+                                };
+                                let Some((mut cached,resident,_))=loaded else{return Ok(None)};
+                                if cached["preparation"].as_array().is_none_or(|rows|!rows.is_empty())||cached["fields"].as_object().is_none_or(|rows|rows.len()!=1||!rows.contains_key("originalAnimationMotion")){
+                                    return Err("E_INTEGRITY: exact isolated Animation observation cache payload".into());
+                                }
+                                animation_cache_residency.push(resident);
+                                Ok(Some(cached["fields"]["originalAnimationMotion"].take()))
+                            }
+                        },b)}else{crate::owned_artwork_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)});
                     b.record_observed(0,reads.used(),true)?;
                     b.output_bytes=b.output_bytes.checked_add(projection.written()).filter(|v|*v<=b.limits.output_bytes)
                         .ok_or("E_RESOURCE_EXHAUSTED: actual acquired codec projection scratch")?;
                     drop(projection);
                     result?
                 }else{0};
-                let _derived=self.reserve_external(derived)?;
+                drop(animation_cache_residency);
+                let _derived=match self.reserve_external(derived){
+                    Ok(resident)=>resident,
+                    Err(_) if !animation_pending.is_empty()=>{animation_pending.clear();self.reserve_external(derived)?},
+                    Err(error)=>return Err(error),
+                };
+                if !animation_pending.is_empty(){
+                    preparation_cache.invalidate_footprint();
+                    for (key,(value,_resident)) in animation_pending{
+                        let mut fields=serde_json::Map::from_iter([("originalAnimationMotion".to_owned(),value)]);
+                        match preparation_cache.save(&key,Some(&key),&mut fields,&mut Vec::new(),self,b){
+                            Ok(())=>{},Err(e) if e.to_string().starts_with("E_RESOURCE_EXHAUSTED:")=>break,Err(e)=>return Err(e),
+                        }
+                    }
+                }
+                let prepared_index=preparation_cache.index();
                 let storage=Arc::new(acquisition_storage::Storage::open_with_retention(&work.root,work.storage,(!inherited_checkpoint.is_null()).then_some(inherited_checkpoint),history,b)?);
                 drop(history_memory);
                 let metadata=b.limits.memory_bytes/16;let _storage=self.reserve_external(metadata)?;storage.admit_metadata(metadata)?;

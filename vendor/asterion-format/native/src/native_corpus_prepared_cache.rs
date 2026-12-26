@@ -142,6 +142,10 @@ impl<'a> Cache<'a>{
         }
         Ok(Self{work,scope,slots,limit,capacity,clock,entries,parent,parent_entries,footprint:None})
     }
+    /// Numerical projection may have created or removed files after the
+    /// ordinary preparation loop. A subsequent compact observation save
+    /// must count actual current footprint, never the older preparation-only census.
+    pub(super) fn invalidate_footprint(&mut self){self.footprint=None;}
     pub(super) fn index(self)->Value{if self.entries.is_empty(){Value::Null}else{json!({"schema":CACHE_SCHEMA,"slots":self.entries})}}
     pub(super) fn key(&self,source:&Value,b:&mut Budget<'_>)->Result<String>{
         let extent=crate::native_program::value_bytes(source,b.limits.memory_bytes,0)?;

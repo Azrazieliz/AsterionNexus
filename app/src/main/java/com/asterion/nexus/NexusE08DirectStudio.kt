@@ -134,6 +134,9 @@ internal object NexusE08DirectEvidence {
         val learned=body.optJSONArray("learnedConceptProposals")?:JSONArray()
         for(i in 0 until learned.length()){
             val row=learned.getJSONObject(i)
+            val contrast=row.optJSONObject("identityContrastEvidence")
+            if(contrast!=null&&contrast.optBoolean("sourceDisjoint")&&contrast.opt("confidenceCalibrated")==false&&
+                contrast.opt("exclusionAuthority")==false&&contrast.optDouble("margin",0.0)<0.0)continue
             val at=if(row.getString("scope")=="image")"Illustration" else "Subject "+(row.optInt("subjectIndex")+1)
             add(at+" · learned suggestion: "+row.getString("term"))
         }

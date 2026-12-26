@@ -44,6 +44,15 @@ impl SliceCadence{
         }
         Ok(())
     }
+    /// Numerical work and wall duration of the committed optimizer call.
+    /// Original preparation/I/O outside this call is not attributed here;
+    /// costs guide opportunity ordering, not a held-out quality claim.
+    pub(super) fn cost(&mut self,step:u64,work:u64,elapsed:u64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let Some(row)=self.steps.last_mut().filter(|row|row["step"]==step)else{return Ok(())};
+        if b.max_work.saturating_sub(b.work)<1||b.max_bytes.saturating_sub(b.live_bytes)<128{return Ok(());}
+        b.charge(1,c)?;b.reserve(128)?;
+        row["numericalWorkUnits"]=json!(work);row["numericalElapsedNanoseconds"]=json!(elapsed);Ok(())
+    }
     pub(super) fn evidence_receipt(&self)->Value{
         json!({"schema":"asterion.native-teaching-step-observations/1","steps":self.steps,"independentQualityVerified":false})
     }
