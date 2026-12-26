@@ -1078,27 +1078,27 @@ object NexusCloudPublication {
         // A Library URI can ordinarily resolve an evicted original in the
         // cloud. Direct uploads authorize the local bytes only, including
         // every reopen for multipart replay and rejected-session recovery.
-        fun privateOriginal():InputStream{
-            check(!stop()&&privateSource&&edition?.current(true)==true&&
+        fun retainedOriginal():InputStream{
+            check(!stop()){"Publication cancelled"}
+            requireEdition()
+            if(privateSource)check(edition?.current(true)==true&&
                 uri==NexusLibraryProvider.uriFor(context,item.sha256))
-            check(registry.localPresent(item)){"Selected phone original is no longer available"}
+            check(registry.localPresent(item)){"Selected original is no longer available"}
             return registry.original(item).inputStream()
         }
-        val localPlan=if(privateSource&&local){
-            // The manifest already verifies the full length, SHA and EOF.
-            // Do not hash a multi-GB original a second time before transfer.
-            require(item.length in 1..128L*1024*1024*1024)
-            privateOriginal().buffered().use{
+        // Scan the retained local source exactly once before negotiating.
+        // SHA-256, MD5, per-part digests, length and EOF are established in
+        // that single pass. Multipart transfer still verifies every part
+        // against the manifest; an edited or replaced source cannot pass.
+        val localPlan=if(local){
+            require(item.length in 1..NduBoundUpload.MAX_SOURCE_BYTES)
+            retainedOriginal().buffered().use{
                 observe(TransferPhase.SOURCE,0L,item.length)
                 NduBoundUpload.scan(it,item.length,NduTeraboxClient.chunkSizeFor(item.length),stop,item.sha256){bytes->
                     observe(TransferPhase.SOURCE,bytes,item.length)
                 }
             }
         }else null
-        if(local&&!privateSource)check(NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){bytes->
-            if(stop())throw java.io.InterruptedIOException("Publication paused")
-            observe(TransferPhase.SOURCE,bytes,item.length)
-        }){"Original bytes no longer match their verified identity"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         cloud.requireScope(account.browserScope)
         fun folderCheck(){
@@ -1125,8 +1125,10 @@ object NexusCloudPublication {
         }
         // An evicted shared location may only reverify this exact final.
         // Never reopen the digest URI's same-byte Library aliases for upload.
-        val plan=if(privateSource)checkNotNull(localPlan){"Selected private original is unavailable"}
-            else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
+        val plan=localPlan?:if(privateSource)throw IllegalStateException("Selected private original is unavailable")
+            else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length){bytes,total->
+                observe(TransferPhase.SOURCE,bytes,total)
+            }
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
         val reviewedFinal:(()->Unit)?=if(phoneSource)::folderCheck else null
@@ -1157,7 +1159,7 @@ object NexusCloudPublication {
             // Do not claim a matching legacy object's move for this request.
             ?:(if(!privateSource&&destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)
             ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,
-                destinationFolderId,safeName,::folderCheck,if(privateSource) ::privateOriginal else null,sharedVideoKey)}
+                destinationFolderId,safeName,::folderCheck,if(localPlan!=null) ::retainedOriginal else null,sharedVideoKey)}
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
         // A provider MD5 receipt cannot admit a move of unproven bytes.
         verifyRemoteBytes(cloud,browserScope,staged,plan,stop,observe,TransferPhase.STAGE)
