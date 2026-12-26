@@ -120,13 +120,13 @@ class NexusRegionComparisonActivity:ComponentActivity(){
                 verticalArrangement=Arrangement.spacedBy(8.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text("Regional comparison",style=MaterialTheme.typography.headlineSmall)
-                Text("Choose 1–12 Characters and optionally one taxonomy. Use similar framing. A difference may reflect pose, medium or background. Identity remains unresolved.")
+                Text("Choose Characters and optionally one taxonomy. Use similar framing. A difference may reflect pose, medium or background. Identity remains unresolved.")
                 if(unavailable&&work==null)TextButton(onClick={reload++}){Text("Reopen Knowledge")}
                 for(r in available)Row{
                     Checkbox(r in selected,{on->result=null;selected=if(on)selected+r else selected-r},enabled=work==null)
                     Text(NexusVisualKnowledge.label(r))
                 }
-                if(work==null)Button(enabled=selected.count{it.getString("profile")=="K01"} in 1..12&&selected.count{it.getString("profile")=="K07"}<=1,
+                if(work==null)Button(enabled=selected.any{it.getString("profile")=="K01"}&&selected.count{it.getString("profile")=="K07"}<=1,
                     onClick={picker.launch(arrayOf("image/*"))}){Text("Compare an original")}
                 else TextButton(onClick={work?.cancel()}){Text("Stop")}
                 Text(status)
@@ -206,12 +206,13 @@ private fun InspectionPlan(row:JSONObject,inspect:(Int)->Unit){
     if(plan.optString("schema")!="asterion.character-inspection/1"||
         plan.getBoolean("identityAssigned")||plan.getBoolean("canonicalWrite"))return
     fun labels(a:JSONArray)=(0 until a.length()).joinToString{a.getString(it)}
-    Text("Smallest sets of checks for the available distinctions",style=MaterialTheme.typography.titleSmall)
+    Text("Checks for the available distinctions",style=MaterialTheme.typography.titleSmall)
     for((key,title) in listOf("opposing" to "Contrasts against this view",
         "supporting" to "Contrasts supporting this view","canonical" to "K07 distinctions to inspect")){
         val group=plan.optJSONObject(key)?:continue
         val checks=group.getJSONArray("checks")
-        Text(title+" · ${group.getInt("covered")} alternatives")
+        Text(title+" · ${group.getInt("covered")} alternatives · "+
+            (if(group.optBoolean("minimumProven",true))"minimum set" else "complete coverage plan"))
         for(i in 0 until checks.length()){
             val item=checks.getJSONObject(i)
             val others=labels(item.getJSONArray("alternatives"))

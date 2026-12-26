@@ -144,6 +144,11 @@ internal object NexusArtworkKnowledge {
         val theme=sources.singleOrNull{it.pin.getString("profile")=="K03"}
         var scene:JSONObject?=null
         if(theme!=null){
+            // Supply the authored semantic label to the learned literal
+            // conditioner as well as the actual native Theme construction.
+            // The title is the selected Knowledge, never a generated prompt.
+            theme.data.optJSONObject("theme")?.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
+                ?.let{context.put("themeStudy",it)} ?: theme.row.optString("title").takeIf{it.isNotBlank()}?.let{context.put("themeStudy",it)}
             if("theme.construct" in theme.exports){
                 val domain=theme.data.getJSONObject("theme")
                 val versions=domain.getJSONObject("versions")
@@ -170,6 +175,8 @@ internal object NexusArtworkKnowledge {
                     .put("constructionDigest",p.digest(nativeScene)).put("receipt",reply.optJSONObject("receipt"))
                     .put("verification",solution.getJSONObject("verification")))
                 context.put("themeVersion",version)
+                selectedVersion.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
+                    ?.let{context.put("themeVersionLabel",it)}
             }else{
                 // Older signed visual studies are still usable as the observed
                 // operators they own. Do not claim a construction they lack.
@@ -180,6 +187,8 @@ internal object NexusArtworkKnowledge {
         }
         val style=sources.singleOrNull{it.pin.getString("profile")=="K04"}
         if(style!=null){
+            style.data.optJSONObject("style")?.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
+                ?.let{context.put("styleStudy",it)} ?: style.row.optString("title").takeIf{it.isNotBlank()}?.let{context.put("styleStudy",it)}
             if("style.apply" in style.exports&&scene!=null){
                 val protectedIds=JSONArray()
                 for(i in 0 until characters.length()){

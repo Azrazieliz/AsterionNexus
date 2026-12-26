@@ -38,11 +38,22 @@ internal object NexusCreatorFullPair {
             .getValue("derivative").jsonPrimitive.content==profile
         val available=(if(heldOut)evaluation else train).filter(::matches)
         require(available.isNotEmpty())
-        val roster=if(heldOut)available else available.filterNot{source(it) in learned}.ifEmpty{available}
-        // Spend a new acquisition on an unconsumed independent source
-        // whenever available, rather than repeatedly selecting by job ID.
-        val index=p.digest(id).take(7).toInt(16)%roster.size
-        val row=roster[index].jsonObject
+        // Preserve the independently selected sealed arm exactly; structural
+        // exposure is acquired exclusively from construction lessons.
+        val row=if(heldOut){
+            available[p.digest(id).take(7).toInt(16)%available.size].jsonObject
+        }else{
+            fun lesson(element:JsonElement):NexusCreatorLessonDiversity.Lesson<JsonObject>{
+                val row=element.jsonObject
+                val tree=row.getValue("pair").jsonObject.getValue("tree").jsonObject
+                return NexusCreatorLessonDiversity.Lesson(row,source(element),NexusCreatorLessonDiversity.mechanics(tree))
+            }
+            val lessons=available.map(::lesson)
+            // Recognize previously exposed operative laws across compatible
+            // specialist domains, without sharing their authored content.
+            val background=train.filter{!matches(it)&&source(it) in learned}.map(::lesson)
+            NexusCreatorLessonDiversity.choose(lessons,learned,background){pin->p.digest("$id:$pin")}
+        }
         val raw=row.getValue("pair").toString();val source=source(row);val work=work(row)
         val receipt=p.digest("independent-native-construction-exercise/1:$source:$work")
         return wrap(raw,source,work,receipt)

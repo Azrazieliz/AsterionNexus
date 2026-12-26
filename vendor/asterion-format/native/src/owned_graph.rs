@@ -28,12 +28,19 @@ fn infer(operation:&str,args:&[&[usize]],attrs:&Value)->Result<Vec<usize>>{
         "conv"|"conv_transpose"=>&["stride","padding"],"reshape"|"expand"=>&["shape"],"transpose"=>&["permutation"],
         "concat"|"softmax"=>&["axis"],"slice"|"pad"=>&["shape","start"],"adaptive_avg_pool"=>&["length"],
         "time_embedding"=>&["width","scale"],"bilinear"=>&["height","width"],"threshold_mask"=>&["prefix"],
-        "add"|"sub"|"mul"|"div"|"not_equal"=>&["scalar"],"clamp"=>&["min","max"],
+        "add"=>&["scalar","optionalSpecialist"],"sub"|"mul"|"div"|"not_equal"=>&["scalar"],"clamp"=>&["min","max"],
         "silu"|"sigmoid"|"tanh"|"sin"|"cos"|"exp"|"log"|"sqrt"|"relu"|"softplus"=>&[],
         _=>return Err("E_CAPABILITY: proposed tensor operator has no owned native implementation".into()),
     };
     if attrs.as_object().is_none_or(|fields|fields.keys().any(|key|!allowed.contains(&key.as_str()))){
         return Err("E_MODEL: proposed operator attributes have no exact native semantics".into());
+    }
+    if let Some(value)=attrs.get("optionalSpecialist"){
+        let id=value.as_str().filter(|id|!id.is_empty()&&id.len()<=128&&id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-')))
+            .ok_or("E_TYPE: optional specialist identity")?;
+        if operation!="add"||args.len()!=2||args[0]!=args[1]||attrs.get("scalar").is_some()||id.is_empty(){
+            return Err("E_MODEL: optional specialist must be an exact equal-shape additive residual".into());
+        }
     }
     let result=tensor::primitive_shape_descriptors(operation,args,attrs)?;
     let x=args.first().copied().unwrap_or(&[]);

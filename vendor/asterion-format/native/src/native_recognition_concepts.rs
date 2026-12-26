@@ -144,9 +144,56 @@ fn adapt(x:&mut [f64],model:&Value)->Result<bool>{
     Ok(true)
 }
 
+// A single signed concept may have several distinct appearances: an elf's
+// ears at different viewpoints, or the same species represented in very
+// different art styles. Opposite directions in feature space must not
+// cancel one another into an unusable global average. Keep independent
+// angular modes; close observations update the same sufficient statistic,
+// while genuinely different directions expand capacity on demand.
+#[derive(Default)]
+struct Mode {
+    sum: Vec<f64>,
+    direction: Vec<f64>,
+    originals: u64,
+}
+impl Mode {
+    fn new(observation:&[f64], b:&mut Budget)->Result<Self>{
+        b.reserve((observation.len()as u64).checked_mul(16).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: concept mode")?)?;
+        Ok(Self{sum:observation.to_vec(),direction:observation.to_vec(),originals:1})
+    }
+    fn update(&mut self, observation:&[f64], b:&mut Budget,c:&AtomicBool)->Result<()> {
+        b.charge(observation.len()as u64,c)?;
+        for (sum,&v) in self.sum.iter_mut().zip(observation){*sum+=v;}
+        self.originals=self.originals.checked_add(1).ok_or("E_LIMIT: learned concept originals")?;
+        self.direction.copy_from_slice(&self.sum);
+        if !normalize(&mut self.direction){return Err("E_NUMERIC: coherent concept mode".into());}
+        Ok(())
+    }
+}
+fn retain_mode(modes:&mut Vec<Mode>,observation:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    // This is a geometric compression rule, not a recognition threshold.
+    // No maximum number of modes is imposed. Merge only angularly coherent
+    // inputs (within 45 degrees), and preserve the distinct modes otherwise.
+    let mut best=None;
+    for (i,mode) in modes.iter().enumerate(){
+        b.charge(observation.len()as u64,c)?;
+        let cosine=mode.direction.iter().zip(observation).map(|(x,y)|x*y).sum::<f64>();
+        if best.is_none_or(|(_,score)|cosine>score){best=Some((i,cosine));}
+    }
+    if let Some((i,_))=best.filter(|(_,score)|*score>=std::f64::consts::FRAC_1_SQRT_2){
+        modes[i].update(observation,b,c)
+    }else{
+        modes.push(Mode::new(observation,b)?);Ok(())
+    }
+}
+fn mode_rows(modes:Vec<Mode>)->Vec<Value>{
+    modes.into_iter().map(|m|json!({"direction":m.direction,"distinctOriginals":m.originals})).collect()
+}
+
 #[derive(Default)]
 struct Class {
     positive:Vec<f64>, negative:Vec<f64>, pos:BTreeSet<String>, neg:BTreeSet<String>,
+    positive_modes:Vec<Mode>, negative_modes:Vec<Mode>,
 }
 pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&payload["edition"])?;
@@ -190,7 +237,9 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         b.charge(embedding.len()as u64,c)?;
         if !normalize(&mut embedding){continue;}
         let class=bank.entry((sc,term)).or_default();
-        let(sum,sources)=if positive{(&mut class.positive,&mut class.pos)}else{(&mut class.negative,&mut class.neg)};
+        let(sum,sources,modes)=if positive{(&mut class.positive,&mut class.pos,&mut class.positive_modes)}
+            else{(&mut class.negative,&mut class.neg,&mut class.negative_modes)};
+        retain_mode(modes,&embedding,b,c)?;
         if sum.is_empty(){b.reserve((embedding.len() as u64).checked_mul(8).ok_or("E_LIMIT: concept weights")?)?;sum.resize(embedding.len(),0.0);}
         for(s,x)in sum.iter_mut().zip(embedding){*s+=x;}
         b.reserve((source.len()+256) as u64)?;sources.insert(source);
@@ -202,15 +251,42 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let positive=if normalize(&mut class.positive){json!(class.positive)}else{Value::Null};
         let negative=if normalize(&mut class.negative){json!(class.negative)}else{Value::Null};
         models.push(json!({"scope":sc,"term":term,"positive":positive,"negative":negative,
-            "positiveSources":class.pos,"negativeSources":class.neg}));
+            "positiveSources":class.pos,"negativeSources":class.neg,
+            "positiveModes":mode_rows(class.positive_modes),"negativeModes":mode_rows(class.negative_modes)}));
     }
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
-        "concepts":models,"population":population,"calibrated":false,"canonicalWrite":false}))
+        "concepts":models,"population":population,"representation":"adaptive-angular-modes/1",
+        "calibrated":false,"canonicalWrite":false}))
 }
 fn similarity(a:&[f64],v:&Value,population:&Value)->Result<Option<f64>>{
     if v.is_null(){return Ok(None);}
     let mut v=vector(v)?;if a.len()!=v.len()||!adapt(&mut v,population)?{return Err("E_SHAPE: concept prototype extent".into());}
     Ok(Some(a.iter().zip(v).map(|(x,y)|x*y).sum::<f64>().clamp(-1.0,1.0)))
+}
+// Compare nearest coherent positive and negative modes, not the global
+// mean of mutually dissimilar examples. Legacy models without modes retain
+// exactly their previous interpretation. Scores are still uncalibrated
+// proposals, not evidence for automatic exclusion or canonical decisions.
+fn mode_similarity(x:&[f64],row:&Value,sign:&str,population:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    let key=if sign=="positive"{"positiveModes"}else{"negativeModes"};
+    if let Some(modes)=row.get(key){
+        let modes=modes.as_array().ok_or("E_TYPE: learned concept modes")?;
+        let source_key=if sign=="positive"{"positiveSources"}else{"negativeSources"};
+        let expected=row[source_key].as_array().ok_or("E_TYPE: reviewed concept sources")?.len()as u64;
+        let mut count=0u64;let mut best=None;
+        for mode in modes{
+            b.charge(x.len()as u64,c)?;
+            let originals=mode["distinctOriginals"].as_u64().filter(|v|*v>0).ok_or("E_EVIDENCE: independent originals in concept mode")?;
+            count=count.checked_add(originals).ok_or("E_LIMIT: reviewed concept originals")?;
+            let score=similarity(x,&mode["direction"],population)?.ok_or("E_EVIDENCE: missing concept mode direction")?;
+            if best.is_none_or(|v|score>v){best=Some(score);}
+        }
+        // Every independent source belongs to one mode, including classes
+        // whose global mean cancels to zero.
+        if count!=expected{return Err("E_INTEGRITY: concept mode coverage differs from retained originals".into());}
+        return Ok(best);
+    }
+    similarity(x,&row[sign],population)
 }
 pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&q["edition"])?;let sc=scope(&q["scope"])?;let source=sha(&q["source"])?;
@@ -228,8 +304,8 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let sources=|k:&str|row[k].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)));
         // A familiar exact original does not constitute generalization.
         if sources("positiveSources")||sources("negativeSources"){continue;}
-        let p=similarity(&x,&row["positive"],&model["population"][sc])?;
-        let n=similarity(&x,&row["negative"],&model["population"][sc])?;
+        let p=mode_similarity(&x,row,"positive",&model["population"][sc],b,c)?;
+        let n=mode_similarity(&x,row,"negative",&model["population"][sc],b,c)?;
         if let (Some(p),Some(n))=(p,n){
             if p>n{proposals.push(json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
                 "margin":p-n,"status":"learned-concept-proposal","calibrated":false}));}
@@ -307,6 +383,29 @@ mod tests{
         assert_eq!(found.as_array().unwrap().len(),1);assert_eq!(found[0]["term"],"CH888888");
         assert_eq!(found[0]["status"],"learned-positive-retrieval");assert_eq!(found[0]["calibrated"],false);
         assert!(found[0]["margin"].is_null()&&found[0]["negativeSimilarity"].is_null());
+    }
+    #[test]fn independent_visual_modes_do_not_cancel_and_competing_negative_modes_remain(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let edition="1".repeat(64);
+        let model=fit(&json!({"edition":edition,"examples":[
+            {"term":"SA9999","scope":"subject","source":"2".repeat(64),"positive":true,"embedding":[1.,0.,0.]},
+            {"term":"SA9999","scope":"subject","source":"3".repeat(64),"positive":true,"embedding":[-1.,0.,0.]},
+            {"term":"SA9999","scope":"subject","source":"4".repeat(64),"positive":false,"embedding":[0.,1.,0.]},
+            {"term":"SA9999","scope":"subject","source":"5".repeat(64),"positive":false,"embedding":[0.,-1.,0.]},
+            {"term":"SA9999","scope":"subject","source":"6".repeat(64),"positive":true,"embedding":[1.,0.,0.]},
+            {"term":"SA9999","scope":"subject","source":"7".repeat(64),"positive":true,"embedding":[-1.,0.,0.]}
+        ]}),&mut b,&c).unwrap();
+        let row=&model["concepts"][0];
+        assert!(row["positive"].is_null()&&row["negative"].is_null());
+        assert_eq!(row["positiveModes"].as_array().unwrap().len(),2);
+        assert!(row["positiveModes"].as_array().unwrap().iter().all(|m|m["distinctOriginals"]==2));
+        let mut q=json!({"model":model,"edition":edition,"scope":"subject","source":"8".repeat(64),"embedding":[-0.9,0.1,0.]});
+        assert_eq!(predict(&q,&mut b,&c).unwrap()[0]["term"],"SA9999");
+        q["embedding"]=json!([0.9,0.1,0.]);assert_eq!(predict(&q,&mut b,&c).unwrap()[0]["term"],"SA9999");
+        q["embedding"]=json!([0.1,-0.9,0.]);assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
+        q["source"]=json!("2".repeat(64));q["embedding"]=json!([1.,0.,0.]);assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
+        q["source"]=json!("8".repeat(64));q["model"]["concepts"][0]["positiveModes"][0]["distinctOriginals"]=json!(9);
+        assert!(predict(&q,&mut b,&c).is_err());
     }
     #[test]fn embedding_projection_has_no_cross_subject_feature(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,10000);

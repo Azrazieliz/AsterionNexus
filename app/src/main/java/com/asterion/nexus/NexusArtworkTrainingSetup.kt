@@ -271,7 +271,11 @@ internal object NexusArtworkTrainingSetup {
             Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
         }
         val steps=Math.multiplyExact(trainingCount,stages.size.toLong())
-        val weights=JSONObject().also{j->stages.forEach{j.put(it,1)}}
+        // Learn the codec before asking the flow to predict its coordinates.
+        // A per-image round robin continuously changed the coordinate system
+        // beneath the vector field. One contiguous visit of each role uses
+        // exactly the same total steps, but detaches flow from a stable codec.
+        val weights=JSONObject().also{j->stages.forEach{j.put(it,trainingCount)}}
         val corpora=JSONObject().also{j->stages.forEach{j.put(it,"artwork")}}
         val opt=s.optimizer;require(opt.getString("kind")=="adamw")
         val rate=opt.getDouble("learningRate");val decay=opt.getDouble("weightDecay");val clip=opt.getDouble("gradientClip")
@@ -284,15 +288,23 @@ internal object NexusArtworkTrainingSetup {
         // incremental jobs for exact reuse; later corpus epochs deliberately
         // choose other views. Numerical initialization retains the job seed.
         val visitSeed=p.digest(JSONObject().put("schema","nexus.original-study-view/1").put("profile",profile).put("sourceRevision",revision)).take(15).toLong(16)
+        // The entire scene must teach the generative flow. The same verified
+        // original's native-resolution detail teaches its codec, contours and
+        // localization. Native editing also sees the full composition rather
+        // than a cropped, mislabeled scene. No additional corpus traversal.
+        val roleScales=JSONObject().also{j->stages.forEach{role->
+            j.put(role,if(role in setOf("image-flow","realistic-image-flow","native-conditioning")) "overview" else "detail")
+        }}
         val original=JSONObject().put("operation",s.preparation).put("source","original")
-            .put("selection",JSONObject().put("window",0).put("artworkScale","mixed").put("artworkVisitSeed",visitSeed).put("artworkVisitSchedule","per-corpus-epoch").put("textureScale",2))
+            .put("selection",JSONObject().put("window",0).put("artworkScale","mixed").put("artworkVisitSeed",visitSeed)
+                .put("artworkVisitSchedule","role-scale-rotation/1").put("artworkRoleScales",roleScales).put("textureScale",2))
             .put("fields",JSONObject().put("media","/media").put("media_extent_valid","/valid").put("texture_source","/textureSource").put("texture_residual","/textureResidual").put("texture_valid","/textureValid"))
         val meta=JSONObject().put("operation",s.metadata).put("source","metadata").put("selection",JSONObject()).put("fields",JSONObject().put("artwork_metadata","/native"))
         val declaration=JSONObject().put("kind","nexus-snapshot").put("rightsReceipt",receipt).put("purposes",JSONArray().put("train_owned_candidate"))
             .put("notBefore",approvedAt/1000).put("expires",Long.MAX_VALUE).put("preparations",JSONArray().put(original).put(meta))
         fun range(v:Double)=JSONArray().put(v).put(v)
         val graph=JSONObject().put("architectureLimits",p.copy(s.limits)).put("devices",JSONArray().put("native")).put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
-            .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",stages.size)
+            .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",steps)
             .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip))
         val configuration=JSONObject().put("executionAuthorized",true).put("acquisitionAuthorized",true).put("constructionGrant",true)
             .put("corpora",JSONObject().put("artwork",declaration)).put("protectedGroups",JSONArray()).put("graphAcquisition",graph)

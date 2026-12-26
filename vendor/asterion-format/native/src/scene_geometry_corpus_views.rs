@@ -11,17 +11,33 @@ fn dimensions(v:&Value)->Result<(u32,u32,usize)>{
     Ok((w,h,n))
 }
 fn tensor(shape:&[usize],values:Vec<f32>)->Value{json!({"shape":shape,"dtype":"f32","values":values})}
-fn camera(center:V3,radius:f32,view:usize,views:usize,w:u32,h:u32,phase:u64)->Result<Value>{
-    // Derived from exact mesh extent, not a purported authored camera.
-    // Evenly distributed azimuths and staggered elevations, with adjacent
-    // visits rotating the orbit; no fixed image resolution or fixed model.
-    let az=(std::f64::consts::TAU*((view as f64/ views as f64)+(phase%4096) as f64/4096.)) as f32;
-    let pitch=if views==1{0.25}else if view%2==0{0.28}else{-0.28};
-    let p=add(center,mul([az.sin()*f32::cos(pitch),f32::sin(pitch),az.cos()*f32::cos(pitch)],
-        radius*3.1*(h as f32/w.min(h) as f32)));
+fn direction(axis:V3,view:usize,views:usize,phase:u64)->Result<V3>{
+    let length=axis[0].hypot(axis[1]).hypot(axis[2]);
+    if !length.is_finite()||length<=0.{return Err("E_NUMERIC: original surface direction unresolved".into());}
+    let axis=mul(axis,1./length);
+    // Construct an orthogonal local frame even for floors, ceilings and
+    // nearly vertical surfaces. Always provide one front-facing observation
+    // of the largest actual selected triangle; distribute other views over
+    // the sphere, rather than repeatedly looking near the world equator.
+    let helper=if axis[1].abs()<0.8{[0.,1.,0.]}else{[1.,0.,0.]};
+    let tangent=cross(helper,axis);
+    let tangent=mul(tangent,1./tangent[0].hypot(tangent[1]).hypot(tangent[2]));
+    let bitangent=cross(axis,tangent);
+    // A wrapping fixed-point golden-angle phase advances meaningfully from
+    // one visit to the next without losing increment precision at high u64.
+    let rotation=(phase.wrapping_mul(0x61c8864680b583eb)>>11)as f64/(1u64<<53)as f64;
+    let az=(std::f64::consts::TAU*(rotation+view as f64*0.3819660112501051))as f32;
+    let axial=if view==0{0.94}else{(1.-2.*(view as f32-0.5)/(views-1)as f32).clamp(-0.88,0.88)};
+    let radial=(1.-axial*axial).sqrt();
+    Ok(add(mul(axis,axial),mul(add(mul(tangent,az.cos()),mul(bitangent,az.sin())),radial)))
+}
+fn camera(center:V3,radius:f32,axis:V3,view:usize,views:usize,w:u32,h:u32,phase:u64)->Result<Value>{
+    let facing=direction(axis,view,views,phase)?;
+    let p=add(center,mul(facing,radius*3.1*(h as f32/w.min(h) as f32)));
     let dist=sub(center,p);let d=dist[0].hypot(dist[1]).hypot(dist[2]);
     if !d.is_finite()||d<=radius||p.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: original mesh camera extent".into());}
-    Ok(json!({"camera":{"position":p,"target":center,"up":[0.,1.,0.],"projection":"perspective","verticalFovDegrees":45.,
+    let up=if facing[1].abs()>0.95{[1.,0.,0.]}else{[0.,1.,0.]};
+    Ok(json!({"camera":{"position":p,"target":center,"up":up,"projection":"perspective","verticalFovDegrees":45.,
         "near":(radius*1e-4).max(f32::MIN_POSITIVE),"far":d+radius*2.},
         "mode":"surface","background":[0,0,0,0],"loopAnimation":false}))
 }
@@ -76,12 +92,17 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
         let triangles=&inst.geometry.triangles;
         if first>=past||past>triangles.len(){return Err("E_INTEGRITY: exact original face span is not the renderer's triangle span".into());}
         let mut lo=[f32::INFINITY;3];let mut hi=[f32::NEG_INFINITY;3];
+        let mut axis=[0.,0.,0.];let mut area=0f32;
         for triangle in &triangles[first..past]{
-            b.charge(12,c)?;
-            for vertex in triangle{let v=position(inst.world,inst.geometry.positions[*vertex as usize]);for k in 0..3{lo[k]=lo[k].min(v[k]);hi[k]=hi[k].max(v[k]);}}
+            b.charge(48,c)?;
+            let corners=triangle.map(|vertex|position(inst.world,inst.geometry.positions[vertex as usize]));
+            for v in corners{for k in 0..3{lo[k]=lo[k].min(v[k]);hi[k]=hi[k].max(v[k]);}}
+            let normal=cross(sub(corners[1],corners[0]),sub(corners[2],corners[0]));
+            let size=normal[0].hypot(normal[1]).hypot(normal[2]);
+            if size>area&&size.is_finite(){axis=normal;area=size;}
         }
         let ext=sub(hi,lo);let center=add(lo,mul(ext,0.5));let radius=ext[0].hypot(ext[1]).hypot(ext[2])*0.5;
-        if !radius.is_finite()||radius<=0.{return Err("E_NUMERIC: actual selected geometry study extent".into());}
+        if !radius.is_finite()||radius<=0.||area<=0.{return Err("E_NUMERIC: actual selected geometry study extent".into());}
         let mut refs=vec![0f32;ref_size];let mut ref_valid=vec![0f32;rn];
         let mut depths=vec![0f32;depth_size];let mut depth_valid=vec![0f32;dn];
         let mut observations=Vec::new();
@@ -94,7 +115,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             let pixels=w as usize*h as usize;
             for k in 0..views{
                 b.charge(1,c)?;
-                let settings=camera(center,radius,k,views,w,h,requested)?;
+                let settings=camera(center,radius,axis,k,views,w,h,requested)?;
                 let view=NativeView::from_value(&settings)?;
                 let mut render_budget=budget.clone();
                 render_budget.decoded_bytes=render_budget.decoded_bytes.min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?);
@@ -181,7 +202,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                 }
                 observations.push(json!({"role":mode,"window":requested,"view":k,"camera":settings["camera"],"visibleOriginalFacePixels":visible,
                     "width":w,"height":h,"normalizationDepth":max_depth,"actualOriginalGlb":asset.source,
-                    "derivedFromOriginal":true,"physicalMeasurement":false,"heldout":false,"freeSpaceNotClaimed":true}));
+                    "derivedFromOriginal":true,"cameraSchedule":"surface-front-and-golden-sphere/1","physicalMeasurement":false,"heldout":false,"freeSpaceNotClaimed":true}));
                 drop(frame);b.live_bytes=baseline;
             }
         }
@@ -200,17 +221,26 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             // of all corresponding geometry or independent calibration.
             let possible:usize=correspondences.iter().map(Vec::len).sum();
             let rounds=correspondences.iter().map(Vec::len).max().unwrap_or(0);
-            let mut accepted=0usize;let mut wire=serde_json::to_string(&target)?;
+            let mut accepted=0usize;
+            let mut wire_bytes=serde_json::to_string(&target)?.len();
+            let mut roster_counts=vec![0usize;rn];
             'outer: for round in 0..rounds{for view in 0..rn{
                 let anchors=&correspondences[view];if round>=anchors.len(){continue;}
                 let at=(round+(requested%anchors.len()as u64)as usize)%anchors.len();
+                // JSON insertion into an array changes only the anchor's
+                // exact lexical bytes and, after its first element, a comma.
+                // Keep the original accepted roster/ordering, but do not
+                // repeatedly serialize the entire growing sequence.
+                b.charge(128,c)?;
+                let item_bytes=serde_json::to_string(&anchors[at])?.len();
+                let next=wire_bytes.checked_add(item_bytes).and_then(|n|n.checked_add(usize::from(roster_counts[view]>0)))
+                    .ok_or("E_LIMIT: actual correspondence sequence bytes")?;
+                if next.checked_add(1).is_none_or(|n|n>tokens){break 'outer;}
                 target["views"][view]["anchors"].as_array_mut().ok_or("E_INTERNAL: geometry anchors")?.push(anchors[at].clone());
-                let next=serde_json::to_string(&target)?;
-                if next.len()+1>tokens{
-                    target["views"][view]["anchors"].as_array_mut().unwrap().pop();break 'outer;
-                }
-                wire=next;accepted+=1;
+                wire_bytes=next;roster_counts[view]+=1;accepted+=1;
             }}
+            let wire=serde_json::to_string(&target)?;
+            if wire.len()!=wire_bytes{return Err("E_INTEGRITY: actual correspondence lexical extent differs".into());}
             if accepted==0{return Err("E_EVIDENCE: original renderer exposed no complete supported reference correspondence target".into());}
             let mut input=vec![0i64;tokens];let mut truth=vec![-100i64;tokens];input[0]=1;
             for (i,byte) in wire.as_bytes().iter().enumerate(){truth[i]=8+*byte as i64;input[i+1]=8+*byte as i64;}
@@ -264,6 +294,21 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn geometry_views_cover_floor_and_ceiling_with_nonrepeating_visit_directions()->Result<()>{
+        for axis in [[0.,1.,0.],[0.,-1.,0.],[1.,0.,0.],[0.,0.,1.]]{
+            let first=direction(axis,0,4,0)?;
+            assert!(dot(first,axis)>0.9);
+            assert!(dot(direction(axis,3,4,0)?,axis)< -0.6);
+            let rotated=direction(axis,0,4,1)?;
+            assert!(dot(first,rotated)<0.95);
+            for k in 0..4{let v=direction(axis,k,4,u64::MAX)?;
+                assert!((dot(v,v)-1.).abs()<1e-5);
+                assert!(v.iter().all(|n|n.is_finite()));
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn actual_glb_derived_views_reopen_source_faces_and_never_claim_independent_evidence()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<30);

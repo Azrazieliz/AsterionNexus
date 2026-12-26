@@ -35,6 +35,65 @@ fn spans(node:&Value,extent:usize)->Result<Vec<(usize,usize)>>{
     let result=rows.iter().map(|r|interval(r,extent)).collect::<Result<Vec<_>>>()?;
     if result.windows(2).any(|p|p[0].1>p[1].0){return Err("E_SCOPE: disjoint ordered syntactic yields".into());}Ok(result)
 }
+// Two observations with the same literal/role structure may exhibit
+// different feature agreement patterns. An equality accidental in one work
+// must not restrict productive use when another independent work exhibits
+// unequal values. Intersect the feature equivalence partitions rather than
+// memorizing each observed assignment pattern as a separate grammar rule.
+// This does not discover unobserved syntax or certify grammatical meaning.
+fn feature_maps(shape:&Value)->Result<Vec<&Map<String,Value>>>{
+    let mut maps=vec![object(&shape["requires"])?];
+    for child in array(&shape["children"])?{maps.push(object(&child["features"])?);}
+    maps.push(object(&shape["lexicalFeatures"])?);maps.push(object(&shape["exports"])?);Ok(maps)
+}
+fn normalize_variables(shape:&mut Value,mut variable:impl FnMut(&Value)->Result<Value>)->Result<()>{
+    let mut visit=|fields:&mut Value|->Result<()>{
+        for value in fields.as_object_mut().ok_or("E_TYPE: induced feature signature")?.values_mut(){*value=variable(value)?;}Ok(())};
+    visit(&mut shape["requires"])?;
+    for child in shape["children"].as_array_mut().ok_or("E_TYPE: induced child signatures")?{visit(&mut child["features"])?;}
+    visit(&mut shape["lexicalFeatures"])?;visit(&mut shape["exports"])?;Ok(())
+}
+fn structural_rule(rule:&Value)->Result<Value>{
+    let mut shape=rule.clone();normalize_variables(&mut shape,|_|Ok(json!("$")))?;Ok(shape)
+}
+fn intersect_rule(left:&Value,right:&Value,budget:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if structural_rule(left)?!=structural_rule(right)?{return Err("E_SCOPE: unrelated linguistic structures".into());}
+    let maps=feature_maps(right)?;
+    let mut values=maps.iter().flat_map(|m|m.values());
+    let mut pairs=BTreeMap::<(String,String),String>::new();
+    let mut merged=left.clone();
+    normalize_variables(&mut merged,|value|{
+        budget.charge(1,c)?;
+        let peer=values.next().ok_or("E_INVARIANT: feature correspondence")?;
+        let pair=(name(value)?.to_owned(),name(peer)?.to_owned());let next=format!("$f{}",pairs.len());
+        Ok(json!(pairs.entry(pair).or_insert(next)))
+    })?;
+    if values.next().is_some(){return Err("E_INVARIANT: complete feature correspondence".into());}Ok(merged)
+}
+type LearnedRule=(Value,u64,BTreeSet<String>);
+fn generalize_rules(rules:BTreeMap<String,LearnedRule>,budget:&mut Budget,c:&AtomicBool)->Result<BTreeMap<String,LearnedRule>>{
+    let mut by_shape=BTreeMap::<String,Vec<(String,LearnedRule)>>::new();
+    for (id,rule) in rules{
+        budget.charge(1,c)?;
+        let shape=structural_rule(&rule.0)?;
+        let key=crate::operative::digest("induced-synchronous-structure",&shape)?;
+        by_shape.entry(key).or_default().push((id,rule));
+    }
+    let mut result=BTreeMap::new();
+    for variants in by_shape.into_values(){
+        let supporting_works=variants.iter().flat_map(|(_,(_,_,works))|works.iter().cloned()).collect::<BTreeSet<_>>();
+        // A single work may contain exceptions or annotation errors. Require
+        // independence across actual work identities before relaxing equality.
+        if variants.len()<2||supporting_works.len()<2{
+            result.extend(variants);continue;
+        }
+        let mut shape=variants[0].1.0.clone();
+        for (_,variant) in variants.iter().skip(1){shape=intersect_rule(&shape,&variant.0,budget,c)?;}
+        let id=crate::operative::digest("induced-synchronous-rule",&shape)?;
+        result.insert(id,(shape,u64::try_from(supporting_works.len())?,supporting_works));
+    }Ok(result)
+}
+
 /// Replace the actual aligned children and lexical anchor with typed slots.
 /// All remaining characters stay exact literal syntax (including whitespace).
 fn yield_rule(nodes:&[Value],index:usize,characters:&[char],budget:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -119,6 +178,12 @@ pub fn acquire(rows:&Value,policy:&Value,budget:&mut Budget,c:&AtomicBool)->Resu
         let root=nodes.last().ok_or("E_TYPE: aligned tree")?;
         if row["tree"]["root"]!=root["id"]||parents.len()+1!=nodes.len()||spans(root,characters.len())?!=vec![(0,characters.len())]{return Err("E_SCOPE: complete connected original linguistic tree".into());}
     }
+    let rules=generalize_rules(rules,budget,c)?;
+    // Rule probability mass is recomputed after merging differently observed
+    // agreement patterns, counting each independent work once per rule.
+    rule_total.clear();
+    for (rule,count,_) in rules.values(){let total=rule_total.entry(name(&rule["category"])?.to_owned()).or_default();
+        *total=total.checked_add(*count).ok_or("E_LIMIT: generalized linguistic category count")?;}
     let mut acquired=Vec::new();
     for(id,(mut rule,count,works))in rules{let total=*rule_total.get(name(&rule["category"])?).ok_or("E_INVARIANT: acquired linguistic category mass")?;
         let cost=(-(count as f64/total as f64).ln()*scale as f64).round();
@@ -233,4 +298,44 @@ mod future_acceptance {
         let nodes=array(&row["tree"]["nodes"]).unwrap();let chars=text(&row["text"]).unwrap().chars().collect::<Vec<_>>();
         assert!(yield_rule(nodes,2,&chars,&mut Budget::new(4<<20,10000),&AtomicBool::new(false)).is_err());
     }
+    #[test]fn independent_feature_partitions_generalize_without_dropping_stable_agreement(){
+        let shape=|subject:&str,predicate:&str|json!({"category":"clause","requires":{"number":"$f0"},
+            "children":[{"role":"subject","category":"noun","features":{"number":subject}},
+                        {"role":"predicate","category":"verb","features":{"number":predicate}}],
+            "lexicalFeatures":{},"exports":{"number":"$f0"},"segments":[[{"child":"subject","segment":0},{"text":" "},{"child":"predicate","segment":0}]]});
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let equal=shape("$f0","$f0");let distinct=shape("$f0","$f1");
+        let mut rules=BTreeMap::new();rules.insert("same".into(),(equal,1,BTreeSet::from(["work-one".into()])));
+        rules.insert("different".into(),(distinct,1,BTreeSet::from(["work-two".into()])));
+        let fitted=generalize_rules(rules,&mut b,&cancel).unwrap();assert_eq!(fitted.len(),1);
+        let (rule,count,works)=fitted.values().next().unwrap();assert_eq!(*count,2);assert_eq!(works.len(),2);
+        assert_eq!(rule["requires"]["number"],rule["children"][0]["features"]["number"]);
+        assert_ne!(rule["requires"]["number"],rule["children"][1]["features"]["number"]);
+        assert_eq!(rule["requires"]["number"],rule["exports"]["number"]);
+    }
+
+    #[test]fn acquires_a_new_combination_of_independently_varying_features(){
+        let with_numbers=|mut row:Value,subject:&str,predicate:&str|{
+            for (index,number) in [(0,subject),(1,predicate)]{
+                row["tree"]["nodes"][index]["features"]["number"]=json!(number);
+                row["tree"]["nodes"][index]["lexicalFeatures"]["number"]=json!(number);
+            }
+            // Two independent list members, not subject/verb agreement.
+            row["tree"]["nodes"][1]["category"]=json!("noun");
+            row["tree"]["nodes"][2]["category"]=json!("pair");
+            row["tree"]["nodes"][2]["children"][0]["role"]=json!("left");
+            row["tree"]["nodes"][2]["children"][1]["role"]=json!("right");
+            row
+        };
+        let rows=json!([
+            with_numbers(example("fit-a","cat","dogs","fit"),"singular","plural"),
+            with_numbers(example("fit-b","birds","lamp","fit"),"plural","singular"),
+            with_numbers(example("selection","birds","dogs","selection"),"plural","plural")]);
+        let policy=json!({"maximumObservations":10,"minimumFitWorks":2,"minimumSelectionWorks":1,"maximumRules":50,"maximumLexemes":50,"costScale":1000,
+            "minimumSelectionExactFraction":1.,"grammarLimits":{"maximumNodes":20,"maximumStatesPerNode":100,"maximumCombinations":10000,"maximumSegments":8,"maximumTextBytes":4096}});
+        let result=acquire(&rows,&policy,&mut Budget::new(64<<20,10_000_000),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["state"],"fitted");assert_eq!(result["selection"][0]["result"]["text"],"birds dogs");
+        assert_eq!(result["heldoutParametersUpdated"],false);
+    }
+
 }

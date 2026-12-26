@@ -270,7 +270,7 @@ fn distinctions(rows:&[Value],index:usize,b:&mut Budget<'_>)->Result<Value>{
     if a["association"]!="exact"{return Ok(Value::Null)}
     let Some(known)=a["supportedFamilies"].as_object()else{return Ok(Value::Null)};
     if known.len()>512{return Err("E_LIMIT: selected canonical families".into())}
-    let mut alternatives=Vec::new();
+    let mut alternatives=Vec::new();let mut free=b.limits.memory_bytes;
     for (j,row) in rows.iter().enumerate(){
         if j==index{continue}
         let z=&row["taxonomy"];
@@ -302,18 +302,25 @@ fn distinctions(rows:&[Value],index:usize,b:&mut Budget<'_>)->Result<Value>{
                 _=>shared.push(family),
             }
         }
-        alternatives.push(json!({"other":row["model"]["identity"],"check":distinct,"overlap":shared,
-            "incomparable":unresolved,"excluded":false}));
+        let alternative=json!({"other":row["model"]["identity"],"check":distinct,"overlap":shared,
+            "incomparable":unresolved,"excluded":false});
+        let extent=crate::native_program::value_bytes(&alternative,free,0)?;
+        free=free.checked_sub(extent+64).ok_or("E_RESOURCE_EXHAUSTED: retained canonical distinctions")?;
+        alternatives.push(alternative);
     }
     Ok(Value::Array(alternatives))
 }
 
 pub(crate) fn compare(t:&Value,roster:&Value,b:&mut Budget<'_>)->Result<Value>{
     if roster.is_null(){return Ok(Value::Null)}
-    let rows=roster.as_array().filter(|r|r.len()<=12).ok_or("E_LIMIT: Character comparison roster")?;
+    let rows=roster.as_array().ok_or("E_TYPE: Character comparison roster")?;
     if rows.is_empty(){return Ok(Value::Null)}
-    let extent=crate::native_program::value_bytes(roster,4<<20,0)?;
-    let needed=extent*(rows.len() as u64+3)+512*1024;
+    let extent=crate::native_program::value_bytes(roster,b.limits.memory_bytes,0)?;
+    // Only the signed inputs and one model/working graph are resident
+    // here. Account actual retained pairwise output separately instead of
+    // multiplying every complete Character model by the roster length.
+    let needed=extent.checked_mul(3)
+        .and_then(|v|v.checked_add(512*1024)).ok_or("E_LIMIT: Character comparison workset")?;
     let free=b.limits.memory_bytes.checked_sub(needed).ok_or("E_RESOURCE_EXHAUSTED: comparison roster")?;
     b.charge(extent,0)?;
     b.with_memory_cap(free,|b|compare_roster(t,rows,b))
@@ -321,7 +328,7 @@ pub(crate) fn compare(t:&Value,roster:&Value,b:&mut Budget<'_>)->Result<Value>{
 #[path="knowledge_region_geometry.rs"]mod region_geometry;
 fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
     let (graph,_,_)=grid(t,b)?;
-    let mut ids=BTreeSet::new();let mut comparisons=Vec::new();
+    let mut ids=BTreeSet::new();let mut comparisons=Vec::new();let mut free=b.limits.memory_bytes;
     for (index,row) in rows.iter().enumerate(){
         let a=parse(row)?;
         if !ids.insert(a.identity.clone()){return Err("E_CONFLICT: repeated Character identity".into())}
@@ -341,7 +348,7 @@ fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
             }
         }
         let geometry=region_geometry::observe(&a,&graph,&mapping,b)?;
-        let next=distinctions(rows,index,b)?;
+        let next=b.with_memory_cap(free,|b|distinctions(rows,index,b))?;
         let mut disagreements=0usize;let mut evaluated=0usize;
         for edge in a.contrasts.iter().flatten(){
             let [i,j]=edge.pair;
@@ -363,6 +370,8 @@ fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
                     "unresolved":a.contrasts.as_ref().map(Vec::len).unwrap_or_default().saturating_sub(evaluated)});
             }
         }
+        let bytes=crate::native_program::value_bytes(comparisons.last().ok_or("E_INTEGRITY: missing Character comparison")?,free,0)?;
+        free=free.checked_sub(bytes+64).ok_or("E_RESOURCE_EXHAUSTED: retained Character comparisons")?;
     }
     Ok(json!({"comparisons":comparisons,"canonicalWrite":false,"requiresIndependentIdentification":true}))
 }
@@ -427,6 +436,12 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     let key=crate::operative::field(&q["survey"],"sha256")?;
     let _:crate::neutral::identity::Digest=key.parse()?;
     let rows=q["roster"].as_array().filter(|r|!r.is_empty()).ok_or("E_INCOMPLETE: regional roster")?;
+    let ram=b.limits.memory_bytes;
+    let input=crate::native_program::value_bytes(q,ram,0)?;
+    let retained=crate::native_program::value_bytes(&result,ram,0)?;
+    let interval_bytes=(rows.len()as u64).checked_mul(144*16+256).ok_or("E_LIMIT: regional intervals")?;
+    let mut free=ram.checked_sub(input).and_then(|n|n.checked_sub(retained))
+        .and_then(|n|n.checked_sub(interval_bytes)).ok_or("E_RESOURCE_EXHAUSTED: regional evidence")?;
     let mut ranges=Vec::<Option<Vec<[f64;2]>>>::new();
     for r in rows{
         let m=&r["regional"];
@@ -439,11 +454,14 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
             intervals.iter().any(|[lo,hi]|lo>hi||*lo< -16.||*hi>16.){return Err("E_INTEGRITY: regional envelope".into())}
         ranges.push(if count<2||sources.iter().any(|s|s==key){None}else{Some(intervals)});
     }
-    b.charge((rows.len()*rows.len()*16384)as u64,0)?;
+    b.charge((rows.len()as u64).checked_mul(rows.len()as u64).and_then(|n|n.checked_mul(16384))
+        .ok_or("E_LIMIT: regional contrast work")?,0)?;
     for (i,env) in ranges.iter().enumerate(){
         let out=&mut result["comparisons"][i];
         let Some(a)=env else{out["regionalStatus"]=json!("missing, reused or insufficient independent views");continue};
-        out["alignment"]=crate::visual_landmarks::correspondence(&rows[i]["regional"]["chart"],&q["survey"],b)?;
+        out["alignment"]=b.with_memory_cap(free,|b|crate::visual_landmarks::correspondence(&rows[i]["regional"]["chart"],&q["survey"],b))?;
+        let extent=crate::native_program::value_bytes(&out["alignment"],free,0)?;
+        free=free.checked_sub(extent+256).ok_or("E_RESOURCE_EXHAUSTED: retained regional alignment")?;
         let mut tests=Vec::new();
         for (j,other) in ranges.iter().enumerate(){
             if i==j{continue}
@@ -464,7 +482,10 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
                     cells.push(json!({"cell":cell,"supports":supporting,"opposes":opposing,"outsideBoth":neither}));
                 }
             }
-            tests.push(json!({"alternative":rows[j]["model"]["identity"],"regions":cells}));
+            let contrast=json!({"alternative":rows[j]["model"]["identity"],"regions":cells});
+            let extent=crate::native_program::value_bytes(&contrast,free,0)?;
+            free=free.checked_sub(extent+64).ok_or("E_RESOURCE_EXHAUSTED: retained regional contrasts")?;
+            tests.push(contrast);
         }
         let outside=(0..144).filter(|&t|!(a[t][0]..=a[t][1]).contains(&v[t])).count();
         out["regionalStatus"]=json!("uncalibrated");
@@ -474,9 +495,9 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     // Do not rank candidates by sums of incomparable evidence. Retain
     // alternatives unless direct pairwise region contrasts and independent
     // geometric and canonical supports all agree.
-    let ram=b.limits.memory_bytes;
     let retained=crate::native_program::value_bytes(&result,ram,0)?;
-    let mut available=ram.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: regional evidence")?;
+    let mut available=ram.checked_sub(input).and_then(|n|n.checked_sub(retained))
+        .and_then(|n|n.checked_sub(interval_bytes)).ok_or("E_RESOURCE_EXHAUSTED: regional evidence")?;
     for i in 0..rows.len(){
         let out=&mut result["comparisons"][i];
         let mut wins=0;let mut losses=0;
@@ -506,10 +527,8 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         // or a usable canonical association. No identity score consumes it.
         // The coverage tables are transient. Count every emitted panel
         // against the same remaining workspace across all roster entries.
-        let scratch=256*1024+64*(1u64<<(rows.len()-1));
-        let limit=available.checked_sub(scratch).ok_or("E_RESOURCE_EXHAUSTED: inspection planner")?;
-        let plan=evidence_plan::plan(rows,i,out,b)?;
-        let bytes=crate::native_program::value_bytes(&plan,limit,0)?;
+        let plan=b.with_memory_cap(available,|b|evidence_plan::plan(rows,i,out,b))?;
+        let bytes=crate::native_program::value_bytes(&plan,available,0)?;
         available=available.checked_sub(bytes+2048).ok_or("E_RESOURCE_EXHAUSTED: regional review panels")?;
         out["inspection"]=plan;
         out["hypothesis"]=json!({"state":status,"favors":wins,"opposes":losses,"canonical":false});

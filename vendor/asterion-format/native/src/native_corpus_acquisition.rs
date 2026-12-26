@@ -64,9 +64,57 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
     for key in ["profile","version","kind","programs","parameters","boundaries","limits"]{
         if a.get(key).is_none()||a[key]!=z[key]{return Err("E_MODEL: incremental Artwork requires the actual previous topology and parameter identities".into());}
     }
-    if a["source"]["imageProfile"]!=z["source"]["imageProfile"]||a["source"]["animationProfile"]!=z["source"]["animationProfile"]||a["source"]["geometryProfile"]!=z["source"]["geometryProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
-    for key in ["stages","learning_rate","weight_decay","gradient_clip","device","acceleration"]{
+    let image=matches!(a["profile"].as_str(),Some("E01"|"E02"));
+    let profile_without_schedule=|source:&Value|{let mut result=source["imageProfile"].clone();
+        if image{if let Some(row)=result["corpusFlowProjection"].as_object_mut(){row.remove("stageWeights");}}result};
+    if profile_without_schedule(&a["source"])!=profile_without_schedule(&z["source"])||a["source"]["animationProfile"]!=z["source"]["animationProfile"]||a["source"]["geometryProfile"]!=z["source"]["geometryProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
+    let stage_semantics=|q:&Value|{let mut rows=q["acquisition"]["stages"].clone();
+        if image{if let Some(rows)=rows.as_array_mut(){for stage in rows{if let Some(row)=stage.as_object_mut(){row.remove("weight");}}}}rows};
+    if stage_semantics(old)!=stage_semantics(new){return Err("E_MODEL: incremental acquisition stage objectives changed".into());}
+    for key in ["learning_rate","weight_decay","gradient_clip","device","acceleration"]{
         if old["acquisition"].get(key)!=new["acquisition"].get(key){return Err("E_MODEL: Artwork successor altered its previous operative optimizer or graph objectives".into());}
+    }
+    Ok(())
+}
+
+/// A role-scale-rotation/1 signed corpus deliberately teaches the image
+/// representation before later objectives. Keep the exact codec weights
+/// reached by that first teaching graph fixed during sibling stages. The
+/// codec can still be used by every later forward and adjoint path; only
+/// its already acquired optimizer slots stop moving. Historical recipes
+/// without the explicit new source schedule retain their old update rules.
+fn pin_visual_codec_between_roles(configuration:&Value,checked:&mut crate::owned_graph::Checked,b:&mut Budget<'_>)->Result<()> {
+    if !matches!(checked.program["architecture"]["profile"].as_str(),Some("E01"|"E02"))||
+        !configuration["corpora"].as_object().is_some_and(|banks|banks.values().any(|bank|bank["preparations"].as_array().is_some_and(|rows|rows.iter().any(|row|row["selection"]["artworkVisitSchedule"]=="role-scale-rotation/1")))){
+        return Ok(());
+    }
+    let codec=checked.recipe["stages"].as_array().and_then(|rows|rows.first()).filter(|row|row["graph"]=="codec")
+        .ok_or("E_MODEL: ordered visual representation acquisition")?;
+    let graph=checked.graphs.get("codec").ok_or("E_MODEL: actual acquired codec teaching graph")?;
+    let mut nodes=BTreeMap::new();for node in graph["nodes"].as_array().ok_or("E_MODEL: codec topology")?{
+        b.branch()?;nodes.insert(operative::field(node,"id")?,node);
+    }
+    let mut frontier=Vec::new();let mut reached=BTreeSet::new();
+    for objective in codec["objectives"].as_array().ok_or("E_MODEL: codec objectives")?{
+        frontier.push(graph["outputs"][operative::field(objective,"output")?].as_str().ok_or("E_MODEL: codec objective edge")?);
+    }
+    while let Some(edge)=frontier.pop(){b.branch()?;if !reached.insert(edge){continue;}
+        if let Some(node)=nodes.get(edge){for value in node["inputs"].as_array().ok_or("E_MODEL: codec graph inputs")?{frontier.push(value.as_str().ok_or("E_MODEL: codec input edge")?);}}
+    }
+    let mut protected=BTreeSet::new();
+    for (wire,descriptor) in graph["parameters"].as_object().ok_or("E_MODEL: codec parameter bank")?{
+        b.branch()?;let key=operative::field(descriptor,"acquisitionKey")?;
+        if reached.contains(wire.as_str())&&key.starts_with("parameter/codec.")&&checked.recipe["trainable"].as_array().is_some_and(|rows|rows.iter().any(|name|name==key)){
+            protected.insert(key.to_owned());
+        }
+    }
+    for stage in checked.recipe["stages"].as_array_mut().ok_or("E_MODEL: actual visual stages")?{
+        b.branch()?;let entry=operative::field(stage,"graph")?;if entry=="codec"{continue;}
+        let graph=checked.graphs.get(entry).ok_or("E_MODEL: actual visual sibling graph")?;
+        let mut frozen=BTreeSet::new();for descriptor in graph["parameters"].as_object().ok_or("E_MODEL: visual sibling parameters")?.values(){
+            b.branch()?;let key=operative::field(descriptor,"acquisitionKey")?;if protected.contains(key){frozen.insert(key.to_owned());}
+        }
+        if !frozen.is_empty(){stage["frozenParameters"]=json!(frozen);}
     }
     Ok(())
 }
@@ -857,7 +905,7 @@ impl NativeSession{
         }
         Ok(json!({"namespace":result["namespace"],"revision":result["revision"],"object":result["object"],"count":result["count"],"indexDigest":result["indexDigest"]}))
     }
-    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,artwork_visit:Option<u64>,mut cache:Option<&mut prepared_cache::Cache<'_>>,nexus_index:&mut nexus::IndexRead,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,artwork_visit:Option<u64>,artwork_role:Option<&str>,mut cache:Option<&mut prepared_cache::Cache<'_>>,nexus_index:&mut nexus::IndexRead,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
         let metric=character_identity.is_some();
         let purpose=if metric{"construct_owned_file"}else{"train_owned_candidate"};
@@ -1016,6 +1064,14 @@ impl NativeSession{
             visited=original_preparations.clone();
             for preparation in &mut visited{
                 b.branch()?;
+                if preparation["selection"]["artworkVisitSchedule"]=="role-scale-rotation/1"&&
+                    preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/image/")&&(s.ends_with("/artwork-multiscale")||s.ends_with("/artwork-texture"))){
+                    let role=artwork_role.ok_or("E_SCOPE: signed role-scale Artwork preparation needs its actual teaching graph")?;
+                    let scale=preparation["selection"]["artworkRoleScales"][role].as_str().filter(|s|matches!(*s,"detail"|"overview"))
+                        .ok_or("E_EVIDENCE: exact declared Artwork teaching scale")?.to_owned();
+                    preparation["selection"]["artworkScale"]=json!(scale);
+                    preparation["selection"]["artworkVisitEpoch"]=json!(if scale=="overview"{0}else{epoch});
+                }
                 if preparation["selection"]["artworkVisitSchedule"]=="per-corpus-epoch"&&preparation["selection"]["artworkScale"]=="mixed"&&
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/image/")&&(s.ends_with("/artwork-multiscale")||s.ends_with("/artwork-texture"))){
                     let seed=preparation["selection"]["artworkVisitSeed"].as_u64().ok_or("E_TYPE: signed Artwork visit seed")?;
@@ -1535,9 +1591,11 @@ impl NativeSession{
                 let mut enrollment=enrollment.clone();
                 enrollment["policy"]["acceleration"]=crate::native_acceleration::training_policy(mode)?;
         enrollment["policy"]["trainingAcceleration"]=mode.clone();
-                crate::owned_graph::admit(proposal,&enrollment,&configuration["graphAcquisition"],&parents,b)
+                let mut checked=crate::owned_graph::admit(proposal,&enrollment,&configuration["graphAcquisition"],&parents,b)?;
+                pin_visual_codec_between_roles(configuration,&mut checked,b)?;Ok(checked)
             }else{
-                crate::owned_graph::admit(proposal,enrollment,&configuration["graphAcquisition"],&parents,b)
+                let mut checked=crate::owned_graph::admit(proposal,enrollment,&configuration["graphAcquisition"],&parents,b)?;
+                pin_visual_codec_between_roles(configuration,&mut checked,b)?;Ok(checked)
             }
         })
     }
@@ -1976,7 +2034,7 @@ impl NativeSession{
                     if !metric&&metric_exclusion.is_null()&&!metric_roots.is_empty(){
                         metric_exclusion=json!({"groups":metric_groups,"evidence":metric_roots});
                     }
-                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,None,&mut nexus_index,b,&cancel)?;
+                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,None,None,&mut nexus_index,b,&cancel)?;
                     initial_bindings.insert((corpus,ordinal),json!({"corpus":corpus,"ordinal":ordinal,"sampleDigest":sample["sampleDigest"],
                         "use":reference["use"],"requestedRoots":reference_roots(reference)?.map(|roots|roots.into_iter().collect::<Vec<_>>()),
                         "observedRoots":sample["evidence"]}));
@@ -2071,10 +2129,10 @@ impl NativeSession{
                 }
                 let proposal=&state["proposal"]["result"]["architectureProposal"];
                 let checked=self.admit_corpus_proposal(configuration,&profile,&enrollment,proposal,b)?;
-                let mut counts=BTreeMap::new();let mut banks=serde_json::Map::new();let mut stage_corpora=BTreeMap::new();
+                let mut counts=BTreeMap::new();let mut banks=serde_json::Map::new();let mut stage_corpora=BTreeMap::new();let mut stage_graphs=BTreeMap::new();
                 for stage in checked.recipe["stages"].as_array().ok_or("E_TYPE: actual admitted curriculum")?{
                     let corpus=operative::field(stage,"corpus")?;if !banks.contains_key(corpus){banks.insert(corpus.to_owned(),self.corpus_info(configuration,corpus,b,&cancel)?);}
-                    let name=operative::field(stage,"name")?;counts.insert(name.to_owned(),banks[corpus]["count"].as_u64().ok_or("E_TYPE: actual corpus stage extent")?);stage_corpora.insert(name.to_owned(),corpus.to_owned());
+                    let name=operative::field(stage,"name")?;counts.insert(name.to_owned(),banks[corpus]["count"].as_u64().ok_or("E_TYPE: actual corpus stage extent")?);stage_corpora.insert(name.to_owned(),corpus.to_owned());stage_graphs.insert(name.to_owned(),operative::field(stage,"graph")?.to_owned());
                 }
                 let identity=json!({"schema":"asterion.immutable-acquisition-corpus/1","preparationOwner":{"namespace":self.source.namespace(),"revision":self.source.revision()},"corpora":banks});
                 if self.seed_initialization_pending(state){
@@ -2100,7 +2158,7 @@ impl NativeSession{
                 let slice=scheduling::plan(&checked.recipe,checkpoint,&state["progress"],maximum_sample_bytes,ceiling,b)?;
                 let requested=expected_window_admitted(&checked.recipe,checkpoint,&counts,Some(&slice))?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
-                let mut prepared=BTreeMap::<(&str,u64,Option<u64>),Arc<Value>>::new();
+                let mut prepared=BTreeMap::<(&str,u64,Option<u64>,Option<String>),Arc<Value>>::new();
                 let mut preparation_cache=prepared_cache::Cache::open(work,configuration,state,b)?;
                 let artwork=crate::owned_artwork_corpus::enabled(&proposal["architecture"])?;
                 let geometry=proposal["architecture"]["profile"]=="E03";
@@ -2120,10 +2178,18 @@ impl NativeSession{
                         let cursor=if checkpoint.is_null(){0}else{checkpoint["cursors"][&name].as_u64().ok_or("E_INTEGRITY: exact Artwork visit cursor")?};
                         Some(artwork_visit_epoch(cursor,ordinal,*counts.get(&name).ok_or("E_INVARIANT: exact Artwork visit count")?)?)
                     }else{None};
-                    let actual=if let Some(row)=prepared.get(&(corpus,ordinal,visit)){
+                    let role=if artwork{Some(stage_graphs.get(&name).ok_or("E_INTEGRITY: actual Artwork teaching graph")?.as_str())}else{None};
+                    let scale=role.and_then(|role|declaration["preparations"].as_array()?.iter().find_map(|p|{
+                        let selection=&p["selection"];
+                        if selection["artworkVisitSchedule"]=="role-scale-rotation/1"{selection["artworkRoleScales"][role].as_str()}else{None}
+                    }));
+                    let alias_role=role.map(|role|scale.unwrap_or(role).to_owned());
+                    let alias_epoch=if scale==Some("overview"){Some(0)}else{visit};
+                    let alias_key=(corpus,ordinal,alias_epoch,alias_role);
+                    let actual=if let Some(row)=prepared.get(&alias_key){
                         Arc::clone(row)
                     }else{
-                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],visit,Some(&mut preparation_cache),&mut nexus_index,b,&cancel)?;
+                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],visit,role,Some(&mut preparation_cache),&mut nexus_index,b,&cancel)?;
                         let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
                         if sample_bytes>maximum_sample_bytes{
                             return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
@@ -2133,7 +2199,7 @@ impl NativeSession{
                             .ok_or("E_RESOURCE_EXHAUSTED: the next actual prepared example exceeds the host-admitted acquisition window")?;
                         sample_memory.push(self.reserve_external(resident)?);
                         let sample=Arc::new(sample);
-                        prepared.insert((corpus,ordinal,visit),Arc::clone(&sample));
+                        prepared.insert(alias_key,Arc::clone(&sample));
                         sample
                     };
                     rows.insert((name,ordinal),actual);

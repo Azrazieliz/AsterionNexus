@@ -13,6 +13,27 @@ import kotlin.math.*
  * E06 output bytes. A test of waveform continuation is not evidence that
  * a voice sounds human, identifies an artist or pronounces a phone. */
 internal object NexusVoiceLabDataset {
+    /** Welford variance per channel, preserving the actual PCM clock. DC,
+     * channel offsets and silence are not acoustic learning examples.
+     * Keep an exact adjacent-change count without assuming voice identity. */
+    internal class AcousticAccumulator(private val channels:Int){
+        private val means=DoubleArray(channels)
+        private val sumSquares=DoubleArray(channels)
+        private val previous=LongArray(channels)
+        private val counts=LongArray(channels)
+        var changes=0L
+            private set
+        fun sample(channel:Int,pcm:Long,value:Double){
+            val n=++counts[channel]
+            if(n>1&&pcm!=previous[channel])changes++
+            previous[channel]=pcm
+            val delta=value-means[channel]
+            means[channel]+=delta/n
+            sumSquares[channel]+=delta*(value-means[channel])
+        }
+        fun acRms()=sqrt(sumSquares.sum().coerceAtLeast(0.0)/counts.sum().coerceAtLeast(1L))
+        fun maximumDc()=means.maxOf{abs(it)}
+    }
     private val p=NexusCorpusProtocol
     const val RATE=NexusVoiceLabSignals.RATE
     internal val constructionFamilies=NexusVoiceLabSignals.constructionFamilies
@@ -24,6 +45,7 @@ internal object NexusVoiceLabDataset {
         require(f.rate in 8000..192000&&f.channels in 1..64&&NexusVoiceAcousticInput.projectedFrames(f.frames,f.rate)>=10000)
         val width=f.bits/8;val block=ByteArray(f.align*4096)
         var energy=0.0;var peak=0.0;var clipped=0L;var frames=0L
+        val acoustic=AcousticAccumulator(f.channels)
         r.seek(f.offset)
         while(frames<f.frames){
             s.throwIfCanceled();val n=minOf(4096L,f.frames-frames).toInt();r.readFully(block,0,n*f.align)
@@ -31,13 +53,18 @@ internal object NexusVoiceLabDataset {
                 for(k in 0 until width)x=x or ((block[at+k].toLong() and 255L) shl (k*8))
                 val sign=1L shl (f.bits-1);val sample=(x xor sign)-sign
                 val v=sample.toDouble()/sign;energy+=v*v;peak=max(peak,abs(v))
+                acoustic.sample(j%f.channels,sample,v)
                 if(sample==(-sign)||sample==sign-1)clipped++
             };frames+=n
         }
         val rms=sqrt(energy/(frames*f.channels))
-        JSONObject().put("schema","nexus.voice-lab-readback/1").put("frames",frames).put("rate",f.rate).put("channels",f.channels)
+        JSONObject().put("schema","nexus.voice-lab-readback/2").put("frames",frames).put("rate",f.rate).put("channels",f.channels)
             .put("rms",rms).put("peak",peak).put("clippedSamples",clipped)
-            .put("testPassed",rms>1e-5&&clipped==0L).put("claimsVocalIdentity",false)
+            .put("acRms",acoustic.acRms()).put("maximumChannelDc",acoustic.maximumDc()).put("changedSamples",acoustic.changes)
+            // Numerical health only, not a content/voice classification or
+            // an assertion of human perceptual quality. The existing level
+            // criterion now measures real alternating signal, not DC power.
+            .put("testPassed",acoustic.acRms()>1e-5&&acoustic.changes>0L&&clipped==0L).put("claimsVocalIdentity",false)
     }
     internal fun population(c:Context,dir:File,lab:String,excluded:(String)->Boolean,s:CancellationSignal):JSONObject{
         val construction=mutableListOf<JSONObject>();val sealed=mutableListOf<JSONObject>()
@@ -97,7 +124,17 @@ internal object NexusVoiceLabDataset {
             NexusIntegratedResults.resolve(c,uri).also{require(it.first.sha==sha&&it.first.bytes==bytes)}.second
         }
         require(file.canonicalFile==file&&NexusOriginalStore.matches(file,bytes,sha){s.throwIfCanceled()})
-        require(p.same(measure(file,s),row.getJSONObject("test")))
+        val saved=row.getJSONObject("test")
+        val actual=measure(file,s)
+        // Older signed populations remain replayable with their original
+        // numerical proof. New banks always receive the stronger measurement.
+        // Do not silently rewrite an enrolled or accepted population binding.
+        if(saved.optString("schema")=="nexus.voice-lab-readback/1"){
+            actual.put("schema","nexus.voice-lab-readback/1")
+            listOf("acRms","maximumChannelDc","changedSamples").forEach(actual::remove)
+            actual.put("testPassed",actual.getDouble("rms")>1e-5&&actual.getLong("clippedSamples")==0L)
+        }
+        require(p.same(actual,saved))
         return file
     }
 }

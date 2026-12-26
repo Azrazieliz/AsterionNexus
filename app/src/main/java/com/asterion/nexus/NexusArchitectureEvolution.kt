@@ -98,7 +98,7 @@ internal object NexusArchitectureEvolution {
 
     fun select(c:Context,profile:String,origin:NexusCreatorTraining.ArchitectureSource,edge:Edge,width:Int,depth:Int,heads:Int,
                mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false,matchResponse:Boolean=false,gated:Boolean=false,
-               lowRankAdapter:Boolean=false){
+               lowRankAdapter:Boolean=false,optionalSpecialist:Boolean=false){
         val parent=origin.request
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         require(edge in edges(parent))
@@ -110,6 +110,7 @@ internal object NexusArchitectureEvolution {
             require(edge.matrix==null&&!gated&&!replace&&!matchResponse&&depth==1&&heads==0)
             component.put("adapter",true)
         }
+        if(optionalSpecialist){require(!replace&&edge.matrix==null);component.put("optionalSpecialist",true)}
         if(gated)component.put("gate","sigmoid-projection/1")
         if(edge.matrix!=null){
             require(!gated&&!matchResponse&&!replace&&depth==1&&heads==0&&width<=edge.maximumRank&&mirrors.isEmpty()){

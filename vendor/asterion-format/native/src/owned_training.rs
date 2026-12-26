@@ -827,7 +827,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         // their exact parameter values and optimizer clocks.
         let mut stage_update_rosters=BTreeMap::<String,BTreeSet<String>>::new();
         let mut capacity=Value::Null;
-        if crate::native_acceleration::training_mode(&program["policy"]["trainingAcceleration"]){
+        if crate::native_acceleration::training_mode(&program["policy"]["trainingAcceleration"])||stages.iter().any(|stage|stage.get("frozenParameters").is_some()){
             let mut counts=BTreeMap::<String,u64>::new();
             for (key,descriptor) in declarations{
                 b.charge(1,c)?;
@@ -852,7 +852,18 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                     b.charge(1,c)?;
                 }
                 let active=sum(&incident)?;
-                let selected=incident.intersection(updates).cloned().collect::<BTreeSet<_>>();
+                let mut selected=incident.intersection(updates).cloned().collect::<BTreeSet<_>>();
+                if let Some(frozen)=stage.get("frozenParameters"){
+                    let mut unique=BTreeSet::new();
+                    for key in frozen.as_array().ok_or("E_MODEL: actual stage frozen parameter roster")?{
+                        let key=key.as_str().filter(|name|trainable.contains(*name)).ok_or("E_MODEL: frozen stage parameter identity")?;
+                        if !unique.insert(key){return Err("E_MODEL: duplicate frozen stage parameter".into());}
+                        // The weight may still be an essential forward or
+                        // reverse operand. Only its own optimizer update is
+                        // omitted, preserving the learned latent coordinate.
+                        selected.remove(key);
+                    }
+                }
                 let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"]&&
                     !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]));
                 let selected=if frozen{BTreeSet::new()}else{selected};

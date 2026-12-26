@@ -10,29 +10,72 @@ fn correlation(x:&[f64],lag:usize,mean:f64)->f64 {
     if aa>0.0&&zz>0.0{(az/(aa*zz).sqrt()).clamp(-1.0,1.0)}else{0.0}
 }
 
-/// The observation grid is not a voice pitch constraint. A poorly resolved
-/// interval remains unresolved rather than becoming an invented frequency.
+/// A short-time difference function with equal comparison support at every
+/// lag. Cumulative-mean normalization avoids the shrinking-overlap bias and
+/// strong octave errors of picking the first autocorrelation over a threshold.
+fn pitch_frame(x:&[f64],rate:f64,b:&mut Budget<'_>)->Result<(Option<f64>,f64)>{
+    let low=(rate/1200.0).ceil().max(2.0) as usize;
+    let high=((rate/45.0).floor() as usize).min(x.len()/2);
+    if high<=low+1{return Ok((None,0.0))}
+    let support=x.len()-high;
+    let mean=x.iter().sum::<f64>()/x.len() as f64;
+    let energy=x.iter().map(|z|(z-mean).powi(2)).sum::<f64>();
+    if energy<=1e-14*x.len() as f64{return Ok((None,0.0))}
+    // Constant support, cumulative mean normalized squared differences.
+    // Charge all comparisons, check cancellation during each lag.
+    let mut curve=vec![1.0;high+1];let mut sum=0.0;
+    for lag in 1..=high{
+        b.charge(support as u64*4,0)?;
+        let d=x[..support].iter().zip(&x[lag..lag+support]).map(|(a,z)|(a-z).powi(2)).sum::<f64>();
+        sum+=d;curve[lag]=if sum>1e-20{d*lag as f64/sum}else{1.0};
+    }
+    let mut selected=None;let mut best=1.0f64;
+    for lag in low..high{
+        best=best.min(curve[lag]);
+        if curve[lag]<=0.18&&curve[lag]<=curve[lag-1]&&curve[lag]<curve[lag+1]{
+            selected=Some(lag);break;
+        }
+    }
+    if let Some(lag)=selected{
+        let(a,m,z)=(curve[lag-1],curve[lag],curve[lag+1]);
+        let denom=a-2.0*m+z;
+        let delta=if denom>1e-12{(0.5*(a-z)/denom).clamp(-0.5,0.5)}else{0.0};
+        return Ok((Some(rate/(lag as f64+delta)),(1.0-m).clamp(0.0,1.0)))
+    }
+    Ok((None,(1.0-best).clamp(0.0,1.0)))
+}
+
+/// Estimate representative pitch over multiple short-time views of the actual
+/// annotated interval rather than averaging an entire glide or vibrato into
+/// an invented fundamental. Confidence is discounted by disagreement and
+/// by unresolvable frames; transient/unvoiced material stays unobserved.
 fn periodicity(x:&[f64],rate:usize,b:&mut Budget<'_>)->Result<(Option<f64>,f64)> {
     let factor=(rate/12000).max(1);let rate=rate as f64/factor as f64;
+    b.charge(x.len() as u64*3,0)?;
     let reduced=x.chunks_exact(factor).map(|row|row.iter().sum::<f64>()/factor as f64).collect::<Vec<_>>();
-    let lo=(rate/1200.0).ceil() as usize;let hi=((rate/45.0) as usize).min(reduced.len()/2);
-    if reduced.is_empty()||lo.max(1)>=hi{return Ok((None,0.0))}
-    let mean=reduced.iter().sum::<f64>()/reduced.len() as f64;
-    let lo=lo.max(1);
-    b.charge((hi-lo+2) as u64*reduced.len() as u64*8,0)?;
-    let mut previous=correlation(&reduced,lo,mean);let mut current=correlation(&reduced,lo+1,mean);
-    let mut best=0.0f64;
-    for lag in lo+1..hi{
-        let next=correlation(&reduced,lag+1,mean);best=best.max(current);
-        if current>=0.82&&current>=previous&&current>next{
-            // Parabolic refinement is limited to the actually observed local
-            // correlation peak. No interpolation outside the sample clock.
-            let denom=previous-2.0*current+next;let delta=if denom.abs()>1e-12{(0.5*(previous-next)/denom).clamp(-0.5,0.5)}else{0.0};
-            return Ok((Some(rate/(lag as f64+delta)),current));
-        }
-        previous=current;current=next;
+    // 60 ms supports the lowest search lag twice; long phones are scanned
+    // with 50% overlap. All windows remain within the original phone clock.
+    let size=((rate*0.06).round() as usize).min(reduced.len());
+    if size<4{return Ok((None,0.0))}
+    let step=(size/2).max(1);let end=reduced.len()-size;
+    let mut start=0usize;let mut candidates=Vec::new();let mut strength=0.0;let mut total=0usize;
+    loop{
+        let(p,q)=pitch_frame(&reduced[start..start+size],rate,b)?;
+        total+=1;strength+=q;
+        if let Some(hz)=p{candidates.push((hz,q));}
+        if start==end{break;}start=(start+step).min(end);
     }
-    Ok((None,best.max(0.0)))
+    if candidates.is_empty()||candidates.len()*2<total{return Ok((None,strength/total as f64))}
+    candidates.sort_by(|a,z|a.0.total_cmp(&z.0));
+    let mass=candidates.iter().map(|c|c.1).sum::<f64>();
+    let mut acc=0.0;let mut median=candidates[0].0;
+    for &(hz,q) in &candidates{acc+=q;if acc>=mass*0.5{median=hz;break;}}
+    // Resolve only observations agreeing within a broad pitch trajectory.
+    // This allows expressive movement without accepting competing octaves.
+    let agreement=candidates.iter().filter(|(hz,_)|(hz/median).log2().abs()<=0.35).map(|c|c.1).sum::<f64>()/mass;
+    let confidence=(strength/total as f64)*agreement;
+    if agreement<0.7{return Ok((None,confidence))}
+    Ok((Some(median),confidence))
 }
 
 fn acoustic(x:&[f64],rate:usize,b:&mut Budget<'_>)->Result<([f64;8],Option<f64>)>{
@@ -95,4 +138,26 @@ pub(in super::super) fn derive(request:&Value,sample:&mut Value,media:&Value,b:&
     }
     for(name,values)in [("acoustic",features),("acoustic_valid",mask)]{fields.insert(name.into(),json!({"shape":[1,phones,8],"dtype":"f32le","values":values}));}
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn short_time_periodicity_uses_actual_fundamental_not_dominant_second_harmonic()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let rate=48000;
+        // Generic numeric oscillator fixture, not speech or a musical work.
+        let pcm=(0..rate/5).map(|i|{
+            let p=std::f64::consts::TAU*180.0*i as f64/rate as f64;
+            0.28*p.sin()+0.58*(2.0*p).sin()
+        }).collect::<Vec<_>>();
+        let(p,q)=periodicity(&pcm,rate,&mut b)?;
+        assert!((p.unwrap()-180.0).abs()<2.0);assert!(q>0.8);
+        let(p,_)=periodicity(&vec![0.1;rate/10],rate,&mut b)?;
+        assert!(p.is_none());
+        Ok(())
+    }
 }

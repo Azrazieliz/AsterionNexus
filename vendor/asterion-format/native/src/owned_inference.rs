@@ -4,7 +4,7 @@
 //! the file. This module owns no domain model or pretrained parameters. Its
 //! limits are per-invocation resource grants, not a model-size product ceiling.
 use crate::Result;
-use serde_json::Value;
+use serde_json::{json,Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -583,6 +583,75 @@ fn graph_wave(indices:&[usize],nodes:&[Value],values:&mut BTreeMap<String,Tensor
     }
     crate::native_acceleration::execute_ready_wave(&jobs,b,c)
 }
+/// Project an actual signed optional-specialist graph before parameter
+/// readers, liveness planning or any operator dispatch. Default ordinary
+/// execution uses the complete graph. An explicit selected set is a
+/// controlled route, never evidence that a learned specialist is unnecessary.
+/// Bypassing a residual substitutes its original base edge directly; only
+/// descendants needed by the selected outputs survive, including any
+/// shared parameters still used by another active operation.
+pub(crate) fn route_specialists(program:&Value,selection:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    let nodes=program["nodes"].as_array().ok_or("E_MODEL: specialist graph nodes")?;
+    let inputs=program["inputs"].as_object().ok_or("E_MODEL: specialist graph inputs")?;
+    let parameters=program["parameters"].as_object().ok_or("E_MODEL: specialist graph parameters")?;
+    let outputs=program["outputs"].as_object().ok_or("E_MODEL: specialist graph outputs")?;
+    let admitted=crate::native_program::value_bytes(program,b.max_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: sparse specialist graph workspace")?;
+    b.reserve(admitted)?;b.charge(admitted.div_ceil(32),c)?;
+    let mut selected=std::collections::BTreeSet::new();
+    for value in selection.as_array().ok_or("E_TYPE: selected specialist identities")?{
+        let id=value.as_str().ok_or("E_TYPE: selected specialist identity")?;
+        if !selected.insert(id.to_owned()){return Err("E_CONFLICT: duplicate selected specialist".into());}
+    }
+    let mut shapes=BTreeMap::<&str,&Value>::new();let mut by_id=BTreeMap::<&str,&Value>::new();
+    for (name,row)in inputs.iter().chain(parameters){shapes.insert(name,&row["shape"]);}
+    for node in nodes{let id=node["id"].as_str().ok_or("E_TYPE: native specialist node")?;
+        if shapes.insert(id,&node["shape"]).is_some()||by_id.insert(id,node).is_some(){return Err("E_MODEL: duplicate specialist graph edge".into());}}
+    let mut declared=std::collections::BTreeSet::new();let mut aliases=BTreeMap::<&str,&str>::new();
+    for node in nodes{
+        b.charge(1,c)?;
+        let Some(value)=node["attrs"].get("optionalSpecialist")else{continue};
+        let id=value.as_str().filter(|id|!id.is_empty()&&id.len()<=128&&id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-')))
+            .ok_or("E_TYPE: signed optional specialist identity")?;
+        let args=graph_inputs(node)?;let edge=node["id"].as_str().ok_or("E_TYPE: specialist residual identity")?;
+        if node["op"]!="add"||args.len()!=2||node["attrs"].get("scalar").is_some()||shapes.get(args[0])!=Some(&&node["shape"])||shapes.get(args[1])!=Some(&&node["shape"]){
+            return Err("E_MODEL: signed optional specialist is not an exact residual".into());
+        }
+        declared.insert(id.to_owned());
+        if !selected.contains(id){aliases.insert(edge,args[0]);}
+    }
+    if !selected.is_subset(&declared){return Err("E_SCOPE: this signed graph does not own all selected specialists".into());}
+    fn original<'a>(mut id:&'a str,aliases:&BTreeMap<&'a str,&'a str>,b:&mut Budget,c:&AtomicBool)->Result<&'a str>{
+        let mut visited=0usize;while let Some(next)=aliases.get(id){b.charge(1,c)?;visited+=1;if visited>aliases.len(){return Err("E_MODEL: cyclic optional specialist alias".into());}id=*next;}Ok(id)
+    }
+    let mut needed=std::collections::BTreeSet::<&str>::new();let mut frontier=Vec::new();let mut routed_outputs=serde_json::Map::new();
+    for (name,value)in outputs{let edge=original(value.as_str().ok_or("E_MODEL: specialist output")?,&aliases,b,c)?;frontier.push(edge);routed_outputs.insert(name.clone(),json!(edge));}
+    while let Some(edge)=frontier.pop(){b.charge(1,c)?;if !needed.insert(edge){continue;}
+        if let Some(node)=by_id.get(edge){for value in graph_inputs(node)?{frontier.push(original(value,&aliases,b,c)?);}}
+        else if !shapes.contains_key(edge){return Err("E_MODEL: unavailable specialist graph ancestor".into());}
+    }
+    let mut active_nodes=Vec::new();
+    for node in nodes{b.charge(1,c)?;let id=node["id"].as_str().unwrap_or_default();
+        if !needed.contains(id){continue;}
+        let mut row=node.clone();for value in row["inputs"].as_array_mut().ok_or("E_MODEL: specialist graph edges")?{
+            *value=json!(original(value.as_str().ok_or("E_TYPE: specialist operand")?,&aliases,b,c)?);
+        }
+        active_nodes.push(row);
+    }
+    let mut active_parameters=serde_json::Map::new();let(mut total,mut active)=(0u64,0u64);let mut omitted=Vec::new();
+    for (name,row)in parameters{b.charge(1,c)?;let count=extent(&integers(&row["shape"])?)? as u64;
+        total=total.checked_add(count).ok_or("E_LIMIT: total specialist parameter elements")?;
+        if needed.contains(name.as_str()){active=active.checked_add(count).ok_or("E_LIMIT: active specialist parameter elements")?;active_parameters.insert(name.clone(),row.clone());}
+        else{omitted.push(name.clone());}
+    }
+    let report=json!({"schema":"asterion.explicit-specialist-route/1","declared":declared,"active":selected,
+        "totalParameterElements":total,"activeParameterElements":active,"omittedParameterElements":total-active,
+        "omittedParameters":omitted,"totalNodes":nodes.len(),"activeNodes":active_nodes.len(),"omittedNodes":nodes.len()-active_nodes.len(),
+        "competenceVerified":false});
+    let mut graph=Value::Object(program.as_object().ok_or("E_MODEL: specialist program")?.iter()
+        .filter(|(name,_)|!matches!(name.as_str(),"nodes"|"parameters"|"outputs")).map(|(name,row)|(name.clone(),row.clone())).collect());
+    graph["nodes"]=json!(active_nodes);graph["parameters"]=Value::Object(active_parameters);graph["outputs"]=Value::Object(routed_outputs);
+    Ok((graph,report))
+}
 pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
     if let Some(storage)=source.inference_storage(){
         if paged::needs_spill(program,budget,cancelled)?{
@@ -762,5 +831,37 @@ mod convolution_offset_fixtures{
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sparse_specialist_fixtures {
+    use super::*;
+    struct Cold(std::cell::RefCell<Vec<String>>);
+    impl ParameterSource for Cold {
+        fn load(&self,name:&str,_:&Value,_:&mut Budget,_:&AtomicBool)->Result<Tensor>{
+            self.0.borrow_mut().push(name.to_owned());
+            Tensor::new(vec![2,2],vec![2.,0.,0.,3.])
+        }
+    }
+    #[test]
+    fn bypass_does_not_read_or_dispatch_the_optional_branch_on_a_cold_source()->Result<()>{
+        let graph=json!({"version":1,"origin":"asterion-developed","inputs":{"x":{"shape":[1,2]}},
+            "parameters":{"detail":{"shape":[2,2]}},"nodes":[
+                {"id":"detail-response","op":"linear","inputs":["x","detail"],"shape":[1,2],"attrs":{}},
+                {"id":"residual","op":"add","inputs":["x","detail-response"],"shape":[1,2],"attrs":{"optionalSpecialist":"fine-detail"}}],
+            "outputs":{"result":"residual"}});
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(32<<20,1_000_000);
+        let source=Cold(std::cell::RefCell::new(Vec::new()));let inputs=BTreeMap::from([("x".into(),Tensor::new(vec![1,2],vec![0.25,-0.5])?)]);
+        let (base,report)=route_specialists(&graph,&json!([]),&mut b,&cancel)?;
+        let output=execute(&base,&inputs,&source,&mut b,&cancel)?;
+        assert_eq!(output["result"].values,vec![0.25,-0.5]);assert!(source.0.borrow().is_empty());
+        assert_eq!(report["activeNodes"],0);assert_eq!(report["omittedParameterElements"],4);
+        let (selected,report)=route_specialists(&graph,&json!(["fine-detail"]),&mut b,&cancel)?;
+        let output=execute(&selected,&inputs,&source,&mut b,&cancel)?;
+        assert_eq!(output["result"].values,vec![0.75,-2.]);assert_eq!(*source.0.borrow(),vec!["detail".to_owned()]);
+        assert_eq!(report["activeNodes"],2);assert_eq!(report["activeParameterElements"],4);
+        assert!(route_specialists(&graph,&json!(["unknown"]),&mut b,&cancel).is_err());
+        Ok(())
     }
 }

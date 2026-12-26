@@ -484,8 +484,18 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("sequence.decode"|"sequence.encode")){
-        let value=if q["kernel"]=="sequence.decode"{crate::owned_decode::decode(program,&q["inputs"],&parameters,&mut numeric,cancelled)?}
-            else{crate::owned_decode::encode(program,&q["inputs"],&parameters,&mut numeric,cancelled)?};
+        let graph_key=if q["kernel"]=="sequence.decode"{"forward"}else{"encoder"};
+        let mut routed=None;let mut report=None;
+        if let Some(active)=q["inputs"]["controls"].get("activeSpecialists"){
+            let (graph,receipt)=owned_inference::route_specialists(program.get(graph_key).ok_or("E_MODEL: signed sequence specialist graph")?,active,&mut numeric,cancelled)?;
+            let mut selected=Value::Object(program.as_object().ok_or("E_MODEL: signed sequence program")?.iter()
+                .filter(|(name,_)|name.as_str()!=graph_key).map(|(name,value)|(name.clone(),value.clone())).collect());
+            selected[graph_key]=graph;routed=Some(selected);report=Some(receipt);
+        }
+        let selected=routed.as_ref().unwrap_or(program);
+        let mut value=if q["kernel"]=="sequence.decode"{crate::owned_decode::decode(selected,&q["inputs"],&parameters,&mut numeric,cancelled)?}
+            else{crate::owned_decode::encode(selected,&q["inputs"],&parameters,&mut numeric,cancelled)?};
+        if let Some(receipt)=report{value["specialistRouting"]=receipt;}
         return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("media.encode"|"media.decode")){
@@ -581,12 +591,27 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     numeric.reserve(input_bytes)?;
     let signatures=if q["kernel"]=="tensor.flow"{&program["field"]["inputs"]}else{&program["inputs"]};
     let inputs=input.iter().map(|(k,v)|Ok((k.clone(),tensor_for(v,&signatures[k])?))).collect::<Result<BTreeMap<_,_>>>()?;
+    let mut specialist_routing=Value::Null;
     let result=match operative::field(q,"kernel")?{
-        "tensor.program"=>owned_inference::execute(program,&inputs,&parameters,&mut numeric,cancelled)?,
+        "tensor.program"=>{
+            let routed=if let Some(active)=q["inputs"]["controls"].get("activeSpecialists"){
+                let (graph,report)=owned_inference::route_specialists(program,active,&mut numeric,cancelled)?;
+                specialist_routing=report;Some(graph)
+            }else{None};
+            owned_inference::execute(routed.as_ref().unwrap_or(program),&inputs,&parameters,&mut numeric,cancelled)?
+        },
         "tensor.flow"=>{
             // The field's topology and names are bound in the owned object.
             // Heun is a generic numeric integrator, not a domain generator.
             let field=program.get("field").ok_or("E_TYPE: owned flow field")?;
+            // Construct a single sparse route before warm-weight selection
+            // and before Heun begins; every velocity call uses this exact
+            // reduced topology. Inactive descriptors never reach a reader.
+            let routed=if let Some(active)=q["inputs"]["controls"].get("activeSpecialists"){
+                let (graph,report)=owned_inference::route_specialists(field,active,&mut numeric,cancelled)?;
+                specialist_routing=report;Some(graph)
+            }else{None};
+            let field=routed.as_ref().unwrap_or(field);
             let plan=&program["integration"];
             let state_name=operative::field(plan,"state")?;let time_name=operative::field(plan,"time")?;
             let velocity_name=operative::field(plan,"velocity")?;
@@ -713,6 +738,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values,"dtype":"float32"}))).collect::<serde_json::Map<_,_>>();
     let mut value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
         "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"inferenceScratch":scratch.as_ref().map(|s|json!({"writtenBytes":s.written(),"private":true,"canonicalWrite":false})),"dispatch":numeric.acceleration.receipt()});
+    if !specialist_routing.is_null(){value["specialistRouting"]=specialist_routing;}
     if q["kernel"]=="tensor.flow"&&source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
         value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());
         if q["inputs"]["controls"]["artworkVelocityProbe"]==true{value["artworkVelocityProbe"]=json!(true);}

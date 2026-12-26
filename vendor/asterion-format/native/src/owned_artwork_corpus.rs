@@ -138,6 +138,26 @@ fn actual_image(row:&Value,field:&str,valid:Option<&str>)->Result<String>{
     }
     matched.ok_or_else(||"E_EVIDENCE: actual original image field was not prepared from the Library".into())
 }
+/// A role-specific schedule has operational meaning only when the actual
+/// decoded original proves that the requested scale was observed. Older
+/// signed mixed curricula remain valid and are not retroactively relabeled.
+fn verify_role_scale(row:&Value,role:&str,hash:&str)->Result<()> {
+    for r in row["preparation"].as_array().into_iter().flatten(){
+        if r["fields"]["media"]!="/media"||r["sourceObservation"]["sha256"]!=hash{continue;}
+        let observed=&r["sourceObservation"];
+        let chosen=&observed["selection"];
+        if chosen["artworkVisitSchedule"]!="role-scale-rotation/1"{return Ok(());}
+        let expected=chosen["artworkRoleScales"][role].as_str().filter(|s|matches!(*s,"detail"|"overview"))
+            .ok_or("E_EVIDENCE: exact declared Artwork role scale")?;
+        if chosen["artworkScale"]!=expected||observed["artworkScale"]!=expected||
+            observed["nativeWindowPreserved"]!=(expected=="detail")||
+            (expected=="overview"&&observed["selectedWindow"]!=0){
+            return Err("E_INTEGRITY: Artwork role did not observe its declared original scale".into());
+        }
+        return Ok(());
+    }
+    Err("E_EVIDENCE: Artwork role did not retain its original preparation".into())
+}
 fn record(shape:&[usize],values:Vec<f32>)->Result<Value>{compact_f32_record(shape,values)}
 fn raster(t:&Tensor)->Result<(usize,usize,usize)>{
     match t.shape.as_slice(){[1,c,h,w] if matches!(c,3|4)&&*h>=2&&*w>=2=>Ok((*c,*h,*w)),_=>Err("E_SHAPE: actual Artwork source image grid".into())}
@@ -252,17 +272,38 @@ fn metadata_direction(row:&Value,hash:&str,architecture:&Value,graph:&Value,b:&m
     Ok(Some((json!({"shape":[1,capacity],"dtype":"int32","values":ids}),json!({"schema":"asterion.observed-artwork-direction/1",
         "originalSha256":hash,"metadataRevision":source["metadataRevision"],"literalDigest":proof,"claimsCanonicalTruth":false}))))
 }
+/// Literal conditioning shares the observed metadata vocabulary used by
+/// learned flow; actual selected Knowledge labels guide its proposal, while
+/// all geometry, relationships and numerical values remain typed native
+/// construction. No free-text user prompt or inferred tag is introduced.
+fn ordinary_terms(context:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
+    let mut terms=Vec::new();let mut seen=std::collections::BTreeSet::new();
+    let mut add=|category:&str,value:&Value,b:&mut Budget<'_>|->Result<()>{
+        let Some(text)=value.as_str().filter(|v|!v.trim().is_empty()&&!v.chars().any(char::is_control))else{return Ok(())};
+        let item=format!("{category} {}",text.trim());b.charge(item.len()as u64+1,0)?;
+        if seen.insert(item.clone()){terms.push(item);}Ok(())
+    };
+    for row in context["characters"].as_array().into_iter().flatten(){
+        b.branch()?;add("character",&row["id"],b)?;
+    }
+    // These are requested labels from signed Knowledge, not claims that a
+    // selected artwork actually depicts any of them. Use the same literal
+    // token convention as Library-tag learning so the acquired context
+    // operates in a shared vocabulary, rather than a separate prompt dialect.
+    for field in ["themeStudy","themeVersionLabel","styleStudy"]{
+        b.branch()?;add("observed tag",&context[field],b)?;
+    }
+    // Authored scene tags are explicitly supplied semantic directions; do
+    // not mine arbitrary scene strings, file names, or internal identifiers.
+    for tag in context["scene"]["tags"].as_array().into_iter().flatten(){
+        b.branch()?;add("observed tag",tag,b)?;
+    }
+    Ok(terms)
+}
 pub(crate) fn ordinary_direction(context:&Value,program:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
     let marker=&program["artworkCorpusFlowProjection"];
     if marker["schema"]!=PROJECTION&&marker["schema"]!=REALISTIC_PROJECTION{return Ok(None);}
-    let mut terms=Vec::new();
-    for row in context["characters"].as_array().into_iter().flatten(){
-        if let Some(id)=row["id"].as_str().filter(|v|!v.trim().is_empty()&&!v.chars().any(char::is_control)){
-            terms.push(format!("character {id}"));
-        }
-    }
-    // Typed native construction remains the complete authority. These
-    // literal labels use only the selected real identities, no new prompt.
+    let terms=ordinary_terms(context,b)?;
     let capacity=program["encoder"]["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: acquired Artwork context capacity")? as usize;
     if let Some((text,_))=fit_literal(&terms,&program["tokenizer"],capacity,b)?{return Ok(Some(text));}
     if marker["allowUnlabeled"]==true{return Ok(Some(String::new()));}
@@ -309,6 +350,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     }
     let extent_field=if row["fields"].get("media_extent_valid").is_some(){"media_extent_valid"}else{"valid"};
     let hash=actual_image(row,"media",Some(extent_field))?;
+    verify_role_scale(row,role,&hash)?;
     if role=="codec"{exact_texture(row,&hash,architecture)?;}
     let codec=checked.graphs.get("codec").ok_or("E_MODEL: actual Artwork codec")?;
     let shape=owned_inference::integers(&codec["inputs"]["media"]["shape"])?;
@@ -449,6 +491,29 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn selected_theme_and_style_labels_reach_acquired_literal_context()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let selected=json!({"characters":[{"id":"actual-character"}],"themeStudy":"Tea", "themeVersionLabel":"Tea",
+            "styleStudy":"Ink wash", "scene":{"tags":["garden","warm light"], "internal":"ignored"}});
+        assert_eq!(ordinary_terms(&selected,&mut b)?,vec!["character actual-character","observed tag Tea","observed tag Ink wash","observed tag garden","observed tag warm light"]);
+        Ok(())
+    }
+    #[test]
+    fn role_scale_requires_actual_matching_decoded_original()->Result<()>{
+        let hash="a".repeat(64);
+        let mut row=json!({"preparation":[{"fields":{"media":"/media"},"sourceObservation":{
+            "sha256":hash,"selection":{"artworkVisitSchedule":"role-scale-rotation/1",
+                "artworkScale":"overview","artworkRoleScales":{"image-flow":"overview","codec":"detail"}},
+            "artworkScale":"overview","nativeWindowPreserved":false,"selectedWindow":0}}]});
+        verify_role_scale(&row,"image-flow",&hash)?;
+        assert!(verify_role_scale(&row,"codec",&hash).is_err());
+        row["preparation"][0]["sourceObservation"]["selectedWindow"]=json!(2);
+        assert!(verify_role_scale(&row,"image-flow",&hash).is_err());
+        row["preparation"][0]["sourceObservation"]["selection"]["artworkVisitSchedule"]=json!("per-corpus-epoch");
+        verify_role_scale(&row,"image-flow",&hash)?; // previously signed mixed curriculum
+        Ok(())
+    }
     #[test]
     fn actual_source_support_excludes_padding_hidden_color_and_adjacent_missing_pixels()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);

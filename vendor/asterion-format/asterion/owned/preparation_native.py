@@ -530,7 +530,14 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         if modality=="image" and artwork_multiscale:
             index=const(0)
             for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("artworkVisit"),const(i)))
-            ordinal=branch(mixed,integer("rem",index,var("count")),ordinal)
+            # New signed curricula resolve the graph's explicit scale before
+            # decoding. A detail visit rotates through native windows without
+            # replacement; it does not draw another random tile each epoch.
+            # Older mixed and explicit-window editions keep their exact ABI.
+            role_rotation=compare("eq",get(selection,"/artworkVisitSchedule",None),const("role-scale-rotation/1"))
+            epoch=get(selection,"/artworkVisitEpoch",0)
+            rotation=integer("rem",integer("add",integer("rem",index,var("count")),integer("rem",epoch,var("count"))),var("count"))
+            ordinal=branch(role_rotation,branch(is_overview,const(0),rotation),branch(mixed,integer("rem",index,var("count")),ordinal))
         if modality=="video" and plan.get("animation_corpus_windows") is True:
             # Traverse real temporal windows across the entire original.
             # Across repeats use a stable digest of the original and epoch,

@@ -30,17 +30,73 @@ fn continuity_excerpt(s:&str,n:usize,opening:bool)->&str{
     excerpt(s,n.max(minimum),opening)
 }
 
-fn earlier_context(brief:&str,memory:&[(u64,&str,&str)],keep:usize,b:&mut Budget<'_>)->Result<(String,Vec<Value>)>{
+// A query-relevant contiguous literal (not a generated summary). The
+// retrieval ranking uses actual observed token frequencies; byte boundaries
+// remain independently checkable against the retained original section.
+fn lexical_terms(text:&str,mut visit:impl FnMut(usize,usize,String)){
+    let cjk=|ch:char|matches!(ch as u32,0x3040..=0x30ff|0x3400..=0x9fff|0x20000..=0x3134f);
+    let mut start=None;
+    for (offset,ch) in text.char_indices().chain(std::iter::once((text.len(),' '))){
+        if ch.is_alphanumeric(){start.get_or_insert(offset);}
+        else if let Some(from)=start.take(){
+            let word=&text[from..offset];
+            if word.chars().any(cjk){
+                let mut chars=word.char_indices().peekable();
+                while let Some((a,_))=chars.next(){
+                    if let Some(&(b,ch))=chars.peek(){let z=b+ch.len_utf8();visit(from+a,from+z,word[a..z].to_lowercase());}
+                    else if a==0{visit(from,offset,word.to_lowercase());}
+                }
+            }else{visit(from,offset,word.to_lowercase());}
+        }
+    }
+}
+fn relevant_excerpt<'a>(source:&'a str,query:&str,keep:usize,b:&mut Budget<'_>)->Result<(usize,&'a str)>{
+    use std::collections::{BTreeMap,BTreeSet};
+    if keep>=source.len(){return Ok((0,source))}
+    b.charge((source.len() as u64+query.len() as u64).saturating_mul(4),0)?;
+    let scratch=(source.len() as u64).saturating_mul(48).saturating_add((query.len()as u64).saturating_mul(96));
+    if scratch>b.limits.memory_bytes{let tail=continuity_excerpt(source,keep,false);return Ok((source.len()-tail.len(),tail));}
+    let mut terms=BTreeSet::new();lexical_terms(query,|_,_,key|{terms.insert(key);});
+    let mut hits=Vec::new();let mut frequencies=BTreeMap::new();
+    lexical_terms(source,|from,end,key|{
+        if terms.contains(&key){*frequencies.entry(key.clone()).or_insert(0usize)+=1;hits.push((from,end,key));}
+    });
+    let mut best=None;let mut left=0;let mut score=0.0;let mut counts=BTreeMap::<&str,usize>::new();
+    for right in 0..hits.len(){
+        b.charge(4,0)?;
+        let (_,end,key)=&hits[right];let count=counts.entry(key).or_default();
+        if *count==0{score+=1.0/(frequencies[key] as f64).sqrt();}*count+=1;
+        while left<=right&&end-hits[left].0>keep{
+            let key=hits[left].2.as_str();let count=counts.get_mut(key).unwrap();*count-=1;
+            if *count==0{score-=1.0/(frequencies[key] as f64).sqrt();}left+=1;
+        }
+        if left<=right&&best.is_none_or(|(weight,_,_)|score>weight){best=Some((score,hits[left].0,*end));}
+    }
+    if let Some((_,a,z))=best{
+        let spare=keep-(z-a);let mut from=a.saturating_sub(spare/2);
+        while !source.is_char_boundary(from){from+=1;}
+        let mut end=source.len().min(from+keep);
+        while !source.is_char_boundary(end){end-=1;}
+        return Ok((from,&source[from..end]));
+    }
+    let tail=continuity_excerpt(source,keep,false);Ok((source.len()-tail.len(),tail))
+}
+
+fn earlier_context(brief:&str,memory:&[(u64,&str,&str)],keep:usize,query:Option<&str>,b:&mut Budget<'_>)->Result<(String,Vec<Value>)>{
     if memory.is_empty(){return Ok((brief.to_owned(),Vec::new()))}
     let mut prefix=format!("{brief}\nEarlier passages:");
     let mut observed=Vec::new();
     for (ordinal,source,digest) in memory{
         b.charge(source.len() as u64,0)?;
-        let passage=continuity_excerpt(source,keep,false);
+        let (offset,passage)=if let Some(query)=query{relevant_excerpt(source,query,keep,b)?}else{
+            let suffix=continuity_excerpt(source,keep,false);(source.len()-suffix.len(),suffix)
+        };
         if passage.trim().is_empty(){return Err("E_CAPACITY: no room for all chosen Writing passages".into())}
         prefix.push_str(&format!("\nSection {ordinal}:\n{passage}"));
-        observed.push(json!({"section":ordinal,"sourceSha256":digest,"bytes":passage.len(),
-            "excerptSha256":format!("{:x}",Sha256::digest(passage.as_bytes()))}));
+        let mut receipt=json!({"section":ordinal,"sourceSha256":digest,"bytes":passage.len(),
+            "excerptSha256":format!("{:x}",Sha256::digest(passage.as_bytes()))});
+        if query.is_some(){receipt["startByte"]=json!(offset);}
+        observed.push(receipt);
     }
     Ok((prefix,observed))
 }
@@ -84,7 +140,8 @@ impl NativeSession{
                 Err(e)=>Err(e)
             }
         };
-        let memory=ordered_memory(q,b)?;
+        let mut memory=ordered_memory(q,b)?;
+        let retrieval=q["retrievalContinuity"]==true;
         if !memory.is_empty()&&!matches!(mode,"continue"|"revise-context"){
             return Err("E_TYPE: only a continuation can use earlier passages".into())
         }
@@ -105,8 +162,8 @@ impl NativeSession{
         let revised=if mode=="revise-context"{Some((text(q,"change")?,text(q,"draft")?))}else{None};
         // Only continuity excerpts may shrink. The actual section being
         // revised, its directive and the owner's brief are never truncated.
-        let mut keep=opening.len().max(previous.len()).max(revised.map_or(0,|(change,_)|change.len()))
-            .max(memory.iter().map(|(_,source,_)|source.len()).max().unwrap_or(0));
+        let base_keep=opening.len().max(previous.len()).max(revised.map_or(0,|(change,_)|change.len()));
+        let mut keep=base_keep.max(memory.iter().map(|(_,source,_)|source.len()).max().unwrap_or(0));
         // Try all chosen passages intact before the existing contraction
         // schedule. This preserves an approved detail when the signed
         // tokenizer has space, even with multiple earlier passages.
@@ -119,7 +176,7 @@ impl NativeSession{
             let start=continuity_excerpt(opening,keep,true);
             let end=continuity_excerpt(previous,keep,false);
             let keep_each=if try_all{keep}else{keep.checked_div(memory.len()).unwrap_or(keep)};
-            let (prefix,observed)=earlier_context(brief,&memory,keep_each,b)?;
+            let (prefix,observed)=earlier_context(brief,&memory,keep_each,retrieval.then_some(direction),b)?;
             let (capture,change_len)=if let Some((change,draft))=revised{
                 let carry=continuity_excerpt(change,keep,false);
                 (format!("{prefix}\nOpening:\n{start}\nPrevious:\n{end}\nRevised source section:\n{carry}\nRevise: {direction}\nSection:\n{draft}"),carry.len())
@@ -128,6 +185,10 @@ impl NativeSession{
             }else{(format!("{prefix}\nOpening:\n{start}\nLast:\n{end}\nContinue: {direction}"),0)};
             if fit(&capture,b)?{return Ok((capture,[start.len(),end.len(),change_len],observed))}
             if try_all{try_all=false;}else{keep/=2;}
+            // Automatically retrieved memory is opportunistic; unlike an
+            // explicitly selected passage, it may be absent when the signed
+            // context cannot hold it alongside required literal directives.
+            if keep==0&&retrieval&&!memory.is_empty(){memory.clear();keep=base_keep;}
         }
         if revised.is_some(){return Err("E_CAPACITY: the complete section and its revised continuity do not fit".into());}
         Err("E_CAPACITY: no room for both continuity excerpts and the full new direction".into())
@@ -199,13 +260,13 @@ mod tests{
         let passages=["first fact: café  ","second fact: 日本  "];
         let digests=passages.map(|s|format!("{:x}",Sha256::digest(s.as_bytes())));
         let rows=[(2,passages[0],digests[0].as_str()),(3,passages[1],digests[1].as_str())];
-        let (full,receipts)=earlier_context("Keep all witnesses.",&rows,passages.iter().map(|s|s.len()).max().unwrap(),&mut budget)?;
+        let (full,receipts)=earlier_context("Keep all witnesses.",&rows,passages.iter().map(|s|s.len()).max().unwrap(),None,&mut budget)?;
         assert!(passages.iter().all(|source|full.contains(source)));
         for (i,pin) in receipts.iter().enumerate(){
             assert_eq!(pin["bytes"],passages[i].len());
             assert_eq!(pin["excerptSha256"],digests[i]);
         }
-        let (narrow,receipts)=earlier_context("Keep all witnesses.",&rows,1,&mut budget)?;
+        let (narrow,receipts)=earlier_context("Keep all witnesses.",&rows,1,None,&mut budget)?;
         for (i,pin) in receipts.iter().enumerate(){
             let bytes=usize::try_from(pin["bytes"].as_u64().unwrap())?;
             let suffix=&passages[i][passages[i].len()-bytes..];
@@ -214,5 +275,23 @@ mod tests{
             assert_eq!(pin["excerptSha256"],format!("{:x}",Sha256::digest(suffix.as_bytes())));
         }
         Ok(())
+    }
+    #[test]
+    fn automatic_memory_uses_relevant_middle_literal_with_exact_utf8_range()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source="Ａ first unrelated scene. Héloïse found the amber compass in a drawer. More irrelevant dialogue about dinner.";
+        let (offset,part)=relevant_excerpt(source,"Héloïse amber compass",35,&mut b)?;
+        assert!(part.contains("amber compass"));assert_eq!(&source[offset..offset+part.len()],part);
+        assert!(offset>0&&offset+part.len()<source.len());
+        Ok(())
+    }
+    #[test]
+    fn automatic_memory_uses_pairs_in_unsegmented_japanese()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source="昨日の会議は終わった。彼女は赤い宝石を隠した。夕食を食べた。";
+        let (_,part)=relevant_excerpt(source,"赤い宝石",24,&mut b)?;
+        assert!(part.contains("赤い宝石"));Ok(())
     }
 }

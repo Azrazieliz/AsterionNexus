@@ -122,10 +122,15 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 return Err("E_INCOMPATIBLE: response matching needs one replacement on a teaching graph".into())
             }
         }
+        let optional=if let Some(value)=spec.get("optionalSpecialist"){
+            fields.push("optionalSpecialist");
+            if value!=true||replace{return Err("E_INCOMPATIBLE: only neutral additive specialists can be bypassed".into());}true
+        }else{false};
         if spec.get("mirrors").is_some(){fields.push("mirrors");}
         if spec.get("spatialKernel").is_some(){fields.push("spatialKernel");}exact(spec,&fields)?;
         let id=name(spec,"id")?;
         if !identities.insert(id.clone()){return Err("E_CONFLICT: repeated expansion identity".into())}
+        let residual_attributes=if optional{json!({"optionalSpecialist":id})}else{json!({})};
         let mut targets=vec![(operative::field(spec,"graph")?.to_owned(),operative::field(spec,"edge")?.to_owned())];
         if let Some(mirrors)=spec.get("mirrors"){
             for mirror in mirrors.as_array().ok_or("E_TYPE: shared component mirrors")?{
@@ -283,7 +288,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                     new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[last,up],"shape":hidden,"attrs":{}}));
                     new_nodes.push(json!({"id":projected,"op":"linear","inputs":[lifted,down],"shape":shape,"attrs":{}}));
                 }
-                new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":{}}));
+                new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":residual_attributes}));
                 last=residual;
                 continue;
             }
@@ -328,7 +333,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 last=projected;
                 continue;
             }
-            new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":{}}));
+            new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":residual_attributes}));
             last=residual;
         }
         // Every old consumer is rebound, including public outputs. Input ports,

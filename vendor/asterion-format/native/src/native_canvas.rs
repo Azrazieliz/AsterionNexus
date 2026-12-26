@@ -516,7 +516,8 @@ impl NativeSession{
                 _=>return Err("E_SCOPE: wider context is only an early spatial/material proposal".into()),
             })
         }else{None};
-        let mut source=None;
+        let mut source=None;let mut executed_specialist_route=Value::Null;
+        let specialist_selection=q.get("artworkSpecialists");
         let state=if lattice_decode{
             lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?
         }else if texture_requested{
@@ -611,12 +612,14 @@ impl NativeSession{
             let digest=format!("{:x}",Sha256::digest(operative::field(&q["artworkLattice"],"state")?.as_bytes()));
             let mut controls=json!({"artworkVelocityProbe":true,"artworkContexts":construction_pages});
             if let Some(steps)=steps{controls["steps"]=json!(steps);}
+            if let Some(active)=specialist_selection{controls["activeSpecialists"]=active.clone();}
             let mut result=call("flow",json!({"tensors":{"native":primary["native"],"native_mask":primary["native_mask"],"state":state,
                 "time":{"shape":[1],"values":[time]}},"controls":controls}),b)?;
             if result["artworkVelocityProbe"]!=true{return Err("E_INTEGRITY: acquired flow did not return an actual velocity observation".into());}
             let velocity=lattice_wire(&result["outputs"]["state"].take(),lc,lh,lw,b)?;
-            let answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkLattice":{"schema":"asterion.artwork-shared-heun/1",
+            let mut answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkLattice":{"schema":"asterion.artwork-shared-heun/1",
                 "kind":"velocity","time":time,"shape":[1,lc,lh,lw],"inputWireSha256":digest,"velocity":velocity},"qualityAccepted":false});
+            if specialist_selection.is_some(){answer["artworkSpecialistRouting"]=result["specialistRouting"].take();}
             b.output(&answer)?;return Ok(answer)
         }
         let seed=bytes(operative::field(q,"seed")?,32)?;
@@ -656,8 +659,9 @@ impl NativeSession{
         }
         // Use the runtime's signed flow integration control, not a
         // caller-supplied graph. The kernel bounds steps by its own program.
-        if steps.is_some()||!construction_pages.is_empty()||global_weight.is_some(){
+        if steps.is_some()||!construction_pages.is_empty()||global_weight.is_some()||specialist_selection.is_some(){
             let mut controls=json!({});
+            if let Some(active)=specialist_selection{controls["activeSpecialists"]=active.clone();}
             if let Some(steps)=steps{controls["steps"]=json!(steps);}
             if !construction_pages.is_empty(){controls["artworkContexts"]=json!(construction_pages);}
             if let Some(weight)=global_weight{
@@ -670,6 +674,7 @@ impl NativeSession{
             args=json!({"tensors":args,"controls":controls});
         }
         let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
+        if specialist_selection.is_some(){executed_specialist_route=evolved["specialistRouting"].take();}
         let state=evolved["outputs"]["state"].take();
         if stage=="flowProbe"{return emit("state",state,b)}
         state
@@ -783,6 +788,7 @@ impl NativeSession{
         }
         let mut answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
+        if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true});}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}

@@ -124,34 +124,78 @@ fn evidence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Val
         "changeCenterX":(weight>0.).then(||cx/weight),"changeCenterY":(weight>0.).then(||cy/weight)});
     Ok((rec(&[1,4,h,w],image),rec(&[1,1,h,w],activity),rec(&[1,1,h,w],support),observation))
 }
+// Examine the actual prepared canvas, not an unrelated 32x32 thumbnail.
+// A coarse search proposes displacement only; the final match and reverse
+// match both use consecutive pixels. The compact 4x4 regional *language*
+// remains unchanged so existing acquired token graphs remain compatible.
+struct MotionRaster<'a>{media:&'a Tensor,valid:&'a Tensor,frames:usize,h:usize,w:usize}
+impl MotionRaster<'_>{
+    fn patch(&self,t:usize,xy:[i64;2],stride:i64)->Option<[[f32;4];25]>{
+        let [x,y]=xy;
+        if x<2*stride||y<2*stride||x+2*stride>=self.w as i64||y+2*stride>=self.h as i64{return None;}
+        let plane=self.h*self.w;
+        let mut sample=[[0.;4];25];
+        let mut n=0;
+        for dy in -2..=2{for dx in -2..=2{
+            let at=t*plane+(y+dy*stride)as usize*self.w+(x+dx*stride)as usize;
+            if self.valid.values[at]!=1.||self.media.values[3*self.frames*plane+at]<0.{return None;}
+            for c in 0..4{sample[n][c]=self.media.values[c*self.frames*plane+at];}
+            n+=1;
+        }}
+        let spread=sample.iter().map(|p|(0..3).map(|c|(p[c]-sample[12][c]).abs()).sum::<f32>()).sum::<f32>();
+        (spread>=0.8).then_some(sample)
+    }
+    fn best(&self,from:usize,to:usize,point:[i64;2],b:&mut Budget<'_>)->Result<Option<([i64;2],f64)>>{
+        let extent=[self.w as i64,self.h as i64];
+        // Coarse grid scales to the actual sampled raster. This is a
+        // search-spacing heuristic, not a resolution or displacement cap.
+        let mut stride=((self.w.max(self.h).div_ceil(32)).next_power_of_two())as i64;
+        let mut seed=[0,0];let mut first=true;
+        loop{
+            let pixel_step=(stride/2).max(1);
+            let mut candidates=Vec::new();
+            if let Some(source)=self.patch(from,point,pixel_step){
+                let radius=if first{8}else{4};
+                let centre=seed.map(|n|n/stride*stride);
+                for y in -radius..=radius{b.check()?;for x in -radius..=radius{
+                    b.charge(250,0)?;
+                    let d=[centre[0]+x*stride,centre[1]+y*stride];
+                    if (0..2).any(|axis|d[axis].abs()>extent[axis]/4){continue;}
+                    let Some(observed)=self.patch(to,[point[0]+d[0],point[1]+d[1]],pixel_step)else{continue;};
+                    let cost=source.iter().zip(&observed).map(|(a,z)|(0..4).map(|c|(a[c]-z[c]).abs()as f64).sum::<f64>()).sum::<f64>();
+                    candidates.push((cost,d));
+                }}
+            }
+            candidates.sort_unstable_by(|a,z|a.0.total_cmp(&z.0).then_with(||a.1.cmp(&z.1)));
+            let accepted=candidates.first().and_then(|&(cost,d)|{
+                let runner=candidates.get(1)?.0;
+                // The source is normalized signed RGBA (-1 to 1). Reject
+                // flat/repetitive/occluded patches instead of learning zero.
+                let margin=runner-cost;
+                (cost<18.8&&margin>=0.58).then_some((d,margin*127.5/100.))
+            });
+            if stride==1{return Ok(accepted);}
+            if let Some((d,_))=accepted{seed=d;}
+            first=false;stride/=2;
+        }
+    }
+    fn reciprocal(&self,from:usize,to:usize,point:[i64;2],b:&mut Budget<'_>)->Result<Option<([f64;2],f64)>>{
+        let Some((f,margin))=self.best(from,to,point,b)?else{return Ok(None);};
+        let Some((r,back_margin))=self.best(to,from,[point[0]+f[0],point[1]+f[1]],b)?else{return Ok(None);};
+        if (f[0]+r[0]).abs()+(f[1]+r[1]).abs()>1{return Ok(None);}
+        let extent=[self.w as f64,self.h as f64];
+        Ok(Some((std::array::from_fn(|axis|(f[axis]-r[axis])as f64*0.5/extent[axis]),margin.min(back_margin))))
+    }
+}
 fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Value,Value,Value)>{
     let(f,h,w)=axes(media)?;let p=h*w;
-    let mut scans=Vec::new();let mut support=Vec::new();
-    for t in 0..times.len(){
-        b.charge(32*32*16,0)?;let mut rgba=vec![0u8;4096];let mut actual=vec![false;1024];
-        for y in 0..32{for x in 0..32{
-            let sy=((2*y+1)*h/64).min(h-1);let sx=((2*x+1)*w/64).min(w-1);
-            let at=t*p+sy*w+sx;let k=y*32+x;
-            if v.values[at]>0.{
-                for c in 0..4{rgba[4*k+c]=((media.values[c*f*p+at]+1.)*127.5).round().clamp(0.,255.)as u8;}
-                actual[k]=rgba[4*k+3]>0;
-            }
-        }}
-        scans.push(rgba);support.push(actual);
-    }
-    let patch=|s:&[bool],x:i32,y:i32|->bool{
-        (2..=29).contains(&x)&&(2..=29).contains(&y)&&(-2..=2).all(|dy|(-2..=2).all(|dx|s[((y+dy)*32+x+dx)as usize]))
-    };
+    let raster=MotionRaster{media,valid:v,frames:f,h,w};
     let mut sums=[[0f64;2];16];let mut counts=[0usize;16];let mut rows=Vec::new();
-    for t in 1..scans.len(){b.check()?;let mut regions=Vec::new();
+    for t in 1..times.len(){b.check()?;let mut regions=Vec::new();
         for k in 0..16{
-            let (x,y)=(4+8*(k%4) as i32,4+8*(k/4) as i32);
-            let sample=if patch(&support[t-1],x,y){
-                crate::knowledge_media::animation_correspondence(&scans[t-1],&scans[t],x,y,b)?
-                    .filter(|(d,_)|patch(&support[t],x+d[0].round()as i32,y+d[1].round()as i32))
-            }else{None};
-            let observation=sample.map(|(d,margin)|{
-                let vector=[d[0]/32.,d[1]/32.];counts[k]+=1;sums[k][0]+=vector[0];sums[k][1]+=vector[1];
+            let point=[((2*(k%4)+1)*w/8)as i64,((2*(k/4)+1)*h/8)as i64];
+            let observation=raster.reciprocal(t-1,t,point,b)?.map(|(vector,margin)|{
+                counts[k]+=1;sums[k][0]+=vector[0];sums[k][1]+=vector[1];
                 json!({"displacement":vector,"distinctMatchMargin":margin})
             });
             regions.push(observation);
@@ -161,11 +205,22 @@ fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Resul
     let direction=counts.iter().enumerate().map(|(i,n)|
         if *n==0{Value::Null}else{json!([((sums[i][0]/ *n as f64)*1000.).round() as i32,((sums[i][1]/ *n as f64)*1000.).round() as i32,*n])}).collect::<Vec<_>>();
     let mut appearance=Vec::new();
-    for k in 0..16{let mut rgba=[0u32;4];let mut n=0u32;
-        for y in 8*(k/4)..8*(k/4+1){for x in 8*(k%4)..8*(k%4+1){let at=y*32+x;if support[0][at]{n+=1;for c in 0..4{rgba[c]+=scans[0][at*4+c]as u32;}}}}
-        appearance.push(if n==0{Value::Null}else{json!([rgba[0]/n,rgba[1]/n,rgba[2]/n,n])});
+    b.charge((p as u64).checked_mul(16).ok_or("E_LIMIT: opening raster aggregation")?,0)?;
+    for k in 0..16{let mut rgba=[0u64;3];let mut n=0u64;
+        for y in (k/4)*h/4..(k/4+1)*h/4{b.check()?;for x in (k%4)*w/4..(k%4+1)*w/4{
+            let at=y*w+x;
+            if v.values[at]==1.&&media.values[3*f*p+at]>=0.{
+                n+=1;
+                for c in 0..3{rgba[c]+=((media.values[c*f*p+at]+1.)*127.5).round().clamp(0.,255.)as u64;}
+            }
+        }}
+        // Preserve the established compact graph's support scale (0..64):
+        // its meaning is observed coverage, rather than a fixed raster.
+        let region=( (k/4+1)*h/4-(k/4)*h/4 )*((k%4+1)*w/4-(k%4)*w/4);
+        appearance.push(if n==0{Value::Null}else{json!([rgba[0]/n,rgba[1]/n,rgba[2]/n,(n as f64*64./region as f64).round().max(1.)as u64])});
     }
-    Ok((json!({"kind":"reversible-screen-correspondence","grid":[4,4],"intervals":rows,"cameraMotionKnown":false}),
+    Ok((json!({"kind":"reversible-screen-correspondence","grid":[4,4],"intervals":rows,"cameraMotionKnown":false,
+        "measuredCanvas":[w,h],"finalSample":"consecutive-prepared-canvas-pixels","previewUsedAsEvidence":false}),
         json!({"kind":"motion","displacementMilliAndSupport":direction}),json!({"kind":"opening-spatial-raster","rgbAndSupport":appearance})))
 }
 // Signed metadata enriches the actual moving-image direction without
@@ -345,6 +400,29 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn actual_canvas_motion_uses_reciprocal_pixels_and_respects_unknown_support()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let(w,h,f)=(96usize,80usize,2usize);let p=w*h;
+        let mut values=vec![0.;4*f*p];let mut support=vec![1.;4*f*p];
+        for c in 0..4{for y in 0..h{for x in 0..w{
+            let i=y*w+x;let value=if c==3{1.}else{(((x*13+y*7+c*17+x*y)%137)as f32/68.)-1.};
+            values[c*f*p+i]=value;
+            if x+4<w&&y+4<h{values[c*f*p+p+(y+4)*w+x+4]=value;}
+        }}}
+        let shape=vec![1,4,f,h,w];
+        let media=Tensor::new(shape.clone(),values)?;
+        let valid=Tensor::new(shape.clone(),support.clone())?;
+        let raster=MotionRaster{media:&media,valid:&valid,frames:f,h,w};
+        let(motion,_)=raster.reciprocal(0,1,[48,40],&mut b)?.expect("visible reciprocal witness");
+        assert_eq!(motion,[4./w as f64,4./h as f64]);
+        for c in 0..4{support[c*f*p+p+44*w+52]=0.;}
+        let valid=Tensor::new(shape,support)?;
+        let raster=MotionRaster{media:&media,valid:&valid,frames:f,h,w};
+        assert!(raster.reciprocal(0,1,[48,40],&mut b)?.is_none());
+        Ok(())
+    }
     #[test]
     fn two_frame_conditioning_never_exposes_unobserved_or_later_rasters()->Result<()>{
         let shape=vec![1,4,4,2,2];let mut values=vec![0.;64];let mut support=vec![1.;64];

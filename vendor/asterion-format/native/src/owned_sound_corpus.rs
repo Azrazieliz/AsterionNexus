@@ -15,10 +15,26 @@ fn actual(row:&Value)->Result<&Value>{
         o["claimsCanonicalTruth"]!=false||o["window"]["paddingIsObserved"]!=false||o["nativeMetadata"]["packetClockDigest"].as_str().is_none_or(|v|v.len()!=64)||
         row["evidence"].as_array().is_none_or(|e|!e.iter().any(|v|v==hash)){return Err("E_EVIDENCE: exact original audio packet clock required".into());}Ok(o)
 }
+/// Reuse exact fractional-phase kernels across a rational sample-rate ratio.
+/// Filter weights still use the original floating point formula and order;
+/// clipped edges are normalized only over source samples actually present.
+fn gcd(mut a: usize, mut z: usize) -> usize {
+    while z != 0 { let r = a % z; a = z; z = r; } a
+}
+fn phase_weights(frac:f64, cutoff:f64, radius:i64)->Vec<f64>{
+    (-radius..=radius).map(|d|{
+        let x=frac-d as f64;
+        let a=std::f64::consts::PI*x*cutoff;
+        let sinc=if a.abs()<1e-14{1.}else{libm::sin(a)/a};
+        let win=if x.abs()<radius as f64{0.5+0.5*libm::cos(std::f64::consts::PI*x/radius as f64)}else{0.};
+        cutoff*sinc*win
+    }).collect()
+}
 /// Windowed bandlimited rate adaptation uses only recorded source samples.
 /// Missing source intervals remain unobserved, not generated audio. A mono
 /// recording can condition both output channels, explicitly as a mono copy.
 fn normalize(media:&Tensor,valid:&Tensor,source:&Value,target_rate:usize,n:usize,b:&mut Budget<'_>)->Result<(Tensor,Tensor,Value)>{
+    if target_rate==0||n==0{return Err("E_CLOCK: positive Sound projection clock".into());}
     let(c,raw)=dimensions(media)?;if c!=2||media.shape!=valid.shape||media.values.iter().any(|v|!v.is_finite()||!(-1.0..=1.0).contains(v))||valid.values.iter().any(|v|*v!=0.&&*v!=1.){return Err("E_EVIDENCE: actual signed-unit audio and source validity".into());}
     let rate=usize::try_from(source["clock"]["sampleRate"].as_u64().filter(|n|*n>0&&*n<=768000).ok_or("E_CLOCK: actual source audio rate")?)?;
     let actual=source["window"]["validExtent"].as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: valid original audio extent")?;
@@ -35,15 +51,46 @@ fn normalize(media:&Tensor,valid:&Tensor,source:&Value,target_rate:usize,n:usize
     let subvisit=(visit/windows)%(subwindows as u64);
     let start=(subvisit as usize).saturating_mul(stride).min(available);
     let cutoff=(target_rate as f64/rate as f64).min(1.);let radius=libm::ceil(16./cutoff)as i64;
+    let allocation=(n as u64).checked_mul(16).ok_or("E_LIMIT: projected Sound allocation")?;
+    let free=b.limits.memory_bytes.checked_sub(allocation).ok_or("E_RESOURCE_EXHAUSTED: projected Sound PCM")?;
+    let taps=(2*radius+1) as usize;
+    let common=gcd(rate,target_rate);
+    let phase_count=target_rate/common;
+    // Common 44.1/48 kHz pairs need only 160 phases. Exotic rates or tiny
+    // windows use a scratch kernel rather than allocating a huge phase table.
+    // The limit here is a fraction of actual operation memory, not a rate cap.
+    let kernel_bytes=(taps as u64).checked_mul(8).ok_or("E_LIMIT: Sound filter kernel")?;
+    if rate!=target_rate && kernel_bytes>free{return Err("E_RESOURCE_EXHAUSTED: Sound filter kernel".into());}
+    let cache_bytes=(phase_count as u64).checked_mul(kernel_bytes+32).unwrap_or(u64::MAX);
+    let cache=rate!=target_rate && phase_count<n && cache_bytes<=free/2;
+    let mut phases:Vec<Option<Vec<f64>>>=if cache{vec![None;phase_count]}else{Vec::new()};
+    let mut generated=0usize;
     let mut out=vec![0f32;2*n];let mut mask=vec![0f32;2*n];
     for t in 0..n{b.check()?;let numerator=t as u128*rate as u128;let whole=start+usize::try_from(numerator/target_rate as u128)?;if whole>=count{continue;}
         let frac=(numerator%target_rate as u128)as f64/target_rate as f64;
         if rate==target_rate{b.charge(4,0)?;for ch in 0..2{let from=if mono{0}else{ch};if from<channels{out[ch*n+t]=media.values[from*raw+whole];mask[ch*n+t]=1.;}}continue;}
-        b.charge((2*radius+1)as u64*24,0)?;let mut weight=0.;let mut sum=[0.;2];
-        for d in -radius..=radius{let at=whole as i128+d as i128;if at<0||at>=count as i128{continue;}let x=frac-d as f64;let a=std::f64::consts::PI*x*cutoff;let sinc=if a.abs()<1e-14{1.}else{libm::sin(a)/a};let win=if x.abs()<radius as f64{0.5+0.5*libm::cos(std::f64::consts::PI*x/radius as f64)}else{0.};let v=cutoff*sinc*win;weight+=v;
-            for ch in 0..2{let from=if mono{0}else{ch};if from<channels{sum[ch]+=v*media.values[from*raw+at as usize]as f64;}}}
+        let scratch;
+        let kernel=if cache{
+            let phase=((numerator%target_rate as u128) as usize)/common;
+            if phases[phase].is_none(){
+                b.charge(taps as u64*24,0)?;
+                phases[phase]=Some(phase_weights(frac,cutoff,radius));generated+=1;
+            }
+            phases[phase].as_ref().unwrap()
+        }else{
+            b.charge(taps as u64*24,0)?;
+            scratch=phase_weights(frac,cutoff,radius);generated+=1;&scratch
+        };
+        b.charge(taps as u64*8,0)?;
+        let mut weight=0.;let mut sum=[0.;2];
+        for (i,&v) in kernel.iter().enumerate(){
+            let at=whole as i128+i as i128-radius as i128;
+            if at<0||at>=count as i128{continue;}weight+=v;
+            for ch in 0..2{let from=if mono{0}else{ch};if from<channels{sum[ch]+=v*media.values[from*raw+at as usize]as f64;}}
+        }
         if weight.abs()>1e-12{for ch in 0..2{if mono||ch<channels{out[ch*n+t]=(sum[ch]/weight).clamp(-1.,1.)as f32;mask[ch*n+t]=1.;}}}
     }
+    debug_assert!(!cache||generated<=phase_count);
     if !mask.contains(&1.){return Err("E_EVIDENCE: no actual audio samples on target clock".into());}
     Ok((Tensor::new(vec![1,2,n],out)?,Tensor::new(vec![1,2,n],mask)?,json!({"schema":"asterion.observed-sound-rate-projection/1","sourcePacketClockDigest":source["nativeMetadata"]["packetClockDigest"],"sourceRate":rate,"targetRate":target_rate,"windowStart":source["window"]["start"],"sourceStart":start,"subwindowVisit":subvisit,"subwindowCount":subwindows,"sourceMonoMirrored":mono,"unknownSamplesMasked":true,"inventedAudio":false})))
 }
@@ -54,9 +101,10 @@ fn spectral_observation(media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>
     let n=dimensions(media)?.1;let size=1024usize;let step=1024usize;
     let mut bands=[0f64;8];let mut sum=0.;let mut centroid=0.;let mut windows=0usize;
     let borders=[100.,250.,500.,1000.,2000.,4000.,8000.];
-    for ch in 0..2{for start in (0..n).step_by(step){
+    let mut flux=[0f64;8];let mut transitions=0usize;
+    for ch in 0..2{let mut previous:Option<[f64;8]>=None;for start in (0..n).step_by(step){
         let stop=(start+size).min(n);let observed=(start..stop).take_while(|i|valid.values[ch*n+i]>0.).count();
-        if observed<2{continue;}b.check()?;
+        if observed<2{previous.take();continue;}b.check()?;
         let values=(start..start+observed).map(|i|media.values[ch*n+i]as f64).collect::<Vec<_>>();
         let used=Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
         let power=crate::neutral_view::observed_acoustic_power(&values,size,u32::try_from(rate)?,&|work|{
@@ -64,9 +112,22 @@ fn spectral_observation(media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>
             if next>remaining{return Err("E_RESOURCE_EXHAUSTED: observed acoustic spectrum".into());}used.set(next);Ok(())
         })?;
         b.charge(used.get(),0)?;windows+=1;
-        for (i,p) in power.into_iter().enumerate(){b.charge(12,0)?;let hz=i as f64*rate as f64/size as f64;let band=borders.partition_point(|edge|hz>=*edge);bands[band]+=p;sum+=p;centroid+=hz*p;}
+        let mut current=[0f64;8];
+        for (i,p) in power.into_iter().enumerate(){b.charge(12,0)?;let hz=i as f64*rate as f64/size as f64;let band=borders.partition_point(|edge|hz>=*edge);bands[band]+=p;current[band]+=p;sum+=p;centroid+=hz*p;}
+        let energy=current.iter().sum::<f64>();
+        // Level-independent spectral transitions differentiate stationary
+        // textures from evolving attacks without guessing beats or melody.
+        // Partial windows and gaps are not compared as actual transitions.
+        if observed==size&&energy>1e-20{
+            current.iter_mut().for_each(|p|*p/=energy);
+            if let Some(prior)=previous{
+                b.charge(32,0)?;transitions+=1;
+                for i in 0..8{flux[i]+=(current[i]-prior[i]).max(0.);}
+            }
+            previous=Some(current);
+        }else{previous=None;}
     }}
-    Ok(json!({"bandsPermille":if sum>0.{bands.map(|v|(1000.*v/sum).round()as u32)}else{[0;8]},"centroidHz":if sum>0.{(centroid/sum).round()as u32}else{0},"measuredWindows":windows,"sourceOnly":true}))
+    Ok(json!({"bandsPermille":if sum>0.{bands.map(|v|(1000.*v/sum).round()as u32)}else{[0;8]},"centroidHz":if sum>0.{(centroid/sum).round()as u32}else{0},"measuredWindows":windows,"positiveSpectralFluxPermille":if transitions>0{flux.map(|v|(1000.*v/transitions as f64).round()as u32)}else{[0;8]},"observedTransitions":transitions,"sourceOnly":true}))
 }
 fn observed_terms(row:&Value,source:&Value,projection:&Value,media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<(String,String,Value)>{
     let n=dimensions(media)?.1;let mut bins=Vec::new();let mut overall=0.;let mut total=0usize;
@@ -85,9 +146,87 @@ fn observed_terms(row:&Value,source:&Value,projection:&Value,media:&Tensor,valid
     let first=window_start.checked_add(projection["sourceStart"].as_u64().ok_or("E_CLOCK: original Sound subwindow start")?).filter(|v|*v<original_frames).ok_or("E_CLOCK: exact observed Sound subwindow")?;
     let channel=source["window"]["start"][0].as_u64().ok_or("E_CLOCK: original Sound channel start")?;
     let spectrum=spectral_observation(media,valid,rate,b)?;
-    let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"originalFrames":original_frames,"originalRate":source_rate,"sourceWindowStart":first,"sourceChannelOffset":channel,"sourceMetadata":known,"bins":bins,"spectrum":spectrum,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.},"semanticScoreObserved":false,"metadataIsObservedNotInferred":true});
+    let(mut left,mut right,mut joint,mut paired)=(0f64,0f64,0f64,0usize);
+    for t in 0..n{
+        b.charge(12,0)?;
+        if valid.values[t]==0.||valid.values[n+t]==0.{continue;}
+        let l=media.values[t] as f64;let r=media.values[n+t] as f64;
+        left+=l*l;right+=r*r;joint+=l*r;paired+=1;
+    }
+    let stereo=if projection["sourceMonoMirrored"]!=false||paired==0||left+right<=1e-20{Value::Null}else{
+        json!({"pairedSamples":paired,"coherenceMilli":if left*right>1e-20{Some((1000.*joint/(left*right).sqrt()).round()as i64)}else{None},
+            "sideEnergyPermille":(1000.*(left+right-2.*joint).max(0.)/(2.*(left+right))).round()as u32})
+    };
+    let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"originalFrames":original_frames,"originalRate":source_rate,"sourceWindowStart":first,"sourceChannelOffset":channel,"sourceMetadata":known,"bins":bins,"spectrum":spectrum,"stereo":stereo,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.},"semanticScoreObserved":false,"metadataIsObservedNotInferred":true});
     let compact=serde_json::to_string(&json!([first,original_frames,source_rate,channel,bins,spectrum["bandsPermille"],spectrum["centroidHz"]]))?;let brief=format!("{literal}Sound with measured relative envelope and timing; {n} samples at {rate} Hz, observed window within original of {original_frames} samples at {source_rate} Hz");
     Ok((brief,compact,observation))
+}
+/// Source-scale ordered acoustic form. Unlike the local codec crop, this
+/// covers the entire actually decoded original packet window at its own rate.
+/// A token budget chooses temporal resolution; it never cuts off the tail or
+/// manufactures a complete form from a truncated serialization. Features are
+/// intentionally non-invertible: energy, lag-one roughness, transient energy
+/// change and stereo side balance, not melody or instrument labels.
+fn observed_form(raw:&Tensor,valid:&Tensor,source:&Value,capacity:usize,b:&mut Budget<'_>)->Result<(String,Value)>{
+    let(channels,extent)=dimensions(raw)?;
+    if channels!=2||raw.shape!=valid.shape{return Err("E_SHAPE: Sound form source clock".into());}
+    let count=source["window"]["validExtent"][1].as_u64().filter(|v|*v>0&&*v<=extent as u64).ok_or("E_CLOCK: Sound form source extent")? as usize;
+    let actual_channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: Sound form source channels")? as usize;
+    let rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: Sound form source rate")?;
+    // One byte per quantized feature plus delimiters, and reserve BOS/EOS.
+    // The acquired byte-complete tokenizer may merge these bytes but cannot
+    // expand them. A segment is at least 20 ms unless the original is shorter.
+    let segments=capacity.checked_sub(5).map(|v|v/6).filter(|v|*v>0).ok_or("E_MODEL: admitted Sound form capacity")?
+        .min((count as u128*50/rate as u128).max(1) as usize).min(count);
+    let mut measurements=Vec::with_capacity(segments);
+    let mut peak_power=0f64;
+    let mut previous_power=None;
+    for segment in 0..segments{
+        let first=(segment as u128*count as u128/segments as u128) as usize;
+        let end=((segment+1) as u128*count as u128/segments as u128) as usize;
+        let(mut power,mut diff,mut pairs,mut stereo,mut joint)=(0f64,0f64,0usize,0f64,0f64);
+        let mut observed=0usize;
+        for t in first..end{
+            b.charge(32,0)?;
+            for ch in 0..actual_channels{
+                let i=ch*extent+t;
+                if valid.values[i]!=1.{return Err("E_EVIDENCE: Sound form includes unobserved samples".into());}
+                let v=raw.values[i] as f64;
+                power+=v*v;observed+=1;
+                // Include true cross-segment continuity without touching
+                // preceding or following unobserved source samples.
+                if t>0&&valid.values[i-1]==1.{let delta=v-raw.values[i-1] as f64;diff+=delta*delta;pairs+=1;}
+            }
+            if actual_channels==2{
+                let l=raw.values[t] as f64;let r=raw.values[extent+t] as f64;
+                stereo+=(l-r)*(l-r);joint+=l*l+r*r;
+            }
+        }
+        let energy=power/observed as f64;
+        let roughness=if pairs>0&&energy>1e-20{(diff/pairs as f64/(4.*energy)).clamp(0.,1.)}else{0.};
+        let transition=previous_power.map(|v:f64|if v+energy>1e-20{(energy-v)/(energy+v)}else{0.});
+        previous_power=Some(energy);
+        let side=if actual_channels==2&&joint>1e-20{Some((stereo/(2.*joint)).clamp(0.,1.))}else{None};
+        peak_power=peak_power.max(energy);
+        measurements.push((energy,roughness,transition,side));
+    }
+    let digit=|value:f64|char::from_digit((15.*value.clamp(0.,1.)).round() as u32,16).unwrap();
+    let mut text=String::from("F1:");
+    for(energy,roughness,transition,side) in measurements{
+        if text.len()>3{text.push(';');}
+        text.push(digit(if peak_power>1e-20{(energy/peak_power).sqrt()}else{0.}));
+        text.push(digit(roughness.sqrt()));
+        text.push(transition.map(|v|digit((v+1.)*0.5)).unwrap_or('?'));
+        text.push(side.map(digit).unwrap_or('?'));
+    }
+    if text.len()+2>capacity{return Err("E_INVARIANT: complete ordered Sound form token budget".into());}
+    let first=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: Sound form original start")?;
+    let original=source["window"]["sourceShape"][2].as_u64().ok_or("E_CLOCK: Sound form original extent")?;
+    if first.checked_add(count as u64).is_none_or(|end|end>original){return Err("E_EVIDENCE: Sound form exceeds original extent".into());}
+    Ok((text,json!({"schema":"asterion.observed-sound-form/1","sourceRate":rate,"sourceWindowStart":first,
+        "sourceFrames":count,"originalFrames":original,"segments":segments,"channels":actual_channels,
+        "features":["relativeRms","normalizedRoughness","signedEnergyTransition","stereoSideRatio"],
+        "wholeDecodedWindow":true,"wholeOriginal":first==0&&count as u64==original,"semanticScoreObserved":false})))
 }
 fn encoded(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
@@ -102,13 +241,31 @@ pub(crate) fn slice_ceiling(a:&Value,r:&Value,cp:&Value,counts:&BTreeMap<String,
 pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointStorage,rows:&mut BTreeMap<(String,u64),Arc<Value>>,maximum:u64,b:&mut Budget<'_>)->Result<u64>{if !enabled(a){return Ok(0);}let mut held=0;let codec=&checked.graphs["audio-codec"];let n=codec["inputs"]["media"]["shape"][2].as_u64().ok_or("E_MODEL: Sound codec extent")? as usize;let rate=a["source"]["ownedArchitecture"]["sample_rate"].as_u64().ok_or("E_MODEL: Sound rate")? as usize;
     let lex=crate::native_session::artwork_corpus_tokenizer(a,b)?;
     for ((name,ordinal),shared) in rows.iter_mut(){b.check()?;let stage=checked.recipe["stages"].as_array().and_then(|r|r.iter().find(|s|s["name"]==*name)).ok_or("E_MODEL: Sound stage")?;let role=operative::field(stage,"graph")?;let graph=&checked.graphs[role];let row=Arc::get_mut(shared).ok_or("E_INVARIANT: Sound sample alias")?;let source=actual(row)?.clone();
-        let raw=tensor_for(&row["fields"]["media"],&Value::Null)?;let valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;let (media,valid,projection)=normalize(&raw,&valid,&source,rate,n,b)?;
-        let (brief,structure,observation)=observed_terms(row,&source,&projection,&media,&valid,rate,b)?;let fields=row["fields"].as_object_mut().ok_or("E_MODEL: actual Sound fields")?;fields.clear();
+        let raw=tensor_for(&row["fields"]["media"],&Value::Null)?;let raw_valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;let (media,valid,projection)=normalize(&raw,&raw_valid,&source,rate,n,b)?;
+        let (mut brief,structure,mut observation)=observed_terms(row,&source,&projection,&media,&valid,rate,b)?;
+        let form=if role=="long-form-sound"{
+            let cap=graph["inputs"]["form"]["shape"][1].as_u64().ok_or("E_MODEL: Sound form extent")? as usize;
+            let (text,receipt)=observed_form(&raw,&raw_valid,&source,cap.checked_add(1).ok_or("E_LIMIT: Sound form target")?,b)?;
+            let first=receipt["sourceWindowStart"].as_u64().unwrap_or(0);
+            let frames=receipt["originalFrames"].as_u64().unwrap_or(1).max(1);
+            // Give the form head source position and length, not its targets.
+            // Retain the same user-visible tokenizer/graph and local flow curriculum.
+            brief=format!("Observed Sound form position {} permille. {}",(1000u128*first as u128/frames as u128),brief);
+            observation["formWindow"]=receipt;
+            Some(text)
+        }else{None};
+        let fields=row["fields"].as_object_mut().ok_or("E_MODEL: actual Sound fields")?;fields.clear();
         if role=="audio-codec" {put(fields,"media",rec(&media.shape,media.values.clone()))?;put(fields,"media_valid",rec(&valid.shape,valid.values.clone()))?;}
         else{
             let cap=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound brief extent")? as usize;let mut ids=encoded(&brief,cap,&lex,b)?;ids.resize(cap,0);put(fields,"brief_tokens",json!({"shape":[1,cap],"dtype":"int32","values":ids}))?;
             if role=="sound-structure"||role=="long-form-sound"{
-                let key=if role=="sound-structure"{"tokens"}else{"form"};let cap=graph["inputs"][key]["shape"][1].as_u64().ok_or("E_MODEL: Sound structure extent")? as usize;let seq=encoded(&structure,cap+1,&lex,b)?;if seq.len()<2{return Err("E_EVIDENCE: actual Sound observation sequence".into());}let mut x=seq[..seq.len()-1].to_vec();let mut y=seq[1..].to_vec();x.resize(cap,0);y.resize(cap,-100);put(fields,key,json!({"shape":[1,cap],"dtype":"int32","values":x}))?;put(fields,"targets",json!({"shape":[1,cap],"dtype":"int32","values":y}))?;
+                let key=if role=="sound-structure"{"tokens"}else{"form"};let cap=graph["inputs"][key]["shape"][1].as_u64().ok_or("E_MODEL: Sound structure extent")? as usize;let seq=if let Some(form)=&form{
+                    let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+                    let ids=crate::owned_decode::literal_observed_tokens(form.as_bytes(),&lex,&mut numeric,b.cancellation())?;
+                    b.record_observed(numeric.work,0,false)?;
+                    if ids.len()>cap+1{return Err("E_INTEGRITY: Sound form must retain complete original observations".into());}
+                    ids.into_iter().map(|id|id as i64).collect()
+                }else{encoded(&structure,cap+1,&lex,b)?};if seq.len()<2{return Err("E_EVIDENCE: actual Sound observation sequence".into());}let mut x=seq[..seq.len()-1].to_vec();let mut y=seq[1..].to_vec();x.resize(cap,0);y.resize(cap,-100);put(fields,key,json!({"shape":[1,cap],"dtype":"int32","values":x}))?;put(fields,"targets",json!({"shape":[1,cap],"dtype":"int32","values":y}))?;
             }else{
                 let token_count=graph["inputs"]["score_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound acoustic description extent")? as usize;let mut tokens=encoded(&structure,token_count,&lex,b)?;tokens.resize(token_count,0);put(fields,"score_tokens",json!({"shape":[1,token_count],"dtype":"int32","values":tokens}))?;
                 if cp["cursors"]["stage-2"].as_u64().unwrap_or(0)==0{return Err("E_INCOMPLETE: actual acquired audio codec required".into());}
@@ -129,6 +286,50 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn long_form_retains_temporal_order_and_complete_observed_tail()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let n=4000;
+        let source=json!({"clock":{"sampleRate":1000},"window":{"start":[0,200],"sourceShape":[1,1,5000],"validExtent":[1,n]}});
+        let signal=(0..n).map(|i|(if i<n/2{0.125}else{0.75})*(if i%2==0{1.}else{-1.})).collect::<Vec<f32>>();
+        let mut raw=signal.clone();raw.resize(n*2,0.);
+        let mut valid=vec![1.;n];valid.resize(n*2,0.);
+        let valid=Tensor::new(vec![1,2,n],valid)?;
+        let (form,receipt)=observed_form(&Tensor::new(vec![1,2,n],raw)?,&valid,&source,50,&mut b)?;
+        let parts=form.strip_prefix("F1:").unwrap().split(';').collect::<Vec<_>>();
+        assert_eq!(parts.len(),receipt["segments"].as_u64().unwrap() as usize);
+        assert!(parts[0].starts_with('3'));assert!(parts.last().unwrap().starts_with('f'));
+        assert!(parts.iter().all(|v|v.ends_with('?'))); // no unobserved stereo identity
+        assert_eq!(receipt["sourceFrames"],n);assert_eq!(receipt["wholeOriginal"],false);
+        assert!(form.len()+2<=50);
+        let mut reverse=signal.into_iter().rev().collect::<Vec<_>>();reverse.resize(n*2,0.);
+        let (other,_)=observed_form(&Tensor::new(vec![1,2,n],reverse)?,&valid,&source,50,&mut b)?;
+        assert_ne!(form,other);
+        Ok(())
+    }
+    #[test]
+    fn rational_phase_reuse_matches_direct_filter_on_partial_source_edges()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let source=json!({"clock":{"sampleRate":44100},"window":{"sourceShape":[1,1,400],"validExtent":[1,400]},"nativeMetadata":{"packetClockDigest":"a".repeat(64)}});
+        let signal=(0..400).map(|i|((i*37%113)as f32-56.)/64.).collect::<Vec<_>>();
+        let mut raw=signal.clone();raw.resize(800,0.);
+        let mut mask=vec![1.;400];mask.resize(800,0.);
+        let(out,valid,_)=normalize(&Tensor::new(vec![1,2,400],raw)?,&Tensor::new(vec![1,2,400],mask)?,&source,48000,440,&mut b)?;
+        assert!(b.work<440*33*24);
+        for t in 0..440 {
+            let time=t*44100;let whole=time/48000;
+            if whole>=400{assert_eq!(valid.values[t],0.);continue;}
+            let weights=phase_weights((time%48000)as f64/48000.,1.,16);
+            let(mut w,mut sum)=(0.,0.);
+            for(i,&v)in weights.iter().enumerate(){
+                let at=whole as i32+i as i32-16;
+                if (0..400).contains(&at){w+=v;sum+=v*signal[at as usize]as f64;}
+            }
+            assert_eq!(out.values[t],(sum/w).clamp(-1.,1.)as f32);
+            assert_eq!(out.values[t],out.values[440+t]);
+        }
+        Ok(())
+    }
     #[test]
     fn acoustic_summary_is_measured_only_on_observed_source_samples()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);

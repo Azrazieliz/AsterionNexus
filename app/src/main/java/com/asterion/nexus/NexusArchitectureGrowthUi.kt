@@ -24,6 +24,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     var gated by remember(profile){mutableStateOf(false)}
     var replace by remember(profile){mutableStateOf(false)}
     var adapter by remember(profile){mutableStateOf(false)}
+    var optionalSpecialist by remember(profile){mutableStateOf(true)}
     var width by remember(profile){mutableStateOf("64")}
     var depth by remember(profile){mutableStateOf("1")}
     var heads by remember(profile){mutableStateOf("0")}
@@ -73,6 +74,10 @@ internal fun NexusArchitectureGrowthUi(profile:String){
             }
         }else{
             Row{
+                Checkbox(optionalSpecialist,{optionalSpecialist=it},enabled=!busy&&!replace)
+                Text("Make this new residual independently routable for controlled production")
+            }
+            Row{
                 Checkbox(adapter,{on->adapter=on;if(on){gated=false;replace=false;matchResponse=false;depth="1";heads="0";spatialKernel="1";width=maxOf(1,current.channels/4).toString()}},enabled=!busy)
                 Text("Learn only a low-rank adapter; preserve existing weights and optimizer history")
             }
@@ -113,7 +118,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         busy=true;message=""
         try{
             withContext(Dispatchers.IO){NexusArchitectureEvolution.select(c,profile,checkNotNull(parent),checkNotNull(current),
-                width.toInt(),if(adapter)1 else depth.toInt(),if(adapter)0 else heads.toInt(),mirrors,if(adapter)1 else spatialKernel.toInt(),replace,matchResponse,gated,adapter)}
+                width.toInt(),if(adapter)1 else depth.toInt(),if(adapter)0 else heads.toInt(),mirrors,if(adapter)1 else spatialKernel.toInt(),replace,matchResponse,gated,adapter,optionalSpecialist&&!replace&&!factor)}
             selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.expansion(c,profile)}
             message="The constructed successor will be enrolled with the next approved originals."
         }catch(cancel:CancellationException){throw cancel}

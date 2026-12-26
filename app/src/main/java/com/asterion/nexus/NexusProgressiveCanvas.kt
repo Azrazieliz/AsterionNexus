@@ -580,7 +580,16 @@ internal object NexusProgressiveCanvas {
                 NexusVisualKnowledge.readArtwork(c,pin,signal,privateReview){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision).also{q->
                         if(artworkRouting){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
-                            approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}}
+                            approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}
+                            artwork?.activeSpecialists?.let{q.put("artworkSpecialists",JSONArray(it.sorted()))}}
+                    }
+                    fun requireSpecialistRoute(answer:JSONObject){
+                        artwork?.activeSpecialists?.let{expected->
+                            val route=answer.getJSONObject("artworkSpecialistRouting")
+                            require(route.getString("schema")=="asterion.explicit-specialist-route/1")
+                            val actual=route.getJSONArray("active")
+                            require((0 until actual.length()).map{actual.getString(it)}.toSet()==expected)
+                        }
                     }
                     val spec=JSONObject(native.request(request("inspect").toString()))
                     NexusCanvasRefinement.requireNative(spec)
@@ -705,6 +714,7 @@ internal object NexusProgressiveCanvas {
                             if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
                                 (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
+                            if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
                             if(q.has("artworkOverview"))require(r.getJSONObject("artworkContextFusion").getString("schema")=="asterion.artwork-local-global-field/1"&&
                                 r.getJSONObject("artworkContextFusion").getBoolean("sameStateAndTime"))
                             rgba(r.getString("rgba"))
@@ -822,7 +832,8 @@ internal object NexusProgressiveCanvas {
                             if(g.workspace()>available/3||checkpointBytes+g.frameW.toLong()*g.frameH*8>NexusPhoneBudget.spendable(dir))return null
                             val steps=artwork.steps?:spec.getInt("artworkDefaultSteps")
                             require(steps in 1..spec.getInt("artworkMaximumSteps"))
-                            val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps")
+                            val routeKey=artwork.activeSpecialists?.let{"/specialists/"+p.digest(JSONArray(it.sorted()).toString())}.orEmpty()
+                            val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps$routeKey")
                             fun observation(tile:NexusArtworkLattice.Tile,state:FloatArray,kind:String,time:Float?=null):Pair<JSONObject,String>{
                                 val wire=NexusArtworkLattice.wire(state)
                                 val scope=JSONObject().put("schema","asterion.artwork-shared-heun/1").put("kind",kind)
@@ -856,6 +867,7 @@ internal object NexusProgressiveCanvas {
                             }){tile,state,time->
                                 val (q,hash)=observation(tile,state,"velocity",time)
                                 val answer=JSONObject(native.request(q.toString()))
+                                requireSpecialistRoute(answer)
                                 val receipt=checked(answer,hash,"velocity")
                                 require(receipt.getDouble("time").toFloat()==time)
                                 NexusArtworkLattice.parse(receipt.getString("velocity"),g.nativeCount)

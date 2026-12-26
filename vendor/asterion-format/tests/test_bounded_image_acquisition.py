@@ -114,6 +114,7 @@ def test_artwork_corpus_uses_exact_topology_grid_and_mixed_original_windows():
     assert "scaled-source-tile" in overview and "whole-original-aspect-preserving-projection" in overview
     assert "/native/conditioning/globalOutputGrid/canvas" in overview
     nodes=list(walk(source["body"]))
+    assert "/artworkVisitEpoch" in nodes and "role-scale-rotation/1" in nodes
     assert "asterion.e01-original-multiscale-visit/1" in nodes and "targetIsObservedProjection" in [key for n in nodes if isinstance(n,dict) for key in n]
     assert sum(isinstance(v,dict) and v.get("op")=="image.extentMask" for v in nodes)==1
     assert not any(isinstance(v,dict) and v.get("name")=="global" for v in nodes)

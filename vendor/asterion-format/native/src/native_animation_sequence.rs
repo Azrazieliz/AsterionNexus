@@ -48,39 +48,92 @@ fn detail_wire(tensor:&Value,shape:&Value,count:usize,b:&mut Budget<'_>)->Result
     for value in values{b.charge(16,0)?;let v=finite(value)? as f32;if !v.is_finite(){return Err("E_NUMERIC: temporal latent".into());}raw.extend_from_slice(&v.to_le_bytes());}
     Ok(encode(&raw))
 }
-// Match at least one pair of actual previous and generated frames. Weight
-// velocity as well as color, trim the duplicate overlap, then decay the
-// measured boundary residual. Never extrapolate this across a camera cut.
-fn splice(clip:&mut [u8],prior:&[u8],stride:usize,b:&mut Budget<'_>)->Result<(usize,f64)>{
-    if stride==0||prior.len()!=2*stride||clip.len()%stride!=0||clip.len()/stride<4{
+// Match actual previous and generated frames in linear premultiplied
+// light. Invisible hidden RGB must not determine either the splice or a
+// correction; straight-sRGB arithmetic otherwise adds coloured halos.
+fn splice_sample(pixel:&[u8],table:&[f64;256])->[f64;4]{
+    let alpha=pixel[3]as f64/255.;
+    [table[pixel[0]as usize]*alpha,table[pixel[1]as usize]*alpha,table[pixel[2]as usize]*alpha,alpha]
+}
+fn splice_pixel(pixel:&mut [u8],sample:[f64;4]){
+    let alpha=sample[3].clamp(0.,1.);
+    pixel[3]=(255.*alpha).round()as u8;
+    for c in 0..3{
+        if pixel[3]==0{pixel[c]=0;continue;}
+        let linear=(sample[c]/alpha).clamp(0.,1.);
+        let srgb=if linear<=0.0031308{12.92*linear}else{1.055*libm::pow(linear,1./2.4)-0.055};
+        pixel[c]=(srgb*255.).round().clamp(0.,255.)as u8;
+    }
+}
+/// Before/after error of the first emitted boundary increment relative to
+/// the actual retained increment, measured after RGBA quantization.
+struct Splice{start:usize,residual:f64,increment_before:f64,increment_after:f64,frames_corrected:usize}
+fn splice(clip:&mut [u8],prior:&[u8],stride:usize,b:&mut Budget<'_>)->Result<Splice>{
+    if stride==0||stride%4!=0||prior.len()!=2*stride||clip.len()%stride!=0||clip.len()/stride<4{
         return Err("E_SHAPE: two actual preceding frames and a complete learned motion window required".into())
     }
+    let table:[f64;256]=std::array::from_fn(|i|{
+        let v=i as f64/255.;if v<=0.04045{v/12.92}else{libm::pow((v+0.055)/1.055,2.4)}
+    });
     let frames=clip.len()/stride;
     let mut best=(2usize,f64::INFINITY);
     for start in 2..=frames/2{
-        b.charge(stride as u64*24,0)?;b.check()?;
+        b.charge(stride as u64*40,0)?;
         let mut loss=0.;
-        for c in 0..stride{
-            let last=prior[stride+c]as f64;
-            let here=clip[(start-1)*stride+c]as f64;
-            let velocity=(last-prior[c]as f64)-(here-clip[(start-2)*stride+c]as f64);
-            loss+=(here-last).powi(2)+0.5*velocity.powi(2);
+        for c in (0..stride).step_by(4){
+            if c%16384==0{b.check()?;}
+            let last=splice_sample(&prior[stride+c..stride+c+4],&table);
+            let before=splice_sample(&prior[c..c+4],&table);
+            let here=splice_sample(&clip[(start-1)*stride+c..(start-1)*stride+c+4],&table);
+            let earlier=splice_sample(&clip[(start-2)*stride+c..(start-2)*stride+c+4],&table);
+            for k in 0..4{
+                let velocity=(last[k]-before[k])-(here[k]-earlier[k]);
+                loss+=(here[k]-last[k]).powi(2)+0.5*velocity.powi(2);
+            }
         }
         if loss<best.1{best=(start,loss)}
     }
     let start=best.0;
     let stop=(frames-start).min((frames/3).max(2));
-    for n in 0..stop{
-        b.charge(stride as u64*24,0)?;b.check()?;
-        let t=(n+1)as f64/stop as f64;
-        let decay=(1.-t).powi(2)*(1.+2.*t);
-        for c in 0..stride{
-            let delta=prior[stride+c]as f64-clip[(start-1)*stride+c]as f64;
+    let mut increment_before=0.;let mut increment_after=0.;
+    b.charge((stop as u64).checked_mul(stride as u64).and_then(|v|v.checked_mul(96)).ok_or("E_LIMIT: E04 seam correction work")?,0)?;
+    for c in (0..stride).step_by(4){
+        if c%16384==0{b.check()?;}
+        let prior_last=splice_sample(&prior[stride+c..stride+c+4],&table);
+        let prior_first=splice_sample(&prior[c..c+4],&table);
+        let generated_last=splice_sample(&clip[(start-1)*stride+c..(start-1)*stride+c+4],&table);
+        let generated_first=splice_sample(&clip[start*stride+c..start*stride+c+4],&table);
+        let actual_velocity: [f64;4]=std::array::from_fn(|k|prior_last[k]-prior_first[k]);
+        // Continue one step of observed motion, not a held still. Compute
+        // target in the valid premultiplied gamut; never synthesize hidden
+        // RGB by dividing a negative or negligible coverage.
+        let mut target=std::array::from_fn::<_,4,_>(|k|(prior_last[k]+actual_velocity[k]).clamp(0.,1.));
+        for k in 0..3{target[k]=target[k].min(target[3]);}
+        let correction:[f64;4]=std::array::from_fn(|k|target[k]-generated_first[k]);
+        let slope:[f64;4]=std::array::from_fn(|k|actual_velocity[k]-(generated_first[k]-generated_last[k]));
+        for k in 0..4{increment_before+=(generated_first[k]-target[k]).powi(2);}
+        // Hermite residual decays to zero with zero derivative, leaving the
+        // remainder of the learned motion byte-identical. The slope term is
+        // shaped by the same temporal span; bound its overshoot to the
+        // measured boundary residual/velocity envelope.
+        for n in 0..stop{
             let i=(start+n)*stride+c;
-            clip[i]=(clip[i]as f64+decay*delta).round().clamp(0.,255.)as u8;
+            let sample=splice_sample(&clip[i..i+4],&table);
+            let t=n as f64/(stop-1).max(1)as f64;
+            let fade=(1.-t).powi(2)*(1.+2.*t);
+            let tangent=t*(1.-t).powi(2)*(stop-1)as f64;
+            if n+1==stop{continue;} // exact final learned bytes, including hidden RGB
+            let corrected=std::array::from_fn(|k|{
+                let envelope=correction[k].abs()+slope[k].abs();
+                sample[k]+(fade*correction[k]+tangent*slope[k]).clamp(-envelope,envelope)
+            });
+            splice_pixel(&mut clip[i..i+4],corrected);
         }
+        let first=splice_sample(&clip[start*stride+c..start*stride+c+4],&table);
+        for k in 0..4{increment_after+=(first[k]-target[k]).powi(2);}
     }
-    Ok((start,libm::sqrt(best.1/stride as f64)/255.))
+    Ok(Splice{start,residual:libm::sqrt(best.1/stride as f64),increment_before:libm::sqrt(increment_before/stride as f64),
+        increment_after:libm::sqrt(increment_after/stride as f64),frames_corrected:stop-1})
 }
 
 // Two approved drawings can bracket a physical shot interval. Interpolate
@@ -562,7 +615,8 @@ impl NativeSession{
             }
         }
         drop(clip);
-        let (start,loss)=if let Some(ref previous)=prior{splice(&mut rgba,previous,stride,b)?}else{(0,0.)};
+        let seam=prior.as_ref().map(|previous|splice(&mut rgba,previous,stride,b)).transpose()?;
+        let start=seam.as_ref().map_or(0,|s|s.start);
         b.charge(samples as u64*12,0)?;b.check()?;
         if let Some(clock)=q.get("motionClock"){
             // Absolute cut time begins AFTER the seam. An unused decoder
@@ -591,7 +645,12 @@ impl NativeSession{
         let emitted=&rgba[start*stride..];
         result["sourceConditioned"]=json!(field=="flow-source");
         result["splice"]=json!(start);
-        result["boundaryResidual"]=if prior.is_some(){json!(loss)}else{Value::Null};
+        result["boundaryResidual"]=seam.as_ref().map_or(Value::Null,|s|json!(s.residual));
+        // These observations describe the actual native splice before any
+        // separately requested K06 motion retiming/keyframe correction.
+        if let Some(s)=seam{result["boundaryContinuation"]=json!({"space":"linear-premultiplied-rgba",
+            "beforeMotionRetiming":true,"firstIncrementRmsBefore":s.increment_before,"firstIncrementRmsAfter":s.increment_after,
+            "correctedFrames":s.frames_corrected,"tailPreserved":true});}
         result["orderedRgba"]=json!(encode(emitted));
         result["sha256"]=json!(format!("{:x}",Sha256::digest(emitted)));
         b.output(&result)?;Ok(result)
@@ -601,6 +660,25 @@ impl NativeSession{
 #[cfg(test)]
 mod movie_budget_tests {
     use super::*;
+    #[test]
+    fn native_splice_continues_actual_increment_and_preserves_learned_tail()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let prior=[80,80,80,255,255,0,0,0,100,100,100,255,0,0,255,0];
+        let mut clip=vec![];
+        for value in [72,92,96,98,105,110,115,120]{
+            clip.extend_from_slice(&[value,value,value,255,0,255,0,0]);
+        }
+        let untouched=clip.clone();
+        let seam=splice(&mut clip,&prior,8,&mut b)?;
+        assert_eq!(seam.start,2);
+        assert!(seam.increment_before>0.01);
+        assert!(seam.increment_after<seam.increment_before*0.1);
+        assert_eq!(&clip[seam.start*8+4..seam.start*8+8],&[0,0,0,0]);
+        let end=(seam.start+seam.frames_corrected)*8;
+        assert_eq!(&clip[end..],&untouched[end..]);
+        Ok(())
+    }
     #[test]
     fn movie_index_does_not_require_memory_for_rendering_retained_frames(){
         assert_eq!(movie_index_reserve(160,512*160+65536).unwrap(),147456);

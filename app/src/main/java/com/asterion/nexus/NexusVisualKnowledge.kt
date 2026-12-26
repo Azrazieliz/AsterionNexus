@@ -598,7 +598,7 @@ internal object NexusVisualKnowledge {
     private fun comparison(c:Context,rows:List<JSONObject>,signal:CancellationSignal):JSONArray{
         val catalogs=rows.filter{it.optString("profile")=="K07"}
         val subjects=rows.filter{it.optString("profile")=="K01"}
-        require(subjects.size in 1..12&&catalogs.size<=1){"Choose 1–12 Characters and at most one K07 reference"}
+        require(subjects.isNotEmpty()&&catalogs.size<=1){"Choose Characters and at most one K07 reference"}
         val rules=subjects.map{study(c,it,signal).rule}
         if(catalogs.isEmpty())return JSONArray(rules)
         // Exact migrated and historical K07 references are read in place,
