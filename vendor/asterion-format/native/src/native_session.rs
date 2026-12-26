@@ -1172,7 +1172,7 @@ impl NativeSession {
     }
 
     fn context_clips(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        if self.output_only||!matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(_)|Profile::Knowledge(2|5))){
+        if self.output_only||!matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(_)|Profile::Knowledge(2..=6))){
             return Err("E_PERMISSION: contextual Knowledge selection belongs to a human production workspace".into());
         }
         if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"sourceNamespace"|"sourceRevision"|"expected"|"after"|"limit"|"budget"))){

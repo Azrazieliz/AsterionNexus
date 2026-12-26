@@ -114,7 +114,7 @@ internal class NexusNativeDocumentSession private constructor(
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
                         throw IOException("Private review requires exact trusted read-only native inspection")
                     signal.throwIfCanceled()
-                    val cooperationNotice=if(styleWorkspace||artistWorkspace||motionWorkspace)NexusStyleCooperationGrants.restore(context,native,
+                    val cooperationNotice=if(creativeWorkspace)NexusStyleCooperationGrants.restore(context,native,
                         checkNotNull(integrated),dependencies,signal) else null
                     return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,owner?.resources?.getLong("read_bytes")?:0L,cooperationNotice)
                 }finally{signal.setOnCancelListener(null)}

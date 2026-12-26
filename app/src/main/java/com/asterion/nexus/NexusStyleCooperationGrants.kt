@@ -82,7 +82,7 @@ internal object NexusStyleCooperationGrants {
     }
 
     fun restore(c:Context,native:NativePackage,receiver:NexusPrivateReviewSource.Binding,uris:List<Uri>,signal:CancellationSignal):String?{
-        val sources=selected(c,uris)
+        val sources=selected(c,uris).distinct().filter{it.namespace!=receiver.namespace}
         val pins=(sources+receiver).distinct()
         val restored=mutableSetOf<String>()
         var unavailable=0
@@ -96,6 +96,25 @@ internal object NexusStyleCooperationGrants {
                 attach(native,exactRequest(grant,receiver,recipient,source))
                 restored+=name
             }catch(failure:Exception){signal.throwIfCanceled();unavailable++}
+        }
+        // The selected file may already have a source-owner grant pinned in
+        // the receiving file. Reuse that exact native policy rather than
+        // asking the owner to export and re-import its JSON representation.
+        // Selection does not create, extend or re-sign any authority.
+        for(source in sources){
+            signal.throwIfCanceled()
+            val name=key(receiver,receiver,source)
+            if(name in restored)continue
+            try{
+                val request=JSONObject().put("method","nativeContextClips").put("operation","select")
+                    .put("expected",receiver.revision).put("sourceNamespace",source.namespace).put("sourceRevision",source.revision)
+                val result=JSONObject(native.request(request.toString()))
+                val recipient=result.getJSONObject("recipient")
+                require(result.getBoolean("attached")&&result.getBoolean("receiverUnchanged")&&
+                    result.getString("namespace")==source.namespace&&result.getString("revision")==source.revision&&
+                    recipient.getString("namespace")==receiver.namespace&&recipient.getString("revision")==receiver.revision)
+                restored+=name
+            }catch(failure:Exception){signal.throwIfCanceled()}
         }
         val pending=sources.count{key(receiver,receiver,it) !in restored}
         return if(pending==0&&unavailable==0)null else "$pending cooperating file(s) need an available source-owner clip; local Knowledge remains available."
