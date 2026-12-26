@@ -69,7 +69,9 @@ fn make(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
         "attention"=>{
             let heads=integer(attrs,"heads")?;let width=s[0][2];let d=width/heads;let queries=s[0][1];let keys=s[1][1];
             let batch=start/(queries*width);let row=start/width%queries;let head=start%width/d;let feature=start%d;
-            let causal=attrs["causal"].as_bool().unwrap_or(false);let live_keys=if causal{keys.min(row+1)}else{keys};
+            let causal=attrs["causal"].as_bool().unwrap_or(false);let end=p.attention_key_end(s,b,c)?;
+            let live_keys=if causal{end.min(row+1)}else{end};
+            if live_keys==0{return Ok(None);}
             let elements=live_keys.checked_mul(d).and_then(|v|v.checked_mul(2)).and_then(|v|v.checked_add(d)).and_then(|v|v.checked_add(if s.len()==4{live_keys}else{0})).ok_or("E_LIMIT: attention tile")?;
             if !fit(elements,d,reverse,b){return Ok(None);}
             admit(elements,d,b)?;

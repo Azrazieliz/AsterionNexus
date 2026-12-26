@@ -15,7 +15,7 @@ struct Record<'a>{value:&'a Value,windows:Vec<Window>,count:usize,last:usize}
 struct Page{operand:usize,span:usize,values:Vec<f64>,older:usize,newer:usize}
 pub(super) struct Pages<'a>{
     store:&'a dyn CheckpointStorage,records:Vec<Record<'a>>,
-    cache:Vec<Page>,slots:usize,newest:usize,oldest:usize,
+    cache:Vec<Page>,slots:usize,newest:usize,oldest:usize,attention_end:Option<usize>,
 }
 impl<'a> Pages<'a>{
     pub(super) fn new(store:&'a dyn CheckpointStorage,records:&[&'a Value],b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -56,7 +56,7 @@ impl<'a> Pages<'a>{
         if spans_total!=0&&slots==0{return Err("E_RESOURCE_EXHAUSTED: paged input cache workspace".into());}
         b.reserve(bytes.checked_add(128<<10).ok_or("E_LIMIT: bounded page cache")?)?;
         let mut cache=Vec::new();cache.try_reserve_exact(slots)?;
-        Ok(Self{store,records:index,cache,slots,newest:ABSENT,oldest:ABSENT})
+        Ok(Self{store,records:index,cache,slots,newest:ABSENT,oldest:ABSENT,attention_end:None})
     }
 
     // Intrusive LRU links avoid a scan or tree allocation per scalar.
@@ -103,6 +103,16 @@ impl<'a> Pages<'a>{
         }
         Ok(&self.cache[slot].values[index-start..])
     }
+    // The mask is one authenticated immutable operand for this invocation.
+    // Scan a broadcast tail once, not once per query or output channel.
+    fn attention_key_end(&mut self,s:&[Vec<usize>],b:&mut Budget,c:&AtomicBool)->Result<usize>{
+        if let Some(end)=self.attention_end{return Ok(end);}
+        let mut end=s[1][1];
+        if s.len()==4&&s[3]==[1,1,1,end]{
+            while end>0{b.charge(1,c)?;if self.get(3,end-1,b,c)?!=0.0{break;}end-=1;}
+        }
+        self.attention_end=Some(end);Ok(end)
+    }
     pub(super) fn get(&mut self,operand:usize,index:usize,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         Ok(self.window(operand,index,b,c)?[0])
     }
@@ -122,7 +132,7 @@ fn dot_logit(p:&mut Pages<'_>,s:&[Vec<usize>],batch:usize,head:usize,row:usize,c
     Ok(if backward{dot*(1.0/length)}else{dot/length})
 }
 fn attention_stats(p:&mut Pages<'_>,s:&[Vec<usize>],batch:usize,head:usize,row:usize,heads:usize,causal:bool,backward:bool,b:&mut Budget,c:&AtomicBool)->Result<(f64,f64)>{
-    let keys=s[1][1];let mut maximum=f64::NEG_INFINITY;
+    let end=p.attention_key_end(s,b,c)?;let keys=if causal{end.min(row+1)}else{end};let mut maximum=f64::NEG_INFINITY;
     for col in 0..keys{maximum=maximum.max(dot_logit(p,s,batch,head,row,col,heads,causal,backward,b,c)?);}
     if maximum==f64::NEG_INFINITY{return Ok((maximum,0.0));}
     let mut sum=0.0;for col in 0..keys{sum+=libm::exp(dot_logit(p,s,batch,head,row,col,heads,causal,backward,b,c)?-maximum);}
@@ -205,8 +215,9 @@ fn forward_scalar(op:&str,index:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Valu
         "attention"=>{let(n,d,m)=(s[0][1],s[0][2],s[1][1]);let heads=integer(attrs,"heads")?;let width=d/heads;let batch=index/(n*d);let row=index/d%n;let head=index%d/width;let feature=index%width;
             let causal=attrs["causal"].as_bool().unwrap_or(false);let key=(batch*n+row)*heads+head;
             let(maximum,sum)=stats.fetch(key,||attention_stats(p,s,batch,head,row,heads,causal,false,b,c))?;
-            if maximum==f64::NEG_INFINITY{0.0}else{let mut value=0.0;for col in 0..m{let logit=dot_logit(p,s,batch,head,row,col,heads,causal,false,b,c)?;
-                value+=libm::exp(logit-maximum)/sum*v!(2,(batch*m+col)*d+head*width+feature);}value}},
+            let end=p.attention_key_end(s,b,c)?;let live=if causal{end.min(row+1)}else{end};
+            if maximum==f64::NEG_INFINITY{0.0}else{let mut value=0.0;for col in 0..live{let logit=dot_logit(p,s,batch,head,row,col,heads,causal,false,b,c)?;
+                let coefficient=libm::exp(logit-maximum)/sum;if coefficient!=0.0{value+=coefficient*v!(2,(batch*m+col)*d+head*width+feature);}}value}},
         "conv"|"conv_transpose"=>{
             let transposed=op=="conv_transpose";let stride=integers(&attrs["stride"])?;let pad=integers(&attrs["padding"])?;
             let kernel=&s[1][2..];let ks=extent(kernel)?;let input=&s[0][2..];let ins=extent(input)?;let outs=extent(&shape[2..])?;
@@ -324,6 +335,35 @@ fn split_matrix_forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut P
     })
 }
 
+// Compute a contiguous part of one query/head in one ordered key pass.
+    // Unlike the scalar fallback, every output feature shares the actual
+    // probability, rather than recomputing the Q·K reduction for each lane.
+fn attention_forward_run(index:usize,count:usize,s:&[Vec<usize>],attrs:&Value,
+    p:&mut Pages<'_>,stats:&mut Stats,values:&mut Vec<f32>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let(n,width,keys)=(s[0][1],s[0][2],s[1][1]);let heads=integer(attrs,"heads")?;let d=width/heads;
+    let batch=index/(n*width);let row=index/width%n;let head=index%width/d;let feature=index%d;
+    let lanes=(d-feature).min(count).min(256);
+    if lanes==0{return Err("E_INVARIANT: paged attention lane progress".into());}
+    let causal=attrs["causal"].as_bool().unwrap_or(false);let key=(batch*n+row)*heads+head;
+    let end=p.attention_key_end(s,b,c)?;let live=if causal{end.min(row+1)}else{end};
+    let (maximum,sum)=stats.fetch(key,||attention_stats(p,s,batch,head,row,heads,causal,false,b,c))?;
+    b.with_live_scope(|b|{
+        b.reserve((lanes as u64).checked_mul(8).ok_or("E_LIMIT: paged attention lane state")?)?;
+        b.charge(lanes as u64,c)?;let mut sums=vec![0.0;lanes];
+        if maximum!=f64::NEG_INFINITY{
+            for col in 0..live{
+                let logit=dot_logit(p,s,batch,head,row,col,heads,causal,false,b,c)?;
+                let probability=libm::exp(logit-maximum)/sum;if probability==0.0{continue;}
+                count_work(lanes,2,b,c)?;
+                let start=(batch*keys+col)*width+head*d+feature;
+                for (lane,total) in sums.iter_mut().enumerate(){*total+=probability*p.get(2,start+lane,b,c)?;}
+            }
+        }
+        for sum in sums{let value=sum as f32;if !value.is_finite(){return Err("E_NUMERIC: paged attention output".into());}values.push(value);}
+        Ok(())
+    })
+}
+
 pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],expected:&[usize],attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let s=shape_list(records)?;let shapes=s.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if forward::primitive_shape_only(op,&shapes,attrs)?!=expected{return Err("E_MODEL: paged forward topology".into());}
@@ -355,7 +395,8 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
             }
             if b.acceleration.requires_device(op,"forward"){return Err("E_RESOURCE_EXHAUSTED: required device route cannot fit a mathematically complete admitted tile".into());}
             let before=b.work;let clock=std::time::Instant::now();
-            if !matches!(op,"linear"|"batch_matmul")||
+            if op=="attention"{attention_forward_run(index,n-values.len(),&s,attrs,&mut pages,&mut stats,&mut values,b,c)?;}
+            else if !matches!(op,"linear"|"batch_matmul")||
                 !matrix_cpu::forward(op,index,n-values.len(),&s,&mut pages,&mut values,b,c)?{
                 let value=forward_scalar(op,index,&s,expected,attrs,&mut pages,&mut stats,b,c)?;
                 values.push(value);
@@ -558,14 +599,18 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
             }}},
         "attention"=>{let(batch,queries,width,keys)=(s[0][0],s[0][1],s[0][2],s[1][1]);let heads=integer(attrs,"heads")?;let d=width/heads;
             let scale=1.0/libm::sqrt(d as f64);let causal=attrs["causal"].as_bool().unwrap_or(false);
+            let end=p.attention_key_end(&s,b,c)?;
             for batch in 0..batch{for head in 0..heads{for row in 0..queries{
+                let live=if causal{end.min(row+1)}else{end};
                 let(maximum,sum)=attention_stats(&mut p,&s,batch,head,row,heads,causal,true,b,c)?;if maximum==f64::NEG_INFINITY{continue;}
                 let mut mean=0.0;
-                for col in 0..keys{count_work(d,6,b,c)?;let probability=libm::exp(dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?-maximum)/sum;let mut dp=0.0;
+                for col in 0..live{let probability=libm::exp(dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?-maximum)/sum;
+                    if probability==0.0{continue;}count_work(d,6,b,c)?;let mut dp=0.0;
                     for i in 0..d{let qi=(batch*queries+row)*width+head*d+i;let ki=(batch*keys+col)*width+head*d+i;let upstream=g!(qi);
                         dp+=upstream*v!(2,ki);add!(2,ki,probability*upstream);}mean+=probability*dp;
                 }
-                for col in 0..keys{count_work(d,8,b,c)?;let probability=libm::exp(dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?-maximum)/sum;let mut dp=0.0;
+                for col in 0..live{let probability=libm::exp(dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?-maximum)/sum;
+                    if probability==0.0{continue;}count_work(d,8,b,c)?;let mut dp=0.0;
                     for i in 0..d{dp+=g!((batch*queries+row)*width+head*d+i)*v!(2,(batch*keys+col)*width+head*d+i);}
                     let gradient=probability*(dp-mean)*scale;
                     for i in 0..d{let qi=(batch*queries+row)*width+head*d+i;let ki=(batch*keys+col)*width+head*d+i;

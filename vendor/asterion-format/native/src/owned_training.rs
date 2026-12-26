@@ -535,13 +535,23 @@ fn reverse(program:&Value,tape:&mut Tape,b:&mut Budget,c:&AtomicBool)->Result<()
         }}
         let output=tape.values.get(id).ok_or("E_MODEL: retained reverse output")?;
         let disjoint_bias=operation=="linear"&&names.len()==3&&names[2]!=names[0]&&names[2]!=names[1];
-        crate::owned_backward::backward_with_disjoint_bias(operation,&args,output,&gradient,&node["attrs"],disjoint_bias,b,c,|argument,index,value|{
-            if !value.is_finite(){return Err("E_NUMERIC: nonfinite native derivative".into());}
-            if !differentiable(argument){if value!=0.0{return Err("E_INVARIANT: discrete input derivative".into());}return Ok(());}
-            let input=tape.gradients.get_mut(names[argument]).ok_or("E_INVARIANT: admitted adjoint storage")?;
-            let element=input.get_mut(index).ok_or("E_INVARIANT: primitive adjoint index")?;*element+=value;
-            if !element.is_finite(){return Err("E_NUMERIC: accumulated derivative overflow".into());}Ok(())
-        })?;
+        if operation=="attention"&&names.len()>=3&&names[0]!=names[1]&&names[0]!=names[2]&&names[1]!=names[2]{
+            let mut q=tape.gradients.remove(names[0]).ok_or("E_INVARIANT: attention query edge")?;
+            let mut k=tape.gradients.remove(names[1]).ok_or("E_INVARIANT: attention key edge")?;
+            let mut v=tape.gradients.remove(names[2]).ok_or("E_INVARIANT: attention value edge")?;
+            crate::owned_backward::backward_attention_disjoint(&args,output,&gradient,&node["attrs"],b,c,
+                [&mut q,&mut k,&mut v])?;
+            tape.gradients.insert(names[0].to_owned(),q);tape.gradients.insert(names[1].to_owned(),k);
+            tape.gradients.insert(names[2].to_owned(),v);
+        }else{
+            crate::owned_backward::backward_with_disjoint_bias(operation,&args,output,&gradient,&node["attrs"],disjoint_bias,b,c,|argument,index,value|{
+                if !value.is_finite(){return Err("E_NUMERIC: nonfinite native derivative".into());}
+                if !differentiable(argument){if value!=0.0{return Err("E_INVARIANT: discrete input derivative".into());}return Ok(());}
+                let input=tape.gradients.get_mut(names[argument]).ok_or("E_INVARIANT: admitted adjoint storage")?;
+                let element=input.get_mut(index).ok_or("E_INVARIANT: primitive adjoint index")?;*element+=value;
+                if !element.is_finite(){return Err("E_NUMERIC: accumulated derivative overflow".into());}Ok(())
+            })?;
+        }
         b.release(bytes(gradient.len(),8)?.checked_add(256).ok_or("E_LIMIT: consumed adjoint")?);
     }
     for(name,descriptor)in program["parameters"].as_object().ok_or("E_MODEL: reverse parameter declarations")?{
@@ -1157,11 +1167,18 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         ("rms_norm",vec![vec![2,3],vec![3]],json!({"epsilon":1e-6})),
         ("group_norm",vec![vec![1,4,3],vec![4],vec![4]],json!({"groups":2,"epsilon":1e-5})),
         ("attention",vec![vec![1,3,4],vec![1,3,4],vec![1,3,4]],json!({"heads":2,"causal":true})),
+        ("attention",vec![vec![2,5,4],vec![2,7,4],vec![2,7,4],vec![1,1,1,7]],json!({"heads":2,"causal":true})),
+        ("attention",vec![vec![2,5,4],vec![2,7,4],vec![2,7,4],vec![1,1,1,7]],json!({"heads":2,"causal":false})),
+        ("attention",vec![vec![1,2,4],vec![1,2,4],vec![1,2,4],vec![1,1,1,2]],json!({"heads":2,"causal":false})),
         ("mul",vec![vec![2,3],vec![3]],json!({})),
         ("bilinear",vec![vec![1,2,3,4]],json!({"height":5,"width":6})),
     ];
     for (op,shapes,attrs) in cases{b.with_live_scope(|b|{
-        let args=shapes.into_iter().map(&tensor).collect::<Result<Vec<_>>>()?;
+        let mut args=shapes.into_iter().map(&tensor).collect::<Result<Vec<_>>>()?;
+        if op=="attention"&&args.len()==4{
+            let mask=&mut args[3];let n=mask.values.len();
+            for(i,value)in mask.values.iter_mut().enumerate(){*value=if n==7&&matches!(i,0|2|3){1.0}else{0.0};}
+        }
         let refs=args.iter().collect::<Vec<_>>();
         let expected=forward::primitive_reference(op,&refs,&attrs,b,c)?;
         let records=args.iter().map(|t|b.with_live_scope(|b|store.save_f32(t,b,c))).collect::<Result<Vec<_>>>()?;

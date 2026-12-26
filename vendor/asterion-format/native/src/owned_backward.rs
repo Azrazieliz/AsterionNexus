@@ -40,6 +40,27 @@ pub(crate) fn backward_with_disjoint_bias(op:&str,args:&[&Tensor],out:&Tensor,g:
     b.acceleration.record_reference(op,"backward",start.elapsed().as_nanos().min(u64::MAX as u128)as u64,b.work.saturating_sub(before));result
 }
 
+/// Fast destination routing for three *distinct* existing attention edges.
+/// The ordinary accelerator dispatch and exact reference loop stay in force;
+/// only repeated string-keyed gradient-map lookups are removed.
+pub(crate) fn backward_attention_disjoint(args:&[&Tensor],out:&Tensor,g:&[f64],
+    attrs:&Value,b:&mut Budget,c:&AtomicBool,mut gradients:[&mut [f64];3])->Result<()>{
+    if !(3..=4).contains(&args.len())||gradients.iter().zip(args).any(|(v,t)|v.len()!=t.values.len()){
+        return Err("E_MODEL: distinct attention adjoint extent".into());
+    }
+    backward_with_disjoint_bias("attention",args,out,g,attrs,false,b,c,|argument,index,value|{
+        if !value.is_finite(){return Err("E_NUMERIC: nonfinite attention derivative".into());}
+        if argument>=3{
+            if value!=0.0{return Err("E_INVARIANT: discrete attention mask derivative".into());}
+            return Ok(());
+        }
+        let target=gradients[argument].get_mut(index).ok_or("E_INVARIANT: attention derivative index")?;
+        *target+=value;
+        if !target.is_finite(){return Err("E_NUMERIC: accumulated attention derivative overflow".into());}
+        Ok(())
+    })
+}
+
 fn exact_linear_bias(g:&[f64],outputs:usize,b:&mut Budget,c:&AtomicBool,
     add:&mut impl FnMut(usize,usize,f64)->Result<()>)->Result<()>{
     if outputs==0||g.len()%outputs!=0{return Err("E_MODEL: linear bias reduction extent".into());}
@@ -146,26 +167,53 @@ pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],at
         "attention"=>{
             let(q,k,v)=(args[0],args[1],args[2]);let(batch,queries,width,keys)=(q.shape[0],q.shape[1],q.shape[2],k.shape[1]);
             let heads=integer(attrs,"heads")?;let d=width/heads;let scale=1.0/libm::sqrt(d as f64);let causal=attrs["causal"].as_bool().unwrap_or(false);
-            let scratch=product(&[keys,16])?;b.reserve(scratch)?;
+            // The forward kernel already clips the causally inaccessible
+            // suffix and a shared all-PAD tail. Those positions are exactly
+            // zero-probability adjoints: do not scatter billions of zero
+            // contributions during native training. Preserve original
+            // strides, key order and f64 reductions of every live edge.
+            let mask=args.get(3).copied();
+            let mut end=keys;
+            if let Some(mask)=mask.filter(|m|m.shape==[1,1,1,keys]){
+                b.charge(keys as u64,c)?;
+                end=mask.values.iter().rposition(|v|*v!=0.0).map_or(0,|i|i+1);
+            }
+            let scratch=product(&[end,16])?;b.reserve(scratch)?;
             let result=(||->Result<()>{
+                let mut probabilities=vec![f64::NEG_INFINITY;end];
+                let mut products=vec![0.0;end];
                 for batch in 0..batch{for head in 0..heads{for row in 0..queries{
-                    b.charge(product(&[keys,d,24])?,c)?;let mut probability=vec![f64::NEG_INFINITY;keys];let mut dp=vec![0.0;keys];
-                    for column in 0..keys{
-                        if causal&&column>row{continue;}
-                        if args.get(3).is_some_and(|mask|mask.values[broadcast_index(&[batch,head,row,column],&mask.shape)]==0.0){continue;}
-                        let mut dot=0.0;for i in 0..d{dot+=q.values[(batch*queries+row)*width+head*d+i]as f64*k.values[(batch*keys+column)*width+head*d+i]as f64;}
+                    let columns=if causal{end.min(row+1)}else{end};
+                    b.charge(product(&[columns.max(1),d,24])?,c)?;
+                    let probability=&mut probabilities[..columns];let dp=&mut products[..columns];
+                    probability.fill(f64::NEG_INFINITY);dp.fill(0.0);
+                    let qstart=(batch*queries+row)*width+head*d;
+                    let kstart=batch*keys*width+head*d;
+                    for column in 0..columns{
+                        if mask.is_some_and(|mask|mask.values[broadcast_index(&[batch,head,row,column],&mask.shape)]==0.0){continue;}
+                        let key=kstart+column*width;
+                        let mut dot=0.0;for i in 0..d{dot+=q.values[qstart+i]as f64*k.values[key+i]as f64;}
                         probability[column]=dot*scale;
                     }
                     let maximum=probability.iter().copied().fold(f64::NEG_INFINITY,f64::max);if maximum==f64::NEG_INFINITY{continue;}
-                    let sum=probability.iter_mut().map(|p|{*p=libm::exp(*p-maximum);*p}).sum::<f64>();for p in &mut probability{*p/=sum;}
-                    for column in 0..keys{for i in 0..d{let qi=(batch*queries+row)*width+head*d+i;let ki=(batch*keys+column)*width+head*d+i;
-                        dp[column]+=g[qi]*v.values[ki]as f64;add(2,ki,probability[column]*g[qi])?;
-                    }}
-                    let mean=probability.iter().zip(&dp).map(|(p,d)|p*d).sum::<f64>();
-                    for column in 0..keys{let gradient=probability[column]*(dp[column]-mean)*scale;for i in 0..d{
-                        let qi=(batch*queries+row)*width+head*d+i;let ki=(batch*keys+column)*width+head*d+i;
-                        add(0,qi,gradient*k.values[ki]as f64)?;add(1,ki,gradient*q.values[qi]as f64)?;
-                    }}
+                    let sum=probability.iter_mut().map(|p|{*p=libm::exp(*p-maximum);*p}).sum::<f64>();for p in probability.iter_mut(){*p/=sum;}
+                    for column in 0..columns{
+                        // A masked or numerically zero probability cannot
+                        // contribute to any of the three differentiable edges.
+                        if probability[column]==0.0{continue;}
+                        let key=kstart+column*width;
+                        for i in 0..d{let qi=qstart+i;let ki=key+i;
+                            dp[column]+=g[qi]*v.values[ki]as f64;add(2,ki,probability[column]*g[qi])?;
+                        }
+                    }
+                    let mean=probability.iter().zip(dp.iter()).map(|(p,d)|p*d).sum::<f64>();
+                    for column in 0..columns{
+                        if probability[column]==0.0{continue;}
+                        let gradient=probability[column]*(dp[column]-mean)*scale;let key=kstart+column*width;
+                        for i in 0..d{let qi=qstart+i;let ki=key+i;
+                            add(0,qi,gradient*k.values[ki]as f64)?;add(1,ki,gradient*q.values[qi]as f64)?;
+                        }
+                    }
                 }}}Ok(())
             })();b.release(scratch);result?;
         },
@@ -311,6 +359,68 @@ mod tests{
         })?;
         assert_eq!(destination,0.5);
         Ok(())
+    }
+
+    // Historical dense reduction, deliberately independent of the clipped
+    // implementation and destination routing above. Preserve even preexisting
+    // gradient contributions so shared graph accumulation remains exact.
+    fn dense_attention_gradients(args:&[&Tensor],g:&[f64],heads:usize,causal:bool,mut out:[Vec<f64>;3])->[Vec<f64>;3]{
+        let(q,k,v)=(args[0],args[1],args[2]);
+        let(batch,queries,width,keys)=(q.shape[0],q.shape[1],q.shape[2],k.shape[1]);
+        let d=width/heads;let scale=1.0/libm::sqrt(d as f64);
+        for b in 0..batch{for h in 0..heads{for row in 0..queries{
+            let mut probabilities=vec![f64::NEG_INFINITY;keys];let mut dp=vec![0.0;keys];
+            for column in 0..keys{
+                if causal&&column>row{continue;}
+                if args.get(3).is_some_and(|mask|mask.values[broadcast_index(&[b,h,row,column],&mask.shape)]==0.0){continue;}
+                let mut dot=0.0;for f in 0..d{dot+=q.values[(b*queries+row)*width+h*d+f]as f64*k.values[(b*keys+column)*width+h*d+f]as f64;}
+                probabilities[column]=dot*scale;
+            }
+            let maximum=probabilities.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+            if maximum==f64::NEG_INFINITY{continue;}
+            let sum=probabilities.iter_mut().map(|p|{*p=libm::exp(*p-maximum);*p}).sum::<f64>();
+            for p in &mut probabilities{*p/=sum;}
+            for column in 0..keys{for f in 0..d{
+                let qi=(b*queries+row)*width+h*d+f;let ki=(b*keys+column)*width+h*d+f;
+                dp[column]+=g[qi]*v.values[ki]as f64;out[2][ki]+=probabilities[column]*g[qi];
+            }}
+            let mean=probabilities.iter().zip(&dp).map(|(p,d)|p*d).sum::<f64>();
+            for column in 0..keys{let gradient=probabilities[column]*(dp[column]-mean)*scale;for f in 0..d{
+                let qi=(b*queries+row)*width+h*d+f;let ki=(b*keys+column)*width+h*d+f;
+                out[0][qi]+=gradient*k.values[ki]as f64;out[1][ki]+=gradient*q.values[qi]as f64;
+            }}
+        }}}
+        out
+    }
+    #[test]
+    fn attention_clipped_suffix_and_direct_edges_preserve_historical_f64_reductions()->Result<()>{
+        let c=AtomicBool::new(false);
+        let seq=|n:usize,offset:usize|(0..n).map(|i|((i*3+offset)%13)as f32/8.0-0.7).collect::<Vec<_>>();
+        let q=t(&[2,5,4],&seq(40,1));let k=t(&[2,7,4],&seq(56,2));let v=t(&[2,7,4],&seq(56,3));
+        let mask=t(&[1,1,1,7],&[1.,0.,1.,1.,0.,0.,0.]);
+        let row_mask=t(&[1,1,5,7],&(0..35).map(|i|if i%3==0{0.}else{1.}).collect::<Vec<_>>());
+        let g=(0..40).map(|i|((i*7)%17)as f64/8.0-1.0).collect::<Vec<_>>();
+        let initial=[vec![0.25;q.values.len()],vec![-0.5;k.values.len()],vec![0.75;v.values.len()]];
+        for (mask,causal) in [(Some(&mask),true),(Some(&mask),false),(Some(&row_mask),true),(Some(&row_mask),false),(None,true),(None,false)]{
+            let mut args=vec![&q,&k,&v];if let Some(mask)=mask{args.push(mask);}
+            let attrs=json!({"heads":2,"causal":causal});
+            let mut b=Budget::new(1<<24,1<<28);
+            let output=crate::owned_inference::primitive("attention",&args,&attrs,&mut b,&c)?;
+            let expected=dense_attention_gradients(&args,&g,2,causal,initial.clone());
+            let mut actual=initial.clone();let before=b.work;
+            backward_reference("attention",&args,&output,&g,&attrs,&mut b,&c,|i,j,x|{actual[i][j]+=x;Ok(())})?;
+            for i in 0..3{assert_eq!(actual[i].iter().map(|x|x.to_bits()).collect::<Vec<_>>(),
+                expected[i].iter().map(|x|x.to_bits()).collect::<Vec<_>>());}
+            if causal||mask.is_some_and(|m|m.shape==[1,1,1,7]){
+                let old_work=40*8+2*2*5*7*2*24;
+                assert!(b.work-before<old_work,"clipped attention did not reduce metered work");
+            }
+            let [mut qg,mut kg,mut vg]=initial.clone();
+            backward_attention_disjoint(&args,&output,&g,&attrs,&mut b,&c,[&mut qg,&mut kg,&mut vg])?;
+            for (direct,old) in [qg,kg,vg].into_iter().zip(expected){
+                assert_eq!(direct.iter().map(|x|x.to_bits()).collect::<Vec<_>>(),old.iter().map(|x|x.to_bits()).collect::<Vec<_>>());
+            }
+        }Ok(())
     }
 
     #[test]

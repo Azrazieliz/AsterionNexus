@@ -90,8 +90,10 @@ fn stat_tile(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attr
 fn attention_tile(start:usize,count:usize,s:&[Vec<usize>],attrs:&Value,p:&mut Pages<'_>,gi:Option<usize>,mapping:&[Option<usize>],cache:&mut ReductionCache,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Vec<f32>)>>{
     let(n,width,keys)=(s[0][1],s[0][2],s[1][1]);let heads=integer(attrs,"heads")?;let d=width/heads;
     let batch=start/(n*width);let row=start/width%n;let head=start%width/d;let feature=start%d;let key=(batch*n+row)*heads+head;
-    let causal=attrs["causal"].as_bool().unwrap_or(false);let live=if causal{keys.min(row+1)}else{keys};
+    let causal=attrs["causal"].as_bool().unwrap_or(false);let end=p.attention_key_end(s,b,c)?;
+    let live=if causal{end.min(row+1)}else{end};
     let lanes=tile_count((d-feature).min(count).min(128),b);if lanes==0{return Ok(None);}
+    if live==0{return Ok(Some((lanes,if gi.is_none(){vec![0.0;lanes]}else{Vec::new()})));}
     let inner=((b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(2<<20)/128)/(lanes as u64+1)).min(live as u64).min(512)as usize;
     if inner==0{return Ok(None);}
     let [max,sum,mean,_]=cache.fetch(key,||{

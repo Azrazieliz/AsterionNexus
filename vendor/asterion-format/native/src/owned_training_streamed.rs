@@ -448,12 +448,21 @@ impl<'a> Parameters<'a>{
                             if v.len()!=n{return Err("E_INTEGRITY: accumulated adjoint shape".into());}accum.insert(*name,(i,v));
                         }
                         let disjoint_bias=op=="linear"&&names.len()==3&&names[2]!=names[0]&&names[2]!=names[1];
-                        crate::owned_backward::backward_with_disjoint_bias(op,&refs,&output,&gradient,&node["attrs"],disjoint_bias,b,c,|argument,index,value|{
-                            if !value.is_finite(){return Err("E_NUMERIC: nonfinite derivative".into());}
-                            if !differentiable(argument){if value!=0.0{return Err("E_INVARIANT: discrete input derivative".into());}return Ok(());}
-                            let target=accum.get_mut(names[argument]).ok_or("E_INVARIANT: admitted adjoint")?.1.get_mut(index).ok_or("E_INVARIANT: derivative index")?;
-                            *target+=value;if !target.is_finite(){return Err("E_NUMERIC: accumulated derivative overflow".into());}Ok(())
-                        })?;
+                        if op=="attention"&&names.len()>=3&&names[0]!=names[1]&&names[0]!=names[2]&&names[1]!=names[2]{
+                            let mut q=accum.remove(names[0]).ok_or("E_INVARIANT: attention query edge")?;
+                            let mut k=accum.remove(names[1]).ok_or("E_INVARIANT: attention key edge")?;
+                            let mut v=accum.remove(names[2]).ok_or("E_INVARIANT: attention value edge")?;
+                            crate::owned_backward::backward_attention_disjoint(&refs,&output,&gradient,&node["attrs"],b,c,
+                                [&mut q.1,&mut k.1,&mut v.1])?;
+                            accum.insert(names[0],q);accum.insert(names[1],k);accum.insert(names[2],v);
+                        }else{
+                            crate::owned_backward::backward_with_disjoint_bias(op,&refs,&output,&gradient,&node["attrs"],disjoint_bias,b,c,|argument,index,value|{
+                                if !value.is_finite(){return Err("E_NUMERIC: nonfinite derivative".into());}
+                                if !differentiable(argument){if value!=0.0{return Err("E_INVARIANT: discrete input derivative".into());}return Ok(());}
+                                let target=accum.get_mut(names[argument]).ok_or("E_INVARIANT: admitted adjoint")?.1.get_mut(index).ok_or("E_INVARIANT: derivative index")?;
+                                *target+=value;if !target.is_finite(){return Err("E_NUMERIC: accumulated derivative overflow".into());}Ok(())
+                            })?;
+                        }
                         let mut saved=Vec::new();for(name,(i,v))in accum{let r=record64(self.store,&v,&args[i].shape,b,c)?;b.reserve(meta(&r,b)?)?;saved.push((name.to_owned(),r));}Ok(saved)
                     })?};
                     remove(&mut gradients,id,b)?;

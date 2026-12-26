@@ -111,3 +111,33 @@ its opening, including production work, output and scratch headroom.
 Explicit owner/campaign grants and retained installed editions are
 unchanged. These are execution resource limits, not content restrictions
 or an assertion that the producer has demonstrated domain competence.
+
+## Measured shared numerical efficiency
+
+The first three four-update slices of the actual six-domain E09 host
+acquisition spent respectively 305.54 s, 303.28 s and 77.74 s in
+attention forward/backward operators, approximately 95–96% of the
+recorded reference-operator execution time. This is the first
+optimization target rather than reducing teaching coverage.
+
+The shared resident reverse operator now excludes causally inaccessible
+and all-PAD key suffixes, avoids zero-probability scatter, reuses row
+scratch and routes three separate gradient edges directly to their
+existing f64 accumulators rather than resolving a string key on every
+contribution. Aliased edges keep the original ordered scatter, and
+existing device dispatch remains in force. The paged path also caches
+the authenticated shared mask extent once, clips exact inactive suffixes,
+and shares each actual probability across a bounded run of contiguous
+output features instead of recomputing the Q·K reduction per feature.
+All original key strides, live reduction order and cancellation remain.
+
+A controlled optimized CPU-only comparison of the actual old and new
+reference source, using 1,024 query/key positions, 32 features, four
+heads, shared PAD and causal masking, produced bit-identical f64
+adjoints: 1,477 ms versus 243 ms (6.06x), 805,568,512 versus 378,045,440
+metered work. Four isolated real-source mathematical tests passed,
+including historical dense reduction comparisons with pre-existing
+gradients, masked/all-masked cases and individual finite perturbations.
+The complete native library compiled. These measured figures describe
+that kernel fixture, not a claimed sixfold end-to-end device speedup;
+a replay of the exact signed initial acquisition is the next check.

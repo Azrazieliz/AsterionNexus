@@ -184,17 +184,19 @@ fn attention(q:&Tensor,k:&Tensor,v:&Tensor,mask:Option<&Tensor>,attrs:&Value,bud
     }
     let scratch=u64::try_from(end)?.checked_mul(8).ok_or("E_LIMIT: attention scratch")?;budget.reserve(scratch)?;
     let outcome=(||{
+        let mut workspace=vec![f64::NEG_INFINITY;end];
+        let length=libm::sqrt(width as f64);
         for batch in 0..b{for head in 0..heads{for row in 0..n{
             let columns=if causal{end.min(row+1)}else{end};
             budget.charge(u64::try_from(columns.max(1))?.checked_mul(width as u64).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: attention work")?,c)?;
-            let mut logits=vec![f64::NEG_INFINITY;columns];
+            let logits=&mut workspace[..columns];logits.fill(f64::NEG_INFINITY);
             for col in 0..columns{
                 if let Some(mask)=mask{
                     let coord=[batch,head,row,col];
                     if mask.values[broadcast_index(&coord,&mask.shape)]==0.0{continue;}
                 }
                 let mut dot=0.0;for i in 0..width{dot+=q.values[(batch*n+row)*d+head*width+i]as f64*k.values[(batch*m+col)*d+head*width+i]as f64;}
-                logits[col]=dot/libm::sqrt(width as f64);
+                logits[col]=dot/length;
             }
             let maximum=logits.iter().copied().fold(f64::NEG_INFINITY,f64::max);
             if maximum==f64::NEG_INFINITY{continue;}
