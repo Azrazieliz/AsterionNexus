@@ -114,7 +114,12 @@ internal object NexusIndependentAnimationSeed {
                     require(sources.length()==1)
                     val operation=sources.keys().next()
                     val profile=JSONObject(sources.getJSONObject(operation).toString())
-                    val acquisition=data.getJSONObject("nativeAcquisitionOperations").getJSONObject("asterion.acquire.architecture").getJSONObject("program")
+                    val acquisition=NexusStandaloneSeedProgram.resolve("E04",namespace,data,exports){kind,id->
+                        val opened=JSONObject(native.request(query("get").put("kind",kind).put("id",id).put("limit",1).toString())).getJSONArray("records")
+                        require(opened.length()==1);opened.getJSONObject(0)
+                    }
+                    val admitted=acquisition.getJSONObject("architectureProviders").getJSONArray("E04")
+                    require((0 until admitted.length()).any{admitted.getString(it)==operation})
                     profile.put("architecture",operation).put("architectureLimits",acquisition.getJSONObject("architectureLimits"))
                         .put("optimizer",acquisition.getJSONObject("policy").getJSONObject("optimizer"))
                         .put("exportPolicy",exports.getJSONObject("asterion.profile").getJSONObject("policy"))

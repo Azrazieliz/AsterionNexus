@@ -123,9 +123,10 @@ internal object NexusIndependentArtworkSeed {
                     }
                     val data=payload(exports.getJSONObject("asterion.profile").getString("object")).getJSONObject("data")
                     require(data.getString("ownedModelState")=="untrained-source"&&data.getJSONObject("standaloneImageSeed").getString("profile")==profile)
-                    val enrollment=data.getJSONObject("nativeAcquisitionOperations").getJSONObject("asterion.acquire.architecture")
-                    require(enrollment.getString("mechanism")==exports.getJSONObject("asterion.acquire.architecture").getString("object"))
-                    val program=payload(enrollment.getString("program"))
+                    val program=NexusStandaloneSeedProgram.resolve(profile,namespace,data,exports){kind,id->
+                        val opened=JSONObject(native.request(query("get").put("kind",kind).put("id",id).put("limit",1).toString())).getJSONArray("records")
+                        require(opened.length()==1);opened.getJSONObject(0)
+                    }
                     val source=NexusArtworkTrainingSetup.source(data,exports,profile,program)
                     val hash=java.security.MessageDigest.getInstance("SHA-256")
                     file.inputStream().use{input->

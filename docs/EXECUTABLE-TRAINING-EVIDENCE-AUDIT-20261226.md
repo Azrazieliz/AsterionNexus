@@ -227,3 +227,108 @@ normal Android touch slop, retains the frame while scrubbing/choosing, and
 clears canceled or superseded pointers. Accessibility actions report actual
 submission instead of reporting clicks while the view is busy. Real device
 touch and export qualification is still outstanding; no APK was produced.
+
+### Independent Geometry laboratory cold start
+
+The actual standalone E03 preparation export rejected the original
+laboratory ellipsoid GLB for `native-surface` with `E_EVIDENCE: original
+model has no active geometry window for static-uv`. That file's rigged
+reference-reconstruction observations succeeded. The laboratory generated
+only rigged primitives, making the required static roles impossible to
+populate from a genuinely empty Library.
+
+Each of the six authored families now has a genuine separate static UV
+original and its rigged original. The old six rigged GLBs were regenerated
+byte-for-byte and retained under the same identities. Static originals
+contain the actual mesh, normals, UVs and embedded original texture, but
+no skin, skin weights or joint roster. Both versions belong to the same
+work family, preventing counterpart leakage between construction,
+development and sealed evaluation. An earlier unstarted laboratory
+population can obtain the corrected preparation without changing any
+already-started signed acquisition or discarding its historical source.
+
+The changed Android source and eight focused JVM checks passed. Actual
+native role preparation from the Kotlin-generated ellipsoid, capsule and
+tapered-vessel families (482 vertices and 960 triangles each) produced all
+eight required role populations per family, including real rigged joint
+and skin targets, static geometry and solid depth, rendered references,
+conditioning and native 256×256 texture windows. The source digests were
+reopened and matched; native preparation did not canonically write the
+source. The static-only source correctly rejects rigged-only roles, and
+vice versa. This verifies the actual cold-start source coverage, not a
+completed E03 optimizer or trained autonomous geometry output.
+
+The local Voice laboratory now computes invariant resonator harmonic
+weights once per authored acoustic exercise. On the same JVM, the final
+two rounds of seven synthetic exercises took 961 ms before and 330 ms
+after (2.92x for this preparation operation), with all 21 PCM SHA-256
+values identical across the three rounds. The existing four laboratory
+checks passed; this does not establish natural voice output or the rate
+of the downstream numerical optimizer.
+
+### Further native Knowledge and original-source findings
+
+Four actual native Style construction cases passed after correcting the
+pure/effectful study boundary and allowing an authored numerical
+expression for the actual linear solver pivot tolerance. Three actual
+registered Style study tests also passed, including layer selection and
+point mapping and two wrong-source/withheld-landmark counterexamples.
+The damped contact solve now equilibrates its unchanged equations before
+solving; actual drawing contact and retained-resume regressions passed.
+Five native acoustic fitting cases passed, including true source bytes
+and an independently checked numerical solution. The incomplete vocal
+register case is reported in actual K01 profile admission failure;
+missing Character roles were not waived.
+
+The wider Creator checkpoint completed eight authenticated numerical
+updates and its signed checkpoint reopened. Last-step loss moved from
+4.98070288688 at update 4 to 4.48473224864 at update 8. This is measured
+optimization on synthetic complete-file material, not proof of
+independent generalization or decoded production quality.
+
+The genuine original preparation tests now pass for both full 512×512 RGBA
+image profiles and original GIF temporal preparation (two tests, three
+profiles). This required eliminating the duplicate neutral-file item limit
+at the public native host transport edge; neutral persisted record CBOR
+remains unchanged. The next actual image corpus update identified a
+separate resident sample representation issue, rather than a source or
+pixel-resolution defect. Further correction is in qualification.
+
+The actual K05 score/stem selection and paired audio study now pass, and the
+K06 comparison accepts and seeks real authored inline frames without
+pretending an external video is required. The combined K04/K05/K06 study,
+Style construction and acoustic native regression set passed all 19 cases.
+The large retained artwork visibility case now reaches a later native
+query work budget after nested read-only field sharing; it remains
+unqualified at the existing fixture grant. Ten other native drawing cases
+passed, including the actual independent PNG and numerical contact solve.
+
+### Exact standalone acquisition enrollment reopening
+
+Actual signed E03, E04 and E05 standalone seeds contain a program identity
+string, not an inline program object. Their Android opening code tried to
+read this as an object, which made normal cold-start training fail before
+the optimizer. All five standalone opening routes now use one exact
+resolution of the signed export to its actual mechanism and owned program
+record. No generic Writing or File Creator dependency is introduced. The
+changed Android source compiled. The new focused positive/negative test
+passed for all five profiles. A host replay of the actual independently
+opened signed records (not manufactured program descriptors) resolved the
+correct E01, E02, E03, E04 and E05 providers and AdamW policies.
+
+### Second exact integrated numerical replay
+
+The exact same original sealed signed four-update six-domain E09 request
+was replayed again using dependency-optimized host code and the improved
+resident forward/backward operators. All 168 tensor SHA-256 values, the
+complete checkpoint and the final-step record are identical to the first
+historical run. Recorded native operator execution totals were 318.345 s
+(original), 215.652 s (first optimization), and 115.314 s (current host
+configuration); the latest overall host slice took 126.013 s. This is a
+63.8% reduction in recorded native operator execution compared with the
+original reference, not a measured Android device result and not purely
+attributable to one source change since dependency optimization also
+changed. The full wider Creator training completed 16 native numerical
+updates and all 254 parameter tensors moved; four checkpoint signatures
+verified. Its separate held-out evaluation and production decoding remain
+in progress.

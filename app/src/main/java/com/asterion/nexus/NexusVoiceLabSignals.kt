@@ -24,6 +24,13 @@ internal object NexusVoiceLabSignals {
             else->doubleArrayOf(430.0,1350.0,3300.0)
         }
         val hz=95.0+(seed%110);var phase=0.0;var low=0.0
+        // Formant weights depend only on this frozen exercise's frequency
+        // and harmonic, never its audio frame. Reuse the exact original
+        // reduction instead of recomputing 5.18 million exponentials per
+        // second of synthetic source audio. Preserve the PCM operations.
+        val gains=DoubleArray(36){index->val h=index+1;val f=h*hz
+            formants.sumOf{peak->exp(-((f-peak)/190).pow(2)/2.0)}/sqrt(h.toDouble())}
+        val ratio=when(family){"aperiodic-breath"->0.0;"breath-pulse"->.35;"rough-phonation"->.72;else->.92}
         val b=ByteBuffer.allocate(44+frames*2).order(ByteOrder.LITTLE_ENDIAN)
         b.put("RIFF".toByteArray()).putInt(36+frames*2).put("WAVEfmt ".toByteArray()).putInt(16)
             .putShort(1).putShort(1).putInt(RATE).putInt(RATE*2).putShort(2).putShort(16)
@@ -33,11 +40,7 @@ internal object NexusVoiceLabSignals {
             phase+=2*PI*hz*(1+.035*sin(2*PI*1.7*t))/RATE
             val noise=(random.nextDouble()*2-1);low=.92*low+.08*noise
             var voice=0.0
-            for(h in 1..36){val f=h*hz
-                val gain=formants.sumOf{peak->exp(-((f-peak)/190).pow(2)/2.0)}/sqrt(h.toDouble())
-                voice+=sin(phase*h)*gain*.10
-            }
-            val ratio=when(family){"aperiodic-breath"->0.0;"breath-pulse"->.35;"rough-phonation"->.72;else->.92}
+            for(h in 1..36){voice+=sin(phase*h)*gains[h-1]*.10}
             val value=(envelope*(ratio*voice+(1-ratio)*(noise-low)*.25)).coerceIn(-.9,.9)
             b.putShort((value*32767).roundToInt().toShort())
         }
