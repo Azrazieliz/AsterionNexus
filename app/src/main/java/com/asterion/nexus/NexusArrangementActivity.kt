@@ -245,6 +245,7 @@ class NexusArrangementActivity:ComponentActivity(){
                     val artist=chosen
                     val useSearch=search
                     val useBarMemory=barMemory&&!elapsed
+                    val autoGoal=taskScore.fromBrief&&snapshot?.layout?.acousticGoal==true&&!useSearch&&!useBarMemory
                     val limit=requireNotNull(approved) shl 20
                     val signal=CancellationSignal()
                     job=signal;completed=null
@@ -254,7 +255,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             val saved=withContext(Dispatchers.IO){
                                 NexusArrangement.run(applicationContext,pin,direction,lines,options[0],options[1],options[2],
                                     fixedSeed,artist,signal,useSearch,limit,project=intent.getStringExtra("project"),
-                                    permit=permit,barMemory=useBarMemory,durationUs=time){step->
+                                    permit=permit,barMemory=useBarMemory,durationUs=time,autoGoal=autoGoal){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }

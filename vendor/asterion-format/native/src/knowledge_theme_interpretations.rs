@@ -532,7 +532,7 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
     }
     if typed&&!connected{return Err("E_INCOMPLETE: planned Theme relationships did not connect all frozen atoms".into());}
     semantic.sort_by(|a,z|a.to_string().cmp(&z.to_string()));
-    let operational=if expected["operationalClosurePolicy"]==OPERATIONAL_POLICY{Some(operational::observe(value,expected,rows,&members,b)?)}else{None};
+    let operational=if matches!(expected["operationalClosurePolicy"].as_str(),Some(OPERATIONAL_POLICY|operational::LEGACY_POLICY)){Some(operational::observe(value,expected,rows,&members,b)?)}else{None};
     let mut result=json!({"schema":"asterion.theme-realized-interpretation/1","structuralDigest":operative::digest_metered(
         "theme-structural-meaning/1",&json!(structural),&mut |n|b.charge(n,0))?,"relationFacts":semantic,
         "distinctInterAtomRelations":structural.len(),"distinctAuthoredTypedRelations":witnessed_typed.len(),

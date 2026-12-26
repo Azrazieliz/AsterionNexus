@@ -11,7 +11,9 @@ pub(super) fn selected(request:&Value)->bool{
     request["schema"]==storage::DOMAIN&&source["purpose"]=="initial-owned-acquisition"&&
         source.get("nativeEvolution").is_none()&&
         (request["profile"]=="E09"&&matches!(source["creatorProfile"]["id"].as_str(),Some("nexus.creator.native-specialist-foundation.v9"|"nexus.creator.native-studio-construction.v10"))||
-        request["profile"]=="E07"&&((spec["width"]==1536&&spec["depth"]==40)||(spec["width"]==2048&&spec["depth"]==44))&&spec["context_width"]==1024)
+        request["profile"]=="E07"&&((spec["width"]==1536&&spec["depth"]==40)||(spec["width"]==2048&&spec["depth"]==44))&&spec["context_width"]==1024||
+         request["profile"]=="E06"&&source["voiceCapacityEdition"]=="nexus.voice.orchestral48k.v1"||
+         request["profile"]=="E08"&&source["recognitionCapacityTier"]=="studio")
 }
 fn roster(checked:&owned_graph::Checked)->Result<BTreeSet<String>>{
     let names=checked.recipe["trainable"].as_array().ok_or("E_MODEL: seed roster")?.iter()

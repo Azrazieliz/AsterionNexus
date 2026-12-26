@@ -97,19 +97,46 @@ fn project_error(asset:&Value,cameras:&[Value],observations:&[Value],partition:&
         error+=(0..2).map(|i|((h[i]/h[2]-measured[i])/sigma[i]).powi(2)).sum::<f64>();n+=1;
     }Ok((n>0&&error.is_finite()).then(||(error/(2.*n as f64)).sqrt()))
 }
+type PositionKey=[u64;3];
+fn position_key(p:[f64;3])->PositionKey{p.map(|x|if x==0.{0}else{x.to_bits()})}
+/// Retain actual exact boundary attachment while components stay separately
+/// editable. A positional coincidence alone never licenses joining two
+/// independent parts. Only the two uniquely reciprocal boundary edges of
+/// two distinct components nominate their corresponding endpoint groups.
 fn fit_policy(asset:&Value,observations:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut low=[f64::INFINITY;3];let mut high=[f64::NEG_INFINITY;3];let mut protected=Vec::new();let mut seams=Vec::new();
+    let mut equal=BTreeMap::<PositionKey,BTreeMap<&str,Vec<Value>>>::new();
+    let mut boundary=BTreeMap::<[PositionKey;2],Vec<(&str,bool)>>::new();
     for component in rows(&asset["components"])?{let id=component["id"].as_str().ok_or("E_TYPE: actual proposed component")?;
-        let data=rows(&component["vertices"])?;let mut equal=BTreeMap::<[u64;3],Vec<Value>>::new();
-        b.reserve((data.len()as u64).checked_mul(192).ok_or("E_LIMIT: actual surface seam positions")?)?;
+        let data=rows(&component["vertices"])?;let faces=rows(&component["triangles"])?;
+        b.reserve((data.len()as u64).checked_mul(240).and_then(|v|v.checked_add((faces.len()as u64).checked_mul(480)?)).ok_or("E_LIMIT: actual surface seam positions and edges")?)?;
+        let mut keys=Vec::with_capacity(data.len());
         for (i,row) in data.iter().enumerate(){b.charge(48,c)?;let p=vector::<3>(row)?;for j in 0..3{low[j]=low[j].min(p[j]);high[j]=high[j].max(p[j]);}
-            equal.entry(p.map(|x|if x==0.{0}else{x.to_bits()})).or_default().push(json!({"component":id,"vertex":i}));}
-        seams.extend(equal.into_values().filter(|r|r.len()>1));
+            let key=position_key(p);keys.push(key);equal.entry(key).or_default().entry(id).or_default().push(json!({"component":id,"vertex":i}));}
+        let mut incidence=BTreeMap::<[usize;2],(usize,[usize;2])>::new();
+        for row in faces{let tri=vector_face(row,data.len())?;for i in 0..3{b.charge(32,c)?;
+            let dir=[tri[i],tri[(i+1)%3]];let mut edge=dir;edge.sort_unstable();
+            let entry=incidence.entry(edge).or_insert((0,dir));entry.0+=1;
+        }}
+        for (_,(n,e)) in incidence{if n!=1{continue;}let dir=[keys[e[0]],keys[e[1]]];if dir[0]==dir[1]{continue;}
+            let mut undirected=dir;undirected.sort_unstable();boundary.entry(undirected).or_default().push((id,dir==undirected));}
         if let Some(req)=asset["surfaceConstruction"]["components"].as_array().and_then(|r|r.iter().find(|r|r["component"]==id)){
             let mut fixed=BTreeSet::new();for v in rows(&req["protectedVertices"])?{fixed.insert(count(v)?);}
             for feature in rows(&req["featureEdges"])?{for v in rows(&feature["vertices"])?{fixed.insert(count(v)?);}}
             if fixed.iter().any(|&v|v>=data.len()){return Err("E_SCOPE: actual source protected surface vertex".into());}
             protected.extend(fixed.into_iter().map(|i|json!({"component":id,"vertex":i})));
+        }
+    }
+    let mut joins=BTreeMap::<PositionKey,Vec<(&str,&str)>>::new();
+    for (ends,edges) in boundary{b.charge(16,c)?;if let [(a,d),(z,e)]=edges.as_slice(){if a!=z&&d!=e{
+        for endpoint in ends{joins.entry(endpoint).or_default().push((a,z));}
+    }}}
+    for (key,mut by_component) in equal{let links=joins.remove(&key).unwrap_or_default();
+        while let Some((&id,_))=by_component.first_key_value(){let mut stack=vec![id];let mut group=Vec::new();
+            while let Some(id)=stack.pop(){let Some(values)=by_component.remove(id)else{continue;};group.extend(values);
+                for &(a,z) in &links{b.charge(8,c)?;if a==id{stack.push(z);}else if z==id{stack.push(a);}}
+            }
+            if group.len()>1{seams.push(group);}
         }
     }
     let span=(high[0]-low[0]).hypot(high[1]-low[1]).hypot(high[2]-low[2]);if !span.is_finite()||span<=0.||!(span*span).is_finite()||span*span==0.{return Err("E_NUMERIC: actual proposed surface extent".into());}
@@ -118,6 +145,37 @@ fn fit_policy(asset:&Value,observations:Vec<Value>,b:&mut Budget,c:&AtomicBool)-
     Ok(json!({"iterations":32,"backtracking":12,"edgeWeight":0.01/(span*span),"priorWeight":0.001/(span*span),"huberSigma":2.,
         "minimumDepth":1e-8,"minimumDoubleArea":1e-14*span*span,"maximumStep":0.04*span,"maximumDisplacement":0.15*span,
         "gradientTolerance":1e-8/span,"maximumFitRmsSigma":3.,"maximumHeldoutRmsSigma":3.,"protected":protected,"seams":seams,"observations":observations}))
+}
+fn vector_face(v:&Value,n:usize)->Result<[usize;3]>{let row=rows(v)?;if row.len()!=3{return Err("E_TOPOLOGY: actual fit face".into());}
+    let face=[count(&row[0])?,count(&row[1])?,count(&row[2])?];if face.iter().any(|i|*i>=n){return Err("E_SCOPE: actual fit face vertex".into());}Ok(face)}
+fn contact_delta(original:&Value,candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use crate::native_geometry::{Bvh,Triangle};
+    let old=rows(&original["components"])?;let new=rows(&candidate["components"])?;
+    if old.len()!=new.len(){return Err("E_SCOPE: unchanged editable component roster required".into());}
+    if old.len()<2{return Ok(json!({"sameExactFaceContactIncidence":true,"oldExactCrossFaceContacts":0,"newExactCrossFaceContacts":0,
+        "lostExactCrossFaceContacts":0,"introducedExactCrossFaceContacts":0,"physicalContactLawEstablished":false,"penetrationClassified":false,"continuousSweptContactEstablished":false}));}
+    b.with_live_scope(|b|{
+        let extent=old.iter().try_fold(0usize,|sum,part|->Result<usize>{sum.checked_add(rows(&part["triangles"])?.len()).ok_or_else(||"E_LIMIT: complete original cross-contact face roster".into())})?;
+        let row=(2*std::mem::size_of::<Triangle>()+std::mem::size_of::<[usize;3]>()+std::mem::size_of::<usize>())as u64;
+        b.reserve((extent as u64).checked_mul(row).ok_or("E_LIMIT: exact cross-component contact input")?)?;
+        let mut source=Vec::<Triangle>::new();let mut target=Vec::<Triangle>::new();let mut faces=Vec::new();let mut domains=Vec::new();let mut base=0usize;
+        source.try_reserve_exact(extent)?;target.try_reserve_exact(extent)?;faces.try_reserve_exact(extent)?;domains.try_reserve_exact(extent)?;
+        for (domain,(a,z)) in old.iter().zip(new).enumerate(){
+            let av=rows(&a["vertices"])?;let zv=rows(&z["vertices"])?;let tris=rows(&a["triangles"])?;
+            if a["id"]!=z["id"]||av.len()!=zv.len()||a["triangles"]!=z["triangles"]{return Err("E_SCOPE: unchanged original component and face incidence required".into());}
+            for row in tris{b.charge(48,c)?;let face=vector_face(row,av.len())?;
+                source.push([vector(&av[face[0]])?,vector(&av[face[1]])?,vector(&av[face[2]])?]);
+                target.push([vector(&zv[face[0]])?,vector(&zv[face[1]])?,vector(&zv[face[2]])?]);
+                faces.push([base.checked_add(face[0]).ok_or("E_LIMIT: global geometry ordinal")?,base.checked_add(face[1]).ok_or("E_LIMIT: global geometry ordinal")?,base.checked_add(face[2]).ok_or("E_LIMIT: global geometry ordinal")?]);domains.push(domain);
+            }
+            base=base.checked_add(av.len()).ok_or("E_LIMIT: global geometry vertices")?;
+        }
+        // Preserve actual original face ordinals even when the candidate
+        // relocates and is independently spatially partitioned.
+        let a=Bvh::build(source.len(),8,|i|Ok(source[i]),b,c)?;
+        let z=Bvh::build(target.len(),8,|i|Ok(target[i]),b,c)?;
+        a.cross_contact_delta(&z,&faces,&domains,b,c)
+    })
 }
 fn intersection_free(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     for component in rows(&asset["components"])?{let vertices=rows(&component["vertices"])?;let triangles=rows(&component["triangles"])?;
@@ -178,15 +236,76 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         if !improvement{return Ok(unresolved("independent-shape-error-did-not-improve",asset,json!(summary)));}
         let candidate=&fitted["asset"];
         if !intersection_free(candidate,b,c)?{return Ok(unresolved("proposed-shape-refinement-has-self-intersection",asset,json!(summary)));}
+        let contacts=contact_delta(asset,candidate,b,c)?;
+        if contacts["sameExactFaceContactIncidence"]!=true{let mut result=unresolved("reference-refit-changed-exact-cross-component-contact-incidence",asset,json!(summary));result["crossComponentContactDelta"]=contacts;return Ok(result);}
         let mut result=fitted;result["state"]=json!("reference-reprojection-improved-candidate");result["views"]=json!(summary);
         result["originalFitRmsSigma"]=json!(prior_fit);result["originalHeldoutRmsSigma"]=json!(prior_held);result["worldCalibrationEstablished"]=json!(false);
         result["independentGeometryVerified"]=json!(false);result["pointSupportScope"]=json!("heldout inferred-camera image geometry; no metric calibration, surface visibility or canonical truth established");
-        result["withinComponentSelfIntersectionChecked"]=json!(true);result["crossComponentContactPreservationVerified"]=json!(false);result["disjointCameraAndShapeRows"]=json!(true);result["heldoutViewExcludedFromShapeFit"]=json!(true);Ok(result)
+        result["withinComponentSelfIntersectionChecked"]=json!(true);result["crossComponentContactPreservationVerified"]=json!(false);result["exactCrossComponentFaceContactIncidencePreserved"]=json!(true);result["crossComponentContactDelta"]=contacts;result["disjointCameraAndShapeRows"]=json!(true);result["heldoutViewExcludedFromShapeFit"]=json!(true);Ok(result)
     })?;let memory=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(memory)?;Ok(result)
 }
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn exact_boundary_attachment_groups_distinct_editable_parts_but_not_point_only_contact()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let source=json!({"components":[
+          {"id":"top","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]]},
+          {"id":"bottom","vertices":[[1.,0.,0.],[0.,0.,0.],[1.,-1.,0.]],"triangles":[[0,1,2]]},
+          {"id":"separate","vertices":[[0.,0.,0.],[-1.,0.,1.],[-1.,1.,1.]],"triangles":[[0,1,2]]}]});
+        let policy=fit_policy(&source,vec![],&mut b,&cancel)?;
+        let groups=rows(&policy["seams"])?;assert_eq!(groups.len(),2);
+        assert!(groups.iter().all(|g|g.as_array().unwrap().len()==2&&g.as_array().unwrap().iter().all(|v|v["component"]!="separate")));
+        let mut moved=source.clone();
+        for v in moved["components"].as_array_mut().unwrap().iter_mut().take(2){
+            for vertex in v["vertices"].as_array_mut().unwrap(){vertex[2]=json!(0.1);}
+        }
+        let delta=contact_delta(&source,&moved,&mut b,&cancel)?;
+        assert_eq!(delta["lostExactCrossFaceContacts"],2);assert_eq!(delta["introducedExactCrossFaceContacts"],0);
+        // Translation of all three parts preserves the exact face pair
+        // incidence while all original ordinal/UV/skin rosters stay put.
+        let mut together=source.clone();for comp in together["components"].as_array_mut().unwrap(){
+            for vertex in comp["vertices"].as_array_mut().unwrap(){vertex[2]=json!(vertex[2].as_f64().unwrap()+0.25);}
+        }
+        let retained=contact_delta(&source,&together,&mut b,&cancel)?;
+        assert_eq!(retained["sameExactFaceContactIncidence"],true);assert_eq!(retained["oldExactCrossFaceContacts"],3);
+        Ok(())
+    }
+    #[test]fn coupled_native_fit_moves_exact_shared_boundary_without_merging_material_parts()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let source=json!({"components":[
+          {"id":"top","vertices":[[0.,0.,2.],[1.,0.,2.],[0.,1.,2.]],"triangles":[[0,1,2]],"uvs":[[0,0],[1,0],[0,1]],"weights":[]},
+          {"id":"bottom","vertices":[[1.,0.,2.],[0.,0.,2.],[1.,-1.,2.]],"triangles":[[0,1,2]],"uvs":[[0,1],[1,1],[0,0]],"weights":[]}]});
+        let truth=[[[0.03,0.,2.04],[1.08,-0.025,2.035],[0.02,1.055,1.97]],[[1.08,-0.025,2.035],[0.03,0.,2.04],[1.07,-1.04,2.05]]];
+        let cameras:[[[f64;4];3];3]=[
+          [[1.,0.4,0.2,0.],[0.2,1.,-0.1,0.],[0.,0.,0.,1.]],
+          [[0.35,0.1,1.,0.],[0.8,-0.4,0.35,0.],[0.,0.,0.,1.]],
+          [[0.6,0.2,-0.3,0.],[0.1,0.7,0.5,0.],[0.,0.,0.,1.]]];
+        let camera_values=json!((0..3).map(|i|json!({"source":i,"matrix":cameras[i],"origin":"explicit-source-calibration"})).collect::<Vec<_>>());
+        let sources=json!((0..3).map(|i|json!({"handle":i,"sha256":format!("{:064x}",i+1)})).collect::<Vec<_>>());
+        let mut obs=Vec::new();for (i,camera) in cameras.iter().enumerate(){for (j,points) in truth.iter().enumerate(){for (k,p) in points.iter().enumerate(){
+            let image=[0,1].map(|r|camera[r][3]+(0..3).map(|a|camera[r][a]*p[a]).sum::<f64>());
+            obs.push(json!({"component":if j==0{"top"}else{"bottom"},"vertex":k,"view":i,"image":image,"sigma":[0.01,0.01],"partition":if i<2{"fit"}else{"heldout"}}));
+        }}}
+        let request=fit_policy(&source,obs,&mut b,&cancel)?;
+        let result=super::super::surface_fit::fit(&source,&camera_values,&sources,&request,&mut b,&cancel)?;
+        assert_eq!(result["state"],"fitted");let asset=&result["asset"];
+        assert_ne!(asset["components"][0]["vertices"][0],source["components"][0]["vertices"][0]);
+        assert_eq!(asset["components"][0]["vertices"][0],asset["components"][1]["vertices"][1]);
+        assert_eq!(asset["components"][0]["vertices"][1],asset["components"][1]["vertices"][0]);
+        for i in 0..2{assert_eq!(asset["components"][i]["uvs"],source["components"][i]["uvs"]);assert_eq!(asset["components"][i]["triangles"],source["components"][i]["triangles"]);}
+        let delta=contact_delta(&source,asset,&mut b,&cancel)?;assert_eq!(delta["sameExactFaceContactIncidence"],true);assert_eq!(delta["oldExactCrossFaceContacts"],1);
+        assert!(result["heldoutRmsSigma"].as_f64().unwrap()<0.1);Ok(())
+    }
+    #[test]fn independent_cross_component_face_pairs_detect_new_intersection_without_welding()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let a=json!({"components":[{"id":"base","vertices":[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]],"triangles":[[0,1,2]]},
+            {"id":"coat","vertices":[[0.2,0.2,0.2],[0.8,0.2,0.2],[0.2,0.8,0.2]],"triangles":[[0,1,2]]}]});
+        let mut z=a.clone();z["components"][1]["vertices"][0][2]=json!(-0.2);
+        let delta=contact_delta(&a,&z,&mut b,&cancel)?;
+        assert_eq!(delta["introducedExactCrossFaceContacts"],1);assert_eq!(delta["lostExactCrossFaceContacts"],0);
+        assert_eq!(delta["firstIntroduced"],json!([0,1]));assert_eq!(delta["penetrationClassified"],false);Ok(())
+    }
     fn original()->(Value,Vec<[f64;3]>){
         let points=(0..16).map(|i|{let x=(i%4)as f64;let y=(i/4)as f64;[x,y,((i%4)*(i/4)+i%4+2*(i/4)) as f64%5.*0.3]}).collect::<Vec<_>>();
         let mut triangles=Vec::new();for y in 0..3{for x in 0..3{let i=y*4+x;triangles.push([i,i+1,i+5]);triangles.push([i,i+5,i+4]);}}

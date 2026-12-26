@@ -733,9 +733,10 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         result["affineViewAlternatives"]=json!({"supported":supporting,"identityAssigned":false,"canonicalWrite":false});
         available=available.saturating_sub(256);output=output.saturating_add(256);
     }
-    let alternatives:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);2]=[
+    let alternatives:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);3]=[
         ("articulatedAtlas","articulatedEvidence",crate::visual_landmarks::articulated_evidence),
-        ("polarAtlas","angularEvidence",crate::visual_landmarks::angular_evidence)];
+        ("polarAtlas","angularEvidence",crate::visual_landmarks::angular_evidence),
+        ("registeredAtlas","registeredLocalEvidence",crate::visual_landmarks::registered_evidence)];
     for (atlas,field,query) in alternatives{for (i,row) in rows.iter().enumerate(){
         if ranges[i].is_none()||row["regional"]["chart"].get(atlas).is_none(){continue;}
         b.check()?;
@@ -1018,6 +1019,36 @@ mod affine_regional_tests{
         assert_eq!(after["comparisons"][0]["identity"],Value::Null);
         assert_eq!(after["comparisons"][0]["alignment"]["affineEvidence"]["aligned"].as_array().unwrap().len(),6);
         assert_eq!(after["affineViewAlternatives"]["supported"],1);
+    }
+    #[test]fn ordinary_regional_comparison_resolves_registered_repeated_details_but_not_identity(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);
+        let images=vec![(0..1024).map(|i|{
+            let x=i%32;let y=i/32;
+            if (5..10).contains(&x)&&(8..21).contains(&y){[0.8,0.2,0.2]}
+            else if (14..19).contains(&x)&&(8..21).contains(&y){[0.2,0.8,0.2]}
+            else{[0.45;3]}
+        }).collect::<Vec<_>>();3];
+        let (model,_)=construct("fixture-character",&images,&mut b).unwrap();
+        let pixels=(0..3).flat_map(|c|images[0].iter().map(move|p|p[c]*2.-1.)).collect::<Vec<_>>();
+        let source=|id:char,affine:bool|{
+            let mut row=survey(id,affine);
+            for i in 3..6{row["landmarks"][i][2]=json!("3333333333333333");}
+            row
+        };
+        let rows=vec![source('1',false),source('2',false),source('3',false),source('4',true)];
+        let chart=crate::visual_landmarks::recurring(&rows,&[0,1,2,3],&mut b).unwrap();
+        assert_eq!(chart["registeredAtlas"]["assessment"]["newlySupportedOriginals"],1);
+        let mut baseline=chart.clone();baseline.as_object_mut().unwrap().remove("registeredAtlas");
+        let make=|chart:Value|json!({"media":{"shape":[1,3,32,32],"values":pixels},"survey":source('5',true),
+            "roster":[{"model":model,"regional":{"schema":"asterion.character-survey/1","chart":chart,"distinct":4,
+                "intervals":vec![[-2.,2.];144],"sources":rows.iter().map(|r|&r["sha256"]).collect::<Vec<_>>()}}]});
+        let before=regional_comparison(&make(baseline),&mut b).unwrap();
+        let after=regional_comparison(&make(chart),&mut b).unwrap();
+        let candidate=&after["comparisons"][0];
+        assert_eq!(candidate["alignment"]["aligned"],before["comparisons"][0]["alignment"]["aligned"]);
+        assert_eq!(candidate["hypothesis"],before["comparisons"][0]["hypothesis"]);
+        assert_eq!(candidate["identity"],Value::Null);
+        assert_eq!(candidate["alignment"]["registeredLocalEvidence"]["registeredAdditionalMatches"],3);
     }
     #[test]fn ordinary_regional_comparison_retains_new_articulated_support_without_modifying_old_hypothesis(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);

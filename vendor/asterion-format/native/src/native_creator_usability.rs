@@ -192,6 +192,64 @@ pub(crate) fn materialize_theme_molecules(candidate:&mut Value,context:&Value,b:
         "sourceRoot":source.root,"versions":applied,"learnedRelationsPreserved":true,
         "artisticQualityVerified":false,"canonicalWrite":false})})
 }
+/// Compare executable meaning rather than labels or digest-only hints. Prior
+/// witnesses are captured in the exact frozen request; sibling witnesses are
+/// independently computed from actual versions in this candidate. No invented
+/// alternate relations or artistic evaluation is introduced.
+fn verify_effective_facts(witness:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let operative=&witness["operationalInterpretation"];
+    let Some(facts)=operative["effectiveFacts"].as_object()else{return Ok(false)};
+    let mut groups=BTreeMap::<&str,BTreeSet<&str>>::new();
+    b.with_live_scope(|b|{
+        for (key,value) in facts{
+            let Some((kind,hash))=key.split_once(':')else{return Ok(false)};
+            let domain=match kind{"strict"=>"theme-effective-strict-order/2","direct"|"authored"|"effect"=>"theme-operative-relation-fact/2",_=>return Ok(false)};
+            if crate::operative::digest_metered(domain,value,&mut|n|b.charge(n,c))?!=hash{return Ok(false)}
+            b.reserve(key.len()as u64+256)?;
+            groups.entry(kind).or_default().insert(hash);
+        }
+        let empty=BTreeSet::<&str>::new();
+        let roster=json!({"strictClosure":groups.get("strict").unwrap_or(&empty),"directRelations":groups.get("direct").unwrap_or(&empty),
+            "authoredMeanings":groups.get("authored").unwrap_or(&empty),"sceneEffects":groups.get("effect").unwrap_or(&empty)});
+        Ok(operative["effectiveMeaningDigest"]==crate::operative::digest_metered("theme-operative-interpretation/2",&roster,&mut|n|b.charge(n,c))?)
+    })
+}
+fn operative_alternative(current:&Value,prior:&[(&str,&Value)],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let Some(facts)=current["operationalInterpretation"]["effectiveFacts"].as_object()else{return Ok(Value::Null)};
+    let digest=&current["operationalInterpretation"]["effectiveMeaningDigest"];
+    let mut duplicates=Vec::new();let mut nearest=None;let mut nearest_distance=usize::MAX;
+    let mut comparable=0usize;
+    for (address,witness) in prior{
+        b.charge(1,c)?;
+        let Some(previous)=witness["operationalInterpretation"]["effectiveFacts"].as_object()else{continue};
+        if witness["operationalInterpretation"]["strictOrderClosureComplete"]!=true||
+            witness["operationalInterpretation"]["operationalCoherent"]!=true||!verify_effective_facts(witness,b,c)?{continue}
+        comparable+=1;
+        b.charge((facts.len()+previous.len())as u64+1,c)?;
+        let added=facts.keys().filter(|key|!previous.contains_key(*key)).count();
+        let removed=previous.keys().filter(|key|!facts.contains_key(*key)).count();
+        let distance=added.checked_add(removed).ok_or("E_LIMIT: Theme alternative fact distance")?;
+        if digest==&witness["operationalInterpretation"]["effectiveMeaningDigest"]&&distance==0{
+            b.reserve(address.len()as u64+128)?;duplicates.push(*address);
+        }
+        if distance<nearest_distance{nearest_distance=distance;nearest=Some((*address,previous));}
+    }
+    let mut delta=Value::Null;
+    if let Some((address,previous))=nearest{
+        let mut added=serde_json::Map::new();let mut removed=serde_json::Map::new();
+        for (key,value) in facts.iter().filter(|(k,_)|!previous.contains_key(*k)){
+            let size=crate::native_program::value_bytes(value,b.max_bytes,0)?;
+            b.reserve(size.checked_add(key.len()as u64+512).ok_or("E_LIMIT: alternative fact addition")?)?;added.insert(key.clone(),value.clone());
+        }
+        for (key,value) in previous.iter().filter(|(k,_)|!facts.contains_key(*k)){
+            let size=crate::native_program::value_bytes(value,b.max_bytes,0)?;
+            b.reserve(size.checked_add(key.len()as u64+512).ok_or("E_LIMIT: alternative fact removal")?)?;removed.insert(key.clone(),value.clone());
+        }
+        delta=json!({"comparedWith":address,"changedFactCount":nearest_distance,"introduced":added,"omitted":removed});
+    }
+    Ok(json!({"schema":"asterion.theme-effective-alternative-comparison/1","comparablePriorCount":comparable,"unverifiedPriorCount":prior.len()-comparable,
+        "duplicateAddresses":duplicates,"closestEffectiveDelta":delta,"artisticQualityVerified":false}))
+}
 fn theme(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let mut out=Vec::new();
     if candidate["derivative"]!="K03"{return Ok(out)}
@@ -212,6 +270,7 @@ fn theme(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Ve
                 "selectedMethodology":source.plan["selection"]["methodology"],"methodologySha256":source.plan["methodologySha256"],
                 "selectionDigest":source.plan["selectionDigest"]})),b,c)?;
     }
+    let mut sibling_witnesses=BTreeMap::<String,Value>::new();
     for(id,version)in versions{
         b.charge(1,c)?;let path=pointer("/data/theme/versions",id);
         if let Some(source)=frozen.as_ref(){
@@ -234,7 +293,9 @@ fn theme(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Ve
                 let authored=source.plan["interpretation"]["state"]=="authored-relational-construction";
                 let objective=source.plan["interpretationTask"]["objective"].as_str();
                 let requested_distinct=matches!(objective,Some("distinct-coherent-inter-atom-relationships"|"distinct-coherent-inter-atom-relationships/2"));
-                let operational=source.plan["interpretation"]["operationalClosurePolicy"]=="strict-ordered-effects/2";
+                let policy=source.plan["interpretation"]["operationalClosurePolicy"].as_str();
+                let explanatory=policy==Some("strict-ordered-effects/3");
+                let operational=matches!(policy,Some("strict-ordered-effects/2"|"strict-ordered-effects/3"));
                 let semantic_signature=|v:&Value|v["operationalInterpretation"]["effectiveMeaningDigest"].as_str().map(str::to_owned);
                 let repeated=|v:&Value|source.plan["previousRealizedInterpretations"].as_array().into_iter().flatten().any(|earlier|{
                     if operational&&semantic_signature(v).is_some()&&semantic_signature(earlier).is_some(){
@@ -243,14 +304,34 @@ fn theme(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Ve
                         v["authoredRelationshipDigest"]==earlier["authoredRelationshipDigest"]
                     }else{v["structuralDigest"]==earlier["structuralDigest"]}
                 });
+                let comparison=if explanatory&&requested_distinct{
+                    if let Ok(v)=&witness{
+                        let names=source.plan["previousRealizedInterpretations"].as_array().into_iter().flatten().enumerate()
+                            .map(|(i,_)|format!("prior/{i}")).collect::<Vec<_>>();
+                        let mut prior=names.iter().map(String::as_str).zip(source.plan["previousRealizedInterpretations"].as_array().into_iter().flatten()).collect::<Vec<_>>();
+                        prior.extend(sibling_witnesses.iter().map(|(id,v)|(id.as_str(),v)));
+                        operative_alternative(v,&prior,b,c)?
+                    }else{Value::Null}
+                }else{Value::Null};
+                let sibling_duplicate=comparison["duplicateAddresses"].as_array().is_some_and(|r|!r.is_empty());
                 let state=match &witness{
                     Ok(v)if operational&&v["operationalInterpretation"]["operationalCoherent"]==false=>"contradicted",
                     Ok(v)if authored&&v["authoredInterpretationPreserved"]!=true=>"contradicted",
                     Ok(v)if (authored||requested_distinct)&&v["connected"]!=true=>"contradicted",
                     Ok(v)if requested_distinct&&operational&&(v["operationalInterpretation"]["strictOrderClosureComplete"]!=true||semantic_signature(v).is_none())=>"unresolved",
-                    Ok(v)if requested_distinct&&(v["distinctInterAtomRelations"].as_u64().unwrap_or(0)==0||repeated(v))=>"contradicted",
+                    Ok(_)if explanatory&&requested_distinct&&comparison["unverifiedPriorCount"].as_u64().unwrap_or(0)>0&&!sibling_duplicate=>"unresolved",
+                    Ok(v)if requested_distinct&&(v["distinctInterAtomRelations"].as_u64().unwrap_or(0)==0||repeated(v)||sibling_duplicate)=>"contradicted",
                     Ok(_)=>"supported",Err(e)if technical(e)=>"unresolved",Err(_)if authored||requested_distinct=>"contradicted",_=>"unresolved"};
-                let detail=match witness{Ok(mut v)=>{v["repeatsPriorRealization"]=json!(repeated(&v));v},Err(error)=>json!({"nativeWitnessError":error,
+                let detail=match witness{Ok(mut v)=>{
+                    v["repeatsPriorRealization"]=json!(repeated(&v)||sibling_duplicate);
+                    if comparison.is_object(){
+                        v["effectiveAlternativeComparison"]=comparison;
+                        if state=="supported"{
+                            let size=crate::native_program::value_bytes(&v,b.max_bytes,0)?;
+                            b.reserve(size.checked_add(path.len()as u64+512).ok_or("E_LIMIT: sibling Theme witness")?)?;
+                            sibling_witnesses.insert(path.clone(),v.clone());
+                        }
+                    }v},Err(error)=>json!({"nativeWitnessError":error,
                     "expectedRelationshipDigest":source.plan["interpretation"]["relationshipDigest"],"artisticQualityVerified":false})};
                 add(&mut out,claim(&pointer(&path,"composition"),id,"realizes-selected-K02-interpretation","selected-typed-role-graph",Some(source.root),
                     state,"exact-frozen-theme-selection",detail),b,c)?;
@@ -383,6 +464,53 @@ pub(crate) fn diagnose(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBo
         candidate.pointer_mut(path).unwrap().as_array_mut().unwrap().push(relation("b","c"));
         let result=theme(&candidate,&context,&mut b,&c)?;let claim=result.iter().find(|r|r["predicate"]=="realizes-selected-K02-interpretation").unwrap();
         assert_eq!(claim["state"],"contradicted");assert_eq!(claim["observations"][0]["actual"]["operationalInterpretation"]["strictOrdersConsistent"],false);
+        Ok(())
+    }
+    #[test]
+    fn fresh_theme_alternatives_expose_actual_effective_facts_and_repair_siblings()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64*1024*1024,30_000_000);
+        let mut meter=crate::operative::Budget::new(crate::operative::Limits::default(),&c);
+        let selection=json!({"methodology":"m","atoms":{"a":{"id":"a"},"b":{"id":"b"},"c":{"id":"c"}}});
+        let expected=json!({"schema":"asterion.theme-interpretation/1","state":"requires-owned-learned-construction","operationalClosurePolicy":"strict-ordered-effects/3"});
+        let relation=|a:&str,z:&str|json!({"type":"above","ports":{"above":a,"below":z}});
+        let composition=|rows:Value|json!({"atoms":selection["atoms"],"heavyAtoms":{},"scores":{"D":3},"molecule":{"components":["a","b","c"],"relations":rows}});
+        let old=composition(json!([relation("a","b"),relation("b","c")]));
+        let same=composition(json!([relation("a","b"),relation("b","c"),relation("a","c")]));
+        let alternative=composition(json!([relation("a","b"),relation("c","a")]));
+        let prior=crate::knowledge_native::theme_creation::interpretation_witness(&old,&expected,&mut meter)?;
+        let effective=&prior["operationalInterpretation"];
+        assert_eq!(effective["effectiveFacts"].as_object().unwrap().len(),3);
+        assert!(effective["effectiveFacts"].as_object().unwrap().values().any(|r|r["before"]==json!(["a"])&&r["after"]==json!(["c"])));
+        let mut malformed=prior.clone();
+        let facts=malformed["operationalInterpretation"]["effectiveFacts"].as_object_mut().unwrap();
+        facts.values_mut().next().unwrap()["axis"]=json!("time");
+        let comparison=operative_alternative(&prior,&[("forged",&malformed)],&mut b,&c)?;
+        assert_eq!(comparison["unverifiedPriorCount"],1);
+        assert!(comparison["duplicateAddresses"].as_array().unwrap().is_empty());
+        let mut legacy=expected.clone();legacy["operationalClosurePolicy"]=json!("strict-ordered-effects/2");
+        let legacy=crate::knowledge_native::theme_creation::interpretation_witness(&old,&legacy,&mut meter)?;
+        assert!(legacy["operationalInterpretation"].get("effectiveFacts").is_none());
+        assert_eq!(legacy["operationalInterpretation"]["effectiveMeaningDigest"],effective["effectiveMeaningDigest"]);
+        let plan=json!({"schema":"asterion.theme-creation-draft/1","selection":selection,"selectionDigest":crate::operative::digest("theme-atomic-selection",&selection)?,
+            "scores":{"D":3},"interpretation":expected,"interpretationTask":{"objective":"distinct-coherent-inter-atom-relationships/2"},"previousRealizedInterpretations":[prior]});
+        let source=serde_json::to_string(&plan)?;let root=format!("{:x}",Sha256::digest(source.as_bytes()));
+        let context=json!({"task":{"objective":{"goals":{"themeCreation":plan}},"evidence":[{"root":root,"sha256":root,"bytes":source.len(),"native":{"themeCreation":plan,"observations":[{"selection":{"text":source}}]}}]}});
+        let version=|composition:Value|json!({"delta":{"refinements":{},"overrides":{},"additions":{}},"composition":composition});
+        let mut candidate=json!({"derivative":"K03","content":{"theme.identity":["id"],"theme.representations":["art"],"theme.systems":["sys"],"theme.relations":[],"theme.versions":["vers"]},
+            "data":{"theme":{"shared":{"rules":{}},"versions":{"a":version(alternative.clone()),"b":version(alternative.clone()),"c":version(same)},"systems":{},"relations":{}}}});
+        let rows=theme(&candidate,&context,&mut b,&c)?;
+        let claim=|id:&str|rows.iter().find(|r|r["predicate"]=="realizes-selected-K02-interpretation"&&r["left"]==id).unwrap();
+        assert_eq!(claim("a")["state"],"supported");
+        let delta=&claim("a")["observations"][0]["actual"]["effectiveAlternativeComparison"]["closestEffectiveDelta"];
+        assert_eq!(delta["changedFactCount"],4);
+        assert_eq!(delta["introduced"].as_object().unwrap().len(),2);
+        assert_eq!(claim("b")["state"],"contradicted");
+        assert_eq!(claim("b")["observations"][0]["actual"]["effectiveAlternativeComparison"]["duplicateAddresses"],json!(["/data/theme/versions/a"]));
+        assert_eq!(claim("c")["state"],"contradicted");
+        assert_eq!(claim("c")["observations"][0]["actual"]["effectiveAlternativeComparison"]["duplicateAddresses"],json!(["prior/0"]));
+        candidate["data"]["theme"]["versions"]["b"]["composition"]=composition(json!([relation("b","a"),relation("c","b")]));
+        let corrected=theme(&candidate,&context,&mut b,&c)?;
+        assert_eq!(corrected.iter().find(|r|r["predicate"]=="realizes-selected-K02-interpretation"&&r["left"]=="b").unwrap()["state"],"supported");
         Ok(())
     }
     #[test]

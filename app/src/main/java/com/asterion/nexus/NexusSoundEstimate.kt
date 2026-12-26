@@ -12,7 +12,7 @@ internal object NexusSoundEstimate {
     private const val MIB=1L shl 20
     private val p=NexusCorpusProtocol
     data class Edition(val rate:Int,val channels:Int,val window:Int,val prefix:Int,
-                       val score:Int,val form:Int,val briefFloor:Int?,val merges:Boolean){
+                       val score:Int,val form:Int,val briefFloor:Int?,val merges:Boolean,val acousticGoal:Boolean=false){
         init{
             require(rate>0&&channels in 1..(Short.MAX_VALUE/3)&&rate<=Int.MAX_VALUE/(3*channels)&&
                 prefix>=2&&prefix<=window/2&&window-prefix>=4&&score>2&&form>1&&
@@ -35,7 +35,8 @@ internal object NexusSoundEstimate {
         return Edition(row.getInt("sampleRate"),row.getInt("channels"),row.getInt("frames"),
             row.getInt("prefix"),row.getInt("scoreCapacity"),row.getInt("formCapacity"),
             if(row.has("briefUtf8Floor"))row.getInt("briefUtf8Floor")else null,
-            row.optBoolean("briefHasMerges",true))
+            row.optBoolean("briefHasMerges",true),
+            row.optString("acousticMacroLanguagePolicy")=="asterion.sound-acoustic-macro-language/1")
     }
     fun lines(score:String):List<String>{
         if(score.isNotEmpty())require(NexusJournalWire.admitLocal(score.length.toLong(),16))

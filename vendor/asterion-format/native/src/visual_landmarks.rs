@@ -305,8 +305,8 @@ pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Resu
     }
     // Additional assessed view families never replace existing rigid/
     // affine evidence, nor take its already reserved output and memory.
-    let additions:[(&str,fn(&[Value],&[usize],&mut Budget<'_>)->Result<Option<Value>>);2]=[
-        ("articulatedAtlas",affine::learn_articulated),("polarAtlas",affine::learn_polar)];
+    let additions:[(&str,fn(&[Value],&[usize],&mut Budget<'_>)->Result<Option<Value>>);3]=[
+        ("articulatedAtlas",affine::learn_articulated),("polarAtlas",affine::learn_polar),("registeredAtlas",affine::learn_registered)];
     for (field,learn) in additions{
         let used=crate::native_program::value_bytes(&model,b.limits.memory_bytes,0)?;
         let limit=b.limits.work;
@@ -342,8 +342,9 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
             result["affineEvidence"]=b.with_memory_cap(free,|b|affine::compare(atlas,query,b))?;
         }else{result["affineEvidence"]=json!({"state":"resource-pending","identityClaim":false});}
     }
-    let additions:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Value>);2]=[
-        ("articulatedAtlas","articulatedEvidence",affine::compare_articulated),("polarAtlas","angularEvidence",affine::compare_polar)];
+    let additions:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Value>);3]=[
+        ("articulatedAtlas","articulatedEvidence",affine::compare_articulated),("polarAtlas","angularEvidence",affine::compare_polar),
+        ("registeredAtlas","registeredLocalEvidence",affine::compare_registered)];
     for (key,field,compare) in additions{
         let Some(atlas)=model.get(key)else{continue;};
         let used=crate::native_program::value_bytes(model,b.limits.memory_bytes,0)?
@@ -468,4 +469,8 @@ mod atlas_tests {
         assert!(model.get("atlas").is_none());
         assert_eq!(aligned(&correspondence(&model,&view('5',false,10),&mut b).unwrap()),5);
     }
+}
+
+pub(crate) fn registered_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if let Some(atlas)=model.get("registeredAtlas"){Ok(Some(affine::compare_registered(atlas,query,b)?))}else{Ok(None)}
 }

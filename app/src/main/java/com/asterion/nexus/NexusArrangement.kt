@@ -42,12 +42,13 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        require(!autoGoal||route==null&&approvedTask==null&&!search&&!barMemory&&sections.all{it.size==1}){"Automatic acoustic direction is only for an ordinary unarranged sound."}
         // Elapsed-time work is an ordinary native production path; signed
         // musical-task and measured review contracts keep their exact clocks.
         if(durationUs!=null)require(durationUs>0&&route==null&&permit==null&&approvedTask==null&&!barMemory)
@@ -80,6 +81,7 @@ internal object NexusArrangement {
         route?.mark(record)
         approvedTask?.let{record.put("signedTask",it.witness())}
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
+        if(autoGoal)record.put("acousticGoalPolicy",NexusSoundGoalPin.POLICY)
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val inputs=p.copy(record)
         val basis=NexusSoundWorkIdentity.lookup(inputs,project,search)
@@ -184,7 +186,16 @@ internal object NexusArrangement {
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
             val planned=mutableListOf<String>()
             val comparisons=JSONArray()
-            if(search&&measured!=null){
+            if(autoGoal){
+                require(macroLanguageAvailable){"This edition has no acquired original acoustic goal vocabulary."}
+                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,sections.size,edition.score,signal){previous->
+                    progress("Composing original acoustic direction · section ${previous.size+1} of ${sections.size}")
+                    invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)))
+                }
+                val rows=acquired.getJSONArray("goals")
+                for(i in 0 until rows.length())planned.add(rows.getJSONObject(i).getString("goal"))
+                record.put("acquiredAcousticGoals",rows)
+            }else if(search&&measured!=null){
                 // Match native qualification exactly. Do not rank rounded
                 // JSON likelihoods through a second implementation.
                 progress("Comparing the reviewed four-path arrangement")

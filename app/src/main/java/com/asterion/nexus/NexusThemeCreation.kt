@@ -132,7 +132,7 @@ internal object NexusThemeCreation {
                 drafts.optJSONObject(j.toString())?.optJSONObject("interpretationWitness")?.let{prior.put(it)}
             }
             exact.put("previousRealizedInterpretations",prior)
-            exact.put("interpretationTask",JSONObject().put("objective",if(selected.optJSONObject("interpretation")?.optString("operationalClosurePolicy")=="strict-ordered-effects/2")
+            exact.put("interpretationTask",JSONObject().put("objective",if(selected.optJSONObject("interpretation")?.optString("operationalClosurePolicy") in setOf("strict-ordered-effects/2","strict-ordered-effects/3"))
                 "distinct-coherent-inter-atom-relationships/2" else "distinct-coherent-inter-atom-relationships")
                 .put("preserveFrozenAtoms",true).put("preserveOwnerScores",true).put("previousGraphsAreAlternativesNotTemplates",true))
             // Freeze the actual interpretation context before native
@@ -149,7 +149,7 @@ internal object NexusThemeCreation {
         require(value.optInt("index",-1)==index&&p.sha.matches(value.getString("receipt"))){"The native Theme draft is incomplete."}
         if(state.getJSONObject("plan").optInt("interpretationsPerSelection",1)>1){
             val witness=value.optJSONObject("interpretationWitness")
-            val operational=exact.optJSONObject("interpretation")?.optString("operationalClosurePolicy")=="strict-ordered-effects/2"
+            val operational=exact.optJSONObject("interpretation")?.optString("operationalClosurePolicy") in setOf("strict-ordered-effects/2","strict-ordered-effects/3")
             fun effective(w:JSONObject)=w.optJSONObject("operationalInterpretation")?.optString("effectiveMeaningDigest")?.takeIf{p.sha.matches(it)}
             fun signature(w:JSONObject)=if(operational)effective(w)?:"" else w.optString("authoredRelationshipDigest").takeIf{p.sha.matches(it)}
                 ?:w.optString("structuralDigest")

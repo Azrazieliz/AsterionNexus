@@ -8,13 +8,14 @@ use std::collections::{BTreeMap,BTreeSet,VecDeque};
 type Endpoint=BTreeSet<String>;
 type Axis=BTreeMap<Endpoint,BTreeSet<Endpoint>>;
 const PAIRS:[(&str,&str,&str);4]=[("time","before","after"),("horizontal","left","right"),("vertical","above","below"),("depth","foreground","background")];
-pub(super) const POLICY:&str="strict-ordered-effects/2";
+pub(super) const LEGACY_POLICY:&str="strict-ordered-effects/2";
+pub(super) const POLICY:&str="strict-ordered-effects/3";
 fn charge_memory(held:&mut u64,amount:u64,b:&Budget<'_>)->Result<()>{
     *held=held.checked_add(amount).filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: effective Theme relation closure")?;Ok(())
 }
-struct Graph{axes:BTreeMap<String,Axis>,direct:BTreeSet<String>,authored:BTreeSet<String>,effects:BTreeSet<String>,unresolved:usize,held:u64}
+struct Graph{axes:BTreeMap<String,Axis>,direct:BTreeSet<String>,authored:BTreeSet<String>,effects:BTreeSet<String>,facts:Option<BTreeMap<String,Value>>,unresolved:usize,held:u64}
 impl Graph{
-    fn new()->Self{Self{axes:BTreeMap::new(),direct:BTreeSet::new(),authored:BTreeSet::new(),effects:BTreeSet::new(),unresolved:0,held:0}}
+    fn new(explain:bool)->Self{Self{axes:BTreeMap::new(),direct:BTreeSet::new(),authored:BTreeSet::new(),effects:BTreeSet::new(),facts:explain.then(BTreeMap::new),unresolved:0,held:0}}
     fn order(&mut self,axis:&str,a:Endpoint,z:Endpoint,b:&mut Budget<'_>)->Result<()> {
         b.branch()?;
         if a.is_empty()||z.is_empty()||a!=z&&!a.is_disjoint(&z){self.unresolved+=1;return Ok(())}
@@ -26,7 +27,17 @@ impl Graph{
     fn hashed(&mut self,kind:&str,value:&Value,b:&mut Budget<'_>)->Result<()> {
         let digest=operative::digest_metered("theme-operative-relation-fact/2",value,&mut|n|b.charge(n,0))?;
         let set=match kind{"direct"=>&mut self.direct,"authored"=>&mut self.authored,_=>&mut self.effects};
-        if set.insert(digest){charge_memory(&mut self.held,128,b)?;}Ok(())
+        if set.insert(digest.clone()){charge_memory(&mut self.held,128,b)?;self.fact(kind,digest,value,b)?;}Ok(())
+    }
+    fn fact(&mut self,kind:&str,digest:String,value:&Value,b:&mut Budget<'_>)->Result<()>{
+        if let Some(facts)=&mut self.facts{
+            let key=format!("{kind}:{digest}");
+            if !facts.contains_key(&key){
+                let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+                charge_memory(&mut self.held,extent.checked_add(1024).ok_or("E_LIMIT: operative Theme fact")?,b)?;
+                facts.insert(key,value.clone());
+            }
+        }Ok(())
     }
 }
 fn endpoints(row:&Value,members:&BTreeMap<String,Endpoint>,b:&mut Budget<'_>)->Result<(Vec<Endpoint>,BTreeMap<String,Vec<Endpoint>>,BTreeMap<String,Endpoint>)>{
@@ -85,7 +96,14 @@ fn closure(graph:&mut Graph,b:&mut Budget<'_>)->Result<(BTreeSet<String>,Vec<Val
                 let size=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;charge_memory(&mut graph.held,size+128,b)?;cycles.push(row);}
             for target in visited{
                 let row=json!({"axis":axis,"before":start,"after":target});let digest=operative::digest_metered("theme-effective-strict-order/2",&row,&mut|n|b.charge(n,0))?;
-                if edges.insert(digest){charge_memory(&mut graph.held,128,b)?;}
+                if edges.insert(digest.clone()){
+                    charge_memory(&mut graph.held,128,b)?;
+                    if let Some(facts)=&mut graph.facts{
+                        let extent=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;
+                        charge_memory(&mut graph.held,extent.checked_add(1024).ok_or("E_LIMIT: operative Theme closure fact")?,b)?;
+                        facts.insert(format!("strict:{digest}"),row);
+                    }
+                }
             }
         }
     }Ok((edges,cycles))
@@ -126,7 +144,8 @@ fn scene(composition:&Value,graph:&mut Graph,b:&mut Budget<'_>)->Result<(bool,Ve
     }Ok((true,Vec::new()))
 }
 pub(super) fn observe(composition:&Value,expected:&Value,rows:&[Value],members:&BTreeMap<String,Endpoint>,b:&mut Budget<'_>)->Result<Value>{
-    let mut graph=Graph::new();
+    let explain=expected["operationalClosurePolicy"]==POLICY;
+    let mut graph=Graph::new(explain);
     let authored=expected["state"]=="authored-relational-construction";
     for row in rows{
         let(groups,typed,by_role)=endpoints(row,members,b)?;
@@ -149,8 +168,10 @@ pub(super) fn observe(composition:&Value,expected:&Value,rows:&[Value],members:&
     let (ratios,ratio_cycle)=scene(composition,&mut graph,b)?;let(strict,cycles)=closure(&mut graph,b)?;
     let digest=operative::digest_metered("theme-operative-interpretation/2",&json!({"strictClosure":strict,"directRelations":graph.direct,
         "authoredMeanings":graph.authored,"sceneEffects":graph.effects}),&mut|n|b.charge(n,0))?;
-    Ok(json!({"schema":"asterion.theme-operational-interpretation/2","policy":POLICY,"effectiveMeaningDigest":digest,
+    let mut result=json!({"schema":if explain{"asterion.theme-operational-interpretation/3"}else{"asterion.theme-operational-interpretation/2"},"policy":if explain{POLICY}else{LEGACY_POLICY},"effectiveMeaningDigest":digest,
         "strictRelationClosureCount":strict.len(),"directTypedRelationCount":graph.direct.len(),"authoredMeaningCount":graph.authored.len(),"sceneEffectCount":graph.effects.len(),
         "strictOrdersConsistent":cycles.is_empty(),"strictOrderCycles":cycles,"sceneAreaRatiosConsistent":ratios,"sceneAreaRatioCycle":ratio_cycle,"unresolvedOrders":graph.unresolved,"strictOrderClosureComplete":graph.unresolved==0,
-        "operationalCoherent":cycles.is_empty()&&ratios,"sceneExecutionVerified":false,"artisticQualityVerified":false}))
+        "operationalCoherent":cycles.is_empty()&&ratios,"sceneExecutionVerified":false,"artisticQualityVerified":false});
+    if let Some(facts)=graph.facts{result["effectiveFacts"]=json!(facts);}
+    Ok(result)
 }

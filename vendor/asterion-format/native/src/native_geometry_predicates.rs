@@ -772,6 +772,57 @@ impl Bvh{
         if domains.len()!=vertices.len(){return Err("E_TYPE: complete triangle ownership for cross-component checking".into());}
         self.surface_intersections_scoped(vertices,Some(domains),maximum_pairs,maximum_findings,b,c)
     }
+    /// Stream exact old/new cross-component contact incidence by original
+    /// face ordinal. This is intentionally not an inferred collision law:
+    /// existing clothing/material overlaps are distinguished from newly
+    /// introduced/lost contacts, and neither is classified as penetration.
+    /// Two bounded traversals avoid retaining a quadratic set of face pairs.
+    pub(crate) fn cross_contact_delta(&self,other:&Self,vertices:&[[usize;3]],domains:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        if self.triangles.len()!=other.triangles.len()||vertices.len()!=self.triangles.len()||domains.len()!=vertices.len(){
+            return Err("E_SCOPE: identical original face and component roster for contact comparison".into());
+        }
+        let scan=|source:&Self,comparison:&Self,b:&mut Budget|->Result<(usize,usize,usize,Option<[usize;2]>)>{
+            b.with_live_scope(|b|{
+                b.reserve(EXACT_SCRATCH+32768)?;
+                let mut queue=Vec::new();queue.try_reserve_exact(256)?;
+                if let Some(root)=source.root{queue.push((root,root));}
+                let mut tested=0usize;let mut contacts=0usize;let mut changed=0usize;let mut first_change=None;
+                while let Some((left,right))=queue.pop(){b.charge(12,c)?;
+                    let a=&source.nodes[left];let z=&source.nodes[right];
+                    if (0..3).any(|axis|a.bounds.upper[axis]<z.bounds.lower[axis]||z.bounds.upper[axis]<a.bounds.lower[axis]){continue;}
+                    // DFS depth is bounded by the two balanced BVH trees.
+                    // Meter any queue growth against live actual allocation.
+                    if queue.len()+3>queue.capacity(){b.reserve(4096)?;queue.try_reserve_exact(256)?;}
+                    if left==right{if let Some([l,r])=a.children{queue.push((r,r));queue.push((l,r));queue.push((l,l));continue;}}
+                    else if let Some(children)=a.children.filter(|_|z.children.is_none()||a.end-a.start>=z.end-z.start){for child in children{queue.push((child,right));}continue;}
+                    else if let Some(children)=z.children{for child in children{queue.push((left,child));}continue;}
+                    for first in a.start..a.end{for second in z.start..z.end{
+                        if left==right&&first>=second{continue;}b.charge(12,c)?;
+                        let i=source.order[first];let j=source.order[second];if domains[i]==domains[j]{continue;}
+                        let p=&source.triangles[i];let q=&source.triangles[j];
+                        if (0..3).any(|axis|p.bounds.upper[axis]<q.bounds.lower[axis]||q.bounds.upper[axis]<p.bounds.lower[axis]){continue;}
+                        tested=tested.checked_add(1).ok_or("E_LIMIT: actual contact checks")?;
+                        let mut ar=Arithmetic{budget:b,cancel:c};
+                        if !intersects(p.points,vertices[i],q.points,vertices[j],&mut ar)?{continue;}
+                        contacts=contacts.checked_add(1).ok_or("E_LIMIT: actual contact count")?;
+                        let x=&comparison.triangles[i];let y=&comparison.triangles[j];
+                        // Unchanged triangle bytes retain exactly the same
+                        // predicate result, even if BVH traversal order changed.
+                        if (p.points==x.points&&q.points==y.points)||
+                           intersects(x.points,vertices[i],y.points,vertices[j],&mut ar)?{continue;}
+                        changed=changed.checked_add(1).ok_or("E_LIMIT: actual contact changes")?;
+                        let pair=[i.min(j),i.max(j)];if first_change.is_none_or(|old|pair<old){first_change=Some(pair);}
+                    }}
+                }Ok((tested,contacts,changed,first_change))
+            })
+        };
+        let (old_checks,old_contacts,lost,first_lost)=scan(self,other,b)?;
+        let (new_checks,new_contacts,added,first_added)=scan(other,self,b)?;
+        Ok(json!({"oldExactCrossFaceContacts":old_contacts,"newExactCrossFaceContacts":new_contacts,
+            "lostExactCrossFaceContacts":lost,"introducedExactCrossFaceContacts":added,"firstLost":first_lost,"firstIntroduced":first_added,
+            "oldCrossFaceChecks":old_checks,"newCrossFaceChecks":new_checks,"sameExactFaceContactIncidence":lost==0&&added==0,
+            "physicalContactLawEstablished":false,"penetrationClassified":false,"continuousSweptContactEstablished":false}))
+    }
     fn surface_intersections_scoped(&self,vertices:&[[usize;3]],domains:Option<&[usize]>,maximum_pairs:usize,maximum_findings:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<[usize;2]>)>{
         if vertices.len()!=self.triangles.len()||maximum_pairs==0||maximum_findings==0{return Err("E_TYPE: complete bounded surface incidence check".into());}
         let workspace=(self.nodes.len()as u64).checked_mul(64).and_then(|n|n.checked_add((maximum_findings as u64).checked_mul(32)?))

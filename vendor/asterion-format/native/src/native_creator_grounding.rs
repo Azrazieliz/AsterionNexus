@@ -456,6 +456,12 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         let key=(prior["path"].as_str(),prior["sourceRoot"].as_str(),prior["left"].as_str(),prior["right"].as_str(),prior["metric"].as_str());
         let Some(next)=index.get(&key)else{return Ok(original.clone())};
         if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
+        // An already useful independent K03 interpretation is not a
+        // repair target for a different version. Preserve its actual effective
+        // relation meaning when correcting a duplicated sibling.
+        if prior["state"]=="supported"&&prior["observations"][0]["actual"]["effectiveAlternativeComparison"].is_object()&&
+            prior["observations"][0]["actual"]["operationalInterpretation"]["effectiveMeaningDigest"]!=
+                next["observations"][0]["actual"]["operationalInterpretation"]["effectiveMeaningDigest"]{return Ok(original.clone())}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-joint-representation"&&
             prior["observations"][0]["requestedBindingDigest"]!=next["observations"][0]["requestedBindingDigest"]{return Ok(original.clone())}
         if prior["observations"][0]["association"]=="exact-native-written-methodology-witness"{
@@ -624,6 +630,21 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         assert_eq!(right[0]["state"],"supported");assert_eq!(right[0]["observations"][0]["sameEntityEstablished"],false);
         let report=|claims:Vec<Value>,bad:u64|json!({"complete":true,"values":[{"value":{}}],"bounded_search":{"sourceGrounding":{"claims":claims,"recoverableContradicted":bad,"conflicting":0}}});
         assert_eq!(choose(&report(wrong,1),&report(right,0),&mut b,&cancel)?["values"][0]["composition"]["repairedClaims"],1);
+        Ok(())
+    }
+
+    #[test]fn correcting_a_duplicate_theme_cannot_replace_the_other_supported_interpretation()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(32*1024*1024,10_000_000);
+        let claim=|id:&str,state:&str,digest:&str|json!({"path":format!("/versions/{id}/composition"),"sourceRoot":"source",
+            "left":id,"right":"selected-typed-role-graph","predicate":"realizes-selected-K02-interpretation","state":state,
+            "exactSourceContradiction":state=="contradicted","observations":[{"association":"exact-frozen-theme-selection",
+                "actual":{"effectiveAlternativeComparison":{},"operationalInterpretation":{"effectiveMeaningDigest":digest}}}]});
+        let report=|claims:Vec<Value>,bad:u64|json!({"complete":true,"values":[{"value":{}}],"bounded_search":{"sourceGrounding":{"claims":claims,"recoverableContradicted":bad,"conflicting":0}}});
+        let original=report(vec![claim("a","supported","x"),claim("b","contradicted","x")],1);
+        let lost=report(vec![claim("a","supported","y"),claim("b","supported","z")],0);
+        let kept=report(vec![claim("a","supported","x"),claim("b","supported","z")],0);
+        assert_eq!(choose(&original,&lost,&mut b,&cancel)?,original);
+        assert_eq!(choose(&original,&kept,&mut b,&cancel)?["values"][0]["composition"]["repairedClaims"],1);
         Ok(())
     }
 

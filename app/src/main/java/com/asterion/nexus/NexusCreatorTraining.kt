@@ -937,11 +937,9 @@ internal object NexusCreatorTraining {
         }
         if(parent!=null)return parent.refine(request.raw,request.proof,previous?.raw,previous?.proof,journal.publicKey(),journal.spans)
         val bridge=storedBridge("advanceStored")
-        val source=request.json().getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-        val spec=source.getJSONObject("ownedArchitecture")
-        val direct=(source.optJSONObject("creatorProfile")?.optString("id") in setOf("nexus.creator.native-specialist-foundation.v9","nexus.creator.native-studio-construction.v10")||
-            (spec.optString("profile")=="E07"&&((spec.optInt("width")==1536&&spec.optInt("depth")==40)||(spec.optInt("width")==2048&&spec.optInt("depth")==44))&&spec.optInt("context_width")==1024))&&
-            source.optString("purpose")=="initial-owned-acquisition"&&!source.has("nativeEvolution")
+        val signedRequest=request.json()
+        val source=signedRequest.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        val direct=NexusInitialSeedPreparation.selected(signedRequest.getString("schema"),signedRequest.getString("profile"),source)
         if(previous!=null||!direct)return bridge.invoke(null,request.raw,request.proof,previous?.raw,previous?.proof,
             journal.publicKey(),journal.spans,maximum) as ByteArray
         var seed=journal.seedPrefix(request)

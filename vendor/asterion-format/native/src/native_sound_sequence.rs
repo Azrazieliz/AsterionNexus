@@ -6,6 +6,7 @@ use super::*;
 #[path="native_sound_pulse.rs"]mod pulse;
 #[path="native_sound_history.rs"]mod history;
 #[path="audio_specialist_plan.rs"]pub(crate) mod specialists;
+#[path="sound_acoustic_goal.rs"]mod acoustic_goal;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -313,6 +314,42 @@ impl NativeSession{
         }
         let prompt=operative::field(q,"instruction")?;
         let mut ctx=context(call("context",json!({"text":prompt}),b)?,&layout)?;
+        if q["mode"]=="compose-acoustic-goal"{
+            if !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){
+                return Err("E_SCOPE: acquired acoustic goal vocabulary unavailable".into())
+            }
+            let previous=q["previous"].as_array().ok_or("E_TYPE: previous acoustic goals")?.iter().map(|v|v.as_str().filter(|v|!v.is_empty()&&v.len()+2<=layout.score).map(str::to_owned).ok_or("E_CAPACITY: previous acoustic goal")).collect::<std::result::Result<Vec<_>,_>>()?;
+            let mut choice=|prefix:&str,options:&[&str]|->Result<(usize,Value)>{
+                let encoded=self.sound_sequence_tokens(layout,prefix,layout.form,false,b)?;
+                let row=encoded.targets.len().checked_sub(1).ok_or("E_MODEL: learned acoustic goal prefix")?;
+                let mut inputs=ctx.clone();inputs["tokens"]=encoded.input;
+                let output=call("long-form",inputs,b)?;
+                let logits=&output["outputs"]["logits"];let classes=dimension(&logits["shape"][2])?;
+                let start=row.checked_mul(classes).ok_or("E_LIMIT: acoustic goal logits")?;
+                let end=start.checked_add(classes).ok_or("E_LIMIT: acoustic goal logits")?;
+                let values=logits["values"].as_array().and_then(|v|v.get(start..end)).filter(|_|logits["shape"]==json!([1,layout.form,classes])).ok_or("E_MODEL: exact learned acoustic goal logits")?;
+                let mut candidates=Vec::new();let mut tokens=std::collections::BTreeSet::new();
+                for (i,option)in options.iter().enumerate(){
+                    let first=option.chars().next().ok_or("E_MODEL: acoustic goal alternative")?;
+                    let next=self.sound_sequence_tokens(layout,&format!("{prefix}{first}"),layout.form,false,b)?;
+                    if next.targets.len()!=encoded.targets.len()+1||next.targets[..row]!=encoded.targets[..row]{return Err("E_INTEGRITY: learned goal branch tokenizer prefix changed".into())}
+                    let id=next.targets[row];if !tokens.insert(id){return Err("E_MODEL: acoustic goal branches share next token".into())}
+                    let logit=values.get(id).and_then(Value::as_f64).filter(|v|v.is_finite()).ok_or("E_NUMERIC: learned acoustic goal branch score")?;
+                    candidates.push((i,logit));
+                }
+                let selected=candidates.iter().max_by(|a,z|a.1.total_cmp(&z.1).then_with(||z.0.cmp(&a.0))).ok_or("E_INCOMPLETE: learned acoustic goal candidate")?.0;
+                Ok((selected,json!({"prefixDigest":operative::digest("acoustic-goal-branch",&json!(prefix))?,"logits":candidates,"selected":selected})))
+            };
+            let mut result=acoustic_goal::compose(&previous,layout.form,layout.score,&mut choice)?;
+            drop(choice);
+            let tokens=self.sound_sequence_tokens(layout,operative::field(&result,"goal")?,layout.score,false,b)?;
+            ctx["tokens"]=tokens.input;
+            let response=call("structure",ctx,b)?;
+            result["scoreNll"]=json!(evidence(&response["outputs"]["logits"],&tokens.targets,layout.score,0,b)?);
+            result["revision"]=json!(self.source.revision());
+            if !route_receipts.is_empty(){result["specialistRouteReceipts"]=json!(route_receipts);}
+            b.output(&result)?;return Ok(result)
+        }
         let phrase=operative::field(q,"score")?;
         if q["mode"]=="arrange"{
             let form=operative::field(q,"form")?;
