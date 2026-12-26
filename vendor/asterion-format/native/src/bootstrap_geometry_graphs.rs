@@ -224,7 +224,8 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
                 b,
             )?;
         }
-        if role.starts_with("reference-") || role == "solid-depth-construction" {
+        if role.starts_with("reference-") || role == "solid-depth-construction" ||
+            role == "native-surface" && g["inputs"].get("reference_images").is_some() {
             camera(&mut h, g, ns, role == "solid-depth-construction", b)?;
         }
         let context = edge(start - 2);
@@ -322,12 +323,20 @@ mod specialist_growth_tests{
     #[test]
     fn actual_direct_source_tiers_extract_every_production_head()->Result<()>{
         let cancel=AtomicBool::new(false);
-        for (bytes,expected) in [
-            (include_bytes!("geometry_training_seed_professional.json.gz").as_slice(),627367224u64),
-            (include_bytes!("geometry_training_seed_large.json.gz").as_slice(),3864586808u64),
+        for (tier,limit,expected,bytes) in [
+            ("professional",16u64<<20,627367224u64,Some(include_bytes!("geometry_training_seed_professional.json.gz").as_slice())),
+            ("large",32u64<<20,3864586808u64,Some(include_bytes!("geometry_training_seed_large.json.gz").as_slice())),
+            ("professional-reference-v1",20u64<<20,627367224u64,None),
+            ("large-reference-v1",32u64<<20,3864586808u64,None),
         ]{
-            let mut raw=Vec::new();flate2::read::GzDecoder::new(bytes).read_to_end(&mut raw)?;
+            let raw=if let Some(bytes)=bytes{
+                let mut raw=Vec::new();flate2::read::GzDecoder::new(bytes).read_to_end(&mut raw)?;raw
+            }else{
+                let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:2<<30,..Default::default()},&cancel);
+                super::super::super::geometry_seed_bundle::load(tier,limit,&mut b)?
+            };
             let seed:Value=serde_json::from_slice(&raw)?;
+            assert_eq!(seed["sourceTier"]["id"],tier);
             let program=&seed["programs"].as_array().unwrap().iter().find(|row|row["operation"]==seed["architecture"]).unwrap()["program"];
             let bindings=program["body"]["bindings"].as_array().unwrap();
             let constant=|name:&str|bindings.iter().find(|row|row["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
@@ -338,6 +347,17 @@ mod specialist_growth_tests{
             let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:2<<30,..Default::default()},&cancel);
             let heads=recover(&architecture,&mut b)?;
             assert_eq!(heads.len(),13);
+            let graph=&architecture["programs"]["native-surface"];
+            if tier.ends_with("-reference-v1"){
+                assert!(graph["inputs"].get("reference_images").is_some()&&graph["inputs"].get("reference_valid").is_some());
+                let mut controller=architecture["source"]["geometryProduction"]["program"].clone();
+                let mut boundary=json!({"inputs":{}});
+                super::super::visual_references::wire(&mut controller,&heads["reference-fields"],graph,&architecture["source"]["geometryProfile"],&mut boundary)?;
+                assert!(boundary["inputs"].get("canonicalReferences").is_some());
+            }else{
+                assert!(graph["inputs"].get("reference_images").is_none());
+                assert!(architecture["source"].get("nativeReferenceSurfaceTraining").is_none());
+            }
             assert_eq!(seed["sourceTier"]["learnedQualityEstablished"],false);
         }
         Ok(())

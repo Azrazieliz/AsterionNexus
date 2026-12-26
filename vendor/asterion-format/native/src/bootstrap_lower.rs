@@ -24,6 +24,8 @@ mod creator;
 mod visual_study;
 #[path = "bootstrap_finish.rs"]
 mod finish;
+#[path = "bootstrap_geometry_seed_bundle.rs"]
+mod geometry_seed_bundle;
 #[path = "bootstrap_geometry.rs"]
 mod geometry;
 #[path = "bootstrap_image_genesis.rs"]
@@ -1433,17 +1435,22 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
     // Distinct direct source tiers, never replacements for an acquired parent.
     // The existing source remains the default for older explicit requests.
     let tier=match q.get("spatialSourceTier"){None=> "legacy",Some(v)=>v.as_str().ok_or("E_TYPE: E03 direct source tier")?};
-    let (bundle,limit):(&[u8],u64)=match tier{
-        "legacy"=>(include_bytes!("geometry_training_seed.json.gz").as_slice(),8u64<<20),
-        "professional"=>(include_bytes!("geometry_training_seed_professional.json.gz").as_slice(),16u64<<20),
-        "large"=>(include_bytes!("geometry_training_seed_large.json.gz").as_slice(),32u64<<20),
+    let (bundle,limit):(Option<&[u8]>,u64)=match tier{
+        "legacy"=>(Some(include_bytes!("geometry_training_seed.json.gz").as_slice()),8u64<<20),
+        "professional"=>(Some(include_bytes!("geometry_training_seed_professional.json.gz").as_slice()),16u64<<20),
+        "large"=>(Some(include_bytes!("geometry_training_seed_large.json.gz").as_slice()),32u64<<20),
+        "professional-reference-v1"=>(None,20u64<<20),
+        "large-reference-v1"=>(None,32u64<<20),
         _=>return Err("E_TYPE: unknown direct E03 source tier".into())
     };
     let source_memory=b.limits.memory_bytes;
     if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: full geometry definition workspace".into());}
-    let mut raw=Vec::new();
-    flate2::read::GzDecoder::new(bundle).take(limit+1).read_to_end(&mut raw)?;
-    if raw.len()as u64>limit{return Err("E_LIMIT: bundled geometry source definition".into());}
+    let raw=if let Some(bundle)=bundle{
+        let mut raw=Vec::new();
+        flate2::read::GzDecoder::new(bundle).take(limit+1).read_to_end(&mut raw)?;
+        if raw.len()as u64>limit{return Err("E_LIMIT: bundled geometry source definition".into());}
+        raw
+    }else{geometry_seed_bundle::load(tier,limit,b)?};
     let mut definition=super::parse(&raw,b)?;
     if definition["profile"]!="E03"{return Err("E_INTEGRITY: bundled geometry source profile".into());}
     let source_tier=definition.get("sourceTier").cloned();

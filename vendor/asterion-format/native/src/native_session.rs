@@ -1872,7 +1872,7 @@ impl NativeSession {
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     let info=self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?;
                     Ok(json!({"info":info,"namespace":self.source.namespace(),"revision":self.source.revision(),"budget":b.receipt()}))
-                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"characterIdentityFacts"|"characterAssetPair"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
+                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"characterAffineEvidence"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"characterIdentityFacts"|"characterAssetPair"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
                     let retained=RetainedOutputRecords{namespace:self.source.namespace(),revision:self.source.revision(),records:&self.generated};
@@ -3474,6 +3474,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     if foreign.is_some(){return Err("E_PERMISSION: callback discovery is restricted to the caller's own exports".into());}
                     self.callback_offers(&q,&mut b)?
                 }else if q["operation"]=="characterGraphMatch"{self.graph_query(&snapshot,&q,&lease,&mut b)?}
+                else if q["operation"]=="characterAffineEvidence"{self.affine_view_query(&snapshot,&q,&lease,&mut b)?}
                 else if q["operation"]=="canonicalSeries"{
                     crate::canonical_series::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }

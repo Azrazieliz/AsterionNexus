@@ -3,7 +3,7 @@
 //! progressively coarsened measured cells. The host can replay exact retained
 //! bytes after interruption. Digests bind the stream/clock, not creative authority.
 use super::*;
-use crate::owned_sound_corpus::{CausalHistory,SoundHistoryCell as Cell};
+use crate::owned_sound_corpus::{CausalHistory,SoundHistoryCell as Cell,macro_realization as realization};
 use sha2::{Sha256,Digest as _};
 
 pub(super) const POLICY:&str="asterion.causal-sound-history/1";
@@ -69,18 +69,21 @@ pub(super) struct State{
     revision:String,
     digest:String,
     macro_plan:Option<Value>,
+    feedback:bool,progress:Option<realization::Progress>,outcome:Option<Value>,
     rate:u64,
 }
 impl State{
     pub(super) fn open(q:&Value,layout:&Layout,revision:&str,b:&mut Budget<'_>)->Result<Option<Self>>{
         if q.get("stream").is_none(){return Ok(None);}
         let(root,position)=stream(q)?;
+        let feedback=q["macroRealizationPolicy"]==realization::POLICY;
+        if q.get("macroRealizationPolicy").is_some()&&!feedback{return Err("E_SCOPE: macro realization policy".into());}
         let mut history=CausalHistory::new(layout.rate as u64,layout.channels,capacity(layout))?;
         let Some(raw)=q.get("history")else{
             // Older host clients remain functional. Only a genuinely new
             // stream can start a complete history; never invent past frames.
             if position!=0{return Ok(None);}
-            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,rate:layout.rate as u64}));
+            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,progress:None,outcome:None,rate:layout.rate as u64}));
         };
         let body=&raw["body"];
         let _=super::super::canvas::bytes(operative::field(body,"lastPcmSha256")?,32)?;
@@ -102,7 +105,32 @@ impl State{
             history.last[ch]=last;
         }
         let macro_plan=body.get("macroPlan").map(|v|validate_macro(v,position,layout.rate as u64)).transpose()?;
-        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,rate:layout.rate as u64}))
+        if feedback!=(body["macroRealizationPolicy"]==realization::POLICY){return Err("E_INTEGRITY: retained macro realization route changed".into())}
+        let progress=if feedback {
+            match (macro_plan.as_ref(),body.get("macroProgress")){
+                (Some(plan),Some(progress))=>Some(realization::Progress::restore(progress,layout.rate as u64,layout.channels,
+                    position-plan["plannedAt"].as_u64().unwrap())?),
+                (None,None)=>None,
+                _=>return Err("E_INTEGRITY: incomplete macro realization progress".into())
+            }
+        }else{None};
+        let outcome=if feedback{body.get("macroRealization").map(|row|->Result<Value>{
+            use crate::owned_sound_corpus::future_plan as plan;
+            let start=row["plannedAt"].as_u64().ok_or("E_CLOCK: realized macro origin")?;
+            let span=plan::macro_frames(layout.rate as u64)?;
+            let category=|key:&str|->Result<char>{row[key].as_str().filter(|s|s.len()==1&&plan::LABELS.contains(&s.as_bytes()[0]))
+                .map(|s|s.as_bytes()[0] as char).ok_or_else(||"E_TYPE: realized macro category".into())};
+            let distance=plan::distance(category("predictedCategory")?,category("actualCategory")?)?;
+            let _=super::super::canvas::bytes(operative::field(row,"priorPcmSha256")?,32)?;
+            if row["policy"]!=realization::POLICY||row["measuredThrough"]!=position||start.checked_add(span)!=Some(position)||
+                row["measuredPrefixFrames"]!=span||row["measuredDeliveredFrames"]!=span||row["axisDistance"]!=distance||
+                row["replanLocally"]!=(distance>=2)||row["independentMusicalQualityAccepted"]!=false||progress.is_some(){
+                return Err("E_INTEGRITY: actual macro realization receipt".into());
+            }
+            Ok(row.clone())
+        }).transpose()?}else{None};
+        if body.get("macroRealization").is_some()&&outcome.is_none(){return Err("E_INTEGRITY: actual macro realization receipt".into())}
+        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,progress,outcome,rate:layout.rate as u64}))
     }
     pub(super) fn macro_plan(&self,context:&str,maximum_delivery:u64)->Option<Value>{
         let row=self.macro_plan.as_ref()?;
@@ -110,6 +138,10 @@ impl State{
         Some(row.clone())
     }
     pub(super) fn position(&self)->u64{self.history.frames}
+    // A materially contradicted completed macro plan cannot immediately be
+    // reused as reliable long-span guidance. The next local predictor sees
+    // the actual updated history, then macro planning can resume normally.
+    pub(super) fn local_replan(&self)->bool{self.feedback&&self.outcome.as_ref().is_some_and(|r|r["replanLocally"]==true)}
     /// Preserve the user's complete score. Reduce history resolution before
     /// sacrificing score tokens. The acquired byte-complete tokenizer cannot
     /// expand the conservative UTF-8 byte budget.
@@ -131,6 +163,9 @@ impl State{
             "stateDigest":self.digest,"descriptorDigest":operative::digest("causal-sound-form",&json!(form))?,"usesFutureTarget":false}))))
     }
     fn append_samples(&mut self,values:impl Iterator<Item=Result<i32>>,frames:usize,b:&mut Budget<'_>)->Result<String>{
+        if self.feedback&&self.macro_plan.as_ref().is_some_and(|p|self.history.frames.checked_add(frames as u64).is_none_or(|end|end>p["expiresAt"].as_u64().unwrap())){
+            return Err("E_CLOCK: macro realization delivery crosses its exact planned horizon".into());
+        }
         let mut iter=values;let mut digest=Sha256::new();
         let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
         let charge=|w|{
@@ -138,13 +173,22 @@ impl State{
             if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal history append".into());}work.set(next);Ok(())
         };
         for _ in 0..frames{
-            let mut frame=[0f64;2];
-            for v in frame.iter_mut().take(self.history.channels){
+            let mut frame=[0f64;2];let mut actual=[0i32;2];
+            for (i,v) in frame.iter_mut().take(self.history.channels).enumerate(){
                 let code=iter.next().ok_or("E_SHAPE: causal actual PCM extent")??;
                 if !(-8388608..8388608).contains(&code){return Err("E_RANGE: signed causal PCM24".into());}
-                controls::append(&mut digest,code);*v=code as f64/8388608.;
+                controls::append(&mut digest,code);*v=code as f64/8388608.;actual[i]=code;
             }
             self.history.append(&frame[..self.history.channels],&charge)?;
+            if let Some(progress)=self.progress.as_mut(){
+                charge(8*self.history.channels as u64)?;
+                if !progress.future.full(){progress.future.append(&actual[..self.history.channels])?;}
+                if progress.future.full(){
+                    let plan=self.macro_plan.as_ref().ok_or("E_INTEGRITY: delivered macro plan")?;
+                    if self.history.frames!=plan["expiresAt"].as_u64().unwrap(){return Err("E_CLOCK: complete macro realization horizon".into())}
+                    self.outcome=Some(progress.outcome(plan)?);self.progress=None;
+                }
+            }
         }
         b.charge(work.get(),0)?;
         Ok(format!("{:x}",digest.finalize()))
@@ -157,27 +201,43 @@ impl State{
         if let Some(plan)=&self.macro_plan{
             if plan["expiresAt"].as_u64().is_some_and(|end|end>h.frames){body["macroPlan"]=plan.clone();}
         }
+        if self.feedback{
+            body["macroRealizationPolicy"]=json!(realization::POLICY);
+            if let Some(progress)=&self.progress{body["macroProgress"]=progress.wire();}
+            if let Some(outcome)=&self.outcome{if outcome["measuredThrough"]==h.frames{body["macroRealization"]=outcome.clone();}}
+        }
         Ok(json!({"digest":operative::digest(DOMAIN,&body)?,"body":body}))
     }
-    fn bind_macro(&mut self,raw:Option<&Value>)->Result<()>{
+    fn bind_macro(&mut self,raw:Option<&Value>,q:&Value,b:&mut Budget<'_>)->Result<()>{
+        // A prior completed receipt is consumed by the next causal decision.
+        self.outcome=None;
         if let Some(raw)=raw{
             let plan=validate_macro(raw,self.history.frames,self.rate)?;
             let origin=plan["plannedAt"].as_u64().unwrap();
             if origin==self.history.frames{
                 if plan["historyStateDigest"]!=self.digest{return Err("E_INTEGRITY: macro plan did not use this observed history".into())}
+                if self.feedback{
+                    let span=crate::owned_sound_corpus::future_plan::macro_frames(self.rate)?;
+                    let bytes=usize::try_from(span)?.checked_mul(3*self.history.channels).ok_or("E_LIMIT: actual prior macro PCM")?;
+                    if (bytes as u64).checked_mul(3).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact macro prior workspace".into());}
+                    b.charge((bytes as u64).checked_mul(12).ok_or("E_LIMIT: macro prior work")?,0)?;
+                    let raw=super::super::canvas::bytes(operative::field(q,"macroPriorPcm24Hex")?,bytes)?;
+                    let sha=format!("{:x}",Sha256::digest(&raw));
+                    self.progress=Some(realization::Progress::new(self.rate,self.history.channels,&raw,sha)?);
+                }
             }else if self.macro_plan.as_ref()!=Some(&plan){
                 return Err("E_INTEGRITY: retained macro plan changed before its actual horizon".into())
             }
             self.macro_plan=Some(plan);
-        }else{self.macro_plan=None;}
+        }else{self.macro_plan=None;self.progress=None;}
         Ok(())
     }
-    pub(super) fn from_delivery(mut self,result:&Value,b:&mut Budget<'_>)->Result<Value>{
+    pub(super) fn from_delivery(mut self,result:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let delivery=&result["delivery"];
         let frames=dimension(&delivery["frames"])?;
         let extent=frames.checked_mul(self.history.channels).ok_or("E_LIMIT: causal delivered PCM")?;
         let values=result["pcm24"].as_array().and_then(|v|v.get(..extent)).ok_or("E_EVIDENCE: causal exact delivered PCM")?;
-        self.bind_macro(result.get("acousticMacroPlan"))?;
+        self.bind_macro(result.get("acousticMacroPlan"),q,b)?;
         let hash=self.append_samples(values.iter().map(|v|Ok(v.as_i64().filter(|n|(-8388608..8388608).contains(n)).ok_or("E_TYPE: causal PCM24")? as i32)),frames,b)?;
         if delivery["sha256"]!=hash{return Err("E_INTEGRITY: causal history disagrees with delivered bytes".into());}
         self.sealed(&hash)
@@ -188,7 +248,7 @@ impl State{
         let bytes=frames.checked_mul(self.history.channels).and_then(|v|v.checked_mul(3)).ok_or("E_LIMIT: causal replay bytes")?;
         b.charge(bytes as u64*4,0)?;
         let raw=super::super::canvas::bytes(operative::field(q,"pcm24Hex")?,bytes)?;
-        self.bind_macro(q.get("acousticMacroPlan"))?;
+        self.bind_macro(q.get("acousticMacroPlan"),q,b)?;
         let hash=self.append_samples(raw.chunks_exact(3).map(|p|{
             let code=i32::from_le_bytes([p[0],p[1],p[2],if p[2]&0x80!=0{255}else{0}]);Ok(code)
         }),frames,b)?;

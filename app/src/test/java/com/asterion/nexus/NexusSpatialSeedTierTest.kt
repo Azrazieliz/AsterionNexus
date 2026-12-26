@@ -4,27 +4,46 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.io.SequenceInputStream
+import java.util.Collections
 import java.util.zip.GZIPInputStream
 
 class NexusSpatialSeedTierTest{
     @Test fun directTierSelectionUsesActualCurrentStorageAndNeverSilentlyCreatesLegacy(){
         for(profile in listOf("E03","E04")){
             val (large,professional)=NexusSpatialSeedTier.options(profile)
-            assertEquals("large",NexusSpatialSeedTier.choose(profile,large.sourceMemory,large.retainedRollbackBytes).key)
-            assertEquals("professional",NexusSpatialSeedTier.choose(profile,maxOf(large.sourceMemory,professional.sourceMemory),large.retainedRollbackBytes-1).key)
+            assertEquals(large.key,NexusSpatialSeedTier.choose(profile,large.sourceMemory,large.retainedRollbackBytes).key)
+            assertEquals(professional.key,NexusSpatialSeedTier.choose(profile,maxOf(large.sourceMemory,professional.sourceMemory),large.retainedRollbackBytes-1).key)
             assertTrue(runCatching{NexusSpatialSeedTier.choose(profile,Long.MAX_VALUE,professional.retainedRollbackBytes-1)}.isFailure)
             assertTrue(runCatching{NexusSpatialSeedTier.choose(profile,professional.sourceMemory-1,Long.MAX_VALUE)}.isFailure)
             val stem=if(profile=="E03")"geometry" else "animation"
             for(tier in listOf(large,professional)){
-                val relative="vendor/asterion-format/native/src/"+stem+"_training_seed_"+tier.key+".json.gz"
-                val seed=generateSequence(File(System.getProperty("user.dir"))){it.parentFile}.map{File(it,relative)}.first{it.isFile}
-                val descriptor=GZIPInputStream(seed.inputStream()).bufferedReader().use{JSONObject(it.readText())}.getJSONObject("sourceTier")
+                val folder=generateSequence(File(System.getProperty("user.dir"))){it.parentFile}
+                    .map{File(it,"vendor/asterion-format/native/src")}.first{it.isDirectory}
+                val stream=if(tier.key.endsWith("-reference-v1")){
+                    val label=stem+"_training_seed_"+tier.key.replace("-reference-v1","_reference_v1")+".part"
+                    val parts=folder.listFiles().orEmpty().filter{it.name.startsWith(label)}.sortedBy{it.name}
+                    assertTrue(parts.isNotEmpty());assertTrue(parts.all{it.length()<=(1L shl 20)})
+                    SequenceInputStream(Collections.enumeration(parts.map{it.inputStream()}))
+                }else File(folder,stem+"_training_seed_"+tier.key+".json.gz").inputStream()
+                val descriptor=GZIPInputStream(stream).bufferedReader().use{JSONObject(it.readText())}.getJSONObject("sourceTier")
                 assertEquals(tier.parameters,descriptor.getLong("declaredTrainableParameters"))
                 assertEquals(tier.denseStateBytes,descriptor.getLong("parameterBytesIncludingDenseAdamMasterAndMomentsIfFullyResident"))
                 assertEquals(tier.retainedRollbackBytes,descriptor.getLong("physicalBytesForFullRetainedAndRollbackBanks"))
                 val marker=JSONObject().put("sourceTier",descriptor)
                 NexusSpatialSeedTier.verify(profile,tier.key,marker)
                 assertTrue(runCatching{NexusSpatialSeedTier.verify(profile,"legacy",marker)}.isFailure)
+            }
+            if(profile=="E03"){
+                // Reopen original signed source IDs; never choose them anew.
+                for(old in listOf("professional","large")){
+                    val selected=NexusSpatialSeedTier.options(profile).single{it.key.startsWith(old+"-")}
+                    val marker=JSONObject().put("sourceTier",JSONObject()
+                        .put("id",old).put("declaredTrainableParameters",selected.parameters)
+                        .put("physicalBytesForFullRetainedAndRollbackBanks",selected.retainedRollbackBytes)
+                        .put("state","unacquired-native-source").put("learnedQualityEstablished",false))
+                    NexusSpatialSeedTier.verify(profile,old,marker)
+                }
             }
             NexusSpatialSeedTier.verify(profile,"legacy",JSONObject())
         }

@@ -202,6 +202,9 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             if(value==null)text("No retained identity decision for this region.")
             else{
                 heading("Identity hypothesis")
+                value.optJSONObject("alternateViewReview")?.takeIf{it.optString("scope")=="review-first-not-identity"&&!it.optBoolean("canonicalWrite")}?.let{
+                    text("Review first · "+it.getString("identity")+" · corroborated alternate viewpoint; identity remains undecided")
+                }
                 summary(value,listOf("identity","status","complete","knownness","calibration","probability","rankSummary","missing_comparison_knowledge","continuation"))
                 button("Decision evidence"){details("Retained decision",value)}
                 if((value.optJSONArray("candidates")?.length()?:0)>0)button("Inspect inline candidates"){candidatePage(d,null)}

@@ -170,6 +170,17 @@ internal object NexusVoicePhrases {
                             for(key in listOf("extraError","contourError"))require(prosody.isNull(key)||prosody.getDouble(key).let{it.isFinite()&&it>=0.0})
                         }
                     }
+                    fun articulationFit(fit:JSONObject){
+                        require(fit.getString("policy")=="asterion.voice-acoustic-articulation-readback/1"&&
+                            p.sha.matches(fit.getString("targetDigest"))&&p.sha.matches(fit.getString("wavSha256"))&&
+                            fit.getString("observer").isNotBlank()&&fit.getLong("frameStride")>0L&&
+                            fit.getLong("validAcousticFrames")>0L&&fit.getLong("targetPhones")>0L&&fit.getLong("observedPhones")>=0L&&
+                            fit.getLong("phoneEditDistance")>=0L&&fit.getDouble("ctcNll").let{n->n.isFinite()&&n>=0.0}&&
+                            !fit.getBoolean("claimsIndependentIntelligibility")&&!fit.getBoolean("claimsIdentity"))
+                    }
+                    it.optJSONObject("articulationFit")?.let{fit->
+                        articulationFit(fit);require(fit.getString("wavSha256")==it.getString("wavSha256"))
+                    }
                     it.optJSONObject("performanceRetake")?.let{proof->
                         require(proof.getString("policy")=="asterion.voice-measured-performance/1"&&
                             !proof.getBoolean("claimsIndependentAcceptance"))
@@ -178,7 +189,30 @@ internal object NexusVoicePhrases {
                         else{
                             val baseline=proof.getString("baseline");val candidate=proof.getString("candidate")
                             require(p.sha.matches(baseline)&&p.sha.matches(candidate)&&it.getString("wavSha256")== (if(selected)candidate else baseline))
-                            if(selected)require(candidate!=baseline&&proof.getDouble("candidateError")+1e-6<proof.getDouble("baselineError"))
+                            val acousticImprovement=!proof.isNull("candidateError")&&!proof.isNull("baselineError")&&
+                                proof.getDouble("candidateError")+1e-6<proof.getDouble("baselineError")
+                            var articulatedImprovement=false
+                            proof.optJSONObject("articulation")?.let{comparison->
+                                require(comparison.getString("policy")=="asterion.voice-acoustic-articulation-readback/1"&&
+                                    !comparison.getBoolean("claimsIndependentIntelligibility"))
+                                val a=comparison.getJSONObject("baseline");articulationFit(a)
+                                require(a.getString("wavSha256")==baseline)
+                                val z=comparison.optJSONObject("candidate")
+                                var nonregressive=false
+                                if(z!=null){
+                                    articulationFit(z);require(z.getString("wavSha256")==candidate)
+                                    val comparable=listOf("targetDigest","observer","validAcousticFrames","targetPhones").all{k->a.get(k)==z.get(k)}
+                                    nonregressive=comparable&&z.getLong("phoneEditDistance")<=a.getLong("phoneEditDistance")&&
+                                        z.getDouble("ctcNll")<=a.getDouble("ctcNll")+1e-6
+                                    articulatedImprovement=nonregressive&&(z.getLong("phoneEditDistance")<a.getLong("phoneEditDistance")||
+                                        z.getDouble("ctcNll")+1e-6<a.getDouble("ctcNll"))
+                                }
+                                require(comparison.getBoolean("nonregressive")==nonregressive&&comparison.getBoolean("improved")==articulatedImprovement)
+                                if(selected)require(nonregressive&&p.same(checkNotNull(z),it.getJSONObject("articulationFit")))
+                                else require(p.same(a,it.getJSONObject("articulationFit")))
+                            }
+                            if(selected)require(candidate!=baseline&&(acousticImprovement||articulatedImprovement&&
+                                proof.getDouble("candidateError")<=proof.getDouble("baselineError")+1e-6))
                         }
                     }
                     if(requiredVoice!=null){

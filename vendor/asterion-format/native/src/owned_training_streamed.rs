@@ -77,10 +77,10 @@ fn lineage(row:&Value)->Result<()>{
     let a=&row["acquisition"];
     if row["step"].as_u64().is_none()||a["updates"].as_u64().is_none()||!a["evidence"].is_array()||!a["objectives"].is_array(){return Err("E_INTEGRITY: actual streamed acquisition lineage".into());}Ok(())
 }
-pub(super) struct Parameters<'a>{store:&'a dyn CheckpointStorage,rows:Rows,held:u64,protected:Option<&'a Rows>,transfer:Option<&'a Value>}
+pub(super) struct Parameters<'a>{store:&'a dyn CheckpointStorage,rows:Rows,held:u64,protected:Option<&'a Rows>,transfer:Option<&'a Value>,deferred_optimizer:u64}
 impl<'a> Parameters<'a>{
-    pub(super) fn open(store:&'a dyn CheckpointStorage,transfer:Option<&'a Value>,needed:&BTreeSet<String>,trainable:&BTreeSet<String>,catalog:&Rows,checkpoint:&Value,seed:&Value,source:&dyn ParameterSource,parse:&Parse<'_>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        let mut rows=Rows::new();let mut held=0u64;
+    pub(super) fn open(store:&'a dyn CheckpointStorage,transfer:Option<&'a Value>,needed:&BTreeSet<String>,trainable:&BTreeSet<String>,updates:&BTreeSet<String>,defer_inactive_optimizer:bool,catalog:&Rows,checkpoint:&Value,seed:&Value,source:&dyn ParameterSource,parse:&Parse<'_>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let mut rows=Rows::new();let mut held=0u64;let mut deferred_optimizer=0u64;
         for name in needed{
             b.charge(1,c)?;let d=catalog.get(name).ok_or("E_INCOMPLETE: actual selected parameter descriptor")?;
             let shape=integers(&d["shape"])?;let n=extent(&shape)?;
@@ -98,11 +98,19 @@ impl<'a> Parameters<'a>{
                     }
                     if ["tensor","first","second"].iter().all(|key|prior[*key]["nativeSpans"].is_array()){
                         store.validate_record(&prior["tensor"],false,b,c)?;
-                        store.validate_record(&prior["second"],true,b,c)?;
-                        // A byte-identical first moment already passed the
-                        // stricter variance check under this same capability.
-                        if prior["first"]!=prior["second"]{
-                            store.validate_record(&prior["first"],false,b,c)?;
+                        let defer=defer_inactive_optimizer&&!updates.contains(name)&&prior["step"].as_u64().unwrap_or(0)>0;
+                        if defer{
+                            if store.retain_inactive_optimizer_record(&prior["second"],true,b,c)?{
+                                deferred_optimizer=deferred_optimizer.checked_add(1).ok_or("E_LIMIT: retained inactive optimizer descriptors")?;
+                            }
+                            if prior["first"]!=prior["second"]&&store.retain_inactive_optimizer_record(&prior["first"],false,b,c)?{
+                                deferred_optimizer=deferred_optimizer.checked_add(1).ok_or("E_LIMIT: retained inactive optimizer descriptors")?;
+                            }
+                        }else{
+                            store.validate_record(&prior["second"],true,b,c)?;
+                            // Identical moments already passed the stricter
+                            // variance check under the same capability.
+                            if prior["first"]!=prior["second"]{store.validate_record(&prior["first"],false,b,c)?;}
                         }
                         let m=meta(prior,b)?;b.reserve(m)?;b.charge(m,c)?;return Ok(prior.clone());
                     }
@@ -158,8 +166,9 @@ impl<'a> Parameters<'a>{
             })?;
             let m=meta(&row,b)?;b.reserve(m)?;held=held.checked_add(m).ok_or("E_LIMIT: streamed checkpoint metadata")?;rows.insert(name.clone(),row);
         }
-        Ok(Self{store,rows,held,protected:None,transfer})
+        Ok(Self{store,rows,held,protected:None,transfer,deferred_optimizer})
     }
+    pub(super) fn deferred_optimizer_records(&self)->u64{self.deferred_optimizer}
     pub(super) fn step_count(&self,name:&str)->u64{self.rows.get(name).and_then(|v|v["step"].as_u64()).unwrap_or(0)}
     pub(super) fn into_rows(self)->Rows{self.rows}
     fn value(&self,edge:&str,values:&Records,locals:&Rows,catalog:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{

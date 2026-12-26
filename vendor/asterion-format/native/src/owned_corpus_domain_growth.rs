@@ -101,9 +101,10 @@ pub(crate) fn plan(proposal:&Value,family:&str,specs:&Value,b:&mut Budget<'_>)->
     for row in specs.as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual domain deep specialist dimensions")?{
         b.branch()?;
         let id=row["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-'))).ok_or("E_MODEL: specialist identity")?;
-        if row.as_object().is_none_or(|v|v.len()!=3)||!ids.insert(id)||row["width"].as_u64().is_none_or(|v|v==0)||row["depth"].as_u64().is_none_or(|v|v<2){return Err("E_MODEL: distinct deep specialist dimensions".into())}
+        if !ids.insert(id)||row["width"].as_u64().is_none_or(|v|v==0)||row["depth"].as_u64().is_none_or(|v|v<2){return Err("E_MODEL: distinct deep specialist dimensions".into())}
         let primary=&targets[0];let mut component=json!({"id":id,"graph":primary["graph"],"edge":primary["edge"],"width":row["width"],"depth":row["depth"],
             "attentionHeads":0,"causal":anchor["causal"],"optionalSpecialist":true,"deepResidual":true});
+        crate::owned_contextual_growth::fields(row,row["width"].as_u64().unwrap(),&mut component)?;
         if targets.len()>1{component["mirrors"]=json!(targets.iter().skip(1).map(|t|json!({"graph":t["graph"],"edge":t["edge"]})).collect::<Vec<_>>());}
         components.push(component);
     }Ok(json!({"schema":PLAN,"components":components}))
@@ -124,7 +125,7 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget
     if record["schema"]!=RECORD||record["empiricallyQualified"]!=false||record["behaviorAtInitialization"]!="residual-identity-over-finite-operands"||
         record==&a["source"]["nativeEvolution"]||r["source"]["nativeEvolution"]!=*record{return Err("E_INCOMPATIBLE: independently reconstructed neutral domain expansion".into())}
     let components=record["plan"]["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: acquired deep domain components")?;
-    let specs=json!(components.iter().map(|row|json!({"id":row["id"],"width":row["width"],"depth":row["depth"]})).collect::<Vec<_>>());
+    let specs=json!(components.iter().map(crate::owned_contextual_growth::spec).collect::<Vec<_>>());
     let mut family=None;
     for key in families(old,b)?{if plan(old,&key,&specs,b)?==record["plan"]{if family.is_some(){return Err("E_MODEL: ambiguous actual semantic family".into())}family=Some(key);}}
     let key=family.ok_or("E_INCOMPATIBLE: unknown semantic family or missing serving mirror")?;
@@ -149,9 +150,16 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget
                 z["source"]["parameterNames"][&k].as_str()!=k.strip_prefix("parameter/")||
                 zero&&!(row["initializer"]["kind"]=="constant"&&row["initializer"]["value"].as_f64()==Some(0.)){return Err("E_MODEL: actual learned domain shape or neutral terminal".into())}Ok(k)};
         measured.insert(slot("base.norm",json!([c]),false)?);measured.insert(slot("lift.weight",json!([w,c]),false)?);measured.insert(slot("project.weight",json!([c,w]),true)?);
-        for layer in 0..d-1{b.branch()?;measured.insert(slot(&format!("block.{layer}.norm"),json!([w]),false)?);measured.insert(slot(&format!("block.{layer}.weight"),json!([w,w]),false)?);}
+        let rank=if component.get("attentionRank").is_some(){crate::owned_contextual_growth::rank(component,w)?.unwrap_or(0)}else{0};
+        for layer in 0..d-1{
+            b.branch()?;measured.insert(slot(&format!("block.{layer}.norm"),json!([w]),false)?);measured.insert(slot(&format!("block.{layer}.weight"),json!([w,w]),false)?);
+            if rank>0{
+                for port in ["query","key","value"]{measured.insert(slot(&format!("block.{layer}.attention.{port}.weight"),json!([rank,w]),false)?);}
+                measured.insert(slot(&format!("block.{layer}.attention.output.weight"),json!([w,rank]),false)?);
+            }
+        }
         let base=c.checked_mul(w).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(c)).ok_or("E_LIMIT: domain branch endpoint parameters")?;
-        let hidden=w.checked_mul(w).and_then(|n|n.checked_add(w)).and_then(|n|n.checked_mul(d-1)).ok_or("E_LIMIT: domain branch hidden parameters")?;
+        let hidden=crate::owned_contextual_growth::layer_elements(w,rank)?.checked_mul(d-1).ok_or("E_LIMIT: domain branch hidden parameters")?;
         capacity=capacity.checked_add(base).and_then(|n|n.checked_add(hidden)).ok_or("E_LIMIT: actual new learned domain capacity")?;
     }
     if measured!=extra||record["newLearnedParameters"]!=capacity{return Err("E_MODEL: exact domain capacity differs from native graph slots".into())}

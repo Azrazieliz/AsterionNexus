@@ -361,11 +361,11 @@ internal object NexusArtworkTrainingSetup {
         // localization. Native editing also sees the full composition rather
         // than a cropped, mislabeled scene. No additional corpus traversal.
         val roleScales=JSONObject().also{j->stages.forEach{role->
-            j.put(role,if(role in setOf("image-flow","realistic-image-flow","native-conditioning")) "overview" else "detail")
+            j.put(role,when(role){"native-conditioning"->"mixed";"image-flow","realistic-image-flow"->"overview";else->"detail"})
         }}
         val original=JSONObject().put("operation",s.preparation).put("source","original")
             .put("selection",JSONObject().put("window",0).put("artworkScale","mixed").put("artworkVisitSeed",visitSeed)
-                .put("artworkVisitSchedule","role-scale-rotation/1").put("artworkRoleScales",roleScales)
+                .put("artworkVisitSchedule","role-scale-rotation/2").put("artworkRoleScales",roleScales)
                 .put("artworkTextureRoles",JSONArray().put("codec")).put("textureScale",2))
             .put("fields",JSONObject().put("media","/media").put("media_extent_valid","/valid").put("texture_source","/textureSource").put("texture_residual","/textureResidual").put("texture_valid","/textureValid"))
         val meta=JSONObject().put("operation",s.metadata).put("source","metadata").put("selection",JSONObject()).put("fields",JSONObject().put("artwork_metadata","/native"))

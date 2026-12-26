@@ -85,9 +85,14 @@ pub(crate) fn macro_observed(data:&[f32],valid:&[f32],channels:usize,frames:usiz
     if origin<span||origin.checked_add(span).is_none_or(|n|n>frames){return Ok(None)}
     let (Some(a),Some(z))=(accent(data,valid,channels,frames,origin-span,span,rate,charge)?,
         accent(data,valid,channels,frames,origin,span,rate,charge)?)else{return Ok(None)};
+    Ok(Some(macro_category(a,z)))
+}
+/// Shared exact category law for decoded original supervision and independently
+/// delivered native PCM readback. The two axes are RMS and accent density.
+pub(crate) fn macro_category(a:(f64,f64),z:(f64,f64))->char{
     let rel=|x:f64,y:f64|if x+y<=1e-20{0.}else{(y-x)/(x+y)};
     let bucket=|change:f64|if change < -0.15{0}else if change>0.15{2}else{1};
-    Ok(Some(LABELS[bucket(rel(a.0,z.0))*3+bucket(rel(a.1,z.1))]as char))
+    LABELS[bucket(rel(a.0,z.0))*3+bucket(rel(a.1,z.1))]as char
 }
 pub(crate) fn macro_prefix(history:&str)->Result<String>{let p=prefix(history)?;Ok(format!("F4:{}",p.strip_prefix("F3:").unwrap()))}
 pub(crate) fn macro_conditioned(history:&str,label:char,score:&str)->Result<String>{

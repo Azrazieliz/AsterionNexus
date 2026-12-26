@@ -143,12 +143,12 @@ def geometry_view_policy(value):
 
 
 def geometry_view_preparation(operation,source,*,first_window=0,kind="reference"):
-    if kind not in ("reference","depth","correspondence","solid"):
+    if kind not in ("reference","depth","correspondence","solid","surface-reference"):
         raise OwnedFault("invalid_geometry_preparation","Geometry derived study role")
     recipe=geometry_event_preparation(operation,source,first_window=first_window)
     recipe["selection"]["geometryViewStudy"]={**recipe["selection"].pop("geometryEvents"),"kind":kind}
-    recipe["fields"]={key:"/"+key for key in (("reference_images","reference_valid") if kind in ("reference","correspondence") else ("depth_images","depth_valid"))}
-    if kind in ("correspondence","solid"):recipe["fields"].update({key:"/"+key for key in ("brief_tokens","tokens","targets")})
+    recipe["fields"]={key:"/"+key for key in (("reference_images","reference_valid") if kind in ("reference","correspondence","surface-reference") else ("depth_images","depth_valid"))}
+    if kind in ("correspondence","solid","surface-reference"):recipe["fields"].update({key:"/"+key for key in ("brief_tokens","tokens","targets")})
     return recipe
 
 
@@ -191,11 +191,11 @@ def geometry_texture_preparation(operation,source,*,first_window=0,flow=False):
     return recipe
 
 
-def geometry_role_preparations(operation,source="original"):
+def geometry_role_preparations(operation,source="original",*,reference_surface=False):
     """Automatic exact native source recipes for all eight E03 graphs."""
     recipes={"geometry":[geometry_event_preparation(operation,source)],
         "reference-reconstruction":[geometry_event_preparation(operation,source),geometry_view_preparation(operation,source)],
-        "native-surface":[geometry_surface_preparation(operation,source)],
+        "native-surface":[geometry_view_preparation(operation,source,kind="surface-reference") if reference_surface else geometry_surface_preparation(operation,source)],
         "solid-depth-construction":[geometry_view_preparation(operation,source,kind="solid")],
         "reference-correspondence":[geometry_view_preparation(operation,source,kind="correspondence")],
         "native-conditioning":[geometry_surface_preparation(operation,source,conditioning=True)],

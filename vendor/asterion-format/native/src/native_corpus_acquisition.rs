@@ -231,7 +231,7 @@ fn declared_parameters(proposal:&Value)->Result<u64>{
 /// without the explicit new source schedule retain their old update rules.
 fn pin_visual_codec_between_roles(configuration:&Value,checked:&mut crate::owned_graph::Checked,b:&mut Budget<'_>)->Result<()> {
     if !matches!(checked.program["architecture"]["profile"].as_str(),Some("E01"|"E02"))||
-        !configuration["corpora"].as_object().is_some_and(|banks|banks.values().any(|bank|bank["preparations"].as_array().is_some_and(|rows|rows.iter().any(|row|row["selection"]["artworkVisitSchedule"]=="role-scale-rotation/1")))){
+        !configuration["corpora"].as_object().is_some_and(|banks|banks.values().any(|bank|bank["preparations"].as_array().is_some_and(|rows|rows.iter().any(|row|matches!(row["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2")))))){
         return Ok(());
     }
     let codec=checked.recipe["stages"].as_array().and_then(|rows|rows.first()).filter(|row|row["graph"]=="codec")
@@ -1210,11 +1210,15 @@ impl NativeSession{
             visited=original_preparations.clone();
             for preparation in &mut visited{
                 b.branch()?;
-                if preparation["selection"]["artworkVisitSchedule"]=="role-scale-rotation/1"&&
+                if matches!(preparation["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2"))&&
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/image/")&&(s.ends_with("/artwork-multiscale")||s.ends_with("/artwork-texture"))){
                     let role=artwork_role.ok_or("E_SCOPE: signed role-scale Artwork preparation needs its actual teaching graph")?;
-                    let scale=preparation["selection"]["artworkRoleScales"][role].as_str().filter(|s|matches!(*s,"detail"|"overview"))
-                        .ok_or("E_EVIDENCE: exact declared Artwork teaching scale")?.to_owned();
+                    let scale=crate::owned_artwork_corpus::scheduled_role_scale(&preparation["selection"],role,ordinal,epoch)?
+                        .ok_or("E_EVIDENCE: exact declared Artwork teaching scale")?;
+                    if preparation["selection"]["artworkRoleScales"][role]=="mixed"{
+                        preparation["selection"]["artworkVisitOrdinal"]=json!(ordinal);
+                        preparation["selection"]["artworkVisitParity"]=json!(epoch&1);
+                    }
                     preparation["selection"]["artworkScale"]=json!(scale);
                     preparation["selection"]["artworkVisitEpoch"]=json!(if scale=="overview"{0}else{epoch});
                     // The newly signed role roster permits media-only acquisition.
@@ -1801,6 +1805,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut refinement_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::refinement::construct(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::refinement::exact_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: original coarse-parent supervision must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["originalCoarseParentSupervision"]=json!({"schema":crate::owned_artwork_corpus::refinement::POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;refinement_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         let override_base=base!=*provider;
         let retained=||if override_base{Some(base.clone())}else{None};
         let Some(growth)=state["request"].get("specialistCapacityGrowth") else{return Ok((retained(),retention,None,interior_deferred));};
@@ -1839,7 +1872,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_growth=image&&packing.get("interiorWeight").is_some()&&(interior_applied||packed_count<=flow_count);
+        let packed_growth=image&&!refinement_applied&&packing.get("interiorWeight").is_some()&&(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
             let shape=crate::owned_inference::integers(&base["architecture"]["programs"]["codec"]["inputs"]["texture_source"]["shape"])?;
             let [_,c,h,w]:[usize;4]=shape.try_into().map_err(|_|"E_SHAPE: actual packed detail source grid")?;
@@ -1876,11 +1909,27 @@ impl NativeSession{
         if width==0{return Ok((retained(),retention,None,deferred()));}
         let base_count=channels+2*channels*width;
         let layer=width.checked_mul(width).and_then(|n|n.checked_add(width)).ok_or("E_LIMIT: real hidden layer dimensions")?;
-        let depth=(1+(cap-base_count)/layer).min((base["architecture"]["source"]["ownedArchitecture"]["depth"].as_u64().unwrap_or(1)as f64*expansion)as u64);
-        if depth<2{return Ok((retained(),retention,None,deferred()));}
+        let depth=(1+(cap-base_count)/layer).min(depth_goal as u64);
+        // Prefer real learned contextual projections over another purely
+        // pointwise hidden branch if native positions and actual grant allow.
+        // Packed pixel-specialist history remains distinct and exact.
+        let contextual=if !packed_growth&&positions>1{
+            crate::owned_contextual_growth::choose(width,depth_goal as u64,channels,positions,cap,available,work_limit)
+        }else{None};
+        let (width,depth,parameter_estimate,activation_estimate,operation_estimate)=if let Some(choice)=&contextual{
+            (choice.width,choice.depth,choice.parameters,choice.activation,choice.work)
+        }else{
+            if depth<2{return Ok((retained(),retention,None,deferred()));}
+            let parameters=base_count.checked_add((depth-1).checked_mul(layer).ok_or("E_LIMIT: specialty hidden extent")?).ok_or("E_LIMIT: specialty parameter count")?;
+            (width,depth,parameters,width.checked_mul(activation_per_width).ok_or("E_LIMIT: specialty activation estimate")?,
+                parameters.checked_mul(operations_per_parameter).ok_or("E_LIMIT: specialty work estimate")?)
+        };
         let suffix=operative::field(state,"requestDigest")?.chars().take(24).collect::<String>();
         let id=if let Some(family)=&family{format!("capacity-{family}-{suffix}")}else{format!("capacity-{suffix}")};
-        let specs=json!([{"id":id,"width":width,"depth":depth}]);
+        let mut specs=json!([{"id":id,"width":width,"depth":depth}]);
+        if let Some(choice)=&contextual{
+            specs[0]["attentionHeads"]=json!(choice.heads);specs[0]["attentionRank"]=json!(choice.rank);
+        }
         let plan=if let Some(factor)=packed_factor{json!([{"id":id,"factor":factor,"width":width,"depth":depth}])}
             else if let Some(family)=&family{domain_growth::plan(&base,family,&specs,b)?}
             else{crate::owned_artwork_corpus::growth::plan(&base,&specs,b)?};
@@ -1895,7 +1944,7 @@ impl NativeSession{
         }else{None};
         let actual=declared_parameters(&expanded)?;
         let new_parameters=actual.checked_sub(current).ok_or("E_INTEGRITY: positive actual specialist expansion")?;
-        if new_parameters!=base_count+(depth-1)*layer{return Err("E_INTEGRITY: actual deep specialist count differs from its proposed matrix dimensions".into());}
+        if new_parameters!=parameter_estimate{return Err("E_INTEGRITY: actual deep specialist count differs from its proposed matrix dimensions".into());}
         // Verify the exact signed native enrollment admits it before changing
         // the growth job. A real resource mismatch is not a new content gate.
         let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
@@ -1907,12 +1956,12 @@ impl NativeSession{
             Err(error)=>return Err(error)
         }
         let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
-        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"plan":plan,"baseProposalDigest":base_digest,
+        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"coarseParentTeacherApplied":refinement_applied,"plan":plan,"baseProposalDigest":base_digest,
             "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
             "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":target,
             "branchMasterAndMomentBytes":new_parameters.checked_mul(20).ok_or("E_LIMIT: logical specialty storage")?,
-            "branchActivationEstimate":width.checked_mul(activation_per_width).ok_or("E_LIMIT: specialty activation estimate")?,
-            "branchOperationEstimate":new_parameters.checked_mul(operations_per_parameter).ok_or("E_LIMIT: specialty work estimate")?,
+            "branchActivationEstimate":activation_estimate,
+            "branchOperationEstimate":operation_estimate,
             "qualityVerified":false});
         Ok((Some(expanded),retention,Some(record),None))
     }
@@ -2367,10 +2416,18 @@ impl NativeSession{
             let (base,_,fresh)=incremental_base(old,provider,image,b)?;
             if &base==z{return Ok(fresh);}
             if image{
-                if let Some(teacher)=crate::owned_artwork_corpus::interior::construct(&base,b)?{
-                    if &teacher==z&&crate::owned_artwork_corpus::interior::exact_successor(&base,z,b)?.is_empty(){
-                        return Ok(fresh);
+                let matches_refinement=|teacher:&Value,b:&mut Budget<'_>|->Result<bool>{
+                    if let Some(coarse)=crate::owned_artwork_corpus::refinement::construct(teacher,b)?{
+                        return Ok(&coarse==z&&crate::owned_artwork_corpus::refinement::exact_successor(teacher,z,b)?.is_empty());
                     }
+                    Ok(false)
+                };
+                if matches_refinement(&base,b)?{return Ok(fresh);}
+                if let Some(teacher)=crate::owned_artwork_corpus::interior::construct(&base,b)?{
+                    if !crate::owned_artwork_corpus::interior::exact_successor(&base,&teacher,b)?.is_empty(){
+                        return Err("E_INTEGRITY: recorded interior teacher changed parameters".into());
+                    }
+                    if &teacher==z||matches_refinement(&teacher,b)?{return Ok(fresh);}
                 }
             }
             Err("E_INCOMPATIBLE: retained corpus proposal is not the exact native reconstructed teacher or parameter migration".into())
@@ -2382,9 +2439,12 @@ impl NativeSession{
             let derived;
             let base=if let Some(value)=growth.get("baseProposal"){value}else{
                 let initial=incremental_base(old,provider,image,b)?.0;
-                derived=if image&&growth["interiorTeacherApplied"]==true{
+                let interior=if image&&growth["interiorTeacherApplied"]==true{
                     crate::owned_artwork_corpus::interior::construct(&initial,b)?.ok_or("E_INTEGRITY: recorded interior teacher extension is unavailable")?
                 }else{initial};
+                derived=if image&&growth["coarseParentTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::refinement::construct(&interior,b)?.ok_or("E_INTEGRITY: recorded coarse-parent teacher extension is unavailable")?
+                }else{interior};
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived
@@ -2754,21 +2814,27 @@ impl NativeSession{
                         Some(artwork_visit_epoch(cursor,ordinal,*counts.get(&name).ok_or("E_INVARIANT: exact Artwork visit count")?)?)
                     }else{None};
                     let role=if artwork{Some(stage_graphs.get(&name).ok_or("E_INTEGRITY: actual Artwork teaching graph")?.as_str())}else{None};
-                    let scale=role.and_then(|role|declaration["preparations"].as_array()?.iter().find_map(|p|{
-                        let selection=&p["selection"];
-                        if selection["artworkVisitSchedule"]=="role-scale-rotation/1"{selection["artworkRoleScales"][role].as_str()}else{None}
-                    }));
+                    let mut scale=None;
+                    if let Some(role)=role{
+                        for p in declaration["preparations"].as_array().into_iter().flatten(){
+                            if let Some(actual)=crate::owned_artwork_corpus::scheduled_role_scale(&p["selection"],role,ordinal,visit.unwrap_or(0))?{
+                                scale=Some(actual);break;
+                            }
+                        }
+                    }
                     let texture_role=role.and_then(|role|declaration["preparations"].as_array()?.iter().find_map(|p|{
                         let selection=&p["selection"];
-                        if selection["artworkVisitSchedule"]=="role-scale-rotation/1"{
+                        if matches!(selection["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2")){
                             selection["artworkTextureRoles"].as_array().map(|roles|roles.iter().any(|v|v.as_str()==Some(role)))
                         }else{None}
                     }));
-                    let alias_role=role.map(|role|match texture_role{
+                    let mixed=role.is_some_and(|role|declaration["preparations"].as_array().into_iter().flatten().any(|p|
+                        p["selection"]["artworkVisitSchedule"]=="role-scale-rotation/2"&&p["selection"]["artworkRoleScales"][role]=="mixed"));
+                    let alias_role=role.map(|role|if mixed{format!("mixed-{}-{}",scale.unwrap_or(role),visit.unwrap_or(0)&1)}else{match texture_role{
                         Some(true)=>format!("{}+texture",scale.unwrap_or(role)),
                         Some(false)=>format!("{}+media",scale.unwrap_or(role)),
                         None=>scale.unwrap_or(role).to_owned()
-                    });
+                    }});
                     let alias_epoch=if scale==Some("overview"){Some(0)}else{visit};
                     let alias_key=(corpus,ordinal,alias_epoch,alias_role);
                     let actual=if let Some(row)=prepared.get(&alias_key){
@@ -2863,6 +2929,9 @@ impl NativeSession{
                 }
                 if let Some(actual)=outcome["result"].get("actualOptimizerUpdates"){
                     state["progress"]["actualOptimizerUpdates"]=actual.clone();
+                }
+                if let Some(inactive)=outcome["result"].get("inactiveOptimizerVerification"){
+                    state["progress"]["inactiveOptimizerVerification"]=inactive.clone();
                 }
                 if let Some(observations)=outcome["result"].get("stageTeachingObservations"){
                     state["teachingCadence"]=crate::owned_training::cadence::merge(&state["teachingCadence"],observations,b)?;

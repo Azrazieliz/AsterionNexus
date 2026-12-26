@@ -169,7 +169,7 @@ def _product(spec, profile, limits=None):
     return selected, s, source, heads
 
 
-def geometry_template(spec, resource_profile, *, architecture_limits=None, maximum_proposal_bytes=1 << 20):
+def geometry_template(spec, resource_profile, *, architecture_limits=None, maximum_proposal_bytes=1 << 20, reference_surface=False):
     """Build the eight shared-slot roles without approval, originals, keys or parameters."""
     limits=deepcopy(_LIMITS if architecture_limits is None else architecture_limits)
     _require(set(limits)==set(_LIMITS) and all(type(v) is int and v>0 for v in limits.values()) and
@@ -236,7 +236,7 @@ def geometry_template(spec, resource_profile, *, architecture_limits=None, maxim
             losses.append(dict(kind='mse', output=head, target=head, validity=head + '_valid', weight=1))
         finish(name, b, 'geometry', outputs, losses)
 
-    for name, head, stem in (('native-surface', 'surface', None), ('solid-depth-construction', 'surface', 'depth'),
+    for name, head, stem in (('native-surface', 'surface', 'reference' if reference_surface else None), ('solid-depth-construction', 'surface', 'depth'),
                              ('reference-correspondence', 'reference-correspondence', 'reference'),
                              ('native-conditioning', 'rig-construction', None)):
         typed = name == 'native-conditioning'
@@ -244,11 +244,11 @@ def geometry_template(spec, resource_profile, *, architecture_limits=None, maxim
         b = start('brief_tokens', 'tokens', *extra)
         x, mask = direction(b, typed, stem)
         count = heads[head]['inputs']['native']['shape'][1]
-        if head == 'surface' and not stem:
+        if head == 'surface' and stem != 'depth':
             x, mask = b.pad(x, [1, count, spec.context_width]), b.pad(mask, [1, 1, 1, count])
         logits = b.apply(heads[head], tokens='tokens', native=x, native_mask=mask)
         finish(name, b, 'sequence', logits, [ce()],
-               'reference_observation' if stem == 'reference' else 'native_structure', typed=typed)
+               'reference_observation' if name == 'reference-correspondence' else 'native_structure', typed=typed)
 
     b = start('media')
     latent = b.apply(heads['texture-encode'], media='media')['latent']

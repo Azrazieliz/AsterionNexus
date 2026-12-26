@@ -190,6 +190,7 @@ def streamed_measurement_functions(policy, maximum_source_bytes):
                    sourcePixelIndexEncoding=const("sorted-half-open-source-pixel-runs"))
     fields["color"]=get(var("streamedRegion"),"/color")
     fields["texture"]=get(var("streamedRegion"),"/texture",None)
+    fields["appearanceLandmarks"]=get(var("streamedRegion"),"/appearanceLandmarks",None)
 
     aggregate=functions["measure.all"]["body"]
     valid=next(row for row in aggregate["bindings"] if row["name"]=="valid")["value"]["condition"]["items"]
@@ -214,7 +215,7 @@ def streamed_measurement_functions(policy, maximum_source_bytes):
         maximumSourceBytes=const(maximum_source_bytes),maximumPixels=const(policy["maximum_pixels"]),
         maximumRegions=const(policy["maximum_regions"]),minimumPixels=const(policy["minimum_pixels"]),
         opacityThreshold=const(policy["opacity_threshold"]),minimumChromaticSum=const(policy["minimum_chromatic_sum"]),
-        quantiles=const(policy["quantiles"]),maskShape=var("maskShape"),cores=var("cores"),
+        quantiles=const(policy["quantiles"]),maskShape=var("maskShape"),cores=var("cores"),appearanceLandmarks=const(True),
         sourceExtent=source_extent,sourceSha256=get(var("pixels"),"/sourceSha256"))
     aggregate["bindings"].extend([
         {"name":"sourceInfo","value":get(request("resourceInfo"),"/info")},

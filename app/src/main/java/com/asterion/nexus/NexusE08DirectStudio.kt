@@ -121,6 +121,13 @@ internal object NexusE08DirectEvidence {
             val subject=subjects.getJSONObject(i);val label="Subject "+(i+1)
             val members=subject.optJSONArray("members")?:continue
             if(subject.isNull("identity")){
+                val views=(0 until members.length()).mapNotNull{j->members.getJSONObject(j).optJSONObject("alternateViewReview")
+                    ?.takeIf{it.optString("scope")=="review-first-not-identity"&&!it.optBoolean("canonicalWrite")}
+                    ?.optString("identity")?.takeIf{it.isNotBlank()}}
+                // A regional hint must not become a whole-subject suggestion
+                // when another retained member is unresolved or disagrees.
+                val review=views.takeIf{it.size==members.length()}?.distinct()?.singleOrNull()
+                review?.let{add(label+" · review first (corroborated alternate viewpoint): "+it)}
                 val candidates=(0 until members.length()).mapNotNull{j->members.getJSONObject(j)
                     .optJSONObject("rankSummary")?.optJSONObject("best")?.optString("identity")?.takeIf{it.isNotBlank()}}.distinct()
                 if(candidates.isNotEmpty())add(label+" · possible: "+candidates.joinToString(", "))

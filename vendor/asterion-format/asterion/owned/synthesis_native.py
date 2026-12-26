@@ -139,8 +139,11 @@ def geometry_corpus_template(profile,tokenizer):
     if spec.profile!="E03" or spec.vocabulary!=tokenizer.vocabulary:
         raise OwnedFault("invalid_geometry_topology","Geometry topology and actual byte vocabulary disagree")
     template=geometry_template(spec,explicit["geometryProfile"],
-        architecture_limits=profile["architecture_limits"],maximum_proposal_bytes=profile["maximum_constructed_input_bytes"])
+        architecture_limits=profile["architecture_limits"],maximum_proposal_bytes=profile["maximum_constructed_input_bytes"],
+        reference_surface=profile.get("geometry_reference_surface_training",False))
     source=template["architecture"]["source"]
+    if profile.get("geometry_reference_surface_training",False):
+        source["nativeReferenceSurfaceTraining"]="actual-image-conditioned-native-surface/1"
     source["purpose"]="owned-geometry-corpus-acquisition"
     source["ownedAssets"]={"tokenizer":{"merges":[list(row) for row in tokenizer.merges]}}
     from .preparation_native import geometry_event_policy,geometry_view_policy,geometry_surface_policy,geometry_texture_policy

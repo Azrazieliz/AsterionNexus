@@ -48,15 +48,48 @@ fn depth_valid_indices(field:&Value)->Result<Vec<usize>>{
     if support.is_empty(){return Err("E_EVIDENCE: no actual derived depth support".into());}Ok(support)
 }
 
+fn appearance_view_count(source:&Value,visit:u64,maximum:usize)->Result<usize>{
+    let digest=source.as_str().filter(|v|v.len()==64&&v.bytes().all(|c|c.is_ascii_hexdigit()))
+        .ok_or("E_INTEGRITY: actual original appearance source digest")?;
+    let phase=u64::from(u8::from_str_radix(&digest[..2],16)?);
+    let extent=u64::try_from(maximum)?.checked_add(1).ok_or("E_LIMIT: actual reference count")?;
+    // Vary the actual available reference count across original identities
+    // even during the first corpus pass. Subsequent visits rotate all counts.
+    Ok(usize::try_from((visit%extent+phase%extent)%extent)?)
+}
+
 pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let requested=selection["window"].as_u64().ok_or("E_TYPE: actual original geometry view window")?;
         let requested_kind=selection["kind"].as_str().ok_or("E_TYPE: actual derived geometry study kind")?;
-        let surface=if requested_kind=="solid"{Some(crate::owned_spatial_corpus_surface::prepare(decoded,selection,&policy["surface"],b,c)?)}else{None};
+        let surface=if matches!(requested_kind,"solid"|"surface-reference"){Some(crate::owned_spatial_corpus_surface::prepare(decoded,selection,&policy["surface"],b,c)?)}else{None};
         let patch=if surface.is_none(){Some(crate::owned_spatial_corpus_patch::extract(decoded,selection,
             &crate::owned_spatial_corpus_events::patch_policy(&policy["events"])?,b,c)?)}else{None};
         let source=surface.as_ref().map(|v|&v["source"]["patch"]).or_else(||patch.as_ref().map(|v|&v["source"]))
             .ok_or("E_INTERNAL: actual original patch")?;
+        let wanted=if requested_kind=="surface-reference"{
+            Some(appearance_view_count(&decoded["sourceSha256"],requested,dimensions(&policy["reference"])?.2)?)
+        }else{None};
+        if wanted==Some(0){
+            // Preserve a text-only training route without unnecessarily
+            // reopening/rendering the source GLB merely to discard pixels.
+            // Exact surface teacher already resolved the original patch.
+            let (w,h,views)=dimensions(&policy["reference"])?;
+            let channels=count(&policy["reference"],"channels")?;
+            let n=(w as usize).checked_mul(h as usize).and_then(|n|n.checked_mul(views)).and_then(|n|n.checked_mul(channels))
+                .ok_or("E_LIMIT: actual reference dropout extent")?;
+            b.reserve((n as u64).checked_mul(64).ok_or("E_LIMIT: reference dropout tensor")?)?;
+            b.charge(n as u64,c)?;
+            let original=surface.as_ref().ok_or("E_INTERNAL: exact original surface dropout")?;
+            let mut fields=original["fields"].clone();
+            fields["reference_images"]=tensor(&[1,views,channels,h as usize,w as usize],vec![0.;n]);
+            fields["reference_valid"]=tensor(&[1,views],vec![0.;views]);
+            return Ok(json!({"fields":fields,"source":{"schema":"asterion.e03-original-model-derived-views/1",
+                "originalSha256":decoded["sourceSha256"],"patch":source,"observations":[],
+                "appearanceSurfaceTarget":{"actualOriginalDerived":true,"surfaceTarget":original["source"]["surfaceJson"],"explicitReferenceDropout":true,"activeViewRequest":0,"independentCalibration":false},
+                "correspondenceTarget":null,"solidTarget":null,"independentEvaluation":false,"physicalCalibrationClaimed":false,
+                "bindAccessorMayDifferFromRenderedPose":source["frame"]=="original-accessor","sourceUnmodified":true}}));
+        }
         let node=usize::try_from(source["node"].as_u64().ok_or("E_TYPE: selected source node")?)?;
         let primitive=usize::try_from(source["primitive"].as_u64().ok_or("E_TYPE: selected source primitive")?)?;
         let first=usize::try_from(source["firstOriginalFace"].as_u64().ok_or("E_TYPE: selected original face")?)?;
@@ -69,11 +102,11 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             if i%4096==0{b.charge(1,c)?;}raw.push(u8::try_from(byte.as_u64().ok_or("E_TYPE: original GLB octet")?)?);
         }
         let kind=selection["kind"].as_str().ok_or("E_TYPE: actual derived geometry study kind")?;
-        if !matches!(kind,"reference"|"depth"|"both"|"correspondence"|"solid"){return Err("E_TYPE: geometry study role".into());}
+        if !matches!(kind,"reference"|"depth"|"both"|"correspondence"|"solid"|"surface-reference"){return Err("E_TYPE: geometry study role".into());}
         let (rw,rh,reference_count)=dimensions(&policy["reference"])?;
         let (dw,dh,depth_count)=dimensions(&policy["depth"])?;
         let rn=if matches!(kind,"depth"|"solid"){0}else{reference_count};
-        let dn=if matches!(kind,"reference"|"correspondence"){0}else{depth_count};
+        let dn=if matches!(kind,"reference"|"correspondence"|"surface-reference"){0}else{depth_count};
         let channels=count(&policy["reference"],"channels")?;
         if !matches!(channels,3|4){return Err("E_TYPE: exact geometry reference RGB or RGBA".into());}
         let ref_size=(rw as usize).checked_mul(rh as usize).and_then(|n|n.checked_mul(rn)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: reference study extent")?;
@@ -115,6 +148,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             let pixels=w as usize*h as usize;
             for k in 0..views{
                 b.charge(1,c)?;
+                if mode=="reference"&&wanted.is_some_and(|n|k>=n){continue;}
                 let settings=camera(center,radius,axis,k,views,w,h,requested)?;
                 let view=NativeView::from_value(&settings)?;
                 let mut render_budget=budget.clone();
@@ -211,6 +245,13 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
         if rn>0{fields["reference_images"]=tensor(&[1,rn,channels,rh as usize,rw as usize],refs);fields["reference_valid"]=tensor(&[1,rn],ref_valid);}
         if dn>0{fields["depth_images"]=tensor(&[1,dn,6,dh as usize,dw as usize],depths);fields["depth_valid"]=tensor(&[1,dn],depth_valid);}
         let mut correspondence_target=Value::Null;
+        let mut appearance_target=Value::Null;
+        if kind=="surface-reference"{
+            let original=surface.as_ref().ok_or("E_INTERNAL: actual appearance-conditioned original surface")?;
+            for key in ["brief_tokens","tokens","targets"]{fields[key]=original["fields"][key].clone();}
+            appearance_target=json!({"actualOriginalDerived":true,"surfaceTarget":original["source"]["surfaceJson"],
+                "explicitReferenceDropout":false,"activeViewRequest":wanted,"independentCalibration":false});
+        }
         if kind=="correspondence"{
             let tokens=count(&policy["events"],"tokenCapacity")?;
             let brief=count(&policy["events"],"briefCapacity")?;
@@ -284,10 +325,12 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             fields["brief_tokens"]=original["fields"]["brief_tokens"].clone();
             solid_target=json!({"target":target,"actualOriginalDerivedFittingViews":support,"independentHeldoutProof":false,"physicalCalibrationClaimed":false});
         }
-        Ok(json!({"fields":fields,
+        let mut result=json!({"fields":fields,
             "source":{"schema":"asterion.e03-original-model-derived-views/1","originalSha256":asset.source,"patch":source,
             "observations":observations,"correspondenceTarget":correspondence_target,"solidTarget":solid_target,"independentEvaluation":false,"physicalCalibrationClaimed":false,
-            "bindAccessorMayDifferFromRenderedPose":source["frame"]=="original-accessor","sourceUnmodified":true}}))
+            "bindAccessorMayDifferFromRenderedPose":source["frame"]=="original-accessor","sourceUnmodified":true}});
+        if kind=="surface-reference"{result["source"]["appearanceSurfaceTarget"]=appearance_target;}
+        Ok(result)
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
 }
 
@@ -332,6 +375,23 @@ mod tests{
         assert!(actual["fields"]["reference_valid"]["values"].as_array().unwrap().iter().any(|v|v==1.));
         assert!(actual["fields"]["depth_valid"]["values"].as_array().unwrap().iter().any(|v|v==1.));
         for v in actual["source"]["observations"].as_array().unwrap(){assert_eq!(v["heldout"],false);assert_eq!(v["freeSpaceNotClaimed"],true);}
+        let mut surface_policy=policy.clone();surface_policy["events"]["tokenCapacity"]=json!(4096);
+        surface_policy["surface"]=json!({"events":surface_policy["events"]});
+        let dropout=(0..5).find(|visit|appearance_view_count(&encoded["sha256"],*visit,4).unwrap()==0).unwrap();
+        let single=(0..5).find(|visit|appearance_view_count(&encoded["sha256"],*visit,4).unwrap()==1).unwrap();
+        for window in [single,dropout]{
+            let selected=json!({"schema":"asterion.original-spatial-patch-auto/1","window":window,"kind":"surface-reference"});
+            let actual=geometry_corpus_views(&decoded,&selected,&surface_policy,&mut b,&cancel)?;
+            let teacher=crate::owned_spatial_corpus_surface::prepare(&decoded,&selected,&surface_policy["surface"],&mut b,&cancel)?;
+            assert_eq!(actual["fields"]["targets"],teacher["fields"]["targets"]);
+            assert_eq!(actual["source"]["patch"],teacher["source"]["patch"]);
+            assert_eq!(actual["source"]["originalSha256"],encoded["sha256"]);
+            assert!(actual["fields"].get("depth_images").is_none());
+            assert_eq!(actual["source"]["appearanceSurfaceTarget"]["explicitReferenceDropout"],window==dropout);
+            let visible=actual["fields"]["reference_valid"]["values"].as_array().unwrap().iter().any(|v|v==1.);
+            assert_eq!(visible,window==single);
+            if window==dropout{assert_eq!(actual["source"]["observations"],json!([]));}
+        }
         Ok(())
     }
 }

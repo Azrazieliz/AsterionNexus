@@ -6,6 +6,7 @@ use super::{condition,positive,extent,CachedResource,MAX_BLOCK};
 use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 use std::collections::BTreeMap;
+#[path="owned_image_landmark_stream.rs"]mod landmark_stream;
 
 const ENTRY_BYTES:u64=128;
 const RUN_BYTES:u64=192;
@@ -121,7 +122,7 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let result_cap=available-statistic_cap-tile_cap;
     let mut held=0;
     let region_cost=(cores.len()as u64).checked_mul(1024).ok_or("E_LIMIT: region state")?;
-    let result_base=(cores.len()as u64).checked_mul((p.len()as u64).checked_mul(512).and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: statistic result shape")?).ok_or("E_LIMIT: statistic result shape")?;
+    let mut result_base=(cores.len()as u64).checked_mul((p.len()as u64).checked_mul(512).and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: statistic result shape")?).ok_or("E_LIMIT: statistic result shape")?;
     admit(&mut held,mask_count.checked_mul(8).ok_or("E_LIMIT: region map")?,statistic_cap)?;
     admit(&mut held,region_cost,statistic_cap)?;
     admit(&mut held,(p.len()as u64).checked_mul(16).ok_or("E_LIMIT: quantile positions")?,statistic_cap)?;
@@ -158,14 +159,36 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let tw=w.min(tile_pixels);
     let th=if tw==w{(tile_pixels/tw).max(1).min(h)}else{1};
     let mut run_cost=0u64;
+    // This optional original appearance witness borrows a separate real
+    // workspace and a conservative worst-case work reservation. If the
+    // normal signed source observation cannot afford it, no new evidence
+    // is emitted and the existing measurement route remains unchanged.
+    let work_limit=b.limits.work;
+    let reserve=landmark_stream::Collector::reserve(w,h).unwrap_or(u64::MAX);
+    let memory=landmark_stream::Collector::memory(w,cores.len()as u64).unwrap_or(u64::MAX);
+    let landmark_result=(cores.len()as u64).checked_mul(48*512+4096).unwrap_or(u64::MAX);
+    let mut landmark=if q["appearanceLandmarks"]==true&&reserve<=work_limit.saturating_sub(b.work)/4&&
+        memory<=statistic_cap.saturating_sub(held)/2&&landmark_result<=result_cap.saturating_sub(result_base)/2{
+        // An optional allocation refusal must not invalidate the original
+        // full region measurement or its independently calibrated outputs.
+        match landmark_stream::Collector::new(usize::try_from(w)?,usize::try_from(h)?,cores.len()){
+            Ok(collector)=>{admit(&mut held,memory,statistic_cap)?;result_base+=landmark_result;Some(collector)},
+            Err(_)=>None,
+        }
+    }else{None};
     // O(width) rolling luma/region support, not an additional raster.
     admit(&mut held,w.checked_mul(std::mem::size_of::<(usize,f64)>() as u64).ok_or("E_LIMIT: texture row")?,statistic_cap)?;
     let mut prior=vec![(UNASSIGNED,0.0);usize::try_from(w)?];
     let mut left=(UNASSIGNED,0.0);
+    if landmark.is_some(){b.limits.work=work_limit-reserve;}
     let mut accumulate=|x:u64,y:u64,codes:[u16;4],charge:&mut dyn FnMut(u64)->Result<()>|->Result<()>{
         charge(1)?;
         let mx=cell(x,w,u64::from(mw))?;let my=cell(y,h,u64::from(mh))?;
         let owner=owners[my*mw as usize+mx];
+        if let Some(collector)=landmark.as_mut(){
+            let support=if source_code(codes[3])>=opacity{owner}else{UNASSIGNED};
+            if collector.observe(usize::try_from(x)?,usize::try_from(y)?,support,codes).is_err(){collector.invalidate();}
+        }
         let pos=usize::try_from(x)?;
         if x==0{left=(UNASSIGNED,0.0);}
         let above=prior[pos];
@@ -195,6 +218,7 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         }
         Ok(())
     };
+    let measured=(||->Result<()>{
     let streamed=if matches!(q["codec"].as_str(),Some("png"|"jpeg"|"webp"|"tiff")){
         // Ordered originals need one complete decoder visit rather than
         // repeated scans per measurement tile. The initial exact probe
@@ -249,7 +273,15 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             y+=ch;
         }
     }
+    Ok(())
+    })();
     drop(accumulate);
+    b.limits.work=work_limit;
+    let landmark=if let Some(collector)=landmark{
+        b.record_observed(collector.work,0,true)?;
+        measured?;
+        collector.finish(&digest).ok()
+    }else{measured?;None};
     drop(owners);
     let mut rows=Vec::new();rows.try_reserve_exact(regions.len())?;
     for (region,row) in regions.into_iter().enumerate(){

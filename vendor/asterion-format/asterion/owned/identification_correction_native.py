@@ -68,13 +68,14 @@ def correction_functions(namespace,plan,entries):
     ],merge(var("edge"),record(ports=var("ports"),quantities=var("quantities"),
         imagePlaneEvidence=record(inputDigest=get(var("relational"),"/inputDigest"),pairs=var("pair_evidence"),
             semanticRelationProven=const(False),hiddenDepthObserved=const(False)),canonicalWrite=const(False)))))
-    f["identify.check"]=function(["reading","source","masks","taxonomy","catalog","knownness","relational"],bind([
+    f["identify.check"]=function(["reading","source","masks","taxonomy","catalog","knownness","relational","measurements"],bind([
         ("relational_source",require(and_(compare("eq",get(var("relational"),"/source"),var("source")),
             compare("eq",get(var("relational"),"/scorePolicy"),const("acquired-mask-calibration")),
             compare("eq",get(var("relational"),"/calibration"),const(plan["mask_calibration"]))),const(True),"same-source-and-acquired-relational-score-policy")),
         ("subjects",map_(get(var("reading"),"/subjects"),"subject",bind([
             ("graph",call("subject_graph",var("subject"),var("source"),var("masks"),var("taxonomy"),var("catalog"))),
-        ],merge(var("graph"),record(knownness=call("identify.knownness",at(get(var("knownness"),"/values"),get(var("subject"),"/region")),at(var("masks"),get(var("subject"),"/region")))))))),
+        ],merge(var("graph"),record(knownness=call("identify.knownness",at(get(var("knownness"),"/values"),get(var("subject"),"/region")),at(var("masks"),get(var("subject"),"/region"))),
+            appearanceLandmarks=get(at(var("measurements"),get(var("subject"),"/region")),"/appearanceLandmarks",None)))))),
         ("unique_subjects",require(compare("eq",length(var("subjects")),length({"op":"unique","value":map_(var("subjects"),"subject",get(var("subject"),"/region"))})),const(True),"one-observed-graph-per-subject-region")),
         ("image_observations",object_(get(var("reading"),"/image_attributes"),"attribute",get(var("attribute"),"/family"),
             require(compare("eq",get(at(get(var("taxonomy"),"/families"),get(var("attribute"),"/family")),"/scope"),const("image")),
@@ -93,7 +94,7 @@ def correction_functions(namespace,plan,entries):
         ("decoded",get(native_invocation(namespace,entries["interpret"],record(context_tensor=var("evidence_context"),context_mask=var("evidence_mask"),
             value_schema=call("observation_schema",var("taxonomy"),get(var("measurement"),"/catalog")))),"/result")),
         ("attempts",map_(get(var("decoded"),"/values"),"proposal",record(proposal=var("proposal"),checked={"op":"attempt","value":call("identify.check",
-            get(var("proposal"),"/value"),var("source"),var("masks"),var("taxonomy"),get(var("measurement"),"/catalog"),get(var("perception"),"/knownness"),get(var("measurement"),"/relational"))}))),
+            get(var("proposal"),"/value"),var("source"),var("masks"),var("taxonomy"),get(var("measurement"),"/catalog"),get(var("perception"),"/knownness"),get(var("measurement"),"/relational"),get(var("measurement"),"/measurements"))}))),
         ("readings",filter_(var("attempts"),"attempt",get(var("attempt"),"/checked/accepted"))),
         ("errors",map_(filter_(var("attempts"),"attempt",{"op":"not","value":get(var("attempt"),"/checked/accepted")}),"attempt",
             record(proposal=get(var("attempt"),"/proposal/value"),error=get(var("attempt"),"/checked/error")))),

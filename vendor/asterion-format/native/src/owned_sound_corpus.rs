@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_form_hierarchy.rs"]mod hierarchy;
 #[path="sound_future_plan.rs"]pub(crate) mod future_plan;
+#[path="sound_macro_realization.rs"]pub(crate) mod macro_realization;
 #[path="sound_production_curriculum.rs"]mod production_curriculum;
 pub(crate) use hierarchy::{contour_distance as acoustic_contour_distance,CausalHistory,Cell as SoundHistoryCell};
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];

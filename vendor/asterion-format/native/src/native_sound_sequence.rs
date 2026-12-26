@@ -358,7 +358,8 @@ impl NativeSession{
                     let maximum_delivery=maximum_delivery.min(q["stream"]["remaining"].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(maximum_delivery)) as u64;
                     let origin=state.as_ref().map(history::State::position).unwrap_or(0);
                     let horizon=crate::owned_sound_corpus::future_plan::macro_frames(rate as u64)?;
-                    let macro_eligible=macro_supported&&origin>=horizon&&horizon>=maximum_delivery;
+                    let local_replan=state.as_ref().is_some_and(history::State::local_replan);
+                    let macro_eligible=macro_supported&&!local_replan&&origin>=horizon&&horizon>=maximum_delivery;
                     let cached=if macro_eligible{state.as_ref().and_then(|state|state.macro_plan(&context_digest,maximum_delivery))}else{None};
                     if let Some(mut plan)=cached{
                         let label=operative::field(&plan,"category")?.chars().next().ok_or("E_MODEL: retained macro category")?;
@@ -400,6 +401,7 @@ impl NativeSession{
                             "historyStateDigest":history_receipt.as_ref().and_then(|r|r.get("stateDigest")),
                             "prefixDigest":operative::digest("acoustic-forecast-prefix",&json!(prefix))?,
                             "usesFutureTarget":false,"independentQualityAccepted":false});
+                        if local_replan{proof["replannedAfterMacroRealization"]=json!(true);}
                         if macro_eligible{
                             proof["plannedAt"]=json!(origin);proof["expiresAt"]=json!(origin.checked_add(plan::macro_frames(rate as u64)?).ok_or("E_LIMIT: macro forecast end")?);
                             proof["contextDigest"]=json!(context_digest);proof["reused"]=json!(false);
@@ -492,7 +494,9 @@ impl NativeSession{
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         controls::receipt(q,&mut result,channels,b)?;
         if let Some(plan)=macro_receipt{result["acousticMacroPlan"]=plan;}
-        if let Some(state)=state{let updated=state.from_delivery(&result,b)?;result["history"]=updated;}
+        if let Some(state)=state{let updated=state.from_delivery(&result,q,b)?;
+            if let Some(outcome)=updated["body"].get("macroRealization"){result["acousticMacroRealization"]=outcome.clone();}
+            result["history"]=updated;}
         if let Some(receipt)=history_receipt{result["historyConditioning"]=receipt;}
         if let Some(mut receipt)=forecast_receipt{
             if let Some(predicted)=receipt["category"].as_str().and_then(|v|v.chars().next()){

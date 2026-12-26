@@ -16,6 +16,7 @@ import kotlin.math.*
 internal object NexusArrangement {
     private val p=NexusCorpusProtocol
     private const val POLICY=NexusSoundWorkIdentity.POLICY
+    private const val MACRO_REALIZATION="asterion.sound-macro-realization/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
         val bytes=Math.multiplyExact(stride.toLong(),frames.toLong())
@@ -166,8 +167,15 @@ internal object NexusArrangement {
             require(waveBytes<=maximumWave){"Allow at least ${allowance.minimumMiB} MiB per WAV"}
             val pulse=if(barMemory)NexusSoundPulse(rate,bpm,beats,bars,channels,window,prefixFrames) else null
             val recordBytes=allowance.recordBytes
-            val records=allowance.records
-            val peak=Math.addExact(allowance.peak,if(sidecarAvailable)Math.multiplyExact(records,(macroRecordMaximum+4).toLong())else 0L)
+            val macroSpan=rate.toLong()*3L/5L
+            // Closing a macro horizon may shorten one delivered window. Its
+            // additional journal row is included in the conservative space
+            // admission; no duration or audio extent is changed.
+            val feedbackPossible=macroAvailable&&!barMemory&&macroSpan>=2L
+            val feedbackExtra=if(feedbackPossible)(frames+macroSpan-1L)/macroSpan+sections.size else 0L
+            val records=Math.addExact(allowance.records,feedbackExtra)
+            val peak=Math.addExact(Math.addExact(allowance.peak,Math.multiplyExact(feedbackExtra,recordBytes)),
+                if(sidecarAvailable)Math.multiplyExact(records,(macroRecordMaximum+4).toLong())else 0L)
             progress("WAV $waveBytes bytes · estimated peak with journal $peak bytes")
             NexusPhoneBudget.ready(c,signal)
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
@@ -220,13 +228,17 @@ internal object NexusArrangement {
             if(causalHistoryAvailable)record.put("causalHistoryPolicy","asterion.causal-sound-history/1")
             if(macroAvailable)record.put("macroPlanJournalPolicy","asterion.sound-acoustic-macro-forecast/1")
             if(learnedRoute!=null)record.put("audioRouteReceiptJournalPolicy",NexusAudioRoutePin.POLICY)
-            val candidates=NexusSoundWorkIdentity.candidates(record,maximumWave)
             val allowLegacy=durationUs==null&&!barMemory&&route==null&&approvedTask==null&&!causalHistoryAvailable
-            val currentSelection=NexusSoundWorkIdentity.select(candidates,allowLegacy,::retained)
-            // The former 256 MiB example default remains a recognizable
-            // historical identity, not a new output ceiling.
-            val selected=if(retained(currentSelection.work))currentSelection else
-                NexusSoundWorkIdentity.select(NexusSoundWorkIdentity.candidates(record,NexusSoundWorkIdentity.DEFAULT_MAX_WAVE),allowLegacy,::retained)
+            fun select(plan:JSONObject):NexusSoundWorkIdentity.Journal{
+                val current=NexusSoundWorkIdentity.select(NexusSoundWorkIdentity.candidates(plan,maximumWave),allowLegacy,::retained)
+                // Preserve both exact historical journals and their earlier
+                // storage allowance identity. Never change a retained take.
+                return if(retained(current.work))current else NexusSoundWorkIdentity.select(
+                    NexusSoundWorkIdentity.candidates(plan,NexusSoundWorkIdentity.DEFAULT_MAX_WAVE),allowLegacy,::retained)
+            }
+            val historical=select(record)
+            val macroFeedback=feedbackPossible&&!retained(historical.work)
+            val selected=if(macroFeedback){record.put("macroRealizationPolicy",MACRO_REALIZATION);select(record)}else historical
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -286,6 +298,24 @@ internal object NexusArrangement {
                         }
                         fun historyStream(position:Int,count:Int)=JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
                             .put("position",position).put("remaining",count)
+                        fun macroPrior(q:JSONObject,position:Int){
+                            require(macroSpan in 2L..position.toLong())
+                            val bytes=ByteArray(Math.toIntExact(Math.multiplyExact(macroSpan,stride.toLong())))
+                            signal.throwIfCanceled()
+                            pcm.seek(44L+(position-macroSpan)*stride);pcm.readFully(bytes)
+                            q.put("macroPriorPcm24Hex",p.hex(bytes))
+                        }
+                        var realizedMacros=0L;var matchedMacros=0L;var replannedMacros=0L;var totalMacroDistance=0L
+                        fun macroOutcome(value:JSONObject){
+                            if(!macroFeedback)return
+                            val row=value.getJSONObject("body").optJSONObject("macroRealization")?:return
+                            require(row.getString("policy")==MACRO_REALIZATION&&row.getLong("measuredThrough")==value.getJSONObject("body").getLong("position")&&
+                                row.getLong("measuredPrefixFrames")==macroSpan&&row.getLong("measuredDeliveredFrames")==macroSpan&&
+                                row.getLong("measuredThrough")-row.getLong("plannedAt")==macroSpan&&p.sha.matches(row.getString("priorPcmSha256")))
+                            val distance=row.getLong("axisDistance");require(distance in 0L..4L&&row.getBoolean("replanLocally")== (distance>=2L))
+                            realizedMacros++;if(distance==0L)matchedMacros++;if(row.getBoolean("replanLocally"))replannedMacros++
+                            totalMacroDistance=Math.addExact(totalMacroDistance,distance)
+                        }
                         var chain=MessageDigest.getInstance("SHA-256").digest(p.utf8(key))
                         fun hash(bytes:ByteArray,proof:ByteArray?,macro:ByteArray?=null):ByteArray{
                             val d=MessageDigest.getInstance("SHA-256");d.update(chain)
@@ -328,8 +358,13 @@ internal object NexusArrangement {
                                     val observation=JSONObject().put("mode","history-observe").put("stream",historyStream(position,n))
                                         .put("pcm24Hex",p.hex(data)).put("sha256",digest)
                                     history?.let{observation.put("history",it)}
-                                    macroRow?.optJSONObject("plan")?.let{observation.put("acousticMacroPlan",it)}
+                                    if(macroFeedback)observation.put("macroRealizationPolicy",MACRO_REALIZATION)
+                                    macroRow?.optJSONObject("plan")?.let{
+                                        observation.put("acousticMacroPlan",it)
+                                        if(macroFeedback&&it.getLong("plannedAt")==position.toLong())macroPrior(observation,position)
+                                    }
                                     history=observedHistory(invoke(observation).getJSONObject("history"),position+n,digest)
+                                    macroOutcome(checkNotNull(history))
                                     if(macroRow!=null)require(history!!.getString("digest")==macroRow.getString("historyDigest")){
                                         "Recovered macro plan differs from its actual journaled history."
                                     }
@@ -340,9 +375,22 @@ internal object NexusArrangement {
                                 if(barMemory||ordinal%16==0)NexusPhoneBudget.ready(c,signal)
                                 val q=JSONObject().put("mode","continue").put("score",planned[section])
                                     .put("knowledge",knowledge)
+                                val cachedPlan=if(macroFeedback)history?.optJSONObject("body")?.optJSONObject("macroPlan")else null
+                                val sameSection=position.toLong()>end(section)
+                                val renderRemaining=if(cachedPlan!=null&&sameSection){
+                                    require(cachedPlan.getLong("expiresAt")>position)
+                                    min(remaining.toLong(),cachedPlan.getLong("expiresAt")-position).toInt()
+                                }else remaining
                                 if(legacy)q.put("seed",p.digest("$key/$position"))
                                 else q.put("stream",JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
-                                    .put("position",position).put("remaining",remaining))
+                                    .put("position",position).put("remaining",renderRemaining))
+                                if(macroFeedback){
+                                    q.put("macroRealizationPolicy",MACRO_REALIZATION)
+                                    // Supply one actual prior span only for possible new
+                                    // macro decisions. Already retained active plans carry
+                                    // compact exact prior moments across all later calls.
+                                    if(position.toLong()>=macroSpan&&(cachedPlan==null||!sameSection))macroPrior(q,position)
+                                }
                                 if(causalHistory&&position>0){
                                     val retained=checkNotNull(history){"The causal Sound history differs from the verified journal."}
                                     require(retained.getJSONObject("body").getInt("position")==position)
@@ -366,7 +414,7 @@ internal object NexusArrangement {
                                 val available=r.getInt("frames")
                                 require(available in 1..window&&codes.length()==Math.multiplyExact(channels,available)&&r.getInt("sampleRate")==rate&&
                                     r.getInt("channels")==channels&&r.getInt("prefixFrames")==prefixFrames)
-                                val n=min(remaining,available)
+                                val n=min(renderRemaining,available)
                                 val data=ByteArray(Math.multiplyExact(stride,n))
                                 for(i in 0 until Math.multiplyExact(n,channels)){
                                     if(i%1024==0)signal.throwIfCanceled()
@@ -384,6 +432,7 @@ internal object NexusArrangement {
                                 if(causalHistory){
                                     val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(data))
                                     history=observedHistory(r.getJSONObject("history"),position+n,digest)
+                                    if(macroFeedback)macroOutcome(checkNotNull(history))
                                     r.optJSONObject("historyConditioning")?.let{condition->
                                         require(position>0&&condition.getString("policy")=="asterion.causal-sound-history/1"&&
                                             condition.getLong("observedFrames")==position.toLong()&&!condition.getBoolean("usesFutureTarget")&&
@@ -435,6 +484,10 @@ internal object NexusArrangement {
                         signal.throwIfCanceled()
                         if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
                         if(causalHistory)record.put("causalHistory",checkNotNull(history))
+                        if(macroFeedback)record.put("macroRealizationSummary",JSONObject().put("policy",MACRO_REALIZATION)
+                            .put("completedForecasts",realizedMacros).put("matchedForecasts",matchedMacros)
+                            .put("contradictedForecastsRequiringLocalReplan",replannedMacros).put("totalAxisDistance",totalMacroDistance)
+                            .put("independentMusicalQualityAccepted",false))
                         if(learnedRoute!=null)record.put("actualAudioSpecialistReceipts",executed)
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
                             .put("audioWork",key).put("waveSha256",p.hex(completeWave.digest()))

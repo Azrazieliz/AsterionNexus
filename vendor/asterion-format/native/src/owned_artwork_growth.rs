@@ -75,17 +75,16 @@ pub(crate) fn plan(proposal:&Value,specialists:&Value,b:&mut Budget<'_>)->Result
     let mut ids=BTreeSet::new();let mut components=Vec::new();
     for row in rows{
         b.branch()?;
-        if row.as_object().is_none_or(|m|m.len()!=3||m.keys().any(|k|!matches!(k.as_str(),"id"|"width"|"depth"))){
-            return Err("E_MODEL: exact Artwork deep specialist specification".into());
-        }
         let id=row["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-')))
             .ok_or("E_MODEL: actual Artwork specialist identity")?;
         if !ids.insert(id)||row["width"].as_u64().is_none_or(|v|v==0)||row["depth"].as_u64().is_none_or(|v|v<2){
             return Err("E_MODEL: distinct deep Artwork specialist with actual hidden depth".into());
         }
-        components.push(json!({"id":id,"graph":common["flow"]["graph"],"edge":common["flow"]["edge"],
+        let mut component=json!({"id":id,"graph":common["flow"]["graph"],"edge":common["flow"]["edge"],
             "width":row["width"],"depth":row["depth"],"attentionHeads":0,"causal":false,
-            "optionalSpecialist":true,"deepResidual":true,"mirrors":[common["source"].clone()]}));
+            "optionalSpecialist":true,"deepResidual":true,"mirrors":[common["source"].clone()]});
+        crate::owned_contextual_growth::fields(row,row["width"].as_u64().unwrap(),&mut component)?;
+        components.push(component);
     }
     Ok(json!({"schema":PLAN,"components":components}))
 }
@@ -124,7 +123,7 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget
         return Err("E_INCOMPATIBLE: independently reconstructed neutral Artwork deep expansion required".into());
     }
     let components=record["plan"]["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: actual deep Artwork growth plan")?;
-    let specs=Value::Array(components.iter().map(|row|json!({"id":row["id"],"width":row["width"],"depth":row["depth"]})).collect());
+    let specs=Value::Array(components.iter().map(crate::owned_contextual_growth::spec).collect());
     // Flow mirrors must be exact and selected from the actual old program;
     // reject a generic expansion elsewhere even if otherwise trainable.
     if plan(old,&specs,b)?!=record["plan"]{return Err("E_INCOMPATIBLE: actual deep Artwork shared latent specialist plan".into());}
@@ -167,12 +166,17 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,rebuilt:&Value,b:&mut Budget
         measured.insert(declared("base.norm",json!([c]),false)?);
         measured.insert(declared("lift.weight",json!([w,c]),false)?);
         measured.insert(declared("project.weight",json!([c,w]),true)?);
+        let rank=if component.get("attentionRank").is_some(){crate::owned_contextual_growth::rank(component,w)?.unwrap_or(0)}else{0};
         for layer in 0..d-1{
             b.branch()?;measured.insert(declared(&format!("block.{layer}.norm"),json!([w]),false)?);
             measured.insert(declared(&format!("block.{layer}.weight"),json!([w,w]),false)?);
+            if rank>0{
+                for port in ["query","key","value"]{measured.insert(declared(&format!("block.{layer}.attention.{port}.weight"),json!([rank,w]),false)?);}
+                measured.insert(declared(&format!("block.{layer}.attention.output.weight"),json!([w,rank]),false)?);
+            }
         }
         let ends=c.checked_mul(w).and_then(|v|v.checked_mul(2)).and_then(|v|v.checked_add(c)).ok_or("E_LIMIT: Artwork deep feature projections")?;
-        let hidden=w.checked_mul(w).and_then(|v|v.checked_add(w)).and_then(|v|v.checked_mul(d-1)).ok_or("E_LIMIT: Artwork actual hidden matrix capacity")?;
+        let hidden=crate::owned_contextual_growth::layer_elements(w,rank)?.checked_mul(d-1).ok_or("E_LIMIT: Artwork actual hidden matrix capacity")?;
         total=total.checked_add(ends).and_then(|v|v.checked_add(hidden)).ok_or("E_LIMIT: actual deep Artwork learned capacity")?;
     }
     if measured!=extra||record["newLearnedParameters"]!=total{return Err("E_MODEL: actual deep Artwork branch capacity differs from signed numerical declaration".into());}

@@ -63,6 +63,28 @@ class NativeRecognitionReductionTests(unittest.TestCase):
             for key, index in zip(("best", "runner"), order):
                 self.assertEqual(actual[key]["evidence"], {"resource": f"actual-page-{index // width * width}", "row": index % width, "field": "candidates"})
 
+    def test_alternate_view_review_priority_never_changes_calibrated_margin_or_chooses_between_conflicts(self):
+        def evaluate(candidate_views, complete=True):
+            candidates=[{"identity":"leading","probability":.96,"status":"compared-inferred"},
+                        {"identity":"alternate","probability":.94,"status":"compared-inferred"}]
+            for i in candidate_views:
+                candidates[i]["alternateViewEvidence"]={"state":"corroborated-review-priority"}
+            summary=call("candidate.reduce-page",const(empty_scan()["summary"]),const(candidates),const({"resource":"actual-page"}))
+            from asterion.owned.resolver_native import merge
+            scan=merge(const({**empty_scan(),"complete":complete}),record(summary=summary))
+            subject={"identity":"subject","knownness":{"permitsIdentity":True,"openSetUnknown":False,
+                "supported":True,"probability":.99,"calibration":"fixture"}}
+            return self.invoke(call("identity.paged-decision",scan,const(subject),const({"revision":"pinned"})))
+        actual=evaluate([1])
+        self.assertEqual(actual["rankSummary"]["best"]["identity"],"leading")
+        self.assertEqual(actual["rankSummary"]["runner"]["identity"],"alternate")
+        self.assertEqual(actual["status"],"ambiguous")
+        self.assertIsNone(actual["identity"])
+        self.assertEqual(actual["alternateViewReview"]["identity"],"alternate")
+        self.assertEqual(actual["alternateViewReview"]["scope"],"review-first-not-identity")
+        self.assertIsNone(evaluate([0,1])["alternateViewReview"])
+        self.assertIsNone(evaluate([1],False)["alternateViewReview"])
+
     def test_only_supported_subject_terms_prioritize_and_exact_fallback_keeps_unknowns(self):
         def observation(family, term, subject="observed-person", visibility="visible"):
             return {"family": family, "subject": subject, "status": "accepted", "visibility": visibility,

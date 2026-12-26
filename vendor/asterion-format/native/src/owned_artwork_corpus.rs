@@ -13,6 +13,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_orientation.rs"] mod orientation;
 #[path="owned_artwork_structure.rs"] pub(crate) mod structure;
 #[path="owned_artwork_interior.rs"] pub(crate) mod interior;
+#[path="owned_artwork_refinement.rs"] pub(crate) mod refinement;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
 #[path="owned_artwork_enrollment.rs"] pub(crate) mod enrollment;
@@ -43,11 +44,12 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=6).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail")))||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=7).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource")))||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
-            policy.get("orientedDetail").is_some_and(|v|v!=orientation::POLICY||policy["localDetail"]!=LOCAL_DETAIL){
+            policy.get("orientedDetail").is_some_and(|v|v!=orientation::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
+            policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true){
             return Err("E_MODEL: explicit same-original Artwork intervention policy".into());
         }
         if policy["contours"]==true&&(architecture["profile"]=="E02"||architecture["source"]["imageProfile"].get("drawingFrame").is_some()){
@@ -157,6 +159,12 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
             if role=="native-conditioning"&&!has("l1","protected_endpoint","/media","/protected"){
                 return Err("E_MODEL: native edit endpoint must preserve its actual protected original".into());
             }
+            if role=="native-conditioning"{
+                if config["selfSupervision"]["refinementSource"]==refinement::POLICY{refinement::verify_objective(stage)?;}
+                else if objectives.iter().any(|r|r["validity"]==format!("/{}",refinement::VALIDITY)){
+                    return Err("E_MODEL: undeclared Artwork refinement endpoint objective".into());
+                }
+            }
             let _=encoder(codec,shape)?;
         }
     }
@@ -208,20 +216,33 @@ fn actual_image(row:&Value,field:&str,valid:Option<&str>)->Result<String>{
 /// A role-specific schedule has operational meaning only when the actual
 /// decoded original proves that the requested scale was observed. Older
 /// signed mixed curricula remain valid and are not retroactively relabeled.
-fn verify_role_scale(row:&Value,role:&str,hash:&str)->Result<()> {
+pub(crate) fn scheduled_role_scale(selection:&Value,role:&str,ordinal:u64,epoch:u64)->Result<Option<&'static str>>{
+    let version=selection["artworkVisitSchedule"].as_str();
+    if !matches!(version,Some("role-scale-rotation/1"|"role-scale-rotation/2")){return Ok(None);}
+    match selection["artworkRoleScales"][role].as_str(){
+        Some("overview")=>Ok(Some("overview")),Some("detail")=>Ok(Some("detail")),
+        Some("mixed") if version==Some("role-scale-rotation/2")&&role=="native-conditioning"=>
+            Ok(Some(if (ordinal^epoch)&1==0{"overview"}else{"detail"})),
+        _=>Err("E_EVIDENCE: exact declared Artwork teaching scale".into())
+    }
+}
+fn verify_role_scale(row:&Value,role:&str,hash:&str,ordinal:u64)->Result<()> {
     for r in row["preparation"].as_array().into_iter().flatten(){
         if r["fields"]["media"]!="/media"||r["sourceObservation"]["sha256"]!=hash{continue;}
         let observed=&r["sourceObservation"];
         let chosen=&observed["selection"];
-        if chosen["artworkVisitSchedule"]!="role-scale-rotation/1"{return Ok(());}
-        let expected=chosen["artworkRoleScales"][role].as_str().filter(|s|matches!(*s,"detail"|"overview"))
-            .ok_or("E_EVIDENCE: exact declared Artwork role scale")?;
+        let mixed=chosen["artworkVisitSchedule"]=="role-scale-rotation/2"&&chosen["artworkRoleScales"][role]=="mixed";
+        let parity=if mixed{
+            if chosen["artworkVisitOrdinal"]!=ordinal{return Err("E_INTEGRITY: exact mixed Artwork visit ordinal".into());}
+            chosen["artworkVisitParity"].as_u64().filter(|n|*n<=1).ok_or("E_INTEGRITY: exact mixed Artwork visit parity")?
+        }else{0};
+        let Some(expected)=scheduled_role_scale(chosen,role,ordinal,parity)?else{return Ok(())};
         if chosen["artworkScale"]!=expected||observed["artworkScale"]!=expected||
             observed["nativeWindowPreserved"]!=(expected=="detail")||
             (expected=="overview"&&observed["selectedWindow"]!=0){
             return Err("E_INTEGRITY: Artwork role did not observe its declared original scale".into());
         }
-        return Ok(());
+        Ok(())
     }
     Err("E_EVIDENCE: Artwork role did not retain its original preparation".into())
 }
@@ -421,7 +442,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     }
     let extent_field=if row["fields"].get("media_extent_valid").is_some(){"media_extent_valid"}else{"valid"};
     let hash=actual_image(row,"media",Some(extent_field))?;
-    verify_role_scale(row,role,&hash)?;
+    verify_role_scale(row,role,&hash,ordinal)?;
     if role=="codec"{exact_texture(row,&hash,architecture)?;}
     let codec=checked.graphs.get("codec").ok_or("E_MODEL: actual Artwork codec")?;
     let shape=owned_inference::integers(&codec["inputs"]["media"]["shape"])?;
@@ -566,9 +587,18 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
         if role=="native-conditioning"{
             if row["fields"].get("source").is_none()&&row["fields"].get("protected").is_none()&&config["selfSupervision"]["regions"]==true{
                 let seed=json!({"schema":PROJECTION,"step":checkpoint["step"],"stage":name,"ordinal":ordinal,"original":hash,"seed":checked.recipe["seed"]});
-                let intervention=crate::owned_artwork_intervention::region(&media,&valid,&seed,b)?;
-                let observed=&intervention.observation;
-                let construction=json!({"region":{"center":observed["normalizedCenter"],"extent":observed["normalizedExtent"],"selectedPixels":observed["selectedPixels"],"retainedPixels":observed["retainedPixels"]},"operation":"same original observed region reconstruction"});
+                let scale=if config["selfSupervision"]["refinementSource"]==refinement::POLICY{refinement::select(&seed)?}else{None};
+                let (source,protected,observation,construction)=if let Some(factor)=scale{
+                    let intervention=refinement::coarse(&media,&valid,&mask,factor,&hash,&seed,b)?;
+                    let observed=&intervention.observation;
+                    let construction=json!({"refinement":{"center":observed["normalizedCenter"],"extent":observed["normalizedExtent"],"originalObservedPixels":observed["observedPixels"],"originalReduction":factor},"operation":"same original coarse parent refinement"});
+                    (intervention.source,intervention.protected,intervention.observation,construction)
+                }else{
+                    let intervention=crate::owned_artwork_intervention::region(&media,&valid,&seed,b)?;
+                    let observed=&intervention.observation;
+                    let construction=json!({"region":{"center":observed["normalizedCenter"],"extent":observed["normalizedExtent"],"selectedPixels":observed["selectedPixels"],"retainedPixels":observed["retainedPixels"]},"operation":"same original observed region reconstruction"});
+                    (intervention.source,intervention.protected,intervention.observation,construction)
+                };
                 let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
                 let mut typed=json!({});
                 crate::native_session::visual_fields(&construction,&architecture["source"]["imageProfile"],&tokenizer["merges"],&mut typed,b)?;
@@ -576,9 +606,9 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                     let key=match key.as_str(){"labels"=>"labels","fields"=>"fields","adjacency"=>"adjacency","valid"=>"valid",_=>return Err("E_INVARIANT: actual Artwork typed field".into())};
                     additions.insert(key,value.take());
                 }
-                additions.insert("source",record(&intervention.source.shape,intervention.source.values)?);
-                additions.insert("protected",record(&intervention.protected.shape,intervention.protected.values)?);
-                row["artworkIntervention"]=intervention.observation;
+                additions.insert("source",record(&source.shape,source.values)?);
+                additions.insert("protected",record(&protected.shape,protected.values)?);
+                row["artworkIntervention"]=observation;
             }else{
                 actual_image(row,"source",None)?;
                 let original=tensor_for(&row["fields"]["source"],&codec["inputs"]["media"])?;
@@ -588,6 +618,9 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                     return Err("E_EVIDENCE: actual paired Artwork originals do not preserve their declared protected observations".into());
                 }
             }
+        }
+        if role=="native-conditioning"&&config["selfSupervision"]["refinementSource"]==refinement::POLICY{
+            additions.insert(refinement::VALIDITY,record(&media.shape,mask)?);
         }
         if row["fields"].get("brief_tokens").is_none(){
             if let Some((brief,proof))=metadata_direction(row,&hash,architecture,graph,b)?{
@@ -625,18 +658,32 @@ mod tests{
         Ok(())
     }
     #[test]
+    fn native_conditioning_observes_overview_and_native_detail_by_original_and_epoch()->Result<()>{
+        let policy=json!({"artworkVisitSchedule":"role-scale-rotation/2",
+            "artworkRoleScales":{"native-conditioning":"mixed","image-flow":"overview","codec":"detail"}});
+        assert_eq!(scheduled_role_scale(&policy,"native-conditioning",0,0)?,Some("overview"));
+        assert_eq!(scheduled_role_scale(&policy,"native-conditioning",1,0)?,Some("detail"));
+        assert_eq!(scheduled_role_scale(&policy,"native-conditioning",0,1)?,Some("detail"));
+        assert_eq!(scheduled_role_scale(&policy,"native-conditioning",1,1)?,Some("overview"));
+        assert_eq!(scheduled_role_scale(&policy,"image-flow",1,1)?,Some("overview"));
+        assert_eq!(scheduled_role_scale(&policy,"codec",0,0)?,Some("detail"));
+        let mut old=policy.clone();old["artworkVisitSchedule"]=json!("role-scale-rotation/1");
+        assert!(scheduled_role_scale(&old,"native-conditioning",0,0).is_err());
+        Ok(())
+    }
+    #[test]
     fn role_scale_requires_actual_matching_decoded_original()->Result<()>{
         let hash="a".repeat(64);
         let mut row=json!({"preparation":[{"fields":{"media":"/media"},"sourceObservation":{
             "sha256":hash,"selection":{"artworkVisitSchedule":"role-scale-rotation/1",
                 "artworkScale":"overview","artworkRoleScales":{"image-flow":"overview","codec":"detail"}},
             "artworkScale":"overview","nativeWindowPreserved":false,"selectedWindow":0}}]});
-        verify_role_scale(&row,"image-flow",&hash)?;
-        assert!(verify_role_scale(&row,"codec",&hash).is_err());
+        verify_role_scale(&row,"image-flow",&hash,0)?;
+        assert!(verify_role_scale(&row,"codec",&hash,0).is_err());
         row["preparation"][0]["sourceObservation"]["selectedWindow"]=json!(2);
-        assert!(verify_role_scale(&row,"image-flow",&hash).is_err());
+        assert!(verify_role_scale(&row,"image-flow",&hash,0).is_err());
         row["preparation"][0]["sourceObservation"]["selection"]["artworkVisitSchedule"]=json!("per-corpus-epoch");
-        verify_role_scale(&row,"image-flow",&hash)?; // previously signed mixed curriculum
+        verify_role_scale(&row,"image-flow",&hash,0)?; // previously signed mixed curriculum
         Ok(())
     }
     #[test]

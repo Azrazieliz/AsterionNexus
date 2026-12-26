@@ -22,7 +22,9 @@ import java.util.UUID
 internal object NexusGeometryProduction {
     private val p=NexusCorpusProtocol
     val roles=listOf("K01","K02","K03","K04")
-    data class Edition(val operation:String,val defaults:JSONObject,val vertices:Long,val faces:Long,val constructionNodes:Long)
+    data class ReferenceShape(val views:Int,val width:Int,val height:Int)
+    data class Edition(val operation:String,val defaults:JSONObject,val vertices:Long,val faces:Long,val constructionNodes:Long,
+                       val referenceShape:ReferenceShape?=null)
     internal fun productionCard(card:JSONObject,exported:Set<String>):Edition? {
         val action=card.optJSONObject("actions")?.optJSONObject("produce")?:return null
         val op=action.optString("operation")
@@ -71,7 +73,16 @@ internal object NexusGeometryProduction {
                 is JSONObject->reference.optString("object").ifBlank{reference.getString("id")}
                 else->error("Invalid geometry production reference")
             }
-            productionCard(record(id),names)
+            productionCard(record(id),names)?.let{card->
+                val role=exports.optJSONObject(card.operation)?.optJSONObject("contract")?.optJSONObject("inputs")?.optJSONObject("canonicalReferences")
+                val shape=role?.optJSONArray("shape")
+                if(shape==null)card else {
+                    val axes=(0 until shape.length()).associate{index->val axis=shape.getJSONObject(index);axis.getString("name") to axis}
+                    fun dimension(name:String)=checkNotNull(axes[name]).getInt("maximum").also{require(it>0)}
+                    require(checkNotNull(role).getString("frame")=="uncalibrated-appearance"&&dimension("channel")==4)
+                    card.copy(referenceShape=ReferenceShape(dimension("view"),dimension("width"),dimension("height")))
+                }
+            }
         }
         require(available.isNotEmpty()){
             "No full editable E03 edition is installed yet. The retained surface study is not a general model generator."
@@ -118,6 +129,33 @@ internal object NexusGeometryProduction {
                     .put("nativeConstruction",prepared.construction)
                     .put("revision",pin.revision).put("seed",p.digest(seed)).put("deterministic",false)
                     .put("surfaceTexture","auto")
+                // The selected Character's canonical original can now enter
+                // the acquired reference graph directly. The signed decoder's
+                // actual view page count controls this, never a UI limit.
+                val referenceReceipt=JSONArray();val unresolved=JSONArray()
+                role.referenceShape?.let{shape->
+                    val references=JSONArray()
+                    val candidates=rows.filter{it.optString("profile")=="K01"&&it.optBoolean("visual")}
+                    for(row in candidates){
+                        signal.throwIfCanceled()
+                        if(references.length()>=shape.views){unresolved.put(row.getString("sha256"));continue}
+                        val canonical=NexusVisualKnowledge.animationAnchor(c,row,shape.width,shape.height,signal)
+                        val area=Math.multiplyExact(shape.width,shape.height)
+                        val rgba=NexusAnimationSequence.unpack(canonical.getString("rgba"),Math.multiplyExact(area,4))
+                        val values=JSONArray()
+                        for(channel in 0..3)for(i in 0 until area){
+                            if(i%4096==0)signal.throwIfCanceled()
+                            values.put((rgba[i*4+channel].toInt() and 255)/127.5-1.0)
+                        }
+                        val source=JSONObject().put("characterSha256",row.getString("sha256"))
+                            .put("canonicalResourceSha256",canonical.getString("canonicalResourceSha256"))
+                            .put("projectionSha256",NexusAnimationSequence.sha(rgba))
+                        referenceReceipt.put(source)
+                        references.put(JSONObject().put("source",source).put("media",JSONObject()
+                            .put("shape",JSONArray(listOf(1,4,shape.height,shape.width))).put("values",values)))
+                    }
+                    if(references.length()>0)inputs.put("canonicalReferences",references)
+                }
                 // Preserve the actual defaults and signed operation contract.
                 // The native derivative invocation binds and validates every
                 // named input, runs the model and retains native output handles.
@@ -141,7 +179,8 @@ internal object NexusGeometryProduction {
                     .put("operation",role.operation).put("seed",seed).put("knowledge",prepared.evidence)
                     .put("job",outputId).put("requestDigest",requestDigest)
                     .put("constructionDigest",p.digest(prepared.construction))
-                    .put("inputDigest",binding.getString("inputsDigest")).put("independentQualityVerified",false))
+                    .put("inputDigest",binding.getString("inputsDigest")).put("canonicalAppearanceReferences",referenceReceipt)
+                    .put("typedOnlyCharacterReferencesDueToViewCapacity",unresolved).put("independentQualityVerified",false))
                 progress("Retaining the verified GLB")
                 NexusIntegratedResults.retain(c,pin,native,response.toString(),signal,delivery)
                 val uri=android.net.Uri.Builder().scheme("content").authority(c.packageName+".generated-content")

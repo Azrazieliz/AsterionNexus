@@ -1172,6 +1172,30 @@ impl CheckpointStorage for Storage{
         }
         Ok(())
     }
+    fn retain_inactive_optimizer_record(&self,record:&Value,variance:bool,b:&mut NumericBudget,c:&AtomicBool)->Result<bool>{
+        let shape=integers(&record["shape"])?;
+        // Validate the exact descriptor length, shape, dtype and ordered
+        // coverage and require every span in the original pinned capability.
+        // This is not a claim that dormant numerical bytes have been reread.
+        let cursor=Cursor::new(self,record,&shape,8,"f64le")?;
+        Digest::from_str(operative::field(record,"sha256")?)?;
+        for span in cursor.spans{
+            b.charge(1,c)?;self.authorize(span)?;
+            if !self.pinned.contains(operative::field(span,"sha256")?){
+                self.validate_record(record,variance,b,c)?;return Ok(false);
+            }
+        }
+        let capacity=usize::try_from(b.max_bytes/256/128).unwrap_or(usize::MAX);
+        if let Some(key)=self.verification_fingerprint(record,variance,b,c)?{
+            let memo=VERIFIED_RECORDS.get_or_init(||Mutex::new(VerifiedRecordMemo::default()));
+            let verified=memo.lock().map_err(|_|"E_INTERNAL: immutable record verification memo")?.contains(&key,capacity);
+            // On reopening a focused course, old sealed, inactive optimizer
+            // values do not need to be loaded yet. Their actual consumption
+            // still uses the normal exact hash/finiteness/variance reader.
+            return Ok(!verified);
+        }
+        self.validate_record(record,variance,b,c)?;Ok(false)
+    }
     fn zero_f64(&self,shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         // Construct one exact sparse positive-zero reference per distinct
         // page length. Logical bytes and the complete SHA remain dense;
@@ -1465,6 +1489,33 @@ mod tests{
             assert!(actual.values[row*n..(row+1)*n].iter().all(|v|v.to_bits()==(sum as f32).to_bits()));
         }
         assert!(b.peak_bytes<=b.max_bytes);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn dormant_optimizer_slot_is_retained_exactly_and_verified_when_used()->Result<()>{
+        let root=tempfile::tempdir()?;let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);
+        let first=Storage::open(root.path(),32<<20,None,&mut host)?;
+        first.admit_metadata(1<<20)?;first.grant(Arc::new(operative::ReadMeter::new(64<<20)),16<<20)?;
+        let mut b=NumericBudget::new(24<<20,2_000_000_000);
+        let shape=[128usize];let master=first.generate_f32(&shape,1,&mut |i|Ok(i as f32),&mut b,&c)?;
+        let moment=first.save_f64(&vec![0.3125;shape[0]],&shape,&mut b,&c)?;
+        let checkpoint=json!({"parameters":{"owned":{"tensor":master,"first":moment,"second":moment,"step":1,
+            "acquisition":{"updates":1,"evidence":["original"],"objectives":["objective"]}}}});
+        first.persist_seed(&checkpoint,&mut b,&c)?;drop(first);
+        let storage=Storage::open(root.path(),32<<20,Some(&checkpoint),&mut host)?;
+        storage.admit_metadata(1<<20)?;let reads=Arc::new(operative::ReadMeter::new(64<<20));
+        storage.grant(reads.clone(),16<<20)?;
+        let record=&checkpoint["parameters"]["owned"]["second"];
+        let before=reads.used();
+        assert!(storage.retain_inactive_optimizer_record(record,true,&mut b,&c)?);
+        assert_eq!(reads.used(),before);
+        storage.validate_record(record,true,&mut b,&c)?;
+        assert!(reads.used()>before);
+        let after=reads.used();
+        assert!(!storage.retain_inactive_optimizer_record(record,true,&mut b,&c)?);
+        assert_eq!(reads.used(),after);
+        Ok(())
     }
     #[cfg(unix)]
     #[test]

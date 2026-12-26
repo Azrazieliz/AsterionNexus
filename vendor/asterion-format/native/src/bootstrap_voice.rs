@@ -390,6 +390,7 @@ fn window(
         closure.push(json!({"table":"mechanisms","id":refs[k]}));
     }
     if !cooperation.is_null(){closure.push(json!({"table":"mechanisms","id":refs["waveguide"]}));}
+    if measured_performance{closure.push(json!({"table":"mechanisms","id":refs["acoustic-alignment"]}));}
     let mut observed_contract=contract("e06","observe/blind-voice-window",&["media","validFrames"],
         &["complete","candidates","sampleRate","validFrames","claimsIndependentAcceptance"]);
     observed_contract["outputs"]["candidates"]["semantic_id"]=json!("asterion:speech/acoustically-observed-window-hypotheses");
@@ -421,6 +422,14 @@ fn window(
         // New editions have exact intra-phone dyadic supervision in expanded
         // coordinates, and a macro-contour comparison even at width eight.
         production_card["prosodyProjection"]=json!("asterion.voice-prosody-hierarchy/1");
+        // The acquired acoustic alignment CTC is a separate observer of
+        // actual delivered PCM, not a phonology target replay. Sign its
+        // precise frame stride and mechanism in newly lowered editions.
+        let levels=spec["codec_widths"].as_array().filter(|v|!v.is_empty()&&v.len()<=16).ok_or("E_MODEL: Voice articulation frame hierarchy")?.len();
+        let stride=1u64.checked_shl((levels*2) as u32).ok_or("E_LIMIT: Voice articulation stride")?;
+        production_card["articulationReadback"]=json!({"policy":"asterion.voice-acoustic-articulation-readback/1",
+            "operation":format!("owned/{}/acoustic-alignment",nonempty(profile,"id")?),"mechanism":refs["acoustic-alignment"],
+            "frameStride":stride,"mediaShape":[1,spec["input_channels"],samples]});
     }
     if !cooperation.is_null(){
         production_card["cooperationSlots"]=json!([cooperation]);production_card["defaults"]["voiceIdentity"]=Value::Null;

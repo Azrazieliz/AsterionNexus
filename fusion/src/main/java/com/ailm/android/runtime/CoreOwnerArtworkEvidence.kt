@@ -256,6 +256,15 @@ internal object CoreOwnerArtworkEvidence {
             if(!subject.isNull("identity")&&subject.optString("status")=="identified-inferred")
                 result.add(label+" · Identity candidate: "+subject.getString("identity"))
             val members=subject.optJSONArray("members")?:continue
+            if(subject.isNull("identity")){
+                val views=(0 until members.length()).mapNotNull{j->members.getJSONObject(j).optJSONObject("alternateViewReview")
+                    ?.takeIf{it.optString("scope")=="review-first-not-identity"&&!it.optBoolean("canonicalWrite")}
+                    ?.optString("identity")?.takeIf{it.isNotBlank()}}
+                // A regional hint must not become a whole-subject suggestion
+                // when another retained member is unresolved or disagrees.
+                val review=views.takeIf{it.size==members.length()}?.distinct()?.singleOrNull()
+                review?.let{result.add(label+" · Review first (alternate viewpoint): "+it)}
+            }
             for(j in 0 until members.length())rows(label+" · Region "+(j+1),members.getJSONObject(j).optJSONObject("characterization"))
         }
         rows("Illustration",evidence.optJSONObject("scene"))

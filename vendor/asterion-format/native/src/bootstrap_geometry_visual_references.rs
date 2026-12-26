@@ -1,0 +1,116 @@
+//! Bind actual acquired reference-image projections to the original-model
+//! surface decoder's previously unused reserved visual slots. These are
+//! appearance references, never calibrated cameras or metric depth.
+use super::*;
+fn con(v:Value)->Value{json!({"op":"const","value":v})}
+fn var(n:&str)->Value{json!({"op":"var","name":n})}
+fn get(v:Value,path:&str)->Value{json!({"op":"get","value":v,"path":path})}
+fn count(v:Value)->Value{json!({"op":"length","value":v})}
+fn integer(op:&str,a:Value,z:Value)->Value{json!({"op":"integer","operator":op,"args":[a,z]})}
+fn repeat(n:Value,value:f64)->Value{json!({"op":"numeric.repeat","value":con(json!(value)),"count":n})}
+fn compare(op:&str,a:Value,z:Value)->Value{json!({"op":"compare","operator":op,"args":[a,z],"numeric":"exact-real"})}
+fn require(condition:Value,value:Value,code:&str)->Value{json!({"op":"assert","condition":condition,"value":value,"code":code})}
+fn record(fields:Value)->Value{json!({"op":"record","fields":fields})}
+fn concat(args:Vec<Value>)->Value{json!({"op":"concat","args":args})}
+fn map(v:Value,name:&str,body:Value)->Value{json!({"op":"map","value":v,"itemName":name,"body":body})}
+fn fold(v:Value,body:Value)->Value{json!({"op":"fold","value":v,"initial":con(json!([])),"itemName":"refValues","body":body})}
+fn binding(name:&str,value:Value)->Value{json!({"name":name,"value":value})}
+pub(super) fn wire(program:&mut Value,reference:&Value,training:&Value,profile:&Value,boundary:&mut Value)->Result<()>{
+    let source_shape=&reference["inputs"]["media"]["shape"];
+    let h=source_shape[2].as_u64().ok_or("E_MODEL: actual geometry reference raster height")?;
+    let w=source_shape[3].as_u64().ok_or("E_MODEL: actual geometry reference raster width")?;
+    if source_shape!=&json!([1,4,h,w])||h==0||w==0{return Err("E_MODEL: actual geometry visual reference shape".into());}
+    let output=reference["outputs"]["context"].as_str().ok_or("E_MODEL: reference context edge")?;
+    let shape=&reference["nodes"].as_array().and_then(|v|v.iter().find(|row|row["id"]==output)).ok_or("E_MODEL: actual reference context")?["shape"];
+    let slots=shape[1].as_u64().filter(|v|*v>0).ok_or("E_MODEL: visual reference slots")?;
+    let width=shape[2].as_u64().filter(|v|*v>0).ok_or("E_MODEL: visual reference width")?;
+    let max=profile["references"]["maximum_views"].as_u64().filter(|v|*v>0).ok_or("E_MODEL: geometry reference capacity")?;
+    if shape!=&json!([1,slots,width]){return Err("E_MODEL: actual reference context layout".into());}
+    let refs=var("canonicalVisualReferences");let inputs=json!({"op":"input","path":""});
+    let selected=json!({"op":"get","value":inputs,"path":"/canonicalReferences","default":con(json!([]))});
+    let rows=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: geometry controller bindings")?;
+    let offset=rows.iter().position(|row|row["name"]=="surface_context").ok_or("E_MODEL: actual geometry surface context")?;
+    let mask_index=rows.iter().position(|row|row["name"]=="surface_mask").ok_or("E_MODEL: actual geometry surface mask")?;
+    let total=rows[offset].pointer("/value/fields/values/args/1/count/value").and_then(Value::as_u64).ok_or("E_MODEL: reserved visual and depth context")?;
+    let reserved=rows[mask_index].pointer("/value/fields/values/args/1/count/value").and_then(Value::as_u64).ok_or("E_MODEL: reserved visual and depth mask")?;
+    if total!=reserved.checked_mul(width).ok_or("E_LIMIT: actual reserved context")?||max.checked_mul(slots).is_none_or(|v|v>reserved){return Err("E_MODEL: inconsistent reference/depth reservation".into());}
+    let ref_media=get(var("referenceImage"),"/media");let projection=get(json!({"op":"native.invoke","request":record(json!({
+        "inputs":record(json!({"media":ref_media})),"namespace":con(json!({"nativeOwner":true})),
+        "operation":con(json!({"nativeRef":"geometry-acquired:geometry-production/reference-fields"})),"revision":con(json!("self"))
+    }))}),"/result/outputs/context");
+    // Match the exact per-view positional vector from the signed teaching
+    // graph. The extracted reference-fields head itself only emits spatial
+    // positions; view ordering is part of the full surface curriculum.
+    let mut constants=training["nodes"].as_array().ok_or("E_MODEL: actual surface curriculum nodes")?.iter()
+        .filter(|node|node["op"]=="constant"&&node["shape"]==json!([1,max,1,width]));
+    let values=constants.next().and_then(|node|node["attrs"]["values"].as_array()).ok_or("E_MODEL: signed actual view-position tensor")?;
+    let position_count=max.checked_mul(width).ok_or("E_LIMIT: actual view positions")?;
+    if constants.next().is_some()||values.len()as u64!=position_count{return Err("E_MODEL: ambiguous view-position tensor".into());}
+    let positions=values.chunks(usize::try_from(width)?).map(|row|{
+        row.iter().map(|value|value.as_f64().filter(|v|v.is_finite()).map(|v|v as f32).filter(|v|v.is_finite())
+            .ok_or_else(||"E_MODEL: actual signed view position".into())).collect::<Result<Vec<_>>>()
+    }).collect::<Result<Vec<_>>>()?;
+    let at=|value:Value,key:Value|json!({"op":"at","value":value,"key":key});
+    let element=var("referenceElement");
+    let position=at(at(con(json!(positions)),var("referenceIndex")),integer("rem",element.clone(),con(json!(width))));
+    let feature=at(get(var("referenceProjection"),"/values"),element);
+    let aligned=map(json!({"op":"range","start":con(json!(0)),"end":con(json!(slots.checked_mul(width).ok_or("E_LIMIT: actual reference features")?))}),
+        "referenceElement",json!({"op":"arithmetic","operator":"add","args":[feature,position]}));
+    let projected=require(compare("eq",get(var("referenceProjection"),"/shape"),con(json!([1,slots,width]))),
+        aligned,"actual-reference-feature-layout");
+    let encode=json!({"op":"let","bindings":[binding("referenceProjection",projection)],"body":projected});
+    let mut pages=map(refs.clone(),"referenceImage",encode);pages["indexName"]=json!("referenceIndex");
+    let values=fold(pages,concat(vec![var("acc"),var("refValues")]));
+    let used=integer("mul",count(refs.clone()),con(json!(slots)));
+    let padding=integer("sub",con(json!(reserved)),used.clone());
+    rows[offset]["value"]["fields"]["values"]=concat(vec![get(var("encoded"),"/context/values"),var("canonicalVisualFeatures"),
+        repeat(integer("mul",padding.clone(),con(json!(width))),0.)]);
+    rows[mask_index]["value"]["fields"]["values"]=concat(vec![get(var("encoded"),"/mask/values"),repeat(used,1.),repeat(padding,0.)]);
+    rows.insert(offset,binding("canonicalVisualFeatures",values));
+    rows.insert(offset,binding("canonicalVisualReferences",require(compare("le",count(selected.clone()),con(json!(max))),selected,
+        "actual-reference-slot-capacity")));
+    fn append_receipt(v:&mut Value,receipt:&Value)->bool{
+        if let Some(fields)=v.get_mut("fields").and_then(Value::as_object_mut){
+            if fields.contains_key("surfaceProducer")&&fields.contains_key("surfacePreparation"){
+                fields.insert("canonicalAppearanceReferences".into(),receipt.clone());return true;
+            }
+        }
+        match v{Value::Array(a)=>a.iter_mut().any(|r|append_receipt(r,receipt)),Value::Object(o)=>o.values_mut().any(|r|append_receipt(r,receipt)),_=>false}
+    }
+    let receipt=record(json!({"references":map(refs,"referenceImage",get(var("referenceImage"),"/source")),
+        "actualReferenceFields":con(json!(true)),"worldCalibrationClaimed":con(json!(false)),"independentIdentityProof":con(json!(false))}));
+    if !append_receipt(program,&receipt){return Err("E_MODEL: appearance reference result construction".into());}
+    let mut role=super::super::finish::contract("e03","canonical-appearance",&["canonicalReferences"],&[])["inputs"]["canonicalReferences"].clone();
+    role["shape"]=json!([{"name":"view","minimum":0,"maximum":max},{"name":"channel","minimum":4,"maximum":4},
+        {"name":"height","minimum":h,"maximum":h},{"name":"width","minimum":w,"maximum":w}]);
+    role["frame"]=json!("uncalibrated-appearance");
+    boundary["inputs"]["canonicalReferences"]=role;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn ordinary_decoder_binds_real_reference_head_and_keeps_depth_slots_unobserved()->Result<()>{
+        let source=json!({"inputs":{"media":{"shape":[1,4,128,128]}},"nodes":[{"id":"imageFeatures","shape":[1,256,128]}],"outputs":{"context":"imageFeatures"}});
+        let mut controller=json!({"body":{"bindings":[
+            binding("surface_context",record(json!({"shape":con(json!([1,2240,128])),"values":concat(vec![get(var("encoded"),"/context/values"),repeat(con(json!(262144)),0.)])}))),
+            binding("surface_mask",record(json!({"shape":con(json!([1,1,1,2240])),"values":concat(vec![get(var("encoded"),"/mask/values"),repeat(con(json!(2048)),0.)])})))],
+            "body":record(json!({"surfaceProducer":con(json!("producer")),"surfacePreparation":con(json!("native"))}))}});
+        let mut contract=json!({"inputs":{}});
+        let training=json!({"nodes":[{"op":"constant","shape":[1,4,1,128],"attrs":{"values":vec![0.25;512]}}]});
+        wire(&mut controller,&source,&training,&json!({"references":{"maximum_views":4}}),&mut contract)?;
+        assert_eq!(contract["inputs"]["canonicalReferences"]["shape"][0]["maximum"],4);
+        let bindings=controller["body"]["bindings"].as_array().unwrap();
+        assert_eq!(bindings[0]["name"],"canonicalVisualReferences");
+        assert!(bindings[1].to_string().contains("geometry-acquired:geometry-production/reference-fields"));
+        assert_eq!(bindings[2]["value"]["fields"]["shape"]["value"],json!([1,2240,128]));
+        assert_eq!(bindings[3]["value"]["fields"]["shape"]["value"],json!([1,1,1,2240]));
+        // With four actual views exactly 1024 reference positions become
+        // visible, the other 1024 reserved depth positions remain masked.
+        assert_eq!(bindings[3].pointer("/value/fields/values/args/1/count/args/1/value"),Some(&json!(256)));
+        assert_eq!(bindings[3].pointer("/value/fields/values/args/2/count/args/0/value"),Some(&json!(2048)));
+        assert_eq!(controller.pointer("/body/body/fields/canonicalAppearanceReferences/fields/worldCalibrationClaimed/value"),Some(&json!(false)));
+        Ok(())
+    }
+}

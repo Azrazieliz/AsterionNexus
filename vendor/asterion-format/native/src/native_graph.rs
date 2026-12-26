@@ -4,6 +4,53 @@
 use super::*;
 
 impl NativeRouter{
+    /// Read the actual constant regional atlas from the signed K01 appearance
+    /// operation. No caller-supplied atlas or graph changes source authority.
+    /// The caller can obtain a positive geometric witness, never calibration
+    /// or an identity assignment, from its original-region projection.
+    pub(super) fn affine_view_query(&self,snapshot:&PackageSnapshot,q:&Value,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<Value>{
+        lease.check(snapshot.namespace(),snapshot.revision(),"query",self.observed_authority_time()?)?;
+        let pin=json!({"namespace":snapshot.namespace(),"revision":snapshot.revision()});
+        let unavailable=|reason:&str|json!({"state":reason,"pin":pin,"identityClaim":false,"calibrated":false,"canonicalWrite":false});
+        if snapshot.reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){
+            return Err("E_TYPE: Character alternate-view query requires K01".into());
+        }
+        let profile=snapshot.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual Character profile")?;
+        if q["id"]!=profile.object.to_string(){return Err("E_SCOPE: exact Character profile selector".into());}
+        lease.select(&profile.object.to_string(),"")?;
+        let observed=&q["observation"];
+        if observed["schema"]!="asterion.e08-original-region-landmarks/1"||observed["state"]!="complete-exclusive-source-visit"||
+            observed["descriptor"]!="asterion.original-luma-brief64/1"||observed["completeOriginalCoverage"]!=true||
+            observed["competingSupportExcluded"]!=true||observed["identityClaim"]!=false||
+            observed["sourceSha256"]!=q["source"]["sha256"]||observed["sha256"]!=observed["sourceSha256"]||observed["region"]!=q["region"]{
+            return Ok(unavailable("no-exact-original-region-witness"));
+        }
+        let Some(export)=snapshot.reader.manifest().manifest.exports.get("character.appearance")else{return Ok(unavailable("unavailable-appearance-operation"));};
+        let mechanism_id=export.object.to_string();
+        lease.select(&mechanism_id,"")?;
+        let mechanism=snapshot.record("mechanisms",&mechanism_id,b)?.ok_or("E_INTEGRITY: signed Character appearance mechanism")?;
+        if mechanism["payload"]["effects"]!=json!([]){return Ok(unavailable("appearance-operation-not-read-only"));}
+        let program_id=operative::field(&mechanism["payload"],"program")?;
+        lease.select(program_id,"")?;
+        let program=snapshot.record("objects",program_id,b)?.ok_or("E_INTEGRITY: signed Character appearance program")?;
+        if program["type"]!="owned:native-program"{return Ok(unavailable("no-owned-affine-atlas"));}
+        let exact=&program["payload"]["body"]["fields"]["condition"]["fields"]["regional"];
+        if exact["op"]!="const"{return Ok(unavailable("no-owned-affine-atlas"));}
+        let model=&exact["value"];
+        if model["schema"]!="asterion.character-survey/1"||model["chart"].get("affineAtlas").is_none(){
+            return Ok(unavailable("no-owned-affine-atlas"));
+        }
+        let sources=model["sources"].as_array().ok_or("E_INTEGRITY: actual affine source roster")?;
+        if sources.iter().any(|source|source==&observed["sha256"]){return Ok(unavailable("reused-Character-source"));}
+        let held=crate::native_program::value_bytes(&mechanism,b.limits.memory_bytes,0)?
+            .saturating_add(crate::native_program::value_bytes(&program,b.limits.memory_bytes,0)?)
+            .saturating_add(crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?);
+        let Some(free)=b.limits.memory_bytes.checked_sub(held)else{return Ok(unavailable("resource-pending"));};
+        let Some(witness)=b.with_memory_cap(free,|b|crate::visual_landmarks::affine_evidence(&model["chart"],observed,b))?
+            else{return Ok(unavailable("no-owned-affine-atlas"));};
+        Ok(json!({"state":witness["state"],"pin":pin,"original":observed["sha256"],"region":observed["region"],
+            "witness":witness,"calibrated":false,"identityClaim":false,"canonicalWrite":false}))
+    }
     pub(super) fn graph_query(&self,snapshot:&PackageSnapshot,q:&Value,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<Value>{
         lease.check(snapshot.namespace(),snapshot.revision(),"query",self.observed_authority_time()?)?;
         if snapshot.reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){return Err("E_TYPE: Character graph query requires actual K01 knowledge".into());}

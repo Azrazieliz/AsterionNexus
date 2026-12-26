@@ -73,4 +73,5 @@ def arguments(profile):
     p.add_argument("--heads",type=int)
     p.add_argument("--codec-widths",type=lambda s:tuple(map(int,s.split(","))))
     p.add_argument("--output",type=str)
+    if profile=="E03":p.add_argument("--reference-surface-v1",action="store_true")
     return p.parse_args()

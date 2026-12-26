@@ -10,6 +10,8 @@ mod evidence;
 mod graphs;
 #[path = "bootstrap_geometry_specialist.rs"]
 mod specialist;
+#[path = "bootstrap_geometry_visual_references.rs"]
+mod visual_references;
 
 pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
     if request["profile"] != "E03"
@@ -392,13 +394,21 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
         "schema":"asterion.acquired-geometry-production-operation/1","operation":name,"kernel":kernel,"program":program,
         "contract":contract,"dependencies":dependencies,"mode":mode});
     let glb=format!("{prefix}glb");let inspect=format!("{prefix}inspect-glb");let labels=format!("{prefix}construction-labels");
-    let deps=["context","construction-labels","native-construction","surface","glb","inspect-glb","texture-material","texture-flow","texture-decode"]
-        .iter().map(|name|format!("geometry-acquired:geometry-production/{name}")).collect();
+    let mut deps=["context","construction-labels","native-construction","surface","glb","inspect-glb","texture-material","texture-flow","texture-decode"]
+        .iter().map(|name|format!("geometry-acquired:geometry-production/{name}")).collect::<Vec<_>>();
     if production["program"]["schema"]!="asterion.program/1"{return Err("E_INTEGRITY: actual enrolled geometry production controller".into());}
     let mut controller=production["program"].clone();
     let mut controller_contract=contract("e03",&name,&["instruction","nativeConstruction","referenceCameras","nativeInputs","surfaceTexture","deterministic","seed","revision"],
         &["objects","artifacts","outputs","construction","state"]);
-    specialist::route(&mut controller,&graphs::recover(arch,b)?,&mut controller_contract,b)?;
+    let heads=graphs::recover(arch,b)?;
+    if source["nativeReferenceSurfaceTraining"]=="actual-image-conditioned-native-surface/1"{
+        if arch["programs"]["native-surface"]["inputs"].get("reference_images").is_none(){
+            return Err("E_MODEL: native surface appearance curriculum absent".into());
+        }
+        visual_references::wire(&mut controller,heads.get("reference-fields").ok_or("E_MODEL: acquired E03 appearance context")?,&arch["programs"]["native-surface"],profile,&mut controller_contract)?;
+        deps.push("geometry-acquired:geometry-production/reference-fields".into());
+    }
+    specialist::route(&mut controller,&heads,&mut controller_contract,b)?;
     Ok(json!({
         "construction-labels":op(&labels,"sequence.encode",json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
             "encode_only":true,"token_capacity":profile["construction"]["label_tokens"],"context_encode":{"input":"captured","textOnly":false},"tokenizer":lex}),

@@ -7,6 +7,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_prosody_hierarchy.rs"]pub(super) mod prosody;
 #[path="voice_causal_moments.rs"]pub(super) mod causal_moments;
 #[path="native_voice_continuity.rs"]mod continuity;
+#[path="voice_articulation_readback.rs"]mod articulation;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -151,7 +152,9 @@ fn comparable_retake(a:&Value,z:&Value)->bool{
                     (Some(a),Some(z))=>z<=a+1e-6,(None,None)=>true,_=>false}
             })
     }else{true};
-    note_ok&&extra_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|z+1e-6<a)&&
+    let (phones_ok,phones_improved)=articulation::comparison(a.get("articulationFit"),z.get("articulationFit"));
+    note_ok&&extra_ok&&phones_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|
+        z+1e-6<a||(phones_improved&&z<=a+1e-6))&&
         // No measured acoustic axis can get worse to lower an aggregate.
         x["errors"].as_array().zip(y["errors"].as_array()).is_some_and(|(a,z)|a.len()==z.len()&&a.iter().zip(z).all(|(x,y)|{
             match(x.as_f64(),y.as_f64()){(Some(x),Some(y))=>y<=x+1e-6,(None,None)=>true,_=>false}
@@ -217,13 +220,75 @@ impl NativeSession{
         if let Some(route)=&picked{validate_voice_route(config,route,self.source.revision())?;}
         Ok(picked)
     }
+    /// Reobserve only the just-delivered PCM via the signed, acquired CTC
+    /// acoustic observer. The exact expected phone sequence is not an input
+    /// to the observer; it enters the independent numerical comparison later.
+    fn articulation_fit(&self,config:&Value,pcm:&[i32],channels:usize,rate:usize,frames:usize,segments:&[Value],wav:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Option<Value>>{
+        let card=&config["articulationReadback"];
+        if card["policy"]!=articulation::POLICY{return Ok(None)}
+        let shape=&card["mediaShape"];
+        let extent=shape[2].as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|*n>=frames).ok_or("E_MODEL: acquired Voice observation extent")?;
+        if *shape!=json!([1,channels,extent])||pcm.len()!=frames.checked_mul(channels).ok_or("E_LIMIT: observed Voice PCM")?{return Ok(None)}
+        let stride=card["frameStride"].as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0).ok_or("E_CLOCK: acquired Voice articulation stride")?;
+        let op=operative::field(card,"operation")?;
+        let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_MODEL: signed Voice acoustic alignment export")?.object.to_string();
+        if card["mechanism"]!=id{return Err("E_INTEGRITY: signed Voice observer changed".into())}
+        let mechanism=self.source.record("mechanisms",&id,b)?.ok_or("E_MODEL: acquired Voice acoustic observer")?;
+        if mechanism["payload"]["acquisitionState"]!="trained_candidate"{return Ok(None)}
+        let program=operative::field(&mechanism["payload"],"program")?;
+        let graph=self.source.record("objects",program,b)?.ok_or("E_MODEL: Voice acoustic observer graph")?;
+        if graph["payload"]["inputs"]["media"]["shape"]!=*shape{return Err("E_MODEL: exact Voice observer input shape".into())}
+        let logits=graph["payload"]["outputs"]["logits"].as_str().ok_or("E_MODEL: actual Voice observer output")?;
+        let output=graph["payload"]["nodes"].as_array().and_then(|nodes|nodes.iter().find(|row|row["id"]==logits)).ok_or("E_MODEL: actual Voice logit shape")?;
+        if output["shape"][0]!=1||output["shape"][1]!=extent.div_ceil(stride){return Err("E_CLOCK: actual Voice CTC topology does not match signed stride".into())}
+        let classes=output["shape"][2].as_u64().filter(|n|*n>1).ok_or("E_MODEL: actual Voice articulation classes")?;
+        drop(graph);drop(mechanism);
+        let phones=segments.iter().map(|s|s["phone"].as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0&&(*n as u64)<classes).ok_or("E_EVIDENCE: exact Voice phone target"))
+            .collect::<std::result::Result<Vec<_>,_>>()?;
+        let valid=frames.div_ceil(stride);
+        if valid<phones.len()+phones.windows(2).filter(|p|p[0]==p[1]).count(){return Ok(None)}
+        let samples=extent.checked_mul(channels).ok_or("E_LIMIT: actual Voice observation samples")?;
+        let workspace=(samples as u64).checked_mul(64).and_then(|v|v.checked_add(classes.checked_mul(extent.div_ceil(stride)as u64)?.checked_mul(64)?)).ok_or("E_LIMIT: Voice alignment readback workspace")?;
+        // An optional observer must never consume the ordinary output or
+        // retained causal receipt's remaining resource grant.
+        let required_work=workspace.div_ceil(16).saturating_add((frames as u64).saturating_mul(100+channels as u64*8));
+        if workspace>b.limits.memory_bytes/3||required_work>=b.limits.work.saturating_sub(b.work){return Ok(None)}
+        let Ok(_hold)=self.reserve_external(workspace)else{return Ok(None)};
+        let mut media=vec![0f32;samples];
+        b.charge((frames as u64).saturating_mul(channels as u64*4),0)?;
+        for ch in 0..channels{for i in 0..frames{media[ch*extent+i]=pcm[i*channels+ch]as f32/8388608.;}}
+        let limits=b.limits.clone();
+        b.limits.work=limits.work-required_work;
+        // Reserve actual phrase and receipt output, including the logits
+        // JSON that is consumed internally and never published as audio.
+        let reserve=(pcm.len()as u64).saturating_mul(14).saturating_add(16384);
+        if limits.output_bytes.saturating_sub(b.output_bytes)<=reserve{b.limits=limits;return Ok(None)}
+        b.limits.output_bytes=limits.output_bytes-reserve;
+        let reply=self.invoke_metered(&json!({"operation":op,"inputs":{"media":{"shape":shape,"values":media}}}),b,cancel.clone());
+        b.limits=limits;
+        let response=match reply{Ok(v)=>v,Err(error) if ["E_RESOURCE_EXHAUSTED","E_BUDGET","E_CAPACITY","E_INCONCLUSIVE"].iter().any(|e|error.to_string().contains(e))=>return Ok(None),Err(error)=>return Err(error)};
+        if response["revision"]!=self.source.revision()||response["namespace"]!=self.source.namespace(){return Err("E_STALE: Voice articulation observer".into())}
+        self.check_output_retention(&response["dependencies"],"export",&cancel)?;
+        let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work).saturating_sub(required_work);
+        let result=articulation::evaluate(&response["result"]["outputs"]["logits"],valid,&phones,&|w|{
+            b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: articulation readback work")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Voice articulation readback".into());}used.set(next);Ok(())
+        });
+        b.charge(used.get(),0)?;
+        let mut observation=match result{Ok(Some(v))=>v,Ok(None)=>return Ok(None),Err(e) if e.to_string().contains("E_RESOURCE_EXHAUSTED")=>return Ok(None),Err(e)=>return Err(e)};
+        observation["policy"]=json!(articulation::POLICY);observation["observer"]=json!(id);
+        observation["targetDigest"]=json!(operative::digest("voice-articulation-target",&json!([rate,stride,phones,segments]))?);
+        observation["wavSha256"]=wav.clone();observation["frameStride"]=json!(stride);
+        Ok(Some(observation))
+    }
     pub(super) fn voice_phrase(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let mut baseline=self.voice_phrase_attempt(q,b,cancel.clone())?;
         if q["mode"]!="produce"{return Ok(baseline);}
         // Deliberate fixed-seed review and actual selected identity routes
         // retain their exact prior meaning. A free vocal phrase may attempt
         // one independently compared retake, not an exhaustive search.
-        let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04)
+        let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04||
+            baseline["articulationFit"]["phoneEditDistance"].as_u64().is_some_and(|n|n>0))
             &&q["reviewTransition"]!=true&&q.get("requiredVocalSource").is_none();
         if retry{
             let held=crate::native_program::value_bytes(&baseline,b.limits.memory_bytes,0)?;
@@ -252,9 +317,15 @@ impl NativeSession{
                 match alternative{
                     Ok(candidate)=>{
                         let selected=comparable_retake(&baseline,&candidate);
-                        let proof=json!({"policy":PERFORMANCE_POLICY,"baseline":baseline["wavSha256"],"candidate":candidate["wavSha256"],
+                        let mut proof=json!({"policy":PERFORMANCE_POLICY,"baseline":baseline["wavSha256"],"candidate":candidate["wavSha256"],
                             "baselineError":baseline["performanceFit"]["error"],"candidateError":candidate["performanceFit"]["error"],
                             "selected":selected,"claimsIndependentAcceptance":false});
+                        if baseline.get("articulationFit").is_some(){
+                            let (comparable,improved)=articulation::comparison(baseline.get("articulationFit"),candidate.get("articulationFit"));
+                            proof["articulation"]=json!({"policy":articulation::POLICY,"baseline":baseline["articulationFit"],
+                                "candidate":candidate["articulationFit"],"nonregressive":comparable,"improved":improved,
+                                "claimsIndependentIntelligibility":false});
+                        }
                         if selected{baseline=candidate;}
                         baseline["performanceRetake"]=proof;
                     },
@@ -464,6 +535,13 @@ impl NativeSession{
         }).collect::<Vec<_>>();
         let pitches=observe_notes(&pcm,rate,channels,segments,notes,b)?;
         let fit=if measured{performance_fit(&payload["performance"],&pcm,channels,segments,saturated,config["prosodyProjection"]=="asterion.voice-prosody-hierarchy/1",b)?}else{None};
+        let articulation_fit=if measured&&condition.is_none(){
+            match self.articulation_fit(config,&pcm,channels,rate,end,segments,&artifact["sha256"],b,cancel.clone()){
+                Ok(v)=>v,
+                Err(error) if ["E_RESOURCE_EXHAUSTED","E_BUDGET","E_CAPACITY","E_INCONCLUSIVE"].iter().any(|e|error.to_string().contains(e))=>None,
+                Err(error)=>return Err(error),
+            }
+        }else{None};
         let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,
             "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
@@ -472,6 +550,7 @@ impl NativeSession{
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if review{output["saturated"]=json!(saturated);}
         if let Some(fit)=fit{output["performanceFit"]=fit;}
+        if let Some(observation)=articulation_fit{output["articulationFit"]=observation;}
         if let Some(state)=causal{
             output["continuityPolicy"]=json!(continuity::POLICY);
             if let Some(receipt)=state.condition_receipt()?{output["continuityConditioning"]=receipt;}

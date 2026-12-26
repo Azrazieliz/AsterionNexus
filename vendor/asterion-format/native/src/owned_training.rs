@@ -53,6 +53,13 @@ pub trait CheckpointStorage{
     fn observed_result(&self,result:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>;
     fn generate_f32(&self,shape:&[usize],work_per_element:u64,generate:&mut dyn FnMut(usize)->Result<f32>,b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn validate_record(&self,record:&Value,variance:bool,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    /// An exact signed prior optimizer slot which is not read or updated
+    /// in this focused course may be retained by immutable reference. Other
+    /// storage implementations verify it fully as before. Return true only
+    /// when numerical validation is deferred until the slot is actually used.
+    fn retain_inactive_optimizer_record(&self,record:&Value,variance:bool,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        self.validate_record(record,variance,b,c)?;Ok(false)
+    }
     fn zero_f64(&self,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn accumulate_squares(&self,record:&Value,sum:&mut f64,b:&mut Budget,c:&AtomicBool)->Result<()>;
     fn update_adamw(&self,row:&Value,gradient:&Value,coefficients:[f64;9],b:&mut Budget,c:&AtomicBool)->Result<[Value;3]>;
@@ -770,7 +777,8 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             }
             b.reserve(8192)?;
         }
-        let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,transfer,&needed,&trainable,declarations,parameter_checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
+        let defer_inactive_optimizer=recipe.get("specialistTrainingRoutes").is_some()&&!focused.is_empty()&&!parameter_checkpoint.is_null();
+        let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,transfer,&needed,&trainable,updates,defer_inactive_optimizer,declarations,parameter_checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
         if disk.is_none(){for name in &needed{
             let descriptor=declarations.get(name).ok_or("E_INCOMPLETE: actual selected parameter descriptor")?;
             b.charge(1,c)?;let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
@@ -1055,6 +1063,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let complete=end==steps;
         if complete&&trainable.iter().any(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)==0}else{parameters[name].step==0}){return Err("E_INCOMPLETE: declared acquisition never updated every selected parameter".into());}
         if complete{changed=trainable.iter().filter(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)>0}else{parameters[*name].step>0}).cloned().collect();}
+        let deferred_optimizer_records=disk.as_ref().map(|p|p.deferred_optimizer_records()).unwrap_or(0);
         let mut saved=if let Some(disk)=disk.take(){disk.into_rows()}else{serde_json::Map::new()};
         for (name,row) in &mut saved{lineage.finish(name,&mut row["acquisition"],b,c)?;}
         for(name,mut parameter)in parameters{
@@ -1080,6 +1089,12 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 "competenceVerified":false},
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
             "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
+        if deferred_optimizer_records>0{
+            output["inactiveOptimizerVerification"]=json!({"retainedExactSignedDescriptors":true,
+                "numericalRecordsDeferredUntilActualUse":deferred_optimizer_records,
+                "activeOptimizerRecordsVerified":true,"inactiveOptimizerBytesUpdated":false,
+                "allRetainedNumericalBytesReverifiedThisSlice":false});
+        }
         if observe_teaching{output["stageTeachingObservations"]=teaching.receipt();}
         if !capacity.is_null(){
             capacity["measuredNumericalPeakBytes"]=json!(b.peak_bytes);
