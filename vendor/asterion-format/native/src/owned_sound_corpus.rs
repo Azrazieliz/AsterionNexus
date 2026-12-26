@@ -10,6 +10,7 @@ use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_macro_reprise.rs"]pub(crate) mod macro_reprise;
 #[path="sound_production_curriculum.rs"]mod production_curriculum;
 #[path="sound_arrangement_language.rs"]pub(crate) mod arrangement_language;
+#[path="sound_rhythmic_clock.rs"]pub(crate) mod rhythmic_clock;
 pub(crate) use hierarchy::{contour_distance as acoustic_contour_distance,CausalHistory,Cell as SoundHistoryCell};
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E05"&&a["source"]["purpose"]=="owned-sound-corpus-acquisition"}
@@ -421,8 +422,11 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let score_cap=a["source"]["soundProfile"]["token_capacity"].as_u64().ok_or("E_MODEL: Sound score extent")? as usize;
         let causal_production=a["source"]["soundCausalProductionCurriculum"]==production_curriculum::POLICY;
         let arrangement=a["source"]["soundArrangementLanguage"]==arrangement_language::POLICY;
-        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"));
+        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"|"nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"));
         if arrangement!=edition||a["source"].get("soundArrangementLanguage").is_some()&&!arrangement||arrangement&&(!causal_production||!macro_enabled||!future_enabled){return Err("E_MODEL: exact observed Sound arrangement-language edition".into());}
+        let rhythm=a["source"]["soundRhythmicClock"]==rhythmic_clock::POLICY;
+        let rhythm_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"));
+        if rhythm!=rhythm_edition||a["source"].get("soundRhythmicClock").is_some()&&!rhythm||rhythm&&!arrangement{return Err("E_MODEL: observed Sound accent clock edition".into())}
         let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
         if causal_production{
             // Every ordinary waveform lesson uses the same class of inputs
@@ -449,6 +453,33 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             observation["causalProductionCurriculum"]=json!({"policy":production_curriculum::POLICY,"genreFromVerifiedMetadata":style&&brief!="Sound",
                 "explicitAcousticGoal":lexical_control||matches!(role,"audio-flow"|"native-conditioning")&&production_curriculum::acoustic_goal_lesson(*ordinal,round),
                 "targetDescriptorInContinuationScore":role=="audio-continuation"&&lexical_control,"independentMusicalQualityAccepted":false});
+        }
+        // A requested rhythmic clock is a distinct controllable lesson,
+        // never an inferred tempo in ordinary under-specified production.
+        if rhythm&&matches!(role,"audio-flow"|"audio-continuation")&&ordinal.wrapping_add(round)%3!=0{
+            let (_,extent)=dimensions(&raw)?;
+            let channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: source rhythmic channels")? as usize;
+            let count=source["window"]["validExtent"][1].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_CLOCK: source rhythmic extent")?;
+            let original_rate=source["clock"]["sampleRate"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v>0).ok_or("E_CLOCK: source rhythmic rate")?;
+            let local=projection["sourceStart"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_CLOCK: rhythmic projection start")?;
+            let position=local.checked_add(if role=="audio-continuation"{usize::try_from(prefix as u128*original_rate as u128/rate as u128)?}else{0}).ok_or("E_CLOCK: rhythmic target origin")?;
+            if position<count{
+                let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+                let pulse=rhythmic_clock::observed(&raw.values,&raw_valid.values,channels,extent,count,original_rate,position,&|work|{
+                    b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: actual Sound pulse work")?;
+                    if next>remaining{return Err("E_RESOURCE_EXHAUSTED: actual Sound pulse evidence".into());}used.set(next);Ok(())
+                })?;b.charge(used.get(),0)?;
+                if let Some(pulse)=pulse{
+                    let token=pulse.clock.token();
+                    if structure.len()+token.len()+3+score_cap/3+6<=score_cap{
+                        structure.push('\n');structure.push_str(&token);
+                        observation["explicitRhythmicClock"]=json!({"policy":rhythmic_clock::POLICY,"sourceStart":source["window"]["start"][1],
+                            "sourceRate":original_rate,"observedPulseOrigin":pulse.origin,"observedPulseSpan":pulse.span,"intervals":pulse.intervals,
+                            "targetOrigin":position,"tempoBin":pulse.clock.tempo,"phaseBin":pulse.clock.phase,"explicitSupervisedControl":true,
+                            "claimsMusicalMeter":false,"ordinaryCausalHistoryUsesFuture":false});
+                    }
+                }
+            }
         }
         let mut forecast_label=None;
         let form=if role=="long-form-sound"{

@@ -1,0 +1,104 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import java.util.ArrayDeque
+
+/** Retrieve earlier narrative passages using the actual acquired parser's
+ * retained typed propositions. Exact typed entity labels are retrieval
+ * edges, never an assertion of co-reference or canonical story truth. */
+internal object NexusWritingSemanticRecall {
+    private val p=NexusCorpusProtocol
+    private val hash=Regex("[0-9a-f]{64}")
+    data class Source(val section:Int,val literalSha:String,val observation:JSONObject?)
+    private data class Claim(val key:String,val entities:Set<String>,val labels:Set<String>)
+    private data class Observation(val parser:String,val claims:List<Claim>)
+    // Real memory grant; exceeding it abandons optional semantic retrieval,
+    // retaining normal lexical selection. No section or claim count ceiling.
+    private class Grant(private val maximum:Long){
+        private var used=0L
+        fun retain(bytes:Long):Boolean{if(bytes<0||bytes>maximum-used)return false;used+=bytes;return true}
+    }
+    private fun read(source:Source,grant:Grant):Observation?{
+        val row=source.observation?:return null
+        if(row.optString("schema")!="asterion.writing-narrative-observation/1"||row.optString("literalSha256")!=source.literalSha||
+            !hash.matches(source.literalSha)||row.opt("canonicalWrite")!=false||row.opt("independentAcceptance")!=false)return null
+        val parser=row.optString("parserProgramDigest");if(!hash.matches(parser))return null
+        val claims=row.optJSONArray("claims")?:return null
+        val result=ArrayList<Claim>()
+        for(i in 0 until claims.length()){
+            val claim=claims.optJSONObject(i)?:return null
+            val atom=claim.optJSONObject("atom")?:return null
+            val predicate=atom.optString("predicate");val scope=atom.optString("scope");val arguments=atom.optJSONArray("arguments")?:return null
+            val commitment=claim.optString("commitment");val speaker=claim.opt("speaker")
+            val span=claim.optJSONArray("span")?:return null
+            if(atom.length()!=4||predicate.isEmpty()||scope.isEmpty()||atom.opt("negative") !is Boolean||
+                commitment !in setOf("asserted","quoted","hypothetical")||
+                (commitment=="quoted"&&((speaker as? String).isNullOrEmpty()))||
+                (commitment!="quoted"&&speaker!=JSONObject.NULL)||span.length()!=2||span.optLong(0,-1)<0||span.optLong(1,-1)<=span.optLong(0,-1)||
+                !hash.matches(claim.optString("spanSha256")))return null
+            val entities=linkedSetOf<String>();val labels=linkedSetOf<String>()
+            labels+=NexusWritingMemory.profile(predicate).frequencies.keys
+            for(j in 0 until arguments.length()){
+                val term=arguments.optJSONObject(j)?:return null;val type=term.optString("type")
+                if(term.length()!=2||type.isEmpty())return null
+                val entity=term.opt("entity") as? String;val reference=term.opt("claim") as? String
+                if(entity!=null){if(entity.isEmpty())return null;entities+=p.digest(JSONObject().put("type",type).put("entity",entity));labels+=NexusWritingMemory.profile(entity).frequencies.keys}
+                else if(reference!=null){if(!hash.matches(reference))return null;entities+=p.digest(JSONObject().put("type",type).put("claim",reference))}
+                else if(term.has("literal")){val value=term.opt("literal");if(value is JSONObject||value is org.json.JSONArray)return null;if(value is String)labels+=NexusWritingMemory.profile(value).frequencies.keys}
+                else return null
+            }
+            // Preserve actual polarity, scope and speaker distinctions.
+            // An attributed statement is not the same evidence as asserted
+            // prose, and a later opposite state must remain recallable.
+            val digest=p.digest(JSONObject().put("atom",atom).put("commitment",commitment).put("speaker",speaker))
+            val size=256L+entities.sumOf{it.length.toLong()*2+96}+labels.sumOf{it.length.toLong()*2+96}
+            if(!grant.retain(size))throw NoMemory()
+            result+=Claim(digest,entities,labels)
+        }
+        return Observation(parser,result)
+    }
+    private class NoMemory:RuntimeException()
+    /** Returns each reachable section's novel typed proposition evidence.
+     * Exact prior parser ID and source digest are checked before using it.
+     * The selected raw passages are independently rechecked natively later. */
+    fun evidence(query:NexusWritingMemory.Profile,preceding:Source,opening:Source?,earlier:List<Source>,available:Long):Map<Int,Map<String,Double>>{
+        if(earlier.isEmpty()||available<=0)return emptyMap()
+        return try{
+            val grant=Grant(available)
+            val prior=read(preceding,grant)?:opening?.let{read(it,grant)}?:return emptyMap()
+            val known=prior.claims.mapTo(hashSetOf()){it.key}
+            val anchors=prior.claims.flatMapTo(hashSetOf()){it.entities}
+            val wanted=query.frequencies.keys
+            val observations=linkedMapOf<Int,Observation>();val byEntity=mutableMapOf<String,MutableSet<Int>>()
+            for(source in earlier){
+                val observation=read(source,grant)?:continue
+                if(observation.parser!=prior.parser||observation.claims.isEmpty())continue
+                if(observations.put(source.section,observation)!=null)return emptyMap()
+                for(claim in observation.claims)for(entity in claim.entities){
+                    if(!grant.retain(64))throw NoMemory();byEntity.getOrPut(entity){linkedSetOf()}.add(source.section)
+                }
+            }
+            val distance=mutableMapOf<Int,Int>();val queue=ArrayDeque<Int>()
+            for((section,observation)in observations){
+                if(observation.claims.any{claim->claim.entities.any{it in anchors}||claim.labels.any{it in wanted}}){distance[section]=0;queue.add(section)}
+            }
+            val visited=hashSetOf<String>()
+            while(queue.isNotEmpty()){
+                val section=queue.removeFirst();val next=Math.addExact(distance.getValue(section),1)
+                for(claim in observations.getValue(section).claims)for(entity in claim.entities){
+                    if(!visited.add(entity))continue
+                    for(peer in byEntity[entity].orEmpty())if(!distance.containsKey(peer)){distance[peer]=next;queue.add(peer)}
+                }
+            }
+            val result=linkedMapOf<Int,Map<String,Double>>()
+            for((section,d)in distance){
+                val weight=1.0/(d.toDouble()+1.0);val claims=linkedMapOf<String,Double>()
+                for(claim in observations.getValue(section).claims)if(claim.key !in known){
+                    if(!grant.retain(128))throw NoMemory();claims[claim.key]=weight
+                }
+                if(claims.isNotEmpty())result[section]=claims
+            }
+            result
+        }catch(_:NoMemory){emptyMap()}
+    }
+}

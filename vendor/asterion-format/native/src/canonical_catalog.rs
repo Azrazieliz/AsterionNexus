@@ -18,6 +18,7 @@ const MAX_SOURCE_PAGE:u64=8<<20;
 const MAX_NAMESPACE:usize=4096;
 const MAX_LINKS:usize=4096;
 #[path="canonical_external.rs"]mod external;
+#[path="canonical_recognition_hierarchy.rs"]mod recognition_hierarchy;
 pub(crate) use external::refresh_snapshot_closures;
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -600,7 +601,7 @@ fn legacy_candidate_reference(store:&Store<'_,'_,'_>,baseline:&BTreeMap<String,D
     }
 }
 
-fn install_taxonomy_projection(taxonomy:&mut Value,catalog:&Catalog,record:&Value)->Result<()>{
+fn install_taxonomy_projection(taxonomy:&mut Value,catalog:&Catalog,record:&Value,budget:&RefCell<&mut Budget<'_>>)->Result<()>{
     let reference=ref_of(record)?;let definition=&catalog.namespace(&reference.canonical_namespace,false)?.definition;
     if definition.kind=="tag"{
         if named(&taxonomy["families"],&definition.code).is_none(){
@@ -621,6 +622,7 @@ fn install_taxonomy_projection(taxonomy:&mut Value,catalog:&Catalog,record:&Valu
         term["canonicalID"]=json!(id);term["id"]=json!(id);term["family"]=json!(definition.code);term["name"]=record["payload"]["canonicalName"].clone();
         term["nativeObject"]=record["id"].clone();term["canonicalNamespace"]=json!(definition.code);
         taxonomy["terms"].as_object_mut().ok_or("E_TYPE: native canonical term map")?.insert(id.clone(),term);
+        recognition_hierarchy::update_index(taxonomy,id,&definition.code,|work|budget.borrow_mut().charge(work,0))?;
     }
     Ok(())
 }
@@ -976,7 +978,7 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
         }
     }
     for row in records.values(){
-        install_taxonomy_projection(&mut next_root["payload"]["data"]["taxonomy"],&catalog,row)?;
+        install_taxonomy_projection(&mut next_root["payload"]["data"]["taxonomy"],&catalog,row,&store.budget)?;
         let label=match row["type"].as_str(){Some("taxonomy:candidate")=>Some(format!("taxonomy/candidate/{}",operative::field(&row["payload"],"canonicalId")?)),
             Some("taxonomy:term")=>Some(format!("taxonomy/term/{}",operative::field(&row["payload"],"canonicalId")?)),_=>None};
         if let Some(label)=label{
@@ -1297,7 +1299,8 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     if manifest.profile!=Some(Profile::Knowledge(7))||reader.authority()!=AuthorityState::Authorized||q["revision"]!=revision{return Err("E_AUTHORITY: exact authorized K07 canonical revision".into());}
     let root=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile export")?.object;
     let memory=budget.limits.memory_bytes;let maximum=usize::try_from(budget.limits.work.saturating_sub(budget.work))?;let cancel=budget.cancellation();let held=Cell::new(0u64);
-    let store=reader.checked(|reference|{budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
+    let debit=RefCell::new(budget);
+    let store=reader.checked(|reference|{debit.borrow_mut().charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
@@ -1326,6 +1329,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
             "reconciliation":active["lastRecovery"]["reconciliationReceipt"],
             "bytes":reader.commit().committed_end,"ownerWrite":false});
         drop(store);drop(profile);drop(chunk);
+        let budget=debit.into_inner();
         result["sha256"]=json!(reader.locked_commit_digest(budget)?.to_string());
         budget.output(&result)?;return Ok(result);
     }
@@ -1389,7 +1393,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                 if !active(&row){return Err("E_RELATION: allocation parent retired".into());}}
             let high=catalog.high(&store,code,parent.unwrap_or(""))?;
             let result=json!({"canonicalNamespace":code,"highWater":high,"canonicalId":n.definition.next(parent,high.checked_add(1).ok_or("E_LIMIT: next canonical ID")?)?,
-                "revision":revision,"allocated":false,"complete":true});drop(store);budget.output(&result)?;return Ok(result);
+                "revision":revision,"allocated":false,"complete":true});drop(store);debit.into_inner().output(&result)?;return Ok(result);
         }
         let mut push=|hash:Digest,row:Value|->Result<()>{
             validate_record(&n.definition,&row,namespace)?;let id=SemanticId::from_str(operative::field(&row,"id")?)?;
@@ -1446,9 +1450,17 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                         return Err("E_TYPE: duplicate observation term".into());
                     }
                 }
-                let mut counts=BTreeMap::<String,BTreeSet<String>>::new();
-                for(family,terms)in &families{
-                    for term in terms{
+                let expanded=recognition_hierarchy::expand(taxonomy,&families,memory.saturating_sub(held.get())/8,
+                    |work|debit.borrow_mut().charge(work,0))?;
+                let related=expanded.values().flat_map(|terms|terms.values()).any(|exact|!*exact);
+                let expansion_bytes=expanded.iter().try_fold(0u64,|sum,(family,terms)|{
+                    terms.keys().try_fold(sum.checked_add(family.len()as u64+256).ok_or("E_LIMIT: shortlist compatibility retention")?,|n,id|
+                        n.checked_add(id.len()as u64+128).ok_or("E_LIMIT: shortlist compatibility retention"))
+                })?;
+                held.set(held.get().checked_add(expansion_bytes).filter(|v|*v<memory/3).ok_or("E_RESOURCE_EXHAUSTED: exact shortlist compatibility expansion")?);
+                let mut counts=BTreeMap::<String,(BTreeSet<String>,BTreeSet<String>)>::new();
+                for(family,terms)in &expanded{
+                    for (term,exact) in terms{
                         let mut start=key(family,term);start.push(0);
                         let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL: recognition posting range")?=1;
                         let mut cursor=None;
@@ -1471,7 +1483,9 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                                 if !counts.contains_key(&id){
                                     held.set(held.get().checked_add((id.len()+256) as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: shortlist identities")?);
                                 }
-                                if counts.entry(id).or_default().insert(family.clone()){
+                                let entry=counts.entry(id).or_default();
+                                let added=if *exact{entry.0.insert(family.clone())}else{entry.1.insert(family.clone())};
+                                if added{
                                     held.set(held.get().checked_add((family.len()+128) as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: shortlist observation families")?);
                                 }
                             }
@@ -1496,17 +1510,18 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                         }
                     }
                 }
-                let mut ranked=counts.into_iter().map(|(id,matched)|(reviewed_ids.contains(&id),matched.len(),id)).collect::<Vec<_>>();
-                ranked.sort_by(|a,b|b.0.cmp(&a.0).then_with(||b.1.cmp(&a.1)).then_with(||a.2.cmp(&b.2)));
-                let plan=operative::digest("k07-recognition-shortlist/v2",&json!({"revision":revision,"families":families,
-                    "reviewedCandidates":reviewed_ids,"lease":lease.fingerprint()?}))?;
+                let ranked=recognition_hierarchy::rank(counts,&reviewed_ids);
+                let plan=if related{operative::digest("k07-recognition-shortlist/v3",&json!({"revision":revision,"families":families,
+                    "compatible":expanded,"reviewedCandidates":reviewed_ids,"lease":lease.fingerprint()?}))?}
+                    else{operative::digest("k07-recognition-shortlist/v2",&json!({"revision":revision,"families":families,
+                    "reviewedCandidates":reviewed_ids,"lease":lease.fingerprint()?}))?};
                 let offset=q.get("cursor").filter(|c|!c.is_null()).map(|c|->Result<usize>{
                     if c["revision"]!=revision||c["query"]!=plan{return Err("E_STALE: shortlist continuation".into());}
                     let after=operative::field(c,"after")?;
-                    ranked.iter().position(|(_,_,id)|id==after).map(|p|p+1).ok_or_else(||"E_SCOPE: shortlist continuation left ranked candidates".into())
+                    ranked.iter().position(|(_,_,_,id)|id==after).map(|p|p+1).ok_or_else(||"E_SCOPE: shortlist continuation left ranked candidates".into())
                 }).transpose()?.unwrap_or(0);
                 let mut last=None;
-                for(_,_,id)in ranked.iter().skip(offset).take(limit){
+                for(_,_,_,id)in ranked.iter().skip(offset).take(limit){
                     let(hash,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id.clone()})?.ok_or("E_INTEGRITY: shortlist winner lost canonical identity")?;
                     push(hash,row)?;last=Some(id.clone());
                 }
@@ -1580,10 +1595,10 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     if mode=="recognition-postings"||mode=="recognition-shortlist"{
         result["scope"]=json!("positive-character-support-only");
         if mode=="recognition-postings"{result["count"]=json!(result["entries"].as_array().map_or(0,Vec::len));}
-        else {result["ranking"]=json!("reviewed-identity-priority-then-distinct-matching-canonical-families-descending");result["posterior"]=json!(false);result["exclusionAuthority"]=json!(false);}
+        else {result["ranking"]=json!("reviewed-identity-priority-then-exact-families-then-evidenced-ancestor-descendant-compatible-families-descending");result["posterior"]=json!(false);result["exclusionAuthority"]=json!(false);}
         result["missingKnowledgeDoesNotEliminate"]=json!(true);result["requiresCharacterGraphComparison"]=json!(true);
     }
-    budget.output(&result)?;Ok(result)
+    debit.into_inner().output(&result)?;Ok(result)
 }
 
 #[cfg(test)]

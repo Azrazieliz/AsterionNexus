@@ -397,11 +397,15 @@ internal fun NexusComponentFocus(profile:String){
 internal fun NexusWritingCapacity(){
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    var choice by remember{mutableStateOf(0)}
+    var pair by remember{mutableStateOf(NexusWritingWindows.choices.first())}
+    var context by remember{mutableStateOf(pair.first.toString())}
+    var decoder by remember{mutableStateOf(pair.second.toString())}
     var expanded by remember{mutableStateOf(false)}
     var problem by remember{mutableStateOf("")}
-    LaunchedEffect(Unit){choice=withContext(Dispatchers.IO){NexusIntegratedExecutables.writingExtent(c)}}
-    val pair=NexusWritingWindows.choices[choice]
+    LaunchedEffect(Unit){
+        pair=withContext(Dispatchers.IO){NexusIntegratedExecutables.writingWindow(c)}
+        context=pair.first.toString();decoder=pair.second.toString()
+    }
     TextButton(onClick={expanded=!expanded}){Text("Minimum request window · ${pair.first} in / ${pair.second} out")}
     if(expanded){
         Text("For a new learning job only. Existing windows never shrink. Larger attention windows cost more memory and time. The seven teaching stages keep their original sample lengths.")
@@ -409,11 +413,24 @@ internal fun NexusWritingCapacity(){
             TextButton(onClick={scope.launch{
                 try{
                     withContext(Dispatchers.IO){NexusIntegratedExecutables.selectWritingExtent(c,i)}
-                    choice=i;expanded=false
+                    pair=limits;context=limits.first.toString();decoder=limits.second.toString();expanded=false
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){problem=e.message?:"Cannot change the window during learning"}
             }}){Text("${limits.first} context tokens · ${limits.second} decoder positions")}
         }
+        OutlinedTextField(value=context,onValueChange={context=it},label={Text("Custom context tokens")},singleLine=true)
+        OutlinedTextField(value=decoder,onValueChange={decoder=it},label={Text("Custom decoder positions")},singleLine=true)
+        TextButton(onClick={scope.launch{
+            try{
+                val next=(context.toIntOrNull()?:error("Enter the context token count")) to
+                    (decoder.toIntOrNull()?:error("Enter the decoder position count"))
+                require(NexusWritingWindows.valid(next)){"Use positive multiples of 128, at least 2944 context and 256 decoder positions."}
+                withContext(Dispatchers.IO){NexusIntegratedExecutables.selectWritingWindow(c,next.first,next.second)}
+                pair=next;problem="";expanded=false
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){problem=e.message?:"The requested window is unavailable"}
+        }}){Text("Use custom window")}
+        Text("Larger custom windows are admitted against actual native resource grants.")
         if(problem.isNotBlank())Text(problem)
     }
 }

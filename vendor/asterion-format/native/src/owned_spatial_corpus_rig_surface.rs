@@ -3,16 +3,16 @@
 //! joint axes/limits are invented. The active source's actual joint palette
 //! and all required joint ancestors are retained, not an authored template.
 use super::*;
-type Matrix=[[f64;4];4];
-fn identity()->Matrix{[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]}
-fn mul(a:Matrix,z:Matrix)->Matrix{std::array::from_fn(|r|std::array::from_fn(|c|(0..4).map(|i|a[r][i]*z[i][c]).sum()))}
+pub(crate) type Matrix=[[f64;4];4];
+pub(crate) fn identity()->Matrix{[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]}
+pub(crate) fn mul(a:Matrix,z:Matrix)->Matrix{std::array::from_fn(|r|std::array::from_fn(|c|(0..4).map(|i|a[r][i]*z[i][c]).sum()))}
 fn row(v:&Value)->Result<Matrix>{
     let src=rows(v)?;
     if src.len()!=16{return Err("E_EVIDENCE: original rig bind matrix extent not established".into());}
     let mut m=[[0.;4];4];for r in 0..4{for c in 0..4{m[r][c]=n(&src[c*4+r])?;}}
     if m[3]!=[0.,0.,0.,1.]{return Err("E_EVIDENCE: original rig bind matrix is not affine".into());}Ok(m)
 }
-fn inverse(m:Matrix)->Result<Matrix>{
+pub(crate) fn inverse(m:Matrix)->Result<Matrix>{
     let mut a=m;let mut out=identity();
     for col in 0..4{
         let pivot=(col..4).max_by(|i,j|a[*i][col].abs().total_cmp(&a[*j][col].abs())).unwrap();
@@ -57,7 +57,7 @@ fn trs(m:Matrix)->Result<([f64;3],[f64;4],[f64;3])>{
     let length=q.iter().fold(0f64,|a,v|a.hypot(*v));
     Ok(([m[0][3],m[1][3],m[2][3]],q.map(|v|v/length),scale))
 }
-fn reconstruct(t:[f64;3],q:[f64;4],s:[f64;3])->Matrix{
+pub(crate) fn reconstruct(t:[f64;3],q:[f64;4],s:[f64;3])->Matrix{
     let [x,y,z,w]=q;
     let r=[[1.-2.*(y*y+z*z),2.*(x*y-z*w),2.*(x*z+y*w)],
         [2.*(x*y+z*w),1.-2.*(x*x+z*z),2.*(y*z-x*w)],

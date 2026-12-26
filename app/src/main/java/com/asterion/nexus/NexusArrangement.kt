@@ -129,6 +129,7 @@ internal object NexusArrangement {
             layout.remove("specialistRoute")
             learnedRoute?.let{record.put("specialistRoute",it)}
             val causalHistoryAvailable=layout.optString("causalHistoryPolicy")=="asterion.causal-sound-history/1"&&route==null&&approvedTask==null
+            val rhythmicClock=durationUs==null&&route==null&&approvedTask==null&&layout.optString("rhythmicClockPolicy")=="asterion.sound-accent-clock-conditioning/1"
             val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
             val sidecarAvailable=macroAvailable||learnedRoute!=null
             val macroRecordMaximum=Math.addExact(4096,learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
@@ -448,6 +449,7 @@ internal object NexusArrangement {
                                 if(legacy)q.put("seed",p.digest("$key/$position"))
                                 else q.put("stream",JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
                                     .put("position",position).put("remaining",renderRemaining))
+                                if(rhythmicClock&&!legacy)q.put("rhythmicClock",JSONObject().put("policy","asterion.sound-accent-clock-conditioning/1").put("bpm",bpm))
                                 if(macroFeedback){
                                     q.put("macroRealizationPolicy",MACRO_REALIZATION)
                                     // Supply one actual prior span only for possible new
@@ -476,6 +478,13 @@ internal object NexusArrangement {
                                 pulse?.attach(q,checkNotNull(span),pcm)
                                 val r=invoke(q)
                                 signal.throwIfCanceled()
+                                if(rhythmicClock&&!legacy){
+                                    val clock=r.getJSONObject("rhythmicClock");val denominator=60L*rate
+                                    val phase=((position.toLong()*bpm)%denominator)*64/denominator
+                                    require(clock.getString("policy")=="asterion.sound-accent-clock-conditioning/1"&&clock.getInt("bpm")==bpm&&
+                                        clock.getLong("position")==position.toLong()&&clock.getLong("tempoBin")==bpm.toLong()&&
+                                        clock.getLong("phaseBin")==phase&&!clock.getBoolean("claimsDeliveredBeatAccuracy")&&!clock.getBoolean("independentMusicalQualityAccepted"))
+                                }
                                 countReprise(r.optJSONObject("acousticMacroPlan"),position)
                                 val proof=pulse?.evidence(q,r,checkNotNull(span))
                                 require(r.optBoolean("recalled",false)==recall)

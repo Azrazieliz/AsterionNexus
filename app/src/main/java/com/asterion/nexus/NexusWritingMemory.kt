@@ -80,13 +80,13 @@ internal object NexusWritingMemory {
      * A term that occurs in every eligible passage contributes less. A new
      * passage is selected only when it adds evidence the prior choice lacks.
      * Return chronological order for the actual native continuation. */
-    fun select(query:Profile,passages:List<Passage>,available:Long):List<Passage>{
-        if(passages.isEmpty()||query.length==0||available<=0)return emptyList()
+    fun select(query:Profile,passages:List<Passage>,available:Long,semantic:Map<Int,Map<String,Double>> = emptyMap()):List<Passage>{
+        if(passages.isEmpty()||(query.length==0&&semantic.isEmpty())||available<=0)return emptyList()
         val df=mutableMapOf<String,Int>()
         for(p in passages)for(key in p.profile.frequencies.keys)if(key in query.frequencies)df[key]=(df[key]?:0)+1
         val mean=passages.map{it.profile.length.toDouble()}.average().coerceAtLeast(1.0)
         val n=passages.size.toDouble()
-        val candidates=passages.mapNotNull{p->
+        val lexical=passages.map{p->
             val evidence=mutableMapOf<String,Double>()
             for((term,qf) in query.frequencies){
                 val tf=p.profile.frequencies[term]?.toDouble()?:continue
@@ -98,14 +98,29 @@ internal object NexusWritingMemory {
                 val norm=1.2*(0.25+0.75*p.profile.length/mean)
                 evidence[term]=idf*(tf*2.2/(tf+norm))*(1+ln(qf.toDouble()))
             }
-            if(evidence.isEmpty())null else p to evidence
+            p to evidence
+        }
+        // Both actual evidence routes compete for the same real byte grant.
+        // Normalize the lexical score per manuscript, retain typed semantic
+        // variant novelty separately, and avoid treating repeated words as
+        // new story events. Legacy lexical ordering remains byte-for-byte.
+        val lexicalScale=lexical.maxOfOrNull{(_,e)->e.values.sum()}?.coerceAtLeast(1e-12)?:1.0
+        val candidates=lexical.mapNotNull{(passage,e)->
+            if(semantic.isEmpty()){if(e.isEmpty())null else passage to e.toMap()}
+            else{
+                val merged=linkedMapOf<String,Double>()
+                for((key,weight)in e)merged["lex:$key"]=weight/lexicalScale
+                for((key,weight)in semantic[passage.section].orEmpty())if(weight.isFinite()&&weight>0)merged["typed:$key"]=weight
+                if(merged.isEmpty())null else passage to merged.toMap()
+            }
         }.toMutableList()
         var remaining=available
         val selected=mutableListOf<Passage>()
         val covered=mutableSetOf<String>()
         while(true){
             val best=candidates.filter{it.first.bytes in 1..remaining}.maxWithOrNull(compareBy<Pair<Passage,Map<String,Double>>>{pair->
-                pair.second.filterKeys{it !in covered}.values.sum()
+                val novelty=pair.second.filterKeys{it !in covered}.values.sum()
+                if(semantic.isEmpty())novelty else novelty/kotlin.math.sqrt(pair.first.bytes.toDouble())
             }.thenBy{it.first.section})?:break
             if(best.second.keys.all{it in covered})break
             selected+=best.first;covered+=best.second.keys;remaining-=best.first.bytes;candidates.remove(best)

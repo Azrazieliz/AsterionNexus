@@ -116,7 +116,7 @@ pub(crate) fn select(revision:&str,heads:&BTreeMap<String,(Value,u64)>,working:u
                 "performance"|"singing-performance"=>"vocal-performance",
                 "long-form"|"acoustic-form-likelihood"|"acoustic-form-hierarchy-likelihood"|
                 "acoustic-transition-forecast"|"acoustic-macro-forecast"=>"acoustic-form",
-                "score-context"|"causal-history-score-context"=>"sound-context",
+                "score-context"|"causal-history-score-context"|"rhythmic-clock-score-context"=>"sound-context",
                 other=>other
             };
             let entry=grouped_work.entry(group).or_insert(0);*entry=(*entry).max(estimate.work);

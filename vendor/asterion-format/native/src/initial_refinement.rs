@@ -29,7 +29,7 @@ fn writing_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,b:&mu
     };
     let from=windows(old)?;let to=windows(new)?;
     if from[0]<2944||from[1]<256||to[0]<from[0]||to[1]<from[1]||to==from||
-        to[0]>8192||to[1]>2048||to[0]%128!=0||to[1]%128!=0{
+        to[0]%128!=0||to[1]%128!=0{
         return Err("E_CAPACITY: incompatible Writing request extent".into())
     }
     for (i,key) in ["request-encoder","request-decoder"].into_iter().enumerate(){
@@ -71,8 +71,15 @@ fn writing_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,b:&mu
         if positions!=1||(i==1&&attention==0){return Err("E_INCOMPATIBLE: missing position or causal path".into())}
     }
     if old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: non-window Writing change".into())}
-    Ok(json!({"schema":"asterion.writing-window-growth/1","previous":from,"next":to,
-        "newLearnedParameters":0,"qualityEvaluated":false}))
+    // Historical records remain exact. Larger resource-admitted windows
+    // use a new version; all operator/shape/parameter correspondence has
+    // already been rebuilt, and the independently admitted graph owns the
+    // actual tensor/workspace extent rather than these historical presets.
+    let expanded=to[0]>8192||to[1]>2048;
+    let mut record=json!({"schema":if expanded{"asterion.writing-window-growth/2"}else{"asterion.writing-window-growth/1"},
+        "previous":from,"next":to,"newLearnedParameters":0,"qualityEvaluated":false});
+    if expanded{record["resourceDerived"]=json!(true);}
+    Ok(record)
 }
 
 // Derive the only permitted spatial successor from the admitted parent.

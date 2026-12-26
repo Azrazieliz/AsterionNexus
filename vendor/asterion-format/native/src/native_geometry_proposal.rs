@@ -4,6 +4,7 @@
 use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::atomic::AtomicBool};
+#[path="native_geometry_rig_proposal.rs"]mod rig_proposal;
 
 #[derive(Default)]
 struct Counts {
@@ -324,8 +325,9 @@ fn compact_orphans(part:&mut Value,requirements:&mut Value,b:&mut Budget,c:&Atom
 }
 
 /// Assess candidates without changing them. For the selected new proposal,
-/// perform parity-preserving winding and exact redundant-face repairs (no vertex,
-/// skin or UV edits, no fabricated closure, no inferred symmetry/new geometry).
+/// perform parity-preserving winding, exact redundant-face/unused vertex
+/// compaction, and mathematically determined generated rig-field closure. No
+/// new geometry, physical joint/skin support, or shape is invented.
 pub(super) fn diagnose(asset:&Value,repair:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let components=asset["components"].as_array().ok_or("E_TYPE: geometry proposal components")?;
     let original_bytes=crate::native_program::value_bytes(asset,b.max_bytes,0)?;
@@ -378,7 +380,14 @@ pub(super) fn diagnose(asset:&Value,repair:bool,b:&mut Budget,c:&AtomicBool)->Re
         reports.push(json!({"component":part["id"],"diagnosis":diagnosis.json(),"exactRedundantFaceOrdinals":duplicates,"unreferencedVertexOrdinalsRemoved":orphans}));
     }
     if components.is_empty(){hard+=1;}
-    Ok(json!({"schema":"asterion.e03-proposal-diagnosis/1","hardDefects":hard,
+    // Derived bind/skin fields are corrected only after exact orphan/face
+    // compaction, so every retained row still names its actual vertex.
+    let rig=if repair{rig_proposal::repair(&mut repaired,b,c)?}else{rig_proposal::diagnose(asset,b,c)?};
+    hard=hard.checked_add(rig["hardDefects"].as_u64().unwrap_or(0)).ok_or("E_LIMIT: actual proposal rig defects")?;
+    // Existing signed controller retains the component before/after review.
+    if !rig.is_null(){if let Some(first)=reports.first_mut(){first["rigClosure"]=rig.clone();}}
+    if repair{let actual_bytes=crate::native_program::value_bytes(&repaired,b.max_bytes,0)?;if actual_bytes>original_bytes{b.reserve(actual_bytes-original_bytes)?;}}
+    Ok(json!({"schema":"asterion.e03-proposal-diagnosis/1","hardDefects":hard,"rigClosure":rig,
         "unusedVertices":unused,"orientationRepairs":flips,"components":reports,
         "unreferencedVerticesRemoved":orphan_count,"exactRedundantFacesCorrectable":redundant,"exactRedundantFacesRemoved":if repair{redundant}else{0},"boundaryEdgesAreDefects":false,"asset":repaired,"independentQualityVerified":false}))
 }
@@ -389,6 +398,18 @@ mod tests{
     fn asset(faces:Value)->Value{
         json!({"components":[{"id":"cloth","vertices":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],
             "triangles":faces,"uv":[[0,0],[1,0],[1,1],[0,1]],"material":0}],"materials":[{"id":"cloth"}]})
+    }
+    #[test] fn actual_decoded_proposal_corrects_bind_world_rig_before_surface_preparation()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let mut input=asset(json!([[0,1,2],[0,2,3]]));
+        input["componentCoordinates"]=json!("bind-world");input["skinConvention"]=json!("world-joint-times-inverse-bind");input["matrixConvention"]=json!("row-major");
+        input["joints"]=json!([{"id":"root","parent":null,"translation":[2.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}]);
+        input["inverse_bind_matrices"]=json!([[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]]);
+        input["components"][0]["joint_indices"]=json!([[0],[0],[0],[0]]);input["components"][0]["weights"]=json!([[0.7],[1.],[1.],[1.]]);
+        let before=diagnose(&input,false,&mut b,&c)?;assert_eq!(before["hardDefects"],0);assert_eq!(before["rigClosure"]["inverseBindRowsCorrectable"],1);
+        let out=diagnose(&input,true,&mut b,&c)?;assert_eq!(out["asset"]["inverse_bind_matrices"][0][0][3],json!(-2.));assert_eq!(out["asset"]["components"][0]["weights"][0],json!([1.]));
+        assert_eq!(out["asset"]["components"][0]["vertices"],input["components"][0]["vertices"]);
+        let after=diagnose(&out["asset"],false,&mut b,&c)?;assert_eq!(after["hardDefects"],0);assert_eq!(after["rigClosure"]["inverseBindRowsCorrectable"],0);Ok(())
     }
     #[test] fn repairs_winding_without_closing_open_surface_or_changing_attributes(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);

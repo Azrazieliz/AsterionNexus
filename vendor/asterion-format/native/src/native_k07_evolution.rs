@@ -96,6 +96,30 @@ impl NativeSession{
                 action["canonicalNamespace"]=json!(family);
                 action["entry"]=json!({"canonicalName":label(request,"name")?,"aliases":aliases(&request["aliases"])?,
                     "attributes":{},"scope":"","locale":"und","relationships":[],"range":null});
+                // Optional owner-declared broader subject concepts. Terms
+                // are resolved in the actual active same family, never by
+                // an app-created ontology or guessed string similarity.
+                if let Some(broader)=request.get("broader").filter(|v|!v.is_null()){
+                    let names=aliases(broader)?;
+                    if !names.is_empty(){
+                        let subject=taxonomy["families"].as_object().and_then(|v|v.get(&family))
+                            .or_else(||taxonomy["families"].as_array().and_then(|rows|rows.iter().find(|row|row["canonicalID"]==family||row["id"]==family)));
+                        if subject.is_none_or(|value|value["scope"]!="subject"){
+                            return Err("E_SCOPE: broader recognition concepts require the same subject tag family".into());
+                        }
+                        let mut parents=std::collections::BTreeSet::new();
+                        for name in names{
+                            let matches=query(self,json!({"canonicalNamespace":family,"mode":"resolve","name":name,"scope":"*","locale":"*"}),b)?;
+                            let rows=matches["entries"].as_array().ok_or("E_TYPE: actual broader subject concept")?;
+                            if rows.len()!=1||rows[0]["lifecycle"]=="retired"{
+                                return Ok(json!({"state":"broader-tag-review-required","name":name,"candidates":rows,"published":false}));
+                            }
+                            parents.insert(label(&rows[0],"canonicalId")?);
+                        }
+                        action["entry"]["recognitionBroader"]=json!(parents.into_iter().map(|term|
+                            json!({"term":term,"evidence":action["evidence"]})).collect::<Vec<_>>());
+                    }
+                }
                 if let Some(definition)=request["definition"].as_str().filter(|v|!v.trim().is_empty()){
                     if definition.len()>8192{return Err("E_LIMIT: tag definition".into());}
                     action["entry"]["definition"]=json!(definition);

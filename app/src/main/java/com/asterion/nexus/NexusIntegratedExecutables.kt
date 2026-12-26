@@ -347,12 +347,30 @@ internal object NexusIntegratedExecutables {
         }
     }
     fun writingExtent(c:Context)=locked(c,"E07"){dir->state(dir,"E07").optInt("requestExtent",0)}
+    fun writingWindow(c:Context):Pair<Int,Int> = locked(c,"E07"){dir->
+        val s=state(dir,"E07");val custom=s.optJSONArray("requestWindow")
+        if(custom==null)NexusWritingWindows.choices[s.optInt("requestExtent",0)]
+        else (custom.getInt(0) to custom.getInt(1)).also{require(NexusWritingWindows.valid(it))}
+    }
+    fun selectWritingWindow(c:Context,context:Int,decoder:Int)=locked(c,"E07"){dir->
+        val s=state(dir,"E07");val next=context to decoder
+        require(NexusWritingWindows.valid(next)&&s.optJSONObject("learning")?.optString("state")!="running")
+        val custom=s.optJSONArray("requestWindow")
+        val previous=if(custom==null)NexusWritingWindows.choices[s.optInt("requestExtent",0)] else custom.getInt(0) to custom.getInt(1)
+        if(previous!=next){
+            if(s.optJSONObject("retryBasis")?.optString("schema")=="nexus.independent-intervention-selection/1")s.remove("retryBasis")
+        }
+        val preset=NexusWritingWindows.choices.indexOf(next)
+        if(preset>=0){s.put("requestExtent",preset);s.remove("requestWindow")}
+        else s.put("requestWindow",JSONArray().put(context).put(decoder))
+        write(File(dir,"identity.json"),s)
+    }
     fun selectWritingExtent(c:Context,index:Int)=locked(c,"E07"){dir->
         val s=state(dir,"E07")
         require(index in NexusWritingWindows.choices.indices&&s.optJSONObject("learning")?.optString("state")!="running")
-        if(index!=s.optInt("requestExtent",0)&&
+        if((index!=s.optInt("requestExtent",0)||s.has("requestWindow"))&&
             s.optJSONObject("retryBasis")?.optString("schema")=="nexus.independent-intervention-selection/1")s.remove("retryBasis")
-        s.put("requestExtent",index)
+        s.put("requestExtent",index);s.remove("requestWindow")
         write(File(dir,"identity.json"),s)
     }
     fun retryBasis(c:Context,profile:String):JSONObject?=locked(c,profile){dir->

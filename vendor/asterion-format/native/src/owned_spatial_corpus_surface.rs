@@ -4,7 +4,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
-#[path="owned_spatial_corpus_rig_surface.rs"]mod rig;
+#[path="owned_spatial_corpus_rig_surface.rs"]pub(crate) mod rig;
 
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual source surface field".into())}
 fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or("E_TYPE: signed surface extent")?)?)}

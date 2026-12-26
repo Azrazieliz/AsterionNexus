@@ -48,9 +48,9 @@ internal object NexusIndependentSoundSeed {
      * possible rollback copies are separate from active memory; native
      * runtime grants still decide actual feasible computation. */
     internal fun directTier(storage:Long,memory:Long):String?=when{
-        storage>=40L*2_187_258_626L&&memory>=768L*MIB -> "nexus.sound.symphonic.v5"
-        storage>=40L*767_780_610L&&memory>=512L*MIB -> "nexus.sound.concert.v5"
-        else -> "nexus.sound.studio.v5"
+        storage>=40L*2_187_258_626L&&memory>=768L*MIB -> "nexus.sound.symphonic.v6"
+        storage>=40L*767_780_610L&&memory>=512L*MIB -> "nexus.sound.concert.v6"
+        else -> "nexus.sound.studio.v6"
     }
     @Synchronized fun open(c:Context,signal:CancellationSignal):Edition{
         NexusNativeHost.initialize(c);signal.throwIfCanceled()

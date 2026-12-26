@@ -62,6 +62,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var newTag by remember{mutableStateOf("")}
         var tagDefinition by remember{mutableStateOf("")}
         var tagAliases by remember{mutableStateOf("")}
+        var tagBroader by remember{mutableStateOf("")}
         var watchedSeries by remember{mutableStateOf("")}
         var sourceItem by remember{mutableStateOf("")}
         var watchHours by remember{mutableStateOf("24")}
@@ -237,23 +238,29 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                         for(row in livingFamilies){
                             val code=row.getString("canonicalNamespace")
                             val title=row.optJSONObject("definition")?.optJSONArray("names")?.optString(0).orEmpty().ifBlank{code}
-                            DropdownMenuItem(text={Text("$title · $code")},onClick={family=code;familyMenu=false})
+                            DropdownMenuItem(text={Text("$title · $code")},onClick={family=code;tagBroader="";familyMenu=false})
                         }
                     }
                 }
                 OutlinedTextField(newTag,{newTag=it},label={Text("New tag")},singleLine=true)
                 OutlinedTextField(tagDefinition,{tagDefinition=it},label={Text("Definition (optional)")})
                 OutlinedTextField(tagAliases,{tagAliases=it},label={Text("Aliases (optional, comma separated)")})
+                val subjectFamily=livingFamilies.firstOrNull{it.optString("canonicalNamespace")==family}
+                    ?.optJSONObject("definition")?.optJSONObject("authorityContract")?.optJSONObject("recognitionFamily")?.optString("scope")=="subject"
+                if(subjectFamily)OutlinedTextField(tagBroader,{tagBroader=it},label={Text("Broader subject tags (optional)")},
+                    supportingText={Text("Existing tag names, comma separated")})
                 Button(enabled=!busy&&family.isNotBlank()&&newTag.isNotBlank(),onClick={run{signal->
                     val response=withContext(Dispatchers.IO){NexusK07LivingIndex.addTag(applicationContext,family,newTag,tagDefinition,
-                        tagAliases.split(",").map(String::trim).filter(String::isNotEmpty),signal)}
+                        tagAliases.split(",").map(String::trim).filter(String::isNotEmpty),signal,
+                        if(subjectFamily)tagBroader.split(",").map(String::trim).filter(String::isNotEmpty) else emptyList())}
                     val receipt=response.optJSONObject("canonicalMaintenance")?:response
                     message=when(receipt.optString("state")){
                         "added"->"Tag added · "+receipt.optString("canonicalId")
                         "existing"->"This tag already exists; no duplicate added."
+                        "broader-tag-review-required"->"Choose an exact existing broader tag: "+receipt.optString("name")
                         else->"Tag not changed · "+receipt.optString("state")
                     }
-                    if(receipt.optString("state")=="added"){newTag="";tagDefinition="";tagAliases=""}
+                    if(receipt.optString("state")=="added"){newTag="";tagDefinition="";tagAliases="";tagBroader=""}
                 }}){Text("Add tag")}
             }
             OutlinedTextField(watchedSeries,{watchedSeries=it},label={Text("Series name or SE code")},singleLine=true)

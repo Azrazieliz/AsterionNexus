@@ -1,0 +1,47 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusWritingSemanticRecallTest {
+    private val parser="a".repeat(64)
+    private fun entity(name:String,type:String)=JSONObject().put("entity",name).put("type",type)
+    private fun claim(predicate:String,left:JSONObject,right:JSONObject,negative:Boolean=false,commitment:String="asserted",speaker:String?=null):JSONObject{
+        val atom=JSONObject().put("predicate",predicate).put("scope","scene").put("negative",negative).put("arguments",JSONArray(listOf(left,right)))
+        return JSONObject().put("atom",atom).put("commitment",commitment).put("speaker",speaker?:JSONObject.NULL).put("span",JSONArray(listOf(0,3))).put("spanSha256","b".repeat(64))
+    }
+    private fun source(section:Int,vararg claims:JSONObject,parserPin:String=parser,literalPin:String="c".repeat(64)):NexusWritingSemanticRecall.Source{
+        return NexusWritingSemanticRecall.Source(section,literalPin,JSONObject().put("schema","asterion.writing-narrative-observation/1")
+            .put("literalSha256",literalPin).put("parserProgramDigest",parserPin).put("independentAcceptance",false).put("canonicalWrite",false).put("claims",JSONArray(claims.toList())))
+    }
+    private fun passage(section:Int,text:String)=NexusWritingMemory.Passage(section,"c".repeat(64),text.toByteArray().size.toLong(),NexusWritingMemory.profile(text))
+    @Test fun acquiredTypedGraphRetrievesOlderUnlexicalizedRelationshipsAcrossScopes(){
+        val a=entity("旅人A","person");val b=entity("B","person");val map=entity("地図","object");val key=entity("key","object")
+        val preceding=source(7,claim("seeks",a,key));val older=source(2,claim("delivers",b,map))
+        val bridge=source(3,claim("owns",a,map));val wrongType=source(5,claim("surrounded",entity("旅人A","place"),entity("wall","object")))
+        val wrongParser=source(6,claim("seeks",a,key,true),parserPin="d".repeat(64))
+        val query=NexusWritingMemory.profile("find the key")
+        val evidence=NexusWritingSemanticRecall.evidence(query,preceding,null,listOf(older,bridge,wrongType,wrongParser),1_000_000L)
+        assertEquals(setOf(2,3),evidence.keys)
+        assertTrue(evidence.getValue(3).values.single()>evidence.getValue(2).values.single())
+        val passages=listOf(passage(2,"An agreement was made."),passage(3,"The promise remained."),passage(4,"The key shone."),passage(5,"A wall stood."))
+        assertEquals(listOf(4),NexusWritingMemory.select(query,passages,1000).map{it.section})
+        assertEquals(listOf(2,3,4),NexusWritingMemory.select(query,passages,1000,evidence).map{it.section})
+        // Metadata of a large bridge can locate an older eligible passage;
+        // the bridge itself need not be supplied to the continuation.
+        assertEquals(listOf(2,4),NexusWritingMemory.select(query,passages.filter{it.section!=3},1000,evidence).map{it.section})
+    }
+    @Test fun distinctPolaritySpeakerAndTypedParserPinsRemainProvisional(){
+        val a=entity("A","person");val map=entity("key","object")
+        val positive=claim("owns",a,map);val negative=claim("owns",a,map,true);val quote=claim("owns",a,map,false,"quoted","B")
+        val prior=source(6,positive);val query=NexusWritingMemory.profile("key")
+        val valid=source(2,negative);val attributed=source(3,quote);val duplicate=source(4,positive)
+        val forged=source(5,negative).copy(literalSha="f".repeat(64))
+        val evidence=NexusWritingSemanticRecall.evidence(query,prior,null,listOf(valid,attributed,duplicate,forged),1_000_000L)
+        assertEquals(setOf(2,3),evidence.keys)
+        assertNotEquals(evidence.getValue(2).keys,evidence.getValue(3).keys)
+        assertTrue(NexusWritingSemanticRecall.evidence(query,prior,null,listOf(valid,attributed),1).isEmpty())
+    }
+}

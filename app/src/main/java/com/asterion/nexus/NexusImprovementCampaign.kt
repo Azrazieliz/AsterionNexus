@@ -95,7 +95,11 @@ internal object NexusImprovementCampaign {
             .put("trust",p.digest(store.retained(c,pin).admission.trust))
             .put("focus",store.focus(c,profile)?:"").put("expansion",store.expansion(c,profile)?.let{p.digest(it)}?:"")
             .put("intervention",store.retryBasis(c,profile)?.let{p.digest(it)}?:"")
-        if(profile=="E07")basis.put("window",store.writingExtent(c))
+        if(profile=="E07"){
+            basis.put("window",store.writingExtent(c))
+            val extent=store.writingWindow(c)
+            if(extent !in NexusWritingWindows.choices)basis.put("windowDimensions",org.json.JSONArray().put(extent.first).put(extent.second))
+        }
         else basis.put("interpreter",checkNotNull(store.operationalJournal(c,"E07")){
             "Prepare the learned Writing interpreter first."
         }.getString("checkpointSha256"))

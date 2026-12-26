@@ -173,7 +173,7 @@ impl NativeSession{
     fn sound_specialist_plan(&self,layout:&Layout,b:&mut Budget<'_>)->Result<Option<Value>>{
         let mut heads=BTreeMap::new();
         for key in ["context","structure","long-form","score-context","source-audio-context","flow","flow-continuation","decode",
-            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast"]{
+            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast","rhythmic-clock-score-context"]{
             let op=format!("owned/{}/{key}",layout.label);
             if !self.source.reader.manifest().manifest.exports.contains_key(&op){continue}
             let graph=self.sound_sequence_program(&op,b)?;
@@ -291,6 +291,9 @@ impl NativeSession{
                     result["acousticMacroForecastPolicy"]=json!(crate::owned_sound_corpus::future_plan::MACRO_POLICY);
                 }
             }
+            if self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/rhythmic-clock-score-context",layout.label)){
+                result["rhythmicClockPolicy"]=json!(crate::owned_sound_corpus::rhythmic_clock::POLICY);
+            }
             // The default inspection response participates in existing journal
             // identities. Only the prospective UI asks for these extra fields.
             if q["describePrompt"]==true {
@@ -340,8 +343,25 @@ impl NativeSession{
             b.output(&result)?;return Ok(result)
         }
         if q["mode"]!="continue"&&q["mode"]!="pulse"{return Err("E_TYPE: Sound operation".into())}
+        // A selected musical clock is genuine external performance control,
+        // never a fabricated beat claim about generated PCM. The signed alias
+        // must come from the curriculum trained on actual accent-clock rows.
+        let requested_clock=if let Some(row)=q.get("rhythmicClock"){
+            use crate::owned_sound_corpus::rhythmic_clock as rhythm;
+            if row.as_object().is_none_or(|v|v.len()!=2)||row["policy"]!=rhythm::POLICY||
+                !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/rhythmic-clock-score-context",layout.label)){
+                return Err("E_SCOPE: acquired Sound rhythmic control unavailable".into());
+            }
+            let bpm=row["bpm"].as_u64().ok_or("E_CLOCK: selected Sound tempo")?;
+            let position=q["stream"]["position"].as_u64().ok_or("E_CLOCK: requested Sound rhythmic phase needs retained absolute sample position")?;
+            let clock=rhythm::requested(bpm,rate as u64,position)?;
+            Some((clock.token(),json!({"policy":rhythm::POLICY,"bpm":bpm,"position":position,"tempoBin":clock.tempo,"phaseBin":clock.phase,
+                "claimsDeliveredBeatAccuracy":false,"independentMusicalQualityAccepted":false})))
+        }else{None};
+        let conditioning_phrase=if let Some((token,_))=&requested_clock{format!("{phrase}\n{token}")}else{phrase.to_owned()};
+        if conditioning_phrase.len()+2>layout.score&&requested_clock.is_some(){return Err("E_CAPACITY: complete Sound phrase and selected rhythmic clock".into());}
         let state=if history::supported(self,layout){history::State::open(q,layout,self.source.revision(),b)?}else{None};
-        let (mut conditioned,history_receipt)=if let Some(state)=&state{state.condition(phrase,layout,b)?}else{(phrase.to_owned(),None)};
+        let (mut conditioned,history_receipt)=if let Some(state)=&state{state.condition(&conditioning_phrase,layout,b)?}else{(conditioning_phrase.clone(),None)};
         let mut forecast_receipt=None;
         let mut macro_receipt=None;
         // A newly acquired, explicitly forecast-supervised edition can plan
@@ -363,7 +383,7 @@ impl NativeSession{
                     let cached=if macro_eligible{state.as_ref().and_then(|state|state.macro_plan(&context_digest,maximum_delivery))}else{None};
                     if let Some(mut plan)=cached{
                         let label=operative::field(&plan,"category")?.chars().next().ok_or("E_MODEL: retained macro category")?;
-                        let next=crate::owned_sound_corpus::future_plan::macro_conditioned(history,label,phrase)?;
+                        let next=crate::owned_sound_corpus::future_plan::macro_conditioned(history,label,&conditioning_phrase)?;
                         plan["reused"]=json!(true);
                         conditioned=next;macro_receipt=Some(plan);
                     }else{
@@ -396,7 +416,7 @@ impl NativeSession{
                         }
                         let reference=if macro_eligible{state.as_ref().map(|state|state.reprise_reference(q,&context_digest)).transpose()?.flatten()}else{None};
                         let (label,support)=if let Some(reference)=reference{crate::owned_sound_corpus::macro_reprise::choose(&candidates,reference)?}else{plan::choose(&candidates)?};
-                        let next=if macro_eligible{plan::macro_conditioned(history,label,phrase)?}else{plan::conditioned(history,label,phrase)?};
+                        let next=if macro_eligible{plan::macro_conditioned(history,label,&conditioning_phrase)?}else{plan::conditioned(history,label,&conditioning_phrase)?};
                         let mut proof=json!({"policy":if macro_eligible{plan::MACRO_POLICY}else{plan::POLICY},
                             "category":label.to_string(),"relativeCategorySupport":support,
                             "historyStateDigest":history_receipt.as_ref().and_then(|r|r.get("stateDigest")),
@@ -427,7 +447,7 @@ impl NativeSession{
             }
         }
         ctx["tokens"]=self.sound_sequence_tokens(&layout,&conditioned,layout.score,true,b)?.input;
-        let head=if history_receipt.is_some(){"causal-history-score-context"}else{"score-context"};
+        let head=if requested_clock.is_some(){"rhythmic-clock-score-context"}else if history_receipt.is_some(){"causal-history-score-context"}else{"score-context"};
         let mut condition=call(head,ctx,b)?;
         let mut args=json!({"native":condition["outputs"]["context"].take(),"native_mask":condition["outputs"]["mask"].take(),
             "time":{"shape":[1],"values":[0]}});
@@ -500,6 +520,7 @@ impl NativeSession{
         let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         controls::receipt(q,&mut result,channels,b)?;
+        if let Some((_,receipt))=requested_clock{result["rhythmicClock"]=receipt;}
         if let Some(plan)=macro_receipt{result["acousticMacroPlan"]=plan;}
         if let Some(state)=state{let updated=state.from_delivery(&result,q,b)?;
             if let Some(outcome)=updated["body"].get("macroRealization"){result["acousticMacroRealization"]=outcome.clone();}

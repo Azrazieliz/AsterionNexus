@@ -352,6 +352,16 @@ internal object NexusWritingSequence {
         }
         val previous=signedParent?:plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
         val olderPlan=planFile(base,id).baseFile.exists()
+        // Never recalculate protected earlier-section requests under a new
+        // recall algorithm. Fresh creative manuscripts freeze their policy
+        // before any section starts; pre-existing plans keep lexical recall.
+        val semanticRecall=if(signed==null&&plan.creative!=null){
+            val file=AtomicFile(File(base,"$id.recall-policy"))
+            val expected=JSONObject().put("schema","nexus.writing-semantic-recall/1").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
@@ -392,16 +402,58 @@ internal object NexusWritingSequence {
             var remaining=minOf(max,free/24)
             val automatic=signed==null&&plan.creative!=null&&plan.earlier.isEmpty()
             val numbers=if(automatic&&index>=3){
-                val query=NexusWritingMemory.profile(direction+"\n"+preceding)
-                val passages=(2 until index).mapNotNull{number->
-                    signal.throwIfCanceled()
-                    val row=resolved(number)
-                    val sha=row.getString("literalSha256")
-                    val bytes=row.getLong("bytes")
-                    if(bytes !in 1..remaining)null else NexusWritingMemory.Passage(number,sha,bytes,
-                        NexusWritingMemory.matching(memoryProfiles.acquire(sha){literal(row)},query))
+                // Freeze the exact recalled roster per actual continuation
+                // and effective prior section revisions. A resumed partial
+                // manuscript must not regenerate an already retained section
+                // simply because current memory pressure changed rankings.
+                val candidates=(2 until index).map{number->
+                    signal.throwIfCanceled();number to resolved(number)
                 }
-                NexusWritingMemory.select(query,passages,remaining).map{it.section}
+                fun source(number:Int,row:JSONObject)=NexusWritingSemanticRecall.Source(number,row.getString("literalSha256"),row.optJSONObject("narrativeObservation"))
+                fun select():List<Int>{
+                    val query=NexusWritingMemory.profile(direction+"\n"+preceding)
+                    val passages=candidates.mapNotNull{(number,row)->
+                        signal.throwIfCanceled();val sha=row.getString("literalSha256");val bytes=row.getLong("bytes")
+                        if(bytes !in 1..remaining)null else NexusWritingMemory.Passage(number,sha,bytes,
+                            NexusWritingMemory.matching(memoryProfiles.acquire(sha){literal(row)},query))
+                    }
+                    val typed=if(semanticRecall){
+                        // Even a passage too large to carry can contribute a
+                        // provisional retrieval edge through its already
+                        // retained parser observations. Only admitted full
+                        // original passages can actually be selected below.
+                        val eligible=passages.mapTo(hashSetOf()){it.section}
+                        NexusWritingSemanticRecall.evidence(query,source(index,resolved(index)),source(1,resolved(1)),
+                            candidates.map{(number,row)->source(number,row)},free/16).filterKeys{it in eligible}
+                    }else emptyMap()
+                    return NexusWritingMemory.select(query,passages,remaining,typed).map{it.section}
+                }
+                if(!semanticRecall)select() else{
+                    val roster=MessageDigest.getInstance("SHA-256")
+                    fun observationPin(row:JSONObject)=row.optJSONObject("narrativeObservation")?.let{p.digest(it)}.orEmpty()
+                    fun sourcePin(number:Int,row:JSONObject){signal.throwIfCanceled();roster.update(p.utf8("$number:${row.getString("literalSha256")}:${row.getLong("bytes")}:${observationPin(row)}\n"))}
+                    sourcePin(1,resolved(1));for((number,row)in candidates)sourcePin(number,row);sourcePin(index,resolved(index))
+                    val descriptor=p.digest(JSONObject().put("plan",id).put("section",index+1).put("direction",direction).put("preceding",p.digest(preceding)).put("priorRoster",p.hex(roster.digest())))
+                    val journal=AtomicFile(File(base,"$id.$index.$descriptor.recall"))
+                    fun journalBudget()=((vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/12).coerceIn(1,Int.MAX_VALUE.toLong()).toInt()
+                    val saved=NexusPhoneReview.load(journal,(journalBudget().toLong()+512).coerceAtMost(Int.MAX_VALUE.toLong()),checkCapacity=true)
+                    if(saved!=null){
+                        require(saved.getString("schema")=="nexus.writing-recall-selection/1"&&saved.getString("descriptor")==descriptor)
+                        val rows=saved.getJSONArray("sections");val restored=ArrayList<Int>(rows.length())
+                        for(i in 0 until rows.length()){
+                            val pin=rows.getJSONObject(i);val number=pin.getInt("section")
+                            require(number in 2 until index&&(restored.isEmpty()||number>restored.last()))
+                            val actual=resolved(number);require(actual.getString("literalSha256")==pin.getString("sha256")&&actual.getLong("bytes")==pin.getLong("bytes"))
+                            restored+=number
+                        }
+                        restored
+                    }else{
+                        val chosen=select();val rows=JSONArray()
+                        for(number in chosen){val row=resolved(number);rows.put(JSONObject().put("section",number).put("sha256",row.getString("literalSha256")).put("bytes",row.getLong("bytes")))}
+                        current();NexusPhoneReview.save(journal,JSONObject().put("schema","nexus.writing-recall-selection/1").put("descriptor",descriptor).put("sections",rows),maximumBytes=journalBudget())
+                        chosen
+                    }
+                }
             }else plan.earlier
             for(number in numbers){
                 if(number>=index)break

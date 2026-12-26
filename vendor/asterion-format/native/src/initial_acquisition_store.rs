@@ -271,12 +271,14 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                         return Err("E_INTEGRITY: acoustic window parent changed".into())
                     }
                 },
-                Some("asterion.writing-window-growth/1") if request["profile"]=="E07"=>{
-                    exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;
+                Some("asterion.writing-window-growth/1"|"asterion.writing-window-growth/2") if request["profile"]=="E07"=>{
+                    let expanded=growth["schema"]=="asterion.writing-window-growth/2";
+                    if expanded{exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated","resourceDerived"])?;}
+                    else{exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;}
                     let from:[u64;2]=serde_json::from_value(growth["previous"].clone())?;
                     let to:[u64;2]=serde_json::from_value(growth["next"].clone())?;
                     let programs=&request["proposal"]["architecture"]["programs"];
-                    if from==to||from[0]<2944||from[1]<256||to[0]>8192||to[1]>2048||growth["qualityEvaluated"]!=false||
+                    if from==to||from[0]<2944||from[1]<256||expanded!=(to[0]>8192||to[1]>2048)||expanded&&growth["resourceDerived"]!=true||growth["qualityEvaluated"]!=false||
                         (0..2).any(|i|from[i]>to[i]||to[i]%128!=0||programs[["request-encoder","request-decoder"][i]]["inputs"]["tokens"]["shape"][1]!=to[i]){
                         return Err("E_INTEGRITY: Writing migration".into())
                     }
