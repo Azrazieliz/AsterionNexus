@@ -847,7 +847,7 @@ internal object NexusCreatorTraining {
             val q=NexusJournalWire.decode(exact.portableJournal().request,NexusJournalWire.request)
             val arch=q.getJSONObject("proposal").getJSONObject("architecture");val source=arch.getJSONObject("source")
             val spec=source.getJSONObject("ownedArchitecture");val width=spec.getInt("context_width")
-            if(width !in setOf(512,768)||source.getString("purpose")!="initial-owned-acquisition"||
+            if(width !in setOf(512,768,1024)||source.getString("purpose")!="initial-owned-acquisition"||
                 arch.getJSONObject("parameters").keys().asSequence().count{it.startsWith("parameter/intent.")}!=33)return@exclusive null
             JSONObject().put("profile",donor).put("job",id).put("requestSha256",exact.requestSha).put("checkpointSha256",exact.checkpointSha).put("width",width)
         }

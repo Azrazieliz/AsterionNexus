@@ -12,6 +12,7 @@ from asterion.owned.bootstrap_identification import _product,_curriculum,_shapes
 from asterion.owned.bootstrap_media import boundary,parameters
 from asterion.owned.contracts import Architecture,canonical,digest
 from asterion.owned.graph_contract import GraphArchitecture,validate_graph
+from export_nexus_paged_text_capacity import estimate as paged_estimate
 
 TIERS={'historic':(16,2,2,(16,24)), 'wide':(128,4,8,(128,256,512,1024)),
        'deep':(256,8,8,(256,512,1024,2048)), 'massive':(512,12,16,(640,1280,2560,4096)),
@@ -108,17 +109,20 @@ def main():
         total=max(count(full),count(raw));largest=max(full['architecture']['limits']['maximum_tensor_elements'],raw['architecture']['limits']['maximum_tensor_elements'])
         # Exact byte extent of parameter and active-operator state estimates.
         catalog.append(dict(id=tier,full=names[0]+'.json',raw=names[1]+'.json',fullSha=hashes[0],rawSha=hashes[1],fullBytes=sizes[0],rawBytes=sizes[1],
-            fullParameters=count(full),rawParameters=count(raw),storeBytes=40*total,workspaceBytes=32*largest,
+            fullParameters=count(full),rawParameters=count(raw),storeBytes=40*total,
+            workspaceBytes=min(32*largest,max(paged_estimate(full),paged_estimate(raw))),
+            residentWorkspaceBytes=32*largest,
             work=max(work(g) for v in (full,raw) for g in v['architecture']['programs'].values())))
     kotlin=ROOT/'app/src/main/java/com/asterion/nexus/NexusE08CapacityTiers.kt'
-    rows=',\n'.join('        Tier("{id}","{full}","{raw}","{fullSha}","{rawSha}",{fullBytes},{rawBytes},{fullParameters}L,{rawParameters}L,{storeBytes}L,{workspaceBytes}L,{work}L)'.format(**row) for row in catalog)
+    rows=',\n'.join('        Tier("{id}","{full}","{raw}","{fullSha}","{rawSha}",{fullBytes},{rawBytes},{fullParameters}L,{rawParameters}L,{storeBytes}L,{workspaceBytes}L,{residentWorkspaceBytes}L,{work}L)'.format(**row) for row in catalog)
     text='''package com.asterion.nexus
 
 /** Generated exact paired E08 source templates. Estimates are physical
  * planning inputs, never a quality claim or allocation of the whole graph. */
 internal object NexusE08CapacityTiers {
     data class Tier(val id:String,val full:String,val raw:String,val fullSha:String,val rawSha:String,val fullBytes:Int,val rawBytes:Int,
-        val fullParameters:Long,val rawParameters:Long,val storeBytes:Long,val workspaceBytes:Long,val work:Long)
+        val fullParameters:Long,val rawParameters:Long,val storeBytes:Long,val workspaceBytes:Long,
+        val residentWorkspaceBytes:Long,val work:Long)
     val tiers=listOf(
 '''+rows+'''
     )

@@ -35,6 +35,10 @@ def main():
             latent_channels=128, context_width=768, memory_slots=128)),
         ("v8", "nexus.creator.native-deep-semantic.v8", dict(width=1536, depth=36, heads=24, codec_widths=(64,128,256),
             latent_channels=128, context_width=1024, memory_slots=128)),
+        # Independent construction capacity; keep the exact 1024-wide
+        # shared semantic foundation and observed source encoders.
+        ("v9", "nexus.creator.native-specialist-foundation.v9", dict(width=2048, depth=44, heads=32, codec_widths=(64,128,256),
+            latent_channels=128, context_width=1024, memory_slots=128)),
     ]
     for version, identity, dimensions in variants:
         spec = Architecture('E09', input_channels=4, vocabulary=264, window=4,
@@ -44,14 +48,14 @@ def main():
         # complete dynamic context/target windows. No learned weights.
         # These are native observation windows, not source or output limits.
         # Older exact signed lessons keep their original eight-pixel layout.
-        side, samples = (64, 2048) if version in ('v4','v5','v6','v7','v8') else (8, 256)
+        side, samples = (64, 2048) if version in ('v4','v5','v6','v7','v8','v9') else (8, 256)
         profile = dict(id=identity, context_capacity=96, token_capacity=256,
                        observation_profiles=dict(image=dict(source_extent=[4, side, side]),
                            audio=dict(source_extent=[2, samples]), video=dict(source_extent=[4, 4, side, side]),
                            geometry=dict(construction_profile=dict(nodes=4, label_tokens=16)), text={}))
-        if version in ('v3','v4','v5','v6','v7','v8'):
+        if version in ('v3','v4','v5','v6','v7','v8','v9'):
             profile['induction_obligation_width'] = 4
-        template = creator_template(spec, profile,exact_resources=version in ('v5','v6','v7','v8'))
+        template = creator_template(spec, profile,exact_resources=version in ('v5','v6','v7','v8','v9'))
         if (set(template) != {'architecture', 'stages'} or
                 set(template['architecture']['source']) != {'author', 'purpose', 'ownedArchitecture',
                     'acquisitionComponents', 'parameterNames', 'creatorProfile'} or

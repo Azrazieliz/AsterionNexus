@@ -743,11 +743,12 @@ internal object NexusProgressiveCanvas {
                     fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
                     var identityPlans:JSONArray?=null
                     var identityParent:String?=null
-                    var identityWindows=0L;var identityRequests=0L;var identityCells=0L;var identityCodes=0L
+                    var identityWindows=0L;var identityRequests=0L;var identityCells=0L;var identityCodes=0L;var identityLocalCells=0L;var identityLocalCodes=0L
                     fun identityUse():JSONObject?=identityPlans?.let{plans->JSONObject().put("schema",NexusArtworkIdentityReference.SCHEMA)
                         .put("parentRasterSha256",identityParent).put("plans",plans).put("requestBoundWindows",identityRequests)
                         .put("observedNativeWindowsThisRun",identityWindows).put("changedLatentCellsThisRun",identityCells)
-                        .put("changedLatentCodesThisRun",identityCodes).put("identityEstablished",false)}
+                        .put("changedLatentCodesThisRun",identityCodes).put("localChangedLatentCellsThisRun",identityLocalCells)
+                        .put("localChangedLatentCodesThisRun",identityLocalCodes).put("namedPartEstablished",false).put("identityEstablished",false)}
                     fun referencePlans(parent:Layer,parentSha:String):JSONArray?{
                         val nativePlan=nativeArtwork?:return null
                         val artworkPlan=artwork?:return null
@@ -770,7 +771,7 @@ internal object NexusProgressiveCanvas {
                         RandomAccessFile(parent.file,"r").use{file->for(subject in subjects){
                             signal.throwIfCanceled();val source=sourceById[subject.id]?:continue
                             val crop=NexusArtworkIdentityReference.parent(file,parent.w,parent.h,subject,subjects,source.getInt("side"),parentSha,signal::throwIfCanceled)?:continue
-                            val q=request("artworkIdentityReferencePlan").put("identity",subject.id).put("knowledgePin",source.getJSONObject("knowledgePin"))
+                            val q=request("artworkIdentityReferencePlan").put("referenceProtocol",NexusArtworkIdentityReference.SCHEMA).put("identity",subject.id).put("knowledgePin",source.getJSONObject("knowledgePin"))
                                 .put("artworkConstruction",construction).put("knowledge",regional).put("bounds",JSONArray(subject.box))
                                 .put("parent",crop).put("references",source.getJSONArray("views"))
                             try{
@@ -814,6 +815,12 @@ internal object NexusProgressiveCanvas {
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
                         }
+                        if(q.has("artworkIdentityReferencePlans")&&q.toString().toByteArray(Charsets.UTF_8).size.toLong()>JNI_REQUEST_BYTES){
+                            // An optional reference hypothesis may exceed the
+                            // actual transport envelope at a large native head.
+                            // Keep the baseline path and report actual requests.
+                            q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent")
+                        }
                         if(overview!=null){
                             val view=overview.wire()
                             if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+64<=JNI_REQUEST_BYTES)
@@ -832,7 +839,7 @@ internal object NexusProgressiveCanvas {
                             q.optJSONObject("artworkStyleRankFrame")?.let{NexusArtworkStyleRank.verify(it,r.getJSONObject("artworkStyleTransport"))}
                             q.optJSONArray("artworkIdentityReferencePlans")?.let{plans->
                                 val actual=r.getJSONObject("artworkIdentityReference");NexusArtworkIdentityReference.verifyApplied(plans,q.getString("artworkIdentityParent"),actual)
-                                identityWindows++;identityCells+=actual.getLong("changedLatentCells");identityCodes+=actual.getLong("changedLatentCodes")
+                                identityWindows++;identityCells+=actual.getLong("changedLatentCells");identityCodes+=actual.getLong("changedLatentCodes");identityLocalCells+=actual.getLong("localChangedCells");identityLocalCodes+=actual.getLong("localChangedCodes")
                             }
                             if(q.has("artworkOverview")){
                                 val actual=r.getJSONObject("artworkContextFusion")
@@ -1246,7 +1253,7 @@ internal object NexusProgressiveCanvas {
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+attempt+"/"+parentSha)
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
-                                    contextWindows=0;styleWindows=0;identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0
+                                    contextWindows=0;styleWindows=0;identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0
                                     wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0
                                     identityPlans=if(attempt==1)selectedReferencePlans else null;identityParent=if(identityPlans!=null)parentSha else null
                                     val contextScale=if(identityPlans==null&&artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&

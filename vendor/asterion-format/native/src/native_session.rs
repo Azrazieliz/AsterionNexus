@@ -62,7 +62,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_graph.rs"]mod graph;
 #[path="native_staged_reads.rs"]mod staged_reads;
 #[path="native_canonical_session.rs"]mod canonical_session;
-#[path="native_k07_evolution.rs"]mod k07_evolution;
+#[path="native_k07_evolution.rs"]pub(crate) mod k07_evolution;
 #[path="native_knowledge_evolution_direct.rs"]mod knowledge_evolution_direct;
 #[path="native_nexus_receipt.rs"]mod nexus_receipt;
 #[path="native_experience.rs"]mod experience;

@@ -7,6 +7,7 @@ use crate::{owned_inference::Budget as Numeric,owned_spatial_corpus_surface::rig
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
+#[path="native_animation_general_stage.rs"]mod stage;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -263,7 +264,7 @@ fn prepare_render(raw:&[u8],rest:bool,b:&mut Numeric,c:&AtomicBool)->Result<Arc<
 }
 /// Render from the identical scene/clock on both paths. Only verified native
 /// preparation is reused; no cached rendered frames or previous poses.
-fn render(raw:&[u8],source_size:usize,q:&Value,cached:Option<Arc<crate::scene_asset::NativeAsset>>,retained:&mut Option<Arc<crate::scene_asset::NativeAsset>>,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
+fn render(raw:&[u8],source_size:usize,q:&Value,stage_cameras:Option<&[[f64;7]]>,cached:Option<Arc<crate::scene_asset::NativeAsset>>,retained:&mut Option<Arc<crate::scene_asset::NativeAsset>>,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
     let w=u32::try_from(index(&q["width"])?)?;let h=u32::try_from(index(&q["height"])?)?;
     let count=index(&q["count"])?;let first=index(&q["offset"])?;let fps=index(&q["fps"])?;
     if w==0||h==0||count==0||fps==0{return Err("E_CLOCK: actual generalized rig render extent".into());}
@@ -284,25 +285,44 @@ fn render(raw:&[u8],source_size:usize,q:&Value,cached:Option<Arc<crate::scene_as
     let bounds=rows(&asset.describe()["bounds"])?;
     if bounds.len()!=2{return Err("E_SHAPE: actual source rest bounds".into());}
     let point=|v:&Value|->Result<Vec3>{let r=rows(v)?;if r.len()!=3{return Err("E_SHAPE: actual camera bound".into());}Ok([finite(&r[0])?,finite(&r[1])?,finite(&r[2])?])};
-    let low=add(point(&bounds[0])?,travel[0]);let high=add(point(&bounds[1])?,travel[1]);let center=scale(add(low,high),0.5);let extent=sub(high,low);
+    let rest_low=point(&bounds[0])?;let rest_high=point(&bounds[1])?;
+    let rest_center=scale(add(rest_low,rest_high),0.5);let rest_span=norm(sub(rest_high,rest_low));
+    let low=add(rest_low,travel[0]);let high=add(rest_high,travel[1]);let center=scale(add(low,high),0.5);let extent=sub(high,low);
     let span=norm(extent);if span<=0.||!span.is_finite(){return Err("E_NUMERIC: actual static general rig camera extent".into());}
     let aspect=f64::from(w)/f64::from(h);let height=1.25*span.max(extent[0]/aspect);let distance=span*3.;
     let camera=json!({"projection":"orthographic","height":height,"position":[center[0],center[1],center[2]+distance],"target":center,"up":[0,1,0],"near":span*0.01,"far":distance+span*3.});
-    let camera_sha=format!("{:x}",Sha256::digest(serde_json::to_vec(&camera)?));
-    let mut rgba=Vec::with_capacity(bytes);let mut frames=Vec::new();
+    let stage_placements=if stage_cameras.is_some(){
+        let rows=rows(&q["stagePlacements"])?;if rows.len()!=count{return Err("E_CLOCK: exact authored model placement at each window frame".into());}
+        Some(rows.iter().map(|row|Ok(serde_json::from_value::<[f64;7]>(row.clone())?)).collect::<Result<Vec<_>>>()?)
+    }else{None};
+    let mut camera_hash=Sha256::new();let mut camera_frames=Vec::new();let fixed_camera_sha=format!("{:x}",Sha256::digest(serde_json::to_vec(&camera)?));
+    let mut rgba=Vec::with_capacity(bytes);let mut frames=Vec::new();let mut visible=0u64;let mut beyond=0u64;
     for i in first..first.checked_add(count).ok_or("E_CLOCK: actual general render sample")?{
-        let mut view=crate::scene_asset::NativeView::from_value(&json!({"mode":"surface","yaw":0.,"pitch":0.,"zoom":1.,"background":[0,0,0,0],"camera":camera,"loopAnimation":false,"animation":slot,"time":i as f64/fps as f64}))?;
+        let stage=stage_cameras.zip(stage_placements.as_ref()).map(|(samples,placements)|stage::StageCamera::new(samples[i-first],placements[i-first],rest_center,rest_span,span)).transpose()?;
+        let active_camera=stage.map(|v|v.value()).transpose()?.unwrap_or_else(||camera.clone());
+        if stage.is_some(){let digest=Sha256::digest(serde_json::to_vec(&active_camera)?);camera_hash.update(digest);camera_frames.push(format!("{:x}",digest));}
+        let mut view=crate::scene_asset::NativeView::from_value(&json!({"mode":"surface","yaw":0.,"pitch":0.,"zoom":1.,"background":[0,0,0,0],"camera":active_camera,"loopAnimation":false,"animation":slot,"time":i as f64/fps as f64}))?;
         view.loop_animation=false;
         let mut work=0u64;let mut limit=budget.clone();limit.fragment_work=b.max_work.saturating_sub(b.work);
         let rendered=asset.render_observed(w,h,&view,&limit,c,1,&mut work)?;b.charge(work,c)?;
         let pixels=rendered.rgba();if pixels.len()!=w as usize*h as usize*4{return Err("E_SHAPE: actual general rig rendered pixels".into());}
-        frames.push(format!("{:x}",Sha256::digest(pixels)));rgba.extend_from_slice(pixels);
+        let start=rgba.len();
+        if let Some(stage)=stage{
+            let depth=rendered.depth();if depth.len()!=pixels.len()/4{return Err("E_SHAPE: actual native model depth plane".into());}
+            b.charge((pixels.len() as u64).checked_mul(36).ok_or("E_LIMIT: model depth-plane observations")?,c)?;
+            for (p,pixel) in pixels.chunks_exact(4).enumerate(){if pixel[3]==0{rgba.extend_from_slice(pixel);continue;}
+                if stage.front_of_plane(p%w as usize,p/w as usize,w as usize,h as usize,depth[p])?{rgba.extend_from_slice(pixel);visible+=1;}
+                else{rgba.extend_from_slice(&[0;4]);beyond+=1;}
+            }
+        }else{rgba.extend_from_slice(pixels);}
+        frames.push(format!("{:x}",Sha256::digest(&rgba[start..])));
     }
+    let camera_sha=if stage_cameras.is_some(){format!("{:x}",camera_hash.finalize())}else{fixed_camera_sha};
     let sha=format!("{:x}",Sha256::digest(&rgba));let mut encoded=String::with_capacity(rgba.len()*2);let digits=b"0123456789abcdef";
     for block in rgba.chunks(65536){b.charge(block.len()as u64*8,c)?;for &v in block{encoded.push(digits[(v>>4)as usize]as char);encoded.push(digits[(v&15)as usize]as char);}}
     if !hit{*retained=Some(asset);}
     Ok(json!({"schema":"asterion.e04-general-rig-render/1","width":w,"height":h,"offset":first,"count":count,"fps":fps,"orderedRgba":encoded,"sha256":sha,
-        "frames":frames,"cameraSha256":camera_sha,"actualNativeMaterialAndSkinRenderer":true,"nativePreparationReused":hit,"qualityAccepted":false}))
+        "frames":frames,"cameraSha256":camera_sha,"cameraFrames":camera_frames,"actualNativeMaterialAndSkinRenderer":true,"nativePreparationReused":hit,"stageProjection":stage_cameras.is_some(),"actualFrontDepthBeforeDeclaredPlane":visible,"actualFrontDepthBeyondDeclaredPlane":beyond,"learnedPlateMetricDepthKnown":false,"qualityAccepted":false}))
 }
 
 #[cfg(unix)]
@@ -332,6 +352,11 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
     let mut raw=Vec::new();if cached.is_none(){raw.try_reserve_exact(usize::try_from(size)?)?;}let mut digest=Sha256::new();let mut left=size;let mut block=[0u8;65536];
     while left>0{let n=left.min(block.len()as u64)as usize;b.charge(n as u64*8,n as u64)?;source.read_exact(&mut block[..n])?;digest.update(&block[..n]);if cached.is_none(){raw.extend_from_slice(&block[..n]);}left-=n as u64;}
     if format!("{:x}",digest.finalize())!=expected||source.metadata()?.len()!=size{return Err("E_INTEGRITY: verified original general rig changed".into());}
+    let stage_cameras=if q["stageCamera"].is_object(){
+        let count=index(&q["count"])?;let extra=super::camera::motion::reserve(&q["stageCamera"])?;
+        numeric.reserve(extra.checked_add((count as u64).checked_mul(256).ok_or("E_LIMIT: actual stage camera/placement samples")?).ok_or("E_LIMIT: actual stage camera workset")?)?;
+        Some(super::camera::general_rig_poses(&q["stageCamera"],index(&q["width"])?,index(&q["height"])?,index(&q["offset"])?,count,b)?)
+    }else{None};
     numeric.max_work=b.limits.work.saturating_sub(b.work);
     let mode=crate::operative::field(q,"mode")?;
     let result=(||->Result<Value>{
@@ -347,7 +372,7 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
             if out.metadata()?.len()!=length{return Err("E_INTEGRITY: incomplete native general rig derivative".into());}
             b.output_bytes+=length;return Ok(json!({"schema":"asterion.e04-general-rig-clip/1","sourceSha256":expected,"sha256":format!("{:x}",hash.finalize()),"bytes":length,"frames":frames,"fps":fps,"witness":witness,"sourceUnchanged":true,"qualityAccepted":false}));
         }
-        if mode=="general-rig-render"{return render(&raw,usize::try_from(size)?,q,cached,retained,&mut numeric,c);}
+        if mode=="general-rig-render"{return render(&raw,usize::try_from(size)?,q,stage_cameras.as_deref(),cached,retained,&mut numeric,c);}
         if mode=="general-rig-inspect"{
             let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
             let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
@@ -391,14 +416,32 @@ mod tests{
         let c=AtomicBool::new(false);let raw=original()?;
         let q=json!({"width":32,"height":32,"count":2,"offset":0,"fps":24,"rest":true});
         let mut a=Numeric::new(1<<28,1<<29);let mut retained=None;
-        let first=render(&raw,raw.len(),&q,None,&mut retained,&mut a,&c)?;
+        let first=render(&raw,raw.len(),&q,None,None,&mut retained,&mut a,&c)?;
         let source=retained.take().ok_or("actual decoded reusable scene")?;
         let bytes=source.resident_bytes()?;assert!(bytes>0);
         let mut b=Numeric::new((1<<28)-bytes,1<<29);
-        let again=render(&[],raw.len(),&q,Some(source),&mut retained,&mut b,&c)?;
+        let again=render(&[],raw.len(),&q,None,Some(source),&mut retained,&mut b,&c)?;
         for field in ["orderedRgba","sha256","frames","cameraSha256"]{assert_eq!(first[field],again[field]);}
         assert_eq!(first["nativePreparationReused"],false);assert_eq!(again["nativePreparationReused"],true);
         assert!(retained.is_none());assert!(b.work<a.work,"{} -> {}",a.work,b.work);Ok(())
+    }
+    #[test]fn actual_stage_camera_raster_changes_with_lens_and_preserves_known_plane_depth()->Result<()>{
+        let c=AtomicBool::new(false);let raw=original()?;let mut q=json!({"width":48,"height":48,"count":1,"offset":0,"fps":24,"rest":true,"stagePlacements":[[0.,0.,-0.5,0.65,0.,0.,0.]]});
+        let mut a=Numeric::new(1<<28,1<<29);let mut retained=None;
+        let first=render(&raw,raw.len(),&q,Some(&[[0.,0.,1.,0.,0.,0.,90.]]),None,&mut retained,&mut a,&c)?;
+        assert!(first["actualFrontDepthBeforeDeclaredPlane"].as_u64().unwrap()>0);
+        let source=retained.take().ok_or("actual native stage source")?;let bytes=source.resident_bytes()?;
+        let mut b=Numeric::new((1<<28)-bytes,1<<29);
+        let changed=render(&[],raw.len(),&q,Some(&[[0.12,0.,1.,0.,0.,15.,60.]]),Some(source.clone()),&mut retained,&mut b,&c)?;
+        assert_ne!(first["sha256"],changed["sha256"]);assert_ne!(first["cameraSha256"],changed["cameraSha256"]);
+        assert!(changed["actualFrontDepthBeforeDeclaredPlane"].as_u64().unwrap()>0);
+        // Explicit fixture moves the actual native model behind the known
+        // backdrop plane; no opaque rendered subject may leak through it.
+        q["stagePlacements"]=json!([[0.,0.,0.5,0.65,0.,0.,0.]]);
+        let mut b=Numeric::new((1<<28)-bytes,1<<29);
+        let hidden=render(&[],raw.len(),&q,Some(&[[0.,0.,1.,0.,0.,0.,90.]]),Some(source),&mut retained,&mut b,&c)?;
+        assert_eq!(hidden["actualFrontDepthBeforeDeclaredPlane"],0);assert!(hidden["actualFrontDepthBeyondDeclaredPlane"].as_u64().unwrap()>0);
+        assert_eq!(hidden["learnedPlateMetricDepthKnown"],false);Ok(())
     }
     #[test]fn arbitrary_original_rest_hierarchy_and_portable_material_bytes_survive_actual_animation()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<28,1<<29);let raw=original()?;

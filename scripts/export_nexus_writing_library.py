@@ -13,7 +13,7 @@ from asterion.owned.contracts import Architecture, canonical, digest
 from asterion.owned.graph_contract import GraphArchitecture
 
 for version,width,depth,heads,ctx,exact in [
-    ('v1',8,1,1,8,False),('v2',256,8,8,128,True),('v3',768,16,12,256,True),('v4',1024,24,16,512,True),('v5',1280,32,20,768,True)]:
+    ('v1',8,1,1,8,False),('v2',256,8,8,128,True),('v3',768,16,12,256,True),('v4',1024,24,16,512,True),('v5',1280,32,20,768,True),('v6',1536,40,24,1024,True)]:
     spec=Architecture('E07',width=width,depth=depth,heads=heads,context_width=ctx,vocabulary=264,latent_channels=2,codec_widths=(4,),window=4,memory_slots=2,sample_rate=8000)
     full=w.writing_template(spec,context=256,tokens=256,request_context=2944,request_tokens=256,exact_resources=exact)['architecture']
     manifest=dict(architecture=spec.record(),parameters=w._descriptors(spec))

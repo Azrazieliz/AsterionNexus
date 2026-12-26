@@ -24,7 +24,10 @@ internal enum class NexusWritingGraphProfiles(
         "2179845b2ace4c0d20b6f4fde5cbc9ea26ae6a8c278df94164eeacb71f09e51f",215761,1911617539,772587520,392657920),
     DEEP_LITERARY("nexus.writing.deep-literary.v5","v5",1280,32,768,
         "e7a72a9d9ef94f8a3768636ec44b2e5ec7b3918c8f000d2e2344cb4d7b323d1d",2348947,
-        "ed9c471cbf14b27f65bb6f5ee3d5d12588c55b544d8b070e6063ec6becab365b",282966,4043969539,1635083776,831478016);
+        "ed9c471cbf14b27f65bb6f5ee3d5d12588c55b544d8b070e6063ec6becab365b",282966,4043969539,1635083776,831478016),
+    SPECIALIST_LITERARY("nexus.writing.specialist-literary.v6","v6",1536,40,1024,
+        "54f28cfe6c67a195f259fa4591ecd7545932528d176ea5c8903a39b220558a41",2896645,
+        "b313ceff9bb5e816ceff18ebe1afae0bb739d56dc5dee78f6b59e23e1d904ed2",346414,7292198915,2948099072,1498899968);
     val fullAsset get()="asterion/writing-graphs-$version.json"
     val libraryAsset get()="asterion/writing-library-graphs-$version.json"
     // Match the existing acquisition estimate: two full weight/optimizer
@@ -33,6 +36,8 @@ internal enum class NexusWritingGraphProfiles(
     val storageEstimate get()=Math.multiplyExact(bankParameters,40L)+2L*fullBytes
     // A lower bound for active weights + gradients, not whole-bank residency.
     val activeWorkingFloor get()=Math.multiplyExact(largestStageParameters,8L)
+    val pagedWorkingEstimate get()=NexusPagedTextCapacity.estimate(fullAsset)
+    val minimumWorkingEstimate get()=minOf(activeWorkingFloor,pagedWorkingEstimate)
     companion object{
         fun profile(id:String)=entries.singleOrNull{it.id==id}?:error("Unknown acquired Writing graph profile")
         fun frozen(row:JSONObject)=row.optString("graphProfile").takeIf{it.isNotBlank()}?.let(::profile)?:LEGACY
@@ -44,6 +49,6 @@ internal enum class NexusWritingGraphProfiles(
         /** Start directly at the largest profile justified by available
          * resources. Historical/admitted parents remain pinned by caller. */
         fun fresh(storage:Long,working:Long):NexusWritingGraphProfiles =
-            entries.lastOrNull{it.storageEstimate<=storage&&it.activeWorkingFloor<=working}?:LEGACY
+            entries.lastOrNull{it.storageEstimate<=storage&&it.minimumWorkingEstimate<=working}?:LEGACY
     }
 }

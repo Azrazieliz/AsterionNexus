@@ -82,7 +82,7 @@ fn normalized_prefix(g:&Value,book:&BTreeSet<String>,b:&mut Budget<'_>)->Result<
 fn topology(q:&Value,b:&mut Budget<'_>)->Result<(BTreeSet<String>,Value)> {
     if !full(q){return Err("E_INCOMPATIBLE: full independent E07 or E09 acquisition required".into())}
     let a=arch(q);let book=roster(a)?;let spec=&a["source"]["ownedArchitecture"];
-    let width=spec["context_width"].as_u64().filter(|w|matches!(w,512|768)).ok_or("E_INCOMPATIBLE: exact learned text foundation width")?;
+    let width=spec["context_width"].as_u64().filter(|w|matches!(w,512|768|1024)).ok_or("E_INCOMPATIBLE: exact learned text foundation width")?;
     let tokenizer=&a["source"]["ownedAssets"]["tokenizer"];
     if spec["vocabulary"]!=264||tokenizer["merges"]!=json!([])||a["parameters"]["parameter/intent.tokens.weight"]["shape"]!=json!([264,width]){
         return Err("E_INCOMPATIBLE: exact literal byte token identities required".into())
@@ -153,7 +153,7 @@ pub(super) fn check_record(record:&Value,target:&Value,b:&mut Budget<'_>)->Resul
     }
     #[test]fn exact_actual_text_foundation_pairs_and_adverse_attention_tokenizer()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:100_000_000,memory_bytes:128<<20,branches:100_000,..operative::Limits::default()},&cancel);
-        for (writing,creator)in [("writing-graphs-v4.json","creator-graphs-v6.json"),("writing-graphs-v5.json","creator-graphs-v7.json")]{
+        for (writing,creator)in [("writing-graphs-v4.json","creator-graphs-v6.json"),("writing-graphs-v5.json","creator-graphs-v7.json"),("writing-graphs-v6.json","creator-graphs-v8.json"),("writing-graphs-v6.json","creator-graphs-v9.json")]{
             let a=actual(writing,"E07","writing")?;let mut z=actual(creator,"E09","creator")?;let pin=grant(&a,&mut z);
             let (record,fresh,discarded)=transfer(&a,&z,&pin,&mut b)?;
             assert_eq!(record["transferred"].as_array().unwrap().len(),33);assert!(!fresh.is_empty()&&!discarded.is_empty());

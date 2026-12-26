@@ -35,7 +35,9 @@ internal object NexusCreatorIntake {
         FRONTIER("nexus.creator.native-frontier.v7","asterion/creator-graphs-v7.json",
             "614086e3b17c167240a0bbce5be19bf5dfb7ceb24fcd68cd094a14b665099988",1771124,64,2048,1128766303,596985856),
         DEEP_CONSTRUCTION("nexus.creator.native-deep-semantic.v8","asterion/creator-graphs-v8.json",
-            "07d9b6d246677cb087a3917d89915c3787b1408a7cfdac3f9c740dfd2e0f2db8",1969952,64,2048,2748079199,1435606528);
+            "07d9b6d246677cb087a3917d89915c3787b1408a7cfdac3f9c740dfd2e0f2db8",1969952,64,2048,2748079199,1435606528),
+        SPECIALIST_FOUNDATION("nexus.creator.native-specialist-foundation.v9","asterion/creator-graphs-v9.json",
+            "d030639738666f5e9d75af257669c8206800919d26f3b90dc674f7ed4c2060d8",2358890,64,2048,5703732831,2913425408);
         val detailObservation get()=this>=DETAIL
         val semanticCapacity get()=this>=SEMANTIC
         // Exact parameter bank distinct from the largest actual acquired
@@ -43,11 +45,13 @@ internal object NexusCreatorIntake {
         // estimate before reuse; live native admission remains independent.
         val storageEstimate get()=Math.multiplyExact(bankParameters,40L)+2L*bytes
         val activeWorkingFloor get()=Math.multiplyExact(largestStageParameters,8L)
+        val pagedWorkingEstimate get()=NexusPagedTextCapacity.estimate(asset)
+        val minimumWorkingEstimate get()=minOf(activeWorkingFloor,pagedWorkingEstimate)
         companion object{
             fun profile(id:String)=entries.singleOrNull{it.id==id}
                 ?:error("Unknown acquired Creator graph profile: $id")
             fun frozen(value:JSONObject)=value.optString("graphProfile").takeIf{it.isNotBlank()}?.let(::profile)?:LEGACY
-            fun fresh(storage:Long,working:Long)=entries.lastOrNull{it.detailObservation&&it.storageEstimate<=storage&&it.activeWorkingFloor<=working}?:DETAIL
+            fun fresh(storage:Long,working:Long)=entries.lastOrNull{it.detailObservation&&it.storageEstimate<=storage&&it.minimumWorkingEstimate<=working}?:DETAIL
         }
     }
     private const val CONTEXT = 96

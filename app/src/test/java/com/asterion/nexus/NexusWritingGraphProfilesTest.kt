@@ -9,14 +9,17 @@ class NexusWritingGraphProfilesTest{
         val big=NexusWritingGraphProfiles.FRONTIER
         assertEquals(big,NexusWritingGraphProfiles.fresh(big.storageEstimate,big.activeWorkingFloor))
         assertEquals(NexusWritingGraphProfiles.LITERARY,NexusWritingGraphProfiles.fresh(big.storageEstimate,
-            NexusWritingGraphProfiles.LITERARY.activeWorkingFloor))
+            NexusWritingGraphProfiles.LITERARY.minimumWorkingEstimate))
         assertTrue(big.bankParameters>1_900_000_000L)
         assertTrue(big.largestStageParameters<big.bankParameters)
         assertTrue(big.libraryParameters<big.largestStageParameters)
         val direct=NexusWritingGraphProfiles.DEEP_LITERARY
         assertEquals(direct,NexusWritingGraphProfiles.fresh(direct.storageEstimate,direct.activeWorkingFloor))
-        assertEquals(big,NexusWritingGraphProfiles.fresh(direct.storageEstimate,big.activeWorkingFloor))
+        assertEquals(big,NexusWritingGraphProfiles.fresh(direct.storageEstimate,big.minimumWorkingEstimate))
         assertTrue(direct.bankParameters>4_000_000_000L&&direct.libraryParameters<direct.largestStageParameters)
+        val high=NexusWritingGraphProfiles.SPECIALIST_LITERARY
+        assertTrue(high.bankParameters>7_000_000_000L&&high.pagedWorkingEstimate<high.activeWorkingFloor)
+        assertEquals(high,NexusWritingGraphProfiles.fresh(high.storageEstimate,high.minimumWorkingEstimate))
     }
     @Test fun retainedGraphRestorationDoesNotSilentlyChooseDifferentDimensions(){
         val old=NexusWritingGraphProfiles.frozen(JSONObject())

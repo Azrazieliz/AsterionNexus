@@ -355,6 +355,9 @@ impl Catalog{
                 let owner=operative::field(target,"namespace")?;NamespaceId::from_str(owner)?;
                 items.push(Link{role:"$independent-k01".into(),target:Reference{canonical_namespace:"K01".into(),canonical_id:owner.into()}});
             }
+            for source_key in crate::native_session::k07_evolution::roster_bindings(&record["payload"]){
+                items.push(Link{role:"$roster-source".into(),target:Reference{canonical_namespace:"RosterSource".into(),canonical_id:source_key}});
+            }
             for(family,attribute)in record["payload"]["attributes"].as_object().ok_or("E_TYPE: canonical Character attributes")?{
                 for id in attribute["values"].as_array().into_iter().flatten(){
                     items.push(Link{role:format!("$attribute:{family}"),target:Reference{canonical_namespace:family.clone(),canonical_id:id.as_str().ok_or("E_TYPE: canonical attribute ID")?.into()}});
@@ -1304,7 +1307,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
-    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source")){
+    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page")){
         reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
     }
     let objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};let hash=objects.get(&store,&root.key())?.ok_or("E_INTEGRITY: canonical K07 profile")?;
@@ -1414,6 +1417,26 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                         return Err("E_INTEGRITY: canonical alias posting disagrees with its semantic record".into());
                     }
                     push(hash,row)?;
+                }
+            },
+            "roster-source"=>{
+                if code!="CH"{return Err("E_SCOPE: Character roster source lookup".into());}
+                let source=operative::field(q,"sourceKey")?;
+                let mut start=key("RosterSource",source);start.push(0);let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL")?=1;
+                let mut cursor=None;
+                loop{
+                    let page=catalog.incoming.range(&store,&start,Some(&end),cursor.as_ref(),MAX_PAGE,maximum,cancel)?;
+                    for(_,hash)in page.entries{
+                        let binding=raw_json(&store,hash)?;
+                        if binding["role"]!="$roster-source"{return Err("E_INTEGRITY: Character roster source index".into());}
+                        let reference:Reference=serde_json::from_value(binding["source"].clone())?;
+                        let(hash,row)=catalog.entry(&store,&reference)?.ok_or("E_INTEGRITY: Character roster source target")?;
+                        if !crate::native_session::k07_evolution::roster_bindings(&row["payload"]).contains(source){
+                            return Err("E_INTEGRITY: Character roster source mismatch".into());
+                        }
+                        push(hash,row)?;
+                    }
+                    cursor=page.next;if cursor.is_none(){break;}
                 }
             },
             "character-source"=>{
@@ -1566,10 +1589,16 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     next=json!({"revision":revision,"query":plan,"after":std::str::from_utf8(&cursor.after)?});
                 }
             },
-            "page"=>{
+            "page"|"roster-bindings-page"=>{
                 let limit=q["limit"].as_u64().filter(|n|(1..=MAX_PAGE as u64).contains(n)).ok_or("E_LIMIT: canonical page length")? as usize;
                 let start=key(code,"");let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL")?=1;
-                let plan=operative::digest("canonical-page/1",&json!({"revision":revision,"canonicalNamespace":code,"root":catalog.ids.root.map(|h|h.to_string()),"lease":lease.fingerprint()?}))?;
+                let roster_prefix=if mode=="roster-bindings-page"{
+                    if code!="CH"{return Err("E_SCOPE: Character roster page".into());}
+                    Some(format!("wikidata-roster:{}:",operative::field(q,"work")?))
+                }else{None};
+                let mut plan_data=json!({"revision":revision,"canonicalNamespace":code,"root":catalog.ids.root.map(|h|h.to_string()),"lease":lease.fingerprint()?});
+                if let Some(prefix)=&roster_prefix{plan_data["rosterPrefix"]=json!(prefix);}
+                let plan=operative::digest("canonical-page/1",&plan_data)?;
                 let cursor=q.get("cursor").filter(|c|!c.is_null()).map(|c|->Result<RangeCursor>{
                     if c["revision"]!=revision||c["query"]!=plan{return Err("E_STALE: canonical page cursor".into());}
                     let id=operative::field(c,"after")?;n.definition.parse(id)?;Ok(RangeCursor{root:catalog.ids.root,after:key(code,id),end_exclusive:Some(end.clone())})
@@ -1578,14 +1607,17 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                 for(bytes,hash)in page.entries{let(ns,id)=namespace_key(&bytes)?;
                     if ns!=code{return Err("E_INTEGRITY: canonical page namespace".into());}
                     let(actual,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id.into()})?.ok_or("E_INTEGRITY: canonical page target")?;
-                    if hash!=actual{return Err("E_INTEGRITY: canonical page hash".into());}push(hash,row)?;
+                    if hash!=actual{return Err("E_INTEGRITY: canonical page hash".into());}
+                    if roster_prefix.as_ref().is_none_or(|prefix|crate::native_session::k07_evolution::roster_bindings(&row["payload"]).iter().any(|key|key.starts_with(prefix))){
+                        push(hash,row)?;
+                    }
                 }
                 if let Some(cursor)=page.next{let(_,id)=namespace_key(&cursor.after)?;next=json!({"revision":revision,"query":plan,"after":id});}
             },
             _=>return Err("E_UNSUPPORTED: canonical query mode".into()),
         }
         drop(push);
-        if matches!(mode,"get"|"character-source"){count=entries.len()as u64;}
+        if matches!(mode,"get"|"character-source"|"roster-source"){count=entries.len()as u64;}
         if mode=="resolve"{state=match entries.len(){0=>"not-found",1=>if entries[0]["lifecycle"]=="retired"{"retired"}else{"resolved"},_=>"ambiguous"};}
         else if entries.is_empty(){state="not-found";}
     }
@@ -1641,6 +1673,27 @@ mod tests{
         catalog.put(&mut store,&retired,Some(&changed)).unwrap();
         assert_eq!(catalog.high(&store,"CH","").unwrap(),71);
         assert_eq!(def.next(None,catalog.high(&store,"CH","").unwrap()+1).unwrap(),"CH000072");
+    }
+
+    #[test]
+    fn exact_roster_source_posting_preserves_same_character_across_rename_and_retires_on_evidence_removal(){
+        let namespace=NamespaceId::mint().unwrap();let mut store=MemoryStore::new(32<<20);
+        let def=definition("CH","character");let mut catalog=Catalog::default();admitted(&mut catalog,def.clone());
+        let mut first=entry(namespace,&def,"CH000071","Original label");
+        let source_key="wikidata-roster:Q100:Q200";
+        first["payload"]["evidence"]=json!([source_key]);refresh_record(&mut first).unwrap();
+        catalog.put(&mut store,&first,None).unwrap();
+        let reference=ref_of(&first).unwrap();let mut index_key=key("RosterSource",source_key);index_key.push(0);
+        index_key.extend_from_slice(&crate::operative::canonical(&json!([reference,"$roster-source"])).unwrap());
+        let posting=catalog.incoming.get(&store,&index_key).unwrap().unwrap();
+        assert_eq!(raw_json(&store,posting).unwrap()["source"]["canonicalId"],"CH000071");
+        let mut revised=first.clone();revised["payload"]["aliases"]=json!(["Updated source label"]);
+        refresh_record(&mut revised).unwrap();catalog.put(&mut store,&revised,Some(&first)).unwrap();
+        assert_eq!(catalog.high(&store,"CH","").unwrap(),71);
+        assert!(catalog.incoming.get(&store,&index_key).unwrap().is_some());
+        let mut removed=revised.clone();removed["payload"]["evidence"]=json!([]);
+        refresh_record(&mut removed).unwrap();catalog.put(&mut store,&removed,Some(&revised)).unwrap();
+        assert!(catalog.incoming.get(&store,&index_key).unwrap().is_none());
     }
 
     #[test]

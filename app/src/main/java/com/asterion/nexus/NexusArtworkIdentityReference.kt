@@ -8,7 +8,7 @@ import java.security.MessageDigest
 /** Host observes exact selected K01 source projections and an actual parent
  * crop. Learned feature extraction and reference intervention live in Files. */
 internal object NexusArtworkIdentityReference {
-    const val SCHEMA="asterion.artwork-k01-latent-reference-plan/1"
+    const val SCHEMA="asterion.artwork-k01-latent-reference-plan/2"
     private val p=NexusCorpusProtocol
     private fun bytes(hex:String):ByteArray{
         require(hex.length%2==0&&hex.all{it in '0'..'9'||it in 'a'..'f'})
@@ -98,11 +98,24 @@ internal object NexusArtworkIdentityReference {
             for(key in listOf("width","height"))require(observed.getJSONObject(i).getInt(key)==expected.getJSONObject(i).getInt(key))
         }
         val delta=plan.getJSONArray("delta");require(delta.length()>0&&(0 until delta.length()).all{delta.getDouble(it).isFinite()})
+        val local=plan.getJSONObject("local")
+        require(local.getString("schema")=="asterion.artwork-k01-local-latent-consensus/1"&&!local.getBoolean("claimsNamedPart")&&!local.getBoolean("claimsIdentity"))
+        fun grid(raw:JSONArray):Long{require(raw.length()==2&&raw.getLong(0)>0&&raw.getLong(1)>0);return Math.multiplyExact(raw.getLong(0),raw.getLong(1))}
+        val extent=grid(local.getJSONArray("grid"));val reference=local.getJSONArray("referenceGrids")
+        require(reference.length()==expected.length()&&(0 until reference.length()).all{reference.getJSONArray(it).toString()==local.getJSONArray("grid").toString()})
+        val cells=local.getJSONArray("cells");val status=local.getString("status");require(status=="measured"||status=="resource-deferred"&&cells.length()==0);var last=-1L
+        for(i in 0 until cells.length()){
+            val row=cells.getJSONObject(i);val index=row.getLong("index");val direction=row.getJSONArray("delta")
+            require(index>last&&index<extent&&direction.length()==delta.length()&&(0 until direction.length()).all{direction.getDouble(it).isFinite()}&&(0 until direction.length()).any{direction.getDouble(it)!=0.0});last=index
+            val witnesses=row.getJSONArray("witnesses");val distinct=mutableSetOf<Int>();require(witnesses.length()>=2)
+            for(j in 0 until witnesses.length()){val pair=witnesses.getJSONArray(j);val v=pair.getInt(0);val cell=pair.getLong(1);require(pair.length()==2&&v in 0 until reference.length()&&distinct.add(v)&&cell>=0&&cell<grid(reference.getJSONArray(v)))}
+        }
     }
-    fun hasDirection(plan:JSONObject)=plan.getJSONArray("delta").let{row->(0 until row.length()).any{row.getDouble(it)!=0.0}}
+    fun hasDirection(plan:JSONObject)=plan.getJSONArray("delta").let{row->(0 until row.length()).any{row.getDouble(it)!=0.0}}||
+        plan.getJSONObject("local").getJSONArray("cells").length()>0
     fun verifyApplied(plans:JSONArray,parentSha:String,actual:JSONObject){
-        require(actual.getString("schema")=="asterion.artwork-k01-latent-reference-applied/1"&&actual.getString("parentRasterSha256")==parentSha&&!actual.getBoolean("identityEstablished"))
+        require(actual.getString("schema")=="asterion.artwork-k01-latent-reference-applied/2"&&!actual.getBoolean("namedPartEstablished")&&actual.getString("parentRasterSha256")==parentSha&&!actual.getBoolean("identityEstablished"))
         val digests=actual.getJSONArray("planDigests");require(digests.length()==plans.length()&&(0 until plans.length()).all{digests.getString(it)==plans.getJSONObject(it).getString("digest")})
-        require(actual.getLong("changedLatentCells")>=0&&actual.getLong("changedLatentCodes")>=0)
+        require(actual.getLong("changedLatentCells")>=0&&actual.getLong("changedLatentCodes")>=0&&actual.getLong("localChangedCells")>=0&&actual.getLong("localChangedCodes")>=0)
     }
 }

@@ -16,7 +16,8 @@ class NexusE08CapacityTiersTest {
         assertEquals(729_576_463L,NexusE08CapacityTiers.get("massive").fullParameters)
         assertEquals(596_922_885L,tiers.last().rawParameters)
         assertEquals(1_811_061_263L,tiers.last().fullParameters)
-        assertEquals(NexusE08CapacityTiers.get("massive").workspaceBytes,tiers.last().workspaceBytes)
+        assertEquals(NexusE08CapacityTiers.get("massive").residentWorkspaceBytes,tiers.last().residentWorkspaceBytes)
+        assertTrue(tiers.last().workspaceBytes<tiers.last().residentWorkspaceBytes)
         assertEquals("historic",NexusE08CapacityTiers.select(200_000_000L,1_000_000_000L,100_000_000_000L).id)
     }
     @Test fun ordinaryExpandedWorkUsesExistingStorageEnvelopeAndPreservesFrozenAuthority(){

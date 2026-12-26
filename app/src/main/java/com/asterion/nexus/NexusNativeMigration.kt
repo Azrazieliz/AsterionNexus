@@ -216,7 +216,7 @@ internal object NexusNativeMigration {
             }
             if(living!=null){
                 val operation=living.getString("operation")
-                require(operation in setOf("families","resolve-series","get-character","add-tag","add-series","register-character"))
+                require(operation in setOf("families","resolve-series","get-character","roster-bindings-page","add-tag","add-series","register-character"))
                 host.put("k07LivingIndex",JSONObject().put("namespace",grant.namespace).put("request",living)
                     .put("write",operation in setOf("add-tag","add-series","register-character")))
             }

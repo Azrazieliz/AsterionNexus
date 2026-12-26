@@ -26,4 +26,21 @@ class NexusArtworkIdentityReferenceTest {
             val ambiguous=JSONObject(construction.toString());ambiguous.getJSONObject("scene").getJSONArray("subjects").put(JSONObject("""{"characterIdentity":"A","bounds":[0,0,0.5,0.5]}"""));assertNull(NexusArtworkIdentityReference.subjects(ambiguous))
         }finally{file.delete()}
     }
+    @Test fun localPlanNeedsDistinctActualViewsAndCanGuideWhenGlobalDirectionIsZero(){
+        val pin=JSONObject().put("profile","K01").put("namespace","asterion:K01/A").put("revision","aa".repeat(32)).put("sha256","bb".repeat(32)).put("manifestChunk","cc".repeat(32))
+        val originals=JSONArray().put(JSONObject().put("sha256","01".repeat(32)).put("canonicalResourceSha256","01".repeat(32)).put("rgba","ff0000ff".repeat(32*32)))
+            .put(JSONObject().put("sha256","02".repeat(32)).put("rgba","0000ffff".repeat(32*32)))
+        val source=checkNotNull(NexusArtworkIdentityReference.source("A",pin,JSONObject().put("schema","asterion.character-regions/1").put("originals",originals)))
+        val subject=NexusArtworkIdentityReference.Subject("A",listOf(0.0,0.0,1.0,1.0))
+        val parent="ab".repeat(32);val revision="cd".repeat(32);val views=NexusArtworkIdentityReference.manifest(JSONArray().put(source)).getJSONObject(0).getJSONArray("views")
+        val plan=JSONObject().put("schema",NexusArtworkIdentityReference.SCHEMA).put("identity","A").put("parentRasterSha256",parent)
+            .put("producerRevision",revision).put("artworkHead","E01").put("identityEstablished",false).put("digest","ac".repeat(32))
+            .put("knowledge",pin).put("bounds",JSONArray(subject.box)).put("referenceViews",views).put("delta",JSONArray(listOf(0.0,0.0)))
+            .put("local",JSONObject("""{"schema":"asterion.artwork-k01-local-latent-consensus/1","status":"measured","grid":[2,2],"referenceGrids":[[2,2],[2,2]],"cells":[{"index":1,"delta":[0.125,0],"witnesses":[[0,2],[1,1]]}],"claimsNamedPart":false,"claimsIdentity":false}"""))
+        NexusArtworkIdentityReference.verifyPlan(plan,source,subject,parent,revision,"E01")
+        assertTrue(NexusArtworkIdentityReference.hasDirection(plan))
+        val bad=JSONObject(plan.toString());bad.getJSONObject("local").getJSONArray("cells").getJSONObject(0).put("witnesses",JSONArray("[[0,2],[0,1]]"))
+        assertTrue(runCatching{NexusArtworkIdentityReference.verifyPlan(bad,source,subject,parent,revision,"E01")}.isFailure)
+    }
+
 }

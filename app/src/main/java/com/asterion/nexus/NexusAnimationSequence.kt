@@ -420,8 +420,10 @@ internal object NexusAnimationSequence {
                     val stage=if(openingOnly)null else E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal,
                         take.fps,pulses.open(shot,first))
                     val general=if(openingOnly)null else shot.surface?.generalRigClip?.let{clip->
-                        require(take.studioBrief!=null&&shot.layers.isEmpty()&&shot.cameraKeys.isEmpty()&&shot.from==E04Shot.neutral&&shot.to==E04Shot.neutral){"This general rig layer uses the actual native model camera; a shared authored depth/camera arrangement is not yet available."}
-                        NexusAnimationGeneralRig.Reader(NexusAnimationGeneralRig.open(c,pin,clip,checkNotNull(shot.surface).sha,signal),signal)
+                        val surface=checkNotNull(shot.surface)
+                        require(take.studioBrief!=null&&shot.layers.isEmpty()&&shot.focus==null){"The current general rig stage uses the actual model and declared backdrop, not unknown foreground layer depths."}
+                        if(!surface.generalRigStage)require(shot.cameraKeys.isEmpty()&&shot.from==E04Shot.neutral&&shot.to==E04Shot.neutral){"This retained general rig uses its original fixed model camera."}
+                        NexusAnimationGeneralRig.Reader(NexusAnimationGeneralRig.open(c,pin,clip,surface.sha,signal),signal,shot)
                     }
                     val mesh=if(openingOnly||general!=null)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
                         pulses.stem(shot,first))
@@ -566,6 +568,7 @@ internal object NexusAnimationSequence {
             record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
                 .put("coverageGaps",unseen).put("exactTiming",true).put("opaque",opaque)
                 .put("projection",when{
+                    take.shots.any{it.surface?.generalRigStage==true}->"native-general-rig-stage/1"
                     take.shots.any{it.surface?.generalRigClip!=null}->"native-general-rig-layer/1"
                     take.shots.any{it.surface?.skin!=null}->E04Rig.PROJECTION
                     take.shots.any{it.surface!=null}->NexusAnimationSurface.SCHEMA

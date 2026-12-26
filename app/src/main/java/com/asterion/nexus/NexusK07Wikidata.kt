@@ -215,7 +215,7 @@ internal object NexusK07Wikidata {
         }.distinctBy{it.url}
     }
 
-    fun roster(c:Context,work:Work,locale:String,signal:CancellationSignal,known:(String)->Boolean={false}):Roster{
+    fun roster(c:Context,work:Work,locale:String,signal:CancellationSignal,knownRevision:(String)->Long={0L}):Roster{
         val id=checkedId(work.id)
         val actual=linkedMapOf<String,Membership>()
         var offset=0
@@ -230,7 +230,20 @@ internal object NexusK07Wikidata {
             if(page.size<250)break
             offset=Math.addExact(offset,page.size)
         }
-        val newIds=actual.keys.filterNot(known)
+        val newIds=ArrayList<String>()
+        val retained=actual.keys.filter{knownRevision(it)>0L}
+        newIds.addAll(actual.keys.filter{knownRevision(it)<=0L})
+        // Cheap source revision observation, not a second media acquisition.
+        // Pull complete labels/aliases only for new or changed actual items.
+        for(batch in retained.chunked(50)){
+            signal.throwIfCanceled()
+            val info=api(c,mapOf("action" to "wbgetentities","ids" to batch.joinToString("|"),"props" to "info"),signal).json.getJSONObject("entities")
+            for(character in batch){
+                val row=info.optJSONObject(character)
+                val revision=row?.optLong("lastrevid")?:0L
+                if(row?.optString("id")!=character||revision<=0L||revision!=knownRevision(character))newIds.add(character)
+            }
+        }
         val alreadyKnown=actual.size-newIds.size
         val members=ArrayList<Member>();var unlabeled=0
         for(batch in newIds.chunked(50)){

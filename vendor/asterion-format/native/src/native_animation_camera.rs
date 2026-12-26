@@ -101,6 +101,15 @@ fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],stage:&mut staging::Stage,
     if outside==w*h{return Err("E_GEOMETRY: Animation camera misses the entire source plate".into())}
     Ok((out,outside))
 }
+/// Sample the exact same authored optical law for a full native 3D
+/// source as the learned focal-plane projection. No duplicated host lens.
+pub(super) fn general_rig_poses(q:&Value,w:usize,h:usize,first:usize,count:usize,b:&mut Budget<'_>)->Result<Vec<[f64;7]>>{
+    let a=pose(&q["from"])?;let z=pose(&q["to"])?;let total=positive(&q["duration"])?;
+    if q["focus"].is_object()||q["offset"].as_u64()!=Some(first as u64)||q["count"].as_u64()!=Some(count as u64)||first.checked_add(count).is_none_or(|v|v>total)||(total==1&&a!=z){return Err("E_CLOCK: exact shared general-rig camera window".into());}
+    let mut path=motion::Path::read(q,total,a,z,w as f64/h as f64,b)?;
+    let mut samples=Vec::new();samples.try_reserve_exact(count)?;
+    for i in first..first+count{b.charge(2048,0)?;samples.push(path.at(i,b)?);}Ok(samples)
+}
 pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&mut Budget<'_>)->Result<Value>{
     let a=pose(&q["from"])?;let z=pose(&q["to"])?;
     let total=positive(&q["duration"])?;

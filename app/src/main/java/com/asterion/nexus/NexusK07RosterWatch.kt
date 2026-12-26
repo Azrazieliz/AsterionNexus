@@ -146,12 +146,43 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                     val code=checkNotNull(canonical).getString("canonicalId")
                     NexusK07RosterWatch.bind(c,id,code,work.id)
                     NexusK07RosterLedger(c).use{ledger->
-                        val roster=NexusK07Wikidata.roster(c,work,locale,signal){external->ledger.known(id,work.id,external)}
+                        // Recover exact old source bindings from signed K07 once, including
+                        // pre-index entries. This is a local paginated read, not a second crawler.
+                        // A stale cursor aborts, and incomplete scans are retried.
+                        if(!ledger.scanned(id,work.id)){
+                            var cursor:JSONObject?=null
+                            do{
+                                val page=request(JSONObject().put("operation","roster-bindings-page")
+                                    .put("work",work.id).put("cursor",cursor?:JSONObject.NULL))
+                                val rows=page.getJSONArray("entries")
+                                for(i in 0 until rows.length()){
+                                    val row=rows.getJSONObject(i)
+                                    val source=row.optJSONObject("sourceRecord")
+                                    val keys=linkedSetOf<String>()
+                                    if(source?.optString("provider")=="wikidata"&&source.optString("work")==work.id)
+                                        keys.add(source.optString("character"))
+                                    val evidence=row.optJSONArray("evidence")
+                                    val prefix="wikidata-roster:${work.id}:"
+                                    if(evidence!=null)for(j in 0 until evidence.length()){
+                                        val key=evidence.optString(j)
+                                        if(key.startsWith(prefix))keys.add(key.removePrefix(prefix))
+                                    }
+                                    for(external in keys.filter{it.matches(Regex("Q[1-9][0-9]{0,19}"))})
+                                        ledger.observeBinding(id,work.id,external,row.getString("canonicalId"))
+                                }
+                                cursor=page.optJSONObject("next")
+                                require(cursor!=null||page.optBoolean("complete")){"Incomplete signed roster recovery"}
+                            }while(cursor!=null)
+                            ledger.finishScan(id,work.id)
+                        }
+                        val roster=NexusK07Wikidata.roster(c,work,locale,signal){external->if(ledger.bindings(id,work.id,external).size>1)0L else ledger.seen(id,work.id,external)?.revision?:0L}
                         var added=0;var known=roster.alreadyKnown;var ambiguous=roster.ambiguous+roster.unlabeled
                         for(batch in roster.members.chunked(32)){
                             active()
                             val actions=batch.map{member->JSONObject().put("operation","register-character").put("series",code)
-                                .put("name",member.name).put("aliases",JSONArray(member.aliases)).put("source",member.source)}
+                                .put("name",member.name).put("aliases",JSONArray(member.aliases)).put("source",member.source).apply{
+                                    put("priorCandidates",JSONArray(ledger.bindings(id,work.id,member.id)))
+                                }}
                             NexusK07Transfer.livingBatch(c,opening.file,opening.grant,opening.key,actions,signal){action,result->
                                 val receipt=result.optJSONObject("canonicalMaintenance")?:result
                                 val canonicalId=receipt.optString("canonicalId")
@@ -159,7 +190,7 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                                     "added","existing","update"->{
                                         if(canonicalId.isBlank()){ambiguous++}
                                         else{
-                                            ledger.remember(id,work.id,action.getJSONObject("source").getString("character"),canonicalId)
+                                            ledger.remember(id,work.id,action.getJSONObject("source").getString("character"),canonicalId,action.getJSONObject("source").optLong("characterRevision"))
                                             if(receipt.optString("state")=="added")added++ else known++
                                         }
                                     }

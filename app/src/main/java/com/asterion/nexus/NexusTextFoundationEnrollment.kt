@@ -25,8 +25,8 @@ internal object NexusTextFoundationEnrollment {
         val donor=NexusCreatorTraining.textFoundationCandidate(c,target,s)?:return null
         val width=donor.getInt("width");val maximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir);val working=NexusResidentBudget.capacity(c)
         if(target=="E07"){
-            val graph=writing(width);if(graph.storageEstimate>maximum||graph.activeWorkingFloor>working)return null
-        }else{val graph=creator(width);if(graph.storageEstimate>maximum||graph.activeWorkingFloor>working)return null}
+            val graph=writing(width);if(graph.storageEstimate>maximum||graph.minimumWorkingEstimate>working)return null
+        }else{val graph=creator(width,maximum,working);if(graph.storageEstimate>maximum||graph.minimumWorkingEstimate>working)return null}
         return donor
     }
     @Synchronized fun approve(c:Context,target:String,candidate:JSONObject,s:CancellationSignal){
@@ -51,20 +51,25 @@ internal object NexusTextFoundationEnrollment {
         if(!current.has("targetJob")){current.put("targetJob",job);check(prefs(c).edit().putString(target,current.toString()).commit())}
     }
     fun visiblePending(c:Context,target:String):JSONObject?=pending(c,target)?.takeIf{untouched(c,target)}
-    fun writing(width:Int)=when(width){512->NexusWritingGraphProfiles.FRONTIER;768->NexusWritingGraphProfiles.DEEP_LITERARY;else->error("Unknown compatible Writing foundation")}
-    fun creator(width:Int)=when(width){512->NexusCreatorIntake.Graph.LARGE_CONSTRUCTION;768->NexusCreatorIntake.Graph.FRONTIER;else->error("Unknown compatible Creator foundation")}
+    fun writing(width:Int)=when(width){512->NexusWritingGraphProfiles.FRONTIER;768->NexusWritingGraphProfiles.DEEP_LITERARY;1024->NexusWritingGraphProfiles.SPECIALIST_LITERARY;else->error("Unknown compatible Writing foundation")}
+    fun creator(width:Int)=when(width){512->NexusCreatorIntake.Graph.LARGE_CONSTRUCTION;768->NexusCreatorIntake.Graph.FRONTIER;1024->NexusCreatorIntake.Graph.DEEP_CONSTRUCTION;else->error("Unknown compatible Creator foundation")}
+    private fun creator(width:Int,maximum:Long,working:Long):NexusCreatorIntake.Graph{
+        val candidate=NexusCreatorIntake.Graph.SPECIALIST_FOUNDATION
+        if(width==1024&&candidate.storageEstimate<=maximum&&candidate.minimumWorkingEstimate<=working)return candidate
+        return creator(width)
+    }
     fun writing(c:Context,maximum:Long):NexusWritingGraphProfiles?{
         val choice=pending(c,"E07")?:return null
         if(!untouched(c,"E07"))return null
         val graph=writing(choice.getInt("width"))
-        require(graph.storageEstimate<=maximum&&graph.activeWorkingFloor<=NexusResidentBudget.capacity(c)){"The optional shared foundation requires a larger actual device grant; independent Training is still available."}
+        require(graph.storageEstimate<=maximum&&graph.minimumWorkingEstimate<=NexusResidentBudget.capacity(c)){"The optional shared foundation requires a larger actual device grant; independent Training is still available."}
         return graph
     }
     fun creator(c:Context,maximum:Long):NexusCreatorIntake.Graph?{
         val choice=pending(c,"E09")?:return null
         if(!untouched(c,"E09"))return null
-        val graph=creator(choice.getInt("width"))
-        require(graph.storageEstimate<=maximum&&graph.activeWorkingFloor<=NexusResidentBudget.capacity(c)){"The optional shared foundation requires a larger actual device grant; independent Training is still available."}
+        val graph=creator(choice.getInt("width"),maximum,NexusResidentBudget.capacity(c))
+        require(graph.storageEstimate<=maximum&&graph.minimumWorkingEstimate<=NexusResidentBudget.capacity(c)){"The optional shared foundation requires a larger actual device grant; independent Training is still available."}
         return graph
     }
     fun validate(request:JSONObject):Boolean{

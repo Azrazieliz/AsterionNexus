@@ -32,7 +32,23 @@ fn belongs(row:&Value,series:&str)->bool{
 }
 // These are typed source pointers in the existing evidence list, not
 // mutable replacements for canonical identity or the linked K01.
-fn roster_source_key(work:&str,character:&str)->String{format!("wikidata-roster:{work}:{character}")}
+pub(crate) fn roster_source_key(work:&str,character:&str)->String{format!("wikidata-roster:{work}:{character}")}
+pub(crate) fn roster_bindings(row:&Value)->std::collections::BTreeSet<String>{
+    let valid=|id:&str|id.strip_prefix('Q').is_some_and(|n|!n.is_empty()&&n.len()<=20&&n.as_bytes()[0]!=b'0'&&n.bytes().all(|c|c.is_ascii_digit()));
+    let mut keys=std::collections::BTreeSet::new();
+    let source=&row["sourceRecord"];
+    if source["provider"]=="wikidata"{
+        if let (Some(work),Some(character))=(source["work"].as_str(),source["character"].as_str()){
+            if valid(work)&&valid(character){keys.insert(roster_source_key(work,character));}
+        }
+    }
+    for value in row["evidence"].as_array().into_iter().flatten().filter_map(Value::as_str){
+        if let Some((work,character))=value.strip_prefix("wikidata-roster:").and_then(|v|v.split_once(':')){
+            if valid(work)&&valid(character){keys.insert(value.to_owned());}
+        }
+    }
+    keys
+}
 fn conflicting_roster_source(row:&Value,work:&str,character:&str)->bool{
     let key=roster_source_key(work,character);
     row["evidence"].as_array().is_some_and(|rows|rows.iter().filter_map(Value::as_str)
@@ -80,6 +96,7 @@ impl NativeSession{
         match operation{
             "families"=>return query(self,json!({"mode":"namespaces"}),b),
             "resolve-series"=>return resolve_series(self,&label(request,"series")?,b),
+            "roster-bindings-page"=>return query(self,json!({"canonicalNamespace":"CH","mode":"roster-bindings-page","work":qid(request,"work")?,"limit":128,"cursor":request["cursor"]}),b),
             "get-character"=>return query(self,json!({"canonicalNamespace":"CH","mode":"get","canonicalId":label(request,"canonicalId")?}),b),
             _=>{}
         }
@@ -143,6 +160,11 @@ impl NativeSession{
                 let mut labels=aliases(&request["aliases"])?;
                 labels.retain(|a|a!=&name);
                 let mut candidates=std::collections::BTreeMap::<String,Value>::new();
+                let exact_key=roster_source_key(&source_work,&source_id);
+                let bound=query(self,json!({"canonicalNamespace":"CH","mode":"roster-source","sourceKey":exact_key}),b)?;
+                for row in bound["entries"].as_array().ok_or("E_TYPE: exact roster source lookup")?{
+                    candidates.insert(label(row,"canonicalId")?,row.clone());
+                }
                 // Exact aliases are evaluated in the selected series, rather
                 // than equating a namesake from a different series.
                 for text in std::iter::once(&name).chain(labels.iter()){
@@ -153,28 +175,30 @@ impl NativeSession{
                 }
                 // A previously retained exact provider identity continues to
                 // refer to the same entry even after a source label changes.
-                if let Some(id)=request["priorCanonical"].as_str(){
+                let mut prior_ids=std::collections::BTreeSet::new();
+                if let Some(id)=request["priorCanonical"].as_str(){prior_ids.insert(id);}
+                for id in request["priorCandidates"].as_array().into_iter().flatten(){
+                    prior_ids.insert(id.as_str().ok_or("E_TYPE: prior roster candidate")?);
+                }
+                for id in prior_ids{
                     let old=query(self,json!({"canonicalNamespace":"CH","mode":"get","canonicalId":id}),b)?;
                     if let Some(row)=old["entries"].as_array().and_then(|rows|rows.first()){
-                        let prior=&row["sourceRecord"];
-                        if belongs(row,&series)&&prior["provider"]=="wikidata"&&prior["work"]==source_work&&prior["character"]==source_id{
+                        if roster_bindings(row).contains(&exact_key){
                             candidates.insert(id.to_owned(),row.clone());
                         }
                     }
                 }
                 if !candidates.is_empty(){
                     let rows=candidates.values().collect::<Vec<_>>();
-                    let conflict=rows.len()!=1||rows[0]["lifecycle"]=="retired"||{
+                    let conflict=rows.len()!=1||rows[0]["lifecycle"]=="retired"||!belongs(rows[0],&series)||{
                         let prior=&rows[0]["sourceRecord"];
                         (prior["provider"]=="wikidata"&&(prior["character"]!=source_id||prior["work"]!=source_work))
                             ||conflicting_roster_source(rows[0],&source_work,&source_id)
                     };
                     if conflict{return Ok(json!({"state":"character-review-required","candidates":rows,"published":false}));}
-                    let row=rows[0];let key=roster_source_key(&source_work,&source_id);
+                    let row=rows[0];
                     let old=row["evidence"].as_array().ok_or("E_TYPE: retained Character evidence")?;
-                    if old.iter().any(|e|e==&key){
-                        return Ok(json!({"state":"existing","canonicalId":row["canonicalId"],"published":false}));
-                    }
+
                     // Record the exact observed series membership on the
                     // same canonical identity. A subsequent namesake cannot
                     // claim that entry; the linked K01 stays untouched.
@@ -185,7 +209,15 @@ impl NativeSession{
                     action["operation"]=json!("update");action["canonicalNamespace"]=json!("CH");
                     action["canonicalId"]=row["canonicalId"].clone();
                     action["expectedEntryDigest"]=row["entryDigest"].clone();
-                    action["changes"]=json!({"evidence":merged});
+                    let mut kept=row["aliases"].as_array().ok_or("E_TYPE: retained Character aliases")?.clone();
+                    for text in std::iter::once(&name).chain(labels.iter()){
+                        if row["canonicalName"]==text.as_str()||kept.iter().any(|alias|alias==text.as_str()||alias["text"]==text.as_str()){continue;}
+                        kept.push(json!({"text":text,"locale":row["locale"],"scope":row["scope"]}));
+                    }
+                    if &merged==old&&row["aliases"].as_array()==Some(&kept){
+                        return Ok(json!({"state":"existing","canonicalId":row["canonicalId"],"published":false}));
+                    }
+                    action["changes"]=json!({"evidence":merged,"aliases":kept});
                 }else{
                     let definitions=query(self,json!({"mode":"namespaces","name":"CH"}),b)?;
                     let def=definitions["entries"].as_array().and_then(|rows|rows.iter().find(|r|r["canonicalNamespace"]=="CH"))
@@ -223,6 +255,9 @@ mod tests{
         assert_eq!(evidence(&source,true)?.len(),5);
         let matched=json!({"evidence":[roster_source_key("Q100","Q200")]});
         assert!(!conflicting_roster_source(&matched,"Q100","Q200"));
+        assert_eq!(roster_bindings(&matched),[roster_source_key("Q100","Q200")].into_iter().collect());
+        assert_eq!(roster_bindings(&json!({"sourceRecord":source})),roster_bindings(&matched));
+        assert!(roster_bindings(&json!({"evidence":["wikidata-roster:Q0:Q200","wikidata-roster:Q100:Q200:garbage"]})).is_empty());
         assert!(conflicting_roster_source(&matched,"Q100","Q201"));
         assert!(!conflicting_roster_source(&matched,"Q300","Q200"));
         let mut wrong=source.clone();wrong["relationship"]=json!("P31");
