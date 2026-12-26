@@ -38,6 +38,14 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
                           val proof:JSONObject,val reinspection:JSONObject?)
     companion object{
         private val hex=Regex("[0-9a-f]{64}")
+        internal fun validateTaxonomyTermPin(value:JSONObject){
+            val term=value.getString("term");val family=value.getString("family")
+            require(value.getString("schema")=="nexus.signed-k07-subject-term/1"&&value.getString("scope")=="subject"&&
+                value.get("canonicalWrite")==false&&value.getString("namespace").isNotBlank()&&
+                hex.matches(value.getString("revision"))&&hex.matches(value.getString("sha256"))&&hex.matches(value.getString("entryDigest"))&&
+                family.matches(Regex("[A-Za-z]+"))&&family!="CH"&&family!="SE"&&term.startsWith(family)&&
+                term.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*"))&&value.getString("name").isNotBlank())
+        }
         internal val correctionChoices=setOf("propose-protected-correction","reject-protected-correction","abstain-protected-correction")
         internal fun validateComparison(proof:JSONObject,namespace:String,revision:String,
                                         objectId:String,reading:Int,subject:String,scope:Scope,
@@ -416,6 +424,46 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
             receipt.getString("choice")== (if(positive)"confirm-observation" else "reject"))
         require(selection.getString("observationDigest")==digest(row)&&term in observedAttributeTerms(family,row)){"Reviewed attribute evidence changed"}
         return teachingRows(fresh,original,receipt,listOf(term to positive))
+    }
+
+    /** New taxonomy entries are intentionally teachable before the native
+     * recognizer has learned to observe them. The owner selects a term from
+     * the live signed K07 and explicitly describes this visible region; that
+     * observation is distinct from a native accepted attribute. */
+    fun reviewTaxonomyTerm(original:Original,decision:Decision,term:JSONObject,positive:Boolean,
+                           event:String,reviewedAt:Long):JSONObject{
+        validateTaxonomyTermPin(term)
+        val fresh=exactDecision(decision,original)
+        // Reopen the exact actual subject even if this new family did not
+        // exist in the older producer's observation vocabulary.
+        observations(fresh)
+        return review(original,fresh,if(positive)"confirm-observation" else "reject",null,event,reviewedAt)
+            .put("selectedTaxonomyTeaching",JSONObject().put("schema","nexus.native-owner-taxonomy-teaching/1")
+                .put("term",JSONObject(term.toString())).put("positive",positive)
+                .put("subject",fresh.subject.offer.getString("subject")).put("region",fresh.subject.offer.getInt("region"))
+                .put("ownerObservedVisibleApplicable",true).put("claimsNativeObservation",false).put("canonicalWrite",false))
+    }
+    fun taxonomyTeaching(original:Original,decision:Decision,receipt:JSONObject,currentTerm:JSONObject):List<JSONObject>{
+        validateTaxonomyTermPin(currentTerm)
+        val chosen=receipt.getJSONObject("selectedTaxonomyTeaching")
+        val fresh=exactDecision(decision,original);observations(fresh)
+        val positive=chosen.getBoolean("positive")
+        require(chosen.getString("schema")=="nexus.native-owner-taxonomy-teaching/1"&&
+            chosen.get("canonicalWrite")==false&&chosen.get("claimsNativeObservation")==false&&
+            chosen.getBoolean("ownerObservedVisibleApplicable")&&digest(chosen.getJSONObject("term"))==digest(currentTerm)&&
+            chosen.getString("subject")==fresh.subject.offer.getString("subject")&&chosen.getInt("region")==fresh.subject.offer.getInt("region")&&
+            receipt.getString("schema")=="nexus.native-recognition-owner-review/1"&&receipt.get("canonicalWrite")==false&&
+            receipt.get("independentAcceptance")==false&&receipt.get("learningAuthorized")==false&&
+            receipt.getString("sourceKey")==original.sourceKey&&receipt.getString("sha256")==original.sha256&&receipt.getLong("bytes")==original.bytes&&
+            receipt.getString("namespace")==namespace&&receipt.getString("revision")==revision&&
+            receipt.getString("object")==fresh.output.id&&receipt.getInt("reading")==fresh.reading&&
+            digest(receipt.getJSONObject("taskCheckpoint"))==digest(fresh.output.witness)&&
+            receipt.getString("nativeSourceDigest")==digest(fresh.output.source)&&
+            receipt.getString("decisionDigest")==digest(fresh.value)&&digest(receipt.getJSONObject("subject"))==digest(fresh.subject.offer)&&
+            receipt.getString("choice")== (if(positive)"confirm-observation" else "reject"))
+        return teachingRows(fresh,original,receipt,listOf(currentTerm.getString("term") to positive)).map{
+            it.put("taxonomyTermPin",JSONObject(currentTerm.toString()))
+        }
     }
 
     fun correctionTeaching(original:Original,comparison:Comparison,receipt:JSONObject):List<JSONObject>{

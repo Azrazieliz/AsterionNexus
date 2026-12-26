@@ -56,6 +56,20 @@ class NexusNativeSelectedAttributeReviewTest{
             assertEquals(original.sha256,actual.getString("source"));assertEquals(original.sourceKey,actual.getString("sourceLocation"))
             assertFalse(actual.getBoolean("canonicalWrite"));assertFalse(receipt.getBoolean("learningAuthorized"))
         }
+        val term=JSONObject().put("schema","nexus.signed-k07-subject-term/1").put("namespace","actual-K07")
+            .put("revision","c".repeat(64)).put("sha256","d".repeat(64)).put("entryDigest","e".repeat(64))
+            .put("term","SP9000").put("family","SP").put("name","New subject trait").put("scope","subject").put("canonicalWrite",false)
+        for(positive in listOf(true,false)){
+            val receipt=review.reviewTaxonomyTerm(original,decision,term,positive,"new-term-test",100)
+            val actual=review.taxonomyTeaching(original,decision,receipt,term).single()
+            assertEquals("SP9000",actual.getString("term"));assertEquals(positive,actual.getBoolean("positive"))
+            assertEquals(term.toString(),actual.getJSONObject("taxonomyTermPin").toString())
+            assertFalse(receipt.getJSONObject("selectedTaxonomyTeaching").getBoolean("claimsNativeObservation"))
+            val stale=JSONObject(term.toString()).put("revision","f".repeat(64))
+            assertTrue(runCatching{review.taxonomyTeaching(original,decision,receipt,stale)}.isFailure)
+            val wrongScope=JSONObject(term.toString()).put("scope","image")
+            assertTrue(runCatching{review.taxonomyTeaching(original,decision,receipt,wrongScope)}.isFailure)
+        }
         assertTrue(review.teaching(original,decision,review.review(original,decision,"confirm-observation",null)).isEmpty())
         assertTrue(runCatching{review.reviewAttribute(original,decision,"eyes","HC01",true,shown,"test",100)}.isFailure)
         val prior=review.reviewAttribute(original,decision,"eyes","EC01",true,shown,"test",100)

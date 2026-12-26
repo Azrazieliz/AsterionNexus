@@ -100,11 +100,88 @@ pub(crate) fn difficulty(cadence:&Value,roles:&BTreeSet<&str>)->Option<f64>{
     }
     (count>0).then(||sum/count as f64)
 }
+/// Compare only the same actual prepared view, objective and original
+/// evidence. Different original/augmentation losses cannot establish progress
+/// or stagnation. The deterministic diagnostic cohort is sized by this
+/// invocation's metadata grant; it never limits eligible training sources.
+const MATCHED_SCHEMA:&str="asterion.matched-teaching-cadence/1";
+pub(crate) fn merge_matched(previous:&Value,stages:&Value,steps:&Value,course:&str,b:&mut operative::Budget<'_>)->Result<Value>{
+    if steps["schema"]!="asterion.native-teaching-step-observations/1"||steps["independentQualityVerified"]!=false||
+        stages["schema"]!="asterion.native-teaching-observations/1"{return Err("E_INTEGRITY: exact matched teaching observations".into());}
+    let capacity=matched_capacity(b);
+    let mut cohort=matched_roster(previous,capacity,b)?;
+    let stage_roster=stages["stages"].as_object().ok_or("E_TYPE: actual matched teaching stage roster")?;
+    for row in steps["steps"].as_array().ok_or("E_TYPE: actual matched teaching steps")?{
+        b.branch()?;let name=operative::field(row,"stage")?;
+        let graph=stage_roster.get(name).filter(|r|r["mixedObjective"]==false&&r["objective"]==row["objective"]);
+        let Some(graph)=graph else{continue};let graph=operative::field(graph,"graph")?;
+        let Some(view)=row["preparedViewDigest"].as_str().filter(|v|v.len()==64&&v.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))else{continue};
+        let loss=row["loss"].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: matched actual teaching loss")?;
+        let step=row["step"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: matched optimizer step")?;
+        if capacity==0{continue;}
+        let identity=operative::digest_metered("native-matched-teaching-view/1",&json!({"stage":name,"graph":graph,"objective":row["objective"],"view":view,"originals":row["evidence"]}),&mut |n|b.charge(n,0))?;
+        if let Some(prior)=cohort.get_mut(&identity){
+            // Duplicate delivery of a committed slice cannot fabricate an
+            // additional paired observation. A signed course advances steps.
+            if prior["lastCourse"]==course&&prior["lastStep"].as_u64().is_some_and(|v|v>=step){continue;}
+            prior["lastLoss"]=json!(loss);prior["lastStep"]=json!(step);prior["lastCourse"]=json!(course);
+            prior["observations"]=json!(prior["observations"].as_u64().ok_or("E_TYPE: prior matched count")?.checked_add(1).ok_or("E_LIMIT: matched observations")?);
+        }else{
+            if cohort.len()==capacity{let last=cohort.keys().next_back().cloned().ok_or("E_INVARIANT: retained diagnostic roster")?;if last<identity{continue;}cohort.remove(&last);}
+            cohort.insert(identity,json!({"graph":graph,"firstLoss":loss,"lastLoss":loss,"lastStep":step,"lastCourse":course,"observations":1}));
+        }
+    }
+    Ok(matched_record(cohort))
+}
+fn matched_capacity(b:&operative::Budget<'_>)->usize{
+    // This is a diagnostic metadata lease, not a limit on training.
+    let room=b.limits.memory_bytes.min(b.limits.output_bytes)/8192;
+    usize::try_from(room.min(b.limits.work.saturating_sub(b.work)/4096).min(b.limits.branches.saturating_sub(b.branches)/8)).unwrap_or(usize::MAX)
+}
+fn matched_roster(previous:&Value,capacity:usize,b:&mut operative::Budget<'_>)->Result<serde_json::Map<String,Value>>{
+    if previous["schema"]!=MATCHED_SCHEMA{return Ok(serde_json::Map::new());}
+    let mut rows=serde_json::Map::new();
+    for (key,row) in previous["views"].as_object().ok_or("E_TYPE: retained matched teaching cohort")?.iter().take(capacity){b.branch()?;rows.insert(key.clone(),row.clone());}Ok(rows)
+}
+fn matched_record(cohort:serde_json::Map<String,Value>)->Value{json!({"schema":MATCHED_SCHEMA,"views":cohort,"independentQualityVerified":false,"selection":"deterministic-resource-sized-exact-view-cohort"})}
+/// A verified predecessor supplies its actual evidence under the new grant.
+pub(crate) fn inherit_matched(previous:&Value,b:&mut operative::Budget<'_>)->Result<Value>{Ok(matched_record(matched_roster(previous,matched_capacity(b),b)?))}
+/// Signed same-view changes are diagnostic training evidence only. Two or
+/// more genuinely distinct matched views avoid choosing a new large branch
+/// solely because one repeated training sample fluctuated.
+pub(crate) fn matched_difficulty(cadence:&Value,roles:&BTreeSet<&str>)->Option<f64>{
+    if cadence["schema"]!=MATCHED_SCHEMA||cadence["independentQualityVerified"]!=false{return None;}
+    let mut sum=0.0;let mut count=0u64;
+    for row in cadence["views"].as_object()?.values(){
+        if row["observations"].as_u64().unwrap_or(0)<2||!row["graph"].as_str().is_some_and(|g|roles.contains(g)){continue;}
+        let (Some(a),Some(z))=(row["firstLoss"].as_f64(),row["lastLoss"].as_f64())else{continue};
+        if !a.is_finite()||!z.is_finite(){continue;}
+        let scale=a.abs().max(z.abs()).max(1e-12);let (a,z)=(a/scale,z/scale);
+        sum+=(z-a)/(z.abs()+a.abs()+1e-12);count+=1;
+    }
+    (count>=2).then(||sum/count as f64)
+}
 use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn matched_difficulty_never_confuses_unfamiliar_or_revised_view_with_progress()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=operative::Budget::new(operative::Limits::default(),&cancel);
+        let stages=json!({"schema":"asterion.native-teaching-observations/1","stages":{"s":{"graph":"codec","objective":"a","mixedObjective":false}}});
+        let row=|step:u64,view:char,evidence:&str,loss:f64|json!({"step":step,"stage":"s","objective":"a","evidence":[evidence],"preparedViewDigest":view.to_string().repeat(64),"loss":loss});
+        let batch=|steps:Vec<Value>|json!({"schema":"asterion.native-teaching-step-observations/1","independentQualityVerified":false,"steps":steps});
+        let roles=BTreeSet::from(["codec"]);
+        let first=merge_matched(&Value::Null,&stages,&batch(vec![row(1,'a',"original-a",10.0),row(2,'b',"original-b",20.0)]),"course-a",&mut b)?;
+        let unrelated=merge_matched(&first,&stages,&batch(vec![row(3,'a',"different-source",0.1),row(4,'c',"original-b",0.1)]),"course-a",&mut b)?;
+        assert_eq!(matched_difficulty(&unrelated,&roles),None);
+        let resumed=inherit_matched(&unrelated,&mut b)?;
+        let second=merge_matched(&resumed,&stages,&batch(vec![row(1,'a',"original-a",5.0),row(2,'b',"original-b",10.0)]),"course-b",&mut b)?;
+        assert!((matched_difficulty(&second,&roles).unwrap()+1.0/3.0).abs()<1e-10);
+        let repeated=merge_matched(&second,&stages,&batch(vec![row(1,'a',"original-a",0.0),row(2,'b',"original-b",0.0)]),"course-b",&mut b)?;
+        assert_eq!(matched_difficulty(&second,&roles),matched_difficulty(&repeated,&roles));
+        assert!(matched_difficulty(&second,&BTreeSet::from(["other"])).is_none());Ok(())
+    }
     #[test]fn retains_all_updated_originals_in_actual_slice_order()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
         let stage=json!({"name":"step-a","graph":"codec"});

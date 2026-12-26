@@ -82,6 +82,12 @@ internal object NexusArrangement {
         approvedTask?.let{record.put("signedTask",it.witness())}
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
         if(autoGoal)record.put("acousticGoalPolicy",NexusSoundGoalPin.POLICY)
+        // Do not change any already-retained pre-partition automatic work.
+        // New blank-score takes get their own exact internal clock identity.
+        val formerAutoBasis=if(autoGoal)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
+        val autoPartition=autoGoal&&sections.size==1&&formerAutoBasis!=null&&
+            !NexusSoundGoalPin.has(c,formerAutoBasis)&&NexusSoundArrangementLookup.read(c,formerAutoBasis)==null
+        if(autoPartition)record.put("automaticSectionClockPolicy",NexusSoundAutoSections.POLICY)
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val inputs=p.copy(record)
         val basis=NexusSoundWorkIdentity.lookup(inputs,project,search)
@@ -142,9 +148,9 @@ internal object NexusArrangement {
             val formCapacity=edition.form
             edition.checkText(brief,sections)
             val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
-            val allowance=if(durationUs==null)NexusSoundEstimate.space(edition,sections.size,bpm,beats,bars,barMemory,oneCopy)
+            val baseAllowance=if(durationUs==null)NexusSoundEstimate.space(edition,sections.size,bpm,beats,bars,barMemory,oneCopy)
                 else NexusSoundEstimate.durationSpace(edition,sections.size,durationUs,oneCopy)
-            val pad=NexusSoundWaveContainer.pad(allowance.frames,channels)
+            val pad=NexusSoundWaveContainer.pad(baseAllowance.frames,channels)
             val grid=invoke(JSONObject().put("mode","grid").put("sections",sections.size).apply{
                 if(durationUs==null)put("bpm",bpm).put("beats",beats).put("bars",bars)
                 else put("durationUsPerSection",durationUs)
@@ -157,8 +163,16 @@ internal object NexusArrangement {
                 val expected=NexusSoundEstimate.durationEnds(rate,sections.size,durationUs)
                 require((0 until ends.length()).all{ends.getLong(it)==expected[it+1]}){"Native elapsed-time boundaries differ"}
             }
-            fun end(i:Int)=if(i==0)0L else ends.getLong(i-1)
-            val frames=end(sections.size);val stride=Math.multiplyExact(3,channels)
+            val total=ends.getLong(ends.length()-1)
+            val renderEnds=if(autoPartition){
+                if(durationUs!=null)NexusSoundAutoSections.elapsed(total,rate)
+                else NexusSoundAutoSections.musical(total,rate,bpm,beats,bars)
+            }else LongArray(ends.length()){ends.getLong(it)}
+            val renderCount=renderEnds.size
+            if(autoPartition)record.put("automaticSectionEnds",JSONArray(renderEnds.toList()))
+            fun end(i:Int)=if(i==0)0L else renderEnds[i-1]
+            val frames=end(renderCount);val stride=Math.multiplyExact(3,channels)
+            val allowance=if(autoPartition)NexusSoundEstimate.partitionedSpace(edition,frames,renderCount,oneCopy)else baseAllowance
             if(measured!=null)require(rate==16000&&channels==2&&frames==measured.frames&&frames>window){
                 "Reviewed arrangements require stereo 16 kHz and must extend beyond one native window."
             }
@@ -177,7 +191,7 @@ internal object NexusArrangement {
             // additional journal row is included in the conservative space
             // admission; no duration or audio extent is changed.
             val feedbackPossible=macroAvailable&&!barMemory&&macroSpan>=2L
-            val feedbackExtra=if(feedbackPossible)(frames+macroSpan-1L)/macroSpan+sections.size else 0L
+            val feedbackExtra=if(feedbackPossible)(frames+macroSpan-1L)/macroSpan+renderCount else 0L
             val records=Math.addExact(allowance.records,feedbackExtra)
             val peak=Math.addExact(Math.addExact(allowance.peak,Math.multiplyExact(feedbackExtra,recordBytes)),
                 if(sidecarAvailable)Math.multiplyExact(records,(macroRecordMaximum+4).toLong())else 0L)
@@ -188,8 +202,8 @@ internal object NexusArrangement {
             val comparisons=JSONArray()
             if(autoGoal){
                 require(macroLanguageAvailable){"This edition has no acquired original acoustic goal vocabulary."}
-                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,sections.size,edition.score,signal){previous->
-                    progress("Composing original acoustic direction · section ${previous.size+1} of ${sections.size}")
+                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal){previous->
+                    progress("Composing original acoustic direction · section ${previous.size+1} of ${renderCount}")
                     invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)))
                 }
                 val rows=acquired.getJSONArray("goals")
@@ -289,6 +303,7 @@ internal object NexusArrangement {
                         pcm.seek(0);pcm.write(waveHeader)
                         val completeWave=MessageDigest.getInstance("SHA-256").apply{update(waveHeader)}
                         var position=0;var section=0;var ordinal=0
+                        val sectionFeedback=if(autoPartition)NexusSoundSectionFeedback(renderEnds,rate,channels,planned)else null
                         var history:JSONObject?=null
                         val executed=JSONObject()
                         fun recordReceipts(rows:JSONObject?){
@@ -419,6 +434,7 @@ internal object NexusArrangement {
                                 chain=hash(data,proof,macroBytes)
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
                                 recordReceipts(macroRow?.optJSONObject("receipts"))
+                                sectionFeedback?.append(position.toLong(),data,signal::throwIfCanceled)
                                 completeWave.update(data)
                                 if(causalHistory){
                                     // Recovery reads each already-authenticated journal
@@ -564,6 +580,7 @@ internal object NexusArrangement {
                                 if(proof!=null)log.write(proof)
                                 log.write(chain)
                                 if(barMemory||ordinal%16==0)log.fd.sync()
+                                sectionFeedback?.append(position.toLong(),data,signal::throwIfCanceled)
                                 position+=n
                                 pulseLog?.advance(checkNotNull(span),n,checkNotNull(proof),position,chain)
                             }
@@ -580,6 +597,7 @@ internal object NexusArrangement {
                         }
                         pcm.setLength(waveBytes);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
+                        if(sectionFeedback!=null)record.put("actualAcousticSectionOutcomes",sectionFeedback.complete())
                         if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
                         if(causalHistory)record.put("causalHistory",checkNotNull(history))
                         if(macroFeedback)record.put("macroRealizationSummary",JSONObject().put("policy",MACRO_REALIZATION)

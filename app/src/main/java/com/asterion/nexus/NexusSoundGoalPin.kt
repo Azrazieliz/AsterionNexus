@@ -12,8 +12,16 @@ import java.io.File
  * changes or interruption cannot silently plan a different arrangement. */
 internal object NexusSoundGoalPin {
     const val POLICY="asterion.sound-acquired-acoustic-goal/1"
-    private const val SCHEMA="nexus.sound-acoustic-goal-pin/1"
+    private const val SCHEMA="nexus.sound-acoustic-goal-pin/2"
+    private const val OLD_SCHEMA="nexus.sound-acoustic-goal-pin/1"
     private val p=NexusCorpusProtocol
+    fun has(c:Context,basis:String):Boolean{
+        require(p.sha.matches(basis))
+        val root=File(c.noBackupFilesDir.canonicalFile,"nexus-sound-goal-plans")
+        val file=File(root,basis+".signed")
+        require(file.canonicalFile==file)
+        return file.isFile||File(file.path+".bak").isFile
+    }
     @Synchronized fun obtain(c:Context,basis:String,revision:String,route:JSONObject?,count:Int,capacity:Int,
                              signal:CancellationSignal,construct:(List<String>)->JSONObject):JSONObject {
         require(p.sha.matches(basis)&&p.sha.matches(revision)&&count>0&&capacity>2)
@@ -22,22 +30,27 @@ internal object NexusSoundGoalPin {
         val path=File(root,basis+".signed");require(path.canonicalFile==path)
         val file=AtomicFile(path);val routeDigest=route?.let(p::digest).orEmpty()
         fun verify(row:JSONObject):JSONObject{
-            require(row.getString("schema")==SCHEMA&&row.getString("basis")==basis&&row.getString("revision")==revision&&row.getString("route")==routeDigest)
-            val goals=row.getJSONArray("goals");require(goals.length()==count)
-            for(i in 0 until count){
+            val schema=row.getString("schema")
+            require(schema in setOf(SCHEMA,OLD_SCHEMA)&&row.getString("basis")==basis&&row.getString("revision")==revision&&row.getString("route")==routeDigest)
+            val goals=row.getJSONArray("goals")
+            require(if(schema==OLD_SCHEMA)goals.length()==count else row.getInt("expectedCount")==count&&goals.length()<=count)
+            for(i in 0 until goals.length()){
                 val goal=goals.getJSONObject(i)
                 require(goal.getString("revision")==revision&&goal.getString("policy")==POLICY&&!goal.getBoolean("claimsObservedFuture")&&!goal.getBoolean("independentMusicalQualityAccepted")&&
                     goal.getString("goal").isNotBlank()&&p.utf8(goal.getString("goal")).size+2<=capacity&&goal.getDouble("scoreNll").isFinite())
             }
             return row
         }
-        NexusPhoneReview.load(file)?.let{return verify(it)}
-        val values=JSONArray();val previous=ArrayList<String>()
-        repeat(count){
+        val retained=NexusPhoneReview.load(file)?.let(::verify)
+        if(retained!=null&&retained.getJSONArray("goals").length()==count)return retained
+        val values=retained?.getJSONArray("goals")?:JSONArray()
+        val previous=ArrayList<String>();for(i in 0 until values.length())previous+=values.getJSONObject(i).getString("goal")
+        val row=JSONObject().put("schema",SCHEMA).put("basis",basis).put("revision",revision).put("route",routeDigest).put("expectedCount",count).put("goals",values)
+        while(values.length()<count){
             signal.throwIfCanceled()
             val goal=construct(previous.toList());values.put(goal);previous+=goal.getString("goal")
+            verify(row);signal.throwIfCanceled();NexusPhoneReview.save(file,row)
         }
-        val row=verify(JSONObject().put("schema",SCHEMA).put("basis",basis).put("revision",revision).put("route",routeDigest).put("goals",values))
-        signal.throwIfCanceled();NexusPhoneReview.save(file,row);return row
+        return verify(row)
     }
 }

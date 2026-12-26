@@ -1307,7 +1307,8 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
-    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page")){
+    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"))&&
+        !(q["mode"]=="questionLookup"&&q["subjectTermsOnly"]==true){
         reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
     }
     let objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};let hash=objects.get(&store,&root.key())?.ok_or("E_INTEGRITY: canonical K07 profile")?;
@@ -1346,8 +1347,10 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         let families=q["families"].as_array().map(|rows|rows.iter().map(|row|
             row.as_str().ok_or("E_TYPE: question family")).collect::<std::result::Result<BTreeSet<_>,_>>()).transpose()?;
         let mut seen=BTreeSet::new();
+        let subject_only=q["subjectTermsOnly"]==true;
         for(code,n)in &catalog.namespaces{
             if n.state!="active"||families.as_ref().is_some_and(|set|!set.contains(code.as_str())){continue;}
+            if subject_only&&(n.definition.kind!="tag"||named(&taxonomy["families"],code).is_none_or(|family|family["scope"]!="subject")){continue;}
             for value in names{
                 let name=value.as_str().ok_or("E_TYPE: question name")?;
                 let normalized=normalize(name)?;
@@ -1359,6 +1362,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     if id!=name&&!aliases(&row["payload"])?.iter().any(|alias|normalize(&alias.text).is_ok_and(|s|s==normalized)){
                         return Err("E_INTEGRITY: question alias posting differs from signed semantic record".into());
                     }
+                    if subject_only&&(!active(&row)||recognition_term(taxonomy,&id).ok()!=Some(code.as_str())){continue;}
                     if !seen.insert((code.clone(),id)){continue;}
                     validate_record(&n.definition,&row,namespace)?;
                     let object=SemanticId::from_str(operative::field(&row,"id")?)?;
@@ -1686,6 +1690,10 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     drop(store);
     let mut result=json!({"namespace":namespace.to_string(),"revision":revision,"state":state,"entries":entries,"next":next,"complete":next.is_null(),
         "count":count,"canonicalAuthority":"pinned-signed-K07","ownerWrite":false});
+    if mode=="questionLookup"&&q["subjectTermsOnly"]==true{
+        result["scope"]=json!("active-signed-subject-teaching-terms-only");
+        result["canonicalWrite"]=json!(false);
+    }
     if mode=="recognition-postings"||mode=="recognition-shortlist"{
         result["scope"]=json!("positive-character-support-only");
         if mode=="recognition-postings"{result["count"]=json!(result["entries"].as_array().map_or(0,Vec::len));}

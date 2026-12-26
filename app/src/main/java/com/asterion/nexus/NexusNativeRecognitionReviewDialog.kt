@@ -227,6 +227,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
                     button("Evidence"){attributeEvidence(d,family,row)}
                 }else scalar(family,row)
             }
+            button("Teach an attribute from current Knowledge"){chooseTaxonomyTeaching(d)}
             button("Subject provenance"){details("Subject provenance",d.subject.offer)}
             heading("Owner decision")
             text("Local observations only. Canonical and learning authority are not granted.")
@@ -261,6 +262,56 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         }){saved->
             clear();text("Selected attribute review saved · local receipt ${saved.first}\n"+
                 if(saved.second)"The selected term alone was retained for future recognition learning. No canonical write." else "No canonical write was made.")
+            button("Return to decision"){renderDecision(d)}
+        }
+    }
+
+    private fun chooseTaxonomyTeaching(d:NexusNativeRecognitionReview.Decision){
+        clear();heading("Teach this visible region")
+        text("Choose an existing K07 subject term, including newly added ones. Teach only what is visible and applicable; leave uncertain details alone.")
+        val nameInput=EditText(activity).apply{hint="Tag name, alias or code";setSingleLine(true);setTextColor(silver)}
+        body.addView(nameInput)
+        button("Find term"){
+            val name=nameInput.text.toString().trim();if(name.isBlank())return@button
+            val engine=NexusCoreRecognitionNative(activity.applicationContext)
+            job("Looking up current signed K07 subject terms…",{
+                val ref=(engine.selection() as? com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Selection.Selected)?.ref
+                    ?:error("Current E08 recognition edition unavailable")
+                val terms=engine.reviewableSubjectTerms(ref,name,cancel,cancel::throwIfCanceled)
+                ref to terms
+            }){(ref,terms)->
+                clear();heading("Choose exact Knowledge term")
+                if(terms.isEmpty())text("No active subject term matches. Add it in Identification first if it is new.")
+                for(term in terms)button(term.getString("name")+" · "+term.getString("family")+" · "+term.getString("term")){
+                    clear();heading(term.getString("name"))
+                    text("This is your observation of the selected original region, not a native confidence decision.")
+                    button("Present in this visible region"){saveTaxonomyTeaching(d,ref,term,true)}
+                    button("Absent from this visible region"){saveTaxonomyTeaching(d,ref,term,false)}
+                    button("Back"){chooseTaxonomyTeaching(d)}
+                }
+                button("Search another term"){chooseTaxonomyTeaching(d)}
+                button("Return to decision"){renderDecision(d)}
+            }
+        }
+        button("Return to decision"){renderDecision(d)}
+    }
+    private fun saveTaxonomyTeaching(d:NexusNativeRecognitionReview.Decision,ref:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref,
+                                      shown:JSONObject,positive:Boolean){
+        val event=java.util.UUID.randomUUID().toString();val reviewedAt=System.currentTimeMillis()
+        job("Rechecking the exact source, subject and current Knowledge term…",{
+            val now=NexusNativeArtworkProvider.revalidateReviewOriginal(activity.applicationContext,uri,name,session.reviewReadBytes,original,cancel)
+            require(now==original){"Selected source changed; reopen review"}
+            val engine=NexusCoreRecognitionNative(activity.applicationContext)
+            val term=engine.reviewableSubjectTerms(ref,shown.getString("term"),cancel,cancel::throwIfCanceled)
+                .singleOrNull{NexusNativeRecognitionReview.digest(it)==NexusNativeRecognitionReview.digest(shown)}
+                ?:error("Current K07 term revision changed; select it again")
+            val receipt=review.reviewTaxonomyTerm(now,d,term,positive,event,reviewedAt)
+            val id=persist(now,event,receipt)
+            val taught=try{retainTeaching(now,review.taxonomyTeaching(now,d,receipt,term))}catch(_:Exception){false}
+            id to taught
+        }){saved->
+            clear();text("Selected term review saved · local receipt ${saved.first}\n"+
+                if(saved.second)"The visible-region cue can now teach future recognition. No canonical write." else "No canonical write was made.")
             button("Return to decision"){renderDecision(d)}
         }
     }

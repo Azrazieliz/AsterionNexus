@@ -42,12 +42,15 @@ internal object CoreOwnerArtworkEvidence {
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,
             aperture TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,embedding TEXT NOT NULL,
             positive INTEGER NOT NULL,proof TEXT NOT NULL,event TEXT NOT NULL,
-            source_support_json TEXT NOT NULL DEFAULT 'null',
+            source_support_json TEXT NOT NULL DEFAULT 'null',taxonomy_pin_json TEXT NOT NULL DEFAULT 'null',
             PRIMARY KEY(edition,authority,source_sha,aperture,scope,term)
         )""")
         if(!db.rawQuery("PRAGMA table_info(fusion_e08_region_teaching)",null).use{r->
             var found=false;while(r.moveToNext())if(r.getString(1)=="source_support_json")found=true;found
         })db.execSQL("ALTER TABLE fusion_e08_region_teaching ADD COLUMN source_support_json TEXT NOT NULL DEFAULT 'null'")
+        if(!db.rawQuery("PRAGMA table_info(fusion_e08_region_teaching)",null).use{r->
+            var found=false;while(r.moveToNext())if(r.getString(1)=="taxonomy_pin_json")found=true;found
+        })db.execSQL("ALTER TABLE fusion_e08_region_teaching ADD COLUMN taxonomy_pin_json TEXT NOT NULL DEFAULT 'null'")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_review_source_links (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,location_key TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,location_key)
@@ -115,15 +118,17 @@ internal object CoreOwnerArtworkEvidence {
                 WHERE edition=? AND authority=? ORDER BY source_sha,location_key""",arrayOf(ref.edition,ref.authority.toString())).use{cursor->
                 CoreE08SourceGroups.group(sequence{while(cursor.moveToNext())yield(cursor.getString(0) to cursor.getString(1))})
             }
-            db.rawQuery("""SELECT source_sha,scope,term,embedding,positive,'sole-observation' AS aperture FROM fusion_e08_concept_review
+            db.rawQuery("""SELECT source_sha,scope,term,embedding,positive,'sole-observation' AS aperture,'null' AS taxonomy_pin_json FROM fusion_e08_concept_review
             WHERE edition=? AND authority=? UNION ALL
-            SELECT source_sha,scope,term,embedding,positive,aperture FROM fusion_e08_region_teaching
+            SELECT source_sha,scope,term,embedding,positive,aperture,taxonomy_pin_json FROM fusion_e08_region_teaching
             WHERE edition=? AND authority=? ORDER BY source_sha,scope,term,aperture""",
             arrayOf(ref.edition,ref.authority.toString(),ref.edition,ref.authority.toString())).use{cursor->
             while(cursor.moveToNext())rows.put(JSONObject().put("source",cursor.getString(0))
                 .put("scope",cursor.getString(1)).put("term",cursor.getString(2))
                 .put("embedding",JSONArray(cursor.getString(3))).put("positive",cursor.getInt(4)==1)
-                .put("aperture",cursor.getString(5)).put("qualificationGroup",sourceGroups[cursor.getString(0)]?:cursor.getString(0)))
+                .put("aperture",cursor.getString(5)).put("qualificationGroup",sourceGroups[cursor.getString(0)]?:cursor.getString(0)).apply{
+                    val pin=cursor.getString(6);if(pin!="null")put("taxonomyTermPin",JSONObject(pin))
+                })
             }
             val raw=rows.toString()
             ReviewedRows(ref,reviewVersion,raw,java.security.MessageDigest.getInstance("SHA-256")
@@ -194,6 +199,14 @@ internal object CoreOwnerArtworkEvidence {
         row.optString("sourceLocation").takeIf{it.matches(Regex("[a-f0-9]{64}"))}?.let{
             retainReviewSource(db,ref,source,"retained-review:$it")
         }
+        val taxonomy=row.optJSONObject("taxonomyTermPin")
+        if(taxonomy!=null){
+            require(taxonomy.getString("schema")=="nexus.signed-k07-subject-term/1"&&taxonomy.getString("term")==term&&
+                taxonomy.getString("scope")=="subject"&&taxonomy.get("canonicalWrite")==false&&
+                listOf("revision","sha256","entryDigest").all{taxonomy.getString(it).matches(Regex("[a-f0-9]{64}"))}&&
+                taxonomy.getString("namespace").isNotBlank()&&term.startsWith(taxonomy.getString("family"))&&
+                !term.matches(Regex("CH[0-9]+")))
+        }
         val support=row.optJSONObject("sourceSupport")
         if(support!=null){
             require(support.getString("schema")=="nexus.reviewed-source-region/1"&&support.getString("encoding")=="zlib-delta-varint-half-open-runs/1"&&
@@ -210,6 +223,7 @@ internal object CoreOwnerArtworkEvidence {
             put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source);put("aperture",aperture)
             put("scope","subject");put("term",term);put("embedding",vector.toString());put("positive",if(row.getBoolean("positive"))1 else 0);put("proof",proof);put("event",event)
             put("source_support_json",support?.toString()?:"null")
+            put("taxonomy_pin_json",taxonomy?.toString()?:"null")
         })
         db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1")
         bank=null

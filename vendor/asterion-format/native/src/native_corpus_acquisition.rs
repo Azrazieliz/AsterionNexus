@@ -1759,15 +1759,18 @@ impl NativeSession{
     /// model. The target ladder is an engineering direction, never a claim
     /// of acquired parameters. A real resource refusal retains the existing
     /// graph; no user source or acquired tensor is discarded.
-    fn capacity_choice(&self,work:&Work,configuration:&Value,profile:&Value,state:&Value,provider:&Value,b:&mut Budget<'_>)
+    fn capacity_choice(&self,work:&Work,configuration:&Value,profile:&Value,state:&Value,provider:&Value,matched_out:&mut Option<Value>,b:&mut Budget<'_>)
         ->Result<(Option<Value>,Option<Value>,Option<Value>,Option<String>)>{
         let image=matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"));
-        let (mut base,mut retention,earlier_fresh,prior_cadence)=if state["request"].get("incrementalParent").is_some(){
+        let (mut base,mut retention,earlier_fresh,prior_cadence,prior_matched)=if state["request"].get("incrementalParent").is_some(){
             let(_,prior,_)=self.artwork_parent(configuration,state,b)?;
             let retained=retained_parent_proposal(&prior,state)?;
             let(base,retention,fresh)=incremental_base(retained.as_ref(),provider,image,b)?;
-            (base,retention,fresh,prior["teachingCadence"].clone())
-        }else{(provider.clone(),None,BTreeSet::new(),Value::Null)};
+            (base,retention,fresh,prior["teachingCadence"].clone(),prior["matchedTeachingCadence"].clone())
+        }else{(provider.clone(),None,BTreeSet::new(),Value::Null,Value::Null)};
+        if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE&&state["matchedTeachingCadence"].is_null(){
+            *matched_out=Some(crate::owned_training::cadence::inherit_matched(&prior_matched,b)?);
+        }
         let mut interior_applied=false;let mut interior_deferred=None;
         if image{
             let extension=match crate::owned_artwork_corpus::interior::construct(&base,b){
@@ -1954,12 +1957,14 @@ impl NativeSession{
                 .values().flat_map(|graph|graph["nodes"].as_array().into_iter().flatten())
                 .filter_map(|row|row["attrs"]["optionalSpecialist"].as_str()).collect::<BTreeSet<_>>();
             let rotation=domain_growth::rotating_family(&base,components.len()as u64,b)?;
+            let matched=configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE;
             let mut observed=Vec::new();
             for choice in domain_growth::families(&base,b)?{
                 let anchor=domain_growth::anchors(&base,Some(&choice),b)?;
                 let roles=anchor["targets"].as_array().ok_or("E_MODEL: actual domain teaching mirrors")?.iter()
                     .map(|row|operative::field(row,"graph")).collect::<Result<BTreeSet<_>>>()?;
-                if let Some(value)=crate::owned_training::cadence::difficulty(&prior_cadence,&roles){observed.push((choice,value));}
+                let value=if matched{crate::owned_training::cadence::matched_difficulty(&prior_matched,&roles)}else{crate::owned_training::cadence::difficulty(&prior_cadence,&roles)};
+                if let Some(value)=value{observed.push((choice,value));}
             }
             // One isolated measured role cannot justify never exploring
             // another role. With multiple compatible trajectories, guide the
@@ -1969,7 +1974,7 @@ impl NativeSession{
             let measured=observed.len()>1&&observed.first().map(|v|v.1)!=observed.last().map(|v|v.1);
             let chosen=if measured{observed[0].0.clone()}else{rotation};
             priority=json!({"schema":"asterion.measured-teaching-specialist-selection/1","family":chosen,
-                "mode":if measured{"observed-relative-training-difficulty"}else{"stable-domain-rotation"},
+                "mode":if measured&&matched{"matched-exact-view-training-difficulty"}else if measured{"observed-relative-training-difficulty"}else{"stable-domain-rotation"},
                 "observed":observed.iter().map(|(family,difficulty)|json!({"family":family,"relativeDifficulty":difficulty})).collect::<Vec<_>>(),
                 "independentQualityVerified":false});
             Some(chosen)
@@ -2888,8 +2893,9 @@ impl NativeSession{
                 if architecture["source"]["namespace"]!=self.source.namespace()||architecture["source"]["revision"]!=self.source.revision()||architecture["source"]["operation"]!=operation||architecture["profile"]!=derivative{
                     return Err("E_INTEGRITY: owned variable topology lost its actual operative producer".into());
                 }
+                let mut matched_inherited=None;
                 let (operative,retention,growth,deferred)=self.capacity_choice(work,configuration,&profile,state,
-                    &outcome["result"]["architectureProposal"],b)?;
+                    &outcome["result"]["architectureProposal"],&mut matched_inherited,b)?;
                 // Only the derivative-specific fitter (then the private
                 // compiler) sees the calibrated originals and occurrences.
                 // The topology proposal has already consumed ordinary rows.
@@ -2900,6 +2906,7 @@ impl NativeSession{
                     let key=(operative::field(reference,"corpus")?,reference["ordinal"].as_u64().ok_or("E_INTEGRITY: bound source ordinal")?);
                     initial_bindings.remove(&key).ok_or_else(||"E_INTEGRITY: missing bound source occurrence".into())
                 }).collect::<Result<Vec<_>>>()?;
+                if let Some(value)=matched_inherited{state["matchedTeachingCadence"]=value;}
                 if let Some(proposal)=operative{state["operativeArchitectureProposal"]=proposal;}
                 if let Some(record)=retention{state["topologyRetention"]=record;}
                 if let Some(record)=growth{state["specialistGrowthLineage"]=record;}
@@ -3091,6 +3098,18 @@ impl NativeSession{
                 }
                 if let Some(rows)=outcome["result"].get("stepTeachingObservations"){
                     state["progress"]["stepTeachingObservations"]=rows.clone();
+                    if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE{
+                        if let Some(stages)=outcome["result"].get("stageTeachingObservations"){
+                            let course=operative::field(state,"requestDigest")?;
+                            match crate::owned_training::cadence::merge_matched(&state["matchedTeachingCadence"],stages,rows,course,b){
+                                Ok(matched)=>state["matchedTeachingCadence"]=matched,
+                                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                                    state["progress"]["matchedTeachingDiagnosticDeferred"]=json!(true);
+                                },
+                                Err(error)=>return Err(error),
+                            }
+                        }
+                    }
                 }
                 state["corpora"]=json!(banks);
                 state["preparedObservationCache"]=prepared_index;

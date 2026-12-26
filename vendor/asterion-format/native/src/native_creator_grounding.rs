@@ -425,6 +425,51 @@ pub(crate) fn ground_character(decoded:&Value,context:&Value,b:&mut Budget,c:&At
     }
     Ok(result)
 }
+pub(crate) fn ground_artist(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=ground_methodology(decoded,context,b,c)?;
+    if context["task"]["artistPulseEvidence"].is_null(){return Ok(result)}
+    let measured=match b.with_live_scope(|b|crate::native_program::creator_artist_rhythm::summarize(context,b,c)){
+        Ok(Some(report))=>report,Ok(None)=>return Ok(result),
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>return Ok(result),
+        Err(error)=>return Err(error)
+    };
+    let size=crate::native_program::value_bytes(&measured,b.max_bytes,0)?;
+    if b.reserve(size).is_err(){return Ok(result)}
+    let complete=result["complete"]==true;
+    let Some(rows)=result["values"].as_array_mut()else{return Ok(result)};
+    let one=rows.len()==1&&complete;
+    let mut report_for_search=None;
+    for row in rows{
+        if let Ok(candidate)=creator_tree::materialize_proposal(&row["value"]){
+            let actual=match b.with_live_scope(|b|crate::native_program::creator_artist_rhythm::claims(&candidate,&measured,b,c)){
+                Ok(actual)=>actual,
+                Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>continue,
+                Err(error)=>return Err(error)
+            };
+            let Some(ground)=row["sourceGrounding"].as_object_mut()else{continue};
+            let receipt=json!({"schema":"asterion.creator-artist-temporal-readback/1","originals":measured["originals"].as_array().map(|r|r.iter().map(|v|json!({
+                "sourceRoot":v["sourceRoot"],"fitFrameRange":v["fitFrameRange"],"withheldFrameRange":v["withheldFrameRange"],
+                "fitPreferredPulse":v["fitPreferredPulse"],"musicalTempoEstablished":false})).collect::<Vec<_>>()).unwrap_or_default(),
+                "explicitClaimsExamined":actual.len(),"independentLearnedConstructionVerified":false});
+            let extent=crate::native_program::value_bytes(&receipt,b.max_bytes,0)?;
+            let claims=Value::Array(actual);let claim_bytes=crate::native_program::value_bytes(&claims,b.max_bytes,0)?;
+            if b.reserve(extent.checked_add(claim_bytes.checked_mul(2).ok_or("E_LIMIT: Artist claims")?).ok_or("E_LIMIT: Artist readback")?).is_err(){continue}
+            ground.insert("artistTemporalReadback".into(),receipt);
+            let Some(all)=ground.get_mut("claims").and_then(Value::as_array_mut)else{continue};
+            all.extend(claims.as_array().unwrap().iter().cloned());
+            let (supported,contradicted,recoverable,conflict,unresolved)=(all.iter().filter(|r|r["state"]=="supported").count(),
+                all.iter().filter(|r|r["state"]=="contradicted").count(),all.iter().filter(|r|r["exactSourceContradiction"]==true).count(),
+                all.iter().filter(|r|r["state"]=="conflicting-sources").count(),all.iter().filter(|r|r["state"]=="unresolved").count());
+            for(k,n)in [("supported",supported),("contradicted",contradicted),("recoverableContradicted",recoverable),("conflicting",conflict),("unresolved",unresolved)]{ground.insert(k.into(),json!(n));}
+            if one{
+                let extent=crate::native_program::value_bytes(&Value::Object(ground.clone()),b.max_bytes,0)?;
+                if b.reserve(extent).is_ok(){report_for_search=Some(Value::Object(ground.clone()));}
+            }
+        }
+    }
+    if let Some(report)=report_for_search{result["bounded_search"]["sourceGrounding"]=report;}
+    Ok(result)
+}
 pub(crate) fn ground_physical(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     ground_policy(decoded,context,true,true,true,true,b,c)
 }
@@ -538,7 +583,7 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
             next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),
                 Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
-                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation"|"exact-native-written-methodology-witness")))){repaired+=1}
+                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation"|"exact-native-written-methodology-witness"|"exact-acquired-artist-pulse-representation")))){repaired+=1}
         if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);

@@ -104,6 +104,7 @@ internal object NexusDirectReferenceCreator {
     internal fun acoustic(file:File,signal:CancellationSignal):JSONObject=RandomAccessFile(file,"r").use{f->
         val fmt=NexusPcmEdit.inspect(f)
         val windows=minOf(24L,fmt.frames).toInt()
+        val pulse=NexusCreatorPulseObservation(fmt.rate,fmt.frames)
         val counts=LongArray(windows);val powers=DoubleArray(windows);val peaks=DoubleArray(windows)
         val diffs=DoubleArray(windows);val crossings=LongArray(windows)
         val samples=Array(windows){JSONArray()}
@@ -125,6 +126,7 @@ internal object NexusDirectReferenceCreator {
             var mean=0.0;var energy=0.0
             repeat(fmt.channels){val v=next();mean+=v;energy+=v*v}
             mean/=fmt.channels
+            pulse.frameEnergy((energy/fmt.channels).coerceIn(0.0,1.0))
             val index=(frame.toDouble()*windows/fmt.frames).toInt().coerceAtMost(windows-1)
             counts[index]++;powers[index]+=energy/fmt.channels
             peaks[index]=maxOf(peaks[index],abs(mean))
@@ -136,6 +138,7 @@ internal object NexusDirectReferenceCreator {
         }
         JSONObject().put("schema","asterion.creator-acoustic-observation/1")
             .put("sampleRate",fmt.rate).put("channels",fmt.channels).put("frames",fmt.frames)
+            .put("temporalRecurrence",pulse.finish())
             .put("intervals",JSONArray((0 until windows).map{i->JSONObject().put("frames",counts[i])
                 .put("rms",sqrt(powers[i]/counts[i])).put("peak",peaks[i])
                 .put("meanAbsoluteDifference",diffs[i]/counts[i]).put("zeroCrossings",crossings[i])

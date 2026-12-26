@@ -397,10 +397,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     /** Validate learned term IDs against the *current signed K07*, not
      * an obsolete Fusion label list. Unknown/retired terms remain retained
      * training history but never appear as live suggestions. */
-    private fun activeConceptProposals(rows:List<NexusPrivateReviewSource.Binding>,proposals:JSONArray,
-                                       signal:CancellationSignal,current:()->Unit):JSONArray{
-        if(proposals.length()==0)return proposals
-        val catalog=rows.single{it.profile=="K07"}
+    private fun <T> readCatalog(catalog:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                                block:(NativePackage)->T):T{
         val receipt=if(catalog.kind=="knowledge")knowledge.metadata(c,catalog)else NexusK07Transfer.resolve(c,catalog.namespace,catalog.sha)
         val file=if(catalog.kind=="knowledge")knowledge.file(c,catalog)
             else if(receipt.optBoolean("workingK07"))NexusK07Transfer.working(c,receipt,signal)
@@ -411,7 +409,43 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             .put("sha256",catalog.sha).put("bytes",catalog.bytes))
         else options.put("preservedBaselineSha256",catalog.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
-        return NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reader->
+        return NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c)).use(block)
+    }
+
+    /** Explicit owner teaching resolves the same active signed K07 that
+     * ordinary E08 will consume, including newly added subject tags. No
+     * generator inference or original image access occurs during lookup. */
+    fun reviewableSubjectTerms(ref:CoreOwnerArtworkAnalysis.Ref,name:String,signal:CancellationSignal,current:()->Unit):List<JSONObject> {
+        require(name.isNotBlank())
+        return open(ref,signal,current){_,_,_,_,rows->
+            val catalog=rows.single{it.profile=="K07"}
+            readCatalog(catalog,signal){reader->
+                signal.throwIfCanceled();current()
+                val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","questionLookup")
+                    .put("namespace",catalog.namespace).put("revision",catalog.revision).put("subjectTermsOnly",true)
+                    .put("names",JSONArray(listOf(name.trim())))
+                val answer=JSONObject(reader.request(q.toString()))
+                require(answer.getString("canonicalAuthority")=="pinned-signed-K07"&&answer.getString("namespace")==catalog.namespace&&
+                    answer.getString("revision")==catalog.revision&&answer.getString("scope")=="active-signed-subject-teaching-terms-only"&&
+                    answer.get("canonicalWrite")==false&&answer.getBoolean("complete"))
+                val entries=answer.getJSONArray("entries")
+                (0 until entries.length()).map{index->
+                    val row=entries.getJSONObject(index)
+                    require(row.getString("lifecycle")=="active"&&p.sha.matches(row.getString("entryDigest")))
+                    JSONObject().put("schema","nexus.signed-k07-subject-term/1").put("namespace",catalog.namespace)
+                        .put("revision",catalog.revision).put("sha256",catalog.sha).put("entryDigest",row.getString("entryDigest"))
+                        .put("term",row.getString("canonicalId")).put("family",row.getString("canonicalNamespace"))
+                        .put("name",row.getString("canonicalName")).put("scope","subject").put("canonicalWrite",false)
+                }.also{current()}
+            }
+        }
+    }
+
+    private fun activeConceptProposals(rows:List<NexusPrivateReviewSource.Binding>,proposals:JSONArray,
+                                       signal:CancellationSignal,current:()->Unit):JSONArray{
+        if(proposals.length()==0)return proposals
+        val catalog=rows.single{it.profile=="K07"}
+        return readCatalog(catalog,signal){reader->
             val result=JSONArray();val checked=hashMapOf<String,String?>()
             for(i in 0 until proposals.length()){
                 signal.throwIfCanceled();current()

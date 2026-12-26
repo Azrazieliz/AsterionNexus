@@ -97,6 +97,7 @@ internal object NexusSoundEstimate {
     fun durationSpace(layout:Edition,count:Int,micros:Long,oneCopy:Boolean):Space=
         spaceAt(layout,durationEnds(layout.rate,count,micros).last(),count,false,oneCopy)
     fun parseDuration(seconds:String):Long=NexusSampleClock.parseDuration(seconds)
+    fun partitionedSpace(layout:Edition,frames:Long,sections:Int,oneCopy:Boolean):Space=spaceAt(layout,frames,sections,false,oneCopy)
     private fun spaceAt(layout:Edition,frames:Long,sections:Int,memory:Boolean,oneCopy:Boolean):Space{
         val stride=3*layout.channels
         require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){

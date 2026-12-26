@@ -157,6 +157,27 @@ class NexusNativeArtworkProvider:ContentProvider(){
                 return NexusNativeRecognitionReview.Original(admitted.location.key,sha,total,admitted.location,admitted.sourceRevision,admitted.legacyKey)
             }finally{revoke(capture)}
         }
+        /** Initial Review already streamed and verified the exact original.
+         * For the same live cloud object, checksum, bytes and source
+         * revision, reuse that byte receipt; ordinary document timestamps
+         * and unverified checksums are not enough to skip the byte check. */
+        internal fun revalidateReviewOriginal(c:Context,uri:Uri,name:String,maximum:Long,
+                prior:NexusNativeRecognitionReview.Original,signal:CancellationSignal):NexusNativeRecognitionReview.Original{
+            signal.throwIfCanceled()
+            if(prior.location?.kind=="terabox"&&prior.sourceRevision!=null){
+                val capture=pin(c,uri,name)
+                try{
+                    val current=checkNotNull(pins[capture.lastPathSegment])
+                    current.check();signal.throwIfCanceled()
+                    require(current.location==prior.location&&current.location.key==prior.sourceKey&&
+                        current.sourceRevision==prior.sourceRevision&&current.metadata.bytes==prior.bytes&&prior.bytes<=maximum){
+                        "Selected cloud original changed; reopen review"
+                    }
+                    if(current.expectedMd5?.matches(Regex("[a-f0-9]{32}"))==true&&current.legacyKey==prior.legacyKey)return prior
+                }finally{revoke(capture)}
+            }
+            return reviewOriginal(c,uri,name,maximum,signal)
+        }
         internal fun isActive(uri:Uri):Boolean{
             val pin=pins[uri.lastPathSegment]?:return false
             return pin.active.get()&&SystemClock.elapsedRealtime()<=pin.expires

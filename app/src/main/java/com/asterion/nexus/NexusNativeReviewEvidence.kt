@@ -84,6 +84,15 @@ internal object NexusNativeReviewEvidence{
                 subject.getJSONArray("families").let{a->(0 until a.length()).any{a.getString(it)==chosen.getString("family")}},
                 "INTEGRITY","Stored selected observation does not bind the exact reviewed subject")
         }
+        review.optJSONObject("selectedTaxonomyTeaching")?.let{chosen->
+            NexusNativeRecognitionReview.validateTaxonomyTermPin(chosen.getJSONObject("term"))
+            val subject=review.getJSONObject("subject");val positive=chosen.getBoolean("positive")
+            P.require(review.optJSONObject("selectedAttribute")==null&&chosen.getString("schema")=="nexus.native-owner-taxonomy-teaching/1"&&
+                chosen.get("canonicalWrite")==false&&chosen.get("claimsNativeObservation")==false&&
+                chosen.getBoolean("ownerObservedVisibleApplicable")&&chosen.getString("subject")==subject.getString("subject")&&
+                chosen.getInt("region")==subject.getInt("region")&&review.getString("choice")== (if(positive)"confirm-observation" else "reject"),
+                "INTEGRITY","Stored owner taxonomy teaching does not bind the exact reviewed subject")
+        }
         if(review.getString("choice") in NexusNativeRecognitionReview.correctionChoices){
             val correction=review.getJSONObject("protectedCorrection")
             val proof=correction.getJSONObject("certificate")
