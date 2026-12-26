@@ -154,3 +154,29 @@ mod tests{
         }Ok(())
     }
 }
+
+#[cfg(test)]
+mod deep_specialist_tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]fn actual_deep_specialist_preserves_foundation_and_conditioned_teacher_dependencies()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&stop);
+        for id in ["E01","E02"]{
+            let mut original=super::super::growth::seed_fixture(id)?;
+            original["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]=json!({"schema":format!("asterion.{}-same-original-interventions/1",id.to_lowercase()),"regions":true,"contours":id=="E01"});
+            let original=radiance::construct(&original,&mut b)?.unwrap();
+            let original=construct(&original,&mut b)?.unwrap();
+            let plan=super::super::growth::plan(&original,&json!([{"id":"global-local","width":4096,"depth":13}]),&mut b)?;
+            let expanded=crate::initial_acquisition::rebuild_neutral_architecture(&original,&plan,&mut b)?;
+            let fresh=super::super::growth::exact_successor(&original,&expanded,&expanded,&mut b)?;
+            assert!(!fresh.is_empty());crate::native_session::verify_artwork_corpus_heads(&expanded["architecture"],&mut b)?;
+            assert_eq!(original["acquisition"],expanded["acquisition"]);
+            let role=if id=="E01"{"image-flow"}else{"realistic-image-flow"};
+            let a=&expanded["architecture"];let g=&a["programs"][role];let end=output_end(g,"velocity")?;
+            assert!(rows(g)?[..end].iter().any(|r|r["attrs"]["optionalSpecialist"]=="global-local"));
+            assert!(rows(g)?[end..].iter().all(|r|r["attrs"].get("optionalSpecialist").is_none()));
+            assert_eq!(rows(g)?[end+3]["inputs"][1],g["outputs"]["velocity"]);
+            assert!(fresh.iter().all(|k|g["parameters"].get(k).is_some()));
+        }Ok(())
+    }
+}

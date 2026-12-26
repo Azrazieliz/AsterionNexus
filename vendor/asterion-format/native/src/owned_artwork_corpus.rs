@@ -225,21 +225,42 @@ fn actual_image(row:&Value,field:&str,valid:Option<&str>)->Result<String>{
 /// decoded original proves that the requested scale was observed. Older
 /// signed mixed curricula remain valid and are not retroactively relabeled.
 pub(crate) fn scheduled_role_scale(selection:&Value,role:&str,ordinal:u64,epoch:u64)->Result<Option<&'static str>>{
-    let version=selection["artworkVisitSchedule"].as_str();
-    if !matches!(version,Some("role-scale-rotation/1"|"role-scale-rotation/2")){return Ok(None);}
+    let version=selection["artworkResolvedSchedule"].as_str().or_else(||selection["artworkVisitSchedule"].as_str());
+    if !matches!(version,Some("role-scale-rotation/1"|"role-scale-rotation/2"|"role-scale-rotation/3")){return Ok(None);}
     match selection["artworkRoleScales"][role].as_str(){
         Some("overview")=>Ok(Some("overview")),Some("detail")=>Ok(Some("detail")),
         Some("mixed") if version==Some("role-scale-rotation/2")&&role=="native-conditioning"=>
             Ok(Some(if (ordinal^epoch)&1==0{"overview"}else{"detail"})),
+        Some("mixed") if version==Some("role-scale-rotation/3")&&matches!(role,"codec"|"native-conditioning")=>
+            Ok(Some(if ((ordinal^epoch)&1==0)==(role=="native-conditioning"){"overview"}else{"detail"})),
         _=>Err("E_EVIDENCE: exact declared Artwork teaching scale".into())
     }
+}
+/// Resolve an authenticated course into the exact legacy source-program
+/// preparation ABI, retaining the new course's identity in the receipt.
+pub(crate) fn resolve_role_visit(selection:&mut Value,role:&str,ordinal:u64,epoch:u64)->Result<()> {
+    let scale=scheduled_role_scale(selection,role,ordinal,epoch)?.ok_or("E_EVIDENCE: exact declared Artwork teaching scale")?;
+    let mixed=selection["artworkRoleScales"][role]=="mixed";
+    if mixed{selection["artworkVisitOrdinal"]=json!(ordinal);selection["artworkVisitParity"]=json!(epoch&1);}
+    let cross_scale=selection["artworkVisitSchedule"]=="role-scale-rotation/3";
+    selection["artworkScale"]=json!(scale);
+    selection["artworkVisitEpoch"]=json!(if scale=="overview"{0}else if cross_scale&&mixed{epoch/2}else{epoch});
+    if cross_scale{
+        selection["artworkResolvedSchedule"]=json!("role-scale-rotation/3");
+        selection["artworkVisitSchedule"]=json!("role-scale-rotation/1");
+    }
+    Ok(())
 }
 fn verify_role_scale(row:&Value,role:&str,hash:&str,ordinal:u64)->Result<()> {
     for r in row["preparation"].as_array().into_iter().flatten(){
         if r["fields"]["media"]!="/media"||r["sourceObservation"]["sha256"]!=hash{continue;}
         let observed=&r["sourceObservation"];
         let chosen=&observed["selection"];
-        let mixed=chosen["artworkVisitSchedule"]=="role-scale-rotation/2"&&chosen["artworkRoleScales"][role]=="mixed";
+        let v3=chosen["artworkResolvedSchedule"]=="role-scale-rotation/3";
+        // Preserve the actual legacy source program: the host resolves the
+        // versioned course into its signed rotation/1 preparation ABI.
+        if v3&&chosen["artworkVisitSchedule"]!="role-scale-rotation/1"{return Err("E_INTEGRITY: exact cross-scale preparation ABI".into());}
+        let mixed=(chosen["artworkVisitSchedule"]=="role-scale-rotation/2"||v3)&&chosen["artworkRoleScales"][role]=="mixed";
         let parity=if mixed{
             if chosen["artworkVisitOrdinal"]!=ordinal{return Err("E_INTEGRITY: exact mixed Artwork visit ordinal".into());}
             chosen["artworkVisitParity"].as_u64().filter(|n|*n<=1).ok_or("E_INTEGRITY: exact mixed Artwork visit parity")?
@@ -694,6 +715,31 @@ mod tests{
         let mut old=policy.clone();old["artworkVisitSchedule"]=json!("role-scale-rotation/1");
         assert!(scheduled_role_scale(&old,"native-conditioning",0,0).is_err());
         Ok(())
+    }
+    #[test]
+    fn exact_cross_scale_codec_and_conditioning_share_both_views_without_extra_visits()->Result<()>{
+        let policy=json!({"artworkVisitSchedule":"role-scale-rotation/3",
+            "artworkRoleScales":{"native-conditioning":"mixed","image-flow":"overview","codec":"mixed","edit-localization":"detail"}});
+        let hash="a".repeat(64);
+        for ordinal in 0..24u64{for epoch in 0..10u64{
+            let a=scheduled_role_scale(&policy,"codec",ordinal,epoch)?;
+            let z=scheduled_role_scale(&policy,"native-conditioning",ordinal,epoch)?;
+            assert_ne!(a,z);assert_ne!(a,scheduled_role_scale(&policy,"codec",ordinal,epoch+1)?);
+            for role in ["codec","native-conditioning","image-flow","edit-localization"]{
+                let mut selected=policy.clone();resolve_role_visit(&mut selected,role,ordinal,epoch)?;
+                let expected=scheduled_role_scale(&policy,role,ordinal,epoch)?.unwrap();
+                assert_eq!(selected["artworkScale"],expected);
+                assert_eq!(selected["artworkVisitSchedule"],"role-scale-rotation/1");
+                assert_eq!(selected["artworkResolvedSchedule"],"role-scale-rotation/3");
+                if expected=="detail"&&matches!(role,"codec"|"native-conditioning"){assert_eq!(selected["artworkVisitEpoch"],epoch/2);}
+                let mut row=json!({"preparation":[{"fields":{"media":"/media"},"sourceObservation":{
+                    "sha256":hash,"selection":selected,"artworkScale":expected,
+                    "nativeWindowPreserved":expected=="detail","selectedWindow":if expected=="overview"{0}else{2}}}]});
+                verify_role_scale(&row,role,&hash,ordinal)?;
+                row["preparation"][0]["sourceObservation"]["selection"]["artworkVisitSchedule"]=json!("role-scale-rotation/3");
+                assert!(verify_role_scale(&row,role,&hash,ordinal).is_err());
+            }
+        }}Ok(())
     }
     #[test]
     fn role_scale_requires_actual_matching_decoded_original()->Result<()>{

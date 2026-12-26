@@ -232,7 +232,7 @@ fn declared_parameters(proposal:&Value)->Result<u64>{
 fn pin_visual_codec_between_roles(configuration:&Value,checked:&mut crate::owned_graph::Checked,b:&mut Budget<'_>)->Result<()> {
     let foundation=crate::owned_artwork_corpus::foundation::enabled(&checked.program["architecture"]["source"]["imageProfile"]);
     if !matches!(checked.program["architecture"]["profile"].as_str(),Some("E01"|"E02"))||
-        !foundation&&!configuration["corpora"].as_object().is_some_and(|banks|banks.values().any(|bank|bank["preparations"].as_array().is_some_and(|rows|rows.iter().any(|row|matches!(row["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2")))))){
+        !foundation&&!configuration["corpora"].as_object().is_some_and(|banks|banks.values().any(|bank|bank["preparations"].as_array().is_some_and(|rows|rows.iter().any(|row|matches!(row["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2"|"role-scale-rotation/3")))))){
         return Ok(());
     }
     let codec=checked.recipe["stages"].as_array().and_then(|rows|rows.first()).filter(|row|row["graph"]=="codec")
@@ -1211,17 +1211,10 @@ impl NativeSession{
             visited=original_preparations.clone();
             for preparation in &mut visited{
                 b.branch()?;
-                if matches!(preparation["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2"))&&
+                if matches!(preparation["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2"|"role-scale-rotation/3"))&&
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/image/")&&(s.ends_with("/artwork-multiscale")||s.ends_with("/artwork-texture"))){
                     let role=artwork_role.ok_or("E_SCOPE: signed role-scale Artwork preparation needs its actual teaching graph")?;
-                    let scale=crate::owned_artwork_corpus::scheduled_role_scale(&preparation["selection"],role,ordinal,epoch)?
-                        .ok_or("E_EVIDENCE: exact declared Artwork teaching scale")?;
-                    if preparation["selection"]["artworkRoleScales"][role]=="mixed"{
-                        preparation["selection"]["artworkVisitOrdinal"]=json!(ordinal);
-                        preparation["selection"]["artworkVisitParity"]=json!(epoch&1);
-                    }
-                    preparation["selection"]["artworkScale"]=json!(scale);
-                    preparation["selection"]["artworkVisitEpoch"]=json!(if scale=="overview"{0}else{epoch});
+                    crate::owned_artwork_corpus::resolve_role_visit(&mut preparation["selection"],role,ordinal,epoch)?;
                     // The newly signed role roster permits media-only acquisition.
                     // Keep legacy jobs untouched, including their texture receipt.
                     if let Some(texture_roles)=preparation["selection"]["artworkTextureRoles"].as_array(){
@@ -2943,13 +2936,13 @@ impl NativeSession{
                     }
                     let texture_role=role.and_then(|role|declaration["preparations"].as_array()?.iter().find_map(|p|{
                         let selection=&p["selection"];
-                        if matches!(selection["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2")){
+                        if matches!(selection["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2"|"role-scale-rotation/3")){
                             selection["artworkTextureRoles"].as_array().map(|roles|roles.iter().any(|v|v.as_str()==Some(role)))
                         }else{None}
                     }));
                     let mixed=role.is_some_and(|role|declaration["preparations"].as_array().into_iter().flatten().any(|p|
-                        p["selection"]["artworkVisitSchedule"]=="role-scale-rotation/2"&&p["selection"]["artworkRoleScales"][role]=="mixed"));
-                    let alias_role=role.map(|role|if mixed{format!("mixed-{}-{}",scale.unwrap_or(role),visit.unwrap_or(0)&1)}else{match texture_role{
+                        matches!(p["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/2"|"role-scale-rotation/3"))&&p["selection"]["artworkRoleScales"][role]=="mixed"));
+                    let alias_role=role.map(|role|if mixed{format!("mixed-{}-{}-{}",scale.unwrap_or(role),visit.unwrap_or(0)&1,if texture_role==Some(true){"texture"}else{"media"})}else{match texture_role{
                         Some(true)=>format!("{}+texture",scale.unwrap_or(role)),
                         Some(false)=>format!("{}+media",scale.unwrap_or(role)),
                         None=>scale.unwrap_or(role).to_owned()

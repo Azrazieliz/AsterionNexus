@@ -373,16 +373,17 @@ internal object NexusArtworkTrainingSetup {
             proof.getString("parentRevision")
         }?:revision
         val visitSeed=p.digest(JSONObject().put("schema","nexus.original-study-view/1").put("profile",profile).put("sourceRevision",visitRevision)).take(15).toLong(16)
-        // The entire scene must teach the generative flow. The same verified
-        // original's native-resolution detail teaches its codec, contours and
-        // localization. Native editing also sees the full composition rather
-        // than a cropped, mislabeled scene. No additional corpus traversal.
+        // The frozen codec must learn the same overview scale used by the
+        // foundation flow, rather than only local detail. For each original
+        // the codec and native conditioning study opposite scales, rotating
+        // on the next visit. Contours/localization retain native detail.
+        // No extra corpus traversal or learned model is introduced.
         val roleScales=JSONObject().also{j->stages.forEach{role->
-            j.put(role,when(role){"native-conditioning"->"mixed";"image-flow","realistic-image-flow"->"overview";else->"detail"})
+            j.put(role,when(role){"codec","native-conditioning"->"mixed";"image-flow","realistic-image-flow"->"overview";else->"detail"})
         }}
         val original=JSONObject().put("operation",s.preparation).put("source","original")
             .put("selection",JSONObject().put("window",0).put("artworkScale","mixed").put("artworkVisitSeed",visitSeed)
-                .put("artworkVisitSchedule","role-scale-rotation/2").put("artworkRoleScales",roleScales)
+                .put("artworkVisitSchedule","role-scale-rotation/3").put("artworkRoleScales",roleScales)
                 .put("artworkTextureRoles",JSONArray().put("codec")).put("textureScale",2))
             .put("fields",JSONObject().put("media","/media").put("media_extent_valid","/valid").put("texture_source","/textureSource").put("texture_residual","/textureResidual").put("texture_valid","/textureValid"))
         val meta=JSONObject().put("operation",s.metadata).put("source","metadata").put("selection",JSONObject()).put("fields",JSONObject().put("artwork_metadata","/native"))

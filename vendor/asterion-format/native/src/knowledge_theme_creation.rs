@@ -89,10 +89,11 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
             diagnostics.push(diagnostic);
         }
         for ordinal in 0..available{
-            let interpretation=variants.next().unwrap_or_else(||json!({
+            let mut interpretation=variants.next().unwrap_or_else(||json!({
                 "schema":"asterion.theme-interpretation/1","state":"requires-owned-learned-construction","ordinal":ordinal,
                 "authoredAffordancesIncomplete":native,
                 "artisticQualityVerified":false}));
+            interpretation["operationalClosurePolicy"]=json!(interpretations::OPERATIONAL_POLICY);
             let row=json!({"index":candidates.len(),"selectionIndex":index,"interpretationIndex":ordinal,
                 "selection":selection,"selectionDigest":digest,"frozen":true,"interpretation":interpretation});
             let extent=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;

@@ -132,7 +132,8 @@ internal object NexusThemeCreation {
                 drafts.optJSONObject(j.toString())?.optJSONObject("interpretationWitness")?.let{prior.put(it)}
             }
             exact.put("previousRealizedInterpretations",prior)
-            exact.put("interpretationTask",JSONObject().put("objective","distinct-coherent-inter-atom-relationships")
+            exact.put("interpretationTask",JSONObject().put("objective",if(selected.optJSONObject("interpretation")?.optString("operationalClosurePolicy")=="strict-ordered-effects/2")
+                "distinct-coherent-inter-atom-relationships/2" else "distinct-coherent-inter-atom-relationships")
                 .put("preserveFrozenAtoms",true).put("preserveOwnerScores",true).put("previousGraphsAreAlternativesNotTemplates",true))
             // Freeze the actual interpretation context before native
             // construction; resuming or publishing never changes its seed
@@ -148,14 +149,18 @@ internal object NexusThemeCreation {
         require(value.optInt("index",-1)==index&&p.sha.matches(value.getString("receipt"))){"The native Theme draft is incomplete."}
         if(state.getJSONObject("plan").optInt("interpretationsPerSelection",1)>1){
             val witness=value.optJSONObject("interpretationWitness")
-            fun signature(w:JSONObject)=w.optString("authoredRelationshipDigest").takeIf{p.sha.matches(it)}
+            val operational=exact.optJSONObject("interpretation")?.optString("operationalClosurePolicy")=="strict-ordered-effects/2"
+            fun effective(w:JSONObject)=w.optJSONObject("operationalInterpretation")?.optString("effectiveMeaningDigest")?.takeIf{p.sha.matches(it)}
+            fun signature(w:JSONObject)=if(operational)effective(w)?:"" else w.optString("authoredRelationshipDigest").takeIf{p.sha.matches(it)}
                 ?:w.optString("structuralDigest")
             val prior=exact.optJSONArray("previousRealizedInterpretations")?:JSONArray()
-            val supported=witness!=null&&witness.optBoolean("connected")&&witness.optInt("distinctInterAtomRelations")>0&&p.sha.matches(signature(witness))
+            val supported=witness!=null&&witness.optBoolean("connected")&&witness.optInt("distinctInterAtomRelations")>0&&p.sha.matches(signature(witness))&&
+                (!operational||witness.optJSONObject("operationalInterpretation")?.let{it.optBoolean("operationalCoherent")&&it.optBoolean("strictOrderClosureComplete")}==true)
             val repeated=supported&&(0 until prior.length()).any{
                 val earlier=prior.getJSONObject(it);val current=checkNotNull(witness)
-                if(earlier.optBoolean("authoredInterpretationPreserved")&&current.optBoolean("authoredInterpretationPreserved"))
-                    signature(earlier)==signature(current)
+                if(operational&&effective(earlier)!=null&&effective(current)!=null)effective(earlier)==effective(current)
+                else if(earlier.optBoolean("authoredInterpretationPreserved")&&current.optBoolean("authoredInterpretationPreserved"))
+                    earlier.optString("authoredRelationshipDigest")==current.optString("authoredRelationshipDigest")
                 else earlier.optString("structuralDigest")==current.optString("structuralDigest")
             }
             value.put("interpretationState",if(!supported)"structural-distinction-unverified" else if(repeated)"repeated-interpretation" else "distinct-relationship-interpretation")

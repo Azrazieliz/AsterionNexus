@@ -68,7 +68,7 @@ class NexusArtworkTrainingSetupTest {
         assertEquals(1200L,goals.getJSONObject("stageWeights").getLong("realistic-image-flow"))
         val selected=grant.configuration.getJSONObject("corpora").getJSONObject("artwork").getJSONArray("preparations").getJSONObject(0).getJSONObject("selection")
         assertEquals("overview",selected.getJSONObject("artworkRoleScales").getString("realistic-image-flow"))
-        assertEquals("detail",selected.getJSONObject("artworkRoleScales").getString("codec"))
+        assertEquals("mixed",selected.getJSONObject("artworkRoleScales").getString("codec"))
     }
     @Test fun independentImageGrantUsesItsOwnSignedSourceProfile(){
         val trust=JSONObject().put("trustedKeys",JSONObject().put(creator,JSONArray().put(digest)))
@@ -109,11 +109,11 @@ class NexusArtworkTrainingSetupTest {
         assertEquals(1234L,goals.getJSONObject("stageWeights").getLong("codec"))
         assertEquals(1234L*5,actual.configuration.getJSONObject("graphAcquisition").getLong("maximumScheduleWeight"))
         val selected=declaration.getJSONArray("preparations").getJSONObject(0).getJSONObject("selection")
-        assertEquals("role-scale-rotation/2",selected.getString("artworkVisitSchedule"))
+        assertEquals("role-scale-rotation/3",selected.getString("artworkVisitSchedule"))
         assertEquals("mixed",selected.getJSONObject("artworkRoleScales").getString("native-conditioning"))
         assertEquals("[\"codec\"]",selected.getJSONArray("artworkTextureRoles").toString())
         assertEquals("overview",selected.getJSONObject("artworkRoleScales").getString("image-flow"))
-        assertEquals("detail",selected.getJSONObject("artworkRoleScales").getString("codec"))
+        assertEquals("mixed",selected.getJSONObject("artworkRoleScales").getString("codec"))
         assertEquals(8,actual.request.getJSONArray("evidence").length())
         assertTrue(runCatching{NexusArtworkTrainingSetup.plan(s,trust,creator,digest,target,"artwork-test","owner",1000L,bound-"sealed",123L)}.isFailure)
     }

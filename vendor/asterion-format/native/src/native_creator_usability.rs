@@ -232,15 +232,22 @@ fn theme(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Ve
                 let witness=verify(b,c,|meter|crate::knowledge_native::theme_creation::interpretation_witness(
                     composition,&source.plan["interpretation"],meter))?;
                 let authored=source.plan["interpretation"]["state"]=="authored-relational-construction";
-                let requested_distinct=source.plan["interpretationTask"]["objective"]=="distinct-coherent-inter-atom-relationships";
+                let objective=source.plan["interpretationTask"]["objective"].as_str();
+                let requested_distinct=matches!(objective,Some("distinct-coherent-inter-atom-relationships"|"distinct-coherent-inter-atom-relationships/2"));
+                let operational=source.plan["interpretation"]["operationalClosurePolicy"]=="strict-ordered-effects/2";
+                let semantic_signature=|v:&Value|v["operationalInterpretation"]["effectiveMeaningDigest"].as_str().map(str::to_owned);
                 let repeated=|v:&Value|source.plan["previousRealizedInterpretations"].as_array().into_iter().flatten().any(|earlier|{
-                    if v["authoredInterpretationPreserved"]==true&&earlier["authoredInterpretationPreserved"]==true{
+                    if operational&&semantic_signature(v).is_some()&&semantic_signature(earlier).is_some(){
+                        semantic_signature(v)==semantic_signature(earlier)
+                    }else if v["authoredInterpretationPreserved"]==true&&earlier["authoredInterpretationPreserved"]==true{
                         v["authoredRelationshipDigest"]==earlier["authoredRelationshipDigest"]
                     }else{v["structuralDigest"]==earlier["structuralDigest"]}
                 });
                 let state=match &witness{
+                    Ok(v)if operational&&v["operationalInterpretation"]["operationalCoherent"]==false=>"contradicted",
                     Ok(v)if authored&&v["authoredInterpretationPreserved"]!=true=>"contradicted",
                     Ok(v)if (authored||requested_distinct)&&v["connected"]!=true=>"contradicted",
+                    Ok(v)if requested_distinct&&operational&&(v["operationalInterpretation"]["strictOrderClosureComplete"]!=true||semantic_signature(v).is_none())=>"unresolved",
                     Ok(v)if requested_distinct&&(v["distinctInterAtomRelations"].as_u64().unwrap_or(0)==0||repeated(v))=>"contradicted",
                     Ok(_)=>"supported",Err(e)if technical(e)=>"unresolved",Err(_)if authored||requested_distinct=>"contradicted",_=>"unresolved"};
                 let detail=match witness{Ok(mut v)=>{v["repeatsPriorRealization"]=json!(repeated(&v));v},Err(error)=>json!({"nativeWitnessError":error,
@@ -350,6 +357,33 @@ pub(crate) fn diagnose(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBo
         let witness=crate::knowledge_native::theme_creation::interpretation_witness(composition,&row["interpretation"],&mut meter).unwrap();
         assert_eq!(witness["authoredMolecularConstructionPreserved"],true);
         assert_eq!(receipt["artisticQualityVerified"],false);
+    }
+    #[test]
+    fn frozen_creator_distinctness_uses_effective_constraints_and_corrects_redundant_or_impossible_proposals()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(32*1024*1024,10_000_000);
+        let mut meter=crate::operative::Budget::new(crate::operative::Limits::default(),&c);
+        let selection=json!({"methodology":"fixture-method","atoms":{"a":{"id":"a"},"b":{"id":"b"},"c":{"id":"c"}}});
+        let expected=json!({"schema":"asterion.theme-interpretation/1","state":"requires-owned-learned-construction","operationalClosurePolicy":"strict-ordered-effects/2"});
+        let relation=|a:&str,z:&str|json!({"type":"above","ports":{"above":a,"below":z}});
+        let original=json!({"atoms":selection["atoms"],"heavyAtoms":{},"scores":{"D":3},"molecule":{"components":["a","b","c"],"relations":[relation("a","b"),relation("b","c")]}});
+        let prior=crate::knowledge_native::theme_creation::interpretation_witness(&original,&expected,&mut meter)?;
+        let plan=json!({"schema":"asterion.theme-creation-draft/1","selection":selection,"selectionDigest":crate::operative::digest("theme-atomic-selection",&selection)?,
+            "scores":{"D":3},"interpretation":expected,"interpretationTask":{"objective":"distinct-coherent-inter-atom-relationships/2"},"previousRealizedInterpretations":[prior]});
+        let source=serde_json::to_string(&plan)?;let root=format!("{:x}",Sha256::digest(source.as_bytes()));
+        let context=json!({"task":{"objective":{"goals":{"themeCreation":plan}},"evidence":[{"root":root,"sha256":root,"bytes":source.len(),"native":{"themeCreation":plan,"observations":[{"selection":{"text":source}}]}}]}});
+        let mut candidate=json!({"derivative":"K03","content":{"theme.identity":["id"],"theme.representations":["art"],"theme.systems":["sys"],"theme.relations":[],"theme.versions":["vers"]},
+            "data":{"theme":{"shared":{"rules":{}},"versions":{"v":{"delta":{"refinements":{},"overrides":{},"additions":{}},"composition":original}},"systems":{},"relations":{}}}});
+        let path="/data/theme/versions/v/composition/molecule/relations";
+        candidate.pointer_mut(path).unwrap().as_array_mut().unwrap().push(relation("a","c"));
+        let result=theme(&candidate,&context,&mut b,&c)?;let claim=result.iter().find(|r|r["predicate"]=="realizes-selected-K02-interpretation").unwrap();
+        assert_eq!(claim["state"],"contradicted");assert_eq!(claim["observations"][0]["actual"]["repeatsPriorRealization"],true);
+        *candidate.pointer_mut(path).unwrap()=json!([relation("a","b"),relation("c","a")]);
+        let result=theme(&candidate,&context,&mut b,&c)?;let claim=result.iter().find(|r|r["predicate"]=="realizes-selected-K02-interpretation").unwrap();
+        assert_eq!(claim["state"],"supported");assert_eq!(claim["sourceRoot"],root);
+        candidate.pointer_mut(path).unwrap().as_array_mut().unwrap().push(relation("b","c"));
+        let result=theme(&candidate,&context,&mut b,&c)?;let claim=result.iter().find(|r|r["predicate"]=="realizes-selected-K02-interpretation").unwrap();
+        assert_eq!(claim["state"],"contradicted");assert_eq!(claim["observations"][0]["actual"]["operationalInterpretation"]["strictOrdersConsistent"],false);
+        Ok(())
     }
     #[test]
     fn byte_exact_frozen_k02_atoms_and_owner_scores_are_independently_recovered(){

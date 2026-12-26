@@ -5,6 +5,9 @@
 use super::{Budget,Result,Value,json,operative,map};
 use std::collections::{BTreeMap,BTreeSet};
 
+#[path="knowledge_theme_operational.rs"]mod operational;
+pub(super) const OPERATIONAL_POLICY:&str=operational::POLICY;
+
 const SCHEMA:&str="asterion.theme-interpretation/1";
 
 struct Instance{
@@ -529,7 +532,8 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
     }
     if typed&&!connected{return Err("E_INCOMPLETE: planned Theme relationships did not connect all frozen atoms".into());}
     semantic.sort_by(|a,z|a.to_string().cmp(&z.to_string()));
-    Ok(json!({"schema":"asterion.theme-realized-interpretation/1","structuralDigest":operative::digest_metered(
+    let operational=if expected["operationalClosurePolicy"]==OPERATIONAL_POLICY{Some(operational::observe(value,expected,rows,&members,b)?)}else{None};
+    let mut result=json!({"schema":"asterion.theme-realized-interpretation/1","structuralDigest":operative::digest_metered(
         "theme-structural-meaning/1",&json!(structural),&mut |n|b.charge(n,0))?,"relationFacts":semantic,
         "distinctInterAtomRelations":structural.len(),"distinctAuthoredTypedRelations":witnessed_typed.len(),
         "authoredTypedDigest":if typed{json!(operative::digest_metered("theme-authored-typed-meaning/1",&json!(witnessed_typed),&mut|n|b.charge(n,0))?)}else{Value::Null},"connected":connected,"authoredInterpretationPreserved":typed,
@@ -537,7 +541,9 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
         "authoredSceneEffectsPreserved":typed&&expected["sceneRealization"].is_object()&&expected["sceneRealization"]==value["sceneRealization"],
         "authoredMolecularConstructionPreserved":planned_hierarchy.is_some()&&hierarchy.is_some(),
         "heavyAtomMeanings":hierarchy.as_ref().map(|actual|&actual.groups),
-        "sceneExecutionVerified":false,"artisticQualityVerified":false}))
+        "sceneExecutionVerified":false,"artisticQualityVerified":false});
+    if let Some(witness)=operational{result["operationalInterpretation"]=witness;}
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -604,6 +610,46 @@ mod tests{
             "ab":rule("a","b"),"bc":rule("b","c"),"ca":rule("c","a")},"requiredRelations":["ab","bc","ca"]}});
         assert_eq!(interpretations(&method,&selection,5,&mut b).unwrap().unwrap(),Vec::<Value>::new());
         assert!(interpretations(&json!({}),&selection,5,&mut b).unwrap().is_none());
+    }
+    #[test]fn effective_strict_order_closure_distinguishes_meaning_not_transitive_restatement()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let relation=|a:&str,z:&str,kind:&str|json!({"type":kind,"ports":{"above":a,"below":z}});
+        let mut composition=json!({"atoms":{"a":atom("a","event"),"b":atom("b","event"),"c":atom("c","event")},"heavyAtoms":{},
+            "molecule":{"components":["a","b","c"],"relations":[relation("a","b","above"),relation("b","c","above")]}});
+        let expected=json!({"state":"requires-owned-learned-construction","operationalClosurePolicy":OPERATIONAL_POLICY});
+        let base=witness(&composition,&expected,&mut b)?;
+        let legacy=witness(&composition,&Value::Null,&mut b)?;assert!(legacy.get("operationalInterpretation").is_none());
+        composition["molecule"]["relations"].as_array_mut().unwrap().push(relation("a","c","new-synonym"));
+        let redundant=witness(&composition,&expected,&mut b)?;
+        assert_ne!(base["structuralDigest"],redundant["structuralDigest"]);
+        assert_eq!(base["operationalInterpretation"]["effectiveMeaningDigest"],redundant["operationalInterpretation"]["effectiveMeaningDigest"]);
+        assert_eq!(redundant["operationalInterpretation"]["strictRelationClosureCount"],3);
+        composition["molecule"]["relations"].as_array_mut().unwrap().push(relation("c","a","cycle"));
+        let impossible=witness(&composition,&expected,&mut b)?;
+        assert_eq!(impossible["operationalInterpretation"]["strictOrdersConsistent"],false);
+        assert_eq!(impossible["operationalInterpretation"]["strictOrderCycles"].as_array().unwrap().len(),3);
+        assert_eq!(impossible["operationalInterpretation"]["artisticQualityVerified"],false);
+        Ok(())
+    }
+    #[test]fn actual_scene_effect_bindings_observe_infeasible_regional_area_cycle()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let mut a=atom("a","prop");let mut z=atom("z","prop");
+        a["native"]["sceneBinding"]=json!({"regionId":"ra","boundsPath":"/a","scope":"image-plane","layout":"fixed"});
+        z["native"]["sceneBinding"]=json!({"regionId":"rz","boundsPath":"/z","scope":"image-plane","layout":"fixed"});
+        let atoms=BTreeMap::from([("a",&a),("z",&z)]);
+        let ports=BTreeMap::from([("source".to_owned(),"a".to_owned()),("target".to_owned(),"z".to_owned())]);
+        let relation=|kind:&str,min:f64|->Result<Value>{let source=json!({"type":kind,"sceneEffect":{"schema":"asterion.theme-scene-effect/1","kind":kind,"from":"source","to":"target","minimum":min}});
+            let effect=super::super::scene::effect(&source,&ports,&atoms)?.unwrap();Ok(json!({"type":kind,"ports":ports,"sceneEffect":effect}))};
+        let rows=vec![relation("inside-bounds",0.)?,relation("larger",2.)?];
+        let manifest=super::super::scene::manifest(&rows,&mut b)?.unwrap();
+        let composition=json!({"atoms":{"a":a,"z":z},"heavyAtoms":{},"molecule":{"components":["a","z"],"relations":rows},"sceneRealization":manifest});
+        super::super::scene::validate(&composition,&mut b)?;
+        let expected=json!({"state":"requires-owned-learned-construction","operationalClosurePolicy":OPERATIONAL_POLICY});
+        let witness=witness(&composition,&expected,&mut b)?;
+        assert_eq!(witness["operationalInterpretation"]["sceneAreaRatiosConsistent"],false);
+        let cycle=witness["operationalInterpretation"]["sceneAreaRatioCycle"].as_array().unwrap();assert_eq!(cycle.len(),2);
+        assert!(cycle.iter().any(|r|r["kind"]=="inside-bounds")&&cycle.iter().any(|r|r["kind"]=="larger"&&r["minimum"]==2));
+        Ok(())
     }
     #[test]fn renaming_molecule_components_or_relation_labels_is_not_new_structure(){
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);

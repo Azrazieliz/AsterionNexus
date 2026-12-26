@@ -1450,6 +1450,20 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         let actual=b.with_live_scope(|b|paged::run_backward(store,op,&records,&expected.shape,&grad,&attrs,&groups,&mapping,b,c))?;
         for (i,record) in actual.iter().enumerate(){let observed=store.load_f64(record,&groups[i].0,b,c)?;
             assert!(observed.iter().zip(&oracle[i]).all(|(a,z)|a.to_bits()==z.to_bits()),"backward {op}/{i}");}
+        if op=="attention"{
+            // The ordinary selective-training path must reproduce precisely
+            // the V adjoint when Q/K are outside the selected specialist.
+            let mode=json!(crate::native_acceleration::TRAINING_MODE);
+            let mut selected=Budget::new(b.max_bytes,b.max_work.saturating_sub(b.work));
+            selected.acceleration.configure(&json!({"policy":{"trainingAcceleration":mode,"acceleration":
+                crate::native_acceleration::training_policy(&mode)?}}))?;
+            let mut mapping=vec![None;args.len()];mapping[2]=Some(0);
+            let groups=vec![(args[2].shape.clone(),None)];
+            let result=paged::run_backward(store,op,&records,&expected.shape,&grad,&attrs,&groups,&mapping,&mut selected,c)?;
+            let got=store.load_f64(&result[0],&groups[0].0,&mut selected,c)?;
+            assert!(got.iter().zip(&oracle[2]).all(|(a,z)|a.to_bits()==z.to_bits()),"selective attention V");
+            b.charge(selected.work,c)?;
+        }
         Ok(())
     })?;}
     b.with_live_scope(|b|{
