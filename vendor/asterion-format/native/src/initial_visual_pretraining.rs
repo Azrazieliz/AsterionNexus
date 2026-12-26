@@ -24,7 +24,7 @@ fn crop(v:&Value)->Result<[u64;4]>{
 }
 fn tier(source:&Value)->Result<&str>{
     match source.get("recognitionCapacityTier"){
-        None=>Ok("historic"),Some(v)=>match v.as_str(){Some(n @ ("wide"|"deep"|"massive"))=>Ok(n),_=>Err("E_MODEL: exact paired E08 source tier".into())}
+        None=>Ok("historic"),Some(v)=>match v.as_str(){Some(n @ ("wide"|"deep"|"massive"|"frontier"))=>Ok(n),_=>Err("E_MODEL: exact paired E08 source tier".into())}
     }
 }
 fn raw_template(tier:&str)->Result<Value>{
@@ -33,6 +33,7 @@ fn raw_template(tier:&str)->Result<Value>{
         "wide"=>include_str!("initial_visual_pretraining_wide.json"),
         "deep"=>include_str!("initial_visual_pretraining_deep.json"),
         "massive"=>include_str!("initial_visual_pretraining_massive.json"),
+        "frontier"=>include_str!("initial_visual_pretraining_frontier.json"),
         _=>return Err("E_MODEL: unknown paired E08 raw source".into())
     })?)
 }
@@ -42,6 +43,7 @@ fn full_template(tier:&str)->Result<Option<Value>>{
         "wide"=>include_str!("initial_recognition_wide.json"),
         "deep"=>include_str!("initial_recognition_deep.json"),
         "massive"=>include_str!("initial_recognition_massive.json"),
+        "frontier"=>include_str!("initial_recognition_frontier.json"),
         _=>return Err("E_MODEL: unknown paired E08 full source".into())
     })?))
 }
@@ -185,7 +187,7 @@ mod tests{
     #[test]
     fn actual_direct_large_pairs_share_exact_usable_pyramid_slots()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
-        for (t,expected) in [("wide",31_524_485u64),("deep",126_061_829),("massive",592_527_365)]{
+        for (t,expected) in [("wide",31_524_485u64),("deep",126_061_829),("massive",592_527_365),("frontier",596_922_885)]{
             let raw=raw_template(t)?;let full=full_template(t)?.unwrap();
             let a=raw["architecture"]["parameters"].as_object().unwrap();let z=full["architecture"]["parameters"].as_object().unwrap();
             for (name,row) in a.iter().filter(|(name,_)|shared(name)) {assert_eq!(z.get(name),Some(row));}

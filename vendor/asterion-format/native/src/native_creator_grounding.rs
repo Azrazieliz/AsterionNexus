@@ -4,6 +4,7 @@
 use crate::{owned_inference::Budget,owned_decode::creator_tree,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="native_creator_methodology.rs"]mod methodology;
 
 #[derive(Clone,Debug)]
 struct Region { source:String,id:String,path:String,rect:[u64;4],labels:BTreeSet<String> }
@@ -305,7 +306,7 @@ fn multimodal_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool
         b.reserve(n.checked_add(256).ok_or("E_LIMIT: multimodal Creator grounding receipt")?)?;result.push(row);
     }Ok(result)
 }
-fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,cross_original:bool,multimodal:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,cross_original:bool,multimodal:bool,methodology_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
     scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
     let sources:BTreeSet<_>=regions.iter().map(|r|r.source.as_str()).collect();
@@ -348,6 +349,7 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
     rows.extend(joint_claims(candidate,context,b,c)?);
     if cross_original{rows.extend(cross_claims(candidate,context,b,c)?);}
     if multimodal{rows.extend(multimodal_claims(candidate,context,b,c)?);}
+    if methodology_witness{if let Some(witness)=methodology::diagnose_budgeted(candidate,b,c)?{rows.push(witness);}}
     rows.extend(crate::native_program::creator_usability::diagnose(candidate,context,b,c)?);
     Ok(json!({"claims":rows,"supported":rows.iter().filter(|r|r["state"]=="supported").count(),
         "contradicted":rows.iter().filter(|r|r["state"]=="contradicted").count(),
@@ -356,15 +358,18 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
         "unresolved":rows.iter().filter(|r|r["state"]=="unresolved").count(),"independentlyAccepted":false}))
 }
 pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,false,false,b,c)
+    ground_policy(decoded,context,false,false,false,b,c)
 }
 pub(crate) fn ground_cross_original(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,false,b,c)
+    ground_policy(decoded,context,true,false,false,b,c)
 }
 pub(crate) fn ground_multimodal(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,b,c)
+    ground_policy(decoded,context,true,true,false,b,c)
 }
-fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn ground_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    ground_policy(decoded,context,true,true,true,b,c)
+}
+fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,methodology_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let locations=regions(context,b,c)?;
     let audio=acoustic(context,b,c)?;
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
@@ -396,7 +401,7 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
             out["values"][i]["value"]=tree;
             out["values"][i]["authoredMoleculeEnactment"]=enacted;
         }
-        let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,b,c)?;
+        let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,methodology_witness,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);
     }
@@ -436,6 +441,12 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-joint-representation"&&
             prior["observations"][0]["requestedBindingDigest"]!=next["observations"][0]["requestedBindingDigest"]{return Ok(original.clone())}
+        if prior["observations"][0]["association"]=="exact-native-written-methodology-witness"{
+            let before=&prior["observations"][0]["actual"];let after=&next["observations"][0]["actual"];
+            if prior["state"]=="supported"&&before["policyDigest"]!=after["policyDigest"]{return Ok(original.clone())}
+            if prior["state"]=="contradicted"&&before["protectedNonimplicatedRules"].as_object().is_some_and(|rules|
+                rules.iter().any(|(id,digest)|after["ruleDigests"].get(id)!=Some(digest))){return Ok(original.clone())}
+        }
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-cross-modal-projection-representation"&&
             prior["observations"][0]["requestedComparison"]!=next["observations"][0]["requestedComparison"]{return Ok(original.clone())}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-cross-original-representation"&&
@@ -448,7 +459,7 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
             next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),
                 Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
-                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation")))){repaired+=1}
+                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation"|"exact-native-written-methodology-witness")))){repaired+=1}
         if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);

@@ -591,7 +591,8 @@ pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)
         json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"shapeLinks":chart["deformation"].as_array().map_or(0,Vec::len),"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),
             "atlasCharts":chart["atlas"]["charts"].as_array().map_or(0,Vec::len),"atlasAssessment":chart["atlas"]["assessment"],
             "affineViewCharts":chart["affineAtlas"]["charts"].as_array().map_or(0,Vec::len),"affineViewAssessment":chart["affineAtlas"]["assessment"],"articulatedViewCharts":chart["articulatedAtlas"]["charts"].as_array().map_or(0,Vec::len),
-            "articulatedViewAssessment":chart["articulatedAtlas"]["assessment"],"canonicalWrite":false})))
+            "articulatedViewAssessment":chart["articulatedAtlas"]["assessment"],"angularViewCharts":chart["polarAtlas"]["charts"].as_array().map_or(0,Vec::len),
+            "angularViewAssessment":chart["polarAtlas"]["assessment"],"canonicalWrite":false})))
 }
 
 #[path="knowledge_evidence_plan.rs"]mod evidence_plan;
@@ -732,13 +733,16 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         result["affineViewAlternatives"]=json!({"supported":supporting,"identityAssigned":false,"canonicalWrite":false});
         available=available.saturating_sub(256);output=output.saturating_add(256);
     }
-    for (i,row) in rows.iter().enumerate(){
-        if ranges[i].is_none()||row["regional"]["chart"].get("articulatedAtlas").is_none(){continue;}
+    let alternatives:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);2]=[
+        ("articulatedAtlas","articulatedEvidence",crate::visual_landmarks::articulated_evidence),
+        ("polarAtlas","angularEvidence",crate::visual_landmarks::angular_evidence)];
+    for (atlas,field,query) in alternatives{for (i,row) in rows.iter().enumerate(){
+        if ranges[i].is_none()||row["regional"]["chart"].get(atlas).is_none(){continue;}
         b.check()?;
         let reserve=output.div_ceil(64).saturating_add(64);
         if reserve>limit.saturating_sub(b.work){break;}
         b.limits.work=limit-reserve;
-        let evidence=b.with_memory_cap(available,|b|crate::visual_landmarks::articulated_evidence(&row["regional"]["chart"],&q["survey"],b));
+        let evidence=b.with_memory_cap(available,|b|query(&row["regional"]["chart"],&q["survey"],b));
         b.limits.work=limit;
         let Some(evidence)=evidence?else{continue;};
         let Ok(bytes)=crate::native_program::value_bytes(&evidence,available,0)else{continue;};
@@ -746,8 +750,8 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let extended=output.saturating_add(extent).saturating_add(128);
         if extended>b.limits.output_bytes.saturating_sub(b.output_bytes)||extended.div_ceil(64)>limit.saturating_sub(b.work){continue;}
         let Some(next)=available.checked_sub(bytes.saturating_add(128))else{continue;};available=next;output=extended;
-        result["comparisons"][i]["alignment"]["articulatedEvidence"]=evidence;
-    }
+        result["comparisons"][i]["alignment"][field]=evidence;
+    }}
     b.output(&result)?;Ok(result)
 }
 

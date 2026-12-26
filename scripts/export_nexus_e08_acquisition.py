@@ -14,7 +14,12 @@ from asterion.owned.contracts import Architecture,canonical,digest
 from asterion.owned.graph_contract import GraphArchitecture,validate_graph
 
 TIERS={'historic':(16,2,2,(16,24)), 'wide':(128,4,8,(128,256,512,1024)),
-       'deep':(256,8,8,(256,512,1024,2048)), 'massive':(512,12,16,(640,1280,2560,4096))}
+       'deep':(256,8,8,(256,512,1024,2048)), 'massive':(512,12,16,(640,1280,2560,4096)),
+       # Grow the semantic query/relationship transformer independently of
+       # the costly deep convolution pyramid. The largest visual operator
+       # remains unchanged; only the projections into the new semantic width
+       # differ. The exact raw/full pair still shares the acquired pyramid.
+       'frontier':(1024,32,32,(640,1280,2560,4096))}
 def spec_profile(tier='historic'):
     width,depth,heads,codec=TIERS[tier]
     spec=Architecture('E08',width=width, depth=depth, heads=heads, latent_channels=8,context_width=width,
@@ -118,7 +123,16 @@ internal object NexusE08CapacityTiers {
 '''+rows+'''
     )
     fun get(id:String)=tiers.single{it.id==id}
-    fun workCeiling(store:Long)=minOf(9007199254740991L,16_000_000_000L+64L*store)
+    fun workCeiling(store:Long):Long{
+        require(store>0)
+        val max=9007199254740991L
+        val conventional=16_000_000_000L+64L*minOf(store,(max-16_000_000_000L)/64)
+        // The acquired semantic graph can expand without proportionally
+        // expanding the visual pyramid. Size the allowance using its real
+        // operator estimate, not the historical bytes-to-work heuristic.
+        val exact=tiers.lastOrNull{it.storeBytes<=store}?.let{minOf(max,it.work.coerceAtMost(max/4)*4)}?:0L
+        return maxOf(conventional,exact)
+    }
     fun select(memory:Long,store:Long,work:Long):Tier=tiers.lastOrNull{it.workspaceBytes<=memory&&it.storeBytes<=store&&4L*it.work<=work}?:tiers.first()
     fun bindWork(request:org.json.JSONObject,frozen:Boolean=false){
         val authority=request.getJSONObject("authority")

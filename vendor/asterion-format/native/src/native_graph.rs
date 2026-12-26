@@ -38,7 +38,7 @@ impl NativeRouter{
         if exact["op"]!="const"{return Ok(unavailable("no-owned-affine-atlas"));}
         let model=&exact["value"];
         if model["schema"]!="asterion.character-survey/1"||
-            (model["chart"].get("affineAtlas").is_none()&&model["chart"].get("articulatedAtlas").is_none()){
+            (model["chart"].get("affineAtlas").is_none()&&model["chart"].get("articulatedAtlas").is_none()&&model["chart"].get("polarAtlas").is_none()){
             return Ok(unavailable("no-owned-affine-atlas"));
         }
         let sources=model["sources"].as_array().ok_or("E_INTEGRITY: actual affine source roster")?;
@@ -53,14 +53,19 @@ impl NativeRouter{
         // alternative is needed only if global evidence did not support
         // this source; it cannot change the graph probability.
         let mut witness=affine;
-        if !positive(&witness)&&model["chart"].get("articulatedAtlas").is_some(){
+        let alternatives:[(&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);2]=[
+            ("articulatedAtlas",crate::visual_landmarks::articulated_evidence),
+            ("polarAtlas",crate::visual_landmarks::angular_evidence)];
+        for (atlas,query) in alternatives{
+            if positive(&witness){break;}
+            if model["chart"].get(atlas).is_none(){continue;}
             let used=if let Some(value)=&witness{crate::native_program::value_bytes(value,free,0)?}else{0};
             let reserve=if let Some(value)=&witness{crate::native_program::canonical_extent(value,free,0)?.1.div_ceil(64)+128}else{128};
             let limit=b.limits.work;
             if reserve<limit.saturating_sub(b.work){
                 if let Some(remaining)=free.checked_sub(used){
                     b.limits.work=limit-reserve;
-                    let alternative=b.with_memory_cap(remaining,|b|crate::visual_landmarks::articulated_evidence(&model["chart"],observed,b));
+                    let alternative=b.with_memory_cap(remaining,|b|query(&model["chart"],observed,b));
                     b.limits.work=limit;
                     let alternative=alternative?;
                     let fits=alternative.as_ref().is_some_and(|v|crate::native_program::canonical_extent(v,remaining,0)

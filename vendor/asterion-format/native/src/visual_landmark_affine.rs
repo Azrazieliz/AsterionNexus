@@ -9,6 +9,9 @@ use std::collections::BTreeSet;
 #[path="visual_landmark_articulated.rs"]mod articulated;
 pub(super) fn learn_articulated(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{articulated::learn(rows,distinct,b)}
 pub(super) fn compare_articulated(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{articulated::compare(atlas,query,b)}
+#[path="visual_landmark_polar_atlas.rs"]mod polar_atlas;
+pub(super) fn learn_polar(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{polar_atlas::learn(rows,distinct,b)}
+pub(super) fn compare_polar(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{polar_atlas::compare(atlas,query,b)}
 const SCHEMA:&str="asterion.character-affine-view-atlas/1";
 type Pair=(usize,usize);
 #[derive(Clone,Copy)]
@@ -59,6 +62,9 @@ fn fit(a:&[Point],z:&[Point],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
     if (a.len()as u64).saturating_mul(z.len()as u64).saturating_mul(64)>left(b){return Ok(None);}
     b.charge((a.len()*z.len()*64)as u64,0)?;
     let pairs=reciprocal(a,z);
+    fit_pairs(a,z,&pairs,b)
+}
+fn fit_pairs(a:&[Point],z:&[Point],pairs:&[Pair],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
     if pairs.len()<5{return Ok(Some(vec![]));}
     let n=pairs.len()as u64;
     let worst=n*(n-1)*(n-2)/6*(256+n*96);
@@ -80,7 +86,7 @@ fn fit(a:&[Point],z:&[Point],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
                 let Some(reverse)=transform.invert()else{continue;};
                 if transform.det()<=0.{continue;}
                 let mut support=Vec::new();
-                for &(s,h) in &pairs{
+                for &(s,h) in pairs{
                     let predicted=transform.apply(diff(a[s],a[p]));let observed=diff(z[h],z[u]);
                     let residual=[predicted[0]-observed[0],predicted[1]-observed[1]];
                     let original=reverse.apply(observed);let target=diff(a[s],a[p]);

@@ -4,6 +4,7 @@
 use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 #[path="visual_landmark_affine.rs"]mod affine;
+#[path="visual_landmark_polar.rs"]pub(crate) mod polar;
 
 pub(crate) fn detect(pixels:&[[f64;5]],stride:usize,origin:[usize;2],core:[usize;4],extent:[usize;2],
                      b:&mut Budget<'_>)->Result<Value>{
@@ -49,14 +50,16 @@ pub(crate) fn detect(pixels:&[[f64;5]],stride:usize,origin:[usize;2],core:[usize
             if at(u)>at(v){bits|=1u64<<k}
         }
         if (10..=54).contains(&bits.count_ones()){
-            points.push(json!([i,j,format!("{bits:016x}"),response]));
+            let polar=polar::signature(|dx,dy|pixels[(center as isize+dy*stride as isize+dx)as usize][3]);
+            let mut row=json!([i,j,format!("{bits:016x}"),response]);if let Some(value)=polar{row.as_array_mut().unwrap().push(value.value());}
+            points.push(row);
         }
     }
     Ok(Value::Array(points))
 }
 
 #[derive(Clone,Copy)]
-struct Point{x:f64,y:f64,bits:u64}
+struct Point{x:f64,y:f64,bits:u64,polar:Option<polar::Polar>}
 fn parse(row:&Value)->Result<Vec<Point>>{
     if row.get("landmarks").is_none(){return Ok(vec![])}
     let list=row["landmarks"].as_array().filter(|v|v.len()<=48).ok_or("E_SHAPE: landmark list")?;
@@ -65,7 +68,7 @@ fn parse(row:&Value)->Result<Vec<Point>>{
         let axis=|k:usize,key:&str|item[k].as_u64().filter(|v|*v<row[key].as_u64().unwrap_or(0)&&*v<=1048576)
             .map(|v|v as f64).ok_or("E_FRAME: landmark location");
         let text=item[2].as_str().filter(|v|v.len()==16).ok_or("E_TYPE: landmark descriptor")?;
-        points.push(Point{x:axis(0,"width")?,y:axis(1,"height")?,bits:u64::from_str_radix(text,16)?});
+        points.push(Point{x:axis(0,"width")?,y:axis(1,"height")?,bits:u64::from_str_radix(text,16)?,polar:polar::Polar::parse(&item[4])?});
     }
     Ok(points)
 }
@@ -300,23 +303,27 @@ pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Resu
             model["affineAtlas"]=addition;
         }
     }
-    // Articulated local support is an optional additional view family,
-    // never a replacement for existing rigid/affine chart evidence.
-    let used=crate::native_program::value_bytes(&model,b.limits.memory_bytes,0)?;
-    let limit=b.limits.work;
-    let existing_output=crate::native_program::canonical_extent(&model,b.limits.memory_bytes,0)?.1;
-    let reserve=existing_output.div_ceil(64).saturating_add(128);
-    if let Some(free)=b.limits.memory_bytes.checked_sub(used){
-        if reserve<limit.saturating_sub(b.work){
-            b.limits.work=limit-reserve;
-            let addition=b.with_memory_cap(free,|b|affine::learn_articulated(rows,distinct,b));
-            b.limits.work=limit;
-            if let Some(addition)=addition?{
-                if let Ok((_,extent))=crate::native_program::canonical_extent(&addition,free,0){
-                    if extent.div_ceil(64).saturating_add(reserve)<=limit.saturating_sub(b.work)&&
-                        existing_output.saturating_add(extent).saturating_add(128)<=b.limits.output_bytes.saturating_sub(b.output_bytes){
-                        if model.is_null(){model=json!({"reference":Value::Null,"landmarks":[],"deformation":[]});}
-                        model["articulatedAtlas"]=addition;
+    // Additional assessed view families never replace existing rigid/
+    // affine evidence, nor take its already reserved output and memory.
+    let additions:[(&str,fn(&[Value],&[usize],&mut Budget<'_>)->Result<Option<Value>>);2]=[
+        ("articulatedAtlas",affine::learn_articulated),("polarAtlas",affine::learn_polar)];
+    for (field,learn) in additions{
+        let used=crate::native_program::value_bytes(&model,b.limits.memory_bytes,0)?;
+        let limit=b.limits.work;
+        let existing_output=crate::native_program::canonical_extent(&model,b.limits.memory_bytes,0)?.1;
+        let reserve=existing_output.div_ceil(64).saturating_add(128);
+        if let Some(free)=b.limits.memory_bytes.checked_sub(used){
+            if reserve<limit.saturating_sub(b.work){
+                b.limits.work=limit-reserve;
+                let addition=b.with_memory_cap(free,|b|learn(rows,distinct,b));
+                b.limits.work=limit;
+                if let Some(addition)=addition?{
+                    if let Ok((_,extent))=crate::native_program::canonical_extent(&addition,free,0){
+                        if extent.div_ceil(64).saturating_add(reserve)<=limit.saturating_sub(b.work)&&
+                            existing_output.saturating_add(extent).saturating_add(128)<=b.limits.output_bytes.saturating_sub(b.output_bytes){
+                            if model.is_null(){model=json!({"reference":Value::Null,"landmarks":[],"deformation":[]});}
+                            model[field]=addition;
+                        }
                     }
                 }
             }
@@ -335,7 +342,10 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
             result["affineEvidence"]=b.with_memory_cap(free,|b|affine::compare(atlas,query,b))?;
         }else{result["affineEvidence"]=json!({"state":"resource-pending","identityClaim":false});}
     }
-    if let Some(atlas)=model.get("articulatedAtlas"){
+    let additions:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Value>);2]=[
+        ("articulatedAtlas","articulatedEvidence",affine::compare_articulated),("polarAtlas","angularEvidence",affine::compare_polar)];
+    for (key,field,compare) in additions{
+        let Some(atlas)=model.get(key)else{continue;};
         let used=crate::native_program::value_bytes(model,b.limits.memory_bytes,0)?
             .saturating_add(crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?);
         let existing_output=crate::native_program::canonical_extent(&result,b.limits.memory_bytes,0)?.1;
@@ -343,13 +353,13 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
         let limit=b.limits.work;
         if let Some(free)=b.limits.memory_bytes.checked_sub(used).filter(|_|reserve<limit.saturating_sub(b.work)){
             b.limits.work=limit-reserve;
-            let evidence=b.with_memory_cap(free,|b|affine::compare_articulated(atlas,query,b));
+            let evidence=b.with_memory_cap(free,|b|compare(atlas,query,b));
             b.limits.work=limit;
             let evidence=evidence?;
             if crate::native_program::canonical_extent(&evidence,free,0).is_ok_and(|(_,size)|
                 size.div_ceil(64).saturating_add(reserve)<=limit.saturating_sub(b.work)&&
                 existing_output.saturating_add(size).saturating_add(128)<=b.limits.output_bytes.saturating_sub(b.output_bytes)){
-                result["articulatedEvidence"]=evidence;
+                result[field]=evidence;
             }
         }
     }
@@ -385,6 +395,9 @@ pub(crate) fn affine_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resu
 }
 pub(crate) fn articulated_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("articulatedAtlas"){Ok(Some(affine::compare_articulated(atlas,query,b)?))}else{Ok(None)}
+}
+pub(crate) fn angular_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if let Some(atlas)=model.get("polarAtlas"){Ok(Some(affine::compare_polar(atlas,query,b)?))}else{Ok(None)}
 }
 fn root_from_chart(chart:&Value)->Result<&str>{
     let value=crate::operative::field(chart,"reference")?;let _:crate::neutral::Digest=value.parse()?;Ok(value)

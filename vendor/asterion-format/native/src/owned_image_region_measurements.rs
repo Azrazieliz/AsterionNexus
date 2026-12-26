@@ -164,14 +164,29 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     // normal signed source observation cannot afford it, no new evidence
     // is emitted and the existing measurement route remains unchanged.
     let work_limit=b.limits.work;
-    let reserve=landmark_stream::Collector::reserve(w,h).unwrap_or(u64::MAX);
-    let memory=landmark_stream::Collector::memory(w,cores.len()as u64).unwrap_or(u64::MAX);
-    let landmark_result=(cores.len()as u64).checked_mul(48*512+4096).unwrap_or(u64::MAX);
-    let mut landmark=if q["appearanceLandmarks"]==true&&reserve<=work_limit.saturating_sub(b.work)/4&&
+    let base_reserve=landmark_stream::Collector::reserve(w,h).unwrap_or(u64::MAX);
+    let regions_count=cores.len()as u64;
+    let extra=landmark_stream::Collector::polar_reserve(w,h,regions_count).unwrap_or(u64::MAX);
+    let extended=base_reserve.saturating_add(extra);
+    let base_memory=landmark_stream::Collector::memory(w,regions_count).unwrap_or(u64::MAX);
+    let extended_memory=base_memory.saturating_add(landmark_stream::Collector::polar_memory(regions_count).unwrap_or(u64::MAX));
+    let base_result=regions_count.checked_mul(48*512+4096).unwrap_or(u64::MAX);
+    let extended_result=base_result.saturating_add(regions_count.saturating_mul(48*4096));
+    let polar=extended<=work_limit.saturating_sub(b.work)/4&&extended_memory<=statistic_cap.saturating_sub(held)/2&&
+        extended_result<=result_cap.saturating_sub(result_base)/2;
+    // Do not discard the entire original-resolution witness just because
+    // worst-case every pixel would replace a corner. Attempt the separate
+    // actual work allowance; if it is insufficient, the collector cannot
+    // publish a partial original. The ordinary measurement retains its grant.
+    let optional_grant=work_limit.saturating_sub(b.work)/4;
+    let (reserve,memory,landmark_result)=if polar{(extended,extended_memory,extended_result)}
+        else{(base_reserve.min(optional_grant),base_memory,base_result)};
+    let minimum_work=landmark_stream::Collector::minimum_work(w,h).unwrap_or(u64::MAX);
+    let mut landmark=if q["appearanceLandmarks"]==true&&reserve>=minimum_work&&
         memory<=statistic_cap.saturating_sub(held)/2&&landmark_result<=result_cap.saturating_sub(result_base)/2{
         // An optional allocation refusal must not invalidate the original
         // full region measurement or its independently calibrated outputs.
-        match landmark_stream::Collector::new(usize::try_from(w)?,usize::try_from(h)?,cores.len()){
+        match landmark_stream::Collector::new_with_budget(usize::try_from(w)?,usize::try_from(h)?,cores.len(),polar,reserve){
             Ok(collector)=>{admit(&mut held,memory,statistic_cap)?;result_base+=landmark_result;Some(collector)},
             Err(_)=>None,
         }
@@ -280,14 +295,17 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let landmark=if let Some(collector)=landmark{
         b.record_observed(collector.work,0,true)?;
         measured?;
+        b.charge(collector.finish_work(),0)?;
         collector.finish(&digest).ok()
     }else{measured?;None};
     drop(owners);
     let mut rows=Vec::new();rows.try_reserve_exact(regions.len())?;
+    if landmark.as_ref().is_some_and(|v|v.len()!=regions.len()){return Err("E_INTEGRITY: original region landmark roster".into());}
+    let mut witnesses=landmark.unwrap_or_default().into_iter();
     for (region,row) in regions.into_iter().enumerate(){
         let mut statistics=Vec::with_capacity(5);
         for hist in &row.hist{statistics.push(robust(hist,&probabilities,tile_cap,b)?);}
-        rows.push(json!({"region":region,"sourcePixelCount":row.count,"sourcePixelRuns":row.runs,
+        let mut region_result=json!({"region":region,"sourcePixelCount":row.count,"sourcePixelRuns":row.runs,
             "texture":{"schema":"asterion.region-gradient/1","samples":row.gradient_samples,
                 "meanEnergy":if row.gradient_samples>0{Some(row.gradient_energy/row.gradient_samples as f64)}else{None},
                 "orientations":if row.gradient_energy>0.{Some(row.gradient.map(|v|v/row.gradient_energy))}else{None},
@@ -344,4 +362,29 @@ mod tests{
         assert_eq!(quantile(&values,4,0.5,&mut b).unwrap(),Some(0.5));
         assert_eq!(quantile(&values,4,0.75,&mut b).unwrap(),Some(0.625));
     }
+    #[test]fn complete_region_measurement_delivers_exact_optional_landmark_witness()->Result<()>{
+        use sha2::{Digest,Sha256};
+        let pixels=(0..32*32).flat_map(|i|{let x=i%32;let y=i/32;
+            let v=if (x/3+y/5)%2==0{255}else{0};[v,v,v,255]}).collect::<Vec<_>>();
+        let raw=crate::owned_codec::png(&pixels,32,32)?;
+        let digest=format!("{:x}",Sha256::digest(&raw));
+        let info=json!({"sha256":digest,"size":raw.len(),"mime":"image/png"});
+        let q=json!({"sourceSha256":digest,"sourceExtent":[32,32],"codec":"png",
+            "maximumPixels":1024,"maximumSourceBytes":65536,"maximumRegions":1,"minimumPixels":2,
+            "maskShape":[1,1],"cores":[[0]],"opacityThreshold":0.5,"minimumChromaticSum":0.2,
+            "quantiles":[0.0,0.5,1.0],"appearanceLandmarks":true});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:100_000_000,read_bytes:4<<20,output_bytes:4<<20,
+            memory_bytes:64<<20,..Default::default()},&c);
+        let read=|start:u64,end:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{b.charge(1,end-start)?;Ok(raw[start as usize..end as usize].to_vec())};
+        let result=measure(&q,&info,&mut b,read)?;
+        let row=&result["regions"][0];let evidence=&row["appearanceLandmarks"];
+        assert_eq!(evidence["sourceSha256"],digest);
+        assert_eq!(evidence["region"],0);
+        assert_eq!(evidence["completeOriginalCoverage"],true);
+        assert_eq!(row["sourcePixelCount"],1024);
+        assert!(evidence["landmarks"].as_array().unwrap().iter().any(|v|v[4].is_object()));
+        Ok(())
+    }
+
 }

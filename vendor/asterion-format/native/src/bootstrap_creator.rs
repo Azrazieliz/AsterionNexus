@@ -345,7 +345,7 @@ fn creator_grounding_context(base:Value,observation:Value)->Value{
         "schema":constant(json!("asterion.creator-source-correction/1")),
         "epistemic":constant(json!("conditional-source-local-observation")),
         "observation":observation,
-        "direction":constant(json!("Resolve measured source-interval contradictions and mismatched explicitly attributed acquired joint bindings using the original evidence. Preserve the same source scope and existing supported relationships. Copy a complete observed alternative rather than combining its fields with another. Source interpretations are hypotheses, not canonical facts; original text order is not story event order. If reproducing a cross-original or cross-modal witness, preserve its exact source record addresses and actual comparison, including ambiguous or conflicting projection. Do not equate independent scenes, identities or causal conclusions. Mark unresolved evidence."))
+        "direction":constant(json!("Resolve measured source-interval contradictions and mismatched explicitly attributed acquired joint bindings using the original evidence. Preserve the same source scope and existing supported relationships. Copy a complete observed alternative rather than combining its fields with another. Source interpretations are hypotheses, not canonical facts; original text order is not story event order. If reproducing a cross-original or cross-modal witness, preserve its exact source record addresses and actual comparison, including ambiguous or conflicting projection. Do not equate independent scenes, identities or causal conclusions. For a written Methodology, correct demonstrably impossible native rule dependencies using the exact author source and preserve all nonimplicated rules, rule IDs and byte spans. A synthetic executable witness checks consistency, not author meaning or artistic quality. Mark unresolved evidence."))
     }));
     merge(base,record(json!({"task":merge(task,record(json!({"sourceGroundingDiagnostics":diagnostic})))})))
 }
@@ -436,7 +436,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":"creator.ground-proposals-v3","decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":"creator.ground-proposals-v4","decoded":decoded,"context":context});
             let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
             let correction=creator_grounding_context(input.clone(),report.clone());
             let corrected=grounded(call("decode-one",vec![correction]),input.clone());

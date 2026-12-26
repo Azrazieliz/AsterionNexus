@@ -9,11 +9,14 @@ const NONE:usize=usize::MAX;
 #[derive(Clone,Copy)]
 struct Sample{owner:usize,luma:f64}
 const EMPTY:Sample=Sample{owner:NONE,luma:0.};
-#[derive(Clone,Copy)]
-struct Corner{x:usize,y:usize,response:f64,bits:u64}
+struct Corner{x:usize,y:usize,response:f64,bits:u64,stencil:Option<Box<[f64;81]>>}
 pub(super) struct Collector{
     width:usize,height:usize,rows:Vec<Sample>,seen:usize,
-    peaks:Vec<[Vec<Corner>;16]>,pub work:u64,valid:bool,
+    peaks:Vec<[Vec<Corner>;16]>,pub work:u64,valid:bool,polar:bool,work_cap:u64,
+}
+fn meter(work:&mut u64,cap:u64,valid:&mut bool,cost:u64)->bool{
+    if let Some(next)=work.checked_add(cost).filter(|v|*v<=cap){*work=next;true}
+    else{*valid=false;false}
 }
 impl Collector{
     pub fn memory(w:u64,regions:u64)->Option<u64>{
@@ -25,12 +28,29 @@ impl Collector{
     // No original-size ceiling: the operation can be omitted at a real
     // insufficient grant without changing the existing measurements.
     pub fn reserve(w:u64,h:u64)->Option<u64>{w.checked_mul(h)?.checked_mul(1200)}
-    pub fn new(w:usize,h:usize,regions:usize)->Result<Self>{
+    pub fn minimum_work(w:u64,h:u64)->Option<u64>{w.checked_mul(h)?.checked_mul(12)}
+    pub fn polar_reserve(w:u64,h:u64,regions:u64)->Option<u64>{
+        w.checked_mul(h)?.checked_mul(180)?.checked_add(regions.checked_mul(48*2100)?)
+    }
+    pub fn polar_memory(regions:u64)->Option<u64>{regions.checked_mul(48*(81*8+64)+128)}
+    // Only final retained stencils are interpreted; temporary competing
+    // corners never run a full angular computation. Exact original samples
+    // fit in this bounded additional per-region scratch.
+    pub fn finish_work(&self)->u64{
+        if !self.valid||self.seen!=self.width*self.height{return 0;}
+        self.peaks.iter().flat_map(|cells|cells.iter()).flatten()
+            .filter(|corner|corner.stencil.is_some()).count()as u64*2100
+    }
+    pub fn new(w:usize,h:usize,regions:usize)->Result<Self>{Self::new_with_polar(w,h,regions,false)}
+    pub fn new_with_polar(w:usize,h:usize,regions:usize,polar:bool)->Result<Self>{
+        Self::new_with_budget(w,h,regions,polar,u64::MAX)
+    }
+    pub fn new_with_budget(w:usize,h:usize,regions:usize,polar:bool,work_cap:u64)->Result<Self>{
         let mut rows=Vec::new();rows.try_reserve_exact(w.checked_mul(9).ok_or("E_LIMIT: source landmark rows")?)?;
         rows.resize(w*9,EMPTY);
         let mut peaks=Vec::new();peaks.try_reserve_exact(regions)?;
         for _ in 0..regions{peaks.push(std::array::from_fn(|_|Vec::with_capacity(3)));}
-        Ok(Self{width:w,height:h,rows,seen:0,peaks,work:0,valid:true})
+        Ok(Self{width:w,height:h,rows,seen:0,peaks,work:0,valid:true,polar,work_cap})
     }
     fn sample(&self,x:usize,y:usize)->Sample{self.rows[(y%9)*self.width+x]}
     pub fn invalidate(&mut self){self.valid=false;}
@@ -39,7 +59,7 @@ impl Collector{
         if y.checked_mul(self.width).and_then(|n|n.checked_add(x))!=Some(self.seen){
             return Err("E_INTEGRITY: source landmark stream order".into());
         }
-        self.seen+=1;self.work+=4;
+        self.seen+=1;if !meter(&mut self.work,self.work_cap,&mut self.valid,4){return Ok(());}
         let code=|v:u16|f64::from(((u32::from(v)+128)/257)as u8)/255.;
         self.rows[(y%9)*self.width+x]=if owner!=NONE&&code(rgba[3])>=0.99{
             Sample{owner,luma:0.2126*code(rgba[0])+0.7152*code(rgba[1])+0.0722*code(rgba[2])}
@@ -47,7 +67,7 @@ impl Collector{
         if x+1!=self.width||y<8||self.width<9{return Ok(());}
         let cy=y-4;
         for cx in 4..self.width-4{
-            self.work+=8;
+            if !meter(&mut self.work,self.work_cap,&mut self.valid,8){return Ok(());}
             let owner=self.sample(cx,cy).owner;if owner==NONE{continue;}
             if owner>=self.peaks.len(){return Err("E_INTEGRITY: source landmark region".into());}
             let rows=&self.rows;let width=self.width;
@@ -58,13 +78,13 @@ impl Collector{
                 let gy=at(dx,dy+1).luma-at(dx,dy-1).luma;
                 a+=gx*gx;z+=gy*gy;cross+=gx*gy;
             }}
-            self.work+=96;
+            if !meter(&mut self.work,self.work_cap,&mut self.valid,96){return Ok(());}
             let response=(a*z-cross*cross)/(a+z+1e-12);
             if response<0.0004{continue;}
             let slot=4*(4*cy/self.height)+4*cx/self.width;
             let row=&self.peaks[owner][slot];
             if row.len()==3&&row[2].response>=response{continue;}
-            self.work+=81;
+            if !meter(&mut self.work,self.work_cap,&mut self.valid,81){return Ok(());}
             if (-4isize..=4).any(|dy|(-4isize..=4).any(|dx|at(dx,dy).owner!=owner)){continue;}
             let local=|n:usize|{
                 let dx=(n%7)as isize-3;let dy=(n/7)as isize-3;
@@ -72,11 +92,15 @@ impl Collector{
             };
             let mut bits=0u64;let mut seq=0x9e3779b9u32;
             let mut location=||{seq^=seq<<13;seq^=seq>>17;seq^=seq<<5;seq as usize%49};
-            self.work+=900;
+            if !meter(&mut self.work,self.work_cap,&mut self.valid,900){return Ok(());}
             for k in 0..64{let u=location();let mut v=location();if u==v{v=(v+24)%49;}if local(u)>local(v){bits|=1u64<<k;}}
             if !(10..=54).contains(&bits.count_ones()){continue;}
+            let stencil=if self.polar{
+                if !meter(&mut self.work,self.work_cap,&mut self.valid,162){return Ok(());}
+                Some(Box::new(std::array::from_fn(|i|at((i%9)as isize-4,(i/9)as isize-4).luma)))
+            }else{None};
             let row=&mut self.peaks[owner][slot];
-            row.push(Corner{x:cx,y:cy,response,bits});
+            row.push(Corner{x:cx,y:cy,response,bits,stencil});
             row.sort_by(|a,b|b.response.total_cmp(&a.response).then_with(||(a.y,a.x).cmp(&(b.y,b.x))));
             row.truncate(3);
         }
@@ -88,11 +112,31 @@ impl Collector{
             "schema":"asterion.e08-original-region-landmarks/1","state":"complete-exclusive-source-visit",
             "sourceSha256":source,"sha256":source,"region":region,"width":self.width,"height":self.height,
             "descriptor":"asterion.original-luma-brief64/1","completeOriginalCoverage":true,
-            "landmarks":cells.into_iter().flatten().map(|c|json!([c.x,c.y,format!("{:016x}",c.bits),c.response])).collect::<Vec<_>>(),
+            "landmarks":cells.into_iter().flatten().map(|c|{
+                let mut row=json!([c.x,c.y,format!("{:016x}",c.bits),c.response]);
+                if let Some(stencil)=c.stencil{
+                    if let Some(polar)=crate::visual_landmarks::polar::signature(|dx,dy|stencil[((dy+4)*9+dx+4)as usize]){
+                        row.as_array_mut().unwrap().push(polar.value());
+                    }
+                }row
+            }).collect::<Vec<_>>(),
             "competingSupportExcluded":true,"identityClaim":false
         })).collect())
     }
 }
+/// Restore the optional same-region witness into the exact ordinary
+/// measurement record consumed by the signed perceptual producer.
+/// A missing optional grant emits no observation; a mismatched witness
+/// must never be attached to a different region or source.
+pub(super) fn attach(row:&mut Value,witness:Value,source:&Value,region:usize)->Result<()>{
+    if witness["schema"]!="asterion.e08-original-region-landmarks/1"||
+        witness["state"]!="complete-exclusive-source-visit"||witness["region"]!=json!(region)||
+        witness["sourceSha256"]!=*source||witness["sha256"]!=*source||
+        witness["completeOriginalCoverage"]!=true||witness["competingSupportExcluded"]!=true||
+        witness["identityClaim"]!=false{return Err("E_INTEGRITY: exact measured source-region landmark binding".into());}
+    row["appearanceLandmarks"]=witness;Ok(())
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -111,4 +155,46 @@ mod tests{
         for y in 0..8{for x in 0..8{c.observe(x,y,0,[0,0,0,0]).unwrap();}}
         assert!(c.finish(&json!("a".repeat(64))).unwrap()[0]["landmarks"].as_array().unwrap().is_empty());
     }
+    #[test]fn angular_features_use_only_same_original_region_stencils_and_preserve_fixed_bits(){
+        let mut old=Collector::new(32,32,1).unwrap();
+        let mut extended=Collector::new_with_polar(32,32,1,true).unwrap();
+        for y in 0..32{for x in 0..32{
+            let value=if ((x/3+y/5)%2)==0{65535}else{0};
+            old.observe(x,y,0,[value,value,value,65535]).unwrap();
+            extended.observe(x,y,0,[value,value,value,65535]).unwrap();
+        }}
+        let a=old.finish(&json!("a".repeat(64))).unwrap();
+        let z=extended.finish(&json!("a".repeat(64))).unwrap();
+        let a=a[0]["landmarks"].as_array().unwrap();let z=z[0]["landmarks"].as_array().unwrap();
+        assert_eq!(a.len(),z.len());
+        assert!(z.iter().any(|row|row[4]["schema"]=="asterion.original-angular-rank/1"));
+        for (x,y) in a.iter().zip(z){assert_eq!(x.as_array().unwrap(),&y.as_array().unwrap()[..4]);}
+    }
+
+    #[test]fn finished_witness_is_attached_to_the_actual_same_region_result_only(){
+        let mut collector=Collector::new_with_polar(32,32,1,true).unwrap();
+        for y in 0..32{for x in 0..32{
+            let value=if ((x/3+y/5)%2)==0{65535}else{0};
+            collector.observe(x,y,0,[value,value,value,65535]).unwrap();
+        }}
+        assert!(collector.finish_work()>0);
+        let source=json!("a".repeat(64));let witness=collector.finish(&source).unwrap().remove(0);
+        let mut row=json!({"region":0,"sourcePixelCount":1024});
+        assert!(attach(&mut row,witness.clone(),&source,1).is_err());
+        assert!(attach(&mut row,witness.clone(),&json!("b".repeat(64)),0).is_err());
+        attach(&mut row,witness.clone(),&source,0).unwrap();
+        assert_eq!(row["appearanceLandmarks"],witness);
+        assert!(row["appearanceLandmarks"]["landmarks"].as_array().unwrap().iter().any(|v|v[4].is_object()));
+    }
+
+    #[test]fn optional_work_cap_never_publishes_partial_original_or_overspends(){
+        let mut c=Collector::new_with_budget(32,32,1,false,10_000).unwrap();
+        for y in 0..32{for x in 0..32{
+            let value=if ((x/3+y/5)%2)==0{65535}else{0};
+            c.observe(x,y,0,[value,value,value,65535]).unwrap();
+        }}
+        assert!(c.work<=10_000);
+        assert!(c.finish(&json!("a".repeat(64))).is_err());
+    }
+
 }
