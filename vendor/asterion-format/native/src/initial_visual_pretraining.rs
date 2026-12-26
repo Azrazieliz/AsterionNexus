@@ -160,6 +160,29 @@ mod tests{
         assert!(coverage.iter().all(|&count|count==1));
         Ok(())
     }
+    #[test]
+    fn exact_identical_rgb_and_phase_have_identical_targets_at_different_positions()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let pixels:Vec<u8>=(0..12288).map(|i|(i%251)as u8).collect();
+        let digest=format!("{:x}",Sha256::digest(&pixels));
+        let original="b".repeat(64);
+        for phase in 0..4{
+            let mut reference=None;
+            for x in [0,64]{
+                let q=json!({"profile":"E08","proposal":{"architecture":{"source":{
+                    "purpose":"private-component-study","task":STAGE,"preparation":"verified-original-masked-visual/1",
+                    "visualWindows":[{"originalSha256":original,"orientedExtent":[128,64],"rect":[x,0,64,64],"phase":phase,"pixelSha256":digest}]}}}});
+                let mut sample=json!({"stage":"stage-0","evidence":[original],"fields":{"window":0,"originalRgb":{
+                    "shape":[1,3,64,64],"dtype":"f32le","values":pixels}}});
+                let mut budget=Budget::new(crate::operative::Limits::default(),&cancel);
+                project(&q,&mut sample,&mut budget)?;
+                if let Some(first)=reference.as_ref(){assert_eq!(first,&sample["fields"]);}
+                else{reference=Some(sample["fields"].clone());}
+            }
+        }
+        Ok(())
+    }
+
     /// Real numerical operator/optimizer path, not a recognition-quality
     /// fixture. The small CPU case verifies continuation on unseen mask phases.
     #[test]

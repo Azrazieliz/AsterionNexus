@@ -36,12 +36,12 @@ internal object NexusE08VisualTraining {
         return Scope(p.digest("e08-visual-v1:"+root.id+":"+root.signer),account)
     }
     private data class Cursor(val next:Long,val total:Long,val width:Int,val height:Int)
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-e08-visual-learning-v1.sqlite",null,3){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-e08-visual-learning-v1.sqlite",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE state(scope TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,name))")
             db.execSQL("CREATE TABLE learned(scope TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,sha))")
             db.execSQL("CREATE TABLE source_seen(scope TEXT NOT NULL,source TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,source))")
-            addDetailCoverage(db);addFullCoverage(db)
+            addDetailCoverage(db);addFullCoverage(db);addTileCoverage(db)
         }
         private fun addDetailCoverage(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE detail_learned(scope TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,sha))")
@@ -52,8 +52,14 @@ internal object NexusE08VisualTraining {
             db.execSQL("CREATE TABLE full_source_seen(scope TEXT NOT NULL,source TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,source))")
             db.execSQL("CREATE TABLE full_progress(scope TEXT NOT NULL,sha TEXT NOT NULL,next INTEGER NOT NULL,total INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,PRIMARY KEY(scope,sha))")
         }
+        private fun addTileCoverage(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE full_tiles(scope TEXT NOT NULL,sha TEXT NOT NULL,pixel TEXT NOT NULL,PRIMARY KEY(scope,sha,pixel)) WITHOUT ROWID")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..2&&newVersion==3);if(oldVersion==1)addDetailCoverage(db);addFullCoverage(db)
+            require(oldVersion in 1..3&&newVersion==4)
+            if(oldVersion==1)addDetailCoverage(db)
+            if(oldVersion<3)addFullCoverage(db)
+            addTileCoverage(db)
         }
         fun get(scope:String,key:String):String?=readableDatabase.rawQuery("SELECT value FROM state WHERE scope=? AND name=?",arrayOf(scope,key)).use{if(it.moveToFirst())it.getString(0)else null}
         private fun put(db:SQLiteDatabase,scope:String,key:String,value:String){
@@ -72,10 +78,18 @@ internal object NexusE08VisualTraining {
             put("source_seen")
             if(seen(scope,sha,mode))put(sourceTable(mode))
         }
-        fun complete(scope:String,sha:String,terminal:JSONObject,mode:Int,progress:Cursor?=null):Boolean{
+        fun tileSeen(scope:String,sha:String,pixel:String):Boolean{
+            require(p.sha.matches(pixel))
+            return readableDatabase.rawQuery("SELECT 1 FROM full_tiles WHERE scope=? AND sha=? AND pixel=?",arrayOf(scope,sha,pixel)).use{it.moveToFirst()}
+        }
+        fun complete(scope:String,sha:String,terminal:JSONObject,mode:Int,progress:Cursor?=null,pixels:Set<String> = emptySet()):Boolean{
             val finished=if(mode<3)true else checkNotNull(progress).let{it.next==it.total}
             val db=writableDatabase;db.beginTransaction()
             try{
+                if(mode>=3)for(pixel in pixels){
+                    require(p.sha.matches(pixel))
+                    db.insertWithOnConflict("full_tiles",null,ContentValues().apply{put("scope",scope);put("sha",sha);put("pixel",pixel)},SQLiteDatabase.CONFLICT_IGNORE)
+                }
                 if(finished){
                     val entry=ContentValues().apply{put("scope",scope);put("sha",sha)}
                     db.insertWithOnConflict("learned",null,entry,SQLiteDatabase.CONFLICT_IGNORE)
@@ -182,7 +196,8 @@ internal object NexusE08VisualTraining {
         }
         try{boundary()}catch(_:NexusVisualLesson.Problem){return StandaloneRuntime.E08RawDisposition.EXCLUDED}
         catch(_:NexusCreatorLessonSet.Problem){return StandaloneRuntime.E08RawDisposition.EXCLUDED}
-        val parent=store.get(key,"head")?.let(::JSONObject)?.let(::wire)
+        val parentRow=store.get(key,"head")?.let(::JSONObject)
+        val parent=parentRow?.let(::wire)
         val identity=JSONObject().put("schema","nexus.e08-visual-library-batch/1").put("scope",key).put("originalSha256",sha)
             .put("bytes",bytes).put("parent",parent?:JSONObject.NULL).put("template",NexusE08VisualSamples.ASSET_SHA)
         val legacyBinding=p.digest(identity)
@@ -219,28 +234,46 @@ internal object NexusE08VisualTraining {
             .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).put("apertures",mode)
         position?.let{active.put("first",it.next).put("total",it.total).put("width",it.width).put("height",it.height)}
         store.set(key,"active",active.toString())
+        var verifiedPixels=emptySet<String>()
         fun enrollment(q:JSONObject){
             NexusLibraryLearningExecution.checkEnrollment(q,id,"E08",binding,maximum,listOf(sha))
             NexusCreatorTraining.visualTopology(q)
+            if(mode>=3){
+                val windows=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONArray("visualWindows")
+                val grouped=(0 until windows.length()).map(windows::getJSONObject).groupBy{it.getString("pixelSha256")}
+                require(grouped.all{(pixel,rows)->p.sha.matches(pixel)&&rows.map{it.getInt("phase")}.toSet()==setOf(0,1,2,3)})
+                verifiedPixels=grouped.keys
+            }
         }
         return NexusIntegratedExecutables.learningLease(c,"E08"){
             NexusPhoneBudget.exclusive(c,signal){NexusCreatorDrafts(c,id).exclusive draft@{
                 boundary()
                 val stored=NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)
-                fun retain():StandaloneRuntime.E08RawDisposition{
+                fun retain(terminal:JSONObject,pixels:Set<String>):StandaloneRuntime.E08RawDisposition{
                     boundary()
                     val completed=position?.let{it.copy(next=minOf(it.total,Math.addExact(it.next,4L)))}
-                    val finished=store.complete(key,sha,NexusCreatorTraining.visualTerminal(c,id,signal),mode,completed)
+                    val finished=store.complete(key,sha,terminal,mode,completed,pixels)
                     if(finished&&mode>=3)spool(c,key,sha).delete()
                     return if(finished)StandaloneRuntime.E08RawDisposition.COMPLETE else StandaloneRuntime.E08RawDisposition.CONTINUE
                 }
-                if(stored?.progress?.getBoolean("complete")==true)return@draft retain()
+                fun learned()=retain(NexusCreatorTraining.visualTerminal(c,id,signal),verifiedPixels)
+                if(stored?.progress?.getBoolean("complete")==true)return@draft learned()
                 val request=if(stored==null){
                     val exact=if(mode>=3)original(c,key,sha,bytes,source,signal,::boundary) else source
                     if(exact==null)return@draft null
                     val cursor=position
                     val crops=try{NexusE08VisualSamples.capture(exact,sha,bytes,signal,::boundary,cursor?.next,cursor?.let{it.width to it.height})}
                         catch(_:NexusE08VisualSamples.Unsupported){return@draft StandaloneRuntime.E08RawDisposition.EXCLUDED}
+                    // The native masked objective depends solely on the exact
+                    // RGB bytes and four mask phases, not the tile location.
+                    // Identical pixels already trained within this original
+                    // add no new supervision. Advance only that coverage,
+                    // under the previous authenticated numerical parent.
+                    if(mode>=3){
+                        val pixels=crops.map{it.evidence(sha).getString("pixelSha256")}.toSet()
+                        if(pixels.isNotEmpty()&&pixels.all{store.tileSeen(key,sha,it)})
+                            return@draft retain(checkNotNull(parentRow),pixels)
+                    }
                     val graph=c.assets.open(NexusE08VisualSamples.ASSET).use{it.readBytes()}
                     NexusE08VisualSamples.request(graph,id,binding,sha,crops,maximum,parent)
                 }else null
@@ -251,7 +284,7 @@ internal object NexusE08VisualTraining {
                     else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,signal,::boundary,::reserve,::enrollment){}
                     val after=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)?.progress)
                     require(after.getInt("step")== (stored?.cursor?.step?:0)+4)
-                    if(after.getBoolean("complete"))retain()else StandaloneRuntime.E08RawDisposition.CONTINUE
+                    if(after.getBoolean("complete"))learned()else StandaloneRuntime.E08RawDisposition.CONTINUE
                 }
             }}
         }
