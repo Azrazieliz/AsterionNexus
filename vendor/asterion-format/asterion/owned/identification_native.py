@@ -211,6 +211,35 @@ def candidate_priority_functions():
                 compare("eq",get(proposed,"/calibrated"),const(False)),compare("gt",length(proposed_id),const(2))]},
                 compare("eq",{"op":"text.slice","value":proposed_id,"start":const(0),"end":const(2)},const("CH")),const(False))),
             "proposal",proposed_id)},const([])))
+    # The reviewed retrieval routes use overlapping teaching originals;
+    # their agreement is not a set of independent probabilities. Retain one
+    # corroborating retrieval witness after exact candidate/region binding.
+    def finite_similarity(path):
+        value=get(proposed,path,None)
+        return branch(get({"op":"match","value":value,"pattern":{"$var":"typed","$type":"number"}},"/matched"),
+            {"op":"and","items":[compare("ge",value,const(-1.0)),compare("le",value,const(1.0))]},const(False))
+    diagonal=compare("eq",get(proposed,"/retrievalBasis",None),const("held-out-reviewed-original-metric"))
+    descriptor=finite_similarity("/descriptorPrioritySimilarity")
+    aperture=finite_similarity("/aperturePrioritySimilarity")
+    reviewed_matches=filter_(get(subject,"/reviewedConceptProposals",[]),"proposal",
+        {"op":"and","items":[compare("eq",proposed_id,var("candidateIdentity")),
+            compare("eq",get(proposed,"/subject",None),get(subject,"/identity")),
+            compare("ne",get(subject,"/region",None),const(None)),
+            compare("eq",get(proposed,"/region",None),get(subject,"/region",None)),
+            compare("eq",get(proposed,"/scope"),const("subject")),
+            compare("eq",get(proposed,"/calibrated"),const(False)),
+            compare("eq",get(proposed,"/exclusionAuthority",None),const(False)),
+            compare("ne",get(proposed,"/competingNegativeEvidence",False),const(True)),
+            compare("in",get(proposed,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
+            {"op":"or","items":[diagonal,descriptor,aperture]}]})
+    functions["candidate.reviewed-corroboration"]=function(["subject","candidateIdentity"],bind([
+        ("matches",reviewed_matches),
+        ("routes",{"op":"unique","value":{"op":"fold","value":var("matches"),"initial":const([]),"itemName":"proposal",
+            "body":concat(var("acc"),branch(diagonal,const(["held-reviewed-diagonal"]),const([])),
+                branch(descriptor,const(["held-reviewed-descriptor"]),const([])),branch(aperture,const(["held-reviewed-apertures"]),const([])))}}),
+    ],branch(compare("gt",length(var("routes")),const(0)),record(
+        identity=var("candidateIdentity"),subject=get(subject,"/identity"),region=get(subject,"/region"),routes=var("routes"),
+        scope=const("reviewed-retrieval-priority-not-probability"),independentProbabilities=const(False),canonicalWrite=const(False)),const(None))))
     functions["candidate.priority-term"]=function(["subject","taxonomy_definition"],bind([
         ("priority_terms",call("candidate.priority-terms",subject,definition)),
     ],branch(compare("gt",length(var("priority_terms")),const(0)),at(var("priority_terms"),const(0)),const(None))))
@@ -302,8 +331,9 @@ def comparison_functions(plan):
     ],merge(var("candidate"),record(graph=var("match"),probability=branch(supported,probability,const(None)),
         measuredQuantityCount=comparable,projection=projected,
         alternateViewEvidence=branch(corroborated,record(state=const("corroborated-review-priority"),
-            geometry=get(var("view_attempt"),"/value"),canonicalWrite=const(False),calibrated=const(False),
-            identityClaim=const(False)),const(None)),
+            geometry=get(var("view_attempt"),"/value"),
+            reviewedCorroboration=call("candidate.reviewed-corroboration",var("subject"),get(var("candidate"),"/identity")),
+            canonicalWrite=const(False),calibrated=const(False),identityClaim=const(False)),const(None)),
         status=branch(supported,const("compared-inferred"),branch(projection_supported,
             branch(get(var("match"),"/globalOptimumWithinTolerance",False),const("insufficient-comparable-evidence"),const("partial-graph-comparison")),
             const("unresolved-articulated-projection"))))))
@@ -455,6 +485,11 @@ def comparison_functions(plan):
         ("candidates",get(var("state"),"/candidates")),
         ("known",filter_(var("candidates"),"item",compare("ne",probability_,const(None)))),
         ("view_candidates",filter_(var("known"),"item",compare("eq",get(var("item"),"/alternateViewEvidence/state",None),const("corroborated-review-priority")))),
+        ("reviewed_view_candidates",filter_(var("view_candidates"),"item",{"op":"and","items":[
+            compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/scope",None),const("reviewed-retrieval-priority-not-probability")),
+            compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/identity",None),get(var("item"),"/identity")),
+            compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/independentProbabilities",None),const(False)),
+            compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/canonicalWrite",None),const(False))]})),
         ("best",{"op":"fold","value":var("known"),"initial":const(None),"body":branch(compare("eq",var("acc"),const(None)),var("item"),
             branch(compare("gt",probability_,get(var("acc"),"/probability")),var("item"),var("acc")))}),
         ("runner",{"op":"fold","value":var("known"),"initial":const(0),"body":branch(compare("eq",get(var("item"),"/identity"),get(var("best"),"/identity")),var("acc"),arithmetic("max",var("acc"),probability_))}),
@@ -466,8 +501,14 @@ def comparison_functions(plan):
         status=branch(var("accepted"),const("identified-inferred"),branch(var("unknown"),const("unknown-under-calibrated-scope"),
             branch(get(var("subject"),"/knownness/openSetUnknown"),const("unknown-perceptual-domain"),branch(var("fully_compared"),const("ambiguous"),const("unresolved"))))),
         alternateViewReview=branch({"op":"and","items":[var("fully_compared"),compare("eq",var("accepted"),const(False)),
-            compare("eq",var("unknown"),const(False)),get(var("subject"),"/knownness/permitsIdentity"),compare("eq",length(var("view_candidates")),const(1))]},
-            record(identity=get(at(var("view_candidates"),const(0)),"/identity"),scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None)),
+            compare("eq",var("unknown"),const(False)),get(var("subject"),"/knownness/permitsIdentity")]},
+            branch(compare("eq",length(var("view_candidates")),const(1)),
+                record(identity=get(at(var("view_candidates"),const(0)),"/identity"),basis=const("geometry-only"),
+                    scope=const("review-first-not-identity"),canonicalWrite=const(False)),
+                branch({"op":"and","items":[compare("gt",length(var("view_candidates")),const(1)),
+                    compare("eq",length(var("reviewed_view_candidates")),const(1))]},
+                    record(identity=get(at(var("reviewed_view_candidates"),const(0)),"/identity"),basis=const("geometry-and-reviewed-retrieval"),
+                        scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),const(None)),
         candidates=var("candidates"),trace=get(var("state"),"/trace"),complete=var("fully_compared"),pageScanComplete=get(var("state"),"/complete"),
         continuation=get(var("state"),"/cursor"),taxonomy=var("taxonomy"),calibration=const(policy["revision"]),knownness=get(var("subject"),"/knownness"),
         openSetHypothesis=open_set_term(var("fully_compared"),get(var("subject"),"/knownness"),var("accepted"),var("unknown"),

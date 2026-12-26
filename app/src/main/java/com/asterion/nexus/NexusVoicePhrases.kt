@@ -210,6 +210,7 @@ internal object NexusVoicePhrases {
                     it.optJSONObject("articulationFit")?.let{fit->
                         articulationFit(fit);require(fit.getString("wavSha256")==it.getString("wavSha256"))
                     }
+                    it.optJSONObject("scoreDynamicsFit")?.let{fit->NexusVoiceScoreDynamics.verify(fit,it.getString("wavSha256"))}
                     it.optJSONObject("performanceRetake")?.let{proof->
                         require(proof.getString("policy")=="asterion.voice-measured-performance/1"&&
                             !proof.getBoolean("claimsIndependentAcceptance"))
@@ -240,6 +241,17 @@ internal object NexusVoicePhrases {
                                 if(selected)require(nonregressive&&p.same(checkNotNull(z),it.getJSONObject("articulationFit")))
                                 else require(p.same(a,it.getJSONObject("articulationFit")))
                             }
+                            var dynamicImprovement=false
+                            proof.optJSONObject("scoreDynamics")?.let{comparison->
+                                require(comparison.getString("policy")==NexusVoiceScoreDynamics.POLICY&&!comparison.getBoolean("claimsMusicalQuality"))
+                                val a=comparison.getJSONObject("baseline");NexusVoiceScoreDynamics.verify(a,baseline)
+                                val z=comparison.optJSONObject("candidate");z?.let{NexusVoiceScoreDynamics.verify(it,candidate)}
+                                val (nonregressive,improved)=NexusVoiceScoreDynamics.compare(a,z)
+                                require(comparison.getBoolean("nonregressive")==nonregressive&&comparison.getBoolean("improved")==improved)
+                                dynamicImprovement=improved
+                                if(selected)require(nonregressive&&(if(z==null)!it.has("scoreDynamicsFit") else p.same(z,it.getJSONObject("scoreDynamicsFit"))))
+                                else require(p.same(a,it.getJSONObject("scoreDynamicsFit")))
+                            }
                             proof.optJSONObject("causalRefinement")?.let{causal->
                                 require(causal.getString("policy")=="asterion.voice-intra-phrase-causal-refinement/1"&&
                                     causal.getString("sourceWavSha256")==baseline&&causal.getString("candidateWavSha256")==candidate&&
@@ -253,7 +265,7 @@ internal object NexusVoicePhrases {
                                     it.getString("intraPhraseConditioningDigest")==causal.getString("conditioningDigest"))
                                 else require(!it.has("intraPhraseConditioningDigest"))
                             }
-                            if(selected)require(candidate!=baseline&&(acousticImprovement||articulatedImprovement&&
+                            if(selected)require(candidate!=baseline&&(acousticImprovement||(articulatedImprovement||dynamicImprovement)&&
                                 proof.getDouble("candidateError")<=proof.getDouble("baselineError")+1e-6))
                         }
                     }

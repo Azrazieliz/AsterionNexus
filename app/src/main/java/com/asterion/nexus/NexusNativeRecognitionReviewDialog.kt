@@ -203,7 +203,9 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             else{
                 heading("Identity hypothesis")
                 value.optJSONObject("alternateViewReview")?.takeIf{it.optString("scope")=="review-first-not-identity"&&!it.optBoolean("canonicalWrite")}?.let{
-                    text("Review first · "+it.getString("identity")+" · corroborated alternate viewpoint; identity remains undecided")
+                    val basis=if(it.optString("basis")=="geometry-and-reviewed-retrieval")
+                        "alternate viewpoint and reviewed identity evidence" else "corroborated alternate viewpoint"
+                    text("Review first · "+it.getString("identity")+" · "+basis+"; identity remains undecided")
                 }
                 summary(value,listOf("identity","status","complete","knownness","calibration","probability","rankSummary","missing_comparison_knowledge","continuation"))
                 button("Decision evidence"){details("Retained decision",value)}

@@ -42,12 +42,19 @@ def page_functions(namespace, plan, entries):
     better = branch(compare("eq", get(summary, "/best"), const(None)), const(True),
         compare("gt", probability, get(summary, "/best/probability")))
     view_supported=compare("eq",get(var("candidate"),"/alternateViewEvidence/state",None),const("corroborated-review-priority"))
+    view_reviewed=and_(view_supported,
+        compare("eq",get(var("candidate"),"/alternateViewEvidence/reviewedCorroboration/scope",None),const("reviewed-retrieval-priority-not-probability")),
+        compare("eq",get(var("candidate"),"/alternateViewEvidence/reviewedCorroboration/identity",None),get(var("candidate"),"/identity")),
+        compare("eq",get(var("candidate"),"/alternateViewEvidence/reviewedCorroboration/independentProbabilities",None),const(False)),
+        compare("eq",get(var("candidate"),"/alternateViewEvidence/reviewedCorroboration/canonicalWrite",None),const(False)))
     functions["candidate.reduce-one"] = function(["summary", "candidate", "page", "index"], branch(
         compare("eq", probability, const(None)), merge(summary, record(count=integer("add", get(summary, "/count"), const(1)),
             missing=integer("add", get(summary, "/missing"), const(1)))), bind([("item", compact)],
         merge(summary, record(count=integer("add", get(summary, "/count"), const(1)), scored=integer("add", get(summary, "/scored"), const(1)),
             alternateViewCount=integer("add",get(summary,"/alternateViewCount",0),branch(view_supported,const(1),const(0))),
             alternateViewReview=branch(view_supported,var("item"),get(summary,"/alternateViewReview",None)),
+            reviewedViewCount=integer("add",get(summary,"/reviewedViewCount",0),branch(view_reviewed,const(1),const(0))),
+            reviewedViewReview=branch(view_reviewed,var("item"),get(summary,"/reviewedViewReview",None)),
             best=branch(better, var("item"), get(summary, "/best")),
             runner=branch(better, get(summary, "/best"), branch(compare("eq", get(summary, "/runner"), const(None)), var("item"),
                 branch(compare("gt", probability, get(summary, "/runner/probability")), var("item"), get(summary, "/runner")))))))))
@@ -74,10 +81,14 @@ def page_functions(namespace, plan, entries):
                 branch(get(var("subject"), "/knownness/openSetUnknown"), const("unknown-perceptual-domain"),
                     branch(var("complete"), const("ambiguous"), const("unresolved"))))),
             alternateViewReview=branch(and_(var("complete"),compare("eq",var("accepted"),const(False)),
-                compare("eq",var("unknown"),const(False)),get(var("subject"),"/knownness/permitsIdentity"),
-                compare("eq",get(summary,"/alternateViewCount",0),const(1))),
-                record(identity=get(summary,"/alternateViewReview/identity"),evidence=get(summary,"/alternateViewReview/evidence"),
-                    scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None)),
+                compare("eq",var("unknown"),const(False)),get(var("subject"),"/knownness/permitsIdentity")),
+                branch(compare("eq",get(summary,"/alternateViewCount",0),const(1)),
+                    record(identity=get(summary,"/alternateViewReview/identity"),evidence=get(summary,"/alternateViewReview/evidence"),
+                        basis=const("geometry-only"),scope=const("review-first-not-identity"),canonicalWrite=const(False)),
+                    branch(and_(compare("gt",get(summary,"/alternateViewCount",0),const(1)),
+                        compare("eq",get(summary,"/reviewedViewCount",0),const(1))),
+                        record(identity=get(summary,"/reviewedViewReview/identity"),evidence=get(summary,"/reviewedViewReview/evidence"),
+                            basis=const("geometry-and-reviewed-retrieval"),scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),const(None)),
             candidates=const([]), candidateCount=get(summary, "/count"), candidatePages=get(scan, "/pages"),
             candidateStorage=const("actual-native-evidence-pages/1"), rankSummary=summary,
             trace=const([]), traceStorage=const("same actual candidate pages"),
@@ -91,4 +102,4 @@ def page_functions(namespace, plan, entries):
 
 def empty_scan():
     return {"cursor": None, "complete": False, "loaded": False, "candidates": [], "trace": [], "pages": [],
-        "summary": {"count": 0, "scored": 0, "missing": 0, "best": None, "runner": None, "alternateViewCount": 0, "alternateViewReview": None}}
+        "summary": {"count": 0, "scored": 0, "missing": 0, "best": None, "runner": None, "alternateViewCount": 0, "alternateViewReview": None,"reviewedViewCount":0,"reviewedViewReview":None}}

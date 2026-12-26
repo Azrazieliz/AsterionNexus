@@ -12,6 +12,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_singing_plan.rs"]mod singing;
 #[path="voice_score_condition.rs"]pub(crate) mod score_condition;
 #[path="voice_lexical_continuity.rs"]pub(crate) mod lexical;
+#[path="voice_score_dynamics.rs"]mod score_dynamics;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -211,8 +212,9 @@ fn comparable_retake(a:&Value,z:&Value)->bool{
                 (Some(a),Some(z))=>z<=a+1e-6,(None,Some(_))|(None,None)=>true,_=>false}
     }else{true};
     let (phones_ok,phones_improved)=articulation::comparison(a.get("articulationFit"),z.get("articulationFit"));
-    note_ok&&extra_ok&&pitch_ok&&spectrum_ok&&phones_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|
-        z+1e-6<a||(phones_improved&&z<=a+1e-6))&&
+    let (dynamics_ok,dynamics_improved)=score_dynamics::comparison(a.get("scoreDynamicsFit"),z.get("scoreDynamicsFit"));
+    note_ok&&extra_ok&&pitch_ok&&spectrum_ok&&phones_ok&&dynamics_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|
+        z+1e-6<a||((phones_improved||dynamics_improved)&&z<=a+1e-6))&&
         // No measured acoustic axis can get worse to lower an aggregate.
         x["errors"].as_array().zip(y["errors"].as_array()).is_some_and(|(a,z)|a.len()==z.len()&&a.iter().zip(z).all(|(x,y)|{
             match(x.as_f64(),y.as_f64()){(Some(x),Some(y))=>y<=x+1e-6,(None,None)=>true,_=>false}
@@ -375,7 +377,8 @@ impl NativeSession{
         let refinement_capacity=baseline["intraPhraseCausalCapacity"].as_u64().and_then(|n|usize::try_from(n).ok())
             .filter(|_|baseline["intraPhraseCausalPolicy"]==intra::POLICY&&baseline["timeline"]["segments"].as_array().is_some_and(|v|v.len()>1));
         let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04||refinement_capacity.is_some()||
-            baseline["articulationFit"]["phoneEditDistance"].as_u64().is_some_and(|n|n>0))
+            baseline["articulationFit"]["phoneEditDistance"].as_u64().is_some_and(|n|n>0)||
+            baseline["scoreDynamicsFit"]["error"].as_f64().is_some_and(|v|v>0.))
             &&q["reviewTransition"]!=true&&q.get("requiredVocalSource").is_none();
         if retry{
             let held=crate::native_program::value_bytes(&baseline,b.limits.memory_bytes,0)?;
@@ -432,6 +435,11 @@ impl NativeSession{
                             proof["articulation"]=json!({"policy":articulation::POLICY,"baseline":baseline["articulationFit"],
                                 "candidate":candidate["articulationFit"],"nonregressive":comparable,"improved":improved,
                                 "claimsIndependentIntelligibility":false});
+                        }
+                        if baseline.get("scoreDynamicsFit").is_some(){
+                            let (comparable,improved)=score_dynamics::comparison(baseline.get("scoreDynamicsFit"),candidate.get("scoreDynamicsFit"));
+                            proof["scoreDynamics"]=json!({"policy":score_dynamics::POLICY,"baseline":baseline["scoreDynamicsFit"],
+                                "candidate":candidate["scoreDynamicsFit"],"nonregressive":comparable,"improved":improved,"claimsMusicalQuality":false});
                         }
                         if let Some(rows)=&measured_rows{
                             let source_digest=operative::digest("voice-intra-phrase-rows",&rows["rows"])?;
@@ -565,7 +573,12 @@ impl NativeSession{
             let mut selected=None;
             for alignment in candidates{if let Ok(mut plan)=singing::lower(&pronunciation,&score,&alignment,text,rate,capacity,samples){
                 if let Some(route)=&route{plan["actualPlanningSpecialistSelection"]=route.clone();}
-                if config["scoreConditioningPolicy"]==score_condition::POLICY{plan["scoreConditioningPolicy"]=json!(score_condition::POLICY);}
+                if config["scoreConditioningPolicy"]==score_condition::POLICY{
+                    plan["scoreConditioningPolicy"]=json!(score_condition::POLICY);
+                    // A new plan explicitly opts into independent dynamic
+                    // readback. Retained older scores keep exact receipts.
+                    plan["scoreDynamicsReadbackPolicy"]=json!(score_dynamics::POLICY);
+                }
                 plan["revision"]=json!(self.source.revision());plan["sampleRate"]=json!(rate);plan["pronunciation"]=pronunciation.clone();plan["originalScore"]=score.clone();plan["alignment"]=alignment;
                 selected=Some(plan);break;
             }}
@@ -722,6 +735,16 @@ impl NativeSession{
             libm::sqrt(x/(frames as f64*channels as f64))
         }).collect::<Vec<_>>();
         let pitches=observe_notes(&pcm,rate,channels,segments,notes,b)?;
+        let dynamics=if let Some(source)=q.get("originalSingingSource").filter(|v|v["plan"]["scoreDynamicsReadbackPolicy"]==score_dynamics::POLICY){
+            let score=actual_score.as_ref().ok_or("E_SCOPE: score dynamics require actual acquired conditioning")?;
+            let spent=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+            let proof=score_dynamics::evaluate(score,source,segments,&rms,&pitches,&artifact["sha256"],&|w|{
+                b.check()?;let next=spent.get().checked_add(w).ok_or("E_LIMIT: score dynamics readback work")?;
+                if next>remaining/4{return Err("E_RESOURCE_EXHAUSTED: score dynamics readback".into())}spent.set(next);Ok(())
+            });
+            b.charge(spent.get(),0)?;
+            match proof{Ok(v)=>Some(v),Err(e) if e.to_string().contains("E_RESOURCE_EXHAUSTED")=>None,Err(e)=>return Err(e)}
+        }else{None};
         let pitch_policy=config["prosodyPitchProjection"].as_str().unwrap_or("");
         let pitch_contour=prosody::pitch_policy(pitch_policy);
         let spectral=config["prosodySpectralProjection"]==prosody::SPECTRAL_POLICY;
@@ -757,6 +780,7 @@ impl NativeSession{
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if review{output["saturated"]=json!(saturated);}
         if let Some(fit)=fit{output["performanceFit"]=fit;}
+        if let Some(proof)=dynamics{output["scoreDynamicsFit"]=proof;}
         if let Some(observation)=articulation_fit{output["articulationFit"]=observation;}
         if tail_enabled{output["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}
         if intra_available{

@@ -141,7 +141,7 @@ fn compare_candidates(a:&Value,z:&Value,b:&mut Budget<'_>,w:&mut Witness)->Resul
             return Err("E_SCOPE: canonical candidate authority changed".into());
         }
         for(k,v)in l{
-            if matches!(k.as_str(),"graph"|"probability"|"measuredQuantityCount"|"projection"|"status"){
+            if matches!(k.as_str(),"graph"|"probability"|"measuredQuantityCount"|"projection"|"status"|"alternateViewEvidence"){
                 // Authenticated producer-derived evidence, never a new
                 // canonical candidate. Do not count as primary correction.
                 eq(v,&r[k],b)?;
@@ -189,9 +189,14 @@ fn compare_decision(a:&Value,z:&Value,scope:&Scope<'_>,b:&mut Budget<'_>,w:&mut 
             let r=new[key].as_object().ok_or("E_INTEGRITY: actual corrected rank summary")?;
             if l.keys().ne(r.keys()){return Err("E_SCOPE: ranking field coverage changed".into());}
             for(k,v)in l{
-                if matches!(k.as_str(),"best"|"runner"|"scored"|"missing"){eq(v,&r[k],b)?;}
+                if matches!(k.as_str(),"best"|"runner"|"scored"|"missing"|"alternateViewCount"|"alternateViewReview"|"reviewedViewCount"|"reviewedViewReview"){eq(v,&r[k],b)?;}
                 else{unchanged(v,&r[k],b,w)?;}
             }
+        }else if key=="alternateViewReview"{
+            // The selected subject's review ordering is a derived witness
+            // of actual compared candidates, not a protected canonical
+            // identity field or a second semantic correction.
+            eq(value,&new[key],b)?;
         }else if key=="missing_comparison_knowledge"{
             // Exact coverage and canonical candidate set are checked in
             // the candidate pages; this field is the selected decision's

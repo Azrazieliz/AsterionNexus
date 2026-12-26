@@ -582,6 +582,15 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
 /// One bounded contiguous destination run. Partition only the reduction
 /// axis; retain all f64 contributions in canonical order. Real device
 /// adjoints are compared on each subproblem with its actual upstream values.
+// A rounded device proposal is useful only at the whole reduction boundary.
+// This helper never accepts partial products or substitutes for a rejected
+// numerical comparison; a retained prior contribution is added exactly once.
+fn promote_complete_adjoint(sums:&mut[f64],initial:&[f64],candidate:&[f32],base:usize,take:usize,reduction:usize)->Result<()> {
+    if base!=0||take!=reduction||reduction==0||candidate.len()!=sums.len()||initial.len()!=sums.len(){return Err("E_INVARIANT: incomplete device adjoint promotion".into());}
+    for ((sum,&prior),&value) in sums.iter_mut().zip(initial).zip(candidate){let next=prior+f64::from(value);
+        if !next.is_finite(){return Err("E_NUMERIC: nonfinite complete device adjoint".into());}*sum=next;}
+    Ok(())
+}
 fn matrix_adjoint_run(op:&str,arg:usize,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,gi:usize,pi:Option<usize>,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<f64>)>{
     let batched=op=="batch_matmul";
     let(m,k,n)=if batched{(s[0][1],s[0][2],s[1][2])}else{(extent(&s[0])?/s[1][1],s[1][1],s[1][0])};
@@ -652,8 +661,7 @@ fn matrix_adjoint_run(op:&str,arg:usize,start:usize,count:usize,s:&[Vec<usize>],
                     // existing signed comparison authorizes actual device
                     // values; retain the independently exact CPU fallback.
                     if let (Some(initial),Some(values))=(&initial,proposal){
-                        if base!=0||take!=reduction||values.len()!=lanes{return Err("E_INVARIANT: incomplete device adjoint promotion".into());}
-                        for lane in 0..lanes{sums[lane]=initial[lane]+f64::from(values[lane]);}
+                        promote_complete_adjoint(&mut sums,initial,&values,base,take,reduction)?;
                         b.acceleration.record_paged(op,"consumed-complete-device-adjoint");
                     }
                 }Ok(())
@@ -927,6 +935,13 @@ pub(super) fn merge(store:&dyn CheckpointStorage,first:&Value,second:&Value,b:&m
 #[cfg(test)]
 mod convolution_geometry_fixtures{
     use super::*;
+    #[test]
+    fn whole_device_adjoint_preserves_prior_once_and_never_promotes_partial(){
+        let prior=[0.125,-0.5];let accepted=[2.5f32,-1.25];let mut sums=[2.625,-1.75];
+        promote_complete_adjoint(&mut sums,&prior,&accepted,0,9,9).unwrap();assert_eq!(sums,[2.625,-1.75]);
+        let original=sums;assert!(promote_complete_adjoint(&mut sums,&prior,&accepted,0,4,9).is_err());assert_eq!(sums,original);
+        assert!(promote_complete_adjoint(&mut sums,&prior,&accepted,4,5,9).is_err());assert_eq!(sums,original);
+    }
     #[test]
     fn transpose_gather_keeps_original_source_order_for_all_spatial_ranks(){
         for(input,kernel,stride,pad)in [

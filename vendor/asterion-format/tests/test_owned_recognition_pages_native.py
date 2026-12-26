@@ -85,6 +85,50 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         self.assertIsNone(evaluate([0,1])["alternateViewReview"])
         self.assertIsNone(evaluate([1],False)["alternateViewReview"])
 
+    def test_reviewed_identity_corroboration_orders_only_existing_ambiguous_graph_witnesses(self):
+        def evaluate(reviewed,probabilities=(.96,.94),complete=True):
+            candidates=[{"identity":"leading","probability":probabilities[0],"status":"compared-inferred"},
+                        {"identity":"alternate","probability":probabilities[1],"status":"compared-inferred"}]
+            for i,candidate in enumerate(candidates):
+                candidate["alternateViewEvidence"]={"state":"corroborated-review-priority"}
+                if i in reviewed:
+                    candidate["alternateViewEvidence"]["reviewedCorroboration"]={"scope":"reviewed-retrieval-priority-not-probability",
+                        "identity":candidate["identity"],"independentProbabilities":False,"canonicalWrite":False}
+            summary=call("candidate.reduce-page",const(empty_scan()["summary"]),const(candidates),const({"resource":"actual-page"}))
+            from asterion.owned.resolver_native import merge
+            scan=merge(const({**empty_scan(),"complete":complete}),record(summary=summary))
+            subject={"identity":"subject","knownness":{"permitsIdentity":True,"openSetUnknown":False,"supported":True,"probability":.99,"calibration":"fixture"}}
+            return self.invoke(call("identity.paged-decision",scan,const(subject),const({"revision":"pinned"})))
+        actual=evaluate({1})
+        self.assertEqual(actual["rankSummary"]["best"]["identity"],"leading")
+        self.assertEqual(actual["rankSummary"]["best"]["probability"],.96)
+        self.assertEqual(actual["rankSummary"]["runner"]["probability"],.94)
+        self.assertIsNone(actual["identity"])
+        self.assertEqual(actual["alternateViewReview"]["identity"],"alternate")
+        self.assertEqual(actual["alternateViewReview"]["basis"],"geometry-and-reviewed-retrieval")
+        self.assertIsNone(evaluate({0,1})["alternateViewReview"])
+        self.assertIsNone(evaluate({1},complete=False)["alternateViewReview"])
+        accepted=evaluate({1},probabilities=(.97,.80))
+        self.assertEqual(accepted["identity"],"leading")
+        self.assertIsNone(accepted["alternateViewReview"])
+
+    def test_reviewed_corroboration_excludes_wrong_region_and_competing_reviewed_counterevidence(self):
+        subject={"identity":"first","region":0,"reviewedConceptProposals":[]}
+        def proposal(code,region=0,**extra):return {"term":code,"scope":"subject","subject":"first","region":region,
+            "status":"learned-positive-retrieval","calibrated":False,"exclusionAuthority":False,**extra}
+        subject["reviewedConceptProposals"]=[
+            proposal("CH1",retrievalBasis="held-out-reviewed-original-metric",descriptorPrioritySimilarity=.8),
+            proposal("CH2",region=1,descriptorPrioritySimilarity=.9),
+            proposal("CH3",aperturePrioritySimilarity=.9,competingNegativeEvidence=True),
+            proposal("CH4",positiveSimilarity=.99)]
+        value=self.invoke(record(good=call("candidate.reviewed-corroboration",const(subject),const("CH1")),
+            wrongRegion=call("candidate.reviewed-corroboration",const(subject),const("CH2")),
+            conflict=call("candidate.reviewed-corroboration",const(subject),const("CH3")),
+            raw=call("candidate.reviewed-corroboration",const(subject),const("CH4"))),extra_functions=candidate_priority_functions())
+        self.assertEqual(set(value["good"]["routes"]),{"held-reviewed-diagonal","held-reviewed-descriptor"})
+        self.assertFalse(value["good"]["independentProbabilities"])
+        self.assertIsNone(value["wrongRegion"]);self.assertIsNone(value["conflict"]);self.assertIsNone(value["raw"])
+
     def test_only_supported_subject_terms_prioritize_and_exact_fallback_keeps_unknowns(self):
         def observation(family, term, subject="observed-person", visibility="visible"):
             return {"family": family, "subject": subject, "status": "accepted", "visibility": visibility,

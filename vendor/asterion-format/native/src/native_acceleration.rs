@@ -1073,6 +1073,10 @@ mod source_authored_tests {
         let three=training_policy(&json!(TRAINING_MODE_V3)).unwrap();
         let four=training_policy(&json!(TRAINING_MODE_V4)).unwrap();
         let five=training_policy(&json!(TRAINING_MODE)).unwrap();assert_eq!(four,five);
+        let mut state=State::default();state.configure(&json!({"policy":{"trainingAcceleration":TRAINING_MODE_V4,"acceleration":four}})).unwrap();
+        assert!(state.exact_view_observation());assert!(!state.consume_complete_paged_adjoint());
+        state.configure(&json!({"policy":{"trainingAcceleration":TRAINING_MODE,"acceleration":five}})).unwrap();
+        assert!(state.exact_view_observation());assert!(state.consume_complete_paged_adjoint());
         assert!(one["operations"].get("mul").is_none());
         assert!(two["operations"].get("mul").is_none());
         assert_eq!(two["operations"]["linear"],three["operations"]["linear"]);
