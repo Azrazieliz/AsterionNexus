@@ -17,7 +17,8 @@ internal object NexusReferenceDetail {
         try {
             val w = decoder.width
             val h = decoder.height
-            require(w in 16..1048576 && h in 16..1048576)
+            require(w >= 16 && h >= 16 && Math.multiplyExact(w.toLong(),h.toLong())<=Long.MAX_VALUE/65025L)
+            require(NexusJournalWire.admitLocal(Math.multiplyExact(w.toLong(),if(raster!=null)12L else 8L),2))
             if (raster != null) NexusCanvasCapacity.pixels(w, h)
             val rgba = if (raster != null) ByteArray(Math.multiplyExact(w, 4)) else null
             val cells = Array(256) { LongArray(7) }
@@ -30,7 +31,7 @@ internal object NexusReferenceDetail {
             }
             while (top < h) {
                 signal.throwIfCanceled()
-                val bottom = minOf(h, top + (1048576 / w).coerceIn(1, 256))
+                val bottom = minOf(h.toLong(), top.toLong() + (1048576 / w).coerceIn(1, 256)).toInt()
                 val bitmap = requireNotNull(decoder.decodeRegion(Rect(0, top, w, bottom), options))
                 try {
                     require(bitmap.width == w && bitmap.height == bottom - top)
@@ -51,7 +52,7 @@ internal object NexusReferenceDetail {
                                 rgba[4*x+3] = (-1).toByte()
                             }
                             val l = (54 * r + 183 * g + 19 * b + 128) ushr 8
-                            val cell = cells[(16 * y / h) * 16 + 16 * x / w]
+                            val cell = cells[(16L*y/h*16+16L*x/w).toInt()]
                             cell[0]++
                             cell[1] += l.toLong()
                             cell[2] += (l * l).toLong()

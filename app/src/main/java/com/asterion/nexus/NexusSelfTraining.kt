@@ -198,9 +198,11 @@ internal object NexusSelfTraining {
                 }
             }
             val actualRoots=row.optJSONArray("creatorActualRoots")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
-            if(row.optInt("creatorRound",0)>0&&actualRoots.isEmpty()){
+            val allRoots=frozen.optJSONObject("fullPair")?.let(NexusCreatorFullPair::learnedSources).orEmpty()
+            val exhausted=NexusSelfTrainingCoverage(c,"E09").use{coverage->allRoots.all{coverage.excluded(campaign,it)}}
+            if(row.optInt("creatorRound",0)>0&&exhausted){
                 NexusSelfTrainingCoverage(c,"E09").use{it.finish(campaign)}
-                record(c,row,"complete","All currently usable verified Creator output pairs have been processed. The independently tested learned state is retained.",s)
+                record(c,row,"complete","All currently usable independent Creator pairs have been processed. The tested learned state is retained.",s)
                 return false
             }
             // Freeze an independent work before the optimizer sees the new
@@ -256,10 +258,10 @@ internal object NexusSelfTraining {
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"failed","Independent Creator comparison did not improve; previous usable edition retained.",result)
             }
             NexusSelfTrainingCoverage(c,"E09").use{coverage->
-                coverage.mark(campaign,actualRoots,improved)
+                coverage.mark(campaign,allRoots,improved)
                 if(!row.optBoolean("creatorRemaining"))coverage.finish(campaign)
             }
-            if(row.optBoolean("creatorRemaining")&&actualRoots.isNotEmpty()){
+            if(row.optBoolean("creatorRemaining")&&allRoots.isNotEmpty()){
                 nextCreatorRound(c,row,campaign,s)
                 return false
             }

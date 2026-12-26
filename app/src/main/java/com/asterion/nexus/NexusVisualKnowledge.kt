@@ -144,10 +144,10 @@ internal object NexusVisualKnowledge {
         return sample(file,digest,signal,false,false,null,null,c)
     }
     internal fun sample(tmp:File,digest:String,signal:CancellationSignal,detail:Boolean,review:Boolean,
-                       sealedPlan:JSONObject?,raster:java.io.OutputStream?,c:Context):JSONObject{
+                       sealedPlan:JSONObject?,raster:java.io.OutputStream?,c:Context,fullResolution:Boolean=false):JSONObject{
         val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         BitmapFactory.decodeFile(tmp.path,options)
-        require(options.outWidth in 1..1048576&&options.outHeight in 1..1048576){"Unsupported image dimensions"}
+        require(options.outWidth>0&&options.outHeight>0){"Unsupported image dimensions"}
         if(sealedPlan!=null){
             require(review&&raster!=null&&options.outWidth==sealedPlan.getInt("width")&&options.outHeight==sealedPlan.getInt("height")){
                 "The held original must match the requested frame exactly"
@@ -174,11 +174,20 @@ internal object NexusVisualKnowledge {
                 }
             }
         }
-        return try{
+        val observed=try{
             JSONObject().put("sha256",digest).put("rgba",project(32))
                 .apply{if(detail)put("detailRgba",project(64));if(review)put("detail",NexusReferenceDetail.measure(tmp,signal,raster))}
             .put("width",options.outWidth).put("height",options.outHeight)
         }finally{bitmap.recycle()}
+        if(fullResolution){
+            val survey=try{NexusOriginalPixelSurvey.measure(tmp,signal)}
+                catch(stop:android.os.OperationCanceledException){throw stop}
+                catch(_:NexusResidentBudget.MemoryPressure){JSONObject().put("completeNativeResolution",false).put("technicalState","live-memory")}
+                catch(_:OutOfMemoryError){JSONObject().put("completeNativeResolution",false).put("technicalState","live-memory")}
+                catch(_:Exception){signal.throwIfCanceled();JSONObject().put("completeNativeResolution",false).put("technicalState","decoder-or-addressable-extent")}
+            observed.put("originalResolutionSurvey",survey)
+        }
+        return observed
     }
 
     fun <T> read(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,block:(NativePackage)->T):T=

@@ -183,7 +183,7 @@ internal object NexusDirectReferenceCreator {
                 val decoded=File(dir,"decoded-"+ordinal+".wav")
                 try{NexusAnimationOriginalAudio.convertExistingToWav(stage,decoded,signal,true);acoustic(decoded,signal)}
                 finally{decoded.delete()}
-            }else NexusVisualKnowledge.sample(stage,expected,signal,true,false,null,null,c)
+            }else NexusVisualKnowledge.sample(stage,expected,signal,true,false,null,null,c,fullResolution=true)
             return@studyOriginal Source(stage,name,expected,mime,count,observation,pages)
         }.let{return it}
     }
@@ -219,7 +219,7 @@ internal object NexusDirectReferenceCreator {
         }finally{signal.setOnCancelListener(null);connection.disconnect()}
         val sha=p.hex(full.digest())
         return Source(stage,picture.title,sha,picture.mime,count,
-            NexusVisualKnowledge.sample(stage,sha,signal,true,false,null,null,c),pages,"wikimedia-commons-attributed-original",
+            NexusVisualKnowledge.sample(stage,sha,signal,true,false,null,null,c,fullResolution=true),pages,"wikimedia-commons-attributed-original",
             JSONObject().put("url",picture.url).put("title",picture.title).put("metadataSha256",picture.metadata.sha))
     }
 

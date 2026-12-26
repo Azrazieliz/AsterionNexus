@@ -188,8 +188,10 @@ class NexusCreatorPersonalLessonTest {
         }
         assertEquals(NexusCreatorFullPair.profiles.toSet(),domains(training).toSet())
         assertEquals(domains(training),domains(evaluation))
+        assertTrue(NexusCreatorFullPair.remainingAuthored(bank,NexusCreatorFullPair.learnedSources(train)))
         val next=NexusCreatorFullPair.curriculum(bank,"six-domain-lab",false,
             NexusCreatorFullPair.learnedSources(train),training)
+        assertFalse(NexusCreatorFullPair.remainingAuthored(bank,NexusCreatorFullPair.learnedSources(train)+NexusCreatorFullPair.learnedSources(next)))
         assertEquals(domains(training),domains(NexusCreatorFullPair.rows(next)))
         assertTrue(NexusCreatorFullPair.learnedSources(train).intersect(NexusCreatorFullPair.learnedSources(next)).isEmpty())
         assertTrue(NexusCreatorFullPair.learnedSources(held).intersect(NexusCreatorFullPair.learnedSources(next)).isEmpty())

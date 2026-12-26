@@ -92,11 +92,21 @@ internal object NexusCreatorFullPair {
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         return exercise(bank,id,true,profile=profile(training))
     }
+    internal fun authoredSources(bank:JsonObject):Set<String> =
+        bank.getValue("construction").jsonArray.map{p.digest(it.jsonObject.getValue("pair").toString())}.toSet()
+
+    internal fun remainingAuthored(bank:JsonObject,used:Set<String>):Boolean=authoredSources(bank).any{it !in used}
+
     fun selectCurriculum(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet(),
                          excluded:(String)->Boolean={false},selection:(Set<String>,Boolean)->Unit={_,_->},
                          fits:((JSONObject)->Boolean)?=null):JSONObject{
         s.throwIfCanceled()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
+        // The independently authored bank is also a finite teaching
+        // population. It must not be reduced to the first six examples
+        // merely because the owner has no previously created Knowledge.
+        val authored=authoredSources(bank)
+        val effectiveLearned=if(heldOut)learned else learned+authored.filter(excluded)
         val tested=mutableListOf<JSONObject>()
         var remaining=false
         if(!heldOut)for(kind in profiles){
@@ -118,7 +128,7 @@ internal object NexusCreatorFullPair {
                     if(profile(wrapped)!=kind)return@choose false
                     // Fit the complete, escaped bundle against the real signed
                     // transport, not a fictional share of its bytes.
-                    fits==null||fits(curriculum(bank,id,false,learned,tested+wrapped))
+                    fits==null||fits(curriculum(bank,id,false,effectiveLearned,tested+wrapped))
                 },optimal={row->
                     // The input is sorted by unlearned status, rating and
                     // hash; a fresh operation-tested pair is optimal here.
@@ -130,8 +140,10 @@ internal object NexusCreatorFullPair {
                 if(offered>1||candidates.hasNext())remaining=true
             }
         }
-        val bundle=curriculum(bank,id,heldOut,learned,tested)
-        selection(learnedSources(bundle).intersect(tested.map{it.getString("sourceSha256")}.toSet()),remaining)
+        val bundle=curriculum(bank,id,heldOut,effectiveLearned,tested)
+        val selected=learnedSources(bundle)
+        if(!heldOut&&remainingAuthored(bank,effectiveLearned+selected))remaining=true
+        selection(selected.intersect(tested.map{it.getString("sourceSha256")}.toSet()),remaining)
         return bundle
     }
 
