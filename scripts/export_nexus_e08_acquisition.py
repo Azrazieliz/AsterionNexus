@@ -20,7 +20,11 @@ TIERS={'historic':(16,2,2,(16,24)), 'wide':(128,4,8,(128,256,512,1024)),
        # the costly deep convolution pyramid. The largest visual operator
        # remains unchanged; only the projections into the new semantic width
        # differ. The exact raw/full pair still shares the acquired pyramid.
-       'frontier':(1024,32,32,(640,1280,2560,4096))}
+       'frontier':(1024,32,32,(640,1280,2560,4096)),
+       # Keep the existing expensive image pyramid while substantially
+       # expanding independent semantic and relational inference. Large
+       # direct roots are admitted only under actual storage/work grants.
+       'studio':(2304,48,36,(640,1280,2560,4096))}
 def spec_profile(tier='historic'):
     width,depth,heads,codec=TIERS[tier]
     spec=Architecture('E08',width=width, depth=depth, heads=heads, latent_channels=8,context_width=width,
