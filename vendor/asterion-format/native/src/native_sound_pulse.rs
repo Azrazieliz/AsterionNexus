@@ -257,6 +257,19 @@ pub(super) fn render(
         expressive=Some(json!({"policy":"asterion.acoustic-contour/1","baseline":baseline,"guided":guided,"nonRegressive":admissible,"claimsIndependentAcceptance":false}));
     }
     let mut selected=admissible&&y[0]+1e-6<x[0];
+    let mut planned=None;
+    // Already rendered candidates: use the same acquired prospective
+    // target and actual delivered acoustic measurements to settle a
+    // non-regressive near tie without another graph pass.
+    let forecast_a=&base["acousticForecast"];let forecast_z=&guided["acousticForecast"];
+    if admissible&&forecast_a["policy"]==crate::owned_sound_corpus::future_plan::POLICY&&
+        forecast_a["policy"]==forecast_z["policy"]&&forecast_a["prefixDigest"]==forecast_z["prefixDigest"]&&forecast_a["category"]==forecast_z["category"]{
+        if let (Some(x),Some(y))=(forecast_a["actualReadback"]["axisDistance"].as_u64(),forecast_z["actualReadback"]["axisDistance"].as_u64()){
+            if !selected&&y<x{selected=true;}
+            planned=Some(json!({"policy":forecast_a["policy"],"baselineDistance":x,"guidedDistance":y,
+                "sameProspectiveCategory":true,"claimsIndependentAcceptance":false}));
+        }
+    }
     let mut learned=None;
     if admissible&&!selected&&layout.channels==2&&session.source.reader.manifest().manifest.exports.contains_key(&operation){
         let limits=b.limits.clone();
@@ -293,6 +306,7 @@ pub(super) fn render(
         "independentQualification":false
     });
     if let Some(value)=learned{decision["learnedForm"]=value;}
+    if let Some(value)=planned{decision["prospectivePlanReadback"]=value;}
     if let Some(value)=expressive{decision["hierarchicalContour"]=value;}
     b.output(&decision)?;
     let mut result = if selected { guided } else { base };

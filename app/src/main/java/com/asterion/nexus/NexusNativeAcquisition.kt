@@ -42,7 +42,11 @@ internal object NexusNativeAcquisition {
         for(key in listOf("executionAuthorized","acquisitionAuthorized","constructionGrant"))
             require(config.get(key)==true){"Explicit acquisition and construction authority required: "+key}
         val stateBytes=positive(config,"maximumStateBytes")
-        require(stateBytes<=64L*1024*1024&&positive(config,"maximumJournalBytes")>=stateBytes)
+        // Durable native metadata is streamed to signed private storage;
+        // it does not cross the fixed ordinary JNI response. Larger graphs
+        // are admitted only by the actual signed memory and journal grants.
+        val stateGrant=maxOf(64L*1024*1024,trust.resources.getLong("memory_bytes")/8)
+        require(stateBytes<=stateGrant&&positive(config,"maximumJournalBytes")>=stateBytes)
         if(config.has("acquisitionRollbackGenerations"))NexusCorpusProtocol.integer(config,"acquisitionRollbackGenerations",2,Long.MAX_VALUE)
         config.optJSONArray("acquisitionProtectedStates")?.let{pins->
             val values=(0 until pins.length()).map{pins.getString(it)}

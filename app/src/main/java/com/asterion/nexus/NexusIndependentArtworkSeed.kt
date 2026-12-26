@@ -20,7 +20,7 @@ internal object NexusIndependentArtworkSeed {
     private const val MIB=1024L*1024L
     data class Edition(val profile:String,val namespace:String,val revision:String,val sha:String,
                        val admission:NexusNativeTaskOptions.Admission,val publicKey:String,val file:File,
-                       val source:NexusArtworkTrainingSetup.Source)
+                       val source:NexusArtworkTrainingSetup.Source,val enrollmentSuccessor:JSONObject?=null)
     private fun record(c:Context,profile:String):AtomicFile {
         require(profile in setOf("E01","E02"))
         val folder=File(c.noBackupFilesDir.canonicalFile,"nexus-independent-image-training").also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
@@ -50,7 +50,7 @@ internal object NexusIndependentArtworkSeed {
             .put("resources",resources).put("maximumStoreBytes",store)
             .put("maximumScratchStorageBytes",store).put("maximumScratchWriteBytes",store)
     }
-    @Synchronized fun open(c:Context,profile:String,signal:CancellationSignal):Edition{
+    @Synchronized fun open(c:Context,profile:String,signal:CancellationSignal,prior:NexusArtworkTrainingSetup.Prior?=null):Edition{
         require(profile in setOf("E01","E02"))
         val f=record(c,profile)
         NexusNativeHost.initialize(c);signal.throwIfCanceled()
@@ -107,7 +107,74 @@ internal object NexusIndependentArtworkSeed {
         }
         val checked=inspect(c,file,profile,namespace,admission,signal,tier)
         require(checked.first==row.getString("revision")&&checked.second==row.getString("sha"))
-        return Edition(profile,namespace,checked.first,checked.second,NexusNativeTaskOptions.refreshAutomaticStorage(c,admission),key,file,checked.third)
+        val current=NexusNativeTaskOptions.refreshAutomaticStorage(c,admission)
+        val previous=Edition(profile,namespace,checked.first,checked.second,current,key,file,checked.third,row.optJSONObject("enrollmentSuccessor"))
+        if(prior==null)return previous
+        require(prior.namespace==namespace)
+        if(prior.revision==previous.revision){
+            require(prior.creator==previous.sha)
+            if(previous.enrollmentSuccessor==null&&(row.has("pendingEnrollment")||NexusImageEnrollmentSuccessor.useful(previous.source,current)))
+                return advanceEnrollment(c,f,row,previous,signal,tier)
+            return previous
+        }
+        // A crash after adopting the source but before scheduling the next
+        // numerical job must resume the same lineage, not reset its weights.
+        val bridge=checkNotNull(previous.enrollmentSuccessor){"Earlier learned source is not the verified direct enrollment parent"}
+        require(NexusImageEnrollmentSuccessor.matches(bridge,profile,namespace,prior.revision,prior.creator,previous.revision,previous.sha))
+        val old=NexusNativeMigration.retainedBaseline(c,profile,namespace,prior.revision,admission,signal)
+            ?:error("The retained original image source is unavailable")
+        val reopened=inspect(c,old,profile,namespace,admission,signal,tier)
+        require(reopened.first==prior.revision&&reopened.second==prior.creator)
+        require(NexusImageEnrollmentSuccessor.sameSource(reopened.third,previous.source)&&
+            p.same(bridge.getJSONObject("nativeReceipt").getJSONObject("enrollment").getJSONObject("oldLimits"),reopened.third.enrollmentLimits))
+        return previous
+    }
+    private fun advanceEnrollment(c:Context,index:AtomicFile,row:JSONObject,old:Edition,signal:CancellationSignal,tier:String):Edition{
+        val dir=old.file.parentFile!!
+        val stem="image-enrollment-"+p.digest(old.namespace+":"+old.revision)
+        val stage=File(dir,stem+".stage").canonicalFile
+        val unused=File(dir,stem+".unused").canonicalFile
+        require(stage.parentFile==dir&&stage.name==stem+".stage"&&unused.parentFile==dir&&unused.name==stem+".unused")
+        val pending=row.optJSONObject("pendingEnrollment")?:run{
+            // No learned file is ever deleted here. An unrecorded staging
+            // result cannot prove it reached native independent validation.
+            if(stage.exists())require(stage.isFile&&stage.delete())
+            val limit=minOf(old.admission.maximumStoreBytes,NexusPhoneBudget.spendable(dir)).also{NexusCreatorSpans.range(it)}
+            val budget=NexusNativeTaskOptions.sessionBudget(old.admission)
+                .put("memory_bytes",minOf(NexusResidentBudget.unclaimed(c),old.admission.resources.getLong("memory_bytes")))
+                .put("output_bytes",limit)
+            require(budget.getLong("memory_bytes")>=64*MIB)
+            val request=p.copy(old.admission.trust).put("construct",true).put("edit",true)
+                .put("standaloneImageEnrollmentSuccessor",true).put("namespace",old.namespace).put("profile",old.profile)
+                .put("baseFile",old.file.path).put("expectedRevision",old.revision)
+                .put("path",unused.path).put("stagingPath",stage.path).put("maximumCandidateBytes",limit).put("budget",budget)
+            val actual=NexusExecutableKeys.withSigner(c){signer->
+                NexusFirstFiles.constructIntegrated(request.put("signingKeyFile",signer.path).toString(),signal)
+            }
+            require(actual.getBoolean("nativeProfileValid")&&actual.getBoolean("closureVerified")&&!actual.getBoolean("published")&&
+                actual.getString("namespace")==old.namespace&&actual.getString("profile")==old.profile&&
+                actual.getString("candidateFile")==stage.path&&actual.getLong("candidateBytes")==stage.length())
+            val binding=NexusImageEnrollmentSuccessor.binding(old.profile,old.namespace,old.revision,old.sha,
+                actual.getString("revision"),actual.getString("candidateSha256"),actual.getJSONObject("imageEnrollmentSuccessor"),old.source.enrollmentLimits)
+            row.put("pendingEnrollment",binding);write(index,row);binding
+        }
+        val revision=pending.getString("successorRevision");val sha=pending.getString("successorSha")
+        require(NexusImageEnrollmentSuccessor.matches(pending,old.profile,old.namespace,old.revision,old.sha,revision,sha)&&
+            p.same(pending.getJSONObject("nativeReceipt").getJSONObject("enrollment").getJSONObject("oldLimits"),old.source.enrollmentLimits))
+        val target=File(dir,NexusNativeMigration.exactWorkingName(old.profile,revision)).canonicalFile
+        require(target.parentFile==dir&&target!=old.file&&target!=stage)
+        val candidate=if(target.isFile)target else stage
+        val reopened=inspect(c,candidate,old.profile,old.namespace,old.admission,signal,tier)
+        require(reopened.first==revision&&reopened.second==sha&&NexusImageEnrollmentSuccessor.sameSource(old.source,reopened.third))
+        // Keep the staging hard link until the atomic source index commits.
+        // The old exact signed .asterion file and all prior job bytes remain.
+        if(!target.exists())android.system.Os.link(stage.path,target.path)
+        require(target.isFile&&target.canonicalFile==target)
+        val retained=inspect(c,target,old.profile,old.namespace,old.admission,signal,tier)
+        require(retained.first==revision&&retained.second==sha)
+        row.put("revision",revision).put("sha",sha).put("enrollmentSuccessor",pending);row.remove("pendingEnrollment");write(index,row)
+        if(stage.isFile)stage.delete()
+        return Edition(old.profile,old.namespace,revision,sha,NexusNativeTaskOptions.refreshAutomaticStorage(c,old.admission),old.publicKey,target,retained.third,pending)
     }
     private fun inspect(c:Context,file:File,profile:String,namespace:String,admission:NexusNativeTaskOptions.Admission,signal:CancellationSignal,tier:String):Triple<String,String,NexusArtworkTrainingSetup.Source>{
         NexusCorpusClient.embedded(c).use{client->

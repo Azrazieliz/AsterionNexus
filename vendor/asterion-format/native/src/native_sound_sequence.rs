@@ -427,7 +427,39 @@ impl NativeSession{
         controls::receipt(q,&mut result,channels,b)?;
         if let Some(state)=state{let updated=state.from_delivery(&result,b)?;result["history"]=updated;}
         if let Some(receipt)=history_receipt{result["historyConditioning"]=receipt;}
-        if let Some(receipt)=forecast_receipt{result["acousticForecast"]=receipt;}
+        if let Some(mut receipt)=forecast_receipt{
+            if let Some(predicted)=receipt["category"].as_str().and_then(|v|v.chars().next()){
+                if continued{
+                    let span=prefix.min(dimension(&result["delivery"]["frames"])?);
+                    if span>=2{
+                        let count=span.checked_mul(channels).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: forecast actual readback")?;
+                        let bytes=count as u64*8;
+                        if bytes<=b.limits.memory_bytes/4&&bytes.saturating_add(count as u64*16)<=b.limits.work.saturating_sub(b.work){
+                            b.charge(bytes,0)?;
+                            let mut actual=Vec::new();actual.try_reserve_exact(count)?;
+                            for ch in 0..channels{
+                                actual.extend(prior[ch][prefix-span..prefix].iter().map(|x|*x as f32));
+                                for i in 0..span{
+                                    let v=result["pcm24"][i*channels+ch].as_i64().ok_or("E_EVIDENCE: delivered forecast PCM")?;
+                                    actual.push(v as f32/8388608.);
+                                }
+                            }
+                            let valid=vec![1.;count];
+                            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+                            let observed=crate::owned_sound_corpus::future_plan::observed(&actual,&valid,channels,span*2,span,span,&|work|{
+                                b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: forecast readback work")?;
+                                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: forecast readback".into());}used.set(next);Ok(())
+                            })?;
+                            b.charge(used.get(),0)?;
+                            if let Some(label)=observed{receipt["actualReadback"]=json!({"actualCategory":label.to_string(),
+                                "axisDistance":crate::owned_sound_corpus::future_plan::distance(predicted,label)?,
+                                "measuredPrefixFrames":span,"measuredDeliveredFrames":span,"matches":predicted==label});}
+                        }
+                    }
+                }
+            }
+            result["acousticForecast"]=receipt;
+        }
         b.output(&result)?;Ok(result)
     }
 }

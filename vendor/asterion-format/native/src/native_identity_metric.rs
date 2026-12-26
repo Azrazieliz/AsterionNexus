@@ -98,6 +98,43 @@ fn rank(query:&Sample<'_>,bank:&BTreeMap<&str,Vec<Mode>>,weights:Option<&[f64]>,
     Ok(1+scores.iter().filter(|(id,score)|**id!=query.identity&&**score>=own).count())
 }
 
+/// Hold one exact transformed mode bank per comparison geometry, when the
+/// actual remaining grant permits. Held-out originals reuse immutable fit
+/// representations rather than normalizing the same prototype repeatedly.
+type FrozenRankBank<'a>=BTreeMap<&'a str,Vec<Vec<f64>>>;
+fn prepare_bank<'a>(bank:&BTreeMap<&'a str,Vec<Mode>>,weights:Option<&[f64]>,population:&Value,b:&mut Budget,c:&AtomicBool)->Result<FrozenRankBank<'a>>{
+    let mut prepared=BTreeMap::new();
+    for (&id,modes) in bank{
+        b.reserve(128+id.len()as u64)?;let mut rows=Vec::new();
+        for row in modes{
+            b.charge(row.direction.len()as u64*3,c)?;
+            b.reserve(row.direction.len()as u64*8+32)?;
+            let mut v=row.direction.clone();
+            let valid=if let Some(weights)=weights{weighted(&mut v,weights)?}else{adapt(&mut v,population)?};
+            if valid{rows.push(v);}
+        }
+        prepared.insert(id,rows);
+    }
+    Ok(prepared)
+}
+fn prepared_rank(query:&Sample<'_>,bank:&FrozenRankBank<'_>,weights:Option<&[f64]>,population:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let mut x=query.embedding.to_vec();
+    let valid=if let Some(weights)=weights{weighted(&mut x,weights)?}else{adapt(&mut x,population)?};
+    if !valid{return Err("E_NUMERIC: held-out identity query".into());}
+    let score=|rows:&Vec<Vec<f64>>,b:&mut Budget|->Result<f64>{
+        let mut best=-2_f64;for row in rows{
+            b.charge(x.len()as u64,c)?;
+            let dot=x.iter().zip(row).map(|(x,y)|x*y).sum::<f64>();
+            if !dot.is_finite(){return Err("E_NUMERIC: held-out identity similarity".into());}
+            best=best.max(dot);
+        }Ok(best)
+    };
+    let own=score(bank.get(query.identity).ok_or("E_EVIDENCE: held-out identity has no fit roster")?,b)?;
+    let mut rank=1;for (&id,rows)in bank{
+        if id!=query.identity&&score(rows,b)?>=own{rank+=1;}
+    }Ok(rank)
+}
+
 pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let Some(first)=samples.first()else{return Ok(Value::Null)};
@@ -158,6 +195,17 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
         if weights.iter().any(|w|!w.is_finite()||*w<=0.){return Err("E_NUMERIC: learned identity metric".into());}
         let mut bank=BTreeMap::new();
         for (&identity,group) in &train{bank.insert(identity,basis(group,b,c)?);}
+        let prepared_extent=bank.values().try_fold(0u64,|sum,rows|{
+            let bytes=rows.iter().try_fold(128u64,|n,row|n.checked_add(row.direction.len()as u64*8+32).ok_or("E_LIMIT: frozen fit geometry"))?;
+            sum.checked_add(bytes).ok_or("E_LIMIT: frozen fit geometry")
+        })?.checked_mul(3).ok_or("E_LIMIT: frozen fit geometries")?;
+        // Reserve headroom for actual remaining held-out and descriptor
+        // work. This is a memory strategy, not an evidence count cutoff.
+        let prepared=if held.len()>1&&prepared_extent<=b.max_bytes.saturating_sub(b.live_bytes)/2{
+            Some([prepare_bank(&bank,None,&Value::Null,b,c)?,prepare_bank(&bank,None,population,b,c)?,
+                prepare_bank(&bank,Some(&weights),&Value::Null,b,c)?])
+        }else{None};
+        let bank_prepared=prepared.is_some();
         let mut tested=BTreeMap::<&str,Vec<(usize,usize,usize)>>::new();
         let mut evaluated_identities=BTreeSet::new();
         let mut duplicates=0usize;let mut unseen=0usize;
@@ -175,13 +223,24 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             }
             b.reserve((d as u64).checked_mul(8).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: held-out identity evidence")?)?;
             if !bank.contains_key(row.identity){unseen+=1;continue;}
-            let raw=rank(row,&bank,None,&Value::Null,b,c)?;
-            let baseline=rank(row,&bank,None,population,b,c)?;
-            let proposed=rank(row,&bank,Some(&weights),&Value::Null,b,c)?;
+            let (raw,baseline,proposed)=if let Some(prepared)=&prepared{
+                (prepared_rank(row,&prepared[0],None,&Value::Null,b,c)?,prepared_rank(row,&prepared[1],None,population,b,c)?,
+                 prepared_rank(row,&prepared[2],Some(&weights),&Value::Null,b,c)?)
+            }else{
+                (rank(row,&bank,None,&Value::Null,b,c)?,rank(row,&bank,None,population,b,c)?,
+                 rank(row,&bank,Some(&weights),&Value::Null,b,c)?)
+            };
             max_rank=max_rank.max(proposed);
             evaluated.push((row,raw,baseline,proposed));
             tested.entry(row.source).or_default().push((raw,baseline,proposed));
             evaluated_identities.insert(row.identity);
+        }
+        drop(prepared);
+        if bank_prepared {
+            // The immutable prepared banks are no longer live; release
+            // their measured shape allocation before the next specialist.
+            let bytes=bank.iter().map(|(id,rows)|128+id.len()as u64+rows.iter().map(|r|r.direction.len()as u64*8+32).sum::<u64>()).sum::<u64>()*3;
+            b.release(bytes);
         }
         // Every source counts once even if multiple subjects were reviewed.
         // A regression on any held-out subject of that source blocks metric
@@ -197,6 +256,7 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             "regressedOriginals":regressed,"exactFeatureDuplicatesExcluded":duplicates,"unseenFitIdentityExcluded":unseen,
             "heldOutRecallFrontier":max_rank,"sourceDisjoint":true,"partition":"source-first-hex-nibble-mod4/1",
             "assessment":"local-reviewed-original-rank-not-independent-work-or-open-set-calibration",
+            "fitModePreparation":if bank_prepared{"immutable-transformed-banks"}else{"streaming-exact-transformation"},
             "confidenceCalibrated":false,"qualityAccepted":false,"canonicalWrite":false,"exclusionAuthority":false});
         // Independently fit and assess the expanded descriptor. The base
         // metric is retained even if the expanded learned space exceeds

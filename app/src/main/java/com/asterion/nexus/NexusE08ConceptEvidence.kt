@@ -8,7 +8,31 @@ import org.json.JSONObject
 /** Reuse the actual learned E08 query features. Model outputs are scoped
  * proposals for Review and cannot replace calibrated character recognition. */
 internal object NexusE08ConceptEvidence {
-    private data class Cached(val edition:String,val examples:String,val reviewDigest:String,val model:JSONObject)
+    private data class FitBasis(val classes:Map<String,String>,val identity:String)
+    private data class Cached(val edition:String,val revision:String,val examples:String,val model:JSONObject,
+                              val cache:JSONObject?,val basis:FitBasis?)
+    /** Identify unchanged exact numerical review input groups before the
+     * JNI transfer. The native process still authenticates every reused
+     * result against its own source-group digest and previous receipt. */
+    private fun basis(input:JSONObject):FitBasis{
+        val hashes=linkedMapOf<String,java.security.MessageDigest>()
+        val identity=java.security.MessageDigest.getInstance("SHA-256")
+        fun update(h:java.security.MessageDigest,text:String){
+            val bytes=NexusCorpusProtocol.utf8(text)
+            h.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array());h.update(bytes)
+        }
+        val rows=input.getJSONArray("examples")
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            val scope=row.getString("scope");val term=row.getString("term")
+            val key="$scope\u0000$term"
+            val content=NexusCorpusProtocol.canonical(row)
+            update(hashes.getOrPut(key){java.security.MessageDigest.getInstance("SHA-256")},content)
+            if(scope=="subject"&&row.optBoolean("positive")&&term.matches(Regex("CH[0-9]+")))update(identity,content)
+        }
+        update(identity,NexusCorpusProtocol.canonical(input.optJSONObject("population")?.optJSONObject("subject")))
+        return FitBasis(hashes.mapValues{NexusCorpusProtocol.hex(it.value.digest())},NexusCorpusProtocol.hex(identity.digest()))
+    }
     @Volatile private var cached:Cached?=null
     private fun request(native:NativePackage,revision:String,mode:String,fields:JSONObject):String =
         native.request(fields.put("method","nativeRecognitionConcepts").put("expected",revision).put("mode",mode).toString())
@@ -42,18 +66,39 @@ internal object NexusE08ConceptEvidence {
             it.optString("state")=="identity-metric-resource-pending"||
                 it.optJSONObject("descriptor")?.optString("state")=="descriptor-resource-pending"
         }==true
-        cached?.takeIf{it.edition==edition&&it.examples==examples&&!retry(it)}?.let{return it.model}
+        cached?.takeIf{it.edition==edition&&it.revision==revision&&it.examples==examples&&!retry(it)}?.let{return it.model}
         val data=org.json.JSONTokener(examples).nextValue()
         val input=if(data is JSONObject)NexusCorpusProtocol.copy(data)
             else JSONObject().put("examples",data as JSONArray)
-        val digest=input.optString("reviewDigest").takeIf(NexusCorpusProtocol.sha::matches)
-            ?:NexusCorpusProtocol.digest(input.getJSONArray("examples").toString())
-        val previous=cached?.takeIf{it.edition==edition&&it.reviewDigest==digest&&!retry(it)}
-        val model=if(previous==null)JSONObject(request(native,revision,"fit",input.put("edition",edition)))
-            else JSONObject(request(native,revision,"adaptPopulation",JSONObject().put("edition",edition)
+        // Never use a caller-supplied reviewDigest alone to decide that
+        // numerical supervision is unchanged. Check the actual rows.
+        val current=basis(input)
+        val previous=cached?.takeIf{it.edition==edition&&it.revision==revision&&it.basis?.classes==current.classes&&!retry(it)}
+        var nextCache=previous?.cache
+        var nextBasis=previous?.basis
+        val model=if(previous==null){
+            nextBasis=current
+            val prior=cached?.takeIf{it.edition==edition&&it.revision==revision&&it.cache!=null&&it.basis!=null}
+            if(prior!=null){
+                val old=prior.basis!!
+                val unchanged=JSONArray()
+                val concepts=prior.model.getJSONArray("concepts")
+                for(i in 0 until concepts.length()){
+                    val row=concepts.getJSONObject(i);val key="${row.getString("scope")}\u0000${row.getString("term")}"
+                    if(current.classes[key]!=null&&current.classes[key]==old.classes[key])unchanged.put(row)
+                }
+                val reuse=JSONObject().put("schema","asterion.e08-concept-retrieval/1").put("edition",edition)
+                    .put("canonicalWrite",false).put("concepts",unchanged)
+                if(current.identity==old.identity&&!retry(prior))reuse.put("identityMetric",prior.model.opt("identityMetric"))
+                input.put("fitReuse",JSONObject().put("model",reuse).put("cache",prior.cache).put("retryIdentity",retry(prior)))
+            }
+            JSONObject(request(native,revision,"fit",input.put("edition",edition))).also{
+                nextCache=it.optJSONObject("fitReuseCache");it.remove("fitReuseCache")
+            }
+        }else JSONObject(request(native,revision,"adaptPopulation",JSONObject().put("edition",edition)
                 .put("model",previous.model).put("population",input.optJSONObject("population")?:JSONObject())))
         require(model.getString("schema")=="asterion.e08-concept-retrieval/1"&&model.getString("edition")==edition)
-        cached=Cached(edition,examples,digest,model)
+        cached=Cached(edition,revision,examples,model,nextCache,nextBasis)
         return model
     }
 

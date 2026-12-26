@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 #[path="native_identity_metric.rs"]mod identity_metric;
+#[path="native_recognition_cache.rs"]mod fit_cache;
+use sha2::{Digest,Sha256};
 
 fn vector(v: &Value) -> Result<Vec<f64>> {
     let a = v.as_array().filter(|a| !a.is_empty()).ok_or("E_SHAPE: recognition embedding")?;
@@ -198,6 +200,9 @@ struct Class {
 }
 pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&payload["edition"])?;
+    // The host checks expected against the actual signed E08 revision.
+    // Bind disposable reuse to that same producer cut, not only file bytes.
+    let cache_scope=format!("{edition}/{}",payload["expected"].as_str().unwrap_or(""));
     let rows=payload["examples"].as_array().ok_or("E_TYPE: retained reviewed concept examples")?;
     let population=population_model(&payload["population"])?;
     let mut bank=BTreeMap::<(String,String),Class>::new();
@@ -240,9 +245,45 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         *count=count.checked_add(1).ok_or("E_LIMIT: concept group samples")?;
     }
     drop(seen);b.release(seen_held);
+    let mut class_hashes=BTreeMap::<(String,String),Sha256>::new();
+    let mut identity_hash=Sha256::new();
     for ((sc,term,source,positive),(embedding,count)) in &mut grouped{
         b.charge(embedding.len()as u64,c)?;
         if !normalize(embedding){*count=0;continue;}
+        let key=(sc.clone(),term.clone());
+        if !class_hashes.contains_key(&key){b.reserve((sc.len()+term.len()+192)as u64)?;}
+        fit_cache::group(class_hashes.entry(key).or_default(),sc,term,source,*positive,*count,embedding);
+        if sc=="subject"&&*positive&&identity_metric::identity(term){
+            fit_cache::group(&mut identity_hash,sc,term,source,true,*count,embedding);
+        }
+    }
+    fit_cache::wire(&mut identity_hash,&population["subject"],b,c)?;
+    let identity_digest=fit_cache::finish(identity_hash);
+    let digests=class_hashes.into_iter().map(|(key,h)|(key,fit_cache::finish(h))).collect::<BTreeMap<_,_>>();
+    let prior=&payload["fitReuse"];
+    let prior_model=&prior["model"];
+    let prior_cache=&prior["cache"];
+    let prior_ok=prior_model["edition"]==edition&&prior_model["schema"]=="asterion.e08-concept-retrieval/1"&&
+        prior_model["canonicalWrite"]==false&&prior_cache["schema"]=="asterion.e08-fit-reuse/1";
+    let mut reused=BTreeMap::<(String,String),Value>::new();
+    if prior_ok{
+        for row in prior_model["concepts"].as_array().into_iter().flatten(){
+            let (Some(sc),Some(term))=(row["scope"].as_str(),row["term"].as_str())else{continue;};
+            let key=(sc.to_owned(),term.to_owned());
+            let Some(digest)=digests.get(&key)else{continue;};
+            let bytes=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0);
+            let Ok(bytes)=bytes else{continue;};
+            if bytes>b.max_bytes.saturating_sub(b.live_bytes){continue;}
+            let mut verify=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work)/4);
+            let accepted=fit_cache::valid(&cache_scope,&format!("class/{sc}/{term}"),digest,row,&prior_cache["classes"][sc][term],&mut verify,c);
+            b.charge(verify.work,c)?;
+            if matches!(accepted,Ok(true)){
+                b.reserve(bytes)?;reused.insert(key,row.clone());
+            }else if let Err(e)=accepted{if !e.to_string().starts_with("E_BUDGET"){return Err(e);}}
+        }
+    }
+    for ((sc,term,source,positive),(embedding,count)) in &grouped{
+        if *count==0||reused.contains_key(&(sc.clone(),term.clone())){continue;}
         let class=bank.entry((sc.clone(),term.clone())).or_default();
         let(sum,sources,modes)=if *positive{(&mut class.positive,&mut class.pos,&mut class.positive_modes)}
             else{(&mut class.negative,&mut class.neg,&mut class.negative_modes)};
@@ -257,7 +298,20 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     // qualification uses the remaining real grant and cannot invalidate it
     // merely because the reviewed identity roster has grown.
     let mut metric_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let mut identity_reused=false;
     let identity_result=(||->Result<Value>{
+        let old=&prior_model["identityMetric"];
+        if prior_ok&&prior["retryIdentity"]!=true&&old["state"]!="identity-metric-resource-pending"&&
+            old["descriptor"]["state"]!="descriptor-resource-pending"{
+            let mut verify=Budget::new(metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes),metric_budget.max_work.saturating_sub(metric_budget.work)/4);
+            let accepted=fit_cache::valid(&cache_scope,"identity",&identity_digest,old,&prior_cache["identity"],&mut verify,c);
+            metric_budget.charge(verify.work,c)?;
+            if matches!(accepted,Ok(true)){
+                if let Ok(bytes)=crate::native_program::value_bytes(old,metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes),0){
+                    metric_budget.reserve(bytes)?;identity_reused=true;return Ok(old.clone());
+                }
+            }else if let Err(e)=accepted{if !e.to_string().starts_with("E_BUDGET"){return Err(e);}}
+        }
         let mut samples=Vec::new();
         for ((sc,term,source,positive),(embedding,count)) in &grouped{
             metric_budget.charge(1,c)?;
@@ -276,19 +330,42 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         Err(error)=>return Err(error),
     };
     drop(grouped);b.release(grouped_held);
-    let mut models=Vec::new();
+    let reused_count=reused.len();
+    let mut models=reused;
     for ((sc,term),mut class)in bank{
         // A meaningful discriminative prototype needs both observations and
         // counterexamples. Retain one-sided support, but do not infer absence.
         let positive=if normalize(&mut class.positive){json!(class.positive)}else{Value::Null};
         let negative=if normalize(&mut class.negative){json!(class.negative)}else{Value::Null};
-        models.push(json!({"scope":sc,"term":term,"positive":positive,"negative":negative,
+        let row=json!({"scope":sc,"term":term,"positive":positive,"negative":negative,
             "positiveSources":class.pos,"negativeSources":class.neg,
-            "positiveModes":mode_rows(class.positive_modes),"negativeModes":mode_rows(class.negative_modes)}));
+            "positiveModes":mode_rows(class.positive_modes),"negativeModes":mode_rows(class.negative_modes)});
+        models.insert((sc,term),row);
+    }
+    // Disposable cache state is not a production model, confidence
+    // estimate or signed file. The Android host strips this field before
+    // invoking any actual recognition operation.
+    let mut cache=json!({"schema":"asterion.e08-fit-reuse/1","classes":{},"reusedClasses":reused_count,
+        "refittedClasses":models.len()-reused_count,"identityReused":identity_reused});
+    let mut seal_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let sealing=(||->Result<()>{
+        for ((sc,term),row) in &models{
+            let digest=digests.get(&(sc.clone(),term.clone())).ok_or("E_INTEGRITY: fitted class source group")?;
+            if cache["classes"].get(sc).is_none(){cache["classes"][sc]=json!({});}
+            seal_budget.reserve((sc.len()+term.len()+256)as u64)?;
+            cache["classes"][sc][term]=fit_cache::receipt(&cache_scope,&format!("class/{sc}/{term}"),digest,row,&mut seal_budget,c)?;
+        }
+        cache["identity"]=fit_cache::receipt(&cache_scope,"identity",&identity_digest,&identity_metric,&mut seal_budget,c)?;
+        Ok(())
+    })();
+    b.charge(seal_budget.work,c)?;
+    if let Err(e)=sealing{
+        if e.to_string().starts_with("E_BUDGET"){cache["state"]=json!("partial-cache-resource-pending");}
+        else{return Err(e);}
     }
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
-        "concepts":models,"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
-        "calibrated":false,"canonicalWrite":false}))
+        "concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
+        "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
 }
 fn similarity(a:&[f64],v:&Value,population:&Value,weights:Option<&[f64]>)->Result<Option<f64>>{
     if v.is_null(){return Ok(None);}
@@ -522,4 +599,38 @@ mod tests{
         assert_eq!(project(&f,&json!([1]),&mut b,&c).unwrap(),Some(vec![0.,1.]));
         assert!(project(&f,&json!([0,0]),&mut b,&c).is_err());
     }
+    #[test]fn exact_per_class_append_correction_and_forged_cache_are_distinguished(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1_000_000);
+        let edition="1".repeat(64);
+        let first=json!({"edition":edition,"examples":[
+            {"term":"SA1","scope":"subject","source":"2".repeat(64),"positive":true,"embedding":[1.,0.,0.]},
+            {"term":"SA2","scope":"subject","source":"3".repeat(64),"positive":true,"embedding":[0.,1.,0.]}
+        ]});
+        let old=fit(&first,&mut b,&c).unwrap();
+        let mut appended=first.clone();appended["examples"].as_array_mut().unwrap().push(
+            json!({"term":"SA1","scope":"subject","source":"5".repeat(64),"positive":false,"embedding":[0.,0.,1.]}));
+        let mut rounded=old.clone();
+        // Android's numeric JSON round trip may spell an exact float
+        // coordinate as an integer while preserving its actual value.
+        rounded["concepts"][1]["positive"][0]=json!(0);
+        appended["fitReuse"]=json!({"model":rounded,"cache":old["fitReuseCache"]});
+        let cached=fit(&appended,&mut b,&c).unwrap();
+        assert_eq!(cached["fitReuseCache"]["reusedClasses"],1);
+        assert_eq!(cached["fitReuseCache"]["refittedClasses"],1);
+        assert_eq!(cached["fitReuseCache"]["identityReused"],true);
+        let mut clean=appended.clone();clean.as_object_mut().unwrap().remove("fitReuse");
+        let refit=fit(&clean,&mut b,&c).unwrap();
+        assert_eq!(cached["concepts"][0],refit["concepts"][0]);
+        assert_eq!(cached["concepts"][1]["positive"][0].as_f64(),refit["concepts"][1]["positive"][0].as_f64());
+        appended["fitReuse"]["model"]["concepts"][1]["positive"][0]=json!(0.8);
+        let forged=fit(&appended,&mut b,&c).unwrap();
+        assert_eq!(forged["fitReuseCache"]["reusedClasses"],0);
+        assert_eq!(forged["concepts"],refit["concepts"]);
+        // Remove a term: old authenticated state must not resurrect it.
+        appended["examples"].as_array_mut().unwrap().retain(|v|v["term"]!="SA2");
+        appended["fitReuse"]=json!({"model":cached,"cache":cached["fitReuseCache"]});
+        let removed=fit(&appended,&mut b,&c).unwrap();
+        assert_eq!(removed["concepts"].as_array().unwrap().len(),1);
+    }
+
 }

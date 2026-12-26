@@ -241,6 +241,94 @@ fn solve_seed(mut a:[[f64;4];3],rank:f64)->Option<V3>{
     }
     x.iter().all(|n|n.is_finite()).then_some(x)
 }
+// Infer a local rigid frame from only existing neighboring metric support.
+// No K01 anatomy is fabricated: the source topology determines which points
+// can share this transform. Reject collinear or inconsistent anchor groups.
+fn rigid_neighbour_prediction(point:V3,anchors:&[(V3,V3)],b:&mut Budget,c:&AtomicBool)->Result<Option<(V3,f64)>>{
+    if anchors.len()<3{return Ok(None);}
+    let farthest=|from:usize,b:&mut Budget|->Result<usize>{
+        let mut best=from;let mut distance=0.;
+        for(i,q)in anchors.iter().enumerate(){b.charge(12,c)?;let d=length(sub(q.0,anchors[from].0));
+            if d>distance{distance=d;best=i;}}
+        Ok(best)
+    };
+    let i=farthest(0,b)?;let j=farthest(i,b)?;
+    let (a,z)=(anchors[i].0,anchors[j].0);let span=length(sub(z,a));
+    if !span.is_finite()||span<=0.{return Ok(None);}
+    let mut third=i;let mut height=0.;
+    let Some(axis)=normalized(sub(z,a))else{return Ok(None);};
+    for(k,q)in anchors.iter().enumerate(){b.charge(24,c)?;let h=length(cross(axis,sub(q.0,a)));
+        if h>height{height=h;third=k;}}
+    if !height.is_finite()||height<=span*1e-4{return Ok(None);}
+    let frame=|a:V3,z:V3,q:V3|->Option<SurfaceFrame>{
+        let u=normalized(sub(z,a))?;let n=normalized(cross(u,sub(q,a)))?;
+        Some(SurfaceFrame{u,v:cross(n,u),n})
+    };
+    let Some(source)=frame(a,z,anchors[third].0)else{return Ok(None);};
+    let (ta,tz,tq)=(anchors[i].1,anchors[j].1,anchors[third].1);
+    let Some(target)=frame(ta,tz,tq)else{return Ok(None);};
+    // Center on all actual anchor points, not only the selected triangle.
+    let mut source_center=[0.;3];let mut target_center=[0.;3];
+    for &(x,y) in anchors{b.charge(6,c)?;source_center=add(source_center,mul(x,1./anchors.len()as f64));
+        target_center=add(target_center,mul(y,1./anchors.len()as f64));}
+    let transform=|x:V3|add(target_center,source.rotate(target,sub(x,source_center)));
+    for &(x,y) in anchors{
+        b.charge(48,c)?;
+        let error=length(sub(transform(x),y));
+        // A flexible, contradictory or incorrectly associated region has
+        // no local rigid authority. Leave it to the existing coupled fit.
+        if !error.is_finite()||error>0.08*span{return Ok(None);}
+    }
+    let prediction=transform(point);
+    Ok(prediction.iter().all(|n|n.is_finite()).then_some((sub(prediction,point),span)))
+}
+
+fn propagate_rigid_neighbours(original:&[V3],edges:&[[usize;2]],group:&[Option<usize>],protected:&[bool],
+    direct:&[V3],supported:&[bool],policy:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<V3>,usize)>{
+    if supported.iter().all(|v|*v)||edges.is_empty(){return Ok((direct.to_vec(),0));}
+    let workspace=(original.len()as u64).checked_mul(96).and_then(|n|n.checked_add((edges.len()as u64).checked_mul(64)?))
+        .ok_or("E_LIMIT: topology-local metric propagation")?;
+    // The existing direct fit remains useful on a constrained device;
+    // do not allocate another entire incidence map when no room remains.
+    if workspace>b.max_bytes.saturating_sub(b.live_bytes){return Ok((direct.to_vec(),0));}
+    b.with_live_scope(|b|{
+        b.reserve(workspace)?;
+        let mut adjacency=vec![Vec::<usize>::new();original.len()];
+        for &[a,z] in edges{b.charge(4,c)?;adjacency[a].push(z);adjacency[z].push(a);}
+        let mut aggregate=vec![None::<(V3,V3,usize,f64,bool)>;direct.len()];
+        for(i,&point)in original.iter().enumerate(){
+            b.charge(4,c)?;
+            let Some(g)=group[i]else{continue;};
+            if supported[g]{continue;}
+            let mut anchors=Vec::new();
+            for &j in &adjacency[i]{
+                b.charge(12,c)?;
+                let measured=if protected[j]{Some([0.;3])}else{group[j].filter(|&k|supported[k]).map(|k|direct[k])};
+                if let Some(delta)=measured{anchors.push((original[j],add(original[j],delta)));}
+            }
+            let Some((mut delta,span))=rigid_neighbour_prediction(point,&anchors,b,c)?else{continue;};
+            let size=length(delta);let limit=policy.step.min(policy.displacement);
+            if size>limit{delta=mul(delta,limit/size);}
+            match &mut aggregate[g]{
+                None=>aggregate[g]=Some((delta,delta,1,span,false)),
+                Some((first,sum,count,previous_span,conflict))=>{
+                    if length(sub(*first,delta))>0.08*span.min(*previous_span){*conflict=true;}
+                    *sum=add(*sum,delta);*count+=1;*previous_span=previous_span.min(span);
+                }
+            }
+        }
+        let mut out=direct.to_vec();let mut inferred=0usize;
+        for (i,row)in aggregate.into_iter().enumerate(){
+            b.charge(4,c)?;
+            if let Some((_,sum,count,_,false))=row{
+                let delta=mul(sum,1./count as f64);
+                if length(delta)>0.{out[i]=delta;inferred+=1;}
+            }
+        }
+        Ok((out,inferred))
+    })
+}
+
 fn triangulated_seed(original:&[V3],fit:&[Observation],cameras:&[Camera],edges:&[[usize;2]],faces:&[Face],
     protected:&[bool],seams:&[Vec<usize>],p:&mut Vec<V3>,policy:&Policy,rank:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
@@ -286,7 +374,7 @@ fn triangulated_seed(original:&[V3],fit:&[Observation],cameras:&[Camera],edges:&
                 if let Some(first)=row.first_view{row.multiple_views|=first!=o.view;}else{row.first_view=Some(o.view);}
             }
         }
-        let mut supported=0usize;let mut directions=vec![[0.;3];groups];
+        let mut supported=0usize;let mut directions=vec![[0.;3];groups];let mut rank_supported=vec![false;groups];
         for (i,row) in rows.iter().enumerate(){
             b.charge(128,c)?;
             if !row.multiple_views{continue;}
@@ -298,32 +386,42 @@ fn triangulated_seed(original:&[V3],fit:&[Observation],cameras:&[Camera],edges:&
             let augmented=std::array::from_fn(|j|[gram[j][0],gram[j][1],gram[j][2],row.rhs[j]/trace]);
             let Some(mut delta)=solve_seed(augmented,rank)else{continue;};
             let size=length(delta);
-            if !size.is_finite()||size==0.{continue;}
+            if !size.is_finite(){continue;}
             let limit=policy.step.min(policy.displacement);
             if size>limit{delta=mul(delta,limit/size);}
-            directions[i]=delta;supported+=1;
+            directions[i]=delta;supported+=1;rank_supported[i]=true;
         }
         let initial=evaluation(original,original,fit,cameras,edges,policy,None,b,c)?;
         let mut summary=json!({"method":"rank-supported calibrated multiview displacement proposal",
             "fitOnly":true,"heldoutUsedForInitialization":false,"rankSupportedGroups":supported,"accepted":false,
             "initialFitRmsSigma":initial.map(|v|v.1),"acceptedFraction":null});
         if supported==0{return Ok(summary);}
+        let (propagated,inferred)=propagate_rigid_neighbours(original,edges,&group,protected,&directions,&rank_supported,policy,b,c)?;
+        summary["proposedTopologyNeighbourGroups"]=json!(inferred);
+        summary["acceptedTopologyNeighbourGroups"]=json!(0);
         let mut fraction=1.;
         for _ in 0..policy.backtracking{
             b.charge((original.len()as u64).saturating_mul(8),c)?;
-            let trial=original.iter().enumerate().map(|(i,&point)|{
-                group[i].map_or(point,|j|add(point,mul(directions[j],fraction)))
-            }).collect::<Vec<_>>();
-            if valid(&trial,original,faces,policy,b,c)?{
-                // The seed is a proposal, not accepted on DLT algebraic
-                // residual. Apply the whole actual robust reprojection and
-                // geometric regularizer before starting nonlinear fitting.
+            let mut best=None::<(Vec<V3>,(f64,f64,f64),usize)>;
+            // Always retain the direct triangulated alternative. The
+            // inferred topology-supported candidate wins only on the same
+            // actual fit and regularization objective, not its own claim.
+            let alternatives=[(&directions,0),(&propagated,inferred)];
+            for (field,neighbours) in alternatives.into_iter().take(if inferred>0{2}else{1}){
+                let trial=original.iter().enumerate().map(|(i,&point)|{
+                    group[i].map_or(point,|j|add(point,mul(field[j],fraction)))
+                }).collect::<Vec<_>>();
+                if !valid(&trial,original,faces,policy,b,c)?{continue;}
                 if let Some(next)=evaluation(&trial,original,fit,cameras,edges,policy,None,b,c)?{
-                    if initial.is_none_or(|old|next.0<old.0){
-                        *p=trial;summary["accepted"]=json!(true);summary["acceptedFraction"]=json!(fraction);
-                        summary["seededFitRmsSigma"]=json!(next.1);break;
+                    if initial.is_none_or(|old|next.0<old.0)&&best.as_ref().is_none_or(|row|next.0<row.1.0){
+                        best=Some((trial,next,neighbours));
                     }
                 }
+            }
+            if let Some((trial,next,neighbours))=best{
+                *p=trial;summary["accepted"]=json!(true);summary["acceptedFraction"]=json!(fraction);
+                summary["seededFitRmsSigma"]=json!(next.1);summary["acceptedTopologyNeighbourGroups"]=json!(neighbours);
+                break;
             }
             fraction*=0.5;
         }
@@ -733,6 +831,42 @@ mod coupled_fit_regression{
             assert!(length(sub(t,rotate(tangent)))<1e-10);assert!(dot(n,t).abs()<1e-10);assert_eq!(w,-1.);
         }
         for field in ["uv","joint_indices","weights"]{assert_eq!(part[field],original_attributes[field]);}
+    }
+    #[test]
+    fn unseen_interior_surface_follows_rank_supported_neighbour_frame_before_nonlinear_fit(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let base=[[0.,0.,2.],[1.,0.,2.],[0.,1.,2.],[-1.,0.,2.],[0.,-1.,2.]];
+        let (sin,cos)=0.3f64.sin_cos();
+        let truth=base.map(|[x,y,z]|[cos*x-sin*y+0.2,sin*x+cos*y+0.12,z+0.08]);
+        let cameras:[Camera;3]=[
+            [[100.,0.,30.,0.],[0.,100.,30.,0.],[0.,0.,1.,0.]],
+            [[100.,0.,30.,-30.],[0.,100.,30.,0.],[0.,0.,1.,0.]],
+            [[100.,0.,30.,0.],[0.,100.,30.,20.],[0.,0.,1.,0.]]
+        ];
+        let policy=Policy{iterations:8,backtracking:12,regularization:0.01,prior:0.0001,huber:2.,depth:0.01,
+            area:1e-10,step:1.,displacement:1.,gradient:1e-8,fit_rms:0.1,held_rms:0.1};
+        let faces=[[0,1,2],[0,2,3],[0,3,4],[0,4,1]].map(|vertices|Face{vertices,normal:normal(&base,vertices)});
+        let edges=[[0,1],[0,2],[0,3],[0,4],[1,2],[2,3],[3,4],[4,1]];
+        let mut fit=Vec::new();
+        // The middle vertex has no fit observation in either camera.
+        for(view,camera)in cameras[..2].iter().enumerate(){for vertex in 1..5{
+            fit.push(Observation{vertex,view,image:project(truth[vertex],camera,0.01).unwrap().0,sigma:[0.02,0.02]});
+        }}
+        let independent=[Observation{vertex:0,view:2,image:project(truth[0],&cameras[2],0.01).unwrap().0,sigma:[0.02,0.02]}];
+        let before=evaluation(&base,&base,&independent,&cameras,&[],&policy,None,&mut b,&cancel).unwrap().unwrap().1;
+        let mut points=base.to_vec();
+        let receipt=triangulated_seed(&base,&fit,&cameras,&edges,&faces,&[false;5],&[],&mut points,&policy,1e-9,&mut b,&cancel).unwrap();
+        assert_eq!(receipt["rankSupportedGroups"],4);
+        assert_eq!(receipt["acceptedTopologyNeighbourGroups"],1);
+        assert_eq!(receipt["heldoutUsedForInitialization"],false);
+        for (&point,&expected) in points.iter().zip(&truth){assert!(length(sub(point,expected))<1e-8);}
+        let after=evaluation(&points,&base,&independent,&cameras,&[],&policy,None,&mut b,&cancel).unwrap().unwrap().1;
+        assert!(after<before*1e-6);
+        // Conflicting deformation of an additional anchor must not produce
+        // a rigid extrapolation with fabricated authority.
+        let mut inconsistency=(1..5).map(|i|(base[i],truth[i])).collect::<Vec<_>>();
+        inconsistency[3].1[1]+=1.;
+        assert!(rigid_neighbour_prediction(base[0],&inconsistency,&mut b,&cancel).unwrap().is_none());
     }
     #[test]
     fn fitting_only_metric_seed_reconstructs_actual_vertices_and_preserves_a_split_chart(){

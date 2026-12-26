@@ -7,20 +7,34 @@ use super::{Budget,Result,Value,json,weighted,Sample,identity};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
+#[path="native_descriptor_neighborhood.rs"]mod neighborhood;
+
 const SCHEMA:&str="asterion.e08-reviewed-descriptor/1";
 struct Anchor{direction:Vec<f64>,boundary:f64,gain:f64,identity:String,source:String}
 type Sparse=Vec<(usize,f64)>;
 fn dot(a:&[f64],z:&[f64])->f64{a.iter().zip(z).map(|(x,y)|x*y).sum::<f64>().clamp(-1.,1.)}
-fn descriptor(x:&[f64],anchors:&[Anchor],b:&mut Budget,c:&AtomicBool)->Result<Option<Sparse>>{
-    let mut sparse=Vec::new();let mut squares=0.;
-    for(i,a)in anchors.iter().enumerate(){
-        b.charge(x.len()as u64+1,c)?;
-        let value=(dot(x,&a.direction)-a.boundary).max(0.)*a.gain;
-        if value>0.{b.reserve(16)?;sparse.push((i,value));squares+=value*value;}
+fn descriptor_indexed(x:&[f64],anchors:&[Anchor],tree:Option<&neighborhood::SupportTree>,b:&mut Budget,c:&AtomicBool)->Result<Option<Sparse>>{
+    let mut sparse=Vec::new();
+    if let Some(tree)=tree{
+        tree.collect(x,anchors,&mut sparse,b,c)?;
+        // Restore the exact input coordinate order before summation; the
+        // spatial traversal order must not alter numerical ties.
+        let n=sparse.len();if n>1{b.charge(n as u64*(u64::from(usize::BITS-(n-1).leading_zeros())+1),c)?;}
+        sparse.sort_unstable_by_key(|v|v.0);
+    }else{
+        for(i,a)in anchors.iter().enumerate(){
+            b.charge(x.len()as u64+1,c)?;
+            let value=(dot(x,&a.direction)-a.boundary).max(0.)*a.gain;
+            if value>0.{b.reserve(16)?;sparse.push((i,value));}
+        }
     }
+    let squares=sparse.iter().map(|(_,value)|value*value).sum::<f64>();
     if squares==0.||!squares.is_finite(){b.release(sparse.len()as u64*16);return Ok(None);}
     let norm=squares.sqrt();for (_,x)in &mut sparse{*x/=norm;}
     Ok(Some(sparse))
+}
+fn descriptor(x:&[f64],anchors:&[Anchor],b:&mut Budget,c:&AtomicBool)->Result<Option<Sparse>>{
+    descriptor_indexed(x,anchors,None,b,c)
 }
 fn similarity(a:&Sparse,z:&Sparse,b:&mut Budget,c:&AtomicBool)->Result<f64>{
     let(mut i,mut j,mut value)=(0,0,0.);while i<a.len()&&j<z.len(){
@@ -35,15 +49,9 @@ fn anchors(train:&BTreeMap<&str,Vec<&Sample<'_>>>,weights:&[f64],b:&mut Budget,c
         b.reserve(row.embedding.len()as u64*8+128)?;let mut x=row.embedding.to_vec();
         if weighted(&mut x,weights)?{rows.push((id,row.source,x));}
     }}
+    let neighborhoods=neighborhood::all(&rows,b,c)?;
     let mut result=Vec::new();
-    for(id,source,x)in &rows{
-        let(mut same,mut other):(Option<f64>,Option<f64>)=(None,None);
-        for(other_id,other_source,z)in &rows{
-            if source==other_source{continue;}b.charge(x.len()as u64+1,c)?;
-            let score=dot(x,z);
-            let slot=if id==other_id{&mut same}else{&mut other};
-            *slot=Some(slot.map_or(score,|prior|prior.max(score)));
-        }
+    for((id,source,x),(same,other))in rows.iter().zip(neighborhoods){
         let (Some(same),Some(other))=(same,other)else{continue;};
         if same<=other{continue;}
         // This coordinate is supported by a different exact original of
@@ -118,10 +126,14 @@ pub(super) fn fit(train:&BTreeMap<&str,Vec<&Sample<'_>>>,held:&[(&Sample<'_>,usi
             "activeRepresentation":"sparse-supervised-angular-landmarks","sourceDisjoint":true,"confidenceCalibrated":false,
             "canonicalWrite":false,"exclusionAuthority":false,"qualityAccepted":false});
         if classes.len()<2{return Ok(receipt);}
+        let before_tree=b.live_bytes;
+        let support=neighborhood::SupportTree::build(&anchors,b,c)?;
+        let tree_bytes=b.live_bytes.saturating_sub(before_tree);
+        receipt["fitProjection"]=json!(if support.is_some(){"exact-angular-support-tree"}else{"streaming-exact-coordinates"});
         let mut bank=BTreeMap::<&str,Vec<Sparse>>::new();
         for(&id,samples)in train{for row in samples{
             let mut x=row.embedding.to_vec();if !weighted(&mut x,weights)?{continue;}
-            if let Some(projected)=descriptor(&x,&anchors,b,c)?{b.reserve(128)?;bank.entry(id).or_default().push(projected);}
+            if let Some(projected)=descriptor_indexed(&x,&anchors,support.as_ref(),b,c)?{b.reserve(128)?;bank.entry(id).or_default().push(projected);}
         }}
         // Coverage must match the complete fitted identity roster. A
         // specialist lacking representation of a class cannot replace it.
@@ -129,7 +141,7 @@ pub(super) fn fit(train:&BTreeMap<&str,Vec<&Sample<'_>>>,held:&[(&Sample<'_>,usi
         let mut sources=BTreeMap::<&str,(bool,bool)>::new();let mut held_classes=BTreeSet::new();let mut frontier=0usize;
         for &(row,raw,baseline,diagonal) in held{
             let mut x=row.embedding.to_vec();if !weighted(&mut x,weights)?{continue;}
-            let searched=descriptor(&x,&anchors,b,c)?;
+            let searched=descriptor_indexed(&x,&anchors,support.as_ref(),b,c)?;
             let source=sources.entry(row.source).or_default();held_classes.insert(row.identity);
             let Some(searched)=searched else{source.0=true;continue;};
             let mut scores=BTreeMap::<&str,f64>::new();
@@ -141,6 +153,7 @@ pub(super) fn fit(train:&BTreeMap<&str,Vec<&Sample<'_>>>,held:&[(&Sample<'_>,usi
             source.0|=rank>raw||rank>baseline||rank>diagonal;
             source.1|=rank<diagonal;
         }
+        drop(support);b.release(tree_bytes);
         let regressed=sources.values().filter(|v|v.0).count();let improved=sources.values().filter(|v|!v.0&&v.1).count();
         receipt["heldOutOriginals"]=json!(sources.len());receipt["heldOutIdentities"]=json!(held_classes.len());
         receipt["regressedOriginals"]=json!(regressed);receipt["improvedOriginals"]=json!(improved);
@@ -229,4 +242,21 @@ pub(super) fn retrieve(model:&Value,embedding:&[f64],b:&mut Budget,c:&AtomicBool
         assert!(retrieve(&insufficient,held_samples[0].embedding,&mut b,&cancel)?.is_empty());
         Ok(())
     }
+    #[test]fn exact_sparse_support_tree_matches_streamed_coordinates(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,10_000_000);
+        let mut anchors=Vec::new();
+        for i in 0..192{
+            let mut direction=vec![0.;8];direction[i%8]=1.;direction[(i+1)%8]=(i/8)as f64*0.001;
+            let _=super::super::normalize(&mut direction);
+            anchors.push(Anchor{direction,boundary:0.95,gain:0.8,identity:"CH1".into(),source:format!("{i:064x}")});
+        }
+        let tree=neighborhood::SupportTree::build(&anchors,&mut b,&c).unwrap().unwrap();
+        for axis in 0..8{
+            let mut x=vec![0.;8];x[axis]=1.;
+            let indexed=descriptor_indexed(&x,&anchors,Some(&tree),&mut b,&c).unwrap();
+            let streamed=descriptor(&x,&anchors,&mut b,&c).unwrap();
+            assert_eq!(indexed,streamed);
+        }
+    }
+
 }

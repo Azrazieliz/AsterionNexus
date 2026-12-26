@@ -265,7 +265,7 @@ internal object NexusArtworkTrainingSetup {
      * the same original population. Whole corpus visits, not the initial
      * proposal references, determine the numerical training schedule. */
     internal fun plan(s:Source,trust:JSONObject,namespace:String,revision:String,target:String,job:String,receipt:String,approvedAt:Long,
-                      bound:Map<String,JSONObject>,seed:Long,prior:Prior?=null,fresh:Long?=null,standalone:Boolean=false):JSONObject{
+                      bound:Map<String,JSONObject>,seed:Long,prior:Prior?=null,fresh:Long?=null,standalone:Boolean=false,enrollmentSuccessor:JSONObject?=null):JSONObject{
         require(bound.keys==roles.toSet()&&namespace!=target&&p.uuid.matches(namespace)&&p.uuid.matches(target)&&p.sha.matches(revision))
         val profile=s.profile;require(profile in setOf("E01","E02"));val code=profile.lowercase(java.util.Locale.ROOT)
         val stages=if(profile=="E01")this.stages else listOf("codec","realistic-image-flow","native-conditioning","edit-localization")
@@ -273,7 +273,10 @@ internal object NexusArtworkTrainingSetup {
         val res=trust.getJSONObject("resources");val mem=res.getLong("memory_bytes");val store=trust.getLong("maximumStoreBytes")
         val sampleBytes=mem/4;require(sampleBytes>0L)
         val trainingCount=if(prior==null){require(fresh==null);count}else{
-            require(prior.namespace==namespace&&prior.revision==revision&&prior.target==target&&fresh!=null&&fresh in 1..count)
+            require(prior.namespace==namespace&&prior.target==target&&fresh!=null&&fresh in 1..count)
+            if(prior.revision!=revision){
+                require(standalone&&enrollmentSuccessor!=null&&NexusImageEnrollmentSuccessor.matches(enrollmentSuccessor,profile,namespace,prior.revision,prior.creator,revision,enrollmentSuccessor.getString("successorSha")))
+            }
             // Every changed/new original is first; bounded old-work replay
             // preserves existing abilities without a whole-library restart.
             Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
@@ -298,7 +301,12 @@ internal object NexusArtworkTrainingSetup {
         // the actual original SHA. Keep the first view stable across
         // incremental jobs for exact reuse; later corpus epochs deliberately
         // choose other views. Numerical initialization retains the job seed.
-        val visitSeed=p.digest(JSONObject().put("schema","nexus.original-study-view/1").put("profile",profile).put("sourceRevision",revision)).take(15).toLong(16)
+        val visitRevision=enrollmentSuccessor?.let{proof->
+            require(standalone&&proof.getString("successorRevision")==revision&&NexusImageEnrollmentSuccessor.matches(proof,profile,namespace,
+                proof.getString("parentRevision"),proof.getString("parentSha"),revision,proof.getString("successorSha")))
+            proof.getString("parentRevision")
+        }?:revision
+        val visitSeed=p.digest(JSONObject().put("schema","nexus.original-study-view/1").put("profile",profile).put("sourceRevision",visitRevision)).take(15).toLong(16)
         // The entire scene must teach the generative flow. The same verified
         // original's native-resolution detail teaches its codec, contours and
         // localization. Native editing also sees the full composition rather
@@ -320,7 +328,7 @@ internal object NexusArtworkTrainingSetup {
             .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip))
         val configuration=JSONObject().put("executionAuthorized",true).put("acquisitionAuthorized",true).put("constructionGrant",true)
             .put("corpora",JSONObject().put("artwork",declaration)).put("protectedGroups",JSONArray()).put("graphAcquisition",graph)
-            .put("derivatives",JSONArray().put(profile)).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(64*MIB,store))
+            .put("derivatives",JSONArray().put(profile)).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,mem/8),store))
             .put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
         val evidence=JSONArray();val initialCount=fresh?:count;val references=minOf(8L,initialCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","artwork").put("ordinal",i*(initialCount/references)+minOf(i,initialCount%references)))
@@ -376,7 +384,7 @@ internal object NexusArtworkTrainingSetup {
             .put("graphAcquisition",JSONObject().put("architectureLimits",seed.profile.getJSONObject("architectureLimits")).put("devices",JSONArray().put("native")).put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
                 .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",stages.size)
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
-            .put("derivatives",JSONArray().put("E03")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(64*MIB,store)).put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
+            .put("derivatives",JSONArray().put("E03")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
         val goals=JSONObject().put("schema","asterion.e03-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E03").put("namespace",target).put("identity","Geometry").put("mode","original")
@@ -449,7 +457,7 @@ internal object NexusArtworkTrainingSetup {
             .put("graphAcquisition",JSONObject().put("architectureLimits",seed.profile.getJSONObject("architectureLimits")).put("devices",JSONArray().put("native")).put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
                 .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",stages.size)
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
-            .put("derivatives",JSONArray().put("E04")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(64*MIB,store)).put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
+            .put("derivatives",JSONArray().put("E04")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
         val goals=JSONObject().put("schema","asterion.e04-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E04").put("namespace",target).put("identity","Animation").put("mode","original")
@@ -520,7 +528,7 @@ internal object NexusArtworkTrainingSetup {
             .put("graphAcquisition",JSONObject().put("architectureLimits",seed.profile.getJSONObject("architectureLimits")).put("devices",JSONArray().put("native")).put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
                 .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",stages.size)
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
-            .put("derivatives",JSONArray().put("E05")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(64*MIB,store)).put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
+            .put("derivatives",JSONArray().put("E05")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
         val goals=JSONObject().put("schema","asterion.e05-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E05").put("namespace",target).put("identity","Sound").put("mode","original")
@@ -557,8 +565,10 @@ internal object NexusArtworkTrainingSetup {
         if(fresh==0L)return State.NO_NEW_ORIGINALS
         // Independently signed source-only image executable. Train acquires
         // its own weights from the real Library, never invokes File Creator.
-        val seed=NexusIndependentArtworkSeed.open(c,profile,signal)
-        if(parent!=null)require(parent.namespace==seed.namespace&&parent.revision==seed.revision&&parent.creator==seed.sha){
+        val seed=NexusIndependentArtworkSeed.open(c,profile,signal,parent)
+        val bridge=seed.enrollmentSuccessor?.takeIf{parent!=null&&parent.revision!=seed.revision}
+        if(parent!=null)require(parent.namespace==seed.namespace&&(parent.revision==seed.revision&&parent.creator==seed.sha||
+            bridge!=null&&NexusImageEnrollmentSuccessor.matches(bridge,profile,seed.namespace,parent.revision,parent.creator,seed.revision,seed.sha))){
             "The previous learned edition belongs to a different signed topology. Its actual checkpoint is retained; migrate it before continuing."
         }
         val signer=seed.publicKey
@@ -572,11 +582,12 @@ internal object NexusArtworkTrainingSetup {
             .put("construction",bindings.getValue("construction")).put("development",bindings.getValue("development")).put("sealed",bindings.getValue("sealed"))
             .put("trainingSource",NexusArtworkTrainingFolder.selection(c,profile,scope.account))
         if(parent!=null)identity.put("incrementalParent",parent.proof).put("freshConstructionCount",fresh)
+        if(bridge!=null)identity.put("sourceEnrollmentSuccessor",p.copy(bridge))
         val id=p.digest(identity);val job="artwork-"+id
         val working=seed.file
         val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,working.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
-        val grant=plan(s,trust(seed.admission),seed.namespace,seed.revision,target,job,p.digest(approved),verified(approved).getLong("requestedAt"),bindings,id.take(15).toLong(16),parent,fresh,standalone=true)
+        val grant=plan(s,trust(seed.admission),seed.namespace,seed.revision,target,job,p.digest(approved),verified(approved).getLong("requestedAt"),bindings,id.take(15).toLong(16),parent,fresh,standalone=true,enrollmentSuccessor=seed.enrollmentSuccessor)
         val targetTrust=JSONObject().put("trustedKeys",JSONObject().put(target,JSONArray().put(signer)))
         val material=JSONObject().put("privateMaterializationGrant",true).put("namespace",target).put("profile",profile).put("trust",targetTrust)
             .put("maximumCandidateBytes",seed.admission.maximumStoreBytes).put("authorityEpoch",verified(approved).getLong("requestedAt"))

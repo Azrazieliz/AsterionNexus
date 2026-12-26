@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
+import kotlin.math.*
 
 class NexusAnimationRigMotionTest {
     @Test fun generatedGuidesFollowTheFullRequestedActionClock(){
@@ -104,5 +104,48 @@ class NexusAnimationRigMotionTest {
         val pure=NexusAnimationRigMotion.solveMotion(tree,rig,listOf(rule(false)),5,12,false)
         assertEquals(0.04,pure.rootScreen.last()[0],1e-8)
         assertTrue(pure.rig.keys.all{key->key.angles.all{abs(it)<1e-8}})
+    }
+    @Test fun nonPlanarBranchedActionReconcilesObservedDescendantPositionsWithoutChangingBoneLengths(){
+        val b=ByteBuffer.allocate(5*38).order(ByteOrder.LITTLE_ENDIAN)
+        val rest=listOf(doubleArrayOf(0.0,0.0,0.0),doubleArrayOf(1.0,0.0,0.5),doubleArrayOf(-1.0,0.0,0.5),
+            doubleArrayOf(2.0,0.0,1.0),doubleArrayOf(-2.0,0.0,1.0))
+        val parents=intArrayOf(-1,0,0,1,2)
+        for(i in rest.indices){val parent=parents[i];b.putShort((parent+1).toShort())
+            for(d in 0..2)b.putDouble(rest[i][d]-(if(parent<0)0.0 else rest[parent][d]))
+            for(d in 0..2)b.putFloat(-rest[i][d].toFloat())}
+        val tree=E04PivotTree.read(b.array(),5)
+        val fields=listOf(doubleArrayOf(-0.02,0.07),doubleArrayOf(0.02,-0.05),doubleArrayOf(-0.015,0.035),doubleArrayOf(0.03,0.06))
+        val rows=JSONArray()
+        repeat(3){val row=JSONArray();repeat(16){k->row.put(JSONArray(fields[k%4].toList()))};rows.put(row)}
+        val law=JSONObject().put("strength",1.0).put("model",JSONObject().put("kind","Motion").put("fps",12).put("tracks",rows))
+        val solved=NexusAnimationRigMotion.solveMotion(tree,E04Rig(5,"a".repeat(64)),listOf(law),4,12,false)
+        val target=rest.map{doubleArrayOf(0.5+it[0]/4*0.8,0.5-it[1]/4*0.8)}
+        repeat(3){for(p in target){
+            val x=(p[0]*4-0.5).coerceIn(0.0,3.0);val i=floor(x).toInt();val q=x-i
+            for(d in 0..1)p[d]+=fields[i][d]*(1-q)+fields[(i+1).coerceAtMost(3)][d]*q
+        }}
+        fun mul(a:Array<DoubleArray>,z:Array<DoubleArray>)=Array(3){i->DoubleArray(3){j->(0..2).sumOf{k->a[i][k]*z[k][j]}}}
+        fun transform(a:Array<DoubleArray>,v:DoubleArray)=DoubleArray(3){i->(0..2).sumOf{k->a[i][k]*v[k]}}
+        fun rotation(angles:List<Double>):Array<DoubleArray>{
+            val(x,y,z)=angles.map{it*PI/180}
+            return mul(mul(arrayOf(doubleArrayOf(cos(z),-sin(z),0.0),doubleArrayOf(sin(z),cos(z),0.0),doubleArrayOf(0.0,0.0,1.0)),
+                arrayOf(doubleArrayOf(cos(y),0.0,sin(y)),doubleArrayOf(0.0,1.0,0.0),doubleArrayOf(-sin(y),0.0,cos(y)))),
+                arrayOf(doubleArrayOf(1.0,0.0,0.0),doubleArrayOf(0.0,cos(x),-sin(x)),doubleArrayOf(0.0,sin(x),cos(x))))
+        }
+        val world=ArrayList<Array<DoubleArray>>();val actual=ArrayList<DoubleArray>()
+        for(i in rest.indices){val p=parents[i];val q=rotation(solved.rig.at(i,3))
+            if(p<0){world.add(q);actual.add(doubleArrayOf(0.0,0.0,0.0))}
+            else{world.add(mul(world[p],q));val d=transform(world[p],DoubleArray(3){k->rest[i][k]-rest[p][k]});actual.add(DoubleArray(3){k->actual[p][k]+d[k]})}
+        }
+        val error=actual.indices.sumOf{i->(actual[i][0]-(target[i][0]-target[0][0])*5).pow(2)+(actual[i][1]+(target[i][1]-target[0][1])*5).pow(2)}
+        // The old isolated child-ray solve on these exact data had 0.908347
+        // squared projected error. Verify actual forward poses, not proposed
+        // angle deltas or the optimizer's own reported residual.
+        assertTrue(error<0.7)
+        for(i in 1 until rest.size){
+            val parent=parents[i]
+            fun distance(a:DoubleArray,z:DoubleArray)=sqrt(a.indices.sumOf{d->(a[d]-z[d]).pow(2)})
+            assertEquals(distance(rest[i],rest[parent]),distance(actual[i],actual[parent]),1e-8)
+        }
     }
 }

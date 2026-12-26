@@ -14,6 +14,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_structure.rs"] pub(crate) mod structure;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
+#[path="owned_artwork_enrollment.rs"] pub(crate) mod enrollment;
 #[path="owned_artwork_reviewed_regions.rs"] mod reviewed_regions;
 #[path="owned_artwork_packed_migration.rs"] mod packed_migration;
 use detail::{LOCAL_DETAIL,local_detail_weights};

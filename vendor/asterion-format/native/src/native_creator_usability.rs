@@ -1,0 +1,310 @@
+//! Independent verification of E09 proposal usability before materialization:
+//! exact captured cross-K binding contracts and the actual native Theme
+//! inheritance/composition resolver. No new canonical or package authority.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::{AtomicBool,Ordering}};
+
+fn pointer(parent:&str,key:&str)->String{format!("{parent}/{}",key.replace('~',"~0").replace('/',"~1"))}
+fn claim(path:&str,subject:&str,predicate:&str,object:&str,root:Option<&str>,state:&str,association:&str,detail:Value)->Value{
+    json!({"path":path,"sourceRoot":root,"left":subject,"right":object,"predicate":predicate,"metric":Value::Null,
+        "state":state,"exactSourceContradiction":state=="contradicted",
+        "observations":[{"association":association,"actual":detail}],"canonicalTruth":false})
+}
+fn add(out:&mut Vec<Value>,row:Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let size=crate::native_program::value_bytes(&row,b.max_bytes,0)?;
+    b.reserve(size.checked_add(64).ok_or("E_LIMIT: Creator use diagnostic")?)?;
+    b.charge(size.div_ceil(16)+1,c)?;out.push(row);Ok(())
+}
+fn marker(v:&Value)->Option<(&str,&str)>{
+    let m=v.as_object().filter(|m|m.len()==1)?;
+    let(k,val)=m.iter().next()?;
+    Some((k.as_str(),val.as_str()?))
+}
+fn bindings(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let mut out=Vec::new();
+    fn visit(v:&Value,path:&str,context:&Value,out:&mut Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(path.len()as u64+1,c)?;
+        if let Some((kind,target))=marker(v){
+            // Exact markers use actual captured catalogs, not an approximate
+            // name match. Local nativeRef may be installed by later closure
+            // lowering and therefore an absent local key is not a verdict.
+            let field=match kind{"nativeFit"=>"fittedKnowledge","nativeFitResource"=>"fittedResources",
+                "nativeResource"=>"availableResources","ownedAsset"=>"availableAssets",_=>""};
+            if !field.is_empty(){
+                if let Some(catalog)=context[field].as_object(){
+                    let actual=catalog.get(target);
+                    let usable=actual.is_some_and(|entry|match kind{
+                        "nativeFit"=>entry.get("value").is_some(),
+                        "nativeFitResource"=>entry["resource"].is_object()&&entry["fit"].as_str().is_some_and(|f|context["fittedKnowledge"].get(f).is_some()),
+                        "nativeResource"=>entry["origin"]=="observed-input"&&entry["state"]=="materialized-evidence"&&
+                            entry["claimsCanonicalTruth"]==false&&entry["evidence"].as_array().is_some_and(|e|!e.is_empty())&&entry["descriptor"].is_object(),
+                        "ownedAsset"=>entry.get("descriptor").is_some(),_=>false});
+                    add(out,claim(path,path,"bind-exact-captured-resource",kind,None,if usable{"supported"}else{"contradicted"},
+                        "exact-catalog-binding",json!({"marker":kind,"requested":target,"catalogPointer":format!("/{field}"),
+                            "targetPresent":actual.is_some(),"bindingUsable":usable,"semanticTruthEstablished":false})),b,c)?;
+                    return Ok(())
+                }
+            }
+        }
+        match v{
+            Value::Object(m)=>for(key,value)in m{visit(value,&pointer(path,key),context,out,b,c)?;},
+            Value::Array(a)=>for(i,value)in a.iter().enumerate(){visit(value,&format!("{path}/{i}"),context,out,b,c)?;},
+            _=>{}
+        }Ok(())
+    }
+    visit(candidate,"",context,&mut out,b,c)?;
+    // Fitted/induced program markers have a stronger independent condition:
+    // exact receiving native kernel, contract, and actual measured catalog.
+    if let Some(mechanisms)=candidate["mechanisms"].as_array(){
+        if !mechanisms.iter().any(|row|marker(&row["program"]).is_some_and(|(kind,_)|matches!(kind,"nativeFitProgram"|"nativeInduction"))){return Ok(out)}
+        let digest=|value:&Value,b:&mut Budget|crate::operative::digest_metered("creator-compatible-program-contract/1",value,&mut|n|b.charge(n,c));
+        let mut fitted_index=BTreeMap::<String,Vec<&str>>::new();
+        if let Some(catalog)=context["fittedKnowledge"].as_object(){for(key,fit)in catalog{
+            b.charge(1,c)?;if fit["contract"].is_object()&&fit["program"].is_object(){
+                b.reserve(key.len()as u64+128)?;
+                fitted_index.entry(digest(&fit["contract"],b)?).or_default().push(key);
+            }
+        }}
+        let mut induction_index=BTreeMap::<String,BTreeSet<&str>>::new();
+        if let Some(catalog)=context["observedMechanisms"].as_array(){for observed in catalog{
+            b.charge(1,c)?;if let Some(key)=observed["mechanism"].as_str().filter(|_|observed["contract"].is_object()){
+                b.reserve(key.len()as u64+128)?;
+                induction_index.entry(digest(&observed["contract"],b)?).or_default().insert(key);
+            }
+        }}
+        for(i,row)in mechanisms.iter().enumerate(){
+            b.charge(1,c)?;
+            let Some((kind,target))=marker(&row["program"])else{continue};
+            let path=format!("/mechanisms/{i}/program");
+            let contract_digest=digest(&row["contract"],b)?;
+            let compatible=match kind{
+                "nativeFitProgram"=>{
+                    let Some(catalog)=context["fittedKnowledge"].as_object()else{continue};
+                    let requested=catalog.get(target);
+                    let correct_kernel=row["kernel"]=="native.program";
+                    let exact=requested.is_some_and(|fit|fit["contract"]==row["contract"]&&fit["program"].is_object())&&correct_kernel;
+                    let alternatives=fitted_index.get(&contract_digest).into_iter().flatten().filter(|key|
+                        correct_kernel&&catalog[**key]["contract"]==row["contract"]).copied().collect::<Vec<_>>();
+                    let requested_digest=requested.map(|r|digest(&r["contract"],b)).transpose()?;
+                    Some((exact,json!({"requested":target,"catalogPointer":"/fittedKnowledge",
+                        "expectedContractDigest":contract_digest,"actualContractDigest":requested_digest,
+                        "compatibleCapturedTargets":alternatives,"nativeKernelMatches":correct_kernel})))
+                },
+                "nativeInduction"=>{
+                    let Some(catalog)=context["observedMechanisms"].as_array()else{continue};
+                    let kernel=row["kernel"]=="native.program"&&row["contract"]["effects"]==json!([]);
+                    let exact=kernel&&catalog.iter().any(|e|e["mechanism"]==target&&e["contract"]==row["contract"]);
+                    let alternatives=induction_index.get(&contract_digest).into_iter().flatten().filter(|key|
+                        kernel&&catalog.iter().any(|e|e["mechanism"].as_str()==Some(**key)&&e["contract"]==row["contract"])).copied().collect::<Vec<_>>();
+                    Some((exact,json!({"requested":target,"catalogPointer":"/observedMechanisms",
+                        "expectedContractDigest":contract_digest,"compatibleCapturedTargets":alternatives,"nativeKernelMatches":kernel,
+                        "inducedLawEstablished":false})))
+                },
+                _=>None,
+            };
+            if let Some((valid,detail))=compatible{
+                add(&mut out,claim(&path,&path,"bind-compatible-native-program",kind,None,if valid{"supported"}else{"contradicted"},
+                    "exact-catalog-program-contract",detail),b,c)?;
+            }
+        }
+    }
+    Ok(out)
+}
+struct Frozen<'a>{plan:&'a Value,root:&'a str}
+fn frozen<'a>(context:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Frozen<'a>>>{
+    let plan=&context["task"]["objective"]["goals"]["themeCreation"];
+    if plan["schema"]!="asterion.theme-creation-draft/1"{return Ok(None)}
+    if !plan["selection"]["atoms"].is_object()||!plan["scores"].is_object(){return Ok(None)}
+    let extent=crate::native_program::value_bytes(&plan["selection"],b.max_bytes,0)?;
+    b.charge(extent.div_ceil(8)+1,c)?;
+    if plan["selectionDigest"].as_str()!=Some(crate::operative::digest("theme-atomic-selection",&plan["selection"])?.as_str()){return Ok(None)}
+    let Some(evidence)=context["task"]["evidence"].as_array()else{return Ok(None)};
+    let mut selected=None;
+    for row in evidence{
+        b.charge(1,c)?;
+        if row["native"]["themeCreation"]!=*plan{continue}
+        let Some(root)=row["root"].as_str()else{continue};
+        if row["sha256"]!=root{continue}
+        let Some(observations)=row["native"]["observations"].as_array()else{continue};
+        let Some(text)=observations.iter().find_map(|r|r["selection"]["text"].as_str())else{continue};
+        b.charge(text.len()as u64/8+1,c)?;
+        if row["bytes"]!=text.len()as u64||format!("{:x}",Sha256::digest(text.as_bytes()))!=root{continue}
+        let identical=b.with_live_scope(|b|{
+            b.reserve((text.len()as u64).checked_mul(8).ok_or("E_LIMIT: Theme selection bytes")?)?;
+            Ok(serde_json::from_str::<Value>(text).ok().as_ref()==Some(plan))
+        })?;
+        if identical{
+            if selected.is_some(){return Ok(None)}
+            selected=Some(Frozen{plan,root});
+        }
+    }Ok(selected)
+}
+fn technical(error:&str)->bool{
+    error.starts_with("E_RESOURCE")||error.starts_with("E_BUDGET")||error.starts_with("E_LIMIT")||error.starts_with("E_SCOPE_UNLOADED")
+}
+/// Reuse the actual native independent K03 verifier, with the remaining
+/// authorized memory/work, not a second hand-written acceptance rubric.
+fn verify<T>(b:&mut Budget,c:&AtomicBool,f:impl FnOnce(&mut crate::operative::Budget<'_>)->Result<T>)->Result<std::result::Result<T,String>>{
+    let available=b.max_bytes.checked_sub(b.live_bytes).ok_or("E_RESOURCE_EXHAUSTED: Creator variant memory")?;
+    let work=b.max_work.saturating_sub(b.work);
+    if available==0||work==0{return Ok(Err("E_RESOURCE_EXHAUSTED: Creator variant verification".into()))}
+    let limits=crate::operative::Limits{work,memory_bytes:available,output_bytes:available,read_bytes:0,branches:work,depth:128};
+    let mut verification=crate::operative::Budget::new(limits,c);
+    let result=f(&mut verification);
+    b.charge(verification.work,c)?;
+    if c.load(Ordering::Relaxed){return Err("E_CANCELLED".into())}
+    Ok(match result{Ok(value)=>Ok(value),Err(error)=>Err(error.to_string())})
+}
+// The exact native resolver normally receives materialized IDs. E09 is still
+// upstream of that step: project local IDs bijectively and retain owner data.
+// This diagnostic neither allocates canonical identities nor publishes them.
+fn lower_local(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;
+    if let Some(("nativeRef",name))=marker(value){return Ok(json!(name))}
+    match value{
+        Value::Array(a)=>Ok(Value::Array(a.iter().map(|v|lower_local(v,b,c)).collect::<Result<Vec<_>>>()?)),
+        Value::Object(m)=>Ok(Value::Object(m.iter().map(|(k,v)|Ok((k.clone(),lower_local(v,b,c)?))).collect::<Result<serde_json::Map<String,Value>>>()?)),
+        _=>Ok(value.clone()),
+    }
+}
+fn theme(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let mut out=Vec::new();
+    if candidate["derivative"]!="K03"{return Ok(out)}
+    let frozen=frozen(context,b,c)?;
+    let extent=crate::native_program::value_bytes(&candidate["data"]["theme"],b.max_bytes,0)?;
+    let content_extent=crate::native_program::value_bytes(&candidate["content"],b.max_bytes,0)?;
+    b.reserve(extent.checked_add(content_extent).ok_or("E_LIMIT: local Theme projection")?)?;
+    let projected=lower_local(&candidate["data"]["theme"],b,c)?;
+    let snapshot=json!({"content":lower_local(&candidate["content"],b,c)?});
+    let theme=&projected;
+    let mut versions=Vec::new();
+    if let Some(m)=theme["versions"].as_object(){versions.extend(m.iter().map(|(id,v)|(id.as_str(),v)));}
+    else if let Some(a)=theme["versions"].as_array(){for row in a{if let Some(id)=row["id"].as_str(){versions.push((id,row));}}}
+    if let Some(source)=frozen.as_ref(){
+        let usable=!versions.is_empty();
+        add(&mut out,claim("/data/theme/versions","theme","has-realization","frozen-owner-selection",Some(source.root),
+            if usable{"supported"}else{"contradicted"},"exact-frozen-theme-selection",json!({"versions":versions.len(),
+                "selectedMethodology":source.plan["selection"]["methodology"],"methodologySha256":source.plan["methodologySha256"],
+                "selectionDigest":source.plan["selectionDigest"]})),b,c)?;
+    }
+    for(id,version)in versions{
+        b.charge(1,c)?;let path=pointer("/data/theme/versions",id);
+        if let Some(source)=frozen.as_ref(){
+            let selection=&source.plan["selection"];let expected=&selection["atoms"];
+            let composition=&version["composition"];
+            let check=verify(b,c,|meter|crate::knowledge_native::theme_creation::validate_frozen(composition,selection,&source.plan["scores"],meter))?;
+            let state=match &check{Ok(())=>"supported",Err(e)if technical(e)=>"unresolved",Err(_)=>"contradicted"};
+            let expected=expected.as_object().expect("verified frozen atom map");
+            let actual=composition["atoms"].as_object();
+            let missing=expected.keys().filter(|key|actual.is_none_or(|a|!a.contains_key(*key))).collect::<Vec<_>>();
+            let changed=expected.iter().filter(|(key,value)|actual.and_then(|m|m.get(*key)).is_some_and(|v|v!=*value)).map(|(k,_)|k).collect::<Vec<_>>();
+            let foreign=actual.into_iter().flat_map(|m|m.keys()).filter(|key|!expected.contains_key(*key)).collect::<Vec<_>>();
+            add(&mut out,claim(&pointer(&path,"composition"),id,"preserves-frozen-molecular-selection","owner-K02-atom-roster",Some(source.root),
+                state,"exact-frozen-theme-selection",json!({"nativeValidatorError":check.err(),"missingAtoms":missing,
+                    "changedAtoms":changed,"foreignAtoms":foreign,"ownerScoresPreserved":composition["scores"]==source.plan["scores"],
+                    "selectionDigest":source.plan["selectionDigest"],"methodology":selection["methodology"]})),b,c)?;
+            if source.plan["interpretation"].is_object(){
+                let witness=verify(b,c,|meter|crate::knowledge_native::theme_creation::interpretation_witness(
+                    composition,&source.plan["interpretation"],meter))?;
+                let authored=source.plan["interpretation"]["state"]=="authored-relational-construction";
+                let requested_distinct=source.plan["interpretationTask"]["objective"]=="distinct-coherent-inter-atom-relationships";
+                let repeated=|v:&Value|source.plan["previousRealizedInterpretations"].as_array().into_iter().flatten().any(|earlier|{
+                    if v["authoredInterpretationPreserved"]==true&&earlier["authoredInterpretationPreserved"]==true{
+                        v["authoredRelationshipDigest"]==earlier["authoredRelationshipDigest"]
+                    }else{v["structuralDigest"]==earlier["structuralDigest"]}
+                });
+                let state=match &witness{
+                    Ok(v)if authored&&v["authoredInterpretationPreserved"]!=true=>"contradicted",
+                    Ok(v)if (authored||requested_distinct)&&v["connected"]!=true=>"contradicted",
+                    Ok(v)if requested_distinct&&(v["distinctInterAtomRelations"].as_u64().unwrap_or(0)==0||repeated(v))=>"contradicted",
+                    Ok(_)=>"supported",Err(e)if technical(e)=>"unresolved",Err(_)if authored||requested_distinct=>"contradicted",_=>"unresolved"};
+                let detail=match witness{Ok(mut v)=>{v["repeatsPriorRealization"]=json!(repeated(&v));v},Err(error)=>json!({"nativeWitnessError":error,
+                    "expectedRelationshipDigest":source.plan["interpretation"]["relationshipDigest"],"artisticQualityVerified":false})};
+                add(&mut out,claim(&pointer(&path,"composition"),id,"realizes-selected-K02-interpretation","selected-typed-role-graph",Some(source.root),
+                    state,"exact-frozen-theme-selection",detail),b,c)?;
+            }
+        }
+        // A proposal version is exercised through the real native inheritance
+        // engine. Unknown applicability is not a contradiction or an excuse
+        // to discard a local specialization; definite conflicts are measured.
+        let resolved=verify(b,c,|meter|crate::derivatives::resolve_theme_data_bounded(&snapshot,theme,id,meter))?;
+        let (state,detail)=match resolved{
+            Ok(mut view)=>{
+                let bytes=crate::native_program::value_bytes(&view,b.max_bytes,0)?;
+                b.reserve(bytes)?;
+                let conflicts=match view["conflicts"].take(){Value::Array(a)=>a,_=>vec![]};
+                let definite=conflicts.iter().filter(|r|r["code"]!="E_UNKNOWN_APPLICABILITY").count();
+                let unknown=conflicts.len()-definite;
+                let detail=json!({"actualResolutionState":view["state"],
+                    "definiteConflicts":definite,"unknownApplicability":unknown,"conflicts":conflicts,
+                    "resolvedRules":view["rules"].as_object().map_or(0,|v|v.len()),
+                    "resolvedSystems":view["systems"].as_object().map_or(0,|v|v.len()),
+                    "resolvedRelations":view["relations"].as_object().map_or(0,|v|v.len()),
+                    "artisticQualityVerified":false});
+                drop(view);b.release(bytes);
+                (if definite>0{"contradicted"}else{"supported"},detail)
+            },
+            Err(error)=>(if technical(&error){"unresolved"}else{"contradicted"},json!({"nativeResolverError":error,"artisticQualityVerified":false})),
+        };
+        add(&mut out,claim(&path,id,"no-definite-native-variant-conflict","native-Theme-resolution",
+            frozen.as_ref().map(|f|f.root),state,"native-theme-version-resolution",detail),b,c)?;
+    }
+    Ok(out)
+}
+pub(crate) fn diagnose(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let mut result=bindings(candidate,context,b,c)?;
+    result.extend(theme(candidate,context,b,c)?);
+    Ok(result)
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]
+    fn captured_program_contract_selects_compatible_cross_knowledge_binding(){
+        let contract=json!({"inputs":{"temperature":"number"},"outputs":{"value":"number"},"effects":[]});
+        let wrong=json!({"inputs":{"temperature":"text"},"outputs":{"value":"number"},"effects":[]});
+        let context=json!({"fittedKnowledge":{"K04-wrong":{"program":{},"contract":wrong},"K04-compatible":{"program":{},"contract":contract}}});
+        let mut candidate=json!({"derivative":"K03","mechanisms":[{"kernel":"native.program","program":{"nativeFitProgram":"K04-wrong"},"contract":contract}]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(32*1024*1024,10_000_000);
+        let bad=bindings(&candidate,&context,&mut b,&c).unwrap();
+        assert_eq!(bad[0]["state"],"contradicted");
+        assert_eq!(bad[0]["observations"][0]["actual"]["compatibleCapturedTargets"],json!(["K04-compatible"]));
+        candidate["mechanisms"][0]["program"]=json!({"nativeFitProgram":"K04-compatible"});
+        let good=bindings(&candidate,&context,&mut b,&c).unwrap();
+        assert_eq!(good[0]["state"],"supported");assert_eq!(good[0]["canonicalTruth"],false);
+    }
+    #[test]
+    fn independent_native_theme_inheritance_rejects_illegal_local_refinement(){
+        let mut candidate=json!({"derivative":"K03","content":{"theme.identity":[{"nativeRef":"id"}],"theme.representations":[{"nativeRef":"art"}],
+            "theme.systems":[{"nativeRef":"sys"}],"theme.relations":[],"theme.versions":[{"nativeRef":"vers"}]},
+            "data":{"theme":{"shared":{"rules":{"balance":{"obligation":"mandatory","value":2,"variation":{"mode":"range","minimum":1,"maximum":4}}}},
+            "versions":{"v":{"delta":{"refinements":{"balance":{"value":9}},"overrides":{},"additions":{}}}},"systems":{},"relations":{}}}});
+        let c=AtomicBool::new(false);let mut b=Budget::new(32*1024*1024,10_000_000);
+        let bad=theme(&candidate,&json!({}),&mut b,&c).unwrap();
+        assert_eq!(bad[0]["state"],"contradicted", "{bad:?}");
+        assert!(bad[0]["observations"][0]["actual"]["conflicts"].as_array().unwrap().iter().any(|r|r["code"]=="E_ILLEGAL_REFINEMENT"),"{bad:?}");
+        candidate["data"]["theme"]["versions"]["v"]["delta"]["refinements"]["balance"]["value"]=json!(3);
+        let good=theme(&candidate,&json!({}),&mut b,&c).unwrap();
+        assert_eq!(good[0]["state"],"supported", "{good:?}");
+        assert_eq!(good[0]["observations"][0]["actual"]["resolvedRules"],1);
+    }
+    #[test]
+    fn byte_exact_frozen_k02_atoms_and_owner_scores_are_independently_recovered(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(32*1024*1024,10_000_000);
+        let selection=json!({"methodology":"fixture-method","atoms":{"a":{"id":"a"},"b":{"id":"b"}}});
+        let plan=json!({"schema":"asterion.theme-creation-draft/1","selection":selection,"selectionDigest":crate::operative::digest("theme-atomic-selection",&selection).unwrap(),"scores":{"D":3}});
+        let source=serde_json::to_string(&plan).unwrap();let root=format!("{:x}",Sha256::digest(source.as_bytes()));
+        let context=json!({"task":{"objective":{"goals":{"themeCreation":plan}},"evidence":[{"root":root,"sha256":root,"bytes":source.len(),"native":{"themeCreation":plan,"observations":[{"selection":{"text":source}}]}}]}});
+        let mut candidate=json!({"derivative":"K03","content":{"theme.identity":["id"],"theme.representations":["art"],"theme.systems":["sys"],"theme.relations":[],"theme.versions":["vers"]},"data":{"theme":{"shared":{"rules":{}},"versions":{"v":{"delta":{"refinements":{},"overrides":{},"additions":{}},"composition":{"atoms":{"a":{"id":"a"}},"molecule":{"components":["a"]},"scores":{"D":7}}}},"systems":{},"relations":{}}}});
+        let bad=theme(&candidate,&context,&mut b,&c).unwrap();
+        assert_eq!(bad[1]["state"],"contradicted");assert_eq!(bad[1]["observations"][0]["actual"]["missingAtoms"],json!(["b"]));
+        assert_eq!(bad[1]["observations"][0]["actual"]["ownerScoresPreserved"],false);
+        let composition=&mut candidate["data"]["theme"]["versions"]["v"]["composition"];
+        composition["atoms"]=selection["atoms"].clone();composition["molecule"]["components"]=json!(["a","b"]);composition["scores"]=plan["scores"].clone();
+        let good=theme(&candidate,&context,&mut b,&c).unwrap();assert_eq!(good[1]["state"],"supported");
+        assert_eq!(good[1]["sourceRoot"],root);
+    }
+
+}

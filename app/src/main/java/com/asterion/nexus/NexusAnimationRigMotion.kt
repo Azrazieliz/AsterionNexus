@@ -118,6 +118,96 @@ internal object NexusAnimationRigMotion {
         }
     }
     private data class Ray(val rest:Vec,val observed:Vec,val weight:Double)
+    private data class Projection(val positions:List<Vec>,val world:List<Quat>)
+    private fun forward(tree:E04PivotTree,rest:List<Vec>,local:List<Quat>,check:()->Unit):Projection{
+        val positions=ArrayList<Vec>(tree.count);val world=ArrayList<Quat>(tree.count)
+        for(j in 0 until tree.count){
+            if(j%64==0)check()
+            if(j==0){positions.add(Vec(0.0,0.0,0.0));world.add(local[j])}
+            else{
+                val parent=tree.parents[j]
+                positions.add(positions[parent]+world[parent].rotate(rest[j]-rest[parent]))
+                world.add((world[parent]*local[j]).normalized())
+            }
+        }
+        return Projection(positions,world)
+    }
+
+    /** Reconcile actual projected descendant positions after the local-ray
+     * reconstruction. Local ray fits alone can accumulate an error down an
+     * articulated chain whenever one parent has contradictory/occluded rays.
+     * Each step stays on the real E03 pivot hierarchy and bone lengths.
+     * No unsupported depth coordinate is treated as observed; a weak
+     * orientation prior prevents unconstrained depth/twist from drifting. */
+    private fun refineProjected(tree:E04PivotTree,rest:List<Vec>,initial:List<Quat>,targets:List<Point?>,
+                                span:Double,check:()->Unit):List<Quat>{
+        val root=targets.firstOrNull()?:return initial
+        val desired=targets.map{p->p?.let{Vec((it.x-root.x)*span/0.8,-(it.y-root.y)*span/0.8,0.0)}}
+        if(desired.drop(1).all{it==null})return initial
+        val zero=Vec(0.0,0.0,0.0)
+        val prior=span*span*0.001
+        fun error(p:Projection):Double=desired.indices.sumOf{i->
+            val d=desired[i];val a=p.positions[i]
+            if(d==null)0.0 else (a.x-d.x)*(a.x-d.x)+(a.y-d.y)*(a.y-d.y)
+        }
+        fun objective(q:List<Quat>,p:Projection):Double=error(p)+prior*q.indices.sumOf{i->
+            val a=q[i];val z=initial[i]
+            val dot=(a.w*z.w+a.x*z.x+a.y*z.y+a.z*z.z).coerceIn(-1.0,1.0)
+            1.0-dot*dot
+        }
+        var rotations=initial;var projection=forward(tree,rest,rotations,check)
+        var observedError=error(projection);var loss=objective(rotations,projection)
+        if(observedError<=span*span*1e-14)return rotations
+        // Accumulate projected residual forces and their moments up the
+        // tree in one reverse pass. This uses all observed descendants,
+        // including across a temporarily unobserved intermediate pivot.
+        for(iteration in 0 until 16){
+            check()
+            val force=MutableList(tree.count){j->desired[j]?.let{d->
+                val p=projection.positions[j];Vec(d.x-p.x,d.y-p.y,0.0)}?:zero}
+            val torque=MutableList(tree.count){zero}
+            val mass=DoubleArray(tree.count){if(desired[it]==null)0.0 else 1.0}
+            val sum=MutableList(tree.count){j->projection.positions[j]*mass[j]}
+            val squared=DoubleArray(tree.count){j->projection.positions[j].dot(projection.positions[j])*mass[j]}
+            for(j in tree.count-1 downTo 1){
+                if(j%64==0)check()
+                val parent=tree.parents[j]
+                torque[parent]+=torque[j]+(projection.positions[j]-projection.positions[parent]).cross(force[j])
+                force[parent]+=force[j];mass[parent]+=mass[j];sum[parent]+=sum[j];squared[parent]+=squared[j]
+            }
+            val localSteps=List(tree.count){j->
+                if(j%64==0)check()
+                val p=projection.positions[j]
+                val moment=(squared[j]-2*p.dot(sum[j])+mass[j]*p.dot(p)).coerceAtLeast(0.0)
+                val n=torque[j].norm()
+                if(n<=span*span*1e-12||moment<=span*span*1e-12)zero else{
+                    val parent=if(j==0)Quat.identity else projection.world[tree.parents[j]]
+                    // Local perturbation around the actual parent basis;
+                    // retain the initial estimate if a full-chain trial
+                    // fails to improve independent screen-space evidence.
+                    parent.inverse().rotate(torque[j])*(minOf(PI/8,n/moment)/n)
+                }
+            }
+            if(localSteps.all{it.norm()<=1e-10})break
+            var accepted=false;var line=1.0
+            for(trial in 0 until 10){
+                check()
+                val candidate=rotations.indices.map{j->if(j%64==0)check();val step=localSteps[j];val angle=step.norm()*line
+                    if(angle>1e-10)(Quat.axis(step,angle)*rotations[j]).normalized()else rotations[j]}
+                val projected=forward(tree,rest,candidate,check)
+                val actual=error(projected);val cost=objective(candidate,projected)
+                if(actual<observedError-span*span*1e-14&&cost<loss-span*span*1e-14){
+                    rotations=candidate;projection=projected;loss=cost
+                    val delta=observedError-actual;observedError=actual;accepted=true
+                    if(delta<=span*span*1e-10)return rotations
+                    break
+                }
+                line*=0.5
+            }
+            if(!accepted)break
+        }
+        return rotations
+    }
     /** Fit the supported child rays in metric rig coordinates. Known bone
      * lengths and prior depth choose a continuous foreshortening solution;
      * an unobserved out-of-plane branch is never invented for a flat rig. */
@@ -153,12 +243,20 @@ internal object NexusAnimationRigMotion {
                     }
                 }
                 if(frame==0||loop&&frame==frames-1)fit=parent
-                val chosen=(parent.inverse()*fit).normalized();val next=chosen.euler(angles[j]).map{if(abs(it)<1e-8)0.0 else it}
+                val chosen=(parent.inverse()*fit).normalized()
+                if(rays.isNotEmpty()&&frame>0)observed++
+                local[j]=chosen;world[j]=fit
+            }
+            val corrected=if(frame>0&&!(loop&&frame==frames-1))refineProjected(tree,rest,local.toList(),points,span,check)else local
+            if(corrected.indices.any{corrected[it]!=local[it]})observed++
+            val hierarchy=forward(tree,rest,corrected,check)
+            for(j in 0 until tree.count){
+                if(j%64==0)check()
+                val chosen=corrected[j];val next=chosen.euler(angles[j]).map{if(abs(it)<1e-8)0.0 else it}
                 val changed=next.zip(angles[j]).any{abs(it.first-it.second)>1e-8}
                 if(changed&&frame>0&&lastKey[j]<frame-1)keys.add(E04PivotKey(j,frame-1,angles[j]))
                 if(frame==0||frame==frames-1||changed){keys.add(E04PivotKey(j,frame,next));lastKey[j]=frame}
-                if(rays.isNotEmpty()&&frame>0)observed++
-                angles[j]=next;local[j]=chosen;world[j]=fit
+                angles[j]=next;local[j]=chosen;world[j]=hierarchy.world[j]
             }
         }
         require(travel||observed>0&&keys.any{it.angles.any{a->abs(a)>1e-6}}){"The actual motion did not establish changing spatial rig poses"}

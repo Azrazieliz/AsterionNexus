@@ -15,6 +15,7 @@ pub(super) use nexus_history::{Roster as NexusIndexRoster,Traversal as NexusInde
 #[path="native_learning_governance.rs"]mod governance;
 #[path="native_learning_observation.rs"]mod observation;
 #[path="native_learning_candidate.rs"]mod candidate;
+#[path="native_acquisition_history_cache.rs"]mod history_cache;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn proof(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<(Value,u64)>{
@@ -63,6 +64,13 @@ fn finite(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_
 // against the same immutable name compares exact bytes in bounded blocks,
 // without loading either file into a second owned buffer.
 pub(super) fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Path,bytes:u64,b:&mut Budget<'_>)->Result<bool>{
+    // Canonically addressed state envelopes are immutable, unlike CURRENT.
+    // Read-only private inode protection enables exact stat-bound summaries.
+    #[cfg(unix)]{
+        use std::os::unix::fs::PermissionsExt;
+        let mode=pending.as_file().metadata()?.permissions().mode();
+        pending.as_file().set_permissions(std::fs::Permissions::from_mode(mode&!0o222))?;
+    }
     pending.as_file_mut().sync_all()?;
     b.check()?;
     let parent=path.parent().ok_or("E_INVARIANT: learning journal parent")?;
@@ -161,7 +169,7 @@ impl Work{
         if write{std::fs::create_dir_all(&root)?;}
         let lock=OpenOptions::new().read(true).write(write).create(write).truncate(false).open(root.join("LOCK"))?;
         if write{FileExt::try_lock_exclusive(&lock)?;}else{FileExt::try_lock_shared(&lock)?;}
-        let maximum=configuration["maximumStateBytes"].as_u64().filter(|v|*v>0&&*v<=64<<20).ok_or("E_RESOURCE: actual learning checkpoint extent")?;
+        let maximum=configuration["maximumStateBytes"].as_u64().filter(|v|*v>0&&usize::try_from(*v).is_ok()).ok_or("E_RESOURCE: actual learning checkpoint extent")?;
         let storage=configuration["maximumJournalBytes"].as_u64().filter(|n|*n>=maximum).ok_or("E_RESOURCE: complete learning journal storage grant")?;
         Ok(Self{root,_lock:lock,maximum,storage,exclusive:write})
     }
@@ -312,10 +320,10 @@ impl Work{
         let owner=operative::field(current,"owner")?;let sequence=current["sequence"].as_u64().ok_or("E_INTEGRITY: signed learning sequence")?;
         let mut protected=BTreeSet::<String>::new();
         let wanted=acquisition_state_pins(&current["acquisitionProtectedStates"],b)?;let mut found=BTreeSet::new();
-        let mut history=BTreeMap::<String,(u64,BTreeSet<String>)>::new();let mut scanned=0u64;let mut index_bytes=0u64;
-        let index_limit=b.limits.memory_bytes/8;
+        let mut history=BTreeMap::<String,(u64,String)>::new();let mut required_checkpoints=BTreeSet::<String>::new();let mut scanned=0u64;let mut index_bytes=0u64;let mut selection_bytes=0u64;
+        let index_limit=b.limits.memory_bytes/8;let selection_limit=b.limits.memory_bytes/32;let memo_limit=b.limits.memory_bytes/16;
         let current_extent=crate::native_program::value_bytes(current,b.limits.memory_bytes,0)?;
-        let resident=current_extent.checked_add(index_limit).ok_or("E_LIMIT: historical state and reference index")?;
+        let resident=current_extent.checked_add(index_limit).and_then(|n|n.checked_add(selection_limit)).and_then(|n|n.checked_add(memo_limit)).ok_or("E_LIMIT: historical state and reference index")?;
         let historical_workspace=b.limits.memory_bytes.checked_sub(resident)
             .ok_or("E_RESOURCE_EXHAUSTED: CURRENT and protected history index leave no verification workspace")?;
         fn collect(root:&Path,value:&Value,out:&mut BTreeSet<String>,index:&mut u64,limit:u64,b:&mut Budget<'_>,depth:usize)->Result<()>{
@@ -334,6 +342,10 @@ impl Work{
             }else if let Some(rows)=value.as_array(){for v in rows{collect(root,v,out,index,limit,b,depth+1)?;}}
             Ok(())
         }
+        let cohort=|state:&Value|json!({"owner":state["owner"],"id":state["id"],"schema":state["schema"],
+            "baseline":state["baseline"],"scope":state["scope"],"requestDigest":state["requestDigest"],
+            "planDigest":state["planDigest"],"acquisitionRollbackGenerations":state["acquisitionRollbackGenerations"]});
+        let exact_cohort=cohort(current);
         // Keep CURRENT regardless of any duplicate or interrupted publication.
         collect(&self.root,current,&mut protected,&mut index_bytes,index_limit,b,0)?;
         for entry in std::fs::read_dir(&self.root)?{
@@ -342,54 +354,70 @@ impl Work{
             let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning history file name")?;
             let Some(pin)=name.strip_prefix("state-").and_then(|n|n.strip_suffix(".json"))else{continue};
             Digest::from_str(pin)?;
-            let envelope=b.with_memory_cap(historical_workspace,|b|
-                operative::transactions::read_pinned_json_bounded(&entry.path(),self.maximum,"learning-cycle-envelope",pin,b))?;
-            let body=&envelope["body"];
-            if body["owner"]!=owner||body["id"]!=current["id"]||
-                ["schema","baseline","scope","requestDigest","planDigest","acquisitionRollbackGenerations"].into_iter().any(|key|body[key]!=current[key]){
-                return Err("E_INTEGRITY: history changed; no numerical spans may be retired".into());
-            }
-            verify_work_body(trust,owner,&envelope,resident,b)?;
-            let old_sequence=body["sequence"].as_u64().ok_or("E_INTEGRITY: historical sequence")?;
+            let path=entry.path();let stamp=history_cache::stamp(&path)?;
+            let meta=if let Some(meta)=history_cache::get(&path,stamp,&exact_cohort,owner,trust,memo_limit)?{
+                meta
+            }else{
+                let envelope=b.with_memory_cap(historical_workspace,|b|
+                    operative::transactions::read_pinned_json_bounded(&path,self.maximum,"learning-cycle-envelope",pin,b))?;
+                let body=&envelope["body"];
+                if cohort(body)!=exact_cohort{return Err("E_INTEGRITY: history changed; no numerical spans may be retired".into());}
+                verify_work_body(trust,owner,&envelope,resident,b)?;
+                let signer=decode_hex::<32>(operative::field(&envelope["proof"],"publicKey")?)?;
+                let old_sequence=body["sequence"].as_u64().ok_or("E_INTEGRITY: historical sequence")?;
+                let mut general=BTreeSet::new();let mut temporary=0u64;
+                // Any independent candidate, materialization, source or
+                // authority reference remains protected across all generations.
+                for (field,v) in body.as_object().ok_or("E_INTEGRITY: historical body")?{
+                    if field!="acquisitionCheckpoint"{collect(&self.root,v,&mut general,&mut temporary,index_limit,b,0)?;}
+                }
+                let cp=&body["acquisitionCheckpoint"];
+                let generation=if cp.is_object(){Some(operative::digest_metered("native-acquisition-retention-generation",cp,&mut |work|b.charge(work,0))?)}else{None};
+                let meta=history_cache::Summary{cohort:exact_cohort.clone(),signer,sequence:old_sequence,generation,general:Arc::new(general)};
+                history_cache::put(&path,stamp,meta.clone(),memo_limit,b)?;meta
+            };
+            for sha in meta.general.iter(){b.branch()?;if !protected.contains(sha){
+                index_bytes=index_bytes.checked_add(256).filter(|n|*n<=index_limit).ok_or("E_RESOURCE_EXHAUSTED: merged historical evidence index")?;
+                protected.insert(sha.clone());
+            }}
             if wanted.contains(pin){
-                collect(&self.root,body,&mut protected,&mut index_bytes,index_limit,b,0)?;
                 found.insert(pin.to_owned());
+                if required_checkpoints.insert(pin.to_owned()){
+                    selection_bytes=selection_bytes.checked_add(256).filter(|n|*n<=selection_limit).ok_or("E_RESOURCE_EXHAUSTED: protected history pin index")?;
+                }
             }
-            // Any other candidate, materialization, evidence or authority
-            // reference is preserved even in an older signed envelope.
-            for (field,v) in body.as_object().ok_or("E_INTEGRITY: historical body")?{
-                if field!="acquisitionCheckpoint"{collect(&self.root,v,&mut protected,&mut index_bytes,index_limit,b,0)?;}
+            let Some(generation)=meta.generation else{continue};
+            if meta.sequence>sequence{
+                if required_checkpoints.insert(pin.to_owned()){
+                    selection_bytes=selection_bytes.checked_add(256).filter(|n|*n<=selection_limit).ok_or("E_RESOURCE_EXHAUSTED: interrupted history pin index")?;
+                }
+                continue;
             }
-            let cp=&body["acquisitionCheckpoint"];
-            if !cp.is_object(){continue;}
-            if old_sequence>sequence{
-                // A signed envelope may have survived an interrupted CURRENT
-                // update. Preserve it; it cannot replace a committed generation.
-                collect(&self.root,cp,&mut protected,&mut index_bytes,index_limit,b,0)?;continue;
+            if let Some((latest,selected))=history.get_mut(&generation){
+                if meta.sequence>*latest{*latest=meta.sequence;*selected=pin.to_owned();}
+                continue;
             }
-            // Pause, capture and requirements envelopes can all name the
-            // same optimizer generation. Count distinct complete checkpoint
-            // content, not envelope sequences, to preserve a real rollback.
-            let generation=operative::digest_metered("native-acquisition-retention-generation",cp,&mut |work|b.charge(work,0))?;
-            if let Some((latest,_))=history.get_mut(&generation){*latest=(*latest).max(old_sequence);continue;}
             let oldest=history.values().map(|(sequence,_)|*sequence).min();
-            if history.len()>=generations&&oldest.is_some_and(|n|old_sequence<n){continue;}
-            index_bytes=index_bytes.checked_add(512).filter(|n|*n<=index_limit).ok_or("E_RESOURCE_EXHAUSTED: retained numerical generation index")?;
-            let mut references=BTreeSet::new();
-            collect(&self.root,cp,&mut references,&mut index_bytes,index_limit,b,0)?;
-            history.insert(generation,(old_sequence,references));
+            if history.len()>=generations&&oldest.is_some_and(|n|meta.sequence<n){continue;}
+            selection_bytes=selection_bytes.checked_add(512).filter(|n|*n<=selection_limit).ok_or("E_RESOURCE_EXHAUSTED: numerical generation selection index")?;
+            history.insert(generation,(meta.sequence,pin.to_owned()));
             if history.len()>generations{
                 let key=history.iter().min_by_key(|(_,entry)|entry.0).map(|(key,_)|key.clone()).ok_or("E_INVARIANT: rollback generation index")?;
-                let (_,retired)=history.remove(&key).ok_or("E_INVARIANT: rollback generation")?;
-                index_bytes=index_bytes.checked_sub((retired.len()as u64)*256+512).ok_or("E_INVARIANT: rollback reference accounting")?;
+                history.remove(&key);selection_bytes=selection_bytes.checked_sub(512).ok_or("E_INVARIANT: rollback generation selection accounting")?;
             }
         }
         if found!=wanted{return Err("E_UNAVAILABLE: a protected qualification or regression checkpoint envelope is missing".into());}
-        for (_,references) in history.values(){
-            for sha in references{b.branch()?;if !protected.contains(sha){
-                index_bytes=index_bytes.checked_add(256).filter(|n|*n<=index_limit).ok_or("E_RESOURCE_EXHAUSTED: merged rollback index")?;
-                protected.insert(sha.clone());
-            }}
+        // Select distinct numerical generations BEFORE loading any large
+        // parameter-roster. Directory iteration order cannot trigger an
+        // exhaustive second pass through older discarded checkpoints.
+        for (_,pin) in history.values(){if required_checkpoints.insert(pin.clone()){
+            selection_bytes=selection_bytes.checked_add(256).filter(|n|*n<=selection_limit).ok_or("E_RESOURCE_EXHAUSTED: selected numerical history pins")?;
+        }}
+        drop(history);
+        for pin in required_checkpoints{
+            let historical=b.with_memory_cap(historical_workspace,|b|self.load_pin(&pin,owner,trust,b))?;
+            if cohort(&historical)!=exact_cohort{return Err("E_INTEGRITY: selected rollback history changed".into());}
+            collect(&self.root,&historical["acquisitionCheckpoint"],&mut protected,&mut index_bytes,index_limit,b,0)?;
         }
         // Keep this authority tied to this lock. The storage opening pass
         // already inventories every regular entry, cleans scratch and
@@ -1421,8 +1449,16 @@ mod numerical_rollback_fixture{
         // the prior complete generation after an interrupted pointer update.
         std::fs::write(work.root.join("CURRENT"),operative::canonical(&json!({"state":pins[2]}))?)?;
         let current=work.load(&owner,&trust,&mut b)?.ok_or("fixture current root")?;
+        let before=b.read_bytes;
         let authority=work.verify_acquisition_history(&current,&cfg,&trust,&mut b)?;
+        let first_read=b.read_bytes-before;
         assert!(authority.is_some());assert!(path(1)?.exists());
+        #[cfg(unix)]{
+            let before=b.read_bytes;
+            let repeated=work.verify_acquisition_history(&current,&cfg,&trust,&mut b)?.unwrap();
+            assert!(b.read_bytes-before<first_read,"unchanged signed history metadata must not be reread");
+            assert!(repeated.protects(&format!("{:064x}",5)));
+        }
         let inventory=std::fs::read_dir(&work.root)?.try_fold(0u64,|sum,entry|->Result<u64>{Ok(sum+entry?.metadata()?.len())})?;
         let exact_retained_limit=inventory-std::fs::metadata(path(1)?)?.len()-std::fs::metadata(&scratch)?.len();
         let _storage=acquisition_storage::Storage::open_with_retention(

@@ -33,6 +33,7 @@ use sha2::{Digest,Sha256};
 #[path="native_creator_composition.rs"]mod creator_composition;
 #[path="native_creator_grounding.rs"]mod creator_grounding;
 #[path="native_creator_semantics.rs"]pub(crate) mod creator_semantics;
+#[path="native_creator_usability.rs"]pub(crate) mod creator_usability;
 #[path="native_row_correlation.rs"]mod row_correlation;
 #[path="native_row_path.rs"]mod row_path;
 #[path="native_mechanism_induction.rs"]pub(crate) mod mechanism_induction;

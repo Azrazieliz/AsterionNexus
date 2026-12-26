@@ -242,6 +242,9 @@ pub(crate) fn construct_owned_metered(q:&Value,cancel:&AtomicBool,key:&SigningKe
 }
 fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
+    if q.get("standaloneImageEnrollmentSuccessor").is_some()||q.get("imageEnrollmentCandidate").is_some(){
+        return Err("E_PERMISSION: image source enrollment succession is a private staged candidate only".into());
+    }
     construct_variant(q,Path::new(operative::field(q,"path")?),cancel,key,budget,None)
 }
 fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>,
@@ -856,6 +859,10 @@ fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut
         let prepared=crate::native_session::standalone_geometry_seed_plan(q,budget).map_err(|e|format!("E03 signed source planning: {e}"))?;
         return stage_variant(&prepared,cancel,key,budget,None).map_err(|e|format!("E03 signed source materialization: {e}").into());
     }
+    if q["standaloneImageEnrollmentSuccessor"]==true{
+        let prepared=crate::owned_artwork_corpus::enrollment::stage_plan(q,budget)?;
+        return stage_variant(&prepared,cancel,key,budget,None);
+    }
     if q["standaloneImageTrainingSeed"]==true{
         let prepared=crate::native_session::standalone_image_seed_plan(q,budget).map_err(|e|format!("Image signed source planning: {e}"))?;
         return stage_variant(&prepared,cancel,key,budget,None).map_err(|e|format!("Image signed source materialization: {e}").into());
@@ -881,7 +888,18 @@ fn stage_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operati
             if reader.manifest().manifest.namespace.to_string()!=operative::field(q,"namespace")?{return Err("E_AUTHORITY: candidate baseline namespace".into());}
             crate::native_storage::materialize(&reader,scratch,&trust,budget,maximum)?;
         }
-        let result=construct_variant(q,scratch,cancel,key,budget,clinical)?;
+        let mut result=construct_variant(q,scratch,cancel,key,budget,clinical)?;
+        if q["imageEnrollmentCandidate"]==true{
+            // The staged container itself must retain the exact trusted old
+            // revision. Validate both actual signed snapshots before its
+            // filename can become visible; the user's old source is untouched.
+            let previous:Digest=operative::field(q,"expectedRevision")?.parse()?;
+            let next:Digest=operative::field(&result,"revision")?.parse()?;
+            let limits=crate::native_storage::limits(budget.limits.memory_bytes)?;
+            let old=crate::native_open::reader(scratch,limits,Some(previous),Some(&trust),budget)?;
+            let new=crate::native_open::reader(scratch,limits,Some(next),Some(&trust),budget)?;
+            result["imageEnrollmentSuccessor"]=crate::owned_artwork_corpus::enrollment::validate(&old,&new,budget)?;
+        }
         let (hash,bytes)=file_hash(scratch,maximum,budget)?;
         Ok((result,hash,bytes))
     });
@@ -945,6 +963,44 @@ mod stage_visibility_tests{
         Ok(())
     }
 
+    #[test]
+    fn private_image_enrollment_successor_retains_exact_previous_signed_source()->Result<()>{
+        let cancel=AtomicBool::new(false);let directory=tempfile::tempdir()?;
+        let namespace="12345678-1234-4234-8234-123456789abc";
+        let key=SigningKey::from_bytes(&[17u8;32]);
+        let public=key.verifying_key().to_bytes().iter().map(|n|format!("{n:02x}")).collect::<String>();
+        let old_path=directory.path().join("old-source.asterion");
+        let q=json!({"construct":true,"edit":true,"namespace":namespace,"profile":"E01",
+            "standaloneImageTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,"budget":source_seed_limits(),
+            "trustedKeys":{(namespace):[public]},"path":directory.path().join("unused.asterion"),"stagingPath":old_path});
+        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        // Produce the actual historical signed enrollment envelope from the
+        // unchanged source-only topology. No learned bank or fixture pixels.
+        let mut prepared=crate::native_session::standalone_image_seed_plan(&q,&mut budget)?;
+        let mechanism=prepared["exports"]["asterion.acquire.architecture"]["object"].as_str().unwrap().to_owned();
+        let program=prepared["records"]["mechanisms"][&mechanism]["payload"]["program"].as_str().unwrap().to_owned();
+        prepared["records"]["objects"][program]["payload"]["architectureLimits"]=json!({"maximum_nodes":15000,"maximum_parameters":12000,
+            "maximum_tensor_elements":64u64<<20,"maximum_total_elements":512u64<<20});
+        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let old=stage_candidate_owned_metered(&prepared,&cancel,&key,&mut budget)?;
+        let previous_bytes=std::fs::read(&old_path)?;
+        let next_path=directory.path().join("successor-source.asterion");
+        let successor=json!({"construct":true,"edit":true,"namespace":namespace,"profile":"E01","standaloneImageEnrollmentSuccessor":true,
+            "baseFile":old_path,"expectedRevision":old["revision"],"maximumCandidateBytes":64u64<<20,"budget":source_seed_limits(),
+            "trustedKeys":q["trustedKeys"],"path":directory.path().join("unused-successor.asterion"),"stagingPath":next_path});
+        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let next=stage_candidate_owned_metered(&successor,&cancel,&key,&mut budget)?;
+        assert_eq!(next["published"],false);
+        assert_eq!(next["imageEnrollmentSuccessor"]["parentRevision"],old["revision"]);
+        assert_eq!(next["imageEnrollmentSuccessor"]["checkpointTransferred"],false);
+        assert_eq!(std::fs::read(&old_path)?,previous_bytes);
+        let trust=trust(&successor)?;
+        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let old_reader=crate::native_open::reader(&next_path,ReadLimits::default(),Some(old["revision"].as_str().unwrap().parse()?),Some(&trust),&mut budget)?;
+        let new_reader=crate::native_open::reader(&next_path,ReadLimits::default(),Some(next["revision"].as_str().unwrap().parse()?),Some(&trust),&mut budget)?;
+        assert_eq!(crate::owned_artwork_corpus::enrollment::validate(&old_reader,&new_reader,&mut budget)?,next["imageEnrollmentSuccessor"]);
+        Ok(())
+    }
     #[test]
     fn standalone_geometry_seed_signs_actual_eight_role_source_without_publishing_a_model()->Result<()>{
         let cancel=AtomicBool::new(false);let directory=tempfile::tempdir()?;

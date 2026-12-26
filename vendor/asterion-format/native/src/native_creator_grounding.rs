@@ -135,7 +135,7 @@ fn compare_acoustic(claim:&Claim,source:&str,rows:&Value)->Option<Value>{
         "leftValue":av,"rightValue":zv,"leftEvidencePointer":a["evidencePointer"],
         "rightEvidencePointer":z["evidencePointer"],"relationMatches":matched,"association":"exact-acoustic-interval-reference"}))
 }
-fn assess(candidate:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
     scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
     let sources:BTreeSet<_>=regions.iter().map(|r|r.source.as_str()).collect();
@@ -171,6 +171,7 @@ fn assess(candidate:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,b:
         rows.push(json!({"path":claim.path,"sourceRoot":claim.source,"left":claim.left,"predicate":claim.predicate,"right":claim.right,"metric":claim.metric,"state":state,
             "exactSourceContradiction":recoverable,"observations":observed,"canonicalTruth":false}));
     }
+    rows.extend(crate::native_program::creator_usability::diagnose(candidate,context,b,c)?);
     Ok(json!({"claims":rows,"supported":rows.iter().filter(|r|r["state"]=="supported").count(),
         "contradicted":rows.iter().filter(|r|r["state"]=="contradicted").count(),
         "recoverableContradicted":rows.iter().filter(|r|r["exactSourceContradiction"]==true).count(),
@@ -183,7 +184,8 @@ pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)-
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
     // No original-region observations: keep legacy/ordinary unrelated
     // routes and avoid materializing a decoded Knowledge tree unnecessarily.
-    if (locations.is_empty()&&audio.is_empty())||decoded["values"].as_array().is_none(){
+    let captured=context["semanticReferences"].is_object()||context["task"]["objective"].is_object();
+    if (locations.is_empty()&&audio.is_empty()&&!captured)||decoded["values"].as_array().is_none(){
         b.reserve(extent.checked_add(1024).ok_or("E_LIMIT: Creator grounding receipt")?)?;
         let mut out=decoded.clone();out["bounded_search"]["sourceGrounding"]=json!({"claims":[],"supported":0,"contradicted":0,"recoverableContradicted":0,"conflicting":0,"unresolved":0,"applicable":false});return Ok(out)
     }
@@ -193,7 +195,7 @@ pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)-
     let mut diagnoses=Vec::new();
     for(i,row)in values.iter().enumerate(){
         let Ok(candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
-        let report=assess(&candidate,&locations,&audio,b,c)?;
+        let report=assess(&candidate,context,&locations,&audio,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);
     }
@@ -231,8 +233,15 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         let key=(prior["path"].as_str(),prior["sourceRoot"].as_str(),prior["left"].as_str(),prior["right"].as_str(),prior["metric"].as_str());
         let Some(next)=index.get(&key)else{return Ok(original.clone())};
         if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
+        if prior["state"]=="supported"&&matches!(prior["observations"][0]["association"].as_str(),Some("exact-catalog-binding"|"exact-catalog-program-contract"))&&
+            (prior["observations"][0]["actual"]["requested"]!=next["observations"][0]["actual"]["requested"]||
+                prior["observations"][0]["actual"]["expectedContractDigest"]!=next["observations"][0]["actual"]["expectedContractDigest"]){
+            return Ok(original.clone())
+        }
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
-            next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),Some("exact-region-reference"|"exact-acoustic-interval-reference")))){repaired+=1}
+            next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),
+                Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
+                    "exact-frozen-theme-selection"|"native-theme-version-resolution")))){repaired+=1}
         if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);

@@ -61,6 +61,12 @@ pub(crate) fn choose(rows:&[(char,f64)])->Result<(char,f64)>{
     let denom=rows.iter().map(|(_,s)|libm::exp(s-best.1)).sum::<f64>();
     Ok((best.0,1./denom))
 }
+/// Ordered error in the two independently measured transition axes.
+pub(crate) fn distance(predicted:char,observed:char)->Result<u8>{
+    let index=|c:char|LABELS.iter().position(|v|*v as char==c).ok_or("E_EVIDENCE: forecast category");
+    let a=index(predicted)?;let z=index(observed)?;
+    Ok((a.div_euclid(3).abs_diff(z.div_euclid(3))+a.rem_euclid(3).abs_diff(z.rem_euclid(3))) as u8)
+}
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn observed_future_target_differs_without_changing_causal_prefix()->Result<()>{
@@ -77,6 +83,6 @@ pub(crate) fn choose(rows:&[(char,f64)])->Result<(char,f64)>{
         let mut missed=valid;missed[23]=0.;
         assert!(observed(&a,&missed,1,24,12,12,&|_|Ok(()))?.is_none());
         let logits=LABELS.iter().map(|c|(*c as char,if *c==b'h'{3.}else{0.})).collect::<Vec<_>>();
-        assert_eq!(choose(&logits)?.0,'h');Ok(())
+        assert_eq!(choose(&logits)?.0,'h');assert_eq!(distance('h','h')?,0);assert_eq!(distance('a','i')?,4);Ok(())
     }
 }
