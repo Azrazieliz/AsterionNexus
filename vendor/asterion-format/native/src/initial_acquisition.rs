@@ -42,7 +42,7 @@ mod visual_pretraining;
 mod paired_visual_growth;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
-pub(crate) use storage::{visual_fields,visual_field_pages,typed_geometry};
+pub(crate) use storage::{visual_fields,visual_field_pages,visual_selected_page,typed_geometry};
 #[path = "initial_refinement.rs"]
 mod refinement;
 #[path = "initial_architecture_growth.rs"]

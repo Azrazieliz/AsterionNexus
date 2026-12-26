@@ -420,7 +420,7 @@ internal object NexusAnimationSequence {
                         report(if(openingOnly)"Establishing the opening appearance" else "Shot ${i+1} of ${take.shots.size}  ·  $done of $pictureCount frames")
                         val shotAddress=if(route==null)shot.id else NexusAnimationReview.identifier(i)
                         val seed=p.digest("${take.seed}/$shotAddress/$offset")
-                        val source=JSONObject().put("schema","nexus.e04-plate/2").put("producer",pin.sha)
+                        val source=JSONObject().put("schema","nexus.e04-plate/3").put("producer",pin.sha)
                             .put("layout",layout).put("mode","generate").put("instruction",direction.text)
                             .put("seed",seed).put("knowledge",knowledge)
                         take.studioSteps?.let{source.put("steps",it)}

@@ -14,6 +14,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_structure.rs"] pub(crate) mod structure;
 #[path="owned_artwork_interior.rs"] pub(crate) mod interior;
 #[path="owned_artwork_refinement.rs"] pub(crate) mod refinement;
+#[path="owned_artwork_typed_observation.rs"] pub(crate) mod typed_observation;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
 #[path="owned_artwork_enrollment.rs"] pub(crate) mod enrollment;
@@ -44,12 +45,13 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=7).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource")))||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=8).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields")))||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("orientedDetail").is_some_and(|v|v!=orientation::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
-            policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true){
+            policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true)||
+            policy.get("typedObservedFields").is_some_and(|v|v!=typed_observation::POLICY||policy["regions"]!=true){
             return Err("E_MODEL: explicit same-original Artwork intervention policy".into());
         }
         if policy["contours"]==true&&(architecture["profile"]=="E02"||architecture["source"]["imageProfile"].get("drawingFrame").is_some()){
@@ -601,7 +603,16 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                 };
                 let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
                 let mut typed=json!({});
-                crate::native_session::visual_fields(&construction,&architecture["source"]["imageProfile"],&tokenizer["merges"],&mut typed,b)?;
+                if config["selfSupervision"]["typedObservedFields"]==typed_observation::POLICY{
+                    let native=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
+                        .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: exact typed Artwork original receipt")?;
+                    let mut proof=json!({"schema":"asterion.artwork-observed-production-typed-fields/1","originalSha256":hash,"claimsCanonicalTruth":false,"state":"intervention-only"});
+                    let construction=if let Some(source)=source_metadata(row,&hash)?{
+                        let (observed,receipt)=typed_observation::construction(construction,source,&hash,native,&media.shape,&mask,b)?;proof=receipt;observed
+                    }else{construction};
+                    let(page,index,count)=crate::native_session::visual_selected_page(&construction,&architecture["source"]["imageProfile"],&tokenizer["merges"],typed_observation::ordinal(&seed)?,b)?;
+                    typed=page;proof["selectedProductionPage"]=json!(index);proof["productionPages"]=json!(count);row["artworkTypedObservation"]=proof;
+                }else{crate::native_session::visual_fields(&construction,&architecture["source"]["imageProfile"],&tokenizer["merges"],&mut typed,b)?;}
                 for (key,value) in typed.as_object_mut().ok_or("E_INVARIANT: actual typed Artwork intervention")?.iter_mut(){
                     let key=match key.as_str(){"labels"=>"labels","fields"=>"fields","adjacency"=>"adjacency","valid"=>"valid",_=>return Err("E_INVARIANT: actual Artwork typed field".into())};
                     additions.insert(key,value.take());

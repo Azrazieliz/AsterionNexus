@@ -227,7 +227,20 @@ pub(crate) fn typed_geometry(construction:&Value,profile:&Value,merges:&Value,b:
 /// learned context. Keep absolute field paths and identities across pages;
 /// the flow integrates the separate contexts at the same latent/time, not
 /// by concatenating beyond its signed tensor capacity or dropping fields.
-pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
+pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
+    typed_pages_internal(construction,profile,merges,b,None,use_page)
+}
+/// A curriculum visit teaches one actual production page, without building
+/// every page's numerical adjacency and padding or allocating all pages.
+/// The visited page is selected from the complete literal segmentation by
+/// an occurrence-specific ordinal; production still traverses every page.
+pub(crate) fn typed_selected_page(construction:&Value,profile:&Value,merges:&Value,ordinal:u64,b:&mut Budget<'_>)->Result<(Value,usize,usize)>{
+    let mut selected=None;
+    let count=typed_pages_internal(construction,profile,merges,b,Some(ordinal),|page,_|{selected=Some(page);Ok(())})?;
+    if count==0{return Err("E_INVARIANT: actual typed Artwork page count".into());}
+    Ok((selected.ok_or("E_INVARIANT: actual typed Artwork selected page")?,(ordinal%count as u64)as usize,count))
+}
+fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,selected:Option<u64>,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
     let n=extent(&profile["construction"]["nodes"],65536)?;
     let capacity=extent(&profile["construction"]["label_tokens"],65536)?;
     if capacity<3{return Err("E_MODEL: native Artwork label needs BOS, content and EOS".into());}
@@ -268,8 +281,11 @@ pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mu
     let empty_ids=literal_ids(&serde_json::to_vec(&empty)?,merges,b)?;
     let padding=if empty_ids.len()+2<=capacity{framed(empty_ids,capacity)?}else{vec![0;capacity]};
     let remaining=b.limits.memory_bytes.saturating_sub(live+stored);
+    let count=segments.len().div_ceil(n);
+    if count==0{return Err("E_INVARIANT: empty typed Artwork segmentation".into());}
+    let (begin,end)=if let Some(ordinal)=selected{let start=(ordinal%count as u64)as usize*n;(start,(start+n).min(segments.len()))}else{(0,segments.len())};
     b.with_memory_cap(remaining,|b|{
-        for offset in (0..segments.len()).step_by(n){
+        for offset in (begin..end).step_by(n){
             b.check()?;
             b.charge((n as u64).checked_mul(n as u64+capacity as u64+32).ok_or("E_LIMIT: actual Artwork typed page work")?,0)?;
             let mut labels=Vec::with_capacity(n*capacity);let mut numbers=Vec::with_capacity(n*16);
@@ -297,7 +313,7 @@ pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mu
                 "valid":{"dtype":"f32le","shape":[1,n],"values":valid}});
             use_page(fields,b)?;
         }
-        Ok(segments.len().div_ceil(n))
+        Ok(count)
     })
 }
 
@@ -652,4 +668,16 @@ fn production_long_typed_label_retains_complete_source_tokens_across_pages()->Re
         Ok(())
     })?;
     assert!(pages>1);assert_eq!(observed,expected);Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn selected_typed_curriculum_page_is_exact_production_page()->Result<()>{
+    let stop=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+    let source=json!({"characters":[{"id":"actual observed subject"}],"scene":{"tags":["actual source tag"]},"operation":"same original refinement"});
+    let profile=json!({"construction":{"nodes":3,"label_tokens":48}});let mut pages=Vec::new();
+    let count=typed_pages(&source,&profile,&json!([]),&mut b,|page,_|{pages.push(page);Ok(())})?;
+    assert!(count>2);for ordinal in [0u64,1,count as u64-1,count as u64+1]{let(page,index,actual)=typed_selected_page(&source,&profile,&json!([]),ordinal,&mut b)?;
+        assert_eq!(actual,count);assert_eq!(page,pages[index]);assert_eq!(index,(ordinal%count as u64)as usize);}
+    Ok(())
 }

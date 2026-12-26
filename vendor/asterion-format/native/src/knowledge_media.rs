@@ -370,6 +370,17 @@ fn displacement(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,b:&mut
     }
     Ok(field)
 }
+/// Ordinary learned Animation boundary continuation uses the same
+/// reciprocal local motion evidence as the original K06 retimer. The
+/// packed previous pair is borrowed, neither altered nor reconstructed.
+pub(crate) fn animation_boundary_motion(previous:&mut [u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<Vec<([f64;2],f64)>>{
+    let plane=w.checked_mul(h).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: actual boundary motion pair")?;
+    if plane.checked_mul(4)!=Some(previous.len()){return Err("E_SHAPE: actual preceding motion pair".into());}
+    let surface=warp::Surface::Packed(previous);
+    let measured=displacement(&surface,plane,w,h,0,b)?;
+    Ok(measured.into_iter().map(|cell|(cell.delta,cell.confidence)).collect())
+}
+
 fn bilinear(x:f64,y:f64,w:usize,h:usize,value:impl Fn(usize)->f64)->f64{
     let x=x.clamp(0.,(w-1)as f64);let y=y.clamp(0.,(h-1)as f64);
     let i=x as usize;let j=y as usize;

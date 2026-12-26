@@ -79,6 +79,45 @@ fn reading_schema(memory:&Value,scalars:usize,tokens:usize,b:&mut Budget,c:&Atom
     retain(&schema,b,c)?;Ok(schema)
 }
 
+// Independent Writing has no selected Knowledge vocabulary. Let its own
+// acquired parser discover predicates and typed roles from the literal. The
+// open grammar describes only the parser's wire, never a fixed story ontology.
+fn open_reading_schema(scalars:usize,tokens:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut terms=Vec::new();
+    for key in ["entity","claim","literal"]{
+        let value=match key{"claim"=>json!({"type":"string","minLength":64,"maxLength":64}),
+            "literal"=>json!({"oneOf":[text_schema(tokens,false),{"type":"number"},{"type":"boolean"},{"type":"null"}]}),_=>text_schema(tokens,true)};
+        terms.push(object(json!({(key):value,"type":text_schema(tokens,true)})));
+    }
+    let atom=object(json!({"predicate":text_schema(tokens,true),"scope":text_schema(tokens,true),"negative":{"type":"boolean"},
+        "arguments":{"type":"array","maxItems":tokens,"items":{"oneOf":terms}}}));
+    let claim=object(json!({"kind":{"const":"relation"},"atom":atom}));
+    let span=object(json!({"start":{"type":"integer","minimum":0,"maximum":scalars},"end":{"type":"integer","minimum":0,"maximum":scalars},"text":text_schema(scalars,true)}));
+    let clause=object(json!({"span":span,"commitment":{"enum":["asserted","quoted","hypothetical"]},"speaker":{"oneOf":[text_schema(tokens,true),{"type":"null"}]},
+        "claims":{"type":"array","maxItems":tokens,"items":claim}}));
+    let schema=object(json!({"clauses":{"type":"array","minItems":1,"maxItems":scalars.min(tokens),"items":clause}}));retain(&schema,b,c)?;Ok(schema)
+}
+// Infer only role signatures from actual acquired parser alternatives. An
+// inconsistent same-name arity/type is omitted rather than forced into one
+// interpretation. No inferred proposition is installed in canonical memory.
+fn open_signatures<'a>(atoms:impl Iterator<Item=&'a Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut signatures=BTreeMap::<String,Value>::new();let mut conflict=BTreeSet::new();
+    for atom in atoms{
+        b.charge(1,c)?;let Some(name)=atom["predicate"].as_str().filter(|s|!s.is_empty())else{continue};
+        let Some(arguments)=atom["arguments"].as_array()else{continue};
+        let Some(roles)=arguments.iter().map(|arg|arg["type"].as_str().filter(|s|!s.is_empty())).collect::<Option<Vec<_>>>()else{continue};
+        let value=json!(roles);retain(&value,b,c)?;
+        if signatures.get(name).is_some_and(|prior|prior!=&value){conflict.insert(name.to_owned());}
+        else{signatures.insert(name.to_owned(),value);}
+    }
+    signatures.retain(|name,_|!conflict.contains(name));Ok(json!(signatures))
+}
+fn open_reading_memory(reading:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let signatures=open_signatures(reading["clauses"].as_array().into_iter().flatten().flat_map(|clause|clause["claims"].as_array().into_iter().flatten().map(|claim|&claim["atom"])),b,c)?;
+    if signatures.as_object().is_none_or(|m|m.is_empty()){return Ok(None)}
+    let reasoned=kernel(b,c,|local|semantic_memory::reason(&Value::Null,&json!({"signatures":signatures}),local))?;
+    Ok(Some(reasoned["memory"].clone()))
+}
 fn check_reading(text:&str,reading:&Value,memory:&Value,parser_pin:&str,literal:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let clauses=reading["clauses"].as_array().ok_or("E_TYPE: actual parsed Writing clauses")?;
     b.reserve((text.len()as u64).checked_mul(16).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: actual literal scalar boundaries")?)?;
@@ -158,7 +197,8 @@ fn observe_single(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,s
     }
     let parser_pin=digest("writing-actual-semantic-parser/1",parser,b,c)?;
     let tokens=size(&parser["policy"],"max_tokens")?;
-    let schema=reading_schema(memory,text.chars().count(),tokens,b,c)?;
+    let open=memory.is_null();
+    let schema=if open{open_reading_schema(text.chars().count(),tokens,b,c)?}else{reading_schema(memory,text.chars().count(),tokens,b,c)?};
     let encoder=json!({"version":1,"origin":"asterion-developed","tokenizer":parser["tokenizer"],
         "encode_only":true,"token_capacity":capacity,"context_encode":{"input":"literal","textOnly":true}});
     retain(&encoder,b,c)?;
@@ -177,7 +217,12 @@ fn observe_single(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,s
     let values=decoded["values"].as_array().ok_or("E_INTEGRITY: actual acquired semantic decoder returned no frontier")?;
     let mut readings=Vec::new();let mut complete=decoded["complete"]==true&&!values.is_empty();let mut contradicted=false;
     for value in values{
-        let checked=b.with_live_scope(|b|check_reading(text,&value["value"],memory,&parser_pin,&literal,b,c));
+        let checked=b.with_live_scope(|b|{
+            if open{
+                let Some(local)=open_reading_memory(&value["value"],b,c)?else{return Ok(json!({"completeLiteralCoverage":false,"sourceConsistencyComplete":false,"reason":"no-unambiguous-acquired-signatures"}))};
+                check_reading(text,&value["value"],&local,&parser_pin,&literal,b,c)
+            }else{check_reading(text,&value["value"],memory,&parser_pin,&literal,b,c)}
+        });
         let report=match checked{
             Ok(report)=>report,
             Err(error)if ["E_TYPE","E_SCOPE","E_CONFLICT","E_INCOMPATIBLE"].iter().any(|prefix|error.to_string().starts_with(*prefix))=>
@@ -191,7 +236,7 @@ fn observe_single(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,s
     let mut observation=json!({"literalSha256":literal,"parserProgramDigest":parser_pin,"acquiredComponent":protocol["acquiredComponent"],
         "readings":readings,"decodePolicy":decoded["decode_policy"],"boundedSearch":decoded["bounded_search"],
         "sourceConsistencyComplete":complete,"contradicted":contradicted,"observerExecuted":true,"sameOwner":true,
-        "parserQualityMeasured":false,"independentAcceptance":false,"canonicalWrite":false});
+        "parserQualityMeasured":false,"independentAcceptance":false,"canonicalWrite":false,"openAcquiredVocabulary":open});
     if record_frontier{observation["frontierComplete"]=json!(decoded["complete"]==true);}
     Ok(observation)
 }
@@ -342,9 +387,50 @@ fn narrative_context(program:&Value,context:&mut Value,carriage:&Value,memory:&V
     report["tokenCount"]=json!(tokens);report["capacity"]=json!(capacity);Ok(report)
 }
 
+fn independent_manuscript(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let protocol=&program["semanticProduction"];
+    if protocol["schema"]!=PROTOCOL||protocol["acquiredComponent"]!="duplex-semantic-parser"{return super::decode_metered(program,inputs,source,b,c)}
+    let carry=&inputs["controls"]["manuscriptSemanticCarry"];
+    retain(inputs,b,c)?;retain(program,b,c)?;
+    let mut contextual=inputs.clone();let mut producer=program.clone();let mut conditioning=Value::Null;
+    if !carry.is_null(){
+        let mut local=Budget::new(b.max_bytes.saturating_sub(b.live_bytes)/4,b.max_work.saturating_sub(b.work)/8);
+        let attempt=(||->Result<(Value,Value)>{
+            let parser_pin=digest("writing-actual-semantic-parser/1",&protocol["parser"],&mut local,c)?;
+            let signatures=open_signatures(carry["sources"].as_array().into_iter().flatten().filter(|row|row["parserProgramDigest"]==parser_pin)
+                .flat_map(|row|row["claims"].as_array().into_iter().flatten().map(|claim|&claim["atom"])),&mut local,c)?;
+            let memory=json!({"signatures":signatures});let mut context=json!({"brief":inputs["captured_context"]});
+            let report=narrative_context(program,&mut context,carry,&memory,protocol,&mut local,c)?;Ok((context,report))
+        })();
+        b.charge(local.work,c)?;b.reserve(local.peak_bytes)?;b.release(local.peak_bytes);
+        match attempt{
+            Ok((context,report))=>{if report["applied"]==true{retain(&context,b,c)?;contextual["captured_narrative_context"]=context;producer["context_encode"]["input"]=json!("captured_narrative_context");}conditioning=report},
+            Err(e)if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE_EXHAUSTED")=>{conditioning=json!({"schema":"asterion.writing-narrative-conditioning/1","applied":false,"reason":"current-production-resource-allocation","canonicalWrite":false,"independentAcceptance":false})},
+            Err(e)=>return Err(e),
+        }
+    }
+    let mut result=b.with_live_scope(|b|super::decode_metered(&producer,&contextual,source,b,c))?;retain(&result,b,c)?;
+    // Observe actual completed prose under the remaining real grant. An
+    // optional parser limited by hardware must not discard completed text.
+    let mut completed=0usize;
+    if let Some(rows)=result["values"].as_array_mut(){for row in rows{
+        let literal=row["value"]["text"].as_str().ok_or("E_TYPE: actual independent Writing literal")?;
+        let observed=b.with_live_scope(|b|observe(false,literal,&Value::Null,protocol,source,b,c)).and_then(|value|{retain(&value,b,c)?;Ok(value)});
+        match observed{
+            Ok(value)=>{if value["observerExecuted"]==true{completed+=1;}row["semanticReadback"]=value;},
+            Err(e)if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE_EXHAUSTED")=>{break;},
+            Err(e)=>return Err(e),
+        }
+    }}
+    if !conditioning.is_null(){conditioning["retainedCandidateUsedNarrative"]=conditioning["applied"].clone();}
+    result["semanticProduction"]=json!({"schema":PROTOCOL,"sourceMemory":Value::Null,"manuscriptNarrative":conditioning,
+        "openAcquiredVocabulary":true,"observedCandidates":completed,"sourceConsistencyComplete":false,
+        "observationSource":"actual-completed-literal-through-acquired-semantic-parser","independentAcceptance":false,"canonicalWrite":false});
+    Ok(result)
+}
 pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if program["observedAssociations"]!=true{return Ok(None);}
-    let Some(rows)=inputs["visualKnowledge"].as_array()else{return Ok(None);};
+    let empty=Vec::new();let rows=inputs["visualKnowledge"].as_array().unwrap_or(&empty);
     let policy=rows.first().and_then(|row|row.get("writingContext"));
     let revise=policy.is_some_and(|v|v=="proof-revision/1");
     let focused=policy.is_some();
@@ -377,7 +463,10 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
             "sha256":row["sha256"],"operation":operation,"pointer":"/condition/relations/semanticMemory"},"memory":memory});
         retain(&pinned,b,c)?;sources.push(pinned);
     }
-    if sources.is_empty(){return Ok(None);}
+    if sources.is_empty(){
+        if inputs["controls"]["retainManuscriptSemantics"]==true{return independent_manuscript(program,inputs,source,b,c).map(Some);}
+        return Ok(None);
+    }
     let protocol=&program["semanticProduction"];
     if protocol["schema"]!=PROTOCOL||protocol["acquiredComponent"]!="duplex-semantic-parser"{
         return Err("E_INCOMPLETE: Writing semantic source selection requires its retained acquired parse-back program".into());
@@ -484,6 +573,21 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
     use super::*;
     fn atom(negative:bool)->Value{json!({"predicate":"holds","scope":"scene-one","negative":negative,"arguments":[{"entity":"A","type":"character"},{"entity":"key","type":"object"}]})}
     fn claim(negative:bool,kind:&str,speaker:Value)->Value{json!({"atom":atom(negative),"commitment":kind,"speaker":speaker,"spanSha256":"b".repeat(64)})}
+    #[test]fn independent_parser_infers_novel_typed_roles_without_external_knowledge()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let first=json!({"predicate":"unfamiliar-ritual","scope":"chapter","negative":false,"arguments":[{"entity":"雪","type":"traveller"},{"entity":"鍵","type":"relic"}]});
+        let second=json!({"predicate":"unfamiliar-ritual","scope":"later","negative":true,"arguments":[{"entity":"火","type":"traveller"},{"entity":"鏡","type":"relic"}]});
+        let inconsistent=json!({"predicate":"unfamiliar-ritual","scope":"quoted","negative":false,"arguments":[{"entity":"雪","type":"region"}]});
+        let roles=open_signatures([&first,&second].into_iter(),&mut b,&c)?;
+        assert_eq!(roles,json!({"unfamiliar-ritual":["traveller","relic"]}));
+        assert_eq!(open_signatures([&first,&second,&inconsistent].into_iter(),&mut b,&c)?,json!({}));
+        let schema=open_reading_schema(16,256,&mut b,&c)?;
+        assert!(schema.to_string().contains("predicate"));assert!(!schema.to_string().contains("unfamiliar-ritual"));
+        let reading=json!({"clauses":[{"claims":[{"atom":first},{"atom":second}]}]});
+        let memory=open_reading_memory(&reading,&mut b,&c)?.unwrap();
+        assert_eq!(memory["signatures"],roles);assert_eq!(memory["facts"],json!([]));assert_eq!(memory["rules"],json!([]));
+        Ok(())
+    }
     #[test]fn keeps_acquired_temporal_polarities_and_quoted_speaker_together()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);let parser="a".repeat(64);
         let memory=json!({"signatures":{"holds":["character","object"]}});

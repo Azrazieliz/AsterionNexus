@@ -141,6 +141,19 @@ class NexusArtworkTrainingSetupTest {
         assertNotEquals(empty,learned)
         a.getJSONArray("observations").put(observation);assertEquals(learned,NexusArtworkTrainingSetup.learnedDirection(a))
     }
+    @Test fun typedSceneScopeCorrectionReplaysOnlyActualNewDirection(){
+        val record=JSONObject().put("tag_name","snow").put("tag_scope","character_observed")
+        val item=JSONObject().put("scope","image").put("sourceTable","fusion_image_canonical_tags").put("record",record)
+        val a=JSONObject().put("metadata",JSONObject().put("knowledgeStatus","exact-source-and-digest-bound"))
+            .put("observations",JSONArray().put(item))
+        val prior=NexusArtworkTrainingSetup.learnedDirection(a)
+        record.put("tag_scope","illustration")
+        val typed=NexusArtworkTrainingSetup.learnedDirection(a)
+        assertNotEquals(prior,typed)
+        assertEquals(typed,NexusArtworkTrainingSetup.learnedDirection(a.put("ratings",JSONArray().put(99)).put("metadataRevision","refresh")))
+        a.getJSONObject("metadata").put("knowledgeStatus","unverified")
+        assertEquals(prior,NexusArtworkTrainingSetup.learnedDirection(a))
+    }
     @Test fun actualExportMasterKeepsFormatVariantsInOneWork(){
         assertEquals(digest,NexusArtworkObservedEvidence.master("artwork/1/locator/$digest"))
         assertEquals(digest,NexusArtworkObservedEvidence.master("artwork/1/locator/$digest/webp"))

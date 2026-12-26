@@ -354,6 +354,7 @@ impl NativeSession{
             }else{(base,Value::Null)};
             let input_digest=format!("{:x}",Sha256::digest(capture.as_bytes()));
             let mut inputs=json!({"captured_context":capture});
+            let carriage=narrative_carriage(q,b)?;
             if let Some(rules)=q.get("knowledge"){
                 let mut associations=Vec::new();
                 for row in rules.as_array().ok_or("E_TYPE: actual Writing Knowledge roster")?{
@@ -363,14 +364,19 @@ impl NativeSession{
                     }else if row["writtenPolicy"].is_null(){return Err("E_TYPE: writing Knowledge has neither observed relations nor authored policy".into());}
                 }
                 if !associations.is_empty(){
-                    if let Some(carriage)=narrative_carriage(q,b)?{associations[0]["manuscriptNarrative"]=carriage;}
+                    if let Some(carriage)=&carriage{associations[0]["manuscriptNarrative"]=carriage.clone();}
                     inputs["visualKnowledge"]=json!(associations);
                 }
+            }
+            if q["retainNarrativeSemantic"]==true{
+                inputs["controls"]=json!({"retainManuscriptSemantics":true});
+                let selected_vocab=inputs["visualKnowledge"].as_array().is_some_and(|rows|rows.iter().any(|row|row["relations"]["semanticMemory"]["signatures"].as_object().is_some_and(|s|!s.is_empty())));
+                if !selected_vocab{if let Some(carriage)=carriage{inputs["controls"]["manuscriptSemanticCarry"]=carriage;}}
             }
             let specialist_route=&q["textSpecialistRoute"];
             if !specialist_route.is_null(){
                 self.validate_text_specialist_route("E07",specialist_route,b)?;
-                inputs["controls"]=json!({"textSpecialistRoute":specialist_route});
+                inputs["controls"]["textSpecialistRoute"]=specialist_route.clone();
             }
             let mut request=json!({"operation":"produce/document","seed":vec![0u8;32]});
             request["inputs"]=inputs;

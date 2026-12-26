@@ -137,6 +137,28 @@ pub(super) fn prioritize(source:&Value,original:&str,observation:&Value,shape:&[
         "otherObservedChannelsRetained":outside,"unappliedRecords":rejected,"claimsCanonicalTruth":false})))
 }
 
+/// Reuse the exact owner-reviewed source runs for local typed Character
+/// occurrences, without allocating or modifying the training weight mask.
+/// A reviewed term must equal a separately resolved source Character ID.
+pub(super) fn matched_identities(source:&Value,original:&str,observation:&Value,shape:&[usize],weights:&[f32],identities:&[String],b:&mut Budget<'_>)->Result<Option<Value>>{
+    let [1,c,th,tw]=shape else{return Err("E_INVARIANT: local Artwork typed raster".into())};let area=th.checked_mul(*tw).ok_or("E_LIMIT: local Artwork typed area")?;
+    if c.checked_mul(area)!=Some(weights.len()){return Err("E_INVARIANT: local Artwork typed mask".into());}
+    let rows=source["observations"].as_array().into_iter().flatten().filter(|r|r["scope"]=="reviewed-region"&&r["sourceTable"]=="fusion_e08_region_teaching");
+    let mut matched=Vec::new();let mut authority=None;let mut window=None;
+    for row in rows{
+        b.branch()?;let record=&row["record"];let pin=(&record["edition"],&record["authority"]);
+        if let Some(old)=authority{if old!=pin{return Ok(None);}}else{authority=Some(pin);}
+        if !record["term"].as_str().is_some_and(|id|identities.iter().any(|candidate|candidate==id)){continue;}
+        if window.is_none(){match Window::new(observation,shape){Ok(actual)=>window=Some(actual),Err(e) if e.to_string().starts_with("E_EVIDENCE:")=>return Ok(None),Err(e)=>return Err(e)}}
+        match decode(record,original,window.as_ref().unwrap(),b){
+            Ok(local)=>{let count=local.iter().enumerate().filter(|(i,v)|**v!=0&&(0..*c).any(|k|weights[k*area+*i]>0.)).count();
+                if count>0{matched.push(json!({"identity":record["term"],"aperture":record["aperture"],"reviewReceipt":record["proof"],"matchedObservedPixels":count}));}},
+            Err(e) if e.to_string().starts_with("E_EVIDENCE:")=>{},Err(e)=>return Err(e),
+        }
+    }
+    Ok(if matched.is_empty(){None}else{Some(json!({"schema":"asterion.artwork-local-reviewed-identity-occurrence/1","originalSha256":original,"identities":matched,"claimsCanonicalTruth":false}))})
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

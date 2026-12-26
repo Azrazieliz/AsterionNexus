@@ -450,8 +450,7 @@ internal object NexusWritingSequence {
                         if((0 until knowledge.length()).any{knowledge.getJSONObject(it).has("writtenPolicy")})
                             put("writingContext",NexusWritingMethodologyCooperation.context(plan.creative,
                                 if(mode.startsWith("revise"))"revision" else "production",index+1,plan.directions.size+1))
-                        if(signed==null&&plan.creative!=null&&(0 until knowledge.length()).any{idx->
-                                (knowledge.getJSONObject(idx).optJSONObject("relations")?.optJSONObject("semanticMemory")?.optJSONObject("signatures")?.length()?:0)>0}){
+                        if(signed==null&&plan.creative!=null){
                             put("retainNarrativeSemantic",true)
                             if(semantic!=null&&semantic.length()>0)put("manuscriptSemantic",semantic).put("sectionOrdinal",index+1)
                         }

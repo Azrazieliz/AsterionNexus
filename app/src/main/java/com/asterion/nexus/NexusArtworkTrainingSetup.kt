@@ -224,10 +224,17 @@ internal object NexusArtworkTrainingSetup {
         // Rating, path and inventory timestamps alone do not retrain an original.
         val terms=linkedSetOf<String>()
         fun add(category:String,raw:Any?){val text=(raw as? String)?.trim()?:return;if(text.isNotEmpty()&&text.none{it.isISOControl()})terms.add("$category $text")}
+        val exactTyped=asset.optJSONObject("metadata")?.optString("knowledgeStatus")=="exact-source-and-digest-bound"
         val canonical=asset.optJSONArray("canonicalAssociations")?:JSONArray()
         for((table,field,category) in listOf(Triple("fusion_image_characters","character_id","character"),Triple("fusion_image_series","series_code","series"),
             Triple("fusion_image_outfits","outfit_id","outfit"),Triple("fusion_image_artists","artist_id","artist"),Triple("fusion_image_weapons","weapon_id","object"))){
-            for(i in 0 until canonical.length()){val r=canonical.optJSONObject(i)?:continue;if(r.optString("scope")=="image"&&r.optString("sourceTable")==table)add(category,r.optJSONObject("record")?.opt(field))}
+            for(i in 0 until canonical.length()){
+                val r=canonical.optJSONObject(i)?:continue
+                if(r.optString("scope")=="image"&&r.optString("sourceTable")==table){
+                    val value=r.optJSONObject("record")?.opt(field);add(category,value)
+                    if(exactTyped&&table=="fusion_image_characters")add("typed character",value)
+                }
+            }
         }
         val observations=asset.optJSONArray("observations")?:JSONArray()
         for(i in 0 until observations.length()){val r=observations.optJSONObject(i)?:continue
@@ -240,8 +247,17 @@ internal object NexusArtworkTrainingSetup {
                 add("reviewed-region",v.optString("term")+":"+v.optString("proof")+":"+support.optString("runDigest"));continue
             }
             if(r.optString("scope")!="image")continue
-            if(r.optString("sourceTable")=="fusion_image_canonical_tags")add("observed tag",v.opt("tag_name"))
-            else if(r.optString("sourceTable")=="fusion_image_subjects"&&v.optString("status") in setOf("resolved","confirmed"))add("character",v.opt("resolved_character_id"))
+            if(r.optString("sourceTable")=="fusion_image_canonical_tags"){
+                add("observed tag",v.opt("tag_name"))
+                // Native typed construction consumes illustration tags, not
+                // character-level attributes as if they described the scene.
+                // A scope correction must revisit this original even when
+                // the observed literal tag spelling stays identical.
+                if(exactTyped&&v.optString("tag_scope")=="illustration")add("typed scene tag",v.opt("tag_name"))
+            }else if(r.optString("sourceTable")=="fusion_image_subjects"&&v.optString("status") in setOf("resolved","confirmed")){
+                add("character",v.opt("resolved_character_id"))
+                if(exactTyped)add("typed character",v.opt("resolved_character_id"))
+            }
         }
         return p.digest(JSONArray(terms.toList()).toString())
     }
