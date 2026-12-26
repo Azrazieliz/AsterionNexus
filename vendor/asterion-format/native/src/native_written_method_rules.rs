@@ -232,7 +232,7 @@ fn condition(row: &Value, case: &Value, native: &Value, version: u8, depth: u8,
 /// A failed or unknown binding rule does not admit a construction. Preference
 /// trace is independent. A quoted source span is evidence, not an instruction
 /// to interpret prose in Laboratory or a claim that its review was correct.
-pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
+pub(crate) fn evaluate(policy: &Value, case: &Value, native: &Value,
                         mut charge: impl FnMut(u64) -> Result<()>) -> Result<Value> {
     shape(policy, &["schema", "source", "rules"], &[])?;
     let version = match policy["schema"].as_str() {

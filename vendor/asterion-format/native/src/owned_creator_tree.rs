@@ -157,7 +157,6 @@ fn typed_emit(index:&[Indexed<'_>],at:usize,rows:&mut Vec<Value>,depth:usize)->R
         Indexed::Scalar(tag,value)=>json!({"id":id,"kind":match *tag{"s"=>"string","i"=>"integer","n"=>"number","b"=>"boolean",_=>unreachable!()},"value":value}),
     };rows[id]=row;Ok(id)
 }
-#[cfg(test)]
 fn typed_node(value:&Value,rows:&mut Vec<Value>,depth:usize)->Result<usize>{
     if depth>DEPTH{return Err("E_TREE: Creator depth".into());}
     let id=rows.len();rows.push(Value::Null);
@@ -169,6 +168,29 @@ fn typed_node(value:&Value,rows:&mut Vec<Value>,depth:usize)->Result<usize>{
         Value::String(_)=>json!({"id":id,"kind":"string","value":value}),
         Value::Number(n)=>json!({"id":id,"kind":if n.is_f64(){"number"}else{"integer"},"value":value}),
     };rows[id]=row;Ok(id)
+}
+
+/// Materialize one actual candidate for semantic composition. Do not retain
+/// multiple duplicate nested values; the caller merges this into its current
+/// candidate and drops the fragment. The flat codec still handles ordinary
+/// acquisition and decoding directly.
+pub(crate) fn materialize_proposal(tree:&Value)->Result<Value>{
+    if tree["root"]!=0{return Err("E_TREE: native root".into());}
+    let rows=tree["nodes"].as_array().filter(|v|!v.is_empty()).ok_or("E_TREE: native rows")?;
+    let index=legacy_index(rows)?;root_derivative(&index,&tree["derivative"])?;
+    root_order(&index,false)?;
+    fn value(index:&[Indexed<'_>],at:usize)->Value{match &index[at]{
+        Indexed::Object(fields)=>Value::Object(fields.iter().map(|(key,id)|((*key).to_owned(),value(index,*id))).collect()),
+        Indexed::Array(ids)=>Value::Array(ids.iter().map(|id|value(index,*id)).collect()),
+        Indexed::Scalar(_,v)=>(*v).clone(),
+    }}
+    Ok(value(&index,0))
+}
+pub(crate) fn type_proposal(value:&Value)->Result<Value>{
+    if !value.is_object()||ROOT_KEYS.iter().any(|key|value.get(*key).is_none())||!value["derivative"].is_string(){
+        return Err("E_TREE: exact complete semantic Creator proposal".into());}
+    let mut typed=Vec::new();typed_node(value,&mut typed,0)?;
+    Ok(json!({"derivative":value["derivative"],"root":0,"nodes":typed}))
 }
 
 pub(crate) fn expand(value:&Value)->Result<Value>{expand_format(value,false)}

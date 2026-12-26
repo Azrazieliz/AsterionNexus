@@ -4,6 +4,7 @@
 use super::*;
 use sha2::{Sha256,Digest as _};
 #[path="native_voice_condition_proof.rs"] mod condition_proof;
+#[path="voice_prosody_hierarchy.rs"]pub(super) mod prosody;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -15,7 +16,7 @@ const PERFORMANCE_POLICY:&str="asterion.voice-measured-performance/1";
 /// Quantized output readback against the acquired performance head's actual
 /// training columns (RMS, peak, centered sign changes, lag-one correlation,
 /// early/late RMS difference). No phonetic or speaker identity is asserted.
-fn observed_acoustics(pcm:&[i32],channels:usize,first:usize,end:usize,b:&mut Budget<'_>)->Result<[f64;5]>{
+fn observed_acoustics(pcm:&[i32],channels:usize,first:usize,end:usize,b:&mut Budget<'_>)->Result<([f64;5],usize)>{
     if first>=end||channels==0||end.checked_mul(channels).is_none_or(|n|n>pcm.len()){
         return Err("E_SHAPE: measured Voice segment extent".into());
     }
@@ -50,20 +51,26 @@ fn observed_acoustics(pcm:&[i32],channels:usize,first:usize,end:usize,b:&mut Bud
     let zcr=crosses as f64/frames.saturating_sub(1).max(1) as f64;
     let lag=if aa>0.&&zz>0.{(az/(aa*zz).sqrt()).clamp(-1.,1.)}else{0.};
     let trajectory=if split>0{(late[channel]/(frames-split) as f64).sqrt()-(early[channel]/split as f64).sqrt()}else{0.};
-    Ok([rms,peaks[channel],zcr,lag,trajectory])
+    Ok(([rms,peaks[channel],zcr,lag,trajectory],channel))
 }
-fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value],saturated:usize,b:&mut Budget<'_>)->Result<Option<Value>>{
+fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value],saturated:usize,prosodic:bool,b:&mut Budget<'_>)->Result<Option<Value>>{
     let acoustic=&performance["acoustic"];
     let rows=acoustic["shape"][1].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(0);
     let width=acoustic["shape"][2].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(0);
     if rows<segments.len()||width<8||acoustic["shape"]!=json!([1,rows,width]){return Ok(None);}
     let Some(count)=rows.checked_mul(width)else{return Ok(None);};
+    if prosodic&&(count as u64).checked_mul(24).is_none_or(|bytes|bytes>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: Voice prosody targets".into());
+    }
     let Some(values)=acoustic["values"].as_array().filter(|v|v.len()==count)else{return Ok(None);};
     let(mut sums,mut counts)=([0f64;5],[0usize;5]);let mut target=Vec::new();
+    let(mut extra_error,mut extra_count)=(0f64,0usize);
+    let mut extra_target=Vec::new();
+    let(mut learned_contour,mut observed_contour)=(Vec::new(),Vec::new());
     for(i,segment)in segments.iter().enumerate(){
         let first=usize::try_from(segment["start"].as_u64().ok_or("E_CLOCK: learned Voice segment")?)?;
         let end=usize::try_from(segment["end"].as_u64().ok_or("E_CLOCK: learned Voice segment")?)?;
-        let observed=observed_acoustics(pcm,channels,first,end,b)?;
+        let (observed,channel)=observed_acoustics(pcm,channels,first,end,b)?;
         let mut row=[None;5];
         for(j,k)in [0,1,3,4,6].into_iter().enumerate(){
             // The learner is not an oracle. Reject numerically impossible
@@ -74,13 +81,50 @@ fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value
             }
         }
         target.push(row);
+        if prosodic{
+            if let Some(level)=row[0]{
+                learned_contour.push((level+1e-6).ln());observed_contour.push((observed[0]+1e-6).ln());
+            }
+            if width>8{
+                let scratch=((end-first)as u64).checked_mul(16).and_then(|v|v.checked_add((width as u64).checked_mul(16)?)).ok_or("E_LIMIT: Voice prosody readback workspace")?;
+                if scratch>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Voice prosody readback workspace".into());}
+                let samples=(first..end).map(|f|pcm[f*channels+channel]as f64/8388608.).collect::<Vec<_>>();
+                let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+                let actual=prosody::project(&samples,width,&|work|{
+                    b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: Voice prosody readback work")?;
+                    if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Voice prosody readback".into());}used.set(next);Ok(())
+                })?;
+                b.charge(used.get(),0)?;
+                let mut row=Vec::with_capacity(actual.len());
+                for(j,observed)in actual.into_iter().enumerate(){
+                    let desired=values[i*width+8+j].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<=1.);
+                    if let Some((a,z))=desired.zip(observed){extra_error+=(a-z).abs();extra_count+=1;row.push(Some(a));}else{row.push(None);}
+                }
+                extra_target.push(row);
+            }
+        }
     }
     if counts.iter().sum::<usize>()==0{return Ok(None);}
     let errors=(0..5).map(|i|if counts[i]>0{Some(sums[i]/counts[i] as f64)}else{None}).collect::<Vec<_>>();
-    let total=sums.iter().sum::<f64>()/counts.iter().sum::<usize>() as f64;
-    Ok(Some(json!({"policy":PERFORMANCE_POLICY,"targetDigest":operative::digest("measured-voice-performance-target",&json!(target))?,
+    let basic=sums.iter().sum::<f64>()/counts.iter().sum::<usize>() as f64;
+    let mut result=json!({"policy":PERFORMANCE_POLICY,"targetDigest":operative::digest("measured-voice-performance-target",&json!(target))?,
         "dimensions":["rms","peak","zeroCrossing","lagOne","envelopeChange"],"errors":errors,"counts":counts,
-        "error":total,"saturated":saturated,"claimsIntelligibility":false,"claimsIdentity":false})))
+        "error":basic,"saturated":saturated,"claimsIntelligibility":false,"claimsIdentity":false});
+    if prosodic{
+        let extra=if extra_count>0{Some(extra_error/extra_count as f64)}else{None};
+        let contour=if learned_contour.len()==segments.len()&&learned_contour.len()>1{
+            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+            let d=crate::owned_sound_corpus::acoustic_contour_distance(&learned_contour,&observed_contour,&|work|{
+                b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: Voice macro-prosody work")?;
+                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Voice macro-prosody".into());}used.set(next);Ok(())
+            })?;b.charge(used.get(),0)?;
+            Some(d/(1.+d))
+        }else{None};
+        let total=(basic+extra.unwrap_or(0.)+contour.unwrap_or(0.))/(1+extra.is_some()as usize+contour.is_some()as usize)as f64;
+        result["targetDigest"]=json!(operative::digest("measured-voice-hierarchical-performance-target",&json!([target,extra_target]))?);
+        result["error"]=json!(total);result["prosody"]=json!({"policy":"asterion.voice-prosody-hierarchy/1","extraError":extra,"contourError":contour,"observedCoordinates":extra_count});
+    }
+    Ok(Some(result))
 }
 fn comparable_retake(a:&Value,z:&Value)->bool{
     let x=&a["performanceFit"];let y=&z["performanceFit"];
@@ -98,7 +142,14 @@ fn comparable_retake(a:&Value,z:&Value)->bool{
             }
         }),_=>false
     };
-    note_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|z+1e-6<a)&&
+    let extra_ok=if x.get("prosody").is_some()||y.get("prosody").is_some(){
+        x["prosody"]["policy"]=="asterion.voice-prosody-hierarchy/1"&&x["prosody"]["policy"]==y["prosody"]["policy"]&&
+            x["prosody"]["observedCoordinates"]==y["prosody"]["observedCoordinates"]&&["extraError","contourError"].iter().all(|key|{
+                match(x["prosody"][*key].as_f64(),y["prosody"][*key].as_f64()){
+                    (Some(a),Some(z))=>z<=a+1e-6,(None,None)=>true,_=>false}
+            })
+    }else{true};
+    note_ok&&extra_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|z+1e-6<a)&&
         // No measured acoustic axis can get worse to lower an aggregate.
         x["errors"].as_array().zip(y["errors"].as_array()).is_some_and(|(a,z)|a.len()==z.len()&&a.iter().zip(z).all(|(x,y)|{
             match(x.as_f64(),y.as_f64()){(Some(x),Some(y))=>y<=x+1e-6,(None,None)=>true,_=>false}
@@ -320,7 +371,7 @@ impl NativeSession{
             libm::sqrt(x/(frames as f64*channels as f64))
         }).collect::<Vec<_>>();
         let pitches=observe_notes(&pcm,rate,channels,segments,notes,b)?;
-        let fit=if measured{performance_fit(&payload["performance"],&pcm,channels,segments,saturated,b)?}else{None};
+        let fit=if measured{performance_fit(&payload["performance"],&pcm,channels,segments,saturated,config["prosodyProjection"]=="asterion.voice-prosody-hierarchy/1",b)?}else{None};
         let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,
             "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
@@ -385,13 +436,13 @@ mod performance_fit_tests{
         let n=96;
         let ideal=(0..n).map(|i|if i%2==0{2097152}else{-2097152}).collect::<Vec<i32>>();
         let distant=ideal.iter().map(|x|x/2).collect::<Vec<_>>();
-        let features=observed_acoustics(&ideal,1,0,n,&mut b)?;
+        let (features,_)=observed_acoustics(&ideal,1,0,n,&mut b)?;
         let mut row=vec![99.;16]; // unrelated latent specialist coordinates
         for(i,k)in [0,1,3,4,6].into_iter().enumerate(){row[k]=features[i];}
         let performance=json!({"acoustic":{"shape":[1,1,16],"values":row}});
         let segments=vec![json!({"start":0,"end":n,"phone":7})];
-        let good=performance_fit(&performance,&ideal,1,&segments,0,&mut b)?.unwrap();
-        let bad=performance_fit(&performance,&distant,1,&segments,0,&mut b)?.unwrap();
+        let good=performance_fit(&performance,&ideal,1,&segments,0,false,&mut b)?.unwrap();
+        let bad=performance_fit(&performance,&distant,1,&segments,0,false,&mut b)?.unwrap();
         assert_eq!(good["error"],0.);assert!(bad["error"].as_f64().unwrap()>0.);
         let take=|fit:Value,hash:&str|json!({"performanceFit":fit,"wavSha256":hash,"timeline":{"segments":segments},"language":"test","channels":1,"sampleRate":48000,"noteObservations":[]});
         let a=take(bad,"a");let mut z=take(good,"z");

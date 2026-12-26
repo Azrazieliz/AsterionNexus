@@ -4,6 +4,8 @@
 use crate::{Result,operative::{self,Budget},owned_graph::Checked,owned_artwork_flow::{SoundAcquired,sound_encoder,coordinates},owned_inference::{self,Budget as Numeric,Tensor},owned_training::CheckpointStorage,native_kernels::tensor_for};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::Arc};
+#[path="sound_form_hierarchy.rs"]mod hierarchy;
+pub(crate) use hierarchy::contour_distance as acoustic_contour_distance;
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E05"&&a["source"]["purpose"]=="owned-sound-corpus-acquisition"}
 fn rec(shape:&[usize],values:Vec<f32>)->Value{json!({"shape":shape,"dtype":"f32le","values":values})}
@@ -99,6 +101,15 @@ fn normalize(media:&Tensor,valid:&Tensor,source:&Value,target_rate:usize,n:usize
 fn spectral_observation(media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<Value>{
     use std::cell::Cell;
     let n=dimensions(media)?.1;let size=1024usize;let step=1024usize;
+    let scratch=crate::neutral_view::AcousticSpectrum::workspace_bytes(size)?;
+    if scratch>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: planned Sound spectrum".into());}
+    let planned=Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+    let mut plan=crate::neutral_view::AcousticSpectrum::new(size,&|work|{
+        b.check()?;let next=planned.get().checked_add(work).ok_or("E_LIMIT: planned acoustic work")?;
+        if next>remaining{return Err("E_RESOURCE_EXHAUSTED: planned acoustic spectrum".into());}
+        planned.set(next);Ok(())
+    })?;
+    b.charge(planned.get(),0)?;
     let mut bands=[0f64;8];let mut sum=0.;let mut centroid=0.;let mut windows=0usize;
     let borders=[100.,250.,500.,1000.,2000.,4000.,8000.];
     let mut flux=[0f64;8];let mut transitions=0usize;
@@ -107,7 +118,7 @@ fn spectral_observation(media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>
         if observed<2{previous.take();continue;}b.check()?;
         let values=(start..start+observed).map(|i|media.values[ch*n+i]as f64).collect::<Vec<_>>();
         let used=Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
-        let power=crate::neutral_view::observed_acoustic_power(&values,size,u32::try_from(rate)?,&|work|{
+        let power=plan.powers(&values,u32::try_from(rate)?,&|work|{
             b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: observed acoustic work")?;
             if next>remaining{return Err("E_RESOURCE_EXHAUSTED: observed acoustic spectrum".into());}used.set(next);Ok(())
         })?;
@@ -228,6 +239,59 @@ pub(crate) fn observed_form(raw:&Tensor,valid:&Tensor,source:&Value,capacity:usi
         "features":["relativeRms","normalizedRoughness","signedEnergyTransition","stereoSideRatio"],
         "wholeDecodedWindow":true,"wholeOriginal":first==0&&count as u64==original,"semanticScoreObserved":false})))
 }
+/// Acquire hierarchical observed contrasts over the full decoded source
+/// clock. Each parent is a duration-weighted merge of actual child samples;
+/// no tail cropping or assumed beat/key is used.
+pub(crate) fn observed_form_hierarchy(raw:&Tensor,valid:&Tensor,source:&Value,capacity:usize,b:&mut Budget<'_>)->Result<(String,Value)>{
+    let(channels,extent)=dimensions(raw)?;
+    if channels!=2||raw.shape!=valid.shape{return Err("E_SHAPE: Sound hierarchy source clock".into());}
+    let count=source["window"]["validExtent"][1].as_u64().filter(|v|*v>0&&*v<=extent as u64).ok_or("E_CLOCK: Sound hierarchy source extent")? as usize;
+    let actual_channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: Sound hierarchy source channels")? as usize;
+    let rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: Sound hierarchy rate")?;
+    // Fine and coarse cells both consume the signed token grant. Full
+    // temporal coverage is retained even at larger original resolutions.
+    let segments=capacity.checked_sub(14).map(|v|v/14).filter(|v|*v>0).ok_or("E_MODEL: admitted Sound hierarchy capacity")?
+        .min((count as u128*50/rate as u128).max(1) as usize).min(count);
+    let scratch=(segments as u64).checked_mul(384).ok_or("E_LIMIT: Sound hierarchy cells")?;
+    if scratch>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Sound hierarchy cells".into());}
+    let mut cells=Vec::with_capacity(segments);
+    for segment in 0..segments{
+        let first=(segment as u128*count as u128/segments as u128) as usize;
+        let end=((segment+1) as u128*count as u128/segments as u128) as usize;
+        let(mut power,mut derivative,mut pairs,mut stereo,mut joint)=(0f64,0f64,0u64,0f64,0f64);
+        for t in first..end{
+            b.charge(32,0)?;
+            for ch in 0..actual_channels{
+                let i=ch*extent+t;
+                if valid.values[i]!=1.{return Err("E_EVIDENCE: hierarchy cannot include unobserved audio".into());}
+                let v=raw.values[i] as f64;
+                power+=v*v;
+                if t>0&&valid.values[i-1]==1.{let delta=v-raw.values[i-1] as f64;derivative+=delta*delta;pairs+=1;}
+            }
+            if actual_channels==2{let l=raw.values[t] as f64;let r=raw.values[extent+t] as f64;
+                stereo+=(l-r)*(l-r);joint+=l*l+r*r;}
+        }
+        let frames=(end-first)as u64;
+        cells.push(hierarchy::Cell::leaf(frames,frames*actual_channels as u64,power,pairs,derivative,stereo,joint,actual_channels==2));
+    }
+    let levels=hierarchy::hierarchy_levels(cells);
+    let total=levels.last().and_then(|v|v.first()).ok_or("E_INTEGRITY: Sound hierarchy root")?.frames;
+    if total!=count as u64{return Err("E_INTEGRITY: Sound hierarchy lost original tail".into());}
+    let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+    let text=hierarchy::encode(&levels,capacity,&|work|{
+        b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: Sound form hierarchy work")?;
+        if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Sound form hierarchy".into());}
+        used.set(next);Ok(())
+    })?;
+    b.charge(used.get(),0)?;
+    let first=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: Sound hierarchy original start")?;
+    let original=source["window"]["sourceShape"][2].as_u64().ok_or("E_CLOCK: Sound hierarchy original extent")?;
+    if first.checked_add(count as u64).is_none_or(|end|end>original){return Err("E_EVIDENCE: Sound hierarchy exceeds original extent".into());}
+    Ok((text,json!({"schema":"asterion.observed-sound-form/2","sourceRate":rate,"sourceWindowStart":first,
+        "sourceFrames":count,"originalFrames":original,"segments":segments,"levelCells":levels.iter().map(Vec::len).collect::<Vec<_>>(),
+        "wholeDecodedWindow":true,"wholeOriginal":first==0&&count as u64==original,"semanticScoreObserved":false,
+        "relationships":["relativeEnergy","roughness","signedTransition","stereoSide","withinParentContrast","withinParentContour","accentRecurrence"]})))
+}
 fn encoded(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
     let mut text=raw;let out=loop{let ids=crate::owned_decode::literal_observed_tokens(text.as_bytes(),lex,&mut n,c)?;if ids.len()<=cap{break ids;}let Some((i,_))=text.char_indices().last()else{return Err("E_CAPACITY: Sound observation tokens".into());};text=&text[..i];};
@@ -245,7 +309,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let (mut brief,structure,mut observation)=observed_terms(row,&source,&projection,&media,&valid,rate,b)?;
         let form=if role=="long-form-sound"{
             let cap=graph["inputs"]["form"]["shape"][1].as_u64().ok_or("E_MODEL: Sound form extent")? as usize;
-            let (text,receipt)=observed_form(&raw,&raw_valid,&source,cap.checked_add(1).ok_or("E_LIMIT: Sound form target")?,b)?;
+            let (text,receipt)=observed_form_hierarchy(&raw,&raw_valid,&source,cap.checked_add(1).ok_or("E_LIMIT: Sound form target")?,b)?;
             let first=receipt["sourceWindowStart"].as_u64().unwrap_or(0);
             let frames=receipt["originalFrames"].as_u64().unwrap_or(1).max(1);
             // Give the form head source position and length, not its targets.

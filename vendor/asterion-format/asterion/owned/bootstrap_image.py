@@ -96,7 +96,8 @@ def _corpus_curriculum(profile, expected):
              'The full Artwork corpus must select its actual five independently admitted evidence banks')
     intervention=value.get('selfSupervision')
     if intervention is not None:
-        _require(type(intervention) is dict and set(intervention)=={'schema','regions','contours'} and
+        _require(type(intervention) is dict and {'schema','regions','contours'} <= set(intervention) <= {'schema','regions','contours','localDetail'} and
+                 ('localDetail' not in intervention or intervention['localDetail']=='observed-texture-residual-priority/1' and 'artworkTextureCurriculum' in profile) and
                  intervention['schema']==f'asterion.{expected.lower()}-same-original-interventions/1' and
                  type(intervention['regions']) is bool and type(intervention['contours']) is bool and
                  not (intervention['contours'] and (expected=='E02' or 'drawingFrame' in profile or 'drawing' in profile)),

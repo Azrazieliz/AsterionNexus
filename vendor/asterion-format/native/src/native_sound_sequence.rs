@@ -178,7 +178,7 @@ impl NativeSession{
         self.check_output_retention(&native_context["dependencies"],"export",&cancel)?;
         context(native_context["result"].clone(),layout)
     }
-    fn acoustically_score_form(&self,mut ctx:Value,layout:&Layout,pcm:&[i32],b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<f64>{
+    fn acoustically_score_form(&self,mut ctx:Value,layout:&Layout,pcm:&[i32],hierarchical:bool,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<f64>{
         use crate::owned_inference::Tensor;
         if layout.channels!=2||pcm.is_empty()||pcm.len()%2!=0{return Err("E_SHAPE: stereo acoustic form readback".into());}
         let n=pcm.len()/2;
@@ -197,10 +197,13 @@ impl NativeSession{
         // These are actual candidate samples, not source acquisition records.
         // The helper measures local structure only and reads no stored music.
         let source=json!({"clock":{"sampleRate":layout.rate},"window":{"start":[0,0],"sourceShape":[1,2,n],"validExtent":[2,n]}});
-        let (form,_)=crate::owned_sound_corpus::observed_form(&raw,&valid,&source,layout.form.checked_add(1).ok_or("E_LIMIT: Sound form readback extent")?,b)?;
+        let capacity=layout.form.checked_add(1).ok_or("E_LIMIT: Sound form readback extent")?;
+        let (form,_)=if hierarchical{crate::owned_sound_corpus::observed_form_hierarchy(&raw,&valid,&source,capacity,b)?}
+            else{crate::owned_sound_corpus::observed_form(&raw,&valid,&source,capacity,b)?};
         let encoded=self.sound_sequence_tokens(layout,&form,layout.form,false,b)?;
         ctx["tokens"]=encoded.input;
-        let result=self.invoke_metered(&json!({"operation":format!("owned/{}/acoustic-form-likelihood",layout.label),"inputs":ctx}),b,cancel.clone())?;
+        let head=if hierarchical{"acoustic-form-hierarchy-likelihood"}else{"acoustic-form-likelihood"};
+        let result=self.invoke_metered(&json!({"operation":format!("owned/{}/{head}",layout.label),"inputs":ctx}),b,cancel.clone())?;
         if result["revision"]!=self.source.revision()||result["namespace"]!=self.source.namespace(){return Err("E_STALE: acoustic form readback".into());}
         self.check_output_retention(&result["dependencies"],"export",&cancel)?;
         evidence(&result["result"]["outputs"]["logits"],&encoded.targets,layout.form,0,b)

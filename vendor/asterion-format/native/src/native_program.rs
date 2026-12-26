@@ -30,6 +30,7 @@ use sha2::{Digest,Sha256};
 #[path="native_joint_identity_calibration.rs"]mod joint_identity_calibration;
 #[path="native_pregraph_identity_likelihood.rs"]mod pregraph_identity_likelihood;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
+#[path="native_creator_composition.rs"]mod creator_composition;
 #[path="native_row_correlation.rs"]mod row_correlation;
 #[path="native_row_path.rs"]mod row_path;
 #[path="native_mechanism_induction.rs"]pub(crate) mod mechanism_induction;
@@ -275,7 +276,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|"statistics.row-correlation"|"statistics.row-path"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"numeric.repeat"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"knowledge.fit-domain"|"knowledge.evaluate-written"|"knowledge.evaluate-control"|"value.map-markers"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.extentMask"|"image.textureCondition"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.reviewed-concept-proposals"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.diagnose-proposal"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-events"|"geometry.prepare-acquisition-views"|"geometry.prepare-acquisition-surface"|"geometry.prepare-acquisition-texture"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
-                    "image.recognition-relations"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
+                    "creator.partition-context"|"creator.compose-proposals"|"image.recognition-relations"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
                 }
@@ -525,6 +526,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
             "signal.fit-room-decay"=>self.eval_voice(op,e,scope,depth),
             "statistics.row-path"|"statistics.row-correlation"|"statistics.fit-recognition-calibration"|"statistics.fit-pregraph-group-likelihood"|
             "statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.reviewed-concept-proposals"=>self.eval_statistics(op,e,scope,depth),
+            "creator.partition-context"|"creator.compose-proposals"=>self.eval_creator_composition(op,e,scope,depth),
             "text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"text.realize-grammar"|
             "text.byte-length"|"text.chars"|"text.slice"=>self.eval_language(op,e,scope,depth),
             "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"=>self.eval_bytes(op,e,scope,depth),
@@ -2177,6 +2179,20 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
             }
             _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
         })
+    }
+    #[inline(never)]
+    fn eval_creator_composition(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        let partition=op=="creator.partition-context";
+        let value=self.eval(if partition{&e["context"]}else{&e["fragments"]},scope,depth+1)?;
+        let config=self.eval(if partition{&e["tokenizer"]}else{&e["roots"]},scope,depth+1)?;
+        let trained=if partition{usize::try_from(self.eval(&e["trainedContextSlots"],scope,depth+1)?.as_u64()
+            .ok_or("E_TYPE: actual Creator training extent")?)?}else{0};
+        self.account_memory_work()?;
+        let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: Creator composition live memory")?;
+        let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+        let result=if partition{creator_composition::partition(&value,&config,trained,&mut numerical,self.budget.cancellation())}
+            else{creator_composition::compose(&value,&config,&mut numerical,self.budget.cancellation())};
+        self.finish_numerical(&numerical,result)
     }
     #[inline(never)]
     fn eval_language(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{

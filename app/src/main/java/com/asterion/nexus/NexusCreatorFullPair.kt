@@ -25,7 +25,8 @@ internal object NexusCreatorFullPair {
             .put("receiptSha256",receipt)
     }
 
-    internal fun exercise(bank:JsonObject,id:String,heldOut:Boolean,learned:Set<String> = emptySet(),profile:String?=null):JSONObject{
+    internal fun exercise(bank:JsonObject,id:String,heldOut:Boolean,learned:Set<String> = emptySet(),profile:String?=null,
+                          excludedSealedSources:Set<String> = emptySet(),excludedSealedWorks:Set<String> = emptySet()):JSONObject{
         require(bank.getValue("schema").jsonPrimitive.content=="nexus.creator-construction-pair-exercises/1")
         val train=bank.getValue("construction").jsonArray
         val evaluation=bank.getValue("sealed").jsonArray
@@ -36,7 +37,9 @@ internal object NexusCreatorFullPair {
             train.map(::work).toSet().intersect(evaluation.map(::work).toSet()).isEmpty())
         fun matches(row:JsonElement)=profile==null||row.jsonObject.getValue("pair").jsonObject.getValue("tree").jsonObject
             .getValue("derivative").jsonPrimitive.content==profile
-        val available=(if(heldOut)evaluation else train).filter(::matches)
+        val available=(if(heldOut)evaluation else train).filter{row->
+            matches(row)&&(!heldOut||source(row) !in excludedSealedSources&&work(row) !in excludedSealedWorks)
+        }
         require(available.isNotEmpty())
         // Preserve the independently selected sealed arm exactly; structural
         // exposure is acquired exclusively from construction lessons.
@@ -102,6 +105,18 @@ internal object NexusCreatorFullPair {
         s.throwIfCanceled()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         return exercise(bank,id,true,profile=profile(training))
+    }
+    /** An adaptive experiment must use a different sealed construction work
+     * from the one that suggested the intervention. IDs only cross this
+     * boundary; target literals never become optimizer supervision. */
+    fun correctiveHeldout(c:Context,id:String,training:JSONObject,diagnostic:JSONObject,s:CancellationSignal):JSONObject{
+        s.throwIfCanceled()
+        val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
+        fun keys(key:String)=diagnostic.getJSONArray(key).let{a->(0 until a.length()).map(a::getString).toSet()}
+        val source=keys("sealedSources");val work=keys("sealedWorks")
+        val next=rows(training).map{row->exercise(bank,id,true,profile=profile(row),
+            excludedSealedSources=source,excludedSealedWorks=work)}
+        return if(training.has("pairs"))bundle(next) else next.single()
     }
     internal fun authoredSources(bank:JsonObject):Set<String> =
         bank.getValue("construction").jsonArray.map{p.digest(it.jsonObject.getValue("pair").toString())}.toSet()

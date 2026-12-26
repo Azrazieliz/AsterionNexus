@@ -280,7 +280,8 @@ internal object NexusArtworkTrainingSetup {
         val opt=s.optimizer;require(opt.getString("kind")=="adamw")
         val rate=opt.getDouble("learningRate");val decay=opt.getDouble("weightDecay");val clip=opt.getDouble("gradientClip")
         val objectives=JSONObject().put("schema","asterion.$code-native-corpus-objective/1").put("corpora",corpora).put("stageWeights",weights)
-            .put("allowUnlabeled",true).put("selfSupervision",JSONObject().put("schema","asterion.$code-same-original-interventions/1").put("regions",true).put("contours",profile=="E01"))
+            .put("allowUnlabeled",true).put("selfSupervision",JSONObject().put("schema","asterion.$code-same-original-interventions/1").put("regions",true).put("contours",profile=="E01")
+                .put("localDetail","observed-texture-residual-priority/1"))
             .put("steps",steps).put("numericalSeed",seed).put("stepsPerCheckpoint",1).put("learningRate",rate).put("weightDecay",decay)
             .put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         // The native preparation already combines this signed seed with

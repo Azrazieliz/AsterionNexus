@@ -103,6 +103,16 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                             val observation=JSONObject().put("schema","nexus.knowledge-production-observation/1")
                                 .put("sourceProfile",producer).put("knowledgeNamespace",ref.namespace).put("knowledgeRevision",ref.revision).put("knowledgeSha256",ref.sha)
                                 .put("receiptSha256",sha).put("receipt",receipt).put("qualityAccepted",false)
+                            if(law=="measured-domain"){
+                                val witnesses=NexusProductionKnowledgeWitness.collect(c,current,descriptor,receipt,sha,signal)
+                                if(witnesses!=null){
+                                    // No independently available control is
+                                    // an unresolved observation, not a
+                                    // completed or accepted study.
+                                    if(witnesses.length()==0)continue
+                                    observation.put("outputWitnesses",witnesses)
+                                }
+                            }
                             NexusKnowledgeEvolution.learn(c,current,law,observation,sha,signal)
                             ledger.remember(ref.namespace,law,sha)
                         }

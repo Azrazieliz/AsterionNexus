@@ -65,8 +65,16 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
         if a.get(key).is_none()||a[key]!=z[key]{return Err("E_MODEL: incremental Artwork requires the actual previous topology and parameter identities".into());}
     }
     let image=matches!(a["profile"].as_str(),Some("E01"|"E02"));
+    let prior_detail=&a["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["localDetail"];
+    let next_detail=&z["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["localDetail"];
+    // The new observed-original detail weighting preserves the same graph,
+    // objectives, original supervision and optimizer. Permit only this exact
+    // opt-in from an older profile; do not silently change other policies.
+    let detail_upgrade=image&&prior_detail.is_null()&&next_detail=="observed-texture-residual-priority/1";
     let profile_without_schedule=|source:&Value|{let mut result=source["imageProfile"].clone();
-        if image{if let Some(row)=result["corpusFlowProjection"].as_object_mut(){row.remove("stageWeights");}}result};
+        if image{if let Some(row)=result["corpusFlowProjection"].as_object_mut(){row.remove("stageWeights");}
+            if detail_upgrade{if let Some(policy)=result["corpusFlowProjection"]["selfSupervision"].as_object_mut(){policy.remove("localDetail");}}
+        }result};
     if profile_without_schedule(&a["source"])!=profile_without_schedule(&z["source"])||a["source"]["animationProfile"]!=z["source"]["animationProfile"]||a["source"]["geometryProfile"]!=z["source"]["geometryProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
     let stage_semantics=|q:&Value|{let mut rows=q["acquisition"]["stages"].clone();
         if image{if let Some(rows)=rows.as_array_mut(){for stage in rows{if let Some(row)=stage.as_object_mut(){row.remove("weight");}}}}rows};

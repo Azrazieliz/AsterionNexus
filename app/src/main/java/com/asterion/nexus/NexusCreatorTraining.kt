@@ -1353,7 +1353,17 @@ internal object NexusCreatorTraining {
                 architectureSource(c,route.profile)else null
             NexusArchitectureEvolution.adapt(c,route.profile,reviewed,signedRequest?.json(),architectureParent,signal)
             recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
-            val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)
+            val corrective=(intake as? NexusLocalCreatorGenesis)?.correctiveFocus()
+            val auto=corrective?.getString("role")
+            if(corrective!=null&&selection==null){
+                val predecessor=checkNotNull(NexusIntegratedExecutables.acquisition(c,route.profile))
+                require(predecessor.getString("requestSha256")==corrective.getString("parentRequest")&&
+                    NexusIntegratedExecutables.focus(c,route.profile)==null&&
+                    !reviewed.getJSONObject("authority").has("adapterFocus")){
+                    "The automatic corrective experiment must retain its exact previously tested predecessor."
+                }
+            }
+            val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)?:auto
                 else selection.optString("refinementFocus").takeIf{it.isNotBlank()}
             if(focus!=null){
                 require(NexusIntegratedExecutables.acquisition(c,route.profile)!=null){"Component refinement needs an authenticated acquisition journal"}
@@ -1837,6 +1847,12 @@ internal object NexusCreatorTraining {
     /** Same learned acoustic component only. Topology excludes the owner
      * recording roster, but includes every graph, parameter and objective.
      * This is not a full Voice genesis/refinement certificate. */
+    internal fun creatorRequest(c:Context,id:String,expected:String,signal:CancellationSignal):JSONObject{
+        val journal=Journal(c,id,full=checkNotNull(NexusFullAcquisition.route("E09")),signal=signal)
+        val signed=journal.read(0)
+        require(sha(signed.raw)==expected)
+        return signed.json().also{require(it.getString("profile")=="E09")}
+    }
     internal fun evaluateFullCreatorLaboratory(c:Context,id:String,holdout:JSONObject,signal:CancellationSignal):JSONObject{
         val route=checkNotNull(NexusFullAcquisition.route("E09"))
         val journal=Journal(c,id,full=route,signal=signal)

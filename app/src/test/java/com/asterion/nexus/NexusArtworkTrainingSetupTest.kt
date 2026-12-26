@@ -64,6 +64,7 @@ class NexusArtworkTrainingSetupTest {
         assertEquals(1200L*4,goals.getLong("steps"))
         assertEquals(setOf("codec","realistic-image-flow","native-conditioning","edit-localization"),goals.getJSONObject("corpora").keys().asSequence().toSet())
         assertFalse(goals.getJSONObject("selfSupervision").getBoolean("contours"))
+        assertEquals("observed-texture-residual-priority/1",goals.getJSONObject("selfSupervision").getString("localDetail"))
         assertEquals(1200L,goals.getJSONObject("stageWeights").getLong("realistic-image-flow"))
         val selected=grant.configuration.getJSONObject("corpora").getJSONObject("artwork").getJSONArray("preparations").getJSONObject(0).getJSONObject("selection")
         assertEquals("overview",selected.getJSONObject("artworkRoleScales").getString("realistic-image-flow"))

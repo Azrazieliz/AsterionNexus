@@ -132,11 +132,15 @@ internal object NexusFullAcquisition {
         } else null
         val blueprint=creator?.let{it.getString("native-construction")}
             ?.let{NexusCreatorApproval.document(it).getString("schema") in setOf("asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE)}==true
+        val focus=auth.optString("refinementFocus").takeIf{route.profile=="E09"&&it in route.roles}
+        val standard=route.roles.mapIndexed{i,_->if(blueprint&&i==0)route.steps-(route.roles.size-1) else 1}
+        val exactWeights=(0 until stages.length()).map{stages.getJSONObject(it).getInt("weight")}
+        require(exactWeights==standard||focus!=null&&exactWeights==NexusCreatorLearningPriority.weights(route.roles,route.steps,focus))
         val observed = mutableSetOf<String>()
         for ((i, role) in route.roles.withIndex()) {
             val stage = stages.getJSONObject(i)
             require(stage.get("entry")==role&&stage.get("corpus")==role&&components.getJSONObject(i).get("component")==role)
-            integer(stage,"weight",if(blueprint&&i==0)route.steps-(route.roles.size-1) else 1)
+            integer(stage,"weight",exactWeights[i])
             for(j in 0 until counts[i]){
             val row=samples.getJSONObject(counts.take(i).sum()+j)
             require(row.get("stage")=="stage-$i")

@@ -1,0 +1,68 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.max
+
+/** A failed matched analytic comparison may choose a new experiment, never a
+ * quality verdict. Use only role-relative regression, not incomparable raw
+ * loss units, and never pass a held-out target into the next optimizer. */
+internal object NexusCreatorLearningPriority {
+    fun choose(roles:List<String>, samples:JSONArray, before:JSONArray, after:JSONArray):String? {
+        if(samples.length()==0||samples.length()!=before.length()||samples.length()!=after.length())return null
+        val score=mutableMapOf<String,Double>()
+        for(i in 0 until samples.length()){
+            val stage=samples.getJSONObject(i).optString("stage").removePrefix("stage-").toIntOrNull()?:return null
+            val role=roles.getOrNull(stage)?:return null
+            val a=before.getDouble(i);val b=after.getDouble(i)
+            if(!a.isFinite()||!b.isFinite()||a<0||b<0)return null
+            if(b>a+1e-8*(1+a)){
+                // Worst independent observation of a role remains visible;
+                // six constructor domains cannot hide one bad domain in an average.
+                val delta=(b-a)/max(a,b)
+                score[role]=max(score[role]?:0.0,delta)
+            }
+        }
+        val ordered=score.entries.sortedByDescending{it.value}
+        if(ordered.isEmpty())return null
+        if(ordered.size>1&&ordered[0].value-ordered[1].value<=1e-8)return null
+        return ordered.first().key
+    }
+    fun independent(request:JSONObject,roles:List<String>,focus:String):Boolean{
+        val architecture=request.getJSONObject("proposal").getJSONObject("architecture")
+        val programs=architecture.getJSONObject("programs")
+        val catalog=architecture.getJSONObject("parameters")
+        fun used(role:String):Set<String>{
+            val values=programs.getJSONObject(role).getJSONObject("parameters")
+            return values.keys().asSequence().mapNotNull{key->
+                val owned=values.getJSONObject(key).optString("owned_name")
+                when{
+                    catalog.has(key)->key
+                    catalog.has(owned)->owned
+                    catalog.has("parameter/$owned")->"parameter/$owned"
+                    else->null
+                }
+            }.filter{catalog.optJSONObject(it)?.optBoolean("trainable")==true}.toSet()
+        }
+        val selected=used(focus);val other=roles.filter{it!=focus}.flatMap{used(it)}.toSet()
+        return (selected-other).isNotEmpty()&&other.isNotEmpty()
+    }
+    fun weights(roles:List<String>,steps:Int,focus:String):List<Int>{
+        require(focus in roles&&steps>=roles.size)
+        return roles.map{if(it==focus)steps-roles.size+1 else 1}
+    }
+    /** The new request itself carries signed refinementFocus, enforced by
+     * native graph-incidence exclusion of shared/frozen parameters. */
+    fun apply(request:JSONObject,focus:String,roles:List<String>,steps:Int){
+        val authority=request.getJSONObject("authority")
+        require(authority.optBoolean("learningAllowed")&&!authority.optBoolean("sealedTruth")&&!authority.has("adapterFocus"))
+        val stages=request.getJSONObject("proposal").getJSONObject("acquisition").getJSONArray("stages")
+        require(stages.length()==roles.size)
+        val weights=weights(roles,steps,focus)
+        for(i in roles.indices){
+            require(stages.getJSONObject(i).getString("entry")==roles[i])
+            stages.getJSONObject(i).put("weight",weights[i])
+        }
+        authority.put("refinementFocus",focus)
+    }
+}

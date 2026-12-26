@@ -50,13 +50,13 @@ internal object NexusRasterSurvey {
     }
     /** Rejoin a verified owner-selected generated PNG without copying its
      * bytes. Only this app's immutable project result can be an alias source. */
-    fun reuseResult(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal,inspect:(File)->Unit):File?{
+    fun reuseResult(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal,review:Boolean=false,inspect:(File)->Unit):File?{
         require(saved.profile in setOf("E01","E02")&&saved.mime=="image/png"&&saved.project!=null)
         val (exact,source)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved))
         require(exact==saved)
         NexusIntegratedResults.verify(source,saved,signal)
         inspect(source)
-        val dir=root(c)
+        val dir=root(c,review)
         val target=File(dir,saved.sha+".source")
         require(target.canonicalFile==target.absoluteFile)
         synchronized(this){
@@ -71,7 +71,7 @@ internal object NexusRasterSurvey {
             val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
             try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
         }
-        return original(c,saved.sha,signal)
+        return original(c,saved.sha,signal,review)
     }
 
     fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE,review:Boolean=false,

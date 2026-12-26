@@ -119,14 +119,22 @@ pub(in super::super) fn derive(request:&Value,sample:&mut Value,media:&Value,b:&
         if read("phones",i)?==0.0{continue}
         let a=(read("start",i)?*hop).round() as usize;let z=(read("end",i)?*hop).round() as usize;
         if a>=z||z>frames{return Err("E_EVIDENCE: observed Voice interval outside original".into())}
-        let span=(z-a) as u64*16+8192;
-        let (values,pitch)=b.with_memory_cap(b.limits.memory_bytes.checked_sub(span).and_then(|v|v.checked_sub(memory)).ok_or("E_RESOURCE_EXHAUSTED: performance measure")?,|b|{
+        let span=((z-a) as u64).checked_mul(16).and_then(|v|v.checked_add((width as u64).checked_mul(16)?)).and_then(|v|v.checked_add(8192))
+            .ok_or("E_LIMIT: voiced measurement workspace")?;
+        let (values,pitch,extra)=b.with_memory_cap(b.limits.memory_bytes.checked_sub(span).and_then(|v|v.checked_sub(memory)).ok_or("E_RESOURCE_EXHAUSTED: performance measure")?,|b|{
             let pcm=data[a..z].iter().map(|v|v.as_f64().ok_or("E_EVIDENCE: actual Voice scalar")).collect::<std::result::Result<Vec<_>,_>>()?;
-            acoustic(&pcm,rate,b)
+            let (values,pitch)=acoustic(&pcm,rate,b)?;
+            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+            let extra=crate::native_session::voice_phrase::prosody::project(&pcm,width,&|work|{
+                b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: acquired Voice prosody work")?;
+                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: acquired Voice prosody".into());}used.set(next);Ok(())
+            })?;
+            b.charge(used.get(),0)?;Ok((values,pitch,extra))
         })?;
         valid[i]=1.0;duration[i]=((z-a) as f64/hop).ln();
         features[i*width..i*width+8].copy_from_slice(&values);mask[i*width..i*width+8].fill(1.0);
         if pitch.is_none(){mask[i*width+7]=0.0;}
+        for(j,v)in extra.into_iter().enumerate(){if let Some(value)=v{features[i*width+8+j]=value;mask[i*width+8+j]=1.0;}}
         if read("voiced",i)?==1.0{
             // Very short articulated intervals need not contain enough
             // cycles to resolve pitch. Keep their genuine voicing annotation,

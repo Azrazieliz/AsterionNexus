@@ -1,0 +1,36 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+class NexusCreatorLearningPriorityTest {
+    private val roles=listOf("constructor","image","audio")
+    private fun samples(vararg stages:Int)=JSONArray(stages.map{JSONObject().put("stage","stage-$it")})
+    @Test fun comparesRelativeRegressionRatherThanRawLossMagnitude(){
+        assertEquals("audio",NexusCreatorLearningPriority.choose(roles,samples(0,0,1,2),
+            JSONArray(listOf(100.0,100.0,10000.0,1.0)),JSONArray(listOf(70.0,100.0,10001.0,2.0))))
+        assertEquals("constructor",NexusCreatorLearningPriority.choose(roles,samples(0,0,1,2),
+            JSONArray(listOf(1.0,10.0,4.0,4.0)),JSONArray(listOf(2.0,1.0,4.0,4.0))))
+        assertNull(NexusCreatorLearningPriority.choose(roles,samples(0,1),JSONArray(listOf(1.0,2.0)),JSONArray(listOf(2.0,4.0))))
+        assertNull(NexusCreatorLearningPriority.choose(roles,samples(0,1),JSONArray(listOf(2.0,2.0)),JSONArray(listOf(1.0,2.0))))
+    }
+    @Test fun actualCreatorGraphsHaveExclusiveParametersAndNewCourseKeepsExactStageRoster(){
+        val file=listOf(File("src/main/assets/asterion/creator-graphs-v4.json"),File("app/src/main/assets/asterion/creator-graphs-v4.json")).first{it.isFile}
+        val seed=JSONObject(file.readText())
+        val stage=seed.getJSONArray("stages")
+        val actual=(0 until stage.length()).map{stage.getJSONObject(it).getString("entry")}
+        val request=JSONObject().put("proposal",JSONObject().put("architecture",seed.getJSONObject("architecture"))
+            .put("acquisition",JSONObject().put("stages",stage))).put("authority",JSONObject().put("learningAllowed",true).put("sealedTruth",false))
+        assertTrue(NexusCreatorLearningPriority.independent(request,actual,"source-image"))
+        assertFalse(NexusCreatorLearningPriority.independent(request,actual,"native-construction"))
+        NexusCreatorLearningPriority.apply(request,"source-image",actual,16)
+        assertEquals("source-image",request.getJSONObject("authority").getString("refinementFocus"))
+        val weights=(0 until stage.length()).map{stage.getJSONObject(it).getInt("weight")}
+        assertEquals(16,weights.sum());assertEquals(9,weights[actual.indexOf("source-image")])
+        assertEquals(actual,(0 until stage.length()).map{stage.getJSONObject(it).getString("entry")})
+        assertTrue(weights.filterIndexed{i,_->actual[i]!="source-image"}.all{it==1})
+    }
+}

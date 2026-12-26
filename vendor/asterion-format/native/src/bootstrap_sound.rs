@@ -629,10 +629,10 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
     // to acoustic readback. No duplicate learned weights or external model.
     // Earlier editions without this acquired entry retain their exact path.
     let mut acoustic=out.get("long-form").ok_or("E_MODEL: acquired Sound form head")?.clone();
-    let name=format!("owned/{label}/acoustic-form-likelihood");
+    let name=format!("owned/{label}/acoustic-form-hierarchy-likelihood");
     acoustic["operation"]=json!(name);
     acoustic["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
-    out.insert("acoustic-form-likelihood".into(),acoustic);
+    out.insert("acoustic-form-hierarchy-likelihood".into(),acoustic);
     Ok(Value::Object(out))
 }
 pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{

@@ -314,7 +314,7 @@ fn semantic_blueprint_training(request:&Value,b:&mut Budget<'_>)->Result<bool>{
     let lesson=parse(raw.as_bytes(),b)?;
     Ok(lesson["schema"]=="asterion.creator-full-construction-lesson/2"||evidence::is_bundle(&lesson))
 }
-fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, b: &mut Budget<'_>) -> Result<()> {
+fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&Value, trained:usize, b: &mut Budget<'_>) -> Result<()> {
     use std::io::Read;
     let compilers: [(&str, &[u8]);6] = [
         ("K01",include_bytes!("creator_provider_k01.json.gz")),
@@ -356,13 +356,44 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, b: &mu
             root["prefixItems"]=json!(keys.iter().map(|key|json!({"const":key})).collect::<Vec<_>>());
         }
         let name=format!("creator/decode-full/{profile}");
-        let decoder=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":{
-            "op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({
-                "captured_context":{"op":"input","path":"/captured_context"}}))}],
+        let input=json!({"op":"input","path":"/captured_context"});
+        let variable=|name:&str|json!({"op":"var","name":name});
+        let get=|value:Value,path:&str|json!({"op":"get","value":value,"path":path});
+        let record=|fields:Value|json!({"op":"record","fields":fields});
+        let call=|name:&str,args:Vec<Value>|json!({"op":"call","name":name,"args":args});
+        let merge=|a:Value,z:Value|json!({"op":"merge","replace":true,"args":[a,z]});
+        let one=|context:Value|json!({"op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({"captured_context":context}))}],
             "body":invocation("construction-window",json!({
-                "context_tensor":{"op":"get","path":"/context","value":{"op":"var","name":"encoded"}},
-                "context_mask":{"op":"get","path":"/mask","value":{"op":"var","name":"encoded"}},
-                "value_schema":constant(schema)}))}});
+                "context_tensor":get(variable("encoded"),"/context"),"context_mask":get(variable("encoded"),"/mask"),
+                "value_schema":constant(schema.clone())}))});
+        // Retained qualification paths or legacy full-tree teachers keep
+        // their exact old mechanism. New operational semantic Blueprint
+        // editions may compose independently decoded source groups when
+        // the complete actual context outgrows its acquired training extent.
+        let decoder=if blueprint&&em.creator_operational {
+            let group=variable("group");
+            let context=merge(input.clone(),record(json!({"task":merge(get(input.clone(),"/task"),record(json!({"evidence":get(group.clone(),"/evidence")})))})));
+            let fragments=json!({"op":"map","value":get(variable("partition"),"/groups"),"itemName":"group","body":record(json!({
+                "roots":get(group,"/roots"),"decoded":call("decode-one",vec![context])}))});
+            let whole=call("decode-one",vec![input.clone()]);
+            let unresolved=get(variable("composed"),"/bounded_search/composition");
+            let recovery=record(json!({"state":constant(json!("whole-context-recovery")),"unresolvedAttempt":unresolved.clone()}));
+            let fallback_values=json!({"op":"map","value":get(variable("fallback"),"/values"),"itemName":"candidate",
+                "body":merge(variable("candidate"),record(json!({"composition":recovery})))});
+            let fallback_search=merge(get(variable("fallback"),"/bounded_search"),record(json!({"compositionAttempt":unresolved})));
+            let fallback=json!({"op":"let","bindings":[{"name":"fallback","value":whole.clone()}],
+                "body":merge(variable("fallback"),record(json!({"bounded_search":fallback_search,"values":fallback_values})))});
+            json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+                "functions":{"decode-one":{"parameters":["context"],"body":one(variable("context"))}},
+                "body":{"op":"let","bindings":[{"name":"partition","value":{"op":"creator.partition-context","context":input,
+                    "tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
+                    "body":{"op":"if","condition":get(variable("partition"),"/partitioned"),
+                        "then":{"op":"let","bindings":[{"name":"fragments","value":fragments},
+                            {"name":"composed","value":{"op":"creator.compose-proposals","fragments":variable("fragments"),
+                                "roots":get(variable("partition"),"/sourceRoots")}}],
+                            "body":{"op":"if","condition":get(variable("composed"),"/complete"),"then":variable("composed"),"else":fallback}},
+                        "else":whole}}})
+        }else{json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":one(input)})};
         let decoder_id=em.mechanism(&name,decoder,"native.program",
             contract("e09",&name,&["captured_context"],&["complete","values","decode_policy","bounded_search"]),true,b)?;
         let roots=em.exports[&name]["closureRoots"].as_array_mut().ok_or("E_MODEL: Creator decoder roots")?;
@@ -371,6 +402,15 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, b: &mu
         }
         let name=format!("construct/file/{profile}/main");
         let mut program=source["compiler"].take();
+        if blueprint&&em.creator_operational {
+            // Store measured composition provenance beside, not inside, the
+            // exact signed training-pair wire. Reopened downstream review can
+            // distinguish composed teaching from a single learned decode.
+            let fields=program.pointer_mut("/body/body/fields/nativeCandidate/fields/construction/fields")
+                .and_then(Value::as_object_mut).ok_or("E_MODEL: Creator construction receipt location")?;
+            if fields.contains_key("composition"){return Err("E_MODEL: duplicate Creator composition receipt".into());}
+            fields.insert("composition".into(),json!({"op":"get","value":variable("choice"),"path":"/composition","default":null}));
+        }
         symbolically_bind(&mut program,&json!({"owner":ids["owner"],"direct-construction-decoder":decoder_id}))?;
         let boundary=contract("e09",&name,&["evidence","objective","seed"],&["nativeCandidate"]);
         let mid=em.mechanism(&name,program,"native.program",boundary,true,b)?;
@@ -475,7 +515,7 @@ pub(super) fn compile(
     let mut ids = heads(&mut em, arch, &lex, b)?;
     ids["owner"] = json!(namespace);
     let catalog = production(&mut em, arch, namespace, &ids, &mut templates, b)?;
-    knowledge_compilers(&mut em, &ids, semantic_blueprint_training(target.request,b)?,b)?;
+    knowledge_compilers(&mut em, &ids, semantic_blueprint_training(target.request,b)?,&lex,dimension(&source["creatorProfile"]["context_capacity"])?,b)?;
     let (studies, roots) = retain(&mut em, observed, &ids, b)?;
     finish::paired(
         em,
@@ -514,7 +554,7 @@ pub(super) fn compile_direct(
     let mut ids=heads(&mut em,arch,&lex,b)?;
     ids["owner"]=json!(namespace);
     let catalog=production(&mut em,arch,namespace,&ids,&mut templates,b)?;
-    knowledge_compilers(&mut em,&ids,semantic_blueprint_training(target.request,b)?,b)?;
+    knowledge_compilers(&mut em,&ids,semantic_blueprint_training(target.request,b)?,&lex,dimension(&source["creatorProfile"]["context_capacity"])?,b)?;
     let (studies,roots)=retain(&mut em,observed,&ids,b)?;
     finish::direct_creator(em,epoch,&catalog,&pin,studies,roots,&assets["initialCreator"]["declaredBoundaries"],b,c)
 }

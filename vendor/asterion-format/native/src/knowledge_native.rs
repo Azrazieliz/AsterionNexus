@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(test)]
 #[path="native_graph_tests.rs"]mod graph_tests;
-#[path="native_written_method_rules.rs"]mod written_rules;
+#[path="native_written_method_rules.rs"]pub(crate) mod written_rules;
 #[path="knowledge_theme_creation.rs"]pub(crate) mod theme_creation;
 
 /// Compile-time owned written-policy evaluator: the authored policy is

@@ -234,10 +234,29 @@ pub(super) fn render(
     // Existing independently measured alignment, continuity and clipping
     // criteria remain the first decision. A learned form prior can resolve
     // only a physically non-regressive near tie, never override poor audio.
-    let admissible=active(&goal)&&active(&first)&&active(&second)&&distinct&&
+    let mut admissible=active(&goal)&&active(&first)&&active(&second)&&distinct&&
         non_regressive(x,y,left,right,first.full_scale,second.full_scale);
+    let hierarchy_operation=format!("owned/{}/acoustic-form-hierarchy-likelihood",layout.label);
+    let hierarchical=session.source.reader.manifest().manifest.exports.contains_key(&hierarchy_operation);
+    let operation=if hierarchical{hierarchy_operation}else{format!("owned/{}/acoustic-form-likelihood",layout.label)};
+    let mut expressive=None;
+    if hierarchical&&admissible{
+        // Within the same section, learn whether an aligned repeat preserves
+        // broad accent contour as well as local pulse. This is measured on
+        // actual rendered candidates and prior bar, not an artistic verdict.
+        let observe=|candidate:&Shape,b:&mut Budget<'_>|->Result<f64>{
+            let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+            let result=crate::owned_sound_corpus::acoustic_contour_distance(&goal.levels,&candidate.levels,&|w|{
+                b.check()?;let next=work.get().checked_add(w).ok_or("E_LIMIT: acoustic contour work")?;
+                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: expressive Sound contour".into());}work.set(next);Ok(())
+            })?;
+            b.charge(work.get(),0)?;Ok(result)
+        };
+        let baseline=observe(&first,b)?;let guided=observe(&second,b)?;
+        admissible=guided<=baseline+1e-6;
+        expressive=Some(json!({"policy":"asterion.acoustic-contour/1","baseline":baseline,"guided":guided,"nonRegressive":admissible,"claimsIndependentAcceptance":false}));
+    }
     let mut selected=admissible&&y[0]+1e-6<x[0];
-    let operation=format!("owned/{}/acoustic-form-likelihood",layout.label);
     let mut learned=None;
     if admissible&&!selected&&layout.channels==2&&session.source.reader.manifest().manifest.exports.contains_key(&operation){
         let limits=b.limits.clone();
@@ -249,18 +268,18 @@ pub(super) fn render(
         b.limits.output_bytes=b.output_bytes+limits.output_bytes.saturating_sub(b.output_bytes)/3;
         let result=(||->Result<(f64,f64)>{
             let context=session.acoustic_form_context(q,layout,b,cancel.clone())?;
-            let baseline=session.acoustically_score_form(context.clone(),layout,&a,b,cancel.clone())?;
-            let guided=session.acoustically_score_form(context,layout,&z,b,cancel.clone())?;
+            let baseline=session.acoustically_score_form(context.clone(),layout,&a,hierarchical,b,cancel.clone())?;
+            let guided=session.acoustically_score_form(context,layout,&z,hierarchical,b,cancel.clone())?;
             Ok((baseline,guided))
         })();
         b.limits=limits;
         match result{
             Ok((baseline,guided))=>{
                 selected=guided+1e-6<baseline;
-                learned=Some(json!({"policy":"asterion.observed-sound-form/1","baselineNll":baseline,"guidedNll":guided,"selected":selected,"claimsIndependentAcceptance":false}));
+                learned=Some(json!({"policy":if hierarchical{"asterion.observed-sound-form/2"}else{"asterion.observed-sound-form/1"},"baselineNll":baseline,"guidedNll":guided,"selected":selected,"claimsIndependentAcceptance":false}));
             },
             Err(error) if error.to_string().contains("E_RESOURCE_EXHAUSTED")||error.to_string().contains("E_BUDGET")=>{
-                learned=Some(json!({"policy":"asterion.observed-sound-form/1","state":"insufficient-operation-resources","selected":false,"claimsIndependentAcceptance":false}));
+                learned=Some(json!({"policy":if hierarchical{"asterion.observed-sound-form/2"}else{"asterion.observed-sound-form/1"},"state":"insufficient-operation-resources","selected":false,"claimsIndependentAcceptance":false}));
             },
             Err(error)=>return Err(error),
         }
@@ -274,6 +293,7 @@ pub(super) fn render(
         "independentQualification":false
     });
     if let Some(value)=learned{decision["learnedForm"]=value;}
+    if let Some(value)=expressive{decision["hierarchicalContour"]=value;}
     b.output(&decision)?;
     let mut result = if selected { guided } else { base };
     result["pulse"] = decision;

@@ -1113,12 +1113,26 @@ def measured_knowledge_evolution_declaration(derivative):
     producers = {"K01": ["E01", "E02", "E03", "E06", "E08"], "K02": ["E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08"],
         "K03": ["E01", "E02", "E03", "E04"], "K04": ["E01", "E02", "E03", "E04"],
         "K05": ["E05", "E06"], "K06": ["E03", "E04"]}[derivative]
-    return {"operation": "knowledge.evolve.measured-domain", "observationRole": "retained-production-receipt",
+    declaration = {"operation": "knowledge.evolve.measured-domain", "observationRole": "retained-production-receipt",
         "sourceProfiles": producers, "acceptsHistoricalEvidence": False,
         "measurementKinds": MEASURED_EVOLUTION_ROLES[derivative],
         "fieldDeclaration": {"measurementLearning": {"kind": "one measured domain kind", "units": "actual unit",
             "reportPointer": "exact actual native specialist report observation; optional lossPointer for methodology outcome"},
             "value": {"estimate": "operative native estimate", "measurements": "exact independently measured source rows"}}}
+    if derivative == "K04":
+        # Optional field-level enrollment only: the owner must actually
+        # reserve a distinct independently verified original. Never fill
+        # these values from a producer's self-description or an example.
+        declaration["fieldDeclaration"]["optionalProductionWitness"] = {
+            "location": "measurementLearning.productionWitness",
+            "kind": "style-contour", "units": "normalized-luma-code-gradient-energy",
+            "schema": "asterion.k04-production-raster-witness/1",
+            "metric": "cell-luma-gradient-energy", "controlRole": "independent-held-out",
+            "controlSha256": "exact independently reserved original SHA-256",
+            "teachingRoots": "actual independent teaching source digests excluding control",
+            "maximumAbsoluteDifference": "owner-declared comparison tolerance in the measured units",
+        }
+    return declaration
 
 
 def character_voice_contract():

@@ -83,13 +83,19 @@ internal class NexusSoundPulse(
                 !row.getBoolean("independentQualification"))
             if(chose)require(row.getString("guided")!=row.getString("baseline")&&row.getString("guided")!=row.getString("reference"))
             row.optJSONObject("learnedForm")?.let{form->
-                require(form.getString("policy")=="asterion.observed-sound-form/1"&&
+                require(form.getString("policy") in setOf("asterion.observed-sound-form/1","asterion.observed-sound-form/2")&&
                     !form.getBoolean("claimsIndependentAcceptance")&&form.getBoolean("selected")==chose)
                 if(form.has("state"))require(form.getString("state")=="insufficient-operation-resources"&&!chose)
                 else{
                     val baseline=form.getDouble("baselineNll");val guided=form.getDouble("guidedNll")
                     require(baseline.isFinite()&&guided.isFinite()&&chose==(guided+1e-6<baseline))
                 }
+            }
+            row.optJSONObject("hierarchicalContour")?.let{form->
+                require(form.getString("policy")=="asterion.acoustic-contour/1"&&!form.getBoolean("claimsIndependentAcceptance"))
+                val baseline=form.getDouble("baseline");val guided=form.getDouble("guided")
+                require(baseline.isFinite()&&guided.isFinite()&&form.getBoolean("nonRegressive")== (guided<=baseline+1e-6))
+                if(chose)require(form.getBoolean("nonRegressive"))
             }
             note[0]=(if(chose)2 else 1).toByte()
             MessageDigest.getInstance("SHA-256").digest(p.utf8(p.canonical(row))).copyInto(note,1)

@@ -127,3 +127,21 @@ def test_artwork_corpus_uses_exact_topology_grid_and_mixed_original_windows():
     # The real native acquisition request has an objective envelope; only
     # its goals contain the selected corpus schedule. No new host fields.
     assert any(isinstance(v,dict) and v.get("op")=="get" and v.get("path")=="/goals" for v in walk(architecture_program["body"]))
+
+
+def test_local_detail_priority_is_explicit_and_needs_actual_texture_curriculum():
+    from asterion.owned.bootstrap_image import _corpus_curriculum
+    from asterion.owned.contracts import OwnedFault
+    for profile,roles in [("E01",("codec","image-flow","analytic-drawing","native-conditioning","edit-localization")),
+                          ("E02",("codec","realistic-image-flow","native-conditioning","edit-localization"))]:
+        marker={"schema":f"asterion.{profile.lower()}-native-corpus-codec-flow/1","allowUnlabeled":True,
+            "corpora":{r:"artwork" for r in roles},"selfSupervision":{
+                "schema":f"asterion.{profile.lower()}-same-original-interventions/1","regions":True,"contours":profile=="E01",
+                "localDetail":"observed-texture-residual-priority/1"}}
+        selected={"artworkTextureCurriculum":{},"corpusFlowProjection":marker}
+        assert _corpus_curriculum(selected,profile)==marker
+        for invalid in [{"corpusFlowProjection":marker},
+                        {**selected,"corpusFlowProjection":{**marker,"selfSupervision":{**marker["selfSupervision"],"localDetail":"invented-labels"}}}]:
+            try: _corpus_curriculum(invalid,profile)
+            except OwnedFault: pass
+            else: raise AssertionError("local detail cannot be silently applied without actual same-original texture evidence")

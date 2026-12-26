@@ -9,6 +9,8 @@ use std::{collections::BTreeMap,sync::Arc};
 
 const PROJECTION:&str="asterion.e01-native-corpus-codec-flow/1";
 const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
+#[path="owned_artwork_detail.rs"] mod detail;
+use detail::{LOCAL_DETAIL,local_detail_weights};
 fn roles(profile:&Value)->Result<&'static [&'static str]>{
     match profile.as_str(){
         Some("E01")=>Ok(&["codec","image-flow","analytic-drawing","native-conditioning","edit-localization"]),
@@ -33,8 +35,9 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|v.len()!=3)||
-            policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none(){
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=4).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail")))||
+            policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
+            policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none()){
             return Err("E_MODEL: explicit same-original Artwork intervention policy".into());
         }
         if policy["contours"]==true&&(architecture["profile"]=="E02"||architecture["source"]["imageProfile"].get("drawingFrame").is_some()){
@@ -360,9 +363,25 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     let media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
     let valid=tensor_for(&row["fields"][extent_field],&Value::Null)?;
     b.charge(n*8+1,0)?;
-    let mask=actual_valid(&media,&valid)?;
+    let mut mask=actual_valid(&media,&valid)?;
     let mut additions=BTreeMap::new();
     if role=="codec"{
+        if config["selfSupervision"]["localDetail"]==LOCAL_DETAIL{
+            let native=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
+                .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: local Artwork detail original receipt")?;
+            if native["nativeWindowPreserved"]==true&&native["textureConditioning"]["targetIsOriginal"]==true{
+                let residual=tensor_for(&row["fields"]["texture_residual"],&Value::Null)?;
+                let observed_texture_valid=tensor_for(&row["fields"]["texture_valid"],&Value::Null)?;
+                let (weighted,mut proof)=local_detail_weights(&media,&mask,&residual,&observed_texture_valid,b)?;
+                proof["originalSha256"]=json!(hash);proof["selectedWindow"]=native["selectedWindow"].clone();
+                // The raw prepared mask has already been authenticated and
+                // checked against actual visibility. The live recipe now
+                // derives soft support for the same signed objectives; no
+                // caller can supply a replacement target or unseen pixel.
+                row["fields"]["texture_valid"]=record(&media.shape,weighted.clone())?;
+                row["artworkLocalDetail"]=proof;mask=weighted;
+            }
+        }
         additions.insert("media_valid",record(&media.shape,mask.clone())?);
         for (axis,port,vport) in [(2,"row_delta","row_delta_valid"),(3,"column_delta","column_delta_valid")]{
             let (delta,mask)=adjacent(&media,&mask,axis,b)?;

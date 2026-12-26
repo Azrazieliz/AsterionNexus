@@ -145,6 +145,10 @@ internal object NexusVoicePhrases {
                         require(fit.getString("policy")=="asterion.voice-measured-performance/1"&&
                             p.sha.matches(fit.getString("targetDigest"))&&fit.getDouble("error").isFinite()&&
                             !fit.getBoolean("claimsIntelligibility")&&!fit.getBoolean("claimsIdentity"))
+                        fit.optJSONObject("prosody")?.let{prosody->
+                            require(prosody.getString("policy")=="asterion.voice-prosody-hierarchy/1"&&prosody.getLong("observedCoordinates")>=0L)
+                            for(key in listOf("extraError","contourError"))require(prosody.isNull(key)||prosody.getDouble(key).let{it.isFinite()&&it>=0.0})
+                        }
                     }
                     it.optJSONObject("performanceRetake")?.let{proof->
                         require(proof.getString("policy")=="asterion.voice-measured-performance/1"&&

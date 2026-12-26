@@ -357,6 +357,9 @@ fn window(
         // Signed proof that the learned acoustic columns correspond to the
         // actual compact observation feature law, not arbitrary latent rows.
         production_card["performanceReadbackPolicy"]=json!("asterion.voice-measured-performance/1");
+        // New editions have exact intra-phone dyadic supervision in expanded
+        // coordinates, and a macro-contour comparison even at width eight.
+        production_card["prosodyProjection"]=json!("asterion.voice-prosody-hierarchy/1");
     }
     if !cooperation.is_null(){
         production_card["cooperationSlots"]=json!([cooperation]);production_card["defaults"]["voiceIdentity"]=Value::Null;

@@ -215,6 +215,122 @@ fn bundle_step(points:&[V3],original:&[V3],fit:&[Observation],cameras:&mut [Came
     Ok(changes)
 }
 
+// Calibrated image equations constrain the actual metric displacement
+// before nonlinear fitting. Solving in displacement coordinates avoids
+// unnecessary cancellation for a translated model. This initialization
+// has no held-out argument and cannot use independent acceptance evidence.
+#[derive(Clone,Copy)]
+struct SeedNormal{gram:Mat3,rhs:V3,sigma:f64,first_view:Option<usize>,multiple_views:bool}
+impl Default for SeedNormal{
+    fn default()->Self{Self{gram:[[0.;3];3],rhs:[0.;3],sigma:f64::INFINITY,first_view:None,multiple_views:false}}
+}
+fn solve_seed(mut a:[[f64;4];3],rank:f64)->Option<V3>{
+    for k in 0..3{
+        let pivot=(k..3).max_by(|i,j|a[*i][k].abs().total_cmp(&a[*j][k].abs()))?;
+        a.swap(k,pivot);
+        let diagonal=a[k][k];
+        if !diagonal.is_finite()||diagonal.abs()<=rank{return None;}
+        for i in k+1..3{
+            let factor=a[i][k]/diagonal;
+            for j in k+1..4{a[i][j]-=factor*a[k][j];}
+        }
+    }
+    let mut x=[0.;3];
+    for i in (0..3).rev(){
+        x[i]=(a[i][3]-(i+1..3).map(|k|a[i][k]*x[k]).sum::<f64>())/a[i][i];
+    }
+    x.iter().all(|n|n.is_finite()).then_some(x)
+}
+fn triangulated_seed(original:&[V3],fit:&[Observation],cameras:&[Camera],edges:&[[usize;2]],faces:&[Face],
+    protected:&[bool],seams:&[Vec<usize>],p:&mut Vec<V3>,policy:&Policy,rank:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        b.reserve((original.len()as u64).checked_mul(240).ok_or("E_LIMIT: actual multiview seed workspace")?)?;
+        // A seam receives the SAME displacement, not independently
+        // triangulated endpoints that would tear an unobserved chart.
+        let mut group=vec![None;original.len()];let mut groups=0usize;
+        for seam in seams{
+            b.charge(seam.len()as u64,c)?;
+            if protected[seam[0]]{continue;}
+            for &i in seam{group[i]=Some(groups);}
+            groups+=1;
+        }
+        for i in 0..original.len(){
+            b.charge(1,c)?;
+            if !protected[i]&&group[i].is_none(){group[i]=Some(groups);groups+=1;}
+        }
+        let mut rows=vec![SeedNormal::default();groups];
+        for o in fit{
+            b.charge(4,c)?;
+            if let Some(i)=group[o.vertex]{rows[i].sigma=rows[i].sigma.min(o.sigma[0]).min(o.sigma[1]);}
+        }
+        for o in fit{
+            b.charge(128,c)?;
+            let Some(i)=group[o.vertex]else{continue;};
+            let camera=cameras[o.view];let row=&mut rows[i];let mut used=false;
+            for axis in 0..2{
+                let coefficient=std::array::from_fn::<_,3,_>(|k|camera[axis][k]-o.image[axis]*camera[2][k]);
+                let constant=camera[axis][3]-o.image[axis]*camera[2][3];
+                let extent=length(coefficient);
+                if !extent.is_finite()||extent<=0.{continue;}
+                let normal=mul(coefficient,1./extent);
+                let rhs=-(constant/extent+dot(normal,original[o.vertex]));
+                let weight=(row.sigma/o.sigma[axis]).powi(2);
+                if !rhs.is_finite()||!weight.is_finite()||weight<=0.{continue;}
+                for j in 0..3{
+                    row.rhs[j]+=weight*normal[j]*rhs;
+                    for k in 0..3{row.gram[j][k]+=weight*normal[j]*normal[k];}
+                }
+                used=true;
+            }
+            if used{
+                if let Some(first)=row.first_view{row.multiple_views|=first!=o.view;}else{row.first_view=Some(o.view);}
+            }
+        }
+        let mut supported=0usize;let mut directions=vec![[0.;3];groups];
+        for (i,row) in rows.iter().enumerate(){
+            b.charge(128,c)?;
+            if !row.multiple_views{continue;}
+            let trace=(0..3).map(|k|row.gram[k][k]).sum::<f64>();
+            if !trace.is_finite()||trace<=0.{continue;}
+            let gram=row.gram.map(|v|mul(v,1./trace));
+            let determinant=dot(gram[0],cross(gram[1],gram[2]));
+            if !determinant.is_finite()||determinant<rank{continue;}
+            let augmented=std::array::from_fn(|j|[gram[j][0],gram[j][1],gram[j][2],row.rhs[j]/trace]);
+            let Some(mut delta)=solve_seed(augmented,rank)else{continue;};
+            let size=length(delta);
+            if !size.is_finite()||size==0.{continue;}
+            let limit=policy.step.min(policy.displacement);
+            if size>limit{delta=mul(delta,limit/size);}
+            directions[i]=delta;supported+=1;
+        }
+        let initial=evaluation(original,original,fit,cameras,edges,policy,None,b,c)?;
+        let mut summary=json!({"method":"rank-supported calibrated multiview displacement proposal",
+            "fitOnly":true,"heldoutUsedForInitialization":false,"rankSupportedGroups":supported,"accepted":false,
+            "initialFitRmsSigma":initial.map(|v|v.1),"acceptedFraction":null});
+        if supported==0{return Ok(summary);}
+        let mut fraction=1.;
+        for _ in 0..policy.backtracking{
+            b.charge((original.len()as u64).saturating_mul(8),c)?;
+            let trial=original.iter().enumerate().map(|(i,&point)|{
+                group[i].map_or(point,|j|add(point,mul(directions[j],fraction)))
+            }).collect::<Vec<_>>();
+            if valid(&trial,original,faces,policy,b,c)?{
+                // The seed is a proposal, not accepted on DLT algebraic
+                // residual. Apply the whole actual robust reprojection and
+                // geometric regularizer before starting nonlinear fitting.
+                if let Some(next)=evaluation(&trial,original,fit,cameras,edges,policy,None,b,c)?{
+                    if initial.is_none_or(|old|next.0<old.0){
+                        *p=trial;summary["accepted"]=json!(true);summary["acceptedFraction"]=json!(fraction);
+                        summary["seededFitRmsSigma"]=json!(next.1);break;
+                    }
+                }
+            }
+            fraction*=0.5;
+        }
+        Ok(summary)
+    })
+}
+
 fn witness(reason:&str,fit:f64,held:f64,steps:usize)->Value{json!({"state":"unresolved","reason":reason,
     "fitRmsSigma":fit,"heldoutRmsSigma":held,"acceptedIterations":steps,"canonicalWrite":false})}
 
@@ -292,8 +408,12 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
         }
     }
     if fit_views.len()<2||held_views.is_empty()||!fit_views.is_disjoint(&held_views){return Err("E_SCOPE: disjoint camera partitions with multiview fitting".into());}
+    let rank=request.get("minimumLocalRankDeterminant").map(positive).transpose()?.unwrap_or(1e-9);
+    if rank>1./27.{return Err("E_TYPE: normalized local projection rank bound exceeds its attainable range".into());}
     let reduction=coupled::Reduction::new(&protected,&groups,budget,cancel)?;
-    let mut p=original.clone();let mut steps=0usize;let mut g=vec![[0.;3];n];let mut h=vec![[[0.;3];3];n];let mut delta=g.clone();
+    let mut p=original.clone();
+    let seed=triangulated_seed(&original,&fit,&cameras,&edges,&faces,&protected,&groups,&mut p,&policy,rank,budget,cancel)?;
+    let mut steps=0usize;let mut g=vec![[0.;3];n];let mut h=vec![[[0.;3];3];n];let mut delta=g.clone();
     let mut normal_iterations=0usize;let mut normal_fallbacks=0usize;let mut normal_nonconverged=0usize;
     let mut diagonal_blocks=0usize;let mut last_normal_residual=None;
     let mode=bundle(request,&cameras,cam,&fit_views,&held_views,budget,cancel)?;
@@ -339,9 +459,10 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
     }
     let (_,fit_rms,fit_max)=evaluation(&p,&original,&fit,&cameras,&edges,&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid final fit projection")?;
     let (_,held_rms,held_max)=evaluation(&p,&original,&heldout,&cameras,&[],&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid held-out projection")?;
-    if fit_rms>policy.fit_rms||held_rms>policy.held_rms{return Ok(witness("independent reprojection tolerance not satisfied",fit_rms,held_rms,steps));}
-    let rank=request.get("minimumLocalRankDeterminant").map(positive).transpose()?.unwrap_or(1e-9);
-    if rank>1./27.{return Err("E_TYPE: normalized local projection rank bound exceeds its attainable range".into());}
+    if fit_rms>policy.fit_rms||held_rms>policy.held_rms{
+        let mut unresolved=witness("independent reprojection tolerance not satisfied",fit_rms,held_rms,steps);
+        unresolved["multiviewInitialization"]=seed;return Ok(unresolved);
+    }
     let fit_vertex=request.get("maximumLocalFitErrorSigma").map(positive).transpose()?.unwrap_or(policy.fit_rms);
     let held_vertex=request.get("maximumLocalHeldoutErrorSigma").map(positive).transpose()?.unwrap_or(policy.held_rms);
     let vertex_support=local_support(&p,&fit,&heldout,&cameras,policy.depth,rank,fit_vertex,held_vertex,budget,cancel)?;
@@ -381,7 +502,7 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
         "maximumSeedCameraDriftPixels":scope.maximum_drift,"globalOptimalityClaimed":false})).unwrap_or_else(||
             json!({"state":"not-enrolled-or-insufficient-fixed-camera-gauge","heldoutDatapointsUsedForRefinement":false}));
     Ok(json!({"state":"fitted","asset":result,"pointSupport":component_support,
-        "effectiveCameras":effective,"bundleAdjustment":bundle_replay,
+        "effectiveCameras":effective,"bundleAdjustment":bundle_replay,"multiviewInitialization":seed,
         "pointSupportScope":"calibrated fitting and heldout ray geometry; unobserved topology is not established","fitRmsSigma":fit_rms,"heldoutRmsSigma":held_rms,"fitMaximumSigma":fit_max,"heldoutMaximumSigma":held_max,
         "acceptedIterations":steps,"termination":stop,"fitViews":fit_views,"heldoutViews":held_views,"fitObservations":fit.len(),"heldoutObservations":heldout.len(),
         "coupledFit":{"method":"matrix-free robust Gauss-Newton on constrained displacement groups","actualNormalIterations":normal_iterations,
@@ -458,6 +579,36 @@ mod future_joint_camera_fixture{
 #[cfg(test)]
 mod coupled_fit_regression{
     use super::*;
+    #[test]
+    fn fitting_only_metric_seed_reconstructs_actual_vertices_and_preserves_a_split_chart(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let base=[[0.,0.,2.],[1.,0.,2.],[0.,1.,2.],[1.,0.,2.],[0.,1.,2.],[1.,1.,2.]];
+        let truth=[base[0],[1.2,0.12,2.1],[-0.06,1.1,2.15],[1.2,0.12,2.1],[-0.06,1.1,2.15],[1.14,1.08,2.2]];
+        let cameras:[Camera;3]=[
+            [[100.,0.,30.,0.],[0.,100.,30.,0.],[0.,0.,1.,0.]],
+            [[100.,0.,30.,-30.],[0.,100.,30.,0.],[0.,0.,1.,0.]],
+            [[100.,0.,30.,0.],[0.,100.,30.,20.],[0.,0.,1.,0.]]
+        ];
+        let policy=Policy{iterations:8,backtracking:12,regularization:0.001,prior:0.001,huber:2.,depth:0.01,
+            area:1e-10,step:1.,displacement:1.,gradient:1e-8,fit_rms:0.1,held_rms:0.1};
+        let faces=[[0,1,2],[4,3,5]].map(|vertices|Face{vertices,normal:normal(&base,vertices)});
+        let edges=[[0,1],[0,2],[1,2],[3,4],[3,5],[4,5]];
+        let mut fit=Vec::new();let mut independent=Vec::new();
+        for (i,camera) in cameras.iter().enumerate(){for (vertex,&point) in truth.iter().enumerate(){
+            let o=Observation{vertex,view:i,image:project(point,camera,0.01).unwrap().0,sigma:[0.02,0.02]};
+            if i<2{fit.push(o);}else{independent.push(o);}
+        }}
+        let mut points=base.to_vec();
+        let before=evaluation(&points,&base,&independent,&cameras,&[],&policy,None,&mut b,&cancel).unwrap().unwrap().1;
+        let receipt=triangulated_seed(&base,&fit,&cameras,&edges,&faces,&[true,false,false,false,false,false],
+            &[vec![1,3],vec![2,4]],&mut points,&policy,1e-9,&mut b,&cancel).unwrap();
+        assert_eq!(receipt["accepted"],true);assert_eq!(receipt["rankSupportedGroups"],3);
+        assert_eq!(receipt["heldoutUsedForInitialization"],false);
+        for (&point,&expected) in points.iter().zip(&truth){assert!(length(sub(point,expected))<1e-9);}
+        assert_eq!(points[0],base[0]);assert_eq!(points[1],points[3]);assert_eq!(points[2],points[4]);
+        let after=evaluation(&points,&base,&independent,&cameras,&[],&policy,None,&mut b,&cancel).unwrap().unwrap().1;
+        assert!(after<before*1e-6);
+    }
     #[test]
     fn actual_multiview_fit_uses_full_camera_jacobian_and_keeps_holdout_out_of_the_solve(){
         let cancel=AtomicBool::new(false);

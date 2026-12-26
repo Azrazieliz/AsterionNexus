@@ -194,7 +194,13 @@ internal object NexusSelfTraining {
                 }
                 }
                 NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=pair,graph=graph).also{
-                    row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing eight Creator roles, including the complete captured-context constructor pair.",s)
+                    row.optJSONObject("creatorDiagnostic")?.let{diagnostic->
+                        if(NexusIntegratedExecutables.acquisition(c,profile)?.optString("requestSha256")==diagnostic.getString("parentRequest")&&
+                            NexusIntegratedExecutables.focus(c,profile)==null&&NexusIntegratedExecutables.expansion(c,profile)==null){
+                            it.put("correctiveFocus",diagnostic)
+                        }
+                    }
+                    row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing Creator roles against fresh construction evidence.",s)
                 }
             }
             val actualRoots=row.optJSONArray("creatorActualRoots")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
@@ -207,11 +213,17 @@ internal object NexusSelfTraining {
             }
             // Freeze an independent work before the optimizer sees the new
             // construction exercises. Holdout bytes never enter prepare().
-            val held=row.optJSONObject("fullCreatorHoldout")?:NexusLocalCreatorGenesis.freeze(
-                UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString(),
-                System.currentTimeMillis(),frozen.getJSONObject("recipe").getLong("maximum"),s,heldOut=true,fullPair=if(frozen.optJSONObject("fullPair")?.has("pairs")==true)NexusCreatorFullPair.selectCurriculum(c,id,true,s) else frozen.optJSONObject("fullPair")?.let{NexusCreatorFullPair.selectSingleHeldout(c,id,it,s)}
-                    ?:NexusCreatorFullPair.select(c,id,true,s),
-                graph=NexusCreatorIntake.Graph.frozen(frozen)).also{
+            val held=row.optJSONObject("fullCreatorHoldout")?:run{
+                val holdId=UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString()
+                val trainingPair=frozen.optJSONObject("fullPair")
+                val diagnostic=frozen.optJSONObject("correctiveFocus")
+                val evaluation=if(diagnostic!=null&&trainingPair!=null)
+                    NexusCreatorFullPair.correctiveHeldout(c,holdId,trainingPair,diagnostic,s)
+                else if(trainingPair?.has("pairs")==true)NexusCreatorFullPair.selectCurriculum(c,id,true,s)
+                else trainingPair?.let{NexusCreatorFullPair.selectSingleHeldout(c,id,it,s)}?:NexusCreatorFullPair.select(c,id,true,s)
+                NexusLocalCreatorGenesis.freeze(holdId,System.currentTimeMillis(),frozen.getJSONObject("recipe").getLong("maximum"),s,
+                    heldOut=true,fullPair=evaluation,graph=NexusCreatorIntake.Graph.frozen(frozen))
+            }.also{
                     row.put("fullCreatorHoldout",it)
                     NexusIntegratedExecutables.acquisition(c,profile)?.let{prior->row.put("fullCreatorParent",prior)}
                     record(c,row,"preparing","Independent full Creator holdout retained.",s)
@@ -239,7 +251,32 @@ internal object NexusSelfTraining {
                 }}.getJSONArray("after")
             }?:tested.getJSONArray("before")
             val improved=beneficial(before,tested.getJSONArray("after"))
+            val actualRequest=NexusCreatorTraining.creatorRequest(c,intake.job,tested.getString("requestSha256"),s)
+            val activeFocus=actualRequest.getJSONObject("authority").optString("refinementFocus").takeIf{it.isNotBlank()}
+            val constructorObserved=activeFocus==null||activeFocus=="native-construction"
+            val automaticCorrection=frozen.optJSONObject("correctiveFocus")!=null
+            // The held-out scalar comparisons suggest an isolated experiment,
+            // not a new training target or an artistic quality judgment.
+            if(!improved&&activeFocus==null&&previous!=null&&row.optBoolean("creatorRemaining")&&
+                NexusIntegratedExecutables.expansion(c,profile)==null){
+                val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
+                val role=NexusCreatorLearningPriority.choose(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))
+                val heldPair=held.optJSONObject("fullPair")
+                val isolated=role!=null&&runCatching{
+                    NexusCreatorLearningPriority.independent(NexusCreatorTraining.creatorRequest(c,previous.getString("job"),previous.getString("requestSha256"),s),roles,role)
+                }.getOrDefault(false)
+                if(role!=null&&!isolated)row.put("sharedRoleWeakness",JSONObject().put("role",role)
+                    .put("comparisonSha256",p.digest(tested)).put("reason","no independently trainable parameter incidence"))
+                if(role!=null&&heldPair!=null&&isolated){
+                    row.put("nextCorrectiveFocus",JSONObject().put("role",role)
+                        .put("parentRequest",previous.getString("requestSha256"))
+                        .put("comparisonSha256",p.digest(tested))
+                        .put("sealedSources",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("sourceSha256")}))
+                        .put("sealedWorks",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("workSha256")})))
+                }
+            }
             row.put("fullCreatorComparison",tested).put("fullCreatorImproved",improved)
+                .put("constructorActuallyStudied",constructorObserved)
             current(c,row,s)
             if(improved){
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"learned","Full Creator analytic holdout improved.",result)
@@ -247,7 +284,7 @@ internal object NexusSelfTraining {
                 // Advance the full-pair curriculum only when the independently
                 // tested candidate actually replaces the prior learned state.
                 val pair=frozen.optJSONObject("fullPair")
-                if(pair!=null){
+                if(pair!=null&&constructorObserved){
                     val state=NexusPhoneReview.load(accepted(c,profile))?:JSONObject().put("lab",id)
                     val old=state.optJSONArray("fullPairLearned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
                     state.put("fullPairLearned",JSONArray((old+fullSeen+NexusCreatorFullPair.learnedSources(pair)-actualRoots).sorted()))
@@ -257,11 +294,14 @@ internal object NexusSelfTraining {
             }else{
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"failed","Independent Creator comparison did not improve; previous usable edition retained.",result)
             }
+            val continueStudy=(constructorObserved&&row.optBoolean("creatorRemaining")||automaticCorrection&&!constructorObserved)&&allRoots.isNotEmpty()
             NexusSelfTrainingCoverage(c,"E09").use{coverage->
-                coverage.mark(campaign,allRoots,improved)
-                if(!row.optBoolean("creatorRemaining"))coverage.finish(campaign)
+                // An isolated non-constructor update did not study these
+                // Knowledge pairs. Do not mark untouched evidence consumed.
+                if(constructorObserved)coverage.mark(campaign,allRoots,improved)
+                if(!continueStudy)coverage.finish(campaign)
             }
-            if(row.optBoolean("creatorRemaining")&&allRoots.isNotEmpty()){
+            if(continueStudy){
                 nextCreatorRound(c,row,campaign,s)
                 return false
             }
@@ -341,6 +381,7 @@ internal object NexusSelfTraining {
             .put("previousLab",row.getString("id")).put("structureCompleted",true).put("phase","queued")
             .put("message","Continuing the full constructor with more independently verified Knowledge outputs.")
         NexusPhoneReview.load(accepted(c,"E09"))?.let{successor.put("parent",it)}
+        row.optJSONObject("nextCorrectiveFocus")?.let{successor.put("creatorDiagnostic",it)}
         NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
         save(c,"E09",successor)
         try{schedule(c,successor)}catch(error:Exception){
