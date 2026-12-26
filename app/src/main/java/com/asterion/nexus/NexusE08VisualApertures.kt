@@ -19,6 +19,28 @@ internal object NexusE08VisualApertures {
             detail(minOf(w,maxOf(64,w/8)),minOf(h,maxOf(64,h/8)),16),
             detail(minOf(w,64),minOf(h,64),32)).distinct()
     }
+    /** The fixed 64-pixel model input is a receptive field, not a coverage
+     * ceiling. Stream every native-resolution tile, including partial edges,
+     * after the global/multiscale views. Never materialize the full roster. */
+    class Coverage(val width:Int,val height:Int,sha:String){
+        init{require(width>0&&height>0)}
+        private val columns=(width.toLong()+63)/64
+        private val rows=(height.toLong()+63)/64
+        private val overview=rectangles(width,height,sha).filter{it.width>64||it.height>64}
+        val count=Math.addExact(overview.size.toLong(),Math.multiplyExact(columns,rows))
+        fun at(index:Long):Rect{
+            require(index in 0 until count)
+            if(index<overview.size)return overview[index.toInt()]
+            val tile=index-overview.size
+            val x=(tile%columns*64).toInt();val y=(tile/columns*64).toInt()
+            return Rect(x,y,minOf(64,width-x),minOf(64,height-y))
+        }
+        fun batch(first:Long):List<Rect>{
+            require(first in 0 until count)
+            return (first until minOf(count,Math.addExact(first,4L))).map(::at)
+        }
+    }
+
     data class Crop(val width:Int,val height:Int,val left:Int,val top:Int,val right:Int,val bottom:Int)
     /** Decode at a scale where the selected aperture is at least 64 pixels
      * per available axis, then scale only the resulting local bitmap.

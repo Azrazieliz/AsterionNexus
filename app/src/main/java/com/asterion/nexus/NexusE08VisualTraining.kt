@@ -15,6 +15,9 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.ailm.android.runtime.StandaloneRuntime
 import org.json.JSONObject
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** First-use, private visual learning from the existing indexed Library.
  * No generated tags, class names or automatic filing at this stage. */
@@ -32,44 +35,110 @@ internal object NexusE08VisualTraining {
         val root=accounts.singleOrNull()?:scopes.single{it.kind=="registry-all"}
         return Scope(p.digest("e08-visual-v1:"+root.id+":"+root.signer),account)
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-e08-visual-learning-v1.sqlite",null,2){
+    private data class Cursor(val next:Long,val total:Long,val width:Int,val height:Int)
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-e08-visual-learning-v1.sqlite",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE state(scope TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,name))")
             db.execSQL("CREATE TABLE learned(scope TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,sha))")
             db.execSQL("CREATE TABLE source_seen(scope TEXT NOT NULL,source TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,source))")
-            addDetailCoverage(db)
+            addDetailCoverage(db);addFullCoverage(db)
         }
         private fun addDetailCoverage(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE detail_learned(scope TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,sha))")
             db.execSQL("CREATE TABLE detail_source_seen(scope TEXT NOT NULL,source TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,source))")
         }
+        private fun addFullCoverage(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE full_learned(scope TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,sha))")
+            db.execSQL("CREATE TABLE full_source_seen(scope TEXT NOT NULL,source TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,source))")
+            db.execSQL("CREATE TABLE full_progress(scope TEXT NOT NULL,sha TEXT NOT NULL,next INTEGER NOT NULL,total INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,PRIMARY KEY(scope,sha))")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion==1&&newVersion==2);addDetailCoverage(db)
+            require(oldVersion in 1..2&&newVersion==3);if(oldVersion==1)addDetailCoverage(db);addFullCoverage(db)
         }
         fun get(scope:String,key:String):String?=readableDatabase.rawQuery("SELECT value FROM state WHERE scope=? AND name=?",arrayOf(scope,key)).use{if(it.moveToFirst())it.getString(0)else null}
         private fun put(db:SQLiteDatabase,scope:String,key:String,value:String){
             check(db.insertWithOnConflict("state",null,ContentValues().apply{put("scope",scope);put("name",key);put("value",value)},SQLiteDatabase.CONFLICT_REPLACE)>=0)
         }
         fun set(scope:String,key:String,value:String)=put(writableDatabase,scope,key,value)
-        fun seen(scope:String,sha:String)=readableDatabase.rawQuery("SELECT 1 FROM detail_learned WHERE scope=? AND sha=?",arrayOf(scope,sha)).use{it.moveToFirst()}
-        fun seenSource(scope:String,revision:String)=readableDatabase.rawQuery("SELECT 1 FROM detail_source_seen WHERE scope=? AND source=?",arrayOf(scope,revision)).use{it.moveToFirst()}
-        fun bind(scope:String,revision:String,sha:String){
+        private fun learnedTable(mode:Int)=when(mode){1->"learned";2->"detail_learned";else->"full_learned"}
+        private fun sourceTable(mode:Int)=when(mode){1->"source_seen";2->"detail_source_seen";else->"full_source_seen"}
+        fun seen(scope:String,sha:String,mode:Int)=readableDatabase.rawQuery("SELECT 1 FROM "+learnedTable(mode)+" WHERE scope=? AND sha=?",arrayOf(scope,sha)).use{it.moveToFirst()}
+        fun seenSource(scope:String,revision:String,mode:Int)=readableDatabase.rawQuery("SELECT 1 FROM "+sourceTable(mode)+" WHERE scope=? AND source=?",arrayOf(scope,revision)).use{it.moveToFirst()}
+        fun cursor(scope:String,sha:String):Cursor?=readableDatabase.rawQuery("SELECT next,total,width,height FROM full_progress WHERE scope=? AND sha=?",arrayOf(scope,sha)).use{
+            if(it.moveToFirst())Cursor(it.getLong(0),it.getLong(1),it.getInt(2),it.getInt(3))else null
+        }
+        fun bind(scope:String,revision:String,sha:String,mode:Int){
             fun put(table:String){check(writableDatabase.insertWithOnConflict(table,null,ContentValues().apply{put("scope",scope);put("source",revision);put("sha",sha)},SQLiteDatabase.CONFLICT_REPLACE)>=0)}
             put("source_seen")
-            if(seen(scope,sha))put("detail_source_seen")
+            if(seen(scope,sha,mode))put(sourceTable(mode))
         }
-        fun complete(scope:String,sha:String,terminal:JSONObject,detail:Boolean){
+        fun complete(scope:String,sha:String,terminal:JSONObject,mode:Int,progress:Cursor?=null):Boolean{
+            val finished=if(mode<3)true else checkNotNull(progress).let{it.next==it.total}
             val db=writableDatabase;db.beginTransaction()
             try{
-                val entry=ContentValues().apply{put("scope",scope);put("sha",sha)}
-                db.insertWithOnConflict("learned",null,entry,SQLiteDatabase.CONFLICT_IGNORE)
-                if(detail)db.insertWithOnConflict("detail_learned",null,entry,SQLiteDatabase.CONFLICT_IGNORE)
+                if(finished){
+                    val entry=ContentValues().apply{put("scope",scope);put("sha",sha)}
+                    db.insertWithOnConflict("learned",null,entry,SQLiteDatabase.CONFLICT_IGNORE)
+                    if(mode>=2)db.insertWithOnConflict("detail_learned",null,entry,SQLiteDatabase.CONFLICT_IGNORE)
+                    if(mode>=3){
+                        db.insertWithOnConflict("full_learned",null,entry,SQLiteDatabase.CONFLICT_IGNORE)
+                        db.delete("full_progress","scope=? AND sha=?",arrayOf(scope,sha))
+                        db.delete("state","scope=? AND name=?",arrayOf(scope,"source"))
+                    }
+                }else{
+                    val next=checkNotNull(progress)
+                    require(next.next in 1 until next.total)
+                    check(db.insertWithOnConflict("full_progress",null,ContentValues().apply{
+                        put("scope",scope);put("sha",sha);put("next",next.next);put("total",next.total)
+                        put("width",next.width);put("height",next.height)
+                    },SQLiteDatabase.CONFLICT_REPLACE)>=0)
+                }
                 put(db,scope,"head",terminal.toString())
                 db.delete("state","scope=? AND name=?",arrayOf(scope,"active"))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
+            return finished
         }
     }
+
+    /** Separate private training spool. A remote original is fetched once
+     * per full-image curriculum, not once for every numerical batch. Its
+     * hash and live catalogue revision are still rechecked. */
+    private fun spool(c:Context,key:String,sha:String):File{
+        require(p.sha.matches(key)&&p.sha.matches(sha))
+        val root=File(c.noBackupFilesDir.canonicalFile,"nexus-e08-source/$key")
+        require(root.canonicalFile==root&&(root.isDirectory||root.mkdirs()||root.isDirectory))
+        return File(root,sha+".original").also{require(it.canonicalFile==it)}
+    }
+    private fun original(c:Context,key:String,sha:String,bytes:Long,file:File?,s:CancellationSignal,current:()->Unit):File?{
+        val target=spool(c,key,sha)
+        if(NexusOriginalStore.matches(target,bytes,sha){s.throwIfCanceled()})return target
+        if(file==null)return null
+        current();require(NexusOriginalStore.matches(file,bytes,sha){s.throwIfCanceled()})
+        val dir=checkNotNull(target.parentFile)
+        val stage=File.createTempFile("pending-",".original",dir)
+        try{
+            require(stage.delete())
+            val linked=try{Files.createLink(stage.toPath(),file.toPath());true}catch(_:Exception){false}
+            if(!linked){
+                require(NexusPhoneBudget.spendable(dir)>=bytes){"Free space to retain this exact original during training."}
+                file.inputStream().use{input->stage.outputStream().use{output->
+                    val block=ByteArray(131072);var count=0L
+                    while(true){current();val n=input.read(block);if(n<0)break;if(n==0)continue
+                        require(n<=bytes-count);output.write(block,0,n);count+=n}
+                    require(count==bytes);output.fd.sync()
+                }}
+            }
+            current();require(NexusOriginalStore.matches(stage,bytes,sha){s.throwIfCanceled()})
+            try{Files.move(stage.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)}
+            catch(_:java.nio.file.AtomicMoveNotSupportedException){Files.move(stage.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING)}
+            // Only our content-addressed, superseded private training copies.
+            dir.listFiles()?.filter{it!=target&&it.name.matches(Regex("[a-f0-9]{64}[.]original"))&&it.canonicalFile==it}
+                ?.forEach{it.delete()}
+            return target
+        }finally{stage.delete()}
+    }
+
     // Only the native authenticated parent-address fields belong on wire.
     private fun wire(row:JSONObject)=JSONObject().put("job",row.getString("job"))
         .put("requestSha256",row.getString("requestSha256")).put("checkpointSha256",row.getString("checkpointSha256"))
@@ -99,10 +168,12 @@ internal object NexusE08VisualTraining {
                 .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork(WORK+key,if(again)ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,job)
     }
-    private fun acquire(c:Context,scope:Scope,store:Store,sha:String,bytes:Long,file:java.io.File?,revision:String,signal:CancellationSignal,
+    private fun acquire(c:Context,scope:Scope,store:Store,sha:String,bytes:Long,file:File?,revision:String,signal:CancellationSignal,
                         current:()->Unit):StandaloneRuntime.E08RawDisposition?{
         val key=scope.key
-        if(store.seen(key,sha))return StandaloneRuntime.E08RawDisposition.COMPLETE
+        val old=store.get(key,"active")?.let(::JSONObject)?.takeIf{it.optString("sha")==sha&&it.optLong("bytes")==bytes&&it.optString("sourceRevision")==revision}
+        val mode=old?.optInt("apertures",1)?:preferences(c).getInt("$key:apertures",3)
+        if(store.seen(key,sha,mode))return StandaloneRuntime.E08RawDisposition.COMPLETE
         fun boundary(){
             current();signal.throwIfCanceled()
             require(this.scope(c)==scope&&status(c,key).running){"The approved Library changed or training was paused."}
@@ -114,20 +185,40 @@ internal object NexusE08VisualTraining {
         val parent=store.get(key,"head")?.let(::JSONObject)?.let(::wire)
         val identity=JSONObject().put("schema","nexus.e08-visual-library-batch/1").put("scope",key).put("originalSha256",sha)
             .put("bytes",bytes).put("parent",parent?:JSONObject.NULL).put("template",NexusE08VisualSamples.ASSET_SHA)
-        val old=store.get(key,"active")?.let(::JSONObject)
-        // Do not change the identity of a signed in-flight legacy batch.
-        // Every new batch binds the original-resolution aperture revision.
         val legacyBinding=p.digest(identity)
-        val legacy=old!=null&&old.optInt("apertures",1)==1&&old.optString("job")==NexusWritingLibrarySamples.job(legacyBinding)
-        if(!legacy)identity.put("schema","nexus.e08-visual-library-batch/2").put("apertures","original-space/2")
+        val legacy=mode==1&&old!=null&&old.optString("job")==NexusWritingLibrarySamples.job(legacyBinding)
+        var source=file
+        var position:Cursor?=null
+        if(mode>=3){
+            val prior=store.cursor(key,sha)
+            // The active exact request may resume from its signed journal
+            // without obtaining the source again. A new batch needs the
+            // same verified private spool or a fresh authorized fetch.
+            val frozen=old?.takeIf{it.has("first")}?.let{Cursor(it.getLong("first"),it.getLong("total"),it.getInt("width"),it.getInt("height"))}
+            if(frozen!=null){require(prior==null&&frozen.next==0L||prior==frozen);position=frozen}
+            else if(prior!=null)position=prior
+            if(position==null){
+                val exactSource=original(c,key,sha,bytes,file,signal,::boundary)?:return null
+                source=exactSource
+                val extent=try{NexusE08VisualSamples.extent(exactSource,signal)}
+                    catch(_:NexusE08VisualSamples.Unsupported){exactSource.delete();return StandaloneRuntime.E08RawDisposition.EXCLUDED}
+                val topology=NexusE08VisualApertures.Coverage(extent.first,extent.second,sha)
+                position=Cursor(0,topology.count,extent.first,extent.second)
+            }
+            val cursor=checkNotNull(position)
+            require(cursor.next in 0 until cursor.total&&NexusE08VisualApertures.Coverage(cursor.width,cursor.height,sha).count==cursor.total)
+            identity.put("schema","nexus.e08-visual-library-batch/3").put("apertures","complete-original-space/3")
+                .put("first",cursor.next).put("total",cursor.total).put("width",cursor.width).put("height",cursor.height)
+            store.set(key,"source",JSONObject().put("sha",sha).put("bytes",bytes).put("sourceRevision",revision).toString())
+        }else if(!legacy)identity.put("schema","nexus.e08-visual-library-batch/2").put("apertures","original-space/2")
         val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
-        // If a catalogue revision displaced a partial job, its journal is
-        // preserved but never confused with the new exact source selection.
         val maximum=old?.takeIf{it.optString("job")==id}?.getLong("maximum")
             ?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{NexusCreatorSpans.range(it)}
-        if(file==null&&old?.optString("job")!=id)return null
-        store.set(key,"active",JSONObject().put("job",id).put("maximum",maximum).put("binding",binding)
-            .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).put("apertures",if(legacy)1 else 2).toString())
+        if(mode<3&&file==null&&old?.optString("job")!=id)return null
+        val active=JSONObject().put("job",id).put("maximum",maximum).put("binding",binding)
+            .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).put("apertures",mode)
+        position?.let{active.put("first",it.next).put("total",it.total).put("width",it.width).put("height",it.height)}
+        store.set(key,"active",active.toString())
         fun enrollment(q:JSONObject){
             NexusLibraryLearningExecution.checkEnrollment(q,id,"E08",binding,maximum,listOf(sha))
             NexusCreatorTraining.visualTopology(q)
@@ -137,13 +228,18 @@ internal object NexusE08VisualTraining {
                 boundary()
                 val stored=NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)
                 fun retain():StandaloneRuntime.E08RawDisposition{
-                    boundary();store.complete(key,sha,NexusCreatorTraining.visualTerminal(c,id,signal),!legacy)
-                    return StandaloneRuntime.E08RawDisposition.COMPLETE
+                    boundary()
+                    val completed=position?.let{it.copy(next=minOf(it.total,Math.addExact(it.next,4L)))}
+                    val finished=store.complete(key,sha,NexusCreatorTraining.visualTerminal(c,id,signal),mode,completed)
+                    if(finished&&mode>=3)spool(c,key,sha).delete()
+                    return if(finished)StandaloneRuntime.E08RawDisposition.COMPLETE else StandaloneRuntime.E08RawDisposition.CONTINUE
                 }
                 if(stored?.progress?.getBoolean("complete")==true)return@draft retain()
                 val request=if(stored==null){
-                    if(file==null)return@draft null
-                    val crops=try{NexusE08VisualSamples.capture(file,sha,bytes,signal,::boundary)}
+                    val exact=if(mode>=3)original(c,key,sha,bytes,source,signal,::boundary) else source
+                    if(exact==null)return@draft null
+                    val cursor=position
+                    val crops=try{NexusE08VisualSamples.capture(exact,sha,bytes,signal,::boundary,cursor?.next,cursor?.let{it.width to it.height})}
                         catch(_:NexusE08VisualSamples.Unsupported){return@draft StandaloneRuntime.E08RawDisposition.EXCLUDED}
                     val graph=c.assets.open(NexusE08VisualSamples.ASSET).use{it.readBytes()}
                     NexusE08VisualSamples.request(graph,id,binding,sha,crops,maximum,parent)
@@ -169,31 +265,33 @@ internal object NexusE08VisualTraining {
             // Existing global-image learning remains the numerical parent.
             // Start one resumable original-detail learning pass only during
             // Train, never by reopening the Library or reindexing it.
-            if(prefs.getInt("$key:apertures",1)<2&&store.get(key,"active")==null){
-                check(prefs.edit().putInt("$key:apertures",2).putLong("$key:order",-1L).putInt("$key:image",0).commit())
+            if(prefs.getInt("$key:apertures",1)<3&&store.get(key,"active")==null){
+                check(prefs.edit().putInt("$key:apertures",3).putLong("$key:order",-1L).putInt("$key:image",0).commit())
             }
+            val mode=prefs.getInt("$key:apertures",1)
             val order=prefs.getLong("$key:order",-1L);val id=prefs.getInt("$key:image",0)
             var revision:String?=null
             StandaloneRuntime.trainE08RawSlice(order,id,scope.account,signal,{image,pin->
                 revision=p.digest("$image:"+pin.toString())
-                store.seenSource(key,checkNotNull(revision))||pin.sha256?.let{store.seen(key,it)}==true
+                store.seenSource(key,checkNotNull(revision),mode)||pin.sha256?.let{store.seen(key,it,mode)}==true
             },{pin,current->
                 val source=checkNotNull(revision);val active=store.get(key,"active")?.let(::JSONObject)
+                    ?:store.get(key,"source")?.let(::JSONObject)
                 val sha=active?.optString("sha")
                 if(active==null||sha==null||!p.sha.matches(sha)||active.optString("sourceRevision")!=source||
                     active.optLong("bytes")!=pin.bytes||pin.sha256!=null&&pin.sha256!=sha)null
                 else acquire(c,scope,store,sha,active.getLong("bytes"),null,source,signal,current).also{outcome->
-                    if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,sha)
+                    if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,sha,mode)
                 }
             }){original,current->
                 val source=checkNotNull(revision)
                 val outcome=checkNotNull(acquire(c,scope,store,original.sha,original.bytes,original.file,source,signal,current))
-                if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,original.sha)
+                if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,original.sha,mode)
                 outcome
             }
         }
         if(!status(c,key).running)return null
-        val migrate=prefs.getInt("$key:apertures",1)<2&&Store(c).use{it.get(key,"active")==null}
+        val migrate=prefs.getInt("$key:apertures",1)<3&&Store(c).use{it.get(key,"active")==null}
         check(prefs.edit().putLong("$key:order",next.order).putInt("$key:image",next.imageId)
             .putString("$key:message",if(migrate)"Continuing original-detail learning from the retained encoder." else next.message)
             .putBoolean("$key:complete",next.complete&&!migrate)

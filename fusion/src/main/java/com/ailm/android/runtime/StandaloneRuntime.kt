@@ -1489,7 +1489,9 @@ object StandaloneRuntime {
             // already contains authenticated source crops, so do not fetch
             // the unchanged full original on every optimizer slice. A fresh
             // or incomplete enrollment must still copy/verify the original.
-            if(pin.account==account&&pin.account!=null&&pin.path!=null&&pin.remoteId!=null&&!pin.checksum.isNullOrBlank()){
+            val exactRemote=pin.account==account&&pin.account!=null&&pin.path!=null&&pin.remoteId!=null&&!pin.checksum.isNullOrBlank()
+            val exactLocal=pin.account==null&&pin.sha256?.matches(Regex("[a-f0-9]{64}"))==true
+            if(exactRemote||exactLocal){
                 when(resume(pin,::current)){
                     E08RawDisposition.COMPLETE->{current();return E08LearningSlice(item.importedOrder,item.imageId,false,false,true,"Retained the next visual encoder checkpoint.")}
                     E08RawDisposition.CONTINUE->{current();return E08LearningSlice(order,id,false,false,true,"Continuing from the authenticated visual learning pages…")}

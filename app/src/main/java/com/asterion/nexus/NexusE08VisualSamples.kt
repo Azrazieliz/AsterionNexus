@@ -49,9 +49,8 @@ internal object NexusE08VisualSamples {
         }finally{local.recycle()}
     }
 
-    fun capture(file:File,sha:String,bytes:Long,signal:CancellationSignal,current:()->Unit):List<Window>{
-        current();require(NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
-        var width=0;var height=0
+    fun extent(file:File,signal:CancellationSignal):Pair<Int,Int>{
+        signal.throwIfCanceled();var width=0;var height=0
         try{
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,info,_->
                 if(info.isAnimated||info.mimeType !in setOf("image/png","image/jpeg","image/webp"))throw Unsupported()
@@ -60,8 +59,20 @@ internal object NexusE08VisualSamples {
                 decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.setTargetSize(1,1)
             }.recycle()
+            signal.throwIfCanceled();return width to height
+        }catch(e:ImageDecoder.DecodeException){throw Unsupported()}
+        catch(_:OutOfMemoryError){throw NexusResidentBudget.MemoryPressure()}
+    }
+    fun capture(file:File,sha:String,bytes:Long,signal:CancellationSignal,current:()->Unit,first:Long?=null,
+                expectedExtent:Pair<Int,Int>?=null):List<Window>{
+        current();require(NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
+        val (width,height)=extent(file,signal)
+        if(expectedExtent!=null)require(expectedExtent==(width to height))
+        try{
             val result=ArrayList<Window>()
-            for(rect in NexusE08VisualApertures.rectangles(width,height,sha)){
+            val rects=if(first==null)NexusE08VisualApertures.rectangles(width,height,sha)
+                else NexusE08VisualApertures.Coverage(width,height,sha).batch(first)
+            for(rect in rects){
                 current();signal.throwIfCanceled()
                 val sampled=aperture(file,width,height,rect)
                 for(phase in 0..3)result.add(Window(rect.values(),width,height,phase,sampled))
@@ -69,6 +80,7 @@ internal object NexusE08VisualSamples {
             current();require(NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
             return result
         }catch(e:ImageDecoder.DecodeException){throw Unsupported()}
+        catch(_:OutOfMemoryError){throw NexusResidentBudget.MemoryPressure()}
     }
     fun request(asset:ByteArray,id:String,binding:String,sha:String,windows:List<Window>,maximum:Long,parent:JSONObject?):JSONObject{
         require(hash(asset)==ASSET_SHA&&windows.isNotEmpty()&&windows.size<=16)
