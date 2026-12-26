@@ -21,7 +21,7 @@ internal object NexusAnimationRigGuide {
     }
     fun create(c:Context,pin:NexusPrivateReviewSource.Binding,layout:JSONObject,item:NexusIntegratedResults.Saved,project:String,plan:String,
                selected:List<JSONObject>,refs:List<E04Original>,fps:Int,loop:Boolean,steps:Int?,targetFrames:Int,signal:CancellationSignal,
-               report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
+               modelAnchor:ByteArray?=null,report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
         val cap=layout.getInt("contextCapacity");val w=layout.getInt("width");val h=layout.getInt("height");val frames=layout.getInt("frames")
         val exact=selected.map{it.getString("sha256")};val text=plan.trim().ifBlank{"Animate the selected 3D model using the selected references and Knowledge."}
         require(targetFrames>=2&&fps>0)
@@ -33,9 +33,10 @@ internal object NexusAnimationRigGuide {
         val identity=JSONObject().put("schema","nexus.e04-rig-guidance/7").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
             .put("project",project).put("plan",text).put("knowledge",JSONArray(exact)).put("references",JSONArray(refs.map{it.json()})).put("fps",fps).put("loop",loop).put("steps",steps)
             .put("targetFrames",targetFrames).put("guideFrames",guideFrames).put("guideFps",actualFps)
+            .apply{modelAnchor?.let{put("actualModelAnchorSha256",NexusAnimationSequence.sha(it))}}
         val id=p.digest(identity);val folder=store.directory(store.base(c,pin),"rig-guidance");val file=File(folder,id);require(file.canonicalFile==file)
         if(file.isFile){val row=JSONObject(file.readText());require(row.getString("identity")==id&&p.digest(row.getJSONObject("request"))==id&&row.getString("receipt")==p.digest(JSONObject(row.toString()).apply{remove("receipt")}));return@exclusive Guide(id,row.getJSONObject("guide"))}
-        val windows=store.directory(folder,id+"-windows");val stride=Math.multiplyExact(Math.multiplyExact(w,h),4);var anchor=refs.firstOrNull()?.sample(c,w,h,signal)
+        val windows=store.directory(folder,id+"-windows");val stride=Math.multiplyExact(Math.multiplyExact(w,h),4);var anchor=refs.firstOrNull()?.sample(c,w,h,signal)?:modelAnchor?.also{require(it.size==stride)}
         if(anchor==null)selected.singleOrNull{it.optString("profile")=="K01"}?.let{character->val original=NexusVisualKnowledge.animationAnchor(c,character,w,h,signal);anchor=NexusAnimationSequence.unpack(original.getString("rgba"),stride)}
         val knowledge=NexusVisualKnowledge.production(c,"E04",selected,signal);val tracks=JSONArray();val source=JSONArray();val phase=JSONArray();phase.put(0.0)
         var total=0.0;var supported=false;var prior:ByteArray?=null;var offset=0

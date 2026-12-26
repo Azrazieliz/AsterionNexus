@@ -62,6 +62,7 @@ fn validate_macro(row:&Value,position:u64,rate:u64)->Result<Value>{
         "contextDigest":row["contextDigest"],"prefixDigest":row["prefixDigest"],"historyStateDigest":row["historyStateDigest"],
         "relativeCategorySupport":support,"usesFutureTarget":false,"independentQualityAccepted":false});
     if let Some(reference)=row.get("reprise"){result["reprise"]=reference.clone();}
+    if let Some(language)=row.get("acousticPrior"){crate::owned_sound_corpus::macro_language::verify(language,rate,start)?;result["acousticPrior"]=language.clone();}
     Ok(result)
 }
 #[derive(Clone)]
@@ -249,6 +250,7 @@ impl State{
                     reprise::verify_plan(reference,&self.root,&self.revision,context,origin,self.rate,&plan["category"],&operative::digest)?;
                 }
                 if plan["historyStateDigest"]!=self.digest{return Err("E_INTEGRITY: macro plan did not use this observed history".into())}
+                if plan.get("acousticPrior").is_some()&&!self.feedback{return Err("E_SCOPE: preceding Sound language needs actual macro readback".into())}
                 if self.feedback{
                     let span=crate::owned_sound_corpus::future_plan::macro_frames(self.rate)?;
                     let bytes=usize::try_from(span)?.checked_mul(3*self.history.channels).ok_or("E_LIMIT: actual prior macro PCM")?;
@@ -256,6 +258,20 @@ impl State{
                     b.charge((bytes as u64).checked_mul(12).ok_or("E_LIMIT: macro prior work")?,0)?;
                     let raw=super::super::canvas::bytes(operative::field(q,"macroPriorPcm24Hex")?,bytes)?;
                     let sha=format!("{:x}",Sha256::digest(&raw));
+                    if let Some(witness)=plan.get("acousticPrior"){
+                        if witness["pcmSha256"]!=sha{return Err("E_INTEGRITY: previous Sound lexical bytes changed".into())}
+                        // Production constructed the witness directly from
+                        // these bytes; replay must independently reobserve it
+                        // rather than accept a changed lexical plan sidecar.
+                        if q["mode"]=="history-observe"{
+                            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+                            let actual=crate::owned_sound_corpus::macro_language::observed(&raw,self.rate,self.history.channels,origin,&|w|{
+                                b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: restored macro language work")?;
+                                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: restored preceding Sound vocabulary".into());}used.set(next);Ok(())
+                            })?;b.charge(used.get(),0)?;
+                            if actual!=*witness{return Err("E_INTEGRITY: restored Sound macro vocabulary differs from actual PCM".into())}
+                        }
+                    }
                     self.progress=Some(realization::Progress::new(self.rate,self.history.channels,&raw,sha)?);
                 }
             }else if self.macro_plan.as_ref()!=Some(&plan){

@@ -653,6 +653,12 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
         let name=format!("owned/{label}/acoustic-macro-forecast");planned["operation"]=json!(name);
         planned["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
         {let g=planned["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut planned["contract"],&g)?;}
+    if arch["source"]["soundObservedMacroLanguage"]==crate::owned_sound_corpus::macro_language::POLICY{
+        let mut language=planned.clone();let operation=format!("owned/{label}/acoustic-macro-language-forecast");
+        language["operation"]=json!(operation);language["contract"]=contract(&operation,&["tokens","native","native_mask"],&["logits"]);
+        {let g=language["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut language["contract"],&g)?;}
+        out.insert("acoustic-macro-language-forecast".into(),language);
+    }
     out.insert("acoustic-macro-forecast".into(),planned);
     }
     // The continuation stage receives causal H: form prefixes from actual

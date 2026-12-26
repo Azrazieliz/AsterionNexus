@@ -173,7 +173,7 @@ impl NativeSession{
     fn sound_specialist_plan(&self,layout:&Layout,b:&mut Budget<'_>)->Result<Option<Value>>{
         let mut heads=BTreeMap::new();
         for key in ["context","structure","long-form","score-context","source-audio-context","flow","flow-continuation","decode",
-            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast","rhythmic-clock-score-context"]{
+            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast","rhythmic-clock-score-context","acoustic-macro-language-forecast"]{
             let op=format!("owned/{}/{key}",layout.label);
             if !self.source.reader.manifest().manifest.exports.contains_key(&op){continue}
             let graph=self.sound_sequence_program(&op,b)?;
@@ -244,6 +244,7 @@ impl NativeSession{
         let layout=self.sound_sequence_layout(b)?;
         match q["mode"].as_str(){
             Some("history-observe")=>{
+                if q["acousticMacroPlan"].get("acousticPrior").is_some()&&!m.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){return Err("E_SCOPE: acquired Sound macro language unavailable".into());}
                 if !history::supported(self,&layout){return Err("E_UNSUPPORTED: causal Sound history head".into());}
                 let state=history::State::open(q,&layout,self.source.revision(),b)?.ok_or("E_INCOMPLETE: causal replay must start at actual stream origin")?;
                 let result=json!({"revision":self.source.revision(),"history":state.replay(q,&layout,b)?});
@@ -293,6 +294,9 @@ impl NativeSession{
             }
             if self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/rhythmic-clock-score-context",layout.label)){
                 result["rhythmicClockPolicy"]=json!(crate::owned_sound_corpus::rhythmic_clock::POLICY);
+            }
+            if self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){
+                result["acousticMacroLanguagePolicy"]=json!(crate::owned_sound_corpus::macro_language::POLICY);
             }
             // The default inspection response participates in existing journal
             // identities. Only the prospective UI asks for these extra fields.
@@ -369,6 +373,7 @@ impl NativeSession{
         // No prospective descriptor is taken from a future rendered target.
         let macro_op=format!("owned/{}/acoustic-macro-forecast",layout.label);
         let macro_supported=self.source.reader.manifest().manifest.exports.contains_key(&macro_op)&&q.get("prefix").is_some();
+        let language_supported=self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label));
         let forecast_op=format!("owned/{}/acoustic-transition-forecast",layout.label);
         if history_receipt.is_some()&&self.source.reader.manifest().manifest.exports.contains_key(&forecast_op){
             if let Some(history)=conditioned.strip_prefix("H:").and_then(|s|s.split_once('\n')).map(|(h,_)|h){
@@ -383,7 +388,12 @@ impl NativeSession{
                     let cached=if macro_eligible{state.as_ref().and_then(|state|state.macro_plan(&context_digest,maximum_delivery))}else{None};
                     if let Some(mut plan)=cached{
                         let label=operative::field(&plan,"category")?.chars().next().ok_or("E_MODEL: retained macro category")?;
-                        let next=crate::owned_sound_corpus::future_plan::macro_conditioned(history,label,&conditioning_phrase)?;
+                        let base=crate::owned_sound_corpus::future_plan::macro_conditioned(history,label,&conditioning_phrase)?;
+                        let next=if let Some(language)=plan["acousticPrior"]["context"].as_str(){
+                            if !language_supported{return Err("E_SCOPE: retained Sound macro language head".into())}
+                            crate::owned_sound_corpus::macro_language::condition(&base,language)?
+                        }else{base};
+                        if next.len()+2>layout.score{return Err("E_CAPACITY: exact retained Sound macro lexical condition".into())}
                         plan["reused"]=json!(true);
                         conditioned=next;macro_receipt=Some(plan);
                     }else{
@@ -393,11 +403,29 @@ impl NativeSession{
                     b.limits.output_bytes=b.output_bytes+limits.output_bytes.saturating_sub(b.output_bytes)/3;
                     let result=(||->Result<(String,Value)>{
                         use crate::owned_sound_corpus::future_plan as plan;
-                        let prefix=if macro_eligible{plan::macro_prefix(history)?}else{plan::prefix(history)?};
+                        // A fresh learned macro can consume the independently
+                        // observed preceding language only if its full score
+                        // and the retained numeric history fit together.
+                        let lexical=if language_supported&&macro_eligible&&q.get("macroPriorPcm24Hex").is_some(){
+                            let extent=usize::try_from(horizon)?.checked_mul(3*channels).ok_or("E_LIMIT: preceding Sound macro bytes")?;
+                            let workspace=(extent as u64).checked_mul(6).ok_or("E_LIMIT: preceding Sound macro workspace")?;
+                            if workspace>b.limits.memory_bytes{None}else{
+                                b.charge((extent as u64).saturating_mul(8),0)?;
+                                let raw=super::canvas::bytes(operative::field(q,"macroPriorPcm24Hex")?,extent)?;
+                                let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+                                let witness=crate::owned_sound_corpus::macro_language::observed(&raw,rate as u64,channels,origin,&|w|{
+                                    b.check()?;let next=work.get().checked_add(w).ok_or("E_LIMIT: preceding Sound language work")?;
+                                    if next>remaining{return Err("E_RESOURCE_EXHAUSTED: preceding Sound macro language".into());}work.set(next);Ok(())
+                                })?;b.charge(work.get(),0)?;
+                                let description=operative::field(&witness,"context")?;
+                                if conditioning_phrase.len()+layout.score/3+description.len()+12<=layout.score{Some(witness)}else{None}
+                            }
+                        }else{None};
+                        let prefix=if let Some(witness)=&lexical{crate::owned_sound_corpus::macro_language::prefix(history,operative::field(witness,"context")?)?}else if macro_eligible{plan::macro_prefix(history)?}else{plan::prefix(history)?};
                         let encoded=self.sound_sequence_tokens(layout,&prefix,layout.form,false,b)?;
                         let row=encoded.targets.len().checked_sub(1).ok_or("E_MODEL: causal forecast next token")?;
                         let mut inputs=ctx.clone();inputs["tokens"]=encoded.input;
-                        let response=call(if macro_eligible{"acoustic-macro-forecast"}else{"acoustic-transition-forecast"},inputs,b)?;
+                        let response=call(if lexical.is_some(){"acoustic-macro-language-forecast"}else if macro_eligible{"acoustic-macro-forecast"}else{"acoustic-transition-forecast"},inputs,b)?;
                         let logits=&response["outputs"]["logits"];let classes=dimension(&logits["shape"][2])?;
                         let start=row.checked_mul(classes).ok_or("E_LIMIT: acoustic forecast logits row")?;
                         let end=start.checked_add(classes).ok_or("E_LIMIT: acoustic forecast logits extent")?;
@@ -416,7 +444,8 @@ impl NativeSession{
                         }
                         let reference=if macro_eligible{state.as_ref().map(|state|state.reprise_reference(q,&context_digest)).transpose()?.flatten()}else{None};
                         let (label,support)=if let Some(reference)=reference{crate::owned_sound_corpus::macro_reprise::choose(&candidates,reference)?}else{plan::choose(&candidates)?};
-                        let next=if macro_eligible{plan::macro_conditioned(history,label,&conditioning_phrase)?}else{plan::conditioned(history,label,&conditioning_phrase)?};
+                        let base=if macro_eligible{plan::macro_conditioned(history,label,&conditioning_phrase)?}else{plan::conditioned(history,label,&conditioning_phrase)?};
+                        let next=if let Some(witness)=&lexical{crate::owned_sound_corpus::macro_language::condition(&base,operative::field(witness,"context")?)?}else{base};
                         let mut proof=json!({"policy":if macro_eligible{plan::MACRO_POLICY}else{plan::POLICY},
                             "category":label.to_string(),"relativeCategorySupport":support,
                             "historyStateDigest":history_receipt.as_ref().and_then(|r|r.get("stateDigest")),
@@ -431,6 +460,7 @@ impl NativeSession{
                         if macro_eligible{
                             proof["plannedAt"]=json!(origin);proof["expiresAt"]=json!(origin.checked_add(plan::macro_frames(rate as u64)?).ok_or("E_LIMIT: macro forecast end")?);
                             proof["contextDigest"]=json!(context_digest);proof["reused"]=json!(false);
+                            if let Some(witness)=lexical{proof["acousticPrior"]=witness;}
                         }
                         Ok((next,proof))
                     })();

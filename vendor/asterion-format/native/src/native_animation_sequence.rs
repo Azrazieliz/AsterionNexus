@@ -10,6 +10,7 @@ use sha2::{Digest as _, Sha256};
 #[path="native_animation_transport.rs"]mod transport;
 #[path="native_animation_motion_specialist.rs"]mod motion_specialist;
 #[path="native_animation_boundary_motion.rs"]mod boundary_motion;
+#[path="native_animation_general_rig.rs"]mod general_rig;
 
 fn positive(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
@@ -303,6 +304,28 @@ impl NativeSession{
         let appearance_trained=label.ends_with(appearance_memory::FAMILY_SUFFIX);
         if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
         let op=|name:&str|format!("owned/{label}/{name}");
+        if matches!(q["mode"].as_str(),Some("general-rig-inspect"|"general-rig-build"|"general-rig-render")){
+            // File capabilities come from the trusted owner embedding and
+            // use the actual pinned E03 source bytes. No external path is
+            // resolved by a file program; no unrelated E04 weights loaded.
+            let key=general_rig::cache_key(q);
+            let cached=key.as_ref().and_then(|key|self.scene_cache.borrow().find(key));
+            // Single disposable scene; evict unrelated preparation before
+            // calculating the physical workspace budget for a new decode.
+            if key.is_some()&&cached.is_none(){*self.scene_cache.borrow_mut()=Default::default();}
+            let memory=self.available_memory()?.min(b.limits.memory_bytes);
+            let reservation=self.reserve_external(memory)?;
+            let mut retained=None;
+            let mut out=general_rig::request(q,b,memory,cached,&mut retained,&cancel)?;
+            drop(reservation);
+            if let (Some(key),Some(asset))=(key,retained){
+                // The exact decoded scene was included in the live numeric
+                // grant. Transition that allocation to regular cache residency.
+                self.scene_cache.borrow_mut().retain(key,asset);
+            }
+            out["revision"]=json!(self.source.revision());out["namespace"]=json!(self.source.namespace());
+            b.output(&out)?;return Ok(out);
+        }
         let mut source_program=self.animation_head(&op("flow-source"),b)?;
         let mut flow_program=self.animation_head(&op("flow"),b)?;
         let default_steps=positive(&flow_program["integration"]["steps"])?;

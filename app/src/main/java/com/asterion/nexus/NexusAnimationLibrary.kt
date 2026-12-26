@@ -36,13 +36,20 @@ internal object NexusAnimationLibrary {
     @Synchronized fun publishRig(c:Context,pin:NexusPrivateReviewSource.Binding,result:NexusAnimationResult,signal:CancellationSignal,report:(String)->Unit={}):List<NexusRegistry.Item>{
         val saved=result.saved;require(saved.profile=="E04"&&saved.producer==pin.sha)
         val registry=NexusRegistry(c);val plan=result.record.getString("plan")
-        return result.take.shots.filter{it.surface?.skin!=null&&it.surface.motionMap==null}.map{shot->
+        return result.take.shots.filter{it.surface?.generalRigClip!=null||it.surface?.skin!=null&&it.surface.motionMap==null}.map{shot->
             signal.throwIfCanceled()
             // The ordinary Create workflow has not visited the manual
             // Director export UI. Prepare the real signed local rig clip
             // here (resuming its durable cursor if interrupted) before
             // opening/publishing it to the Library.
-            val clip=NexusAnimationRigClip.prepare(c,pin,plan,shot.id,signal,report)
+            val surface=checkNotNull(shot.surface)
+            val general=surface.generalRigClip?.let{NexusAnimationGeneralRig.open(c,pin,it,surface.sha,signal)}
+            if(general!=null){
+                val evidence=result.record.getJSONArray("shotEvidence")
+                val proof=(0 until evidence.length()).map(evidence::getJSONObject).single{it.getString("id")==shot.id}.getJSONObject("generalRig")
+                require(proof.getString("clip")==general.key&&proof.getString("sha256")==general.sha&&NexusCorpusProtocol.digest(proof.getJSONObject("native"))==NexusCorpusProtocol.digest(general.receipt))
+            }
+            val clip=if(general==null)NexusAnimationRigClip.prepare(c,pin,plan,shot.id,signal,report)else NexusAnimationRigClip.Artifact(general.file,general.sha,general.bytes,general.receipt)
             val key="animation-rig/1/"+saved.locator+"/"+shot.id+"/"+clip.sha
             val item=registry.findSourceIdentity("nexus-animation","device",key)?.also{
                 require(it.mime==NexusAnimationRigClip.MIME&&it.sha256==clip.sha&&registry.verifyOriginal(it))

@@ -2264,6 +2264,12 @@ impl NativeAsset{
         Ok(Self{asset:Arc::new(asset),source,retained_expression:None})
     }
     pub fn describe(&self)->&Value{&self.asset.description}
+    /// Stash only exact source-derived general-rig clock metadata with the
+    /// sole decoded scene before it enters the metered disposable cache.
+    pub(crate) fn retain_general_rig_clock(&mut self,clock:Value)->Result<()>{
+        Arc::get_mut(&mut self.asset).ok_or("E_INTERNAL: general rig preparation is already shared")?.description["nativeGeneralRigClock"]=clock;
+        Ok(())
+    }
     pub fn render(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<NativeRendered>{
         let mut work=0;
         self.render_observed(width,height,view,budget,c,1,&mut work)

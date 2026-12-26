@@ -241,8 +241,8 @@ internal object NexusProgressiveCanvas {
         }
     }
 
-    private data class WiderView(val w:Int,val h:Int,val left:Double,val top:Double,val spanW:Double,val spanH:Double,val rgba:ByteArray){
-        fun wire()=JSONObject().put("schema","asterion.artwork-parent-overview/2").put("width",w).put("height",h)
+    private data class WiderView(val w:Int,val h:Int,val left:Double,val top:Double,val spanW:Double,val spanH:Double,val rgba:ByteArray,val whole:JSONObject?=null){
+        fun wire()=whole?:JSONObject().put("schema","asterion.artwork-parent-overview/2").put("width",w).put("height",h)
             .put("frame",JSONArray(listOf(left,top,spanW,spanH))).put("rgba",NexusProgressiveCanvas.wire(rgba))
     }
     private fun wider(parent:Layer,input:RandomAccessFile,next:Layer,x:Int,y:Int,tw:Int,th:Int,scale:Double,signal:CancellationSignal):WiderView{
@@ -255,7 +255,7 @@ internal object NexusProgressiveCanvas {
             w,h,next.w,next.h,true,signal::throwIfCanceled))
     }
     private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:NexusCanvasWindowJournal,edit:Rect?,signal:CancellationSignal,
-                       progress:(String)->Unit,creativeCoverage:Boolean=false,contextScale:Double?=null,overlap:NexusArtworkOverlapEvidence?=null,packingPhase:Int=1,generate:(Int,Int,ByteArray,WiderView?)->ByteArray):Int{
+                       progress:(String)->Unit,creativeCoverage:Boolean=false,contextScale:Double?=null,overlap:NexusArtworkOverlapEvidence?=null,packingPhase:Int=1,wholeParent:WiderView?=null,generate:(Int,Int,ByteArray,WiderView?)->ByteArray):Int{
         val xs=if(packingPhase==1)origins(next.w,tw)else NexusArtworkPackedGrid.origins(next.w,tw,packingPhase).starts
         val ys=if(packingPhase==1)origins(next.h,th)else NexusArtworkPackedGrid.origins(next.h,th,packingPhase).starts
         val sums=FloatArray(next.w*th*4);val mass=FloatArray(next.w*th)
@@ -278,7 +278,7 @@ internal object NexusProgressiveCanvas {
                     for(x in xs){
                         if(edit!=null&&!Rect.intersects(edit,Rect(x,y,x+tw,y+th)))continue
                         val data=generate(x,y,parent.project(input,x,y,tw,th,next.w,next.h,signal),
-                            contextScale?.let{wider(parent,input,next,x,y,tw,th,it,signal)})
+                            wholeParent?:contextScale?.let{wider(parent,input,next,x,y,tw,th,it,signal)})
                         overlap?.window()
                         for(j in 0 until min(th,next.h-y))for(i in 0 until min(tw,next.w-x)){
                             val at=((y+j)%th)*next.w+x+i
@@ -487,6 +487,7 @@ internal object NexusProgressiveCanvas {
         if(artwork!=null){
             globalStyleRule?.let{record.put("artworkStyleTransportProtocol",NexusArtworkStyleRank.SCHEMA).put("artworkStyleTransportSource",NexusArtworkStyleRank.pin(it))}
             record.put("artworkPlan",artwork.wire())
+            if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
             record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
@@ -736,6 +737,7 @@ internal object NexusProgressiveCanvas {
                     var textureCodec=false;var packedTexture=false
                     var packedRoute:NexusArtworkPackedRoute.Selection?=null
                     var contextWindows=0L
+                    var wholeKey:String?=null;var wholeLatent:String?=null;var wholeObserved=0L;var wholeReused=0L;var wholeRequests=0L
                     var styleFrame:JSONObject?=null
                     var styleWindows=0L
                     fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
@@ -832,8 +834,16 @@ internal object NexusProgressiveCanvas {
                                 val actual=r.getJSONObject("artworkIdentityReference");NexusArtworkIdentityReference.verifyApplied(plans,q.getString("artworkIdentityParent"),actual)
                                 identityWindows++;identityCells+=actual.getLong("changedLatentCells");identityCodes+=actual.getLong("changedLatentCodes")
                             }
-                            if(q.has("artworkOverview"))require(r.getJSONObject("artworkContextFusion").getString("schema")=="asterion.artwork-local-global-field/1"&&
-                                r.getJSONObject("artworkContextFusion").getBoolean("sameStateAndTime")&&r.getJSONObject("artworkContextFusion").getBoolean("coordinateAligned"))
+                            if(q.has("artworkOverview")){
+                                val actual=r.getJSONObject("artworkContextFusion")
+                                require(actual.getString("schema")=="asterion.artwork-local-global-field/1"&&actual.getBoolean("sameStateAndTime")&&actual.getBoolean("coordinateAligned"))
+                                val view=q.getJSONObject("artworkOverview")
+                                if(view.getString("schema")==NexusArtworkGlobalField.SCHEMA){
+                                    val proof=actual.getJSONObject("wholeParent")
+                                    val(keys,latent)=NexusArtworkGlobalField.verify(view,proof,wholeLatent,wholeKey)
+                                    wholeKey=keys;wholeLatent=latent;wholeObserved++;if(proof.getBoolean("reusedEncoder"))wholeReused++
+                                }
+                            }
                             rgba(r.getString("rgba"))
                         }
                         val result=try{execute()}catch(e:Exception){
@@ -846,7 +856,7 @@ internal object NexusProgressiveCanvas {
                             if(!q.has("artworkOverview")||!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
                             q.remove("artworkOverview");execute()
                         }
-                        if(q.has("artworkOverview"))contextWindows++
+                        if(q.has("artworkOverview")){contextWindows++;if(q.getJSONObject("artworkOverview").getString("schema")==NexusArtworkGlobalField.SCHEMA)wholeRequests++}
                         if(q.has("artworkStyleRankFrame"))styleWindows++
                         if(q.has("artworkIdentityReferencePlans"))identityRequests++
                         return result
@@ -1237,11 +1247,23 @@ internal object NexusProgressiveCanvas {
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
                                     contextWindows=0;styleWindows=0;identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0
+                                    wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0
                                     identityPlans=if(attempt==1)selectedReferencePlans else null;identityParent=if(identityPlans!=null)parentSha else null
                                     val contextScale=if(identityPlans==null&&artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&
                                         phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))if(attempt%2==1)1.5 else 2.0 else null
+                                    // Preserve the local/wider alternative. The third existing
+                                    // candidate can see the same full-scene native representation
+                                    // in every window, without rerunning its source encoder.
+                                    val whole=if(contextScale!=null&&attempt==2&&(width>tw||height>th)&&parent.w==width&&parent.h==height){
+                                        val ow=(tw/4).coerceAtLeast(1);val oh=(th/4).coerceAtLeast(1)
+                                        val fitted=NexusArtworkGlobalField.fit(width,height,ow,oh)
+                                        if(fitted[2]<=width&&fitted[3]<=height){
+                                            val view=NexusArtworkGlobalField.project(parent.file,width,height,ow,oh,parentSha,signal::throwIfCanceled)
+                                            WiderView(ow,oh,0.0,0.0,width.toDouble(),height.toDouble(),ByteArray(0),view)
+                                        }else null
+                                    }else null
                                     val overlap=if(artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null
-                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap){x,y,data,view->
+                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap,wholeParent=whole){x,y,data,view->
                                         generate(journal,"refine",width,height,x,y,data,view)
                                     }
                                     val measured=observe(trial,parentObservation)
@@ -1251,7 +1273,9 @@ internal object NexusProgressiveCanvas {
                                     val specialist=finishSpecialistCandidate(layoutSeed,trialSha)
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
-                                        .also{row->contextScale?.let{row.put("widerParentScale",it).put("actualFusedWindows",contextWindows)}
+                                        .also{row->contextScale?.let{row.put("actualFusedWindows",contextWindows);if(whole==null)row.put("widerParentScale",it)}
+                                            whole?.whole?.let{view->row.put("globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
+                                                put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}})}
                                             specialist?.let{row.put("specialistMaterialization",it.receipt())};styleUse()?.let{row.put("globalStyleRank",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}})
                                     val currentBest=best
                                     if(currentBest==null||artwork.compare(phase,currentBest,measured)||

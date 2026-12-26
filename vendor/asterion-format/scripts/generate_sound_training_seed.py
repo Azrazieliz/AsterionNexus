@@ -40,7 +40,7 @@ def architecture_program(template,name):
             state=const("unaccepted-owned-architecture"),canonicalWrite=const(False),acquisitionPerformed=const(False),
             requiredVerification=const(["actual-optimize","reopen-closure","independent-sound-quality-evaluation"])))}
 
-def build(studio=True,tier=None,forecast=False,macro=False,causal_production=False,arrangement_language=False,rhythmic_clock=False):
+def build(studio=True,tier=None,forecast=False,macro=False,causal_production=False,arrangement_language=False,rhythmic_clock=False,macro_language=False):
     # Fresh sources use directly authored higher-capacity specialists. The
     # historical exact seed is reproducible only on explicit request; no
     # retained approved study is silently assigned a new graph.
@@ -61,17 +61,19 @@ def build(studio=True,tier=None,forecast=False,macro=False,causal_production=Fal
     profile={"id":"sound-corpus-stereo-48k","extent":[16384],"context_capacity":256,"token_capacity":384,
         "construction":{"nodes":32,"label_tokens":128},"long_form":{"formTokenCapacity":512,"prefixSamples":4096},"steps":24,"maximum_steps":64}
     template=sound_template(spec,profile,architecture_limits=limits,maximum_sample_bytes=32<<20,specialist_dimensions=specialists)
+    rhythmic_clock=rhythmic_clock or macro_language
     arrangement_language=arrangement_language or rhythmic_clock
     causal_production=causal_production or arrangement_language
     macro=macro or causal_production
     forecast=forecast or macro
-    edition="nexus.sound."+(tier or "studio")+(".v6" if rhythmic_clock else ".v5" if arrangement_language else ".v4" if causal_production else ".v3" if macro else ".v2" if forecast else ".v1") if tier or forecast else None
+    edition="nexus.sound."+(tier or "studio")+(".v7" if macro_language else ".v6" if rhythmic_clock else ".v5" if arrangement_language else ".v4" if causal_production else ".v3" if macro else ".v2" if forecast else ".v1") if tier or forecast else None
     if edition is not None:template["architecture"]["source"]["soundCapacityEdition"]=edition
     if forecast:template["architecture"]["source"]["soundAcousticForecast"]="asterion.sound-acoustic-forecast/1"
     if macro:template["architecture"]["source"]["soundAcousticMacroForecast"]="asterion.sound-acoustic-macro-forecast/1"
     if causal_production:template["architecture"]["source"]["soundCausalProductionCurriculum"]="asterion.sound-causal-production-curriculum/1"
     if arrangement_language:template["architecture"]["source"]["soundArrangementLanguage"]="asterion.sound-observed-arrangement-language/1"
     if rhythmic_clock:template["architecture"]["source"]["soundRhythmicClock"]="asterion.sound-accent-clock-conditioning/1"
+    if macro_language:template["architecture"]["source"]["soundObservedMacroLanguage"]="asterion.sound-acoustic-macro-language/1"
     template["architecture"]["source"].update(purpose="owned-sound-corpus-acquisition",ownedAssets={"tokenizer":{"merges":[]}})
     for stage in template["stages"]:
         for objective in stage["objectives"]:
@@ -121,8 +123,9 @@ if __name__=="__main__":
     parser.add_argument("--causal-production",action="store_true")
     parser.add_argument("--arrangement-language",action="store_true")
     parser.add_argument("--rhythmic-clock",action="store_true")
+    parser.add_argument("--macro-language",action="store_true")
     args=parser.parse_args()
-    if (args.tier or args.forecast or args.macro or args.causal_production or args.arrangement_language or args.rhythmic_clock) and (args.legacy or args.output is None):parser.error("Direct tiers require explicit output and cannot replace a historical seed")
+    if (args.tier or args.forecast or args.macro or args.causal_production or args.arrangement_language or args.rhythmic_clock or args.macro_language) and (args.legacy or args.output is None):parser.error("Direct tiers require explicit output and cannot replace a historical seed")
     if args.legacy and args.output is None:parser.error("--legacy requires an explicit --output path; do not overwrite the studio seed")
     out=args.output or Path(__file__).resolve().parents[1]/"native/src/sound_training_seed.json.gz"
     if args.legacy:
@@ -131,6 +134,6 @@ if __name__=="__main__":
         archived=Path(__file__).resolve().parents[1]/"native/src/sound_training_seed_library_v1.json.gz"
         raw=archived.read_bytes();data=gzip.decompress(raw);out.write_bytes(raw)
     else:
-        data=json.dumps(build(tier=args.tier,forecast=args.forecast,macro=args.macro,causal_production=args.causal_production,arrangement_language=args.arrangement_language,rhythmic_clock=args.rhythmic_clock),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+        data=json.dumps(build(tier=args.tier,forecast=args.forecast,macro=args.macro,causal_production=args.causal_production,arrangement_language=args.arrangement_language,rhythmic_clock=args.rhythmic_clock,macro_language=args.macro_language),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
         out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
     print("Source-only E05 curriculum",len(data),"bytes; compressed",out.stat().st_size)

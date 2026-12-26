@@ -11,6 +11,7 @@ use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_production_curriculum.rs"]mod production_curriculum;
 #[path="sound_arrangement_language.rs"]pub(crate) mod arrangement_language;
 #[path="sound_rhythmic_clock.rs"]pub(crate) mod rhythmic_clock;
+#[path="sound_macro_language.rs"]pub(crate) mod macro_language;
 pub(crate) use hierarchy::{contour_distance as acoustic_contour_distance,CausalHistory,Cell as SoundHistoryCell};
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E05"&&a["source"]["purpose"]=="owned-sound-corpus-acquisition"}
@@ -355,7 +356,7 @@ fn observed_future(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,tar
 /// The long-form target follows history only; waveform supervision uses
 /// this category only for local novel intervals genuinely within its span.
 fn macro_lesson(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,target_rate:usize,prefix:usize,
-    target_frames:usize,capacity:usize,for_waveform:bool,b:&mut Budget<'_>)->Result<Option<(String,char,Value)>>{
+    target_frames:usize,capacity:usize,for_waveform:bool,language:bool,b:&mut Budget<'_>)->Result<Option<(String,char,Value)>>{
     let (_,frames)=dimensions(raw)?;
     let channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: macro source channels")? as usize;
     let observed=source["window"]["validExtent"][1].as_u64().filter(|n|*n>0&&*n<=frames as u64).ok_or("E_CLOCK: macro source frames")? as usize;
@@ -378,9 +379,19 @@ fn macro_lesson(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,target
     b.charge(used.get(),0)?;
     let Some(label)=label else{return Ok(None)};
     let (history,pin)=causal_training_history(raw,valid,source,&json!({"sourceStart":origin}),target_rate,0,capacity,b)?;
-    Ok(history.map(|history|(history,label,json!({"policy":future_plan::MACRO_POLICY,"history":pin,
+    let prior=if language{
+        let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+        let text=arrangement_language::prior_context(&raw.values,&valid.values,channels,frames,origin-span,origin,rate as usize,&|w|{
+            b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: preceding Sound vocabulary work")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: preceding Sound vocabulary".into());}used.set(next);Ok(())
+        })?;b.charge(used.get(),0)?;Some(text)
+    }else{None};
+    Ok(history.map(|history|{let mut receipt=json!({"policy":future_plan::MACRO_POLICY,"history":pin,
         "sourceIntervalFrames":span,"sourceRate":rate,"category":label.to_string(),
-        "targetInPredictorContext":false,"supervisedWaveformCondition":for_waveform}))))
+        "targetInPredictorContext":false,"supervisedWaveformCondition":for_waveform});
+        if let Some(text)=prior{receipt["priorLanguage"]=json!({"policy":macro_language::POLICY,"context":text,"sourceStart":origin-span,"sourceEnd":origin,"usesFutureTarget":false});}
+        (history,label,receipt)
+    }))
 }
 fn encoded(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
@@ -422,11 +433,14 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let score_cap=a["source"]["soundProfile"]["token_capacity"].as_u64().ok_or("E_MODEL: Sound score extent")? as usize;
         let causal_production=a["source"]["soundCausalProductionCurriculum"]==production_curriculum::POLICY;
         let arrangement=a["source"]["soundArrangementLanguage"]==arrangement_language::POLICY;
-        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"|"nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"));
+        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"|"nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"));
         if arrangement!=edition||a["source"].get("soundArrangementLanguage").is_some()&&!arrangement||arrangement&&(!causal_production||!macro_enabled||!future_enabled){return Err("E_MODEL: exact observed Sound arrangement-language edition".into());}
         let rhythm=a["source"]["soundRhythmicClock"]==rhythmic_clock::POLICY;
-        let rhythm_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"));
+        let rhythm_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"));
         if rhythm!=rhythm_edition||a["source"].get("soundRhythmicClock").is_some()&&!rhythm||rhythm&&!arrangement{return Err("E_MODEL: observed Sound accent clock edition".into())}
+        let macro_language=a["source"]["soundObservedMacroLanguage"]==macro_language::POLICY;
+        let language_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"));
+        if macro_language!=language_edition||a["source"].get("soundObservedMacroLanguage").is_some()&&!macro_language||macro_language&&!rhythm{return Err("E_MODEL: observed Sound macro-language edition".into())}
         let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
         if causal_production{
             // Every ordinary waveform lesson uses the same class of inputs
@@ -521,8 +535,9 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             // hierarchy lessons. Only the single new category is supervised
             // on a forecast lesson; historical tokens are causal inputs.
             if macro_enabled&&mode==1{
-                if let Some((history,label,pin))=macro_lesson(&raw,&raw_valid,&source,&projection,rate,prefix,n,score_cap/3,false,b)?{
-                    let plan_text=format!("{}{label}",future_plan::macro_prefix(&history)?);
+                if let Some((history,label,pin))=macro_lesson(&raw,&raw_valid,&source,&projection,rate,prefix,n,score_cap/3,false,macro_language,b)?{
+                    let prefix=if let Some(language)=pin["priorLanguage"]["context"].as_str(){macro_language::prefix(&history,language)?}else{future_plan::macro_prefix(&history)?};
+                    let plan_text=format!("{prefix}{label}");
                     if plan_text.len()+1<=cap{forecast_label=Some(label);observation["acousticMacroForecast"]=pin;Some(plan_text)}
                     else{Some(text)}
                 }else{Some(text)}
@@ -545,11 +560,15 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             let prefix=a["source"]["soundProfile"]["long_form"]["prefixSamples"].as_u64().ok_or("E_MODEL: Sound prefix")? as usize;
             let (history,receipt)=causal_training_history(&raw,&raw_valid,&source,&projection,rate,prefix,cap/3,b)?;
             observation["causalHistory"]=receipt;
-            let macro_observation=if macro_enabled{macro_lesson(&raw,&raw_valid,&source,&projection,rate,prefix,n,cap/3,true,b)?}else{None};
+            let macro_observation=if macro_enabled{macro_lesson(&raw,&raw_valid,&source,&projection,rate,prefix,n,cap/3,true,macro_language,b)?}else{None};
             if let Some((_,label,pin))=macro_observation.as_ref(){
                 if let Some(history)=&history{
                     observation["acousticMacroPlanCondition"]=pin.clone();
-                    future_plan::macro_conditioned(history,*label,&structure)?
+                    let base=future_plan::macro_conditioned(history,*label,&structure)?;
+                    if let Some(language)=pin["priorLanguage"]["context"].as_str(){
+                        let conditioned=macro_language::condition(&base,language)?;
+                        if conditioned.len()+2<=cap{conditioned}else{base}
+                    }else{base}
                 }else{structure.clone()}
             }else if future_enabled{
                 if let (Some(history),Some(label))=(&history,observed_future(&raw,&raw_valid,&source,&projection,rate,prefix,b)?){

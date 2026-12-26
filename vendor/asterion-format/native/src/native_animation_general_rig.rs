@@ -1,0 +1,419 @@
+//! General E03 → E04 native rig application, independent of the historical
+//! translation-only open-strip interchange. Preserve every original BIN
+//! byte, mesh/material/skin ordinal and authored rest TRS. Apply actual
+//! E04/K06 observed screen motion through the full affine hierarchy and
+//! append standard quaternion tracks, never substitute a fabricated rig.
+use crate::{owned_inference::Budget as Numeric,owned_spatial_corpus_surface::rig::{identity,inverse,mul,reconstruct,Matrix},operative::Budget,Result};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
+type Vec3=[f64;3];type Quat=[f64;4];
+const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
+fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
+fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual GLB collection".into())}
+fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: actual finite rig motion".into())}
+fn add(a:Vec3,z:Vec3)->Vec3{std::array::from_fn(|i|a[i]+z[i])}
+fn sub(a:Vec3,z:Vec3)->Vec3{std::array::from_fn(|i|a[i]-z[i])}
+fn scale(a:Vec3,x:f64)->Vec3{a.map(|v|v*x)}
+fn dot(a:Vec3,z:Vec3)->f64{(0..3).map(|i|a[i]*z[i]).sum()}
+fn cross(a:Vec3,z:Vec3)->Vec3{[a[1]*z[2]-a[2]*z[1],a[2]*z[0]-a[0]*z[2],a[0]*z[1]-a[1]*z[0]]}
+fn norm(a:Vec3)->f64{a[0].hypot(a[1]).hypot(a[2])}
+fn qnormalize(q:Quat)->Result<Quat>{let n=q.iter().fold(0f64,|z,v|z.hypot(*v));if !n.is_finite()||n==0.{return Err("E_NUMERIC: actual local rotation".into());}Ok(q.map(|v|v/n))}
+fn qmul(a:Quat,z:Quat)->Quat{let av=[a[0],a[1],a[2]];let zv=[z[0],z[1],z[2]];let v=add(add(scale(zv,a[3]),scale(av,z[3])),cross(av,zv));[v[0],v[1],v[2],a[3]*z[3]-dot(av,zv)]}
+fn qstep(axis:Vec3,angle:f64)->Quat{let v=scale(axis,(angle/2.).sin()/norm(axis));[v[0],v[1],v[2],(angle/2.).cos()]}
+fn origin(m:Matrix)->Vec3{[m[0][3],m[1][3],m[2][3]]}
+fn ordinary_matrix(m:[[f32;4];4])->Matrix{std::array::from_fn(|r|std::array::from_fn(|c|f64::from(m[c][r])))}
+fn bounded_error(a:Matrix,z:Matrix)->f64{(0..4).flat_map(|r|(0..4).map(move|c|(a[r][c]-z[r][c]).abs())).fold(0.,f64::max)}
+#[derive(Clone,Copy)]struct Local{translation:Vec3,rotation:Quat,scale:Vec3}
+struct Rig{scene:usize,order:Vec<usize>,parents:Vec<Option<usize>>,locals:Vec<Matrix>,animated:Vec<Option<Local>>,
+    joints:Vec<usize>,joint_index:Vec<Option<usize>>,joint_parents:Vec<Option<usize>>,rest:Vec<Matrix>,bind_error:f64}
+impl Rig{
+    fn read(doc:&gltf::Document,json:&Value,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Self>{
+        let scene=doc.default_scene().or_else(||if doc.scenes().len()==1{doc.scenes().next()}else{None}).ok_or("E_SCOPE: exact active E03 scene")?;
+        let n=doc.nodes().len();b.reserve((n as u64).checked_mul(1536).ok_or("E_LIMIT: actual general rig hierarchy")?)?;
+        let mut parents=vec![None;n];let mut order=Vec::new();let mut active=BTreeSet::new();let mut pending=scene.nodes().map(|n|(n,None)).collect::<Vec<_>>();
+        while let Some((node,parent))=pending.pop(){b.charge(96,c)?;let i=node.index();if !active.insert(i){return Err("E_TOPOLOGY: active rig has repeated or cyclic node".into());}
+            parents[i]=parent;order.push(i);pending.extend(node.children().map(|n|(n,Some(i))));}
+        let locals=doc.nodes().map(|node|ordinary_matrix(node.transform().matrix())).collect::<Vec<_>>();
+        let mut rest=vec![identity();n];for &i in &order{rest[i]=parents[i].map_or(locals[i],|p|mul(rest[p],locals[i]));}
+        let mut present=BTreeSet::new();let mut error=0f64;
+        for node in doc.nodes().filter(|node|active.contains(&node.index())){if let Some(skin)=node.skin(){
+            if node.mesh().is_none(){return Err("E_SCOPE: active skin is not bound to a mesh".into());}
+            let joints=skin.joints().collect::<Vec<_>>();let inverses=skin.reader(|buffer|if buffer.index()==0{Some(bin)}else{None}).read_inverse_bind_matrices();
+            let inv=inverses.map(|v|v.map(ordinary_matrix).collect::<Vec<_>>()).unwrap_or_else(||vec![identity();joints.len()]);
+            if inv.len()!=joints.len(){return Err("E_SHAPE: actual general rig inverse bind palette".into());}
+            for (joint,bind) in joints.into_iter().zip(inv){b.charge(768,c)?;let i=joint.index();if !active.contains(&i){return Err("E_SCOPE: actual skin joint outside active source scene".into());}
+                present.insert(i);let observed=mul(rest[i],bind);error=error.max(bounded_error(observed,rest[node.index()]));}
+        }}
+        if present.is_empty(){return Err("E_EVIDENCE: selected E03 model has no active editable skin".into());}
+        if !error.is_finite()||error>1e-5{return Err("E_EVIDENCE: original portable bind matrices do not close in the selected actual scene".into());}
+        let mut animated=vec![None;n];let mut joints=Vec::new();let mut joint_index=vec![None;n];let mut joint_parents=Vec::new();
+        for &i in &order{if present.contains(&i){b.charge(384,c)?;
+            if !json["nodes"][i]["matrix"].is_null(){return Err("E_CAPABILITY: animation of original matrix-only joint requires its authored decomposition".into());}
+            let node=doc.nodes().nth(i).ok_or("E_SCOPE: original actual joint")?;let (t,q,s)=node.transform().decomposed();
+            let local=Local{translation:t.map(f64::from),rotation:qnormalize(q.map(f64::from))?,scale:s.map(f64::from)};
+            if local.scale.iter().any(|v|!v.is_finite()||*v==0.){return Err("E_NUMERIC: original invertible joint scale".into());}
+            let mut parent=parents[i];while let Some(p)=parent{if joint_index[p].is_some(){break;}parent=parents[p];}
+            joint_parents.push(parent.and_then(|p|joint_index[p]));joint_index[i]=Some(joints.len());joints.push(i);animated[i]=Some(local);
+        }}
+        Ok(Self{scene:scene.index(),order,parents,locals,animated,joints,joint_index,joint_parents,rest,bind_error:error})
+    }
+    fn world(&self,delta:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<Vec<Matrix>>{
+        let mut out=vec![identity();self.locals.len()];for &i in &self.order{b.charge(144,c)?;
+            let local=if let Some(j)=self.joint_index[i]{let r=self.animated[i].unwrap();reconstruct(r.translation,qnormalize(qmul(delta[j],r.rotation))?,r.scale)}else{self.locals[i]};
+            out[i]=self.parents[i].map_or(local,|p|mul(out[p],local));
+            if out[i].iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual posed general rig transform".into());}
+        }Ok(out)
+    }
+    fn description(&self)->Value{json!({"schema":"asterion.e04-general-rig/1","scene":self.scene,"joints":self.joints.iter().enumerate().map(|(i,&node)|json!({
+        "node":node,"parentJoint":self.joint_parents[i],"parentNode":self.parents[node],"restWorld":origin(self.rest[node]),"restRotation":self.animated[node].unwrap().rotation,
+        "restScale":self.animated[node].unwrap().scale})).collect::<Vec<_>>(),"originalBindResidual":self.bind_error,
+        "restTRSPreserved":true,"sourceGeometryUnmodified":true,"depthMotionIndependentlyObserved":false})}
+}
+struct Law{strength:f64,fps:f64,closed:bool,tracks:Vec<Vec<Option<[f64;2]>>>}
+impl Law{
+    fn read(v:&Value)->Result<Self>{let m=&v["model"];if m["kind"]!="Motion"{return Err("E_TYPE: actual motion Knowledge law".into());}
+        let strength=finite(&v["strength"])?;let fps=finite(&m["fps"])?;if !(0. ..=1.).contains(&strength)||fps<=0.{return Err("E_RANGE: actual acquired motion strength and clock".into());}
+        let tracks=rows(&m["tracks"])?.iter().map(|frame|->Result<_>{let values=rows(frame)?;if values.len()!=16{return Err("E_SHAPE: exact observed regional motion field".into());}
+            values.iter().map(|v|if v.is_null(){Ok(None)}else{let z=rows(v)?;if z.len()!=2{return Err("E_SHAPE: actual planar motion vector".into());}Ok(Some([finite(&z[0])?,finite(&z[1])?]))}).collect::<Result<Vec<_>>>()}).collect::<Result<Vec<_>>>()?;
+        if tracks.is_empty(){return Err("E_EVIDENCE: actual nonempty motion intervals".into());}Ok(Self{strength,fps,closed:m["cycle"]==true,tracks})
+    }
+    fn step(&self,i:usize,p:[f64;2])->Option<[f64;2]>{if p.iter().any(|v|!(0. ..=1.).contains(v)){return None;}
+        let x=(p[0]*4.-0.5).clamp(0.,3.);let y=(p[1]*4.-0.5).clamp(0.,3.);let ix=x.floor()as usize;let iy=y.floor()as usize;
+        let mut sum=[0.;2];let mut mass=0.;for dy in 0..2{for dx in 0..2{let w=if dx==0{1.-(x-ix as f64)}else{x-ix as f64}*if dy==0{1.-(y-iy as f64)}else{y-iy as f64};
+            if let Some(v)=self.tracks[i][(iy+dy).min(3)*4+(ix+dx).min(3)]{sum[0]+=w*v[0];sum[1]+=w*v[1];mass+=w;}}}
+        (mass>0.).then(||sum.map(|v|v/mass))
+    }
+    fn paths(&self,rest:&[[f64;2]],parents:&[Option<usize>],b:&mut Numeric,c:&AtomicBool)->Result<Vec<Vec<Option<[f64;2]>>>>{
+        let mut all=Vec::<Vec<Option<[f64;2]>>>::new();for(i,&p)in rest.iter().enumerate(){let mut path=vec![Some(p)];let mut point=p;
+            for frame in 0..self.tracks.len(){b.charge(32,c)?;if let Some(v)=self.step(frame,point){point=[point[0]+v[0],point[1]+v[1]];path.push(Some(point));}
+                else{if let Some(parent)=parents[i]{if let(Some(a),Some(z))=(all[parent][frame],all[parent][frame+1]){point=[point[0]+z[0]-a[0],point[1]+z[1]-a[1]];}}path.push(None);}}
+            all.push(path);}Ok(all)
+    }
+    fn point(&self,trace:&[Option<[f64;2]>],frame:usize,frames:usize,fps:f64,closed:bool,rest:[f64;2])->Option<[f64;2]>{
+        if closed&&frame==frames-1{return Some(rest);}
+        let phase=if closed||!self.closed{self.tracks.len()as f64*frame as f64/(frames-1)as f64}else{(frame as f64*self.fps/fps)%self.tracks.len()as f64};
+        let i=phase.floor()as usize;let t=phase-i as f64;let a=trace.get(i).copied().flatten()?;if t<=1e-12{return Some(a);}
+        let z=trace.get(i+1).copied().flatten()?;Some([a[0]+(z[0]-a[0])*t,a[1]+(z[1]-a[1])*t])
+    }
+}
+fn projected_error(rig:&Rig,world:&[Matrix],targets:&[Option<Vec3>])->f64{rig.joints.iter().zip(targets).map(|(&i,target)|target.map_or(0.,|p|{let a=origin(world[i]);(a[0]-p[0]).powi(2)+(a[1]-p[1]).powi(2)})).sum()}
+/// Analytic Jacobian over the original affine parent basis. The torque is
+/// obtained from descendant moments in one reverse hierarchy traversal;
+/// nonuniform inherited scale is not silently discarded or normalized.
+fn solve(rig:&Rig,initial:&[Quat],target:&[Option<Vec3>],span:f64,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Quat>,f64,f64)>{
+    let mut q=initial.to_vec();let mut world=rig.world(&q,b,c)?;let before=projected_error(rig,&world,target);let mut error=before;
+    if !error.is_finite(){return Err("E_NUMERIC: actual projected motion objective".into());}
+    let n=world.len();let prior=span*span*0.001;
+    let objective=|pose:&[Quat],e:f64|e+prior*pose.iter().zip(initial).map(|(a,z)|{let d=(0..4).map(|k|a[k]*z[k]).sum::<f64>().clamp(-1.,1.);1.-d*d}).sum::<f64>();
+    let mut cost=objective(&q,error);
+    while error>span*span*1e-14&&b.max_work.saturating_sub(b.work)>(n as u64).saturating_mul(4096){b.charge((n as u64).checked_mul(768).ok_or("E_LIMIT: general rig Jacobian")?,c)?;
+        let mut force=vec![ZERO;n];let mut position=vec![ZERO;n];let mut square=vec![0.;n];let mut mass=vec![0.;n];let mut moments=vec![[[0.;3];3];n];
+        for (&node,t) in rig.joints.iter().zip(target){if let Some(p)=t{let x=origin(world[node]);let f=[p[0]-x[0],p[1]-x[1],0.];force[node]=f;position[node]=x;square[node]=dot(x,x);mass[node]=1.;
+            moments[node]=std::array::from_fn(|i|std::array::from_fn(|j|x[i]*f[j]));}}
+        for &i in rig.order.iter().rev(){if let Some(p)=rig.parents[i]{force[p]=add(force[p],force[i]);position[p]=add(position[p],position[i]);square[p]+=square[i];mass[p]+=mass[i];for r in 0..3{for k in 0..3{moments[p][r][k]+=moments[i][r][k];}}}}
+        let mut steps=Vec::new();for &i in &rig.joints{b.charge(256,c)?;let p=origin(world[i]);let parent=rig.parents[i].map_or(identity(),|p|world[p]);let inv=inverse(parent)?;
+            let m:[[f64;3];3]=std::array::from_fn(|r|std::array::from_fn(|j|moments[i][r][j]-p[r]*force[i][j]));
+            let local:[[f64;3];3]=std::array::from_fn(|r|std::array::from_fn(|j|(0..3).flat_map(|u|(0..3).map(move|v|inv[r][u]*m[u][v]*parent[v][j])).sum()));
+            let torque=[local[1][2]-local[2][1],local[2][0]-local[0][2],local[0][1]-local[1][0]];
+            let moment=(square[i]-2.*dot(p,position[i])+mass[i]*dot(p,p)).max(0.);let magnitude=norm(torque);
+            let step=if magnitude<=span*span*1e-12||moment<=span*span*1e-12{ZERO}else{scale(torque,(magnitude/moment).min(std::f64::consts::PI/8.)/magnitude)};steps.push(step);
+        }
+        if steps.iter().all(|v|norm(*v)<=1e-10){break;}
+        let mut line=1.;let mut accepted=None;
+        while line>=1./1024.{b.charge(q.len()as u64*24,c)?;
+            let trial=q.iter().zip(&steps).map(|(&q,&d)|if norm(d)>0.{qnormalize(qmul(qstep(d,norm(d)*line),q))}else{Ok(q)}).collect::<Result<Vec<_>>>()?;
+            let posed=rig.world(&trial,b,c)?;let value=projected_error(rig,&posed,target);
+            if value<error-span*span*1e-14&&objective(&trial,value)<cost-span*span*1e-14{accepted=Some((trial,posed,value));break;}line*=0.5;
+        }
+        let Some((trial,posed,value))=accepted else{break;};let gain=error-value;cost=objective(&trial,value);q=trial;world=posed;error=value;
+        if gain<=span*span*1e-10{break;}
+    }Ok((q,before,error))
+}
+struct Track{node:usize,path:&'static str,times:Vec<f32>,values:Vec<f32>,width:usize}
+impl Track{
+    fn push(&mut self,frame:usize,fps:usize,values:&[f32],end:bool)->Result<()>{
+        if values.len()!=self.width||values.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual portable animation sample".into());}
+        if !end&&self.values.chunks_exact(self.width).last().is_some_and(|v|v==values){return Ok(());}
+        let exact=frame as f64/fps as f64;let mut clock=exact as f32;if f64::from(clock)>exact{clock=f32::from_bits(clock.to_bits()-1);}
+        if !clock.is_finite()||self.times.last().is_some_and(|v|*v>=clock)||(exact-f64::from(clock))*fps as f64>=0.5{return Err("E_CLOCK: portable actual animation samples cannot remain distinct".into());}
+        self.times.push(clock);self.values.extend_from_slice(values);Ok(())
+    }
+}
+fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
+    if frames<2||fps==0{return Err("E_CLOCK: actual E04 animation duration".into());}
+    let laws=rows(rules)?.iter().map(Law::read).collect::<Result<Vec<_>>>()?;if laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
+    let rest=rig.joints.iter().map(|&i|origin(rig.rest[i])).collect::<Vec<_>>();let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];for p in &rest{for i in 0..2{lo[i]=lo[i].min(p[i]);hi[i]=hi[i].max(p[i]);}}
+    let span=(hi[0]-lo[0]).max(hi[1]-lo[1]);if span<=0.||!span.is_finite(){return Err("E_EVIDENCE: no measurable projected rig extent".into());}
+    let center=[(hi[0]+lo[0])/2.,(hi[1]+lo[1])/2.];let screen=rest.iter().map(|p|[0.5+(p[0]-center[0])*0.8/span,0.5-(p[1]-center[1])*0.8/span]).collect::<Vec<_>>();
+    let n=rig.joints.len();let bytes=(n as u64).checked_mul(frames as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: actual portable pose key bank")?;
+    let path_bytes=laws.iter().try_fold(0u64,|sum,m|(m.tracks.len()as u64+1).checked_mul(n as u64).and_then(|v|v.checked_mul(32)).and_then(|v|sum.checked_add(v)).ok_or("E_LIMIT: actual observed rig paths"))?;
+    b.reserve(bytes.checked_add(path_bytes).and_then(|v|v.checked_add(rig.locals.len()as u64*2048)).ok_or("E_LIMIT: actual general rig solver workspace")?)?;
+    let paths=laws.iter().map(|m|m.paths(&screen,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>()?;
+    let mut tracks=rig.joints.iter().map(|&node|Track{node,path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
+    let mut travel=Track{node:usize::MAX,path:"translation",times:Vec::new(),values:Vec::new(),width:3};let mut last_travel=[0.;2];let mut q=vec![QID;n];let mut before=0.;let mut after=0.;let mut observed=0usize;
+    let forward=if mirror{frames.div_ceil(2)}else{frames};if mirror&&(!closed||forward<2){return Err("E_CLOCK: generated reflected motion requires an actual forward interval".into());}
+    let mut history=Vec::<(Vec<Quat>,Vec3)>::new();
+    if mirror{b.reserve(bytes)?;}
+    for frame in 0..frames{b.charge(n as u64*32,c)?;
+        let root_motion;
+        if mirror&&frame>=forward{let (pose,root)=&history[frames-1-frame];q.clone_from(pose);root_motion=*root;}
+        else{
+        let mut target=vec![None;n];let mut root=[0.;2];let mut roots=0usize;
+        for i in 0..n{let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k][i],frame,forward,fps as f64,closed&&!mirror,screen[i]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
+            if mass>0.{let delta=sum.map(|v|v/mass.max(1.));target[i]=Some(delta);observed+=1;if rig.joint_parents[i].is_none(){root[0]+=delta[0];root[1]+=delta[1];roots+=1;}}
+        }if roots>0{last_travel=root.map(|v|v/roots as f64);}
+        root_motion=[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.];
+        let desired=target.iter().enumerate().map(|(i,v)|v.map(|d|add(rest[i],[(d[0]-last_travel[0])*span/0.8,-(d[1]-last_travel[1])*span/0.8,0.]))).collect::<Vec<_>>();
+        if frame!=0&&!(closed&&!mirror&&frame==frames-1){let (next,a,z)=solve(rig,&q,&desired,span,b,c)?;q=next;before+=a;after+=z;}else{q.fill(QID);}
+        if mirror{history.push((q.clone(),root_motion));}
+        }
+        for (i,&node) in rig.joints.iter().enumerate(){let local=rig.animated[node].unwrap();let mut rotation=qnormalize(qmul(q[i],local.rotation))?.map(|v|v as f32);
+            if let Some(prior)=tracks[i].values.chunks_exact(4).last(){if prior.iter().zip(rotation).map(|(a,z)|a*z).sum::<f32>()<0.{rotation=rotation.map(|v|-v);}}
+            tracks[i].push(frame,fps,&rotation,false)?;
+        }
+        travel.push(frame,fps,&root_motion.map(|v|v as f32),false)?;
+    }
+    if observed==0{return Err("E_EVIDENCE: no supported observed motion on actual general rig".into());}
+    for t in &mut tracks{let final_=t.values[t.values.len()-4..].to_vec();t.push(frames,fps,&final_,true)?;}
+    let final_=travel.values[travel.values.len()-3..].to_vec();travel.push(frames,fps,&final_,true)?;
+    // Constant channels need no appended animation sampler; original node
+    // rest values already express the exact samples. Keep one closed hold
+    // when the entire observation is static to preserve the user clock.
+    tracks.retain(|t|t.values.chunks_exact(t.width).any(|v|v!=&t.values[..t.width]));
+    let travel_changed=travel.values.chunks_exact(3).any(|v|v!=&travel.values[..3]);
+    let travel_values=if travel_changed{let values=travel.values.clone();tracks.push(travel);values}else{Vec::new()};
+    if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose or root travel".into());}
+    Ok((tracks,travel_values,json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
+        "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror})))
+}
+
+fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,b:&mut Numeric,c:&AtomicBool)->Result<Vec<u8>>{
+    let source_scene=&json["scenes"][rig.scene];let mut output=json.clone();
+    let reservation=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(reservation)?;
+    if tracks.iter().any(|t|t.node==usize::MAX){
+        // A new derivative-only root carries the observed global motion of
+        // *all* selected geometry and joints. Source node ordinals, local
+        // transforms, and any unskinned accessories stay untouched.
+        if doc.scenes().len()!=1{return Err("E_SCOPE: global travel needs an unambiguous single selected source scene".into());}
+        let children=source_scene["nodes"].clone();let list=output["nodes"].as_array_mut().ok_or("E_SHAPE: actual source nodes")?;
+        let root=list.len();list.push(json!({"name":"E04 observed root travel","children":children,"translation":[0.,0.,0.]}));
+        output["scenes"][rig.scene]["nodes"]=json!([root]);for t in &mut tracks{if t.node==usize::MAX{t.node=root;}}
+    }
+    let mut binary=Vec::new();let extent=tracks.iter().try_fold(bin.len(),|sum,t|sum.checked_add(t.times.len().checked_add(t.values.len())?.checked_mul(4)?))
+        .ok_or("E_LIMIT: actual GLB animation binary extent")?;
+    b.reserve(extent as u64)?;binary.try_reserve_exact(extent)?;binary.extend_from_slice(bin);
+    let mut samplers=Vec::new();let mut channels=Vec::new();
+    for track in tracks{b.charge((track.times.len()+track.values.len())as u64*8,c)?;
+        let mut append=|data:&[f32],width:usize,kind:&str,bounds:Option<[f32;2]>|->Result<usize>{
+            let start=binary.len();for v in data{binary.extend_from_slice(&v.to_le_bytes());}
+            let views=output["bufferViews"].as_array_mut().ok_or("E_SHAPE: actual GLB buffer views")?;let view=views.len();views.push(json!({"buffer":0,"byteOffset":start,"byteLength":data.len()*4}));
+            let access=output["accessors"].as_array_mut().ok_or("E_SHAPE: actual GLB accessors")?;let index=access.len();let mut row=json!({"bufferView":view,"componentType":5126,"count":data.len()/width,"type":kind});
+            if let Some([a,z])=bounds{row["min"]=json!([a]);row["max"]=json!([z]);}access.push(row);Ok(index)
+        };
+        let input=append(&track.times,1,"SCALAR",Some([track.times[0],*track.times.last().unwrap()]))?;
+        let out=append(&track.values,track.width,if track.width==4{"VEC4"}else{"VEC3"},None)?;
+        let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":"STEP"}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
+    }
+    if output["animations"].is_null(){output["animations"]=json!([]);}let animations=output["animations"].as_array_mut().ok_or("E_SHAPE: original GLB animations")?;
+    animations.push(json!({"name":"Asterion E04 observed motion","samplers":samplers,"channels":channels}));
+    output["buffers"][0]["byteLength"]=json!(binary.len());let mut encoded=serde_json::to_vec(&output)?;while encoded.len()%4!=0{encoded.push(b' ');}
+    let total=28usize.checked_add(encoded.len()).and_then(|v|v.checked_add(binary.len())).ok_or("E_LIMIT: actual portable rig output bytes")?;
+    let total32=u32::try_from(total)?;b.reserve(total as u64)?;let mut result=Vec::with_capacity(total);
+    for word in [0x46546c67u32,2,total32,u32::try_from(encoded.len())?,0x4e4f534a]{result.extend_from_slice(&word.to_le_bytes());}result.extend_from_slice(&encoded);
+    result.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());result.extend_from_slice(&0x004e4942u32.to_le_bytes());result.extend_from_slice(&binary);
+    // Independently reopen exact compiled source and derivative. Original
+    // bytes and every original material/skin/node/accessor remain exact.
+    let reopened=gltf::binary::Glb::from_slice(&result)?;let newbin=reopened.bin.as_deref().ok_or("E_INTEGRITY: derivative GLB complete BIN")?;
+    if newbin.get(..bin.len())!=Some(bin){return Err("E_INTEGRITY: original native geometry/material bytes changed".into());}
+    let (_,actual,_)=crate::scene_asset::reopen_editable_glb_document(&result,&reopened.json,newbin,None,b,c)?;
+    for key in ["meshes","skins","materials","images","textures","samplers"]{if actual[key]!=json[key]{return Err("E_INTEGRITY: original GLB material or skin topology changed".into());}}
+    for key in ["nodes","accessors","bufferViews","animations"]{let old=json[key].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        if actual[key].as_array().and_then(|v|v.get(..old.len()))!=Some(old){return Err("E_INTEGRITY: original editable GLB catalog changed".into());}}
+    b.charge((raw.len()as u64).checked_add(total as u64).ok_or("E_LIMIT: actual output reread digest")?,c)?;Ok(result)
+}
+fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
+    let (doc,json,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
+    let rig=Rig::read(&doc,&json,bin,b,c)?;let description=rig.description();let (tracks,_,witness)=motion(&rig,rules,frames,fps,closed,mirror,b,c)?;
+    let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;Ok((result,json!({"rig":description,"motion":witness})))
+}
+
+fn prepare_render(raw:&[u8],rest:bool,b:&mut Numeric,c:&AtomicBool)->Result<Arc<crate::scene_asset::NativeAsset>>{
+    let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
+    let (scene,slot,nodes,travel)=b.with_live_scope(|b|{
+        let (doc,_,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
+        let scene=doc.default_scene().or_else(||doc.scenes().next()).ok_or("E_SCOPE: actual render scene")?.index();
+        let slot=if rest{None}else{Some(doc.animations().len().checked_sub(1).ok_or("E_SCOPE: actual general rig has no retained animated clip")?)};
+        let mut travel=[ZERO,ZERO];
+        if let Some(animation)=slot.and_then(|i|doc.animations().nth(i)){for channel in animation.channels(){
+            if channel.target().node().name()!=Some("E04 observed root travel"){continue;}
+            if let Some(gltf::animation::util::ReadOutputs::Translations(rows))=channel.reader(|buffer|if buffer.index()==0{Some(bin)}else{None}).read_outputs(){
+                for row in rows{b.charge(12,c)?;for a in 0..3{travel[0][a]=travel[0][a].min(f64::from(row[a]));travel[1][a]=travel[1][a].max(f64::from(row[a]));}}
+            }
+        }}Ok((scene,slot,doc.nodes().len(),travel))
+    })?;
+    let available=b.max_bytes.saturating_sub(b.live_bytes) as usize;
+    let budget=crate::scene_asset::RenderBudget{resource_bytes:raw.len(),decoded_bytes:available,vertices:available/64,triangles:available/16,texture_pixels:available/16,
+        fragment_work:b.max_work.saturating_sub(b.work),nodes};
+    let prepared=std::cell::Cell::new(0);let mut asset=crate::scene_asset::NativeAsset::load_observed(raw,&json!({"scene":scene}),json!({}),&budget,c,&prepared)?;
+    b.charge(prepared.get(),c)?;
+    asset.retain_general_rig_clock(json!({"nodes":nodes,"animation":slot,"travel":travel}))?;
+    b.reserve(asset.resident_bytes()?)?;Ok(Arc::new(asset))
+}
+/// Render from the identical scene/clock on both paths. Only verified native
+/// preparation is reused; no cached rendered frames or previous poses.
+fn render(raw:&[u8],source_size:usize,q:&Value,cached:Option<Arc<crate::scene_asset::NativeAsset>>,retained:&mut Option<Arc<crate::scene_asset::NativeAsset>>,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
+    let w=u32::try_from(index(&q["width"])?)?;let h=u32::try_from(index(&q["height"])?)?;
+    let count=index(&q["count"])?;let first=index(&q["offset"])?;let fps=index(&q["fps"])?;
+    if w==0||h==0||count==0||fps==0{return Err("E_CLOCK: actual generalized rig render extent".into());}
+    let bytes=(w as usize).checked_mul(h as usize).and_then(|n|n.checked_mul(count)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: actual general rig render extent")?;
+    b.reserve((bytes as u64).checked_mul(3).ok_or("E_LIMIT: actual render wire bytes")?)?;
+    let hit=cached.is_some();
+    let asset=if let Some(asset)=cached{asset}else{prepare_render(raw,q["rest"]==true,b,c)?};
+    let clock=&asset.describe()["nativeGeneralRigClock"];
+    let nodes=index(&clock["nodes"])?;
+    let slot=if clock["animation"].is_null(){None}else{Some(index(&clock["animation"])?) };
+    let travel: [Vec3;2]=serde_json::from_value(clock["travel"].clone())?;
+    let available=b.max_bytes.saturating_sub(b.live_bytes) as usize;
+    let budget=crate::scene_asset::RenderBudget{resource_bytes:source_size,decoded_bytes:available,vertices:available/64,triangles:available/16,texture_pixels:available/16,
+        fragment_work:b.max_work.saturating_sub(b.work),nodes};
+    // Fix one physical camera for the entire clip. Automatic framing on
+    // each posed surface would counteract the observed root travel and
+    // cause a new unrelated zoom/crop at every frame window.
+    let bounds=rows(&asset.describe()["bounds"])?;
+    if bounds.len()!=2{return Err("E_SHAPE: actual source rest bounds".into());}
+    let point=|v:&Value|->Result<Vec3>{let r=rows(v)?;if r.len()!=3{return Err("E_SHAPE: actual camera bound".into());}Ok([finite(&r[0])?,finite(&r[1])?,finite(&r[2])?])};
+    let low=add(point(&bounds[0])?,travel[0]);let high=add(point(&bounds[1])?,travel[1]);let center=scale(add(low,high),0.5);let extent=sub(high,low);
+    let span=norm(extent);if span<=0.||!span.is_finite(){return Err("E_NUMERIC: actual static general rig camera extent".into());}
+    let aspect=f64::from(w)/f64::from(h);let height=1.25*span.max(extent[0]/aspect);let distance=span*3.;
+    let camera=json!({"projection":"orthographic","height":height,"position":[center[0],center[1],center[2]+distance],"target":center,"up":[0,1,0],"near":span*0.01,"far":distance+span*3.});
+    let camera_sha=format!("{:x}",Sha256::digest(serde_json::to_vec(&camera)?));
+    let mut rgba=Vec::with_capacity(bytes);let mut frames=Vec::new();
+    for i in first..first.checked_add(count).ok_or("E_CLOCK: actual general render sample")?{
+        let mut view=crate::scene_asset::NativeView::from_value(&json!({"mode":"surface","yaw":0.,"pitch":0.,"zoom":1.,"background":[0,0,0,0],"camera":camera,"loopAnimation":false,"animation":slot,"time":i as f64/fps as f64}))?;
+        view.loop_animation=false;
+        let mut work=0u64;let mut limit=budget.clone();limit.fragment_work=b.max_work.saturating_sub(b.work);
+        let rendered=asset.render_observed(w,h,&view,&limit,c,1,&mut work)?;b.charge(work,c)?;
+        let pixels=rendered.rgba();if pixels.len()!=w as usize*h as usize*4{return Err("E_SHAPE: actual general rig rendered pixels".into());}
+        frames.push(format!("{:x}",Sha256::digest(pixels)));rgba.extend_from_slice(pixels);
+    }
+    let sha=format!("{:x}",Sha256::digest(&rgba));let mut encoded=String::with_capacity(rgba.len()*2);let digits=b"0123456789abcdef";
+    for block in rgba.chunks(65536){b.charge(block.len()as u64*8,c)?;for &v in block{encoded.push(digits[(v>>4)as usize]as char);encoded.push(digits[(v&15)as usize]as char);}}
+    if !hit{*retained=Some(asset);}
+    Ok(json!({"schema":"asterion.e04-general-rig-render/1","width":w,"height":h,"offset":first,"count":count,"fps":fps,"orderedRgba":encoded,"sha256":sha,
+        "frames":frames,"cameraSha256":camera_sha,"actualNativeMaterialAndSkinRenderer":true,"nativePreparationReused":hit,"qualityAccepted":false}))
+}
+
+#[cfg(unix)]
+fn descriptor(q:&Value,key:&str,write:bool)->Result<std::fs::File>{
+    let fd=q[key].as_i64().filter(|v|*v>=3&&*v<=i64::from(i32::MAX)).ok_or("E_AUTHORITY: exact same-process rig file descriptor")?;
+    let file=std::fs::OpenOptions::new().read(true).write(write).open(format!("/proc/self/fd/{fd}"))?;
+    if !file.metadata()?.is_file(){return Err("E_AUTHORITY: regular host-authorized rig file descriptor".into());}Ok(file)
+}
+#[cfg(not(unix))]
+fn descriptor(_: &Value,_:&str,_:bool)->Result<std::fs::File>{Err("E_CAPABILITY: general rig descriptor transport is unavailable on this host".into())}
+
+/// The app opens exact private result/output descriptors after verifying the
+/// retained producer and selected source. No filename or external URL enters
+/// native execution. Output writes only to a new empty host-granted stage.
+pub(super) fn cache_key(q:&Value)->Option<String>{
+    if q["mode"]!="general-rig-render"{return None;}
+    let sha=q["sourceSha256"].as_str()?;
+    if sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_hexdigit()){return None;}
+    Some(format!("e04-general-rig/1/{}/{}",sha,q["rest"]==true))
+}
+pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<crate::scene_asset::NativeAsset>>,retained:&mut Option<Arc<crate::scene_asset::NativeAsset>>,c:&AtomicBool)->Result<Value>{
+    use std::io::{Read,Write};
+    let mut source=descriptor(q,"sourceFd",false)?;let size=source.metadata()?.len();let expected=crate::operative::field(q,"sourceSha256")?;
+    if size==0||q["sourceBytes"].as_u64()!=Some(size)||cached.is_none()&&size>memory{return Err("E_RESOURCE_EXHAUSTED: exact original general rig source".into());}
+    if expected.len()!=64||!expected.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_INTEGRITY: exact original rig SHA-256".into());}
+    let mut numeric=Numeric::new(memory,b.limits.work.saturating_sub(b.work));if cached.is_none(){numeric.reserve(size)?;}
+    let mut raw=Vec::new();if cached.is_none(){raw.try_reserve_exact(usize::try_from(size)?)?;}let mut digest=Sha256::new();let mut left=size;let mut block=[0u8;65536];
+    while left>0{let n=left.min(block.len()as u64)as usize;b.charge(n as u64*8,n as u64)?;source.read_exact(&mut block[..n])?;digest.update(&block[..n]);if cached.is_none(){raw.extend_from_slice(&block[..n]);}left-=n as u64;}
+    if format!("{:x}",digest.finalize())!=expected||source.metadata()?.len()!=size{return Err("E_INTEGRITY: verified original general rig changed".into());}
+    numeric.max_work=b.limits.work.saturating_sub(b.work);
+    let mode=crate::operative::field(q,"mode")?;
+    let result=(||->Result<Value>{
+        if mode=="general-rig-build"{
+            let frames=index(&q["frames"])?;let fps=index(&q["fps"])?;let closed=q["loop"].as_bool().ok_or("E_CLOCK: actual general rig loop choice")?;
+            let (bytes,witness)=produce(&raw,&q["motionRules"],frames,fps,closed,q["generatedReflectedCycle"]==true,&mut numeric,c)?;
+            let length=bytes.len()as u64;
+            if b.output_bytes.checked_add(length).is_none_or(|v|v>b.limits.output_bytes){return Err("E_RESOURCE_EXHAUSTED: general rig derivative output grant".into());}
+            let mut out=descriptor(q,"destinationFd",true)?;
+            if out.metadata()?.len()!=0{return Err("E_AUTHORITY: write only a new empty general rig derivative stage".into());}
+            #[cfg(unix)]{use std::os::unix::fs::MetadataExt;let a=source.metadata()?;let z=out.metadata()?;if a.dev()==z.dev()&&a.ino()==z.ino(){return Err("E_AUTHORITY: never overwrite original rig source".into());}}
+            let mut hash=Sha256::new();for chunk in bytes.chunks(65536){numeric.charge(chunk.len()as u64*4,c)?;out.write_all(chunk)?;hash.update(chunk);}out.sync_all()?;
+            if out.metadata()?.len()!=length{return Err("E_INTEGRITY: incomplete native general rig derivative".into());}
+            b.output_bytes+=length;return Ok(json!({"schema":"asterion.e04-general-rig-clip/1","sourceSha256":expected,"sha256":format!("{:x}",hash.finalize()),"bytes":length,"frames":frames,"fps":fps,"witness":witness,"sourceUnchanged":true,"qualityAccepted":false}));
+        }
+        if mode=="general-rig-render"{return render(&raw,usize::try_from(size)?,q,cached,retained,&mut numeric,c);}
+        if mode=="general-rig-inspect"{
+            let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
+            let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
+            return Ok(Rig::read(&doc,&j,bin,&mut numeric,c)?.description());
+        }
+        Err("E_OPERATION: general E04 rig operation".into())
+    })();b.record_observed(numeric.work,0,false)?;let mut out=result?;out["sourceSha256"]=json!(expected);Ok(out)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn original()->Result<Vec<u8>>{
+        let root=reconstruct([1.,2.,0.],[0.,0.,2f64.sqrt()/2.,2f64.sqrt()/2.],[1.5,0.8,1.]);
+        let child=mul(root,reconstruct([1.,0.,0.],[0.,0.,0.,1.],[1.,1.2,1.]));
+        let binds=[inverse(child)?,inverse(root)?];let mut bytes=Vec::new();let mut views=Vec::new();let mut access=Vec::new();
+        fn append(bytes:&mut Vec<u8>,views:&mut Vec<Value>,access:&mut Vec<Value>,raw:Vec<u8>,kind:&str,component:u32,n:usize,bounds:Option<Value>)->usize{
+            let start=bytes.len();bytes.extend(raw);while bytes.len()%4!=0{bytes.push(0);}let view=views.len();views.push(json!({"buffer":0,"byteOffset":start,"byteLength":bytes.len()-start}));
+            let i=access.len();let mut a=json!({"bufferView":view,"componentType":component,"count":n,"type":kind});if let Some(v)=bounds{a["min"]=v[0].clone();a["max"]=v[1].clone();}access.push(a);i
+        }
+        let positions=[0f32,0.,0.,1.,0.,0.,0.,1.,0.];let pos=append(&mut bytes,&mut views,&mut access,positions.into_iter().flat_map(f32::to_le_bytes).collect(),"VEC3",5126,3,Some(json!([[0,0,0],[1,1,0]])));
+        let normal=append(&mut bytes,&mut views,&mut access,[0f32,0.,1.,0.,0.,1.,0.,0.,1.].into_iter().flat_map(f32::to_le_bytes).collect(),"VEC3",5126,3,None);
+        let joints=append(&mut bytes,&mut views,&mut access,[0u16,1,0,0,0,1,0,0,0,1,0,0].into_iter().flat_map(u16::to_le_bytes).collect(),"VEC4",5123,3,None);
+        let weights=append(&mut bytes,&mut views,&mut access,[0.6f32,0.4,0.,0.,1.,0.,0.,0.,0.,1.,0.,0.].into_iter().flat_map(f32::to_le_bytes).collect(),"VEC4",5126,3,None);
+        let index=append(&mut bytes,&mut views,&mut access,[0u32,1,2].into_iter().flat_map(u32::to_le_bytes).collect(),"SCALAR",5125,3,None);
+        let inverse=append(&mut bytes,&mut views,&mut access,binds.iter().flat_map(|m|(0..4).flat_map(move|c|(0..4).flat_map(move|r|(m[r][c]as f32).to_le_bytes()))).collect(),"MAT4",5126,2,None);
+        let primitive=|material:usize|json!({"attributes":{"POSITION":pos,"NORMAL":normal,"JOINTS_0":joints,"WEIGHTS_0":weights},"indices":index,"material":material,"mode":4});
+        let j=json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,2]}],"nodes":[{"mesh":0,"skin":0},{"name":"tip","translation":[1.,0.,0.],"scale":[1.,1.2,1.]},{"name":"root","children":[1],"translation":[1.,2.,0.],"rotation":[0.,0.,2f64.sqrt()/2.,2f64.sqrt()/2.],"scale":[1.5,0.8,1.]}],
+            "meshes":[{"primitives":[primitive(0),primitive(1)]}],"skins":[{"joints":[1,2],"inverseBindMatrices":inverse}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.8,0.2,0.1,1.],"metallicFactor":0.6}},{"pbrMetallicRoughness":{"baseColorFactor":[0.1,0.4,0.7,1.]}}],
+            "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
+        let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
+        for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn exact_source_scoped_preparation_keys_do_not_alias_rest_and_animation(){
+        let source="a".repeat(64);let q=json!({"mode":"general-rig-render","sourceSha256":source,"rest":true,"offset":0,"count":1});
+        let mut next=q.clone();next["offset"]=json!(9);next["count"]=json!(4);assert_eq!(cache_key(&q),cache_key(&next));
+        next["rest"]=json!(false);assert_ne!(cache_key(&q),cache_key(&next));next["sourceSha256"]=json!("b".repeat(64));
+        assert_ne!(cache_key(&q),cache_key(&next));next["sourceSha256"]=json!("../invalid");assert!(cache_key(&next).is_none());
+    }
+    #[test]fn actual_cached_general_rig_raster_is_byte_exact_and_avoids_preparation_work()->Result<()>{
+        let c=AtomicBool::new(false);let raw=original()?;
+        let q=json!({"width":32,"height":32,"count":2,"offset":0,"fps":24,"rest":true});
+        let mut a=Numeric::new(1<<28,1<<29);let mut retained=None;
+        let first=render(&raw,raw.len(),&q,None,&mut retained,&mut a,&c)?;
+        let source=retained.take().ok_or("actual decoded reusable scene")?;
+        let bytes=source.resident_bytes()?;assert!(bytes>0);
+        let mut b=Numeric::new((1<<28)-bytes,1<<29);
+        let again=render(&[],raw.len(),&q,Some(source),&mut retained,&mut b,&c)?;
+        for field in ["orderedRgba","sha256","frames","cameraSha256"]{assert_eq!(first[field],again[field]);}
+        assert_eq!(first["nativePreparationReused"],false);assert_eq!(again["nativePreparationReused"],true);
+        assert!(retained.is_none());assert!(b.work<a.work,"{} -> {}",a.work,b.work);Ok(())
+    }
+    #[test]fn arbitrary_original_rest_hierarchy_and_portable_material_bytes_survive_actual_animation()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<28,1<<29);let raw=original()?;
+        let header=gltf::binary::Glb::from_slice(&raw)?;let bin=header.bin.as_deref().unwrap();let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&header.json,bin,None,&mut b,&c)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&c)?;assert_eq!(rig.joints,vec![2,1]);assert!(rig.bind_error<1e-5);
+        let target_pose=rig.world(&[qstep([0.,0.,1.],0.5),QID],&mut b,&c)?;
+        let targets=rig.joints.iter().map(|&i|Some(origin(target_pose[i]))).collect::<Vec<_>>();
+        let (_,prior,improved)=solve(&rig,&[QID,QID],&targets,1.5,&mut b,&c)?;assert!(improved<prior*0.1,"{prior} -> {improved}");
+        let field=(0..16).map(|i|json!([if i/4<2{0.06}else{0.005},0.])).collect::<Vec<_>>();
+        let rules=json!([{"strength":1.,"model":{"kind":"Motion","fps":24,"tracks":[field.clone(),field.clone(),field]}}]);
+        let (output,witness)=produce(&raw,&rules,4,24,false,false,&mut b,&c)?;
+        let result=gltf::binary::Glb::from_slice(&output)?;assert_eq!(result.bin.as_ref().unwrap().get(..bin.len()),Some(bin));
+        let parsed:Value=serde_json::from_slice(&result.json)?;assert_eq!(parsed["materials"],j["materials"]);assert_eq!(parsed["skins"],j["skins"]);assert_eq!(parsed["nodes"].as_array().unwrap()[..3],j["nodes"].as_array().unwrap()[..]);
+        assert!(parsed["animations"].as_array().unwrap().last().unwrap()["channels"].as_array().unwrap().iter().any(|c|c["target"]["path"]=="rotation"));
+        assert_eq!(parsed["animations"].as_array().unwrap().last().unwrap()["channels"].as_array().unwrap().len()>1,true);
+        assert!(witness["motion"]["projectedSquaredErrorAfter"].as_f64().unwrap()<=witness["motion"]["projectedSquaredErrorBefore"].as_f64().unwrap());Ok(())
+    }
+}

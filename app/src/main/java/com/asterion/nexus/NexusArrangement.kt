@@ -132,7 +132,8 @@ internal object NexusArrangement {
             val rhythmicClock=durationUs==null&&route==null&&approvedTask==null&&layout.optString("rhythmicClockPolicy")=="asterion.sound-accent-clock-conditioning/1"
             val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
             val sidecarAvailable=macroAvailable||learnedRoute!=null
-            val macroRecordMaximum=Math.addExact(4096,learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
+            val macroLanguageAvailable=layout.optString("acousticMacroLanguagePolicy")=="asterion.sound-acoustic-macro-language/1"
+            val macroRecordMaximum=Math.addExact(if(macroLanguageAvailable)5120 else 4096,learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
             val rate=edition.rate;val channels=edition.channels
             val window=edition.window;val prefixFrames=edition.prefix
@@ -485,6 +486,10 @@ internal object NexusArrangement {
                                         clock.getLong("position")==position.toLong()&&clock.getLong("tempoBin")==bpm.toLong()&&
                                         clock.getLong("phaseBin")==phase&&!clock.getBoolean("claimsDeliveredBeatAccuracy")&&!clock.getBoolean("independentMusicalQualityAccepted"))
                                 }
+                                r.optJSONObject("acousticMacroPlan")?.let{plan->plan.optJSONObject("acousticPrior")?.let{prior->
+                                    require(macroLanguageAvailable&&prior.getString("policy")=="asterion.sound-acoustic-macro-language/1"&&prior.getLong("observedThrough")==plan.getLong("plannedAt")&&
+                                        prior.getLong("observedFrames")==macroSpan&&p.sha.matches(prior.getString("pcmSha256"))&&!prior.getBoolean("usesFutureTarget")&&!prior.getBoolean("rawAudioReused"))
+                                }}
                                 countReprise(r.optJSONObject("acousticMacroPlan"),position)
                                 val proof=pulse?.evidence(q,r,checkNotNull(span))
                                 require(r.optBoolean("recalled",false)==recall)

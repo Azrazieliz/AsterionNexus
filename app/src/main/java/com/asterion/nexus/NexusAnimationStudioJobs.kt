@@ -147,9 +147,13 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val detail=request.optJSONArray("resolution")?.let{it.getInt(0) to it.getInt(1)}
                 val layout=NexusVisualKnowledge.read(c,pin,signal){native->JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence")
                     .put("mode","inspect").put("studioControls",true).put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace)}}
-                val guide=if(selected.none{it.optString("profile")=="K06"})NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,::progress)else null
+                val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,model)).second
+                val legacy=runCatching{NexusCreativeRig.reopen(file,model)}.isSuccess;signal.throwIfCanceled()
+                val anchor=if(!legacy&&selected.none{it.optString("profile")=="K06"})NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
+                val guide=if(selected.none{it.optString("profile")=="K06"})NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,::progress)else null
                 progress("Solving the actual model's rig over the selected duration")
-                val surface=NexusAnimationRigMotion.construct(c,model,project,selected,total,fps,loop,signal,guide?.law)
+                val surface=if(legacy)NexusAnimationRigMotion.construct(c,model,project,selected,total,fps,loop,signal,guide?.law)
+                    else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
                 val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,plan,selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id)
                 val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
                 require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
@@ -164,7 +168,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val result=NexusIntegratedResults.sequence(c,pin,key);require(result.take==take);NexusIntegratedResults.verify(result.file,result.saved,signal)
             progress("Saving the completed animation to Library")
             NexusAnimationLibrary.publish(c,pin,result,NexusAnimationStudioPlan.Format.valueOf(q.getString("format")),signal)
-            val rigs=if(take.shots.any{it.surface?.skin!=null}){
+            val rigs=if(take.shots.any{it.surface?.skin!=null||it.surface?.generalRigClip!=null}){
                 progress("Saving the reusable animated model to Library");NexusAnimationLibrary.publishRig(c,pin,result,signal,::progress)
             }else emptyList()
             NexusAnimationStudioJobs.update(c,id,generation,"complete",if(rigs.isEmpty())"Animation saved to Library" else "Video and animated model saved to Library");Result.success()

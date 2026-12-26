@@ -419,7 +419,11 @@ internal object NexusAnimationSequence {
                     val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
                     val stage=if(openingOnly)null else E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal,
                         take.fps,pulses.open(shot,first))
-                    val mesh=if(openingOnly)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
+                    val general=if(openingOnly)null else shot.surface?.generalRigClip?.let{clip->
+                        require(take.studioBrief!=null&&shot.layers.isEmpty()&&shot.cameraKeys.isEmpty()&&shot.from==E04Shot.neutral&&shot.to==E04Shot.neutral){"This general rig layer uses the actual native model camera; a shared authored depth/camera arrangement is not yet available."}
+                        NexusAnimationGeneralRig.Reader(NexusAnimationGeneralRig.open(c,pin,clip,checkNotNull(shot.surface).sha,signal),signal)
+                    }
+                    val mesh=if(openingOnly||general!=null)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
                         pulses.stem(shot,first))
                     val keys=NexusAnimationKeys(shot,stride,bracket,sampleOriginal={art->
                         NexusPhoneBudget.ready(c,signal);art.sample(c,width,height,signal)
@@ -473,8 +477,9 @@ internal object NexusAnimationSequence {
                         val surface=mesh?.project(base,camera,signal,::invoke,report)
                         val projection=invoke(camera.put("plates",hex(used)).put("layers",stage?.input)
                             .put("surface",surface))
-                        val pixels=unpack(projection.getString("orderedRgba"),used.size)
-                        require(sha(pixels)==projection.getString("sha256"))
+                        val backdrop=unpack(projection.getString("orderedRgba"),used.size)
+                        require(sha(backdrop)==projection.getString("sha256"))
+                        val pixels=general?.composite(offset,count,width,height,take.fps,backdrop,::invoke)?:backdrop
                         if(bracket)require(pixels.contentEquals(used)){"Neutral projection changed a measured plate."}
                         if(mesh==null){
                             require(!projection.has("surfaceEvidence")&&projection.getString("projection")==
@@ -513,6 +518,7 @@ internal object NexusAnimationSequence {
                         require(offset==draft.frames&&done==draft.frames)
                         stage?.evidence(limit)
                         mesh?.evidence(limit,signal)
+                        general?.evidence(limit)
                         continue
                     }
                     shotEvidence.put(keys.finish(JSONObject().put("id",shot.id).put("frames",shot.frames)
@@ -520,7 +526,7 @@ internal object NexusAnimationSequence {
                         .put("repair",guard?.evidence(checkNotNull(parent).saved.sha))
                         .put("writing",writing?.result())
                         .put("transport",transport?.finish())
-                        .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
+                        .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal)).put("generalRig",general?.evidence(shot.frames))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
                         .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))
@@ -560,6 +566,7 @@ internal object NexusAnimationSequence {
             record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
                 .put("coverageGaps",unseen).put("exactTiming",true).put("opaque",opaque)
                 .put("projection",when{
+                    take.shots.any{it.surface?.generalRigClip!=null}->"native-general-rig-layer/1"
                     take.shots.any{it.surface?.skin!=null}->E04Rig.PROJECTION
                     take.shots.any{it.surface!=null}->NexusAnimationSurface.SCHEMA
                     take.shots.any{it.layers.isNotEmpty()}->E04Stage.SCHEMA

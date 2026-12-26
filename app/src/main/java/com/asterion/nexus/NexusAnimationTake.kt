@@ -139,7 +139,7 @@ internal data class E04Take(
         if(repair!=null){require(reviseOnly!=null);repair.check(shots.single{it.id==reviseOnly}.frames)}
         if(studioSteps!=null)require(studioBrief!=null&&studioSteps>0)
         studioResolution?.let{require(studioBrief!=null&&it.first>0&&it.second>0);Math.multiplyExact(Math.multiplyExact(it.first,it.second),4)}
-        studioRigGuidance?.let{require(studioBrief!=null&&NexusCorpusProtocol.sha.matches(it)&&shots.any{shot->shot.surface?.skin!=null})}
+        studioRigGuidance?.let{require(studioBrief!=null&&NexusCorpusProtocol.sha.matches(it)&&shots.any{shot->shot.surface?.skin!=null||shot.surface?.generalRigClip!=null})}
         if(studioLoop){require(studioBrief!=null);val opening=shots.first().originalKeys.firstOrNull()
             if(opening!=null)require(shots.last().originalKeys.lastOrNull()?.let{it.frame==shots.last().frames-1&&it.original==opening.original}==true){"A reference-derived loop must finish on its exact opening illustration"}}
         val total=shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}

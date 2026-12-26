@@ -207,6 +207,7 @@ import kotlinx.coroutines.*
                         append("\n"+scope.getLong("changed")+" changed pixels · "+scope.getLong("protected")+" protected")
                         append("\nVisibility figures below describe the candidate before the region lock.")
                     }
+                    shotEvidence.optJSONObject("generalRig")?.let{model->append("\n3D · actual animated GLB and native material projection · "+model.getString("sha256").take(12))}
                     shotEvidence.optJSONObject("surface")?.let{surface->
                         append("\n3D "+surface.getString("id").take(6)+" · ")
                         surface.getJSONObject("placement").optJSONObject("skin")?.let{skin->

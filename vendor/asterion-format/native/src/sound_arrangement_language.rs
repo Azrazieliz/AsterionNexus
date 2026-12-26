@@ -69,6 +69,20 @@ fn describe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:
     let row=format!("Sound, {levels}, {dynamic}{change}{contrast}{accent}{rough}{side}");
     Ok((row,rms))
 }
+/// Compact source-observed predecessor vocabulary. Keep complete clauses,
+/// bounded by the signed lexical budget, not raw waveform or score content.
+/// The same measured law is used for enrollment and delivered readback.
+pub(crate) fn prior_context(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,charge:&dyn Fn(u64)->Result<()>)->Result<String>{
+    if !(1..=2).contains(&channels)||extent.checked_mul(channels).is_none_or(|n|n>raw.len()||n>valid.len())||start>=end||end>extent||rate==0{
+        return Err("E_CLOCK: exact preceding Sound lexical span".into());
+    }
+    let (row,_)=describe(raw,valid,channels,extent,start,end,rate,None,charge)?;
+    let mut context=String::new();for clause in row.split(", "){
+        if context.len()+clause.len()+2>96{break}
+        if !context.is_empty(){context.push_str(", ");}context.push_str(clause);
+    }
+    Ok(context)
+}
 pub(crate) fn goal(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
     if !(1..=2).contains(&channels)||extent.checked_mul(channels).is_none_or(|n|n>raw.len()||n>valid.len())||end>extent||rate==0{return Err("E_SHAPE: observed arrangement goal clock".into())}
     if end<=start||end-start<(rate/20).max(2){return Ok(None)}
