@@ -274,6 +274,7 @@ internal object NexusNativeAcquisition {
                 val options=JSONObject(g.trust.trust.toString()).put("compute",true).put("edit",true)
                     .put("revision",g.revision).put("signingKeyFile",keyPath.path).put("taskRuntime",runtimeOptions)
                     .put("budget",selection.grant.sessionBudget)
+                options.put("budget",NexusNativeTaskOptions.acquisitionBudget(g.trust))
                 NexusNativeHost.configureTrustedCompute(c,options,g.trust)
                 NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
                     if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
@@ -370,6 +371,7 @@ internal object NexusNativeAcquisition {
             writes?.let{runtimeOptions.put("retainedAcquisitionWriteBytes",it.retainedWrites)}
             val options=JSONObject(g.trust.trust.toString()).put("compute",true).put("edit",true)
                 .put("revision",g.revision).put("signingKeyFile",keyPath.path).put("taskRuntime",runtimeOptions)
+            options.put("budget",NexusNativeTaskOptions.acquisitionBudget(opening))
             NexusNativeHost.configureTrustedCompute(c,options,opening)
             NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
                 if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)

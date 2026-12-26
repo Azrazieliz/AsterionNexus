@@ -26,6 +26,20 @@ class NexusNativeResourcePolicyTest {
         assertEquals(128,policy.getInt("depth"))
     }
 
+    @Test fun fullAcquisitionUsesTheApprovedWorkForAllVisitedBranches(){
+        val admission=grant()
+        val inspection=NexusNativeTaskOptions.sessionBudget(admission)
+        val acquisition=NexusNativeTaskOptions.acquisitionBudget(admission)
+        assertEquals(100_000L,inspection.getLong("branches"))
+        assertEquals(acquisition.getLong("work"),acquisition.getLong("branches"))
+        for(field in listOf("work","read_bytes","output_bytes","memory_bytes","depth"))
+            assertEquals(inspection.getLong(field),acquisition.getLong(field))
+        assertEquals(acquisition.getLong("branches"),
+            NexusNativeTaskOptions.checkedSessionBudget(acquisition,admission).getLong("branches"))
+        assertTrue(runCatching{NexusNativeTaskOptions.checkedSessionBudget(
+            acquisition.put("work",acquisition.getLong("work")+1),admission)}.isFailure)
+    }
+
     @Test fun resourceGrantRejectsCoercedOrRoundedIntegers(){
         val trust=JSONObject().put("trustedKeys",JSONObject().put("test",
             org.json.JSONArray().put("a".repeat(64))))

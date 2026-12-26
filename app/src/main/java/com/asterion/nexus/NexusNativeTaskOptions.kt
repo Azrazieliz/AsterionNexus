@@ -56,6 +56,14 @@ internal object NexusNativeTaskOptions {
      * Depth and branch ceilings are the actual upstream Limits defaults;
      * wall/cpu limits remain in the native durable task policy. */
     fun sessionBudget(admission:Admission)=readBudget(admission.resources)
+    /** A signed numerical acquisition already charges every visited branch
+     * against its exact work allowance. Counting the same operation against
+     * the small inspection default would stop a full graph before its first
+     * update regardless of real CPU, memory, or retained storage capacity.
+     * Keep the work limit authoritative, and do not widen other openings. */
+    fun acquisitionBudget(admission:Admission)=sessionBudget(admission).also{
+        it.put("branches",it.getLong("work"))
+    }
     internal fun readBudget(resources:JSONObject):JSONObject{
         val r=validateResources(resources)
         return JSONObject().put("work",r.getLong("work")).put("read_bytes",r.getLong("read_bytes"))

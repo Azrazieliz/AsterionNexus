@@ -1221,6 +1221,7 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         ("attention",vec![vec![1,3,4],vec![1,3,4],vec![1,3,4]],json!({"heads":2,"causal":true})),
         ("attention",vec![vec![2,5,4],vec![2,7,4],vec![2,7,4],vec![1,1,1,7]],json!({"heads":2,"causal":true})),
         ("attention",vec![vec![2,5,4],vec![2,7,4],vec![2,7,4],vec![1,1,1,7]],json!({"heads":2,"causal":false})),
+        ("attention",vec![vec![1,5,150],vec![1,7,150],vec![1,7,150],vec![1,1,1,7]],json!({"heads":2,"causal":false})),
         ("attention",vec![vec![1,2,4],vec![1,2,4],vec![1,2,4],vec![1,1,1,2]],json!({"heads":2,"causal":false})),
         ("mul",vec![vec![2,3],vec![3]],json!({})),
         ("bilinear",vec![vec![1,2,3,4]],json!({"height":5,"width":6})),

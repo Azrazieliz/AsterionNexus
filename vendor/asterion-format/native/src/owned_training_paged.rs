@@ -135,12 +135,31 @@ impl<'a> Pages<'a>{
 #[path="owned_training_split_tiles.rs"]mod split_tiles;
 fn shape_list(records:&[Value])->Result<Vec<Vec<usize>>>{records.iter().map(|r|integers(&r["shape"])).collect()}
 fn count_work(n:usize,factor:u64,b:&mut Budget,c:&AtomicBool)->Result<()>{b.charge((n as u64).checked_mul(factor).ok_or("E_LIMIT: paged arithmetic")?,c)}
+// Attention uses contiguous authenticated head lanes. Borrow one page at
+// a time and preserve every multiply/add in scalar order, including across
+// span boundaries; no intermediate f32 conversion or alternate reduction.
+fn paged_attention_dot(p:&mut Pages<'_>,q:usize,k:usize,width:usize,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let mut lane=[0.0f64;64];let mut sum=0.0;
+    for start in (0..width).step_by(lane.len()){
+        b.charge(0,c)?;let n=(width-start).min(lane.len());
+        p.copy_range(0,q+start,&mut lane[..n],b,c)?;
+        let mut at=0;
+        while at<n{
+            let keys=p.window(1,k+start+at,b,c)?;
+            let take=(n-at).min(keys.len());
+            if take==0{return Err("E_INTEGRITY: empty attention key lane".into());}
+            for i in 0..take{sum+=lane[at+i]*keys[i];}
+            at+=take;
+        }
+    }
+    Ok(sum)
+}
 fn dot_logit(p:&mut Pages<'_>,s:&[Vec<usize>],batch:usize,head:usize,row:usize,col:usize,heads:usize,causal:bool,backward:bool,b:&mut Budget,c:&AtomicBool)->Result<f64>{
     let (n,d,m)=(s[0][1],s[0][2],s[1][1]);let width=d/heads;
     if causal&&col>row{return Ok(f64::NEG_INFINITY);}
     if s.len()==4&&p.get(3,broadcast_index(&[batch,head,row,col],&s[3]),b,c)?==0.0{return Ok(f64::NEG_INFINITY);}
-    count_work(width,2,b,c)?;let mut dot=0.0;
-    for i in 0..width{dot+=p.get(0,(batch*n+row)*d+head*width+i,b,c)?*p.get(1,(batch*m+col)*d+head*width+i,b,c)?;}
+    count_work(width,2,b,c)?;
+    let dot=paged_attention_dot(p,(batch*n+row)*d+head*width,(batch*m+col)*d+head*width,width,b,c)?;
     let length=libm::sqrt(width as f64);
     Ok(if backward{dot*(1.0/length)}else{dot/length})
 }
@@ -645,23 +664,48 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
         "attention"=>{let(batch,queries,width,keys)=(s[0][0],s[0][1],s[0][2],s[1][1]);let heads=integer(attrs,"heads")?;let d=width/heads;
             let scale=1.0/libm::sqrt(d as f64);let causal=attrs["causal"].as_bool().unwrap_or(false);
             let end=p.attention_key_end(&s,b,c)?;
+            // A row's logits and upstream/value products are immutable
+            // during its adjoint. Cache them only when their actual bytes
+            // fit; a tight grant keeps the earlier streamed exact path.
+            let bytes=(end as u64).checked_mul(16).ok_or("E_LIMIT: attention row cache")?;
+            let cached=bytes<=b.max_bytes.saturating_sub(b.live_bytes)/4;
+            let(mut logits,mut products)=(Vec::<f64>::new(),Vec::<f64>::new());
+            if cached{b.reserve(bytes)?;logits.try_reserve_exact(end)?;products.try_reserve_exact(end)?;
+                logits.resize(end,0.0);products.resize(end,0.0);}
             for batch in 0..batch{for head in 0..heads{for row in 0..queries{
                 let live=if causal{end.min(row+1)}else{end};
-                let(maximum,sum)=attention_stats(&mut p,&s,batch,head,row,heads,causal,true,b,c)?;if maximum==f64::NEG_INFINITY{continue;}
+                let(maximum,sum)=if cached{
+                    count_work(live,4,b,c)?;
+                    let mut maximum=f64::NEG_INFINITY;
+                    for col in 0..live{if col%1024==0{b.charge(0,c)?;}let logit=dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?;
+                        logits[col]=logit;maximum=maximum.max(logit);}
+                    let mut sum=0.0;
+                    if maximum!=f64::NEG_INFINITY{for &logit in &logits[..live]{sum+=libm::exp(logit-maximum);}}
+                    (maximum,sum)
+                }else{attention_stats(&mut p,&s,batch,head,row,heads,causal,true,b,c)?};
+                if maximum==f64::NEG_INFINITY{continue;}
                 let mut mean=0.0;
-                for col in 0..live{let probability=libm::exp(dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?-maximum)/sum;
+                for col in 0..live{
+                    let logit=if cached{logits[col]}else{dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?};
+                    let probability=libm::exp(logit-maximum)/sum;
                     if probability==0.0{continue;}count_work(d,6,b,c)?;let mut dp=0.0;
                     for i in 0..d{let qi=(batch*queries+row)*width+head*d+i;let ki=(batch*keys+col)*width+head*d+i;let upstream=g!(qi);
-                        dp+=upstream*v!(2,ki);add!(2,ki,probability*upstream);}mean+=probability*dp;
+                        dp+=upstream*v!(2,ki);add!(2,ki,probability*upstream);}
+                    if cached{products[col]=dp;}mean+=probability*dp;
                 }
-                for col in 0..live{let probability=libm::exp(dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?-maximum)/sum;
-                    if probability==0.0{continue;}count_work(d,8,b,c)?;let mut dp=0.0;
-                    for i in 0..d{dp+=g!((batch*queries+row)*width+head*d+i)*v!(2,(batch*keys+col)*width+head*d+i);}
+                for col in 0..live{
+                    let logit=if cached{logits[col]}else{dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?};
+                    let probability=libm::exp(logit-maximum)/sum;
+                    if probability==0.0{continue;}count_work(d,if cached{6}else{8},b,c)?;
+                    let dp=if cached{products[col]}else{let mut dp=0.0;
+                        for i in 0..d{dp+=g!((batch*queries+row)*width+head*d+i)*v!(2,(batch*keys+col)*width+head*d+i);}dp};
                     let gradient=probability*(dp-mean)*scale;
                     for i in 0..d{let qi=(batch*queries+row)*width+head*d+i;let ki=(batch*keys+col)*width+head*d+i;
                         add!(0,qi,gradient*v!(1,ki));add!(1,ki,gradient*v!(0,qi));}
                 }
-            }}}},
+            }}}
+            if cached{b.release(bytes);}
+        },
         "conv"|"conv_transpose"=>{let transposed=op=="conv_transpose";let stride=integers(&attrs["stride"])?;let pad=integers(&attrs["padding"])?;
             let kernel=&s[1][2..];let ks=extent(kernel)?;let ins=extent(&s[0][2..])?;let outs=extent(&shape[2..])?;let(ic,oc)=(s[0][1],shape[1]);
             let in_stride=strides(&s[0][2..]);let out_stride=strides(&shape[2..]);
