@@ -230,8 +230,9 @@ fn declared_parameters(proposal:&Value)->Result<u64>{
 /// its already acquired optimizer slots stop moving. Historical recipes
 /// without the explicit new source schedule retain their old update rules.
 fn pin_visual_codec_between_roles(configuration:&Value,checked:&mut crate::owned_graph::Checked,b:&mut Budget<'_>)->Result<()> {
+    let foundation=crate::owned_artwork_corpus::foundation::enabled(&checked.program["architecture"]["source"]["imageProfile"]);
     if !matches!(checked.program["architecture"]["profile"].as_str(),Some("E01"|"E02"))||
-        !configuration["corpora"].as_object().is_some_and(|banks|banks.values().any(|bank|bank["preparations"].as_array().is_some_and(|rows|rows.iter().any(|row|matches!(row["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2")))))){
+        !foundation&&!configuration["corpora"].as_object().is_some_and(|banks|banks.values().any(|bank|bank["preparations"].as_array().is_some_and(|rows|rows.iter().any(|row|matches!(row["selection"]["artworkVisitSchedule"].as_str(),Some("role-scale-rotation/1"|"role-scale-rotation/2")))))){
         return Ok(());
     }
     let codec=checked.recipe["stages"].as_array().and_then(|rows|rows.first()).filter(|row|row["graph"]=="codec")
@@ -1892,6 +1893,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut foundation_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::foundation::construct(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::foundation::exact_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: original foundation decoder teacher must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["originalFoundationEndpointSupervision"]=json!({"schema":crate::owned_artwork_corpus::foundation::POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;foundation_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         let override_base=base!=*provider;
         let retained=||if override_base{Some(base.clone())}else{None};
         let Some(growth)=state["request"].get("specialistCapacityGrowth") else{return Ok((retained(),retention,None,interior_deferred));};
@@ -1930,7 +1960,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_growth=image&&!refinement_applied&&!typed_observation_applied&&!radiance_applied&&packing.get("interiorWeight").is_some()&&(interior_applied||packed_count<=flow_count);
+        let packed_growth=image&&!refinement_applied&&!typed_observation_applied&&!radiance_applied&&!foundation_applied&&packing.get("interiorWeight").is_some()&&(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
             let shape=crate::owned_inference::integers(&base["architecture"]["programs"]["codec"]["inputs"]["texture_source"]["shape"])?;
             let [_,c,h,w]:[usize;4]=shape.try_into().map_err(|_|"E_SHAPE: actual packed detail source grid")?;
@@ -2016,7 +2046,7 @@ impl NativeSession{
             Err(error)=>return Err(error)
         }
         let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
-        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,"radianceTeacherApplied":radiance_applied,"plan":plan,"baseProposalDigest":base_digest,
+        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,"radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,"plan":plan,"baseProposalDigest":base_digest,
             "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
             "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":target,
             "branchMasterAndMomentBytes":new_parameters.checked_mul(20).ok_or("E_LIMIT: logical specialty storage")?,
@@ -2503,6 +2533,11 @@ impl NativeSession{
                     if !crate::owned_artwork_corpus::radiance::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: radiance source teacher changed learned slots".into());}
                     base=teacher;
                 }
+                if wish.get("foundationEndpoint").is_some()&&base.pointer(path).and_then(|v|v.get("foundationEndpoint")).is_none(){
+                    let teacher=crate::owned_artwork_corpus::foundation::construct(&base,b)?.ok_or("E_INTEGRITY: recorded foundation source teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::foundation::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: foundation source teacher changed learned slots".into());}
+                    base=teacher;
+                }
                 if &base==z{return Ok(fresh);}
             }
             Err("E_INCOMPATIBLE: retained corpus proposal is not the exact native reconstructed teacher or parameter migration".into())
@@ -2523,9 +2558,12 @@ impl NativeSession{
                 let typed=if image&&growth["typedObservationTeacherApplied"]==true{
                     crate::owned_artwork_corpus::typed_observation::construct(&coarse,b)?.ok_or("E_INTEGRITY: recorded typed source teacher extension is unavailable")?
                 }else{coarse};
-                derived=if image&&growth["radianceTeacherApplied"]==true{
+                let radiant=if image&&growth["radianceTeacherApplied"]==true{
                     crate::owned_artwork_corpus::radiance::construct(&typed,b)?.ok_or("E_INTEGRITY: recorded radiance source teacher extension is unavailable")?
                 }else{typed};
+                derived=if image&&growth["foundationTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::foundation::construct(&radiant,b)?.ok_or("E_INTEGRITY: recorded foundation source teacher extension is unavailable")?
+                }else{radiant};
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived

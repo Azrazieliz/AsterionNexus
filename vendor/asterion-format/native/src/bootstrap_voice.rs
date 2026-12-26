@@ -428,6 +428,10 @@ fn window(
             if dimension(&spec["context_width"])?<96{return Err("E_MODEL: acquired Voice expressive pitch bank extent".into())}
             production_card["prosodyPitchProjection"]=src["voicePitchContour"].clone();
         }
+        if src["voiceSpectralEnvelope"]=="asterion.voice-observed-spectral-envelope/1"{
+            if dimension(&spec["context_width"])?<128{return Err("E_MODEL: acquired Voice spectral envelope bank extent".into())}
+            production_card["prosodySpectralProjection"]=src["voiceSpectralEnvelope"].clone();
+        }
         // The acquired acoustic alignment CTC is a separate observer of
         // actual delivered PCM, not a phonology target replay. Sign its
         // precise frame stride and mechanism in newly lowered editions.

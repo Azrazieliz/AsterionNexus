@@ -168,6 +168,14 @@ internal object NexusVoicePhrases {
                         fit.optJSONObject("prosody")?.let{prosody->
                             require(prosody.getString("policy")=="asterion.voice-prosody-hierarchy/1"&&prosody.getLong("observedCoordinates")>=0L)
                             for(key in listOf("extraError","contourError"))require(prosody.isNull(key)||prosody.getDouble(key).let{it.isFinite()&&it>=0.0})
+                            prosody.optJSONObject("spectralEnvelope")?.let{spectral->
+                                require(spectral.getString("policy")=="asterion.voice-observed-spectral-envelope/1"&&
+                                    !spectral.getBoolean("claimsIntelligibility")&&!spectral.getBoolean("claimsIdentity"))
+                                val slots=spectral.getJSONArray("observedSlots");var last=-1L
+                                for(i in 0 until slots.length()){val slot=slots.getLong(i);require(slot>last);last=slot}
+                                require((slots.length()==0)==spectral.isNull("error"))
+                                if(!spectral.isNull("error"))require(spectral.getDouble("error").let{n->n.isFinite()&&n>=0.0})
+                            }
                             prosody.optJSONObject("pitchContour")?.let{pitch->
                                 require(pitch.getString("policy") in setOf("asterion.voice-observed-pitch-contour/1","asterion.voice-observed-relative-pitch-contour/1")&&
                                     !pitch.getBoolean("claimsIntelligibility")&&!pitch.getBoolean("claimsIdentity"))

@@ -4,12 +4,20 @@
 //! labels or a copied waveform. Unresolvable coordinates stay masked.
 use crate::Result;
 #[path="voice_pitch_contour.rs"]mod pitch;
+#[path="voice_spectral_envelope.rs"]mod spectrum;
 pub(crate) const PITCH_POLICY:&str="asterion.voice-observed-pitch-contour/1";
 pub(crate) const RELATIVE_PITCH_POLICY:&str="asterion.voice-observed-relative-pitch-contour/1";
 pub(crate) fn pitch_policy(value:&str)->bool{matches!(value,PITCH_POLICY|RELATIVE_PITCH_POLICY)}
+pub(crate) const SPECTRAL_POLICY:&str="asterion.voice-observed-spectral-envelope/1";
 pub(crate) const PITCH_START:usize=64;
 pub(crate) const PERIODICITY_START:usize=PITCH_START+pitch::SLOTS;
 pub(crate) const PITCH_END:usize=PERIODICITY_START+pitch::SLOTS;
+pub(crate) const SPECTRAL_START:usize=PITCH_END;
+pub(crate) const SPECTRAL_END:usize=SPECTRAL_START+spectrum::PARTS*spectrum::BANDS;
+pub(crate) fn spectral_envelope(features:&mut [Option<f64>],samples:&[f64],width:usize,rate:u32,workspace:u64,charge:&dyn Fn(u64)->Result<()>)->Result<()>{
+    if width<SPECTRAL_END||features.len()!=width-8{return Err("E_MODEL: acquired Voice spectral envelope width".into())}
+    features[SPECTRAL_START-8..SPECTRAL_END-8].copy_from_slice(&spectrum::project(samples,rate,workspace,charge)?);Ok(())
+}
 /// Explicit new source edition preserves all prior coordinate meanings
 /// outside the dedicated pitch/periodicity bank. Widening old signed
 /// sources never reinterprets their dyadic envelope values.
@@ -93,6 +101,14 @@ pub(crate) fn project(samples:&[f64],width:usize,charge:&dyn Fn(u64)->Result<()>
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn spectral_upgrade_preserves_relative_pitch_and_preceding_acoustic_bank()->Result<()>{
+        let source=(0..9600).map(|i|0.4*libm::sin(std::f64::consts::TAU*700.*i as f64/48000.)).collect::<Vec<_>>();
+        let (old,_,_)=project_relative_pitch(&source,144,48000,true,&|_|Ok(()))?;
+        let mut current=old.clone();spectral_envelope(&mut current,&source,144,48000,1<<20,&|_|Ok(()))?;
+        assert_eq!(&old[..SPECTRAL_START-8],&current[..SPECTRAL_START-8]);assert_eq!(&old[SPECTRAL_END-8..],&current[SPECTRAL_END-8..]);
+        assert!(current[SPECTRAL_START-8..SPECTRAL_END-8].iter().all(Option::is_some));
+        assert!(spectral_envelope(&mut current,&source,144,48000,16,&|_|Ok(())).is_err());Ok(())
+    }
     #[test]fn relative_pitch_retains_expression_across_independent_transposition()->Result<()>{
         let source=|base:f64|{let mut phase=0.;(0..24000).map(|i|{let t=i as f64/48000.;
             phase+=std::f64::consts::TAU*base*libm::exp(0.055*(std::f64::consts::TAU*4.*t).sin())/48000.;0.45*phase.sin()}).collect::<Vec<_>>()};

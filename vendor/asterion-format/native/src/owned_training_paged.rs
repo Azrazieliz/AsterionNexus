@@ -409,13 +409,35 @@ fn attention_forward_run(index:usize,count:usize,s:&[Vec<usize>],attrs:&Value,
     if lanes==0{return Err("E_INVARIANT: paged attention lane progress".into());}
     let causal=attrs["causal"].as_bool().unwrap_or(false);let key=(batch*n+row)*heads+head;
     let end=p.attention_key_end(s,b,c)?;let live=if causal{end.min(row+1)}else{end};
-    let (maximum,sum)=stats.fetch(key,||attention_stats(p,s,batch,head,row,heads,causal,false,b,c))?;
+    // The query/key dot products do not change between normalizing and
+    // applying the attention distribution. Retain one row only, against
+    // actual remaining memory, rather than evaluating each dot three times.
+    // The max, exponential sum and value reduction still use their original
+    // ascending key order and f64 arithmetic.
     b.with_live_scope(|b|{
         b.reserve((lanes as u64).checked_mul(8).ok_or("E_LIMIT: paged attention lane state")?)?;
         b.charge(lanes as u64,c)?;let mut sums=vec![0.0;lanes];
+        let bytes=(live as u64).checked_mul(8).ok_or("E_LIMIT: exact forward attention row")?;
+        let cached=bytes<=b.max_bytes.saturating_sub(b.live_bytes)/4;
+        let mut logits=Vec::<f64>::new();
+        let (maximum,sum)=if cached{
+            b.reserve(bytes)?;logits.try_reserve_exact(live)?;
+            count_work(live,4,b,c)?;
+            let mut maximum=f64::NEG_INFINITY;
+            for col in 0..live{
+                if col%1024==0{b.charge(0,c)?;}
+                let logit=dot_logit(p,s,batch,head,row,col,heads,causal,false,b,c)?;
+                logits.push(logit);maximum=maximum.max(logit);
+            }
+            let mut sum=0.0;
+            if maximum!=f64::NEG_INFINITY{
+                for &logit in &logits{sum+=libm::exp(logit-maximum);}
+            }
+            (maximum,sum)
+        }else{stats.fetch(key,||attention_stats(p,s,batch,head,row,heads,causal,false,b,c))?};
         if maximum!=f64::NEG_INFINITY{
             for col in 0..live{
-                let logit=dot_logit(p,s,batch,head,row,col,heads,causal,false,b,c)?;
+                let logit=if cached{logits[col]}else{dot_logit(p,s,batch,head,row,col,heads,causal,false,b,c)?};
                 let probability=libm::exp(logit-maximum)/sum;if probability==0.0{continue;}
                 count_work(lanes,2,b,c)?;
                 let start=(batch*keys+col)*width+head*d+feature;
@@ -734,14 +756,19 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
         "attention"=>{let(batch,queries,width,keys)=(s[0][0],s[0][1],s[0][2],s[1][1]);let heads=integer(attrs,"heads")?;let d=width/heads;
             let scale=1.0/libm::sqrt(d as f64);let causal=attrs["causal"].as_bool().unwrap_or(false);
             let end=p.attention_key_end(&s,b,c)?;
+            // A selectively trained value projection needs only dV, not
+            // the softmax Jacobian or Q/K operand products. Conversely Q/K
+            // still need the exact value/upstream product even when dV is frozen.
+            let jacobian=!selective||mapping[0].is_some()||mapping[1].is_some();
             // A row's logits and upstream/value products are immutable
             // during its adjoint. Cache them only when their actual bytes
             // fit; a tight grant keeps the earlier streamed exact path.
-            let bytes=(end as u64).checked_mul(16).ok_or("E_LIMIT: attention row cache")?;
+            let bytes=(end as u64).checked_mul(if jacobian{16}else{8}).ok_or("E_LIMIT: attention row cache")?;
             let cached=bytes<=b.max_bytes.saturating_sub(b.live_bytes)/4;
             let(mut logits,mut products)=(Vec::<f64>::new(),Vec::<f64>::new());
-            if cached{b.reserve(bytes)?;logits.try_reserve_exact(end)?;products.try_reserve_exact(end)?;
-                logits.resize(end,0.0);products.resize(end,0.0);}
+            if cached{b.reserve(bytes)?;logits.try_reserve_exact(end)?;
+                logits.resize(end,0.0);
+                if jacobian{products.try_reserve_exact(end)?;products.resize(end,0.0);}}
             for batch in 0..batch{for head in 0..heads{for row in 0..queries{
                 let live=if causal{end.min(row+1)}else{end};
                 let(maximum,sum)=if cached{
@@ -758,11 +785,13 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
                 for col in 0..live{
                     let logit=if cached{logits[col]}else{dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?};
                     let probability=libm::exp(logit-maximum)/sum;
-                    if probability==0.0{continue;}count_work(d,6,b,c)?;let mut dp=0.0;
+                    if probability==0.0{continue;}count_work(d,if jacobian{6}else{2},b,c)?;let mut dp=0.0;
                     for i in 0..d{let qi=(batch*queries+row)*width+head*d+i;let ki=(batch*keys+col)*width+head*d+i;let upstream=g!(qi);
-                        dp+=upstream*v!(2,ki);add!(2,ki,probability*upstream);}
-                    if cached{products[col]=dp;}mean+=probability*dp;
+                        if jacobian{dp+=upstream*v!(2,ki);}
+                        add!(2,ki,probability*upstream);}
+                    if jacobian{if cached{products[col]=dp;}mean+=probability*dp;}
                 }
+                if !jacobian{continue;}
                 for col in 0..live{
                     let logit=if cached{logits[col]}else{dot_logit(&mut p,&s,batch,head,row,col,heads,causal,true,b,c)?};
                     let probability=libm::exp(logit-maximum)/sum;

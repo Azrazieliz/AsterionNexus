@@ -15,6 +15,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_interior.rs"] pub(crate) mod interior;
 #[path="owned_artwork_refinement.rs"] pub(crate) mod refinement;
 #[path="owned_artwork_typed_observation.rs"] pub(crate) mod typed_observation;
+#[path="owned_artwork_foundation.rs"] pub(crate) mod foundation;
 #[path="owned_artwork_radiance.rs"] pub(crate) mod radiance;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
@@ -46,14 +47,15 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=9).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid")))||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=10).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint")))||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("orientedDetail").is_some_and(|v|v!=orientation::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true)||
             policy.get("typedObservedFields").is_some_and(|v|v!=typed_observation::POLICY||policy["regions"]!=true)||
-            policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true){
+            policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
+            policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true){
             return Err("E_MODEL: explicit same-original Artwork intervention policy".into());
         }
         if policy["contours"]==true&&(architecture["profile"]=="E02"||architecture["source"]["imageProfile"].get("drawingFrame").is_some()){
@@ -170,6 +172,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
                     return Err("E_MODEL: undeclared Artwork refinement endpoint objective".into());
                 }
             }
+            if foundation::role(role){foundation::verify_objectives(&architecture["source"]["imageProfile"],graph,codec,stage,b)?;}
             let _=encoder(codec,shape)?;
         }
     }
@@ -633,13 +636,15 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                 }
             }
         }
-        if role=="native-conditioning"&&config["selfSupervision"]["radiancePyramid"]==radiance::POLICY{
+        if (role=="native-conditioning"&&config["selfSupervision"]["radiancePyramid"]==radiance::POLICY)||(foundation::role(role)&&config["selfSupervision"]["foundationEndpoint"]==foundation::POLICY){
             let observed=radiance::targets(&media,&valid,b)?;
             additions.insert(radiance::EXTENT,record(&observed.extent.shape,observed.extent.values)?);
             for (port,target,coverage) in observed.outputs{structure_additions.insert(port.clone(),record(&target.shape,target.values)?);structure_additions.insert(format!("{port}_valid"),record(&coverage.shape,coverage.values)?);}
         }
         if role=="native-conditioning"&&config["selfSupervision"]["refinementSource"]==refinement::POLICY{
             additions.insert(refinement::VALIDITY,record(&media.shape,mask)?);
+        }else if foundation::role(role)&&config["selfSupervision"]["foundationEndpoint"]==foundation::POLICY{
+            additions.insert(foundation::VALIDITY,record(&media.shape,mask)?);
         }
         if row["fields"].get("brief_tokens").is_none(){
             if let Some((brief,proof))=metadata_direction(row,&hash,architecture,graph,b)?{
@@ -655,7 +660,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     let fields=row["fields"].as_object_mut().ok_or("E_EVIDENCE: actual prepared Artwork fields")?;
     fields.remove(extent_field);
     fields.remove("artwork_metadata");
-    if matches!(role,"image-flow"|"realistic-image-flow"|"analytic-drawing"|"edit-localization"){fields.remove("media");}
+    if matches!(role,"analytic-drawing"|"edit-localization")||(foundation::role(role)&&config["selfSupervision"]["foundationEndpoint"]!=foundation::POLICY){fields.remove("media");}
     for (key,value) in additions.into_iter().map(|(key,value)|(key.to_owned(),value)).chain(structure_additions){
         if fields.insert(key,value).is_some(){return Err("E_EVIDENCE: source-derived Artwork objective cannot be supplied by a corpus label".into());}
     }

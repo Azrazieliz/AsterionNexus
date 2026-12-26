@@ -42,7 +42,7 @@ impl Compiler{
 /// Exact graph suffix used for construction and structural admission. Existing
 /// decoder output remains a full signed-unit raster and production cuts end
 /// before these training-only branches.
-fn suffix(g:&Value,start:usize,b:&mut Budget<'_>)->Result<(Vec<Value>,Vec<(String,String)>)>{
+pub(super) fn suffix(g:&Value,start:usize,b:&mut Budget<'_>)->Result<(Vec<Value>,Vec<(String,String)>)>{
     let(c,h,w)=graph_shape(g)?;let mut q=Compiler{rows:Vec::new(),start};let shape=json!([1,3,h,w]);
     let source=g["outputs"]["protected_endpoint"].as_str().ok_or("E_MODEL: actual learned Artwork endpoint")?;
     let rgb=q.unary("slice",source,&shape,json!({"shape":shape,"start":[0,0,0,0]}),b)?;
@@ -132,8 +132,8 @@ pub(crate) fn enabled(profile:&Value)->bool{profile["corpusFlowProjection"]["sel
 fn endpoint_end(g:&Value)->Result<usize>{
     g["nodes"].as_array().and_then(|rows|rows.iter().position(|row|row["id"]==g["outputs"]["protected_endpoint"])).map(|i|i+1).ok_or_else(||"E_MODEL: actual Artwork decoded endpoint".into())
 }
-fn extent_descriptor(g:&Value)->Result<Value>{let(_,h,w)=graph_shape(g)?;let mut desc=g["inputs"]["source"].clone();desc["shape"]=json!([1,1,h,w]);Ok(desc)}
-fn objective(port:&str)->Value{json!({"kind":"l1","output":port,"target":port,"validity":format!("{port}_valid"),"weight":WEIGHT})}
+pub(super) fn extent_descriptor(g:&Value)->Result<Value>{let(_,h,w)=graph_shape(g)?;let mut desc=g["inputs"]["source"].clone();desc["shape"]=json!([1,1,h,w]);Ok(desc)}
+pub(super) fn objective(port:&str)->Value{json!({"kind":"l1","output":port,"target":port,"validity":format!("{port}_valid"),"weight":WEIGHT})}
 pub(crate) fn verify_graph(profile:&Value,g:&Value,b:&mut Budget<'_>)->Result<()>{
     let rows=g["nodes"].as_array().ok_or("E_MODEL: actual Artwork native-conditioning graph")?;let end=endpoint_end(g)?;
     let outputs=g["outputs"].as_object().ok_or("E_MODEL: actual Artwork field outputs")?;

@@ -229,7 +229,7 @@ fn split(heads: &mut Heads, g: &Value, role: &str, b: &mut Budget<'_>) -> Result
             &[("media", out("protected_endpoint")?)],
             b,
         )?;
-    } else if begin != flow || end != nodes.len() {
+    } else if begin != flow {
         return Err("E_MODEL: unrelated acquired flow output".into());
     }
     extract(
@@ -255,6 +255,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
         _ => return Err("E_MODEL: selected visual profile required".into()),
     };
     crate::owned_artwork_corpus::radiance::verify_graph(profile,&arch["programs"]["native-conditioning"],b)?;
+    crate::owned_artwork_corpus::foundation::verify_graph(profile,&arch["programs"][flow],&arch["programs"]["codec"],b)?;
     for role in ["codec", flow, "native-conditioning", "edit-localization"] {
         split(&mut heads, &arch["programs"][role], role, b)?;
     }

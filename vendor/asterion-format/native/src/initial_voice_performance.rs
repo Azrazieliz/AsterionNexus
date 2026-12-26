@@ -139,7 +139,11 @@ pub(in super::super) fn derive(request:&Value,sample:&mut Value,media:&Value,b:&
             }else if source["voicePitchContour"]==prosody::PITCH_POLICY{
                 prosody::project_pitch(&pcm,width,rate as u32,read("voiced",i)?==1.0,&charge)
             }else{prosody::project(&pcm,width,&charge)};
-            b.charge(used.get(),0)?;Ok((values,pitch,extra?,range_valid))
+            let mut features=extra?;
+            if source["voiceSpectralEnvelope"]==prosody::SPECTRAL_POLICY{
+                prosody::spectral_envelope(&mut features,&pcm,width,rate as u32,b.limits.memory_bytes,&charge)?;
+            }
+            b.charge(used.get(),0)?;Ok((values,pitch,features,range_valid))
         })?;
         valid[i]=1.0;duration[i]=((z-a) as f64/hop).ln();
         features[i*width..i*width+8].copy_from_slice(&values);mask[i*width..i*width+8].fill(1.0);

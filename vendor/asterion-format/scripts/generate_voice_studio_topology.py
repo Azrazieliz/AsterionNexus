@@ -4,7 +4,7 @@ from pathlib import Path
 from asterion.owned.contracts import Architecture
 from asterion.owned.bootstrap_voice import voice_template
 
-def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitch=False):
+def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitch=False,spectral_envelope=False):
     # Physical waveform and independently owned lexical/performance networks
     # grow along distinct axes while sharing a stable acquired context clock.
     spec=Architecture("E06",width=384,depth=12,heads=8,codec_widths=(32,64,96,128,192),
@@ -28,11 +28,13 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
         limits={**limits,"maximum_total_elements":4096<<20 if tier=="symphonic" else 2048<<20}
         profile={**profile,"graph_limits":limits}
         edition="nexus.voice."+tier+"48k.v1"
+    relative_pitch=relative_pitch or spectral_envelope
     expressive_pitch=expressive_pitch or relative_pitch
     deployable_suffix=deployable_suffix or expressive_pitch
     if deployable_suffix:edition="nexus.voice.studio48k.v4" if tier is None else "nexus.voice."+tier+"48k.v2"
     if expressive_pitch:edition="nexus.voice.studio48k.v5" if tier is None else "nexus.voice."+tier+"48k.v3"
     if relative_pitch:edition="nexus.voice.studio48k.v6" if tier is None else "nexus.voice."+tier+"48k.v4"
+    if spectral_envelope:edition="nexus.voice.studio48k.v7" if tier is None else "nexus.voice."+tier+"48k.v5"
     template=voice_template(spec,profile,limits=limits,specialist_dimensions=roots,capacity_edition=edition)
     if deployable_suffix:
         template["architecture"]["source"]["voiceDeployableContinuation"]="asterion.voice-observed-suffix-continuation/1"
@@ -41,6 +43,7 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
         objective["validity"]="latent_valid"
     if expressive_pitch:template["architecture"]["source"]["voicePitchContour"]="asterion.voice-observed-pitch-contour/1"
     if relative_pitch:template["architecture"]["source"]["voicePitchContour"]="asterion.voice-observed-relative-pitch-contour/1"
+    if spectral_envelope:template["architecture"]["source"]["voiceSpectralEnvelope"]="asterion.voice-observed-spectral-envelope/1"
     return template
 
 if __name__=="__main__":
@@ -50,14 +53,16 @@ if __name__=="__main__":
     parser.add_argument("--deployable-suffix",action="store_true")
     parser.add_argument("--expressive-pitch",action="store_true")
     parser.add_argument("--relative-pitch",action="store_true")
+    parser.add_argument("--spectral-envelope",action="store_true")
     args=parser.parse_args()
     file="voice-graphs-studio48k-v3.json" if args.tier is None else "voice-graphs-"+args.tier+"48k-v1.json"
     if args.deployable_suffix:file="voice-graphs-studio48k-v4.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v2.json.gz"
     if args.expressive_pitch:file="voice-graphs-studio48k-v5.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v3.json.gz"
     if args.relative_pitch:file="voice-graphs-studio48k-v6.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v4.json.gz"
+    if args.spectral_envelope:file="voice-graphs-studio48k-v7.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v5.json.gz"
     out=Path(__file__).resolve().parents[3]/"app/src/main/assets/asterion"/file
-    data=json.dumps(build(args.tier,args.deployable_suffix,args.expressive_pitch,args.relative_pitch),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
-    if args.deployable_suffix or args.expressive_pitch or args.relative_pitch:
+    data=json.dumps(build(args.tier,args.deployable_suffix,args.expressive_pitch,args.relative_pitch,args.spectral_envelope),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    if args.deployable_suffix or args.expressive_pitch or args.relative_pitch or args.spectral_envelope:
         import gzip
         out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
     else:out.write_bytes(data)

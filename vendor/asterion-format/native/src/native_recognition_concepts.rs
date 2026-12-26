@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 #[path="native_identity_metric.rs"]mod identity_metric;
+#[path="native_identity_aperture.rs"]mod identity_aperture;
 #[path="native_recognition_cache.rs"]mod fit_cache;
 use sha2::{Digest,Sha256};
 
@@ -213,6 +214,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut seen=BTreeMap::<(String,String,String,String),bool>::new();
     let mut grouped=BTreeMap::<(String,String,String,bool),(Vec<f64>,u64)>::new();
     let mut seen_held=0u64;let mut grouped_held=0u64;
+    let mut aperture_hash=Sha256::new();
     for row in rows{
         b.charge(1,c)?;
         let term=text(&row["term"])?;
@@ -232,6 +234,10 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             return Err("E_SHAPE: compatible nonzero recognition features".into());
         }
         let d=embedding.len();dimensions.insert(sc.to_owned(),d);b.charge(d as u64,c)?;
+        if sc=="subject"&&positive&&identity_metric::identity(term){
+            fit_cache::field(&mut aperture_hash,aperture);
+            fit_cache::group(&mut aperture_hash,sc,term,source,true,1,&embedding);
+        }
         // Several distinct apertures of one image can contain opposite
         // attributes. Keep them separately by class, and pool each exact
         // original's same-class contributions once before fitting.
@@ -258,6 +264,8 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
     }
     fit_cache::wire(&mut identity_hash,&population["subject"],b,c)?;
+    fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v1");
+    fit_cache::field(&mut identity_hash,&fit_cache::finish(aperture_hash));
     let identity_digest=fit_cache::finish(identity_hash);
     let digests=class_hashes.into_iter().map(|(key,h)|(key,fit_cache::finish(h))).collect::<BTreeMap<_,_>>();
     let prior=&payload["fitReuse"];
@@ -302,7 +310,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let identity_result=(||->Result<Value>{
         let old=&prior_model["identityMetric"];
         if prior_ok&&prior["retryIdentity"]!=true&&old["state"]!="identity-metric-resource-pending"&&
-            old["descriptor"]["state"]!="descriptor-resource-pending"{
+            old["descriptor"]["state"]!="descriptor-resource-pending"&&old["apertureMetric"]["state"]!="aperture-resource-pending"{
             let mut verify=Budget::new(metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes),metric_budget.max_work.saturating_sub(metric_budget.work)/4);
             let accepted=fit_cache::valid(&cache_scope,"identity",&identity_digest,old,&prior_cache["identity"],&mut verify,c);
             metric_budget.charge(verify.work,c)?;
@@ -320,7 +328,18 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
                 samples.push(identity_metric::Sample{identity:term,source,embedding});
             }
         }
-        identity_metric::fit(&samples,&population["subject"],&mut metric_budget,c)
+        let mut metric=identity_metric::fit(&samples,&population["subject"],&mut metric_budget,c)?;
+        let extent=crate::native_program::value_bytes(&metric,metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes),0);
+        let aperture=if let Ok(bytes)=extent{
+            let mut independent=Budget::new(metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes).saturating_sub(bytes),
+                metric_budget.max_work.saturating_sub(metric_budget.work));
+            let result=identity_aperture::fit(rows,&population["subject"],&mut independent,c);
+            metric_budget.charge(independent.work,c)?;
+            match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>
+                json!({"state":"aperture-resource-pending","canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false}),Err(e)=>return Err(e)}
+        }else{json!({"state":"aperture-resource-pending","canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false})};
+        metric["apertureMetric"]=aperture;
+        Ok(metric)
     })();
     b.charge(metric_budget.work,c)?;
     let identity_metric=match identity_result{
@@ -415,6 +434,11 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let result=identity_metric::descriptor_priority(model,&raw,&mut sub,c);b.charge(sub.work,c)?;
         match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")=>Vec::new(),Err(e)=>return Err(e)}
     }else{Vec::new()};
+    let aperture_priorities=if sc=="subject"{
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let result=identity_aperture::priority(model,&raw,source,&mut sub,c);b.charge(sub.work,c)?;
+        match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>Vec::new(),Err(e)=>return Err(e)}
+    }else{Vec::new()};
     let mut x=raw;
     if !adapt(&mut x,&model["population"][sc])?{return Ok(json!([]));}
     if model["dimensions"][sc]!=json!(x.len()) {return Ok(json!([]));}
@@ -488,6 +512,17 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
                 "margin":null,"status":"learned-positive-retrieval","calibrated":false,
                 "retrievalBasis":"held-out-reviewed-original-expanded-descriptor","descriptorPrioritySimilarity":score,"exclusionAuthority":false}));
+        }
+    }
+    for(term,score)in aperture_priorities{
+        if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
+            row["aperturePrioritySimilarity"]=json!(score);
+        }else if model["concepts"].as_array().is_some_and(|rows|rows.iter().any(|r|r["term"]==term&&r["scope"]==sc
+            &&!r["positiveSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)))
+            &&!r["negativeSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))))){
+            proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
+                "margin":null,"status":"learned-positive-retrieval","calibrated":false,
+                "retrievalBasis":"held-out-reviewed-aperture-multi-original-support","aperturePrioritySimilarity":score,"exclusionAuthority":false}));
         }
     }
     Ok(json!(proposals))
@@ -631,6 +666,35 @@ mod tests{
         appended["fitReuse"]=json!({"model":cached,"cache":cached["fitReuseCache"]});
         let removed=fit(&appended,&mut b,&c).unwrap();
         assert_eq!(removed["concepts"].as_array().unwrap().len(),1);
+    }
+
+    #[test]fn opposite_apertures_of_one_original_do_not_cancel_identity_and_need_two_fit_sources(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,10_000_000);
+        let edition="f".repeat(64);
+        let view=|id:&str,source:char,aperture:&str,x:[f64;3]|json!({"term":id,"scope":"subject","source":source.to_string().repeat(64),
+            "aperture":aperture,"positive":true,"embedding":x});
+        let rows=json!([
+            view("CH1",'1',"front",[1.,0.,0.2]),view("CH1",'1',"back",[-1.,0.,0.2]),
+            view("CH1",'2',"front",[1.,0.,0.3]),view("CH1",'2',"back",[-1.,0.,0.3]),
+            view("CH2",'3',"front",[0.,1.,0.2]),view("CH2",'3',"back",[0.,-1.,0.2]),
+            view("CH2",'5',"front",[0.,1.,0.3]),view("CH2",'5',"back",[0.,-1.,0.3]),
+            view("CH1",'0',"front",[1.,0.03,0.1]),view("CH1",'0',"back",[-1.,0.03,0.1]),
+            view("CH2",'4',"front",[0.03,1.,0.1]),view("CH2",'4',"back",[0.03,-1.,0.1])
+        ]);
+        let model=fit(&json!({"edition":edition,"examples":rows}),&mut b,&c).unwrap();
+        let aperture=&model["identityMetric"]["apertureMetric"];
+        assert_eq!(aperture["state"],"qualified-aperture-priority","{aperture}");
+        assert_eq!(aperture["heldOutRecallFrontier"],1);
+        assert_eq!(aperture["heldOriginals"],2);assert_eq!(aperture["heldApertures"],4);
+        let priority=identity_aperture::priority(&model,&[-1.,0.05,0.15],&"e".repeat(64),&mut b,&c).unwrap();
+        assert_eq!(priority.len(),1);assert_eq!(priority[0].0,"CH1");
+        assert!(identity_aperture::priority(&model,&[-1.,0.05,0.15],&"1".repeat(64),&mut b,&c).unwrap().is_empty());
+        let ordinary=predict(&json!({"edition":edition,"scope":"subject","source":"e".repeat(64),"model":model,
+            "embedding":[-1.,0.05,0.15]}),&mut b,&c).unwrap();
+        assert!(ordinary.as_array().unwrap().iter().any(|row| row["term"]=="CH1"&&row["aperturePrioritySimilarity"].is_number()&&row["calibrated"]==false));
+        let one=rows.as_array().unwrap().iter().filter(|row|row["source"]!="2".repeat(64)).cloned().collect::<Vec<_>>();
+        let unsupported=identity_aperture::fit(&one,&Value::Null,&mut b,&c).unwrap();
+        assert_eq!(unsupported["state"],"insufficient-independent-aperture-fit");
     }
 
 }
