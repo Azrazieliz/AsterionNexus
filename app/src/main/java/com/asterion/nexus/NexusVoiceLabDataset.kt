@@ -39,10 +39,10 @@ internal object NexusVoiceLabDataset {
             .put("rms",rms).put("peak",peak).put("clippedSamples",clipped)
             .put("testPassed",rms>1e-5&&clipped==0L).put("claimsVocalIdentity",false)
     }
-    internal fun population(c:Context,dir:File,lab:String,excluded:Set<String>,s:CancellationSignal):JSONObject{
+    internal fun population(c:Context,dir:File,lab:String,excluded:(String)->Boolean,s:CancellationSignal):JSONObject{
         val construction=mutableListOf<JSONObject>();val sealed=mutableListOf<JSONObject>()
         fun fileRow(file:File,digest:String,work:String,origin:String,score:Double,receipt:JSONObject?=null):JSONObject?{
-            s.throwIfCanceled();if(digest in excluded)return null
+            s.throwIfCanceled();if(excluded(digest))return null
             val proof=measure(file,s)
             if(!proof.getBoolean("testPassed"))return null
             return JSONObject().put("sha256",digest).put("bytes",file.length()).put("work",work).put("origin",origin)
@@ -57,32 +57,34 @@ internal object NexusVoiceLabDataset {
             require(row.getJSONObject("test").getLong("frames")==RATE.toLong())
             if(family in sealedFamilies)sealed.add(row)else construction.add(row)
         }
-        val own=mutableListOf<JSONObject>()
+        val slots=NexusCreatorCurriculum.STEPS-construction.size
+        val order=compareByDescending<JSONObject>{it.getDouble("preference")}.thenBy{it.getString("sha256")}
+        val bank=NexusVoiceLabBatch(slots,{row:JSONObject->row.getString("sha256")},order)
         NexusIntegratedResults.visitReceipts(c){parent->
             s.throwIfCanceled();try{
                 val raw=File(parent,"receipt.json").readBytes()
                 val receipt=JSONObject(raw.toString(Charsets.UTF_8))
                 if(receipt.optString("profile")!="E06")return@visitReceipts
+                val candidates=NexusIntegratedResults.receiptRows(parent).filter{it.mime=="audio/wav"&&!excluded(it.sha)}
+                if(candidates.isEmpty())return@visitReceipts
                 val digest=sha(raw);val verified=NexusIntegratedResults.evolutionReceipt(c,parent.name,digest,s)
-                for(saved in NexusIntegratedResults.receiptRows(parent).filter{it.mime=="audio/wav"}){
+                val refs=NexusKnowledgeObservationQueue.references(verified).map{it.namespace}.distinct().sorted()
+                for(saved in candidates){
                     val f=File(parent,saved.file)
-                    val refs=NexusKnowledgeObservationQueue.references(verified).map{it.namespace}.distinct().sorted()
                     val group="voice-own-output:"+p.digest(JSONArray(refs).toString())
                     val feedback=NexusKnowledgeRatings.feedback(c,verified,saved)
                     fileRow(f,saved.sha,group,"verified-own-output",NexusKnowledgeRatings.preference(feedback),
-                        JSONObject().put("id",saved.id).put("sha256",digest).put("file",saved.file))?.let(own::add)
+                        JSONObject().put("id",saved.id).put("sha256",digest).put("file",saved.file))?.let(bank::consider)
                 }
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){s.throwIfCanceled()}
         }
-        // The existing native component has 16 construction windows per
-        // journal. Reserve independent exercises; prioritise rated new
-        // outputs within this batch, retaining unselected originals for
-        // later rounds. No rating is an acceptance threshold.
-        construction.addAll(own.distinctBy{it.getString("sha256")}.sortedWith(compareByDescending<JSONObject>{it.getDouble("preference")}
-            .thenBy{it.getString("sha256")}).take(NexusCreatorCurriculum.STEPS-construction.size))
+        // A signed numerical checkpoint trains one bounded bank. Any
+        // remaining verified outputs automatically receive further banks;
+        // the user does not have to press Train again.
+        val own=bank.selected();construction.addAll(own)
         return JSONObject().put("schema","nexus.voice-lab-population/1").put("construction",JSONArray(construction))
-            .put("sealed",JSONArray(sealed))
+            .put("sealed",JSONArray(sealed)).put("ownOutputCount",own.size).put("remainingOwnOutputs",bank.remaining)
     }
     fun open(c:Context,dir:File,row:JSONObject,s:CancellationSignal):File{
         val sha=row.getString("sha256");val bytes=row.getLong("bytes")

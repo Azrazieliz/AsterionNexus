@@ -51,6 +51,7 @@ internal object NexusSelfTraining {
         val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile",profile)
             .put("phase","queued").put("message","Preparing independent local exercises and tested outputs").put("requestedAt",at)
         if(profile=="E03")row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id))
+        if(profile=="E06")row.put("voiceCampaign",id)
         NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
         save(c,profile,row);schedule(c,row);return id
     }
@@ -295,13 +296,23 @@ internal object NexusSelfTraining {
         val profile="E06";val id=row.getString("id");val dir=directory(c,id)
         val prior=row.optJSONObject("parent")
         val seen=prior?.optJSONArray("learned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
-        val population=row.optJSONObject("population")?:NexusVoiceLabDataset.population(c,dir,id,seen,s).also{
+        val campaign=row.optString("voiceCampaign",id)
+        val population=row.optJSONObject("population")?:NexusVoiceLabCoverage(c).use{coverage->
+            coverage.mark(campaign,seen,true) // preserve exact older accepted receipts
+            NexusVoiceLabDataset.population(c,dir,id,{sha->coverage.excluded(campaign,sha)},s)
+        }.also{
             row.put("population",it);record(c,row,"preparing","Verified acoustic exercises and own outputs retained",s)
+        }
+        if(row.optInt("voiceRound",0)>0&&population.optInt("ownOutputCount")==0){
+            NexusVoiceLabCoverage(c).use{it.finish(campaign)}
+            record(c,row,"complete","All available verified Voice outputs have been processed. The last independently improved component is retained.",s)
+            return false
         }
         val training=population.getJSONArray("construction");val evaluation=population.getJSONArray("sealed")
         val roots=(0 until training.length()).map{training.getJSONObject(it).getString("sha256")}
         val holdout=(0 until evaluation.length()).map{evaluation.getJSONObject(it).getString("sha256")}
         require(roots.toSet().intersect(holdout.toSet()).isEmpty()&&seen.intersect(holdout.toSet()).isEmpty())
+        NexusVoiceLabCoverage(c).use{coverage->require(holdout.none{coverage.excluded(campaign,it)})}
         fun workGroups(a:JSONArray)= (0 until a.length()).map{a.getJSONObject(it).getString("work")}.toSet()
         require(workGroups(training).intersect(workGroups(evaluation)).isEmpty())
         val binding=p.digest(population)
@@ -362,12 +373,33 @@ internal object NexusSelfTraining {
         if(approved){
             val terminal=NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.acousticTerminal(c,id,s)}
             val acceptedRow=JSONObject().put("lab",id).put("parent",NexusVoiceIntake.Parent.read(terminal).wire())
-                .put("learned",JSONArray((seen+roots).toList())).put("comparison",p.digest(tested))
+                .put("learned",JSONArray(roots)).put("comparison",p.digest(tested))
             live();NexusPhoneReview.save(accepted(c,profile),acceptedRow)
         }
+        NexusVoiceLabCoverage(c).use{it.mark(campaign,roots,approved)}
+        if(population.optBoolean("remainingOwnOutputs")){
+            nextVoiceRound(c,row,campaign,s)
+            return false // successor owns its own signed journal and worker
+        }
+        NexusVoiceLabCoverage(c).use{it.finish(campaign)}
         record(c,row,"complete",if(approved)"Acoustic component improved on independent tested exercises. Ready for compatible full Voice learning; identity and pronunciation are not certified."
             else "Candidate did not improve the independent acoustic tests. Kept the previous component.",s)
         return false
+    }
+    @Synchronized private fun nextVoiceRound(c:Context,row:JSONObject,campaign:String,s:CancellationSignal){
+        current(c,row,s)
+        val successor=JSONObject().put("schema","nexus.self-training/1").put("id",UUID.randomUUID().toString()).put("profile","E06")
+            .put("requestedAt",row.getLong("requestedAt")).put("voiceCampaign",campaign).put("voiceRound",Math.addExact(row.optInt("voiceRound",0),1))
+            .put("previousLab",row.getString("id")).put("phase","queued").put("message","Continuing with the next verified Voice outputs using the independently tested parent.")
+        NexusPhoneReview.load(accepted(c,"E06"))?.let{successor.put("parent",it)}
+        // Preserve the full actual test/comparison before replacing the
+        // small live status. The native journal and signed bank also remain.
+        NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
+        save(c,"E06",successor)
+        try{schedule(c,successor)}catch(error:Exception){
+            if(status(c,"E06")?.optString("id")==successor.getString("id"))save(c,"E06",row)
+            throw error
+        }
     }
     internal fun beneficial(before:JSONArray,after:JSONArray)=NexusLabTestDecision.beneficial(before,after)
     /** Full Voice acquisition can inherit only a genuinely tested component,
