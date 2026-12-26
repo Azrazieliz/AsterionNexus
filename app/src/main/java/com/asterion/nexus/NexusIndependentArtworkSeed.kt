@@ -69,7 +69,7 @@ internal object NexusIndependentArtworkSeed {
         val namespace=row.getString("namespace");val key=row.getString("publicKey")
         // A retained revision or unfinished historical source must never
         // change its directly chosen base just because a newer tier exists.
-        val tier=row.optString("imageSeedTier","historic");require(tier in setOf("historic","wide","deep"))
+        val tier=row.optString("imageSeedTier","historic");require(tier in setOf("historic","wide","deep","frontier","studio"))
         val admission=NexusNativeTaskOptions.parse(row.getJSONObject("admission").toString())
         val dir=File(c.filesDir,"asterion-documents").canonicalFile.also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
         val file=if(row.has("revision")){

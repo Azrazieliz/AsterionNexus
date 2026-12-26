@@ -80,6 +80,7 @@ pub(super) fn fit(rows:&[Value],population:&Value,b:&mut Budget,c:&AtomicBool)->
             let id=text(&row["term"])?;
             if !identity_metric::identity(id){continue;}
             let source=sha(&row["source"])?;
+            let group=super::qualification_group(row)?;
             let aperture=row["aperture"].as_str().filter(|v|!v.is_empty()).unwrap_or("sole-observation");
             let k=(id.to_owned(),source.to_owned(),aperture.to_owned());
             b.reserve((id.len()+source.len()+aperture.len()+128)as u64)?;
@@ -88,8 +89,8 @@ pub(super) fn fit(rows:&[Value],population:&Value,b:&mut Budget,c:&AtomicBool)->
             b.charge(d as u64*2,c)?;
             if dimensions.is_some_and(|n|n!=d)||!normalize(&mut x){return Err("E_SHAPE: reviewed aperture representation".into());}
             dimensions=Some(d);
-            let bank=if held(source){&mut check}else{&mut fit};
-            let views=bank.entry(id.into()).or_default().entry(source.into()).or_default();
+            let bank=if held(group){&mut check}else{&mut fit};
+            let views=bank.entry(id.into()).or_default().entry(group.into()).or_default();
             if views.iter().any(|old|old==&x){continue;}
             b.reserve(d as u64*8+256)?;views.push(x);
             originals.insert(source.to_owned());
@@ -154,7 +155,7 @@ pub(super) fn fit(rows:&[Value],population:&Value,b:&mut Budget,c:&AtomicBool)->
             qualified["state"]=json!("heldout-aperture-no-independent-gain");return Ok(qualified);
         }
         qualified["state"]=json!("qualified-aperture-priority");
-        qualified["activeRepresentation"]=json!("second-distinct-original-local-view-support");
+        qualified["activeRepresentation"]=json!("second-distinct-reviewed-source-group-local-view-support");
         qualified["dimension"]=json!(dimensions.unwrap());
         qualified["heldOutRecallFrontier"]=json!(frontier);
         qualified["reviewedSources"]=json!(originals);

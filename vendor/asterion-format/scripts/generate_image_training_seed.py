@@ -31,6 +31,11 @@ WIRE_EXACT_INTEGER=(1<<53)-1
 TIERS={
     "wide":{"E01":(768,20,12),"E02":(896,24,14)},
     "deep":{"E01":(1152,28,18),"E02":(1280,32,20)},
+    # Larger global/conditional flow intelligence, still the same original
+    # visual codec hierarchy and high-resolution texture path. Native
+    # packed and optional specialists grow separately after acquisition.
+    "frontier":{"E01":(1664,40,26),"E02":(1792,40,28)},
+    "studio":{"E01":(2048,48,32),"E02":(2176,48,34)},
 }
 
 def exact_limits(architecture):

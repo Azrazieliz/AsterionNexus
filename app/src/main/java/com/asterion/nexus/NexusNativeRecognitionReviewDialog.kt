@@ -408,7 +408,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
     private fun retainTeaching(now:NexusNativeRecognitionReview.Original,observations:List<JSONObject>):Boolean{
         if(observations.isEmpty())return false
         val pin=NexusIntegratedExecutables.coreRecognitionPin(activity.applicationContext)?:return false
-        if(observations.any{it.getString("namespace")!=pin.namespace||it.getString("revision")!=pin.revision||it.getString("source")!=now.sha256})return false
+        if(observations.any{it.getString("namespace")!=pin.namespace||it.getString("revision")!=pin.revision||it.getString("source")!=now.sha256||it.optString("sourceLocation")!=now.sourceKey})return false
         NexusVisualLessonVault.enforceBoundaries(activity.applicationContext,setOf(now.sha256),emptySet(),cancel)
         NexusCreatorPersonalVault.enforceBoundaries(activity.applicationContext,setOf(now.sha256),emptySet(),cancel)
         val ref=com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref(

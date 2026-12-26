@@ -32,6 +32,7 @@ pub(super) fn fit(samples:&[Sample<'_>],b:&mut Budget,c:&AtomicBool)->Result<Val
         let mut modes=[Vec::new(),Vec::new()];
         let mut train_vectors=BTreeSet::new();
         let mut fit_sources=BTreeSet::new();
+        let mut fit_sign_groups=[BTreeSet::new(),BTreeSet::new()];
         for r in samples.iter().filter(|r|!held(r.source)){
             let k=usize::from(r.positive);
             b.charge((d as u64).saturating_mul(4),c)?;
@@ -41,11 +42,11 @@ pub(super) fn fit(samples:&[Sample<'_>],b:&mut Budget,c:&AtomicBool)->Result<Val
             // independent supervision. Contradictory vectors cannot teach.
             if train_vectors.contains(&(1-k,key.clone())){return Ok(Value::Null);}
             if !train_vectors.insert((k,key)){continue;}
-            counts[k]+=1;fit_sources.insert(r.source);
+            counts[k]+=1;fit_sources.insert(r.source);fit_sign_groups[k].insert(r.source);
             for j in 0..d{sums[k][j]+=r.embedding[j];squares[k][j]+=r.embedding[j].powi(2);}
             retain_mode(&mut modes[k],r.embedding,b,c)?;
         }
-        if counts.iter().any(|n|*n<2)||fit_sources.len()<4{return Ok(Value::Null);}
+        if fit_sign_groups.iter().any(|groups|groups.len()<2)||fit_sources.len()<4{return Ok(Value::Null);}
         for k in 0..2{for j in 0..d{sums[k][j]/=counts[k]as f64;squares[k][j]=(squares[k][j]/counts[k]as f64-sums[k][j].powi(2)).max(0.);}}
         let peak=(0..d).map(|j|(squares[0][j]+squares[1][j])*0.5).fold(0.,f64::max);
         let separation=(0..d).map(|j|(sums[1][j]-sums[0][j]).powi(2)).fold(0.,f64::max);

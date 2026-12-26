@@ -48,6 +48,10 @@ internal object CoreOwnerArtworkEvidence {
         if(!db.rawQuery("PRAGMA table_info(fusion_e08_region_teaching)",null).use{r->
             var found=false;while(r.moveToNext())if(r.getString(1)=="source_support_json")found=true;found
         })db.execSQL("ALTER TABLE fusion_e08_region_teaching ADD COLUMN source_support_json TEXT NOT NULL DEFAULT 'null'")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_review_source_links (
+            edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,location_key TEXT NOT NULL,
+            PRIMARY KEY(edition,authority,source_sha,location_key)
+        )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_originals (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,scope TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,scope)
@@ -94,6 +98,10 @@ internal object CoreOwnerArtworkEvidence {
         }
         val learning=reviewed?.takeIf{it.ref==ref&&it.revision==reviewVersion}?:run{
             val rows=JSONArray()
+            val sourceGroups=db.rawQuery("""SELECT source_sha,location_key FROM fusion_e08_review_source_links
+                WHERE edition=? AND authority=? ORDER BY source_sha,location_key""",arrayOf(ref.edition,ref.authority.toString())).use{cursor->
+                CoreE08SourceGroups.group(sequence{while(cursor.moveToNext())yield(cursor.getString(0) to cursor.getString(1))})
+            }
             db.rawQuery("""SELECT source_sha,scope,term,embedding,positive,'sole-observation' AS aperture FROM fusion_e08_concept_review
             WHERE edition=? AND authority=? UNION ALL
             SELECT source_sha,scope,term,embedding,positive,aperture FROM fusion_e08_region_teaching
@@ -102,7 +110,7 @@ internal object CoreOwnerArtworkEvidence {
             while(cursor.moveToNext())rows.put(JSONObject().put("source",cursor.getString(0))
                 .put("scope",cursor.getString(1)).put("term",cursor.getString(2))
                 .put("embedding",JSONArray(cursor.getString(3))).put("positive",cursor.getInt(4)==1)
-                .put("aperture",cursor.getString(5)))
+                .put("aperture",cursor.getString(5)).put("qualificationGroup",sourceGroups[cursor.getString(0)]?:cursor.getString(0)))
             }
             val raw=rows.toString()
             ReviewedRows(ref,reviewVersion,raw,java.security.MessageDigest.getInstance("SHA-256")
@@ -158,6 +166,12 @@ internal object CoreOwnerArtworkEvidence {
         retain("subject",(0 until subjects.length()).mapNotNull{subjects.getJSONObject(it).optJSONArray("embedding")})
     }
 
+    private fun retainReviewSource(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:String,location:String){
+        db.insertWithOnConflict("fusion_e08_review_source_links",null,ContentValues().apply{
+            put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source);put("location_key",location)
+        },SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
     /** The app invokes this only after exact retained native Review has
      * verified the actual chosen candidate and immutable source. Distinct
      * subjects from one original never overwrite each other's teaching. */
@@ -168,6 +182,9 @@ internal object CoreOwnerArtworkEvidence {
         val proof=row.getString("reviewReceipt");val event=row.getString("event")
         require(source.matches(Regex("[a-f0-9]{64}"))&&proof.matches(Regex("[a-f0-9]{64}"))&&
             aperture.isNotBlank()&&term.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*"))&&row.getString("scope")=="subject")
+        row.optString("sourceLocation").takeIf{it.matches(Regex("[a-f0-9]{64}"))}?.let{
+            retainReviewSource(db,ref,source,"retained-review:$it")
+        }
         val support=row.optJSONObject("sourceSupport")
         if(support!=null){
             require(support.getString("schema")=="nexus.reviewed-source-region/1"&&support.getString("encoding")=="zlib-delta-varint-half-open-runs/1"&&
@@ -227,6 +244,7 @@ internal object CoreOwnerArtworkEvidence {
                 arrayOf(row.first,ref.edition,ref.authority,source,tag))
         }
         upsert(db,"fusion_e08_concept_review",data)
+        retainReviewSource(db,ref,source,"core-image:$imageId")
         // The next actual native E08 run fits from the updated retained
         // supervision. Repeated corrections replace the exact prior event.
         db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1")

@@ -1308,6 +1308,8 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
         "historic"=>include_bytes!("image_training_seeds.json.gz").as_slice(),
         "wide"=>include_bytes!("image_training_wide_seeds.json.gz").as_slice(),
         "deep"=>include_bytes!("image_training_deep_seeds.json.gz").as_slice(),
+        "frontier"=>include_bytes!("image_training_frontier_seeds.json.gz").as_slice(),
+        "studio"=>include_bytes!("image_training_studio_seeds.json.gz").as_slice(),
         _=>return Err("E_SCOPE: image seed tier is not an owned source definition".into())
     };
     let source_memory=b.limits.memory_bytes;

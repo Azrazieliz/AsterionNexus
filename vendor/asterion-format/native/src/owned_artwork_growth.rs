@@ -249,6 +249,8 @@ fn seed_fixture_tier(profile:&str,tier:&str)->Result<Value>{
         "historic"=>include_bytes!("image_training_seeds.json.gz"),
         "wide"=>include_bytes!("image_training_wide_seeds.json.gz"),
         "deep"=>include_bytes!("image_training_deep_seeds.json.gz"),
+        "frontier"=>include_bytes!("image_training_frontier_seeds.json.gz"),
+        "studio"=>include_bytes!("image_training_studio_seeds.json.gz"),
         _=>return Err("E_MODEL: image seed fixture tier".into())
     };
     let all:Value=serde_json::from_reader(flate2::read::GzDecoder::new(encoded))?;
@@ -269,15 +271,17 @@ mod tests{
     use std::sync::atomic::AtomicBool;
     #[test]
     fn actual_fresh_high_base_source_is_direct_and_resource_bound()->Result<()>{
-        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&stop);
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:400_000_000,memory_bytes:512<<20,..Default::default()},&stop);
         for(tier,encoded)in[("wide",include_bytes!("image_training_wide_seeds.json.gz").as_slice()),
-            ("deep",include_bytes!("image_training_deep_seeds.json.gz").as_slice())]{
+            ("deep",include_bytes!("image_training_deep_seeds.json.gz").as_slice()),
+            ("frontier",include_bytes!("image_training_frontier_seeds.json.gz").as_slice()),
+            ("studio",include_bytes!("image_training_studio_seeds.json.gz").as_slice())]{
             let all:Value=serde_json::from_reader(flate2::read::GzDecoder::new(encoded))?;
             for profile in ["E01","E02"]{
                 let definition=&all[profile];let capacity=&definition["capacity"];
                 let store=capacity["minimumTrialStoreBytes"].as_u64().unwrap();let memory=capacity["workspaceEstimateBytes"].as_u64().unwrap();
                 let work=capacity["workEstimate"].as_u64().unwrap();let count=capacity["actualDeclaredParameters"].as_u64().unwrap();
-                assert!(count>if tier=="wide"{600_000_000}else{1_500_000_000});
+                assert!(count>match tier{"wide"=>600_000_000,"deep"=>1_500_000_000,"frontier"=>4_000_000_000,"studio"=>8_000_000_000,_=>unreachable!()});
                 validate_fresh_seed(definition,tier,store,memory,work,&mut b)?;
                 assert!(validate_fresh_seed(definition,tier,store-1,memory,work,&mut b).is_err());
                 let proposal=seed_fixture_tier(profile,tier)?;let arch=&proposal["architecture"];

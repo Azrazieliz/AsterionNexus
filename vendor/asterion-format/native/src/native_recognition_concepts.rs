@@ -37,6 +37,14 @@ fn sha(v: &Value) -> Result<&str> {
     }
     Ok(s)
 }
+pub(super) fn qualification_group(row:&Value)->Result<&str>{
+    let source=sha(&row["source"])?;
+    if let Some(group)=row.get("qualificationGroup"){
+        let group=sha(group)?;
+        if group>source{return Err("E_EVIDENCE: reviewed source group is not its canonical minimum".into());}
+        Ok(group)
+    }else{Ok(source)}
+}
 fn scope(v: &Value) -> Result<&str> {
     let s=text(v)?;
     if !matches!(s,"subject"|"image"){return Err("E_SCOPE: concept observation scope".into());}
@@ -216,11 +224,18 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut grouped=BTreeMap::<(String,String,String,bool),(Vec<f64>,u64)>::new();
     let mut seen_held=0u64;let mut grouped_held=0u64;
     let mut aperture_hash=Sha256::new();
+    let mut qualification_groups=BTreeMap::<String,String>::new();
     for row in rows{
         b.charge(1,c)?;
         let term=text(&row["term"])?;
         let sc=scope(&row["scope"])?;
         let source=sha(&row["source"])?;
+        let group=qualification_group(row)?;
+        if let Some(old)=qualification_groups.get(source){
+            if old!=group{return Err("E_EVIDENCE: conflicting qualification groups of one exact original".into());}
+        }else{
+            b.reserve(256)?;qualification_groups.insert(source.to_owned(),group.to_owned());
+        }
         let aperture=row["aperture"].as_str().filter(|v|!v.is_empty()).unwrap_or("sole-observation");
         let positive=row["positive"].as_bool().ok_or("E_TYPE: explicit owner observation")?;
         let key=(sc.to_owned(),term.to_owned(),source.to_owned(),aperture.to_owned());
@@ -237,6 +252,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let d=embedding.len();dimensions.insert(sc.to_owned(),d);b.charge(d as u64,c)?;
         if sc=="subject"&&positive&&identity_metric::identity(term){
             fit_cache::field(&mut aperture_hash,aperture);
+            fit_cache::field(&mut aperture_hash,group);
             fit_cache::group(&mut aperture_hash,sc,term,source,true,1,&embedding);
         }
         // Several distinct apertures of one image can contain opposite
@@ -251,6 +267,11 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         for(x,y)in sum.iter_mut().zip(embedding){*x+=y;}
         *count=count.checked_add(1).ok_or("E_LIMIT: concept group samples")?;
     }
+    for group in qualification_groups.values(){
+        if qualification_groups.get(group).is_some_and(|parent|parent!=group){
+            return Err("E_EVIDENCE: non-canonical reviewed source group mapping".into());
+        }
+    }
     drop(seen);b.release(seen_held);
     let mut class_hashes=BTreeMap::<(String,String),Sha256>::new();
     let mut identity_hash=Sha256::new();
@@ -259,9 +280,13 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if !normalize(embedding){*count=0;continue;}
         let key=(sc.clone(),term.clone());
         if !class_hashes.contains_key(&key){b.reserve((sc.len()+term.len()+192)as u64)?;}
-        fit_cache::group(class_hashes.entry(key).or_default(),sc,term,source,*positive,*count,embedding);
+        let group=qualification_groups.get(source).ok_or("E_INTEGRITY: missing reviewed source group")?;
+        let hash=class_hashes.entry(key).or_default();
+        fit_cache::group(hash,sc,term,source,*positive,*count,embedding);
+        fit_cache::field(hash,group);
         if sc=="subject"&&*positive&&identity_metric::identity(term){
             fit_cache::group(&mut identity_hash,sc,term,source,true,*count,embedding);
+            fit_cache::field(&mut identity_hash,group);
         }
     }
     fit_cache::wire(&mut identity_hash,&population["subject"],b,c)?;
@@ -327,7 +352,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             metric_budget.charge(1,c)?;
             if sc=="subject"&&*positive&&*count>0&&identity_metric::identity(term){
                 metric_budget.reserve(128)?;
-                samples.push(identity_metric::Sample{identity:term,source,embedding});
+                samples.push(identity_metric::Sample{identity:term,source:qualification_groups.get(source).ok_or("E_INTEGRITY: missing reviewed source group")?,embedding});
             }
         }
         let mut metric=identity_metric::fit(&samples,&population["subject"],&mut metric_budget,c)?;
@@ -384,7 +409,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if *count==0||identity_metric::identity(term)||reused.contains_key(&(sc.clone(),term.clone())){continue;}
         current=Some(key);
         if b.reserve(128).is_err(){samples.clear();b.release(projection_held);projection_held=0;current=None;all_remaining_pending=true;break;}
-        projection_held+=128;samples.push(attribute_projection::Sample{source,positive:*positive,embedding});
+        projection_held+=128;samples.push(attribute_projection::Sample{source:qualification_groups.get(source).ok_or("E_INTEGRITY: missing reviewed source group")?,positive:*positive,embedding});
     }
     if let Some((sc,term))=current{
         let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),work_remaining);
@@ -442,6 +467,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }
     let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending");
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
+        "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
         "attributeProjectionPending":attribute_pending,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
 }
@@ -693,6 +719,46 @@ mod tests{
         assert!(found[0]["margin"].as_f64().unwrap()<0.);
         let mut familiar=q;familiar["source"]=json!("1".repeat(64));
         assert_eq!(predict(&familiar,&mut b,&c).unwrap(),json!([]));
+    }
+    #[test]fn linked_location_revisions_cannot_supply_independent_attribute_holdout(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);let edition="a".repeat(64);
+        let mut rows=json!([
+            {"term":"SA01","scope":"subject","source":"1".repeat(64),"positive":true,"embedding":[1.,0.2,0.]},
+            {"term":"SA01","scope":"subject","source":"2".repeat(64),"positive":true,"embedding":[-1.,0.2,0.]},
+            {"term":"SA01","scope":"subject","source":"3".repeat(64),"positive":false,"embedding":[0.,-0.2,1.]},
+            {"term":"SA01","scope":"subject","source":"5".repeat(64),"positive":false,"embedding":[0.,-0.2,-1.]},
+            {"term":"SA01","scope":"subject","source":"4".repeat(64),"positive":true,"embedding":[0.,0.2,1.]},
+            {"term":"SA01","scope":"subject","source":"8".repeat(64),"positive":false,"embedding":[1.,-0.2,0.]}
+        ]);
+        assert_eq!(fit(&json!({"edition":edition,"examples":rows}),&mut b,&c).unwrap()["concepts"][0]["attributeProjection"]["improvedOriginals"],2);
+        // Same reviewed provider object can be changed or re-encoded. The
+        // new bytes no longer certify a second independent held group.
+        rows[4]["qualificationGroup"]=json!("1".repeat(64));
+        rows[5]["qualificationGroup"]=json!("2".repeat(64));
+        let linked=fit(&json!({"edition":edition,"examples":rows}),&mut b,&c).unwrap();
+        assert!(linked["concepts"][0]["attributeProjection"].is_null());
+        assert_eq!(linked["concepts"][0]["positiveSources"].as_array().unwrap().len(),3);
+        // Keep exact original sources for ordinary recognition suppression.
+        assert_eq!(linked["concepts"][0]["negativeSources"].as_array().unwrap().len(),3);
+        let mut bad=rows.clone();
+        bad[0]["qualificationGroup"]=json!("0".repeat(64)); // non-canonical chained representative
+        assert!(fit(&json!({"edition":edition,"examples":bad}),&mut b,&c).is_err());
+    }
+    #[test]fn same_location_revisions_do_not_create_independent_identity_fit_classes(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);let edition="a".repeat(64);
+        let rows=json!([
+            {"term":"CH1","scope":"subject","source":"1".repeat(64),"positive":true,"embedding":[1.,0.25,0.]},
+            {"term":"CH1","scope":"subject","source":"2".repeat(64),"qualificationGroup":"1".repeat(64),"positive":true,"embedding":[-1.,0.25,0.]},
+            {"term":"CH2","scope":"subject","source":"3".repeat(64),"positive":true,"embedding":[0.,-0.25,1.]},
+            {"term":"CH2","scope":"subject","source":"5".repeat(64),"qualificationGroup":"3".repeat(64),"positive":true,"embedding":[0.,-0.25,-1.]},
+            {"term":"CH1","scope":"subject","source":"4".repeat(64),"positive":true,"embedding":[0.,0.25,1.]},
+            {"term":"CH2","scope":"subject","source":"8".repeat(64),"positive":true,"embedding":[1.,-0.25,0.]}
+        ]);
+        let model=fit(&json!({"edition":edition,"examples":rows}),&mut b,&c).unwrap();
+        assert_eq!(model["identityMetric"]["state"],"insufficient-multiview-fit");
+        assert_eq!(model["identityMetric"]["multiViewIdentities"],0);
+        assert_ne!(model["identityMetric"]["apertureMetric"]["state"],"qualified-aperture-priority");
+        assert_eq!(model["concepts"][0]["positiveSources"].as_array().unwrap().len(),3);
     }
     #[test]fn ordinary_reviewed_identity_prediction_uses_frozen_assessed_multi_candidate_frontier(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);

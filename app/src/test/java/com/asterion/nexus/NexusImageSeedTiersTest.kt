@@ -13,6 +13,10 @@ class NexusImageSeedTiersTest {
             assertEquals("wide",NexusImageSeedTiers.select(profile,memory,wide,wide*256))
             val deep=80_000_000_000L
             assertEquals("deep",NexusImageSeedTiers.select(profile,memory,deep,deep*256))
+            val frontier=240_000_000_000L
+            assertEquals("frontier",NexusImageSeedTiers.select(profile,memory,frontier,frontier*256))
+            val studio=430_000_000_000L
+            assertEquals("studio",NexusImageSeedTiers.select(profile,memory,studio,studio*256))
             assertEquals("historic",NexusImageSeedTiers.select(profile,64L shl 20,deep,deep*256))
             assertEquals("historic",NexusImageSeedTiers.select(profile,memory,deep,1_000_000_000))
         }

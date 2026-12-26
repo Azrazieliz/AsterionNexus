@@ -155,7 +155,8 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
                 train.entry(row.identity).or_default().push(row);
             }
         }
-        let multi=train.values().filter(|v|v.len()>=2).count();
+        let independent=|v:&Vec<&Sample<'_>>|v.iter().map(|row|row.source).collect::<BTreeSet<_>>().len()>=2;
+        let multi=train.values().filter(|v|independent(v)).count();
         if multi<2{return Ok(json!({"schema":SCHEMA,"state":"insufficient-multiview-fit","fitIdentities":train.len(),
             "multiViewIdentities":multi,"confidenceCalibrated":false,"canonicalWrite":false,"exclusionAuthority":false}));}
         // Learn variance from identity-balanced actual fit classes. A
@@ -165,7 +166,7 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
         b.reserve(bytes)?;
         let mut means=Vec::<Vec<f64>>::new();
         let mut within=vec![0.;d];
-        for group in train.values().filter(|v|v.len()>=2){
+        for group in train.values().filter(|v|independent(v)){
             b.reserve((d as u64).checked_mul(8).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: identity class means")?)?;
             let mut mean=vec![0.;d];
             for row in group{
@@ -254,8 +255,8 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             "fitIdentities":train.len(),"multiViewIdentities":multi,"fitOriginals":training_sources.len(),
             "heldOutOriginals":tested.len(),"heldOutIdentities":evaluated_identities.len(),"improvedOriginals":improved,
             "regressedOriginals":regressed,"exactFeatureDuplicatesExcluded":duplicates,"unseenFitIdentityExcluded":unseen,
-            "heldOutRecallFrontier":max_rank,"sourceDisjoint":true,"partition":"source-first-hex-nibble-mod4/1",
-            "assessment":"local-reviewed-original-rank-not-independent-work-or-open-set-calibration",
+            "heldOutRecallFrontier":max_rank,"sourceDisjoint":true,"partition":"reviewed-source-group-first-hex-nibble-mod4/1",
+            "assessment":"local-reviewed-source-group-rank-not-independent-work-or-open-set-calibration",
             "fitModePreparation":if bank_prepared{"immutable-transformed-banks"}else{"streaming-exact-transformation"},
             "confidenceCalibrated":false,"qualityAccepted":false,"canonicalWrite":false,"exclusionAuthority":false});
         // Independently fit and assess the expanded descriptor. The base

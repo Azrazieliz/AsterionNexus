@@ -359,6 +359,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         catch(_:Exception){null}
         return terms.distinct().map{(term,positive)->JSONObject().put("schema","nexus.e08-region-review-teaching/1")
             .put("namespace",namespace).put("revision",revision).put("source",original.sha256)
+            .put("sourceLocation",original.sourceKey)
             .put("aperture",fresh.subject.offer.getString("subject")).put("term",term).put("scope","subject")
             .put("positive",positive).put("embedding",vector).put("reviewReceipt",digest(receipt))
             .put("event",receipt.getString("event")).put("canonicalWrite",false)
