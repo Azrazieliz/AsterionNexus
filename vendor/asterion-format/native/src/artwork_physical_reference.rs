@@ -95,6 +95,94 @@ pub(super) fn render(construction:&Value,wire:&str,cw:usize,ch:usize,w:usize,h:u
     Ok(json!({"schema":VIEW,"width":u,"height":v,"frame":[0,0,cw,ch],"fitted":fitted,"projectionSha256":projection,
         "physicalSourceSha256":auth["physicalSourceSha256"],"physicalReceiptWire":wire,"physicalReceiptSha256":sha(wire.as_bytes()),"rgba":hex(&rgba)}))
 }
+pub(super) const DETAIL:&str="asterion.artwork-authored-physical-detail/1";
+pub(super) struct Detail{pub rgba:Vec<u8>,pub support:Vec<f32>,pub receipt:Value}
+/// Render the actual authored camera at the final canvas's sensor lattice,
+/// limited only by the independently signed optical source grant and the
+/// current physical workspace. Overlapping windows have the same camera
+/// sample coordinate and random stream. No scene radiation is guessed.
+pub(super) fn render_detail(construction:&Value,wire:&str,canvas:[usize;2],window:[usize;4],revision:&str,head:&str,seed:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Detail>{
+    b.reserve((wire.len()as u64).checked_mul(32).ok_or("E_LIMIT: actual physical reference detail source")?)?;
+    let physical=source(construction,wire)?;let auth=authority(construction)?;
+    let [cw,ch]=canvas;let [x,y,w,h]=window;
+    if seed.len()!=32||[cw,ch,w,h].contains(&0)||x>=cw||y>=ch{return Err("E_SHAPE: actual physical detail window".into());}
+    let fit=camera_fit(positive(&physical["camera"]["sensorWidth"])?,positive(&physical["camera"]["sensorHeight"])?,cw,ch)?;
+    let count=w.checked_mul(h).ok_or("E_LIMIT: actual physical detail area")?;
+    b.reserve((count as u64).checked_mul(8).ok_or("E_LIMIT: actual physical detail support")?)?;
+    let mut rgba=vec![0u8;count.checked_mul(4).ok_or("E_LIMIT: actual physical detail raster")?];let mut support=vec![0f32;count];
+    let mut policy=physical["transport"].clone();
+    let max_w=integer(&policy["maximumExtent"][0])?;let max_h=integer(&policy["maximumExtent"][1])?;
+    let sensor=fit[2].checked_mul(fit[3]).ok_or("E_LIMIT: actual physical full sensor area")?;
+    let grant=if let Some(value)=policy.get("maximumRasterPixels"){integer(value)?}else{
+        if fit[2]>max_w||fit[3]>max_h{return Err("E_UNAVAILABLE: authored physical source has no larger full-sensor aperture grant".into());}
+        max_w.checked_mul(max_h).ok_or("E_LIMIT: authored physical sensor extent")?
+    };
+    if sensor>grant{return Err("E_UNAVAILABLE: actual authored physical sensor grant".into());}
+    let ox=x.max(fit[0]);let oy=y.max(fit[1]);
+    let rx=x.checked_add(w).ok_or("E_LIMIT: actual physical detail window")?.min(fit[0]+fit[2]).min(cw);
+    let ry=y.checked_add(h).ok_or("E_LIMIT: actual physical detail window")?.min(fit[1]+fit[3]).min(ch);
+    let mut receipt=json!({"schema":DETAIL,"source":auth,"producerRevision":revision,"artworkHead":head,"canvas":canvas,"window":window,
+        "fittedSensor":fit,"seed":hex(seed),"sourceProjectionSha256":Value::Null,"coveredPixels":0,"samplingComplete":false,
+        "establishedMaterialIdentity":false,"artisticAcceptance":"unreviewed"});
+    if rx>ox&&ry>oy{
+        let rw=rx-ox;let rh=ry-oy;let pixels=rw.checked_mul(rh).ok_or("E_LIMIT: actual fitted physical detail area")?;
+        if rw>max_w||rh>max_h{return Err("E_UNAVAILABLE: authored physical source tile extent grant".into());}
+        let map=policy.as_object_mut().ok_or("E_TYPE: authored physical detail transport")?;
+        for field in ["checkpointInput","maximumSamplesPerStage","rasterWindowInput"]{map.remove(field);}
+        map.insert("sceneInput".into(),json!("scene"));map.insert("cameraInput".into(),json!("camera"));map.insert("extentInput".into(),json!("extent"));
+        map.insert("rasterWindowInput".into(),json!("detailWindow"));map.insert("maximumRasterPixels".into(),json!(grant));
+        let inputs=json!({"scene":physical["scene"],"camera":physical["camera"],"extent":[rw,rh],"seed":seed,
+            "detailWindow":{"fullExtent":[fit[2],fit[3]],"origin":[ox-fit[0],oy-fit[1]]}});
+        let actual=crate::owned_transport::execute(&policy,&inputs,b,c)?;
+        if actual["transport"]["samplingComplete"]!=true||actual["radiance"]["shape"]!=json!([1,3,rh,rw])||actual["varianceOfMean"]["shape"]!=json!([1,3,rh,rw])||
+            actual["clock"]["sensorWindow"]["fullExtent"]!=json!([fit[2],fit[3]])||actual["clock"]["sensorWindow"]["origin"]!=json!([ox-fit[0],oy-fit[1]]){return Err("E_INCOMPLETE: actual complete registered physical source tile".into());}
+        let values=actual["radiance"]["values"].as_array().filter(|v|pixels.checked_mul(3)==Some(v.len())).ok_or("E_SHAPE: actual physical detail pixels")?;
+        let variance=actual["varianceOfMean"]["values"].as_array().filter(|v|pixels.checked_mul(3)==Some(v.len())).ok_or("E_SHAPE: actual physical detail variance")?;
+        let counts=actual["sampleCounts"]["values"].as_array().filter(|v|v.len()==pixels).ok_or("E_SHAPE: physical detail sample counts")?;
+        let exposure=positive(&physical["display"]["exposure"])?;let tone=physical["display"]["toneMapping"].as_str().ok_or("E_TYPE: display policy")?;
+        let(mut minimum,mut maximum)=(u64::MAX,0u64);
+        for yy in 0..rh{b.charge(rw as u64*40+1,c)?;for xx in 0..rw{
+            let at=yy*rw+xx;let dst=(oy-y+yy)*w+ox-x+xx;
+            let samples=counts[at].as_u64().filter(|v|*v>=2).ok_or("E_INCOMPLETE: actual physical detail support")?;minimum=minimum.min(samples);maximum=maximum.max(samples);
+            let(mut signal,mut error)=(0f64,0f64);
+            for k in 0..3{let value=finite(&values[k*pixels+at])?;let var=finite(&variance[k*pixels+at])?;
+                if var<0.{return Err("E_NUMERIC: actual physical radiance variance".into());}rgba[dst*4+k]=display(value,exposure,tone)?;
+                signal+=value*value;error+=var;}
+            if !signal.is_finite()||!error.is_finite(){return Err("E_NUMERIC: actual physical detail confidence".into());}
+            rgba[dst*4+3]=255;
+            // Partial candidate influence based on actual observed uncertainty,
+            // not a calibration claim. An uncertain radiance sample contributes
+            // less; never overwrite the existing learned source representation.
+            let total=signal+error;
+            support[dst]=if total==0.{1.}else if total.is_finite(){(signal/total)as f32}else{0.};
+        }}
+        receipt["coveredPixels"]=json!(pixels);receipt["sampleCountRange"]=json!([minimum,maximum]);receipt["samplingComplete"]=json!(true);
+        receipt["clip"]=json!([ox,oy,rw,rh]);receipt["actualSensorOrigin"]=json!([ox-fit[0],oy-fit[1]]);
+        receipt["paths"]=actual["transport"]["paths"].clone();receipt["finiteDepthBiasPresent"]=actual["transport"]["finiteDepthBiasPresent"].clone();
+    }else{receipt["samplingComplete"]=json!(true);receipt["state"]=json!("outside-authored-camera-aperture");}
+    receipt["sourceProjectionSha256"]=json!(sha(&rgba));
+    Ok(Detail{rgba,support,receipt})
+}
+/// Both encoded tensors belong to the same actual acquired source head and
+/// exact local canvas aperture. Blend only the physical observation's visible
+/// support into the existing parent source, never paste physical pixels into
+/// the artwork. Full scene composition remains in the previous winner.
+pub(super) fn blend_detail(parent:&mut Value,physical:&Value,support:&[f32],w:usize,h:usize,b:&mut crate::operative::Budget<'_>)->Result<(u64,u64)>{
+    let [1,c,lh,lw]:[usize;4]=serde_json::from_value(parent["shape"].clone())? else{return Err("E_SHAPE: actual physical detail latent".into())};
+    if parent["shape"]!=physical["shape"]||[c,lh,lw,w,h].contains(&0)||w.checked_mul(h)!=Some(support.len()){return Err("E_SHAPE: actual physical local latent and support".into());}
+    let extent=lh.checked_mul(lw).ok_or("E_LIMIT: physical latent area")?;
+    let source=physical["values"].as_array().filter(|v|extent.checked_mul(c)==Some(v.len())).ok_or("E_SHAPE: actual acquired physical latent codes")?;
+    let target=parent["values"].as_array_mut().filter(|v|extent.checked_mul(c)==Some(v.len())).ok_or("E_SHAPE: actual acquired parent latent codes")?;
+    let mut cells=0u64;let mut codes=0u64;
+    for y in 0..lh{b.check()?;for x in 0..lw{let l=x*w/lw;let r=((x+1)*w).div_ceil(lw).min(w);let t=y*h/lh;let bot=((y+1)*h).div_ceil(lh).min(h);
+        let mut sum=0f64;for yy in t..bot{for xx in l..r{let mass=support[yy*w+xx];if !mass.is_finite()||!(0.0..=1.0).contains(&mass){return Err("E_NUMERIC: actual physical detail support".into());}sum+=mass as f64;}}
+        b.charge(((r-l)*(bot-t))as u64+c as u64*8+1,0)?;
+        if sum==0.{continue;}let weight=0.5*sum/((r-l)*(bot-t))as f64;let mut changed=0;
+        for k in 0..c{let at=k*extent+y*lw+x;let p=finite(&target[at])?;let s=finite(&source[at])?;let z=(p+(s-p)*weight)as f32;
+            if !z.is_finite(){return Err("E_NUMERIC: physical detail latent blend".into());}if z!=p as f32{target[at]=json!(z);changed+=1;}}
+        if changed>0{cells+=1;codes+=changed;}
+    }}Ok((cells,codes))
+}
 pub(super) fn verify(construction:&Value,overview:&Value,revision:&str,head:&str,cw:usize,ch:usize)->Result<Value>{
     let auth=authority(construction)?;
     if overview["schema"]!=VIEW||overview["physicalSourceSha256"]!=auth["physicalSourceSha256"]{return Err("E_STALE: authored physical source changed".into());}
@@ -112,6 +200,35 @@ pub(super) fn verify(construction:&Value,overview:&Value,revision:&str,head:&str
 #[cfg(test)]
 mod tests{
 use super::*;
+#[test]fn exact_overlapping_physical_source_detail_uses_one_global_sensor_and_learned_support()->Result<()>{
+    let c=AtomicBool::new(false);
+    let scene=json!({"lengthUnit":"m","spectralUnit":"per-nm","environmentRadiance":[0.05],"media":[],"pointLights":[],
+        "materials":[{"kind":"diffuse","roughness":0.0,"refractiveIndex":[1.0],"interiorMedium":null,"albedo":[0.0],"extinctionCoefficient":[0.0],"emissionRadiance":[0.5],"twoSidedEmission":true}],
+        "triangles":[{"vertices":[[-1.0,-1.0,-2.0],[1.0,-1.0,-2.0],[-1.0,1.0,-2.0]],"material":0,"object":0},{"vertices":[[1.0,-1.0,-2.0],[1.0,1.0,-2.0],[-1.0,1.0,-2.0]],"material":0,"object":0}]});
+    let camera=json!({"lengthUnit":"m","projection":"thin-lens","position":[0.,0.,0.],"target":[0.,0.,-1.],"up":[0.,1.,0.],"focalLength":1.0,"sensorWidth":1.0,"sensorHeight":1.0,"focusDistance":2.0,"apertureRadius":0.0,"principalPoint":[0.5,0.5],"radialDistortion":[0.,0.,0.],"tangentialDistortion":[0.,0.],"inverseDistortionTolerance":1e-10,"inverseDistortionIterations":2,"containingMedia":[]});
+    let transport=json!({"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1","wavelengthsNm":[550.0],"quadratureWeightsNm":[1.0],"sensorResponse":[[1.,1.,1.]],"maximumExtent":[16,16],"samplesPerPixel":2,"maximumBounces":3,"rouletteStart":2,"leafTriangles":2,"rayEpsilonMeters":1e-6,"maximumTriangles":2,"maximumMaterials":1,"maximumMedia":0,"maximumPointLights":0});
+    let source=json!({"schema":SOURCE,"scene":scene,"camera":camera,"transport":transport,"display":{"encoding":"sRGB","toneMapping":"linear","exposure":1.0}});
+    let mut source=source;source["transport"]["maximumRasterPixels"]=json!(64);
+    let wire=serde_json::to_string(&source)?;let pin=json!({"profile":"K03","namespace":"asterion:K03/material","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64),"version":"1","constructionDigest":"d".repeat(64)});
+    let mut actual=pin.clone();actual["physicalSourceSha256"]=json!(sha(wire.as_bytes()));let construction=json!({"themeAuthority":pin,"themePhysicalAuthority":actual});
+    let render=|window|render_detail(&construction,&wire,[12,8],window,"r","E02",&[19;32],&mut Budget::new(1<<28,1_000_000_000),&c);
+    let a=render([0,0,6,6])?;let z=render([4,2,6,6])?;let whole=render([0,0,12,8])?;
+    assert_eq!(a.receipt["fittedSensor"],json!([2,0,8,8]));assert_eq!(a.receipt["clip"],json!([2,0,4,6]));
+    assert_eq!(z.receipt["actualSensorOrigin"],json!([2,2]));assert!(a.rgba.chunks_exact(4).any(|p|p[3]==0));
+    for (tile,x,y,w,h) in [(&a,0,0,6,6),(&z,4,2,6,6)]{for yy in 0..h{for xx in 0..w{
+        let local=yy*w+xx;let global=(y+yy)*12+x+xx;
+        assert_eq!(&tile.rgba[local*4..local*4+4],&whole.rgba[global*4..global*4+4]);
+        assert_eq!(tile.support[local].to_bits(),whole.support[global].to_bits());
+    }}}
+    let mut cap=source.clone();cap["transport"]["maximumRasterPixels"]=json!(63);
+    let restricted=serde_json::to_string(&cap)?;let mut authority=construction.clone();authority["themePhysicalAuthority"]["physicalSourceSha256"]=json!(sha(restricted.as_bytes()));
+    assert!(render_detail(&authority,&restricted,[12,8],[0,0,6,6],"r","E02",&[19;32],&mut Budget::new(1<<28,1_000_000_000),&c).is_err());
+    let mut p=json!({"shape":[1,1,1,2],"values":[10.,10.]});let encoded=json!({"shape":[1,1,1,2],"values":[20.,20.]});
+    let mut ob=crate::operative::Budget::new(Default::default(),&c);
+    let changed=blend_detail(&mut p,&encoded,&[0.,0.,1.,1.],4,1,&mut ob)?;
+    assert_eq!(changed,(1,1));assert_eq!(p["values"][0],10.);assert_eq!(p["values"][1],15.);
+    Ok(())
+}
 #[test]fn actual_authored_physical_geometry_material_and_camera_reach_display_projection()->Result<()>{
     use serde_json::json;use std::sync::atomic::AtomicBool;use sha2::{Sha256,Digest};
     let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1_000_000_000);

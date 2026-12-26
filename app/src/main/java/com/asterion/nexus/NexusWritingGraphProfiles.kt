@@ -27,7 +27,10 @@ internal enum class NexusWritingGraphProfiles(
         "ed9c471cbf14b27f65bb6f5ee3d5d12588c55b544d8b070e6063ec6becab365b",282966,4043969539,1635083776,831478016),
     SPECIALIST_LITERARY("nexus.writing.specialist-literary.v6","v6",1536,40,1024,
         "54f28cfe6c67a195f259fa4591ecd7545932528d176ea5c8903a39b220558a41",2896645,
-        "b313ceff9bb5e816ceff18ebe1afae0bb739d56dc5dee78f6b59e23e1d904ed2",346414,7292198915,2948099072,1498899968);
+        "b313ceff9bb5e816ceff18ebe1afae0bb739d56dc5dee78f6b59e23e1d904ed2",346414,7292198915,2948099072,1498899968),
+    STUDIO_LITERARY("nexus.writing.studio-literary.v7","v7",2048,44,1024,
+        "3b0cf260be43c62d71be90040c14bab64718bd51738713cf6f079639c937d029",3175278,
+        "9177ef377e8d97315a508a00ef1fad3f71db0cf6926678a48cd56a2dc79c81e1",379255,13958074371,5614682112,2831996928);
     val fullAsset get()="asterion/writing-graphs-$version.json"
     val libraryAsset get()="asterion/writing-library-graphs-$version.json"
     // Match the existing acquisition estimate: two full weight/optimizer

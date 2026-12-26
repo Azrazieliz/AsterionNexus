@@ -676,9 +676,12 @@ impl NativeSession{
             })
         }else{None};
         if !matches!(q["artworkOverview"]["schema"].as_str(),Some(global_reference::SCHEMA|physical_reference::VIEW)){*self.artwork_global_reference_cache.borrow_mut()=None;}
-        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut _global_latent_copy=None;
+        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut _global_latent_copy=None;
         if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(ArtworkPhase::IdentityGeometry)||stage!="refine"||texture_requested||global_weight.is_some()){
             return Err("E_SCOPE: actual K01 reference-conditioned identity candidate".into());}
+        if q.get("artworkPhysicalDetail").is_some()&&(!studio||!creative_coverage||correction||texture_requested||global_weight.is_some()||lattice_kind.is_some()||
+            artwork!=Some(ArtworkPhase::FineConstruction)||stage!="refine"||q.get("artworkIdentityReferencePlans").is_some()){
+            return Err("E_SCOPE: actual authored fine-construction local physical hypothesis".into());}
         let specialist_selection=q.get("artworkSpecialists");
         let state=if lattice_decode{
             lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?
@@ -854,6 +857,31 @@ impl NativeSession{
                 }
                 let style=identity_reference::style_pin(&q["knowledge"])?;
                 reference_applied=Some(identity_reference::apply(&mut args["source"],&rgba,w,h,x,y,cw,ch,&boxes,plans,self.source.revision(),label,operative::field(q,"artworkIdentityParent")?,&style,b)?);
+            }
+            if let Some(detail)=q.get("artworkPhysicalDetail"){
+                if detail["schema"]!=physical_reference::DETAIL{return Err("E_SCOPE: exact authored physical detail protocol".into());}
+                let wire=operative::field(detail,"wire")?;let physical_seed=bytes(operative::field(detail,"seed")?,32)?;
+                b.charge((wire.len()as u64).checked_mul(8).ok_or("E_LIMIT: physical detail source scope")?,0)?;
+                let observation={
+                    let available=self.available_memory()?.min(b.limits.memory_bytes);
+                    let workspace=available.checked_sub((wire.len()as u64).checked_mul(4).ok_or("E_LIMIT: authored physical detail source")?).ok_or("E_RESOURCE_EXHAUSTED: actual physical detail workspace")?;
+                    let _held=self.reserve_external(workspace)?;
+                    let mut numeric=crate::owned_inference::Budget::new(workspace,b.limits.work.saturating_sub(b.work));
+                    let result=physical_reference::render_detail(&q["artworkConstruction"],wire,[cw,ch],[x,y,w,h],self.source.revision(),label,&physical_seed,&mut numeric,&cancel);
+                    b.record_observed(numeric.work,0,false)?;result?
+                };
+                let mut receipt=observation.receipt;
+                let(cells,codes)=if observation.support.iter().any(|v|*v>0.){
+                    let held_bytes=(observation.rgba.len()as u64).checked_add((observation.support.len()as u64).checked_mul(4).ok_or("E_LIMIT: physical detail support")?).ok_or("E_LIMIT: retained physical detail source")?;
+                    let _detail_memory=self.reserve_external(held_bytes)?;
+                    let values=(0..channels).flat_map(|k|observation.rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+                    let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
+                    let latent=encoded["outputs"]["latent"].take();
+                    if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired physical local detail encoder output".into());}
+                    physical_reference::blend_detail(&mut args["source"],&latent,&observation.support,w,h,b)?
+                }else{(0,0)};
+                receipt["changedLatentCells"]=json!(cells);receipt["changedLatentCodes"]=json!(codes);receipt["nativeSourceEncoderExecuted"]=json!(observation.support.iter().any(|v|*v>0.));
+                physical_detail_receipt=Some(receipt);
             }
             source=Some(rgba);
         }
@@ -1061,6 +1089,7 @@ impl NativeSession{
                 "planDigests":q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().map(|r|r["digest"].clone()).collect::<Vec<_>>(),"changedLatentCells":actual.cells,"changedLatentCodes":actual.channels,"subjectCells":actual.identities,"identityEstablished":false});
             if local{answer["artworkIdentityReference"]["localChangedCells"]=json!(actual.local_cells);answer["artworkIdentityReference"]["localChangedCodes"]=json!(actual.local_channels);answer["artworkIdentityReference"]["namedPartEstablished"]=json!(false);}
         }
+        if let Some(detail)=physical_detail_receipt{answer["artworkPhysicalDetail"]=detail;}
         if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{let aligned=matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"));

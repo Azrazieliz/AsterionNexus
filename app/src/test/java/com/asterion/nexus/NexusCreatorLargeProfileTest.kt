@@ -15,6 +15,9 @@ class NexusCreatorLargeProfileTest{
         val high=NexusCreatorIntake.Graph.SPECIALIST_FOUNDATION
         assertTrue(high.bankParameters>5_000_000_000L&&high.pagedWorkingEstimate<high.activeWorkingFloor)
         assertEquals(high,NexusCreatorIntake.Graph.fresh(high.storageEstimate,high.minimumWorkingEstimate))
+        val studio=NexusCreatorIntake.Graph.STUDIO_CONSTRUCTION
+        assertTrue(studio.bankParameters>13_000_000_000L&&studio.pagedWorkingEstimate<studio.activeWorkingFloor)
+        assertEquals(studio,NexusCreatorIntake.Graph.fresh(studio.storageEstimate,studio.minimumWorkingEstimate))
         for(g in NexusCreatorIntake.Graph.entries.filter{it.detailObservation}){
             assertEquals(64,g.side);assertEquals(2048,g.audioSamples);assertTrue(g.semanticCapacity)
         }

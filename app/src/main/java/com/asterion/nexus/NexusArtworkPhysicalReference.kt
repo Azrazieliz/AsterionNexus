@@ -10,6 +10,7 @@ internal object NexusArtworkPhysicalReference {
     const val SOURCE="asterion.theme-radiometric-scene/1"
     const val VIEW="asterion.artwork-physical-reference/1"
     const val RECEIPT="asterion.artwork-authored-radiometric-observation/1"
+    const val DETAIL="asterion.artwork-authored-physical-detail/1"
     private val p=NexusCorpusProtocol
     fun capture(scene:JSONObject,authority:JSONObject):JSONObject?{
         val actual=scene.optJSONObject("physicalScene")?.takeIf{it.optString("schema")==SOURCE}?:return null
@@ -46,6 +47,40 @@ internal object NexusArtworkPhysicalReference {
         val tw=result.getInt("width");val th=result.getInt("height");require(tw>0&&th>0&&receipt.getJSONArray("projectionResolution").toString()==JSONArray(listOf(tw,th)).toString())
         val rgba=bytes(result.getString("rgba"));require(rgba.size==Math.multiplyExact(Math.multiplyExact(tw,th),4)&&p.hex(MessageDigest.getInstance("SHA-256").digest(rgba))==result.getString("projectionSha256"))
         return result
+    }
+    /** Exact camera fit shared with the native renderer. A detailed source
+     * is attempted only with its actual independently authored full aperture
+     * grant, not by manufacturing permission from the current device size. */
+    fun fitted(source:JSONObject,w:Int,h:Int):List<Int>{
+        val camera=JSONObject(source.getString("wire")).getJSONObject("camera")
+        val ratio=camera.getDouble("sensorWidth")/camera.getDouble("sensorHeight")
+        require(w>0&&h>0&&ratio.isFinite()&&ratio>0)
+        val fw=if(w.toDouble()/h>ratio)kotlin.math.floor(h*ratio).coerceIn(1.0,w.toDouble()).toInt()else w
+        val fh=if(w.toDouble()/h<ratio)kotlin.math.floor(w/ratio).coerceIn(1.0,h.toDouble()).toInt()else h
+        return listOf((w-fw)/2,(h-fh)/2,fw,fh)
+    }
+    fun detailAdmitted(source:JSONObject,w:Int,h:Int):Boolean=runCatching{
+        val transport=JSONObject(source.getString("wire")).getJSONObject("transport");val fit=fitted(source,w,h)
+        val max=transport.getJSONArray("maximumExtent");val mw=max.getLong(0);val mh=max.getLong(1)
+        require(mw>0&&mh>0)
+        if(transport.has("maximumRasterPixels"))Math.multiplyExact(fit[2].toLong(),fit[3].toLong())<=transport.getLong("maximumRasterPixels")
+        else fit[2].toLong()<=mw&&fit[3].toLong()<=mh
+    }.getOrDefault(false)
+    fun verifyDetail(source:JSONObject,actual:JSONObject,revision:String,head:String,seed:String,w:Int,h:Int,x:Int,y:Int,tw:Int,th:Int):JSONObject{
+        val fit=fitted(source,w,h);val ox=maxOf(x,fit[0]);val oy=maxOf(y,fit[1]);val rx=minOf(x.toLong()+tw,fit[0].toLong()+fit[2],w.toLong());val ry=minOf(y.toLong()+th,fit[1].toLong()+fit[3],h.toLong())
+        val covered=if(rx>ox&&ry>oy)Math.multiplyExact(rx-ox,ry-oy) else 0L
+        require(actual.getString("schema")==DETAIL&&p.same(actual.getJSONObject("source"),source.getJSONObject("authority"))&&actual.getString("producerRevision")==revision&&actual.getString("artworkHead")==head&&
+            actual.getString("seed")==seed&&actual.getJSONArray("canvas").toString()==JSONArray(listOf(w,h)).toString()&&actual.getJSONArray("window").toString()==JSONArray(listOf(x,y,tw,th)).toString()&&
+            actual.getJSONArray("fittedSensor").toString()==JSONArray(fit).toString()&&actual.getLong("coveredPixels")==covered&&actual.getBoolean("samplingComplete")&&p.sha.matches(actual.getString("sourceProjectionSha256"))&&
+            actual.getLong("changedLatentCells")>=0&&actual.getLong("changedLatentCodes")>=actual.getLong("changedLatentCells")&&
+            (actual.getLong("changedLatentCells")==0L||actual.getBoolean("nativeSourceEncoderExecuted"))&&
+            !actual.getBoolean("establishedMaterialIdentity")&&actual.getString("artisticAcceptance")=="unreviewed")
+        if(covered>0){
+            require(actual.getJSONArray("clip").toString()==JSONArray(listOf(ox.toLong(),oy.toLong(),rx-ox,ry-oy)).toString()&&
+                actual.getJSONArray("actualSensorOrigin").toString()==JSONArray(listOf(ox-fit[0],oy-fit[1])).toString()&&actual.getJSONArray("sampleCountRange").getLong(0)>=2&&
+                actual.getJSONArray("sampleCountRange").getLong(1)>=actual.getJSONArray("sampleCountRange").getLong(0))
+        }else require(actual.getLong("changedLatentCells")==0L&&!actual.getBoolean("nativeSourceEncoderExecuted"))
+        return actual
     }
     fun verifyApplied(view:JSONObject,actual:JSONObject,authority:JSONObject){
         require(actual.getString("schema")==RECEIPT&&actual.getString("projectionSha256")==view.getString("projectionSha256")&&

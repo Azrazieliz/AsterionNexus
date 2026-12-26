@@ -7,6 +7,7 @@ package com.asterion.nexus
 internal object NexusPagedTextCapacity {
     private val byAsset=mapOf(
         "creator-graphs-v1.json" to 156237824L,
+        "creator-graphs-v10.json" to 2554331136L,
         "creator-graphs-v2.json" to 203423744L,
         "creator-graphs-v3.json" to 203423744L,
         "creator-graphs-v4.json" to 227540992L,
@@ -20,7 +21,8 @@ internal object NexusPagedTextCapacity {
         "writing-graphs-v3.json" to 781189120L,
         "writing-graphs-v4.json" to 1335885824L,
         "writing-graphs-v5.json" to 2039480320L,
-        "writing-graphs-v6.json" to 2891972608L
+        "writing-graphs-v6.json" to 2891972608L,
+        "writing-graphs-v7.json" to 3375366144L
     )
     fun estimate(asset:String):Long=checkNotNull(byAsset[asset.substringAfterLast('/')])
 }

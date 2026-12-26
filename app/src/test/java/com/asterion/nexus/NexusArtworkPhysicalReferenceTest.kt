@@ -30,4 +30,24 @@ class NexusArtworkPhysicalReferenceTest {
         result.put("rgba","ff"+result.getString("rgba").drop(2))
         assertTrue(runCatching{NexusArtworkPhysicalReference.verify(source,result,"r","E02",8,4)}.isFailure)
     }
+    @Test fun physicalDetailRequiresActualSensorGrantAndExactRegisteredReceipt(){
+        val authority=JSONObject().put("profile","K03").put("namespace","asterion:K03/material").put("revision","aa".repeat(32))
+            .put("sha256","bb".repeat(32)).put("manifestChunk","cc".repeat(32)).put("version","v1").put("constructionDigest","dd".repeat(32))
+        val scene=JSONObject("""{"physicalScene":{"schema":"asterion.theme-radiometric-scene/1","scene":{},"camera":{"sensorWidth":1,"sensorHeight":1},"transport":{"schema":"asterion.transport/1","maximumExtent":[4,4],"maximumRasterPixels":64},"display":{}}}""")
+        val source=checkNotNull(NexusArtworkPhysicalReference.capture(scene,authority))
+        assertEquals(listOf(2,0,8,8),NexusArtworkPhysicalReference.fitted(source,12,8));assertTrue(NexusArtworkPhysicalReference.detailAdmitted(source,12,8))
+        val seed="ee".repeat(32)
+        val actual=JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",source.getJSONObject("authority"))
+            .put("producerRevision","r").put("artworkHead","E02").put("seed",seed).put("canvas",JSONArray(listOf(12,8))).put("window",JSONArray(listOf(0,0,4,4)))
+            .put("fittedSensor",JSONArray(listOf(2,0,8,8))).put("clip",JSONArray(listOf(2,0,2,4))).put("actualSensorOrigin",JSONArray(listOf(0,0)))
+            .put("coveredPixels",8).put("sampleCountRange",JSONArray(listOf(2,3))).put("samplingComplete",true).put("sourceProjectionSha256","ff".repeat(32))
+            .put("changedLatentCells",2).put("changedLatentCodes",4).put("nativeSourceEncoderExecuted",true).put("establishedMaterialIdentity",false).put("artisticAcceptance","unreviewed")
+        assertSame(actual,NexusArtworkPhysicalReference.verifyDetail(source,actual,"r","E02",seed,12,8,0,0,4,4))
+        actual.put("actualSensorOrigin",JSONArray(listOf(1,0)))
+        assertTrue(runCatching{NexusArtworkPhysicalReference.verifyDetail(source,actual,"r","E02",seed,12,8,0,0,4,4)}.isFailure)
+        scene.getJSONObject("physicalScene").getJSONObject("transport").remove("maximumRasterPixels")
+        val other=checkNotNull(NexusArtworkPhysicalReference.capture(scene,authority))
+        assertFalse(NexusArtworkPhysicalReference.detailAdmitted(other,12,8));assertTrue(NexusArtworkPhysicalReference.detailAdmitted(other,6,4))
+    }
+
 }

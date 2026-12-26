@@ -153,7 +153,7 @@ pub(super) fn check_record(record:&Value,target:&Value,b:&mut Budget<'_>)->Resul
     }
     #[test]fn exact_actual_text_foundation_pairs_and_adverse_attention_tokenizer()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:100_000_000,memory_bytes:128<<20,branches:100_000,..operative::Limits::default()},&cancel);
-        for (writing,creator)in [("writing-graphs-v4.json","creator-graphs-v6.json"),("writing-graphs-v5.json","creator-graphs-v7.json"),("writing-graphs-v6.json","creator-graphs-v8.json"),("writing-graphs-v6.json","creator-graphs-v9.json")]{
+        for (writing,creator)in [("writing-graphs-v4.json","creator-graphs-v6.json"),("writing-graphs-v5.json","creator-graphs-v7.json"),("writing-graphs-v6.json","creator-graphs-v8.json"),("writing-graphs-v6.json","creator-graphs-v9.json"),("writing-graphs-v7.json","creator-graphs-v10.json")]{
             let a=actual(writing,"E07","writing")?;let mut z=actual(creator,"E09","creator")?;let pin=grant(&a,&mut z);
             let (record,fresh,discarded)=transfer(&a,&z,&pin,&mut b)?;
             assert_eq!(record["transferred"].as_array().unwrap().len(),33);assert!(!fresh.is_empty()&&!discarded.is_empty());
