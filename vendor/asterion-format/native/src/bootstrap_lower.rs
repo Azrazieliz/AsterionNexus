@@ -1692,6 +1692,9 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     let tier=q.get("soundCapacityEdition").and_then(Value::as_str);
     let (source,required_storage,required_memory)=match tier{
         None=>(include_bytes!("sound_training_seed.json.gz").as_slice(),0,0),
+        Some("nexus.sound.studio.v4")=>(include_bytes!("sound_training_seed_studio_v4.json.gz").as_slice(),0,0),
+        Some("nexus.sound.concert.v4")=>(include_bytes!("sound_training_seed_concert_v4.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
+        Some("nexus.sound.symphonic.v4")=>(include_bytes!("sound_training_seed_symphonic_v4.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),
         Some("nexus.sound.studio.v3")=>(include_bytes!("sound_training_seed_studio_v3.json.gz").as_slice(),0,0),
         Some("nexus.sound.concert.v3")=>(include_bytes!("sound_training_seed_concert_v3.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
         Some("nexus.sound.symphonic.v3")=>(include_bytes!("sound_training_seed_symphonic_v3.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),

@@ -80,11 +80,12 @@ fn claim(v:&Value,path:&str)->Option<Claim>{
     let p=v.get("predicate").or_else(||v.get("relationship")).or_else(||v.get("relation"))?.as_str()?;
     let metric=v.get("metric").and_then(Value::as_str);
     let numeric=matches!(p,"greater-than"|"less-than"|"equal")&&metric.is_some_and(|m|matches!(m,"rms"|"peak"|"meanAbsoluteDifference"|"zeroCrossings"));
-    if !numeric&&!matches!(p,"left-of"|"right-of"|"above"|"below"|"inside"|"contains"|"disjoint"){return None}
+    let text_order=matches!(p,"before"|"after"|"overlaps")&&v.get("sourceRoot").and_then(Value::as_str).is_some();
+    if !numeric&&!text_order&&!matches!(p,"left-of"|"right-of"|"above"|"below"|"inside"|"contains"|"disjoint"){return None}
     let pair=if let Some(roles)=v["roles"].as_array().filter(|a|a.len()==2){(roles[0].as_str()?,roles[1].as_str()?)}else{
         (v.get("subject").or_else(||v.get("from")).or_else(||v.get("source"))?.as_str()?,
          v.get("object").or_else(||v.get("to")).or_else(||v.get("target"))?.as_str()?)};
-    if pair.0==pair.1{return None}
+    if pair.0==pair.1||text_order&&(!pair.0.starts_with("w/")||!pair.1.starts_with("w/")){return None}
     Some(Claim{path:path.into(),left:pair.0.into(),right:pair.1.into(),predicate:p.into(),
         source:v.get("sourceRoot").and_then(Value::as_str).map(str::to_owned),metric:if numeric{metric.map(str::to_owned)}else{None}})
 }
@@ -135,14 +136,98 @@ fn compare_acoustic(claim:&Claim,source:&str,rows:&Value)->Option<Value>{
         "leftValue":av,"rightValue":zv,"leftEvidencePointer":a["evidencePointer"],
         "rightEvidencePointer":z["evidencePointer"],"relationMatches":matched,"association":"exact-acoustic-interval-reference"}))
 }
-fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+// Exact text relation witnesses. Unlike acquired semantic hypotheses,
+// source byte intervals and literal equality are independently verifiable.
+// A textual temporal relation refers to presentation/source order only;
+// it cannot establish ordering of events in the story or real world.
+fn text_sources<'a>(context:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<&'a str,(&'a str,&'a Value)>>{
+    use sha2::{Digest,Sha256};
+    let mut result=BTreeMap::new();let mut duplicates=BTreeSet::new();
+    for row in context["task"]["evidence"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;let Some(root)=row["root"].as_str()else{continue};
+        let native=&row["native"];let report=&native["learnedInterpretation"];
+        if report["schema"]!="nexus.creator-acquired-observation/1"||report["sourceSha256"]!=root||report["modality"]!="text"||report["independentlyAccepted"]!=false{continue}
+        let mut originals=native["observations"].as_array().into_iter().flatten().filter_map(|v|v["selection"]["text"].as_str());
+        let Some(raw)=originals.next()else{continue};
+        b.charge(raw.len()as u64/8+1,c)?;
+        if originals.next().is_some()||row["sha256"]!=root||row["bytes"].as_u64()!=Some(raw.len()as u64)||format!("{:x}",Sha256::digest(raw.as_bytes()))!=root{continue}
+        if result.insert(root,(raw,report)).is_some(){duplicates.insert(root);}
+    }result.retain(|root,_|!duplicates.contains(root));Ok(result)
+}
+fn window_span(raw:&str,report:&Value,id:&str)->Option<(usize,usize)>{
+    let i=id.strip_prefix("w/")?.parse::<usize>().ok()?;
+    if format!("w/{i}")!=id{return None}
+    let scope=&report["windows"].as_array()?.get(i)?["scope"];
+    let a=usize::try_from(scope["startByte"].as_u64()?).ok()?;let z=usize::try_from(scope["endByte"].as_u64()?).ok()?;
+    raw.get(a..z).filter(|v|!v.is_empty())?;Some((a,z))
+}
+fn text_relation(claim:&Claim,source:&str,raw:&str,report:&Value)->Option<Value>{
+    let a=window_span(raw,report,&claim.left)?;let z=window_span(raw,report,&claim.right)?;
+    let matches=match claim.predicate.as_str(){"before"=>a.1<=z.0,"after"=>z.1<=a.0,"overlaps"=>a.0<z.1&&z.0<a.1,_=>return None};
+    Some(json!({"source":source,"leftByteSpan":[a.0,a.1],"rightByteSpan":[z.0,z.1],"relationMatches":matches,
+        "association":"exact-text-source-window-reference","basis":"original-presentation-order-not-event-order"}))
+}
+// A generated candidate may copy a source-binding witness from its
+// acquired input. This is a verification of the stated representation,
+// never a verification of inferred truth. The candidate must explicitly
+// identify the source, typed role and exact original anchor; ordinary
+// generated/creative objects are not judged against the observer output.
+fn joint_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    fn collect<'a>(v:&'a Value,path:&str,out:&mut Vec<(String,&'a Value)>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(path.len()as u64+1,c)?;
+        if v["basis"]=="same-original-anchor-occurrence-in-acquired-object-role"&&v["sourceRoot"].is_string()&&v["role"].is_array()&&
+            v["anchorField"].is_string()&&v["originalByteSpan"].as_array().is_some_and(|a|a.len()==2)&&v["jointFields"].is_object(){
+            b.reserve(path.len()as u64+64)?;out.push((path.to_owned(),v));return Ok(())
+        }
+        match v{Value::Object(m)=>for(k,v)in m{collect(v,&format!("{path}/{}",k.replace('~',"~0").replace('/',"~1")),out,b,c)?;},
+            Value::Array(a)=>for(i,v)in a.iter().enumerate(){collect(v,&format!("{path}/{i}"),out,b,c)?;},_=>{}}
+        Ok(())
+    }
+    let mut claims=Vec::new();collect(candidate,"",&mut claims,b,c)?;if claims.is_empty(){return Ok(Vec::new())}
+    let mut graphs=BTreeMap::<String,Value>::new();let mut duplicate=BTreeSet::new();
+    for row in context["task"]["evidence"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;let Some(root)=row["root"].as_str()else{continue};
+        if !claims.iter().any(|(_,v)|v["sourceRoot"]==root){continue}
+        if let Some(graph)=crate::native_program::creator_semantics::text(&row["native"],row,root,b,c)?{
+            if graphs.insert(root.to_owned(),graph["jointRoleAbstractions"]["sharedOccurrenceBindings"].clone()).is_some(){duplicate.insert(root.to_owned());}
+        }
+    }
+    graphs.retain(|root,_|!duplicate.contains(root));let mut result=Vec::new();
+    for(path,v)in claims{
+        let root=v["sourceRoot"].as_str().unwrap();
+        let graph=graphs.get(root).and_then(Value::as_array);
+        let found=graph.and_then(|rows|rows.iter().find(|r|r["role"]==v["role"]&&r["anchorField"]==v["anchorField"]&&r["originalByteSpan"]==v["originalByteSpan"]));
+        b.charge(graph.map_or(0,Vec::len)as u64+1,c)?;
+        let variants=found.and_then(|r|r["jointAlternatives"].as_array());
+        let matching=variants.and_then(|rows|rows.iter().find(|r|r["jointFields"]==v["jointFields"]));
+        let digest=crate::operative::digest_metered("creator-source-joint-role/1",&v["jointFields"],&mut|n|b.charge(n,c))?;
+        let authentic_digest=v.get("bindingDigest").is_none_or(|d|d==&Value::String(digest.clone()));
+        let state=if variants.is_none(){"unresolved"}else if matching.is_some()&&authentic_digest{"supported"}else{"contradicted"};
+        // Correction matches the exact source/role/anchor identity, not
+        // merely path or one chosen semantic value. A replacement cannot
+        // escape by changing the source anchor or role under the same path.
+        let scope=json!({"role":v["role"],"anchorField":v["anchorField"],"originalByteSpan":v["originalByteSpan"]});
+        let scope_digest=crate::operative::digest_metered("creator-source-joint-scope/1",&scope,&mut|n|b.charge(n,c))?;
+        let detail=json!({"association":"exact-acquired-joint-representation","requestedBindingDigest":digest,
+            "scope":scope,"reportedDigestMatches":authentic_digest,"actualJointAlternatives":variants,
+            "representationMatches":state=="supported","semanticTruthEstablished":false});
+        let item=json!({"path":path,"sourceRoot":root,"left":scope_digest,"right":"joint-source-binding","predicate":"reproduce-acquired-joint-binding","metric":Value::Null,
+            "state":state,"exactSourceContradiction":state=="contradicted","observations":[detail],"canonicalTruth":false});
+        let size=crate::native_program::value_bytes(&item,b.max_bytes,0)?;b.reserve(size.checked_add(256).ok_or("E_LIMIT: Creator joint source diagnosis")?)?;result.push(item);
+    }Ok(result)
+}
+fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
     scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
     let sources:BTreeSet<_>=regions.iter().map(|r|r.source.as_str()).collect();
     let mut rows=Vec::new();
     for claim in claims{
         let mut observed=Vec::new();
-        if claim.metric.is_some(){
+        if matches!(claim.predicate.as_str(),"before"|"after"|"overlaps"){
+            if let Some((source,(raw,report)))=claim.source.as_deref().and_then(|pin|texts.get_key_value(pin)){
+                b.charge(1,c)?;if let Some(row)=text_relation(&claim,source,raw,report){b.reserve(1024)?;observed.push(row);}
+            }
+        }else if claim.metric.is_some(){
             for(source,intervals)in acoustic{
                 if claim.source.as_deref().is_some_and(|pin|pin!=source){continue}
                 b.charge(intervals.as_array().map_or(0,Vec::len)as u64+1,c)?;
@@ -167,10 +252,11 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
         // An explicitly source-bound pair of exact region references is
         // independently checkable. A guessed entity association is only a
         // conditional inconsistency and cannot silently rewrite creative content.
-        let recoverable=claim.source.is_some()&&state=="contradicted"&&observed.iter().all(|r|matches!(r["association"].as_str(),Some("exact-region-reference"|"exact-acoustic-interval-reference")));
+        let recoverable=claim.source.is_some()&&state=="contradicted"&&observed.iter().all(|r|matches!(r["association"].as_str(),Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference")));
         rows.push(json!({"path":claim.path,"sourceRoot":claim.source,"left":claim.left,"predicate":claim.predicate,"right":claim.right,"metric":claim.metric,"state":state,
             "exactSourceContradiction":recoverable,"observations":observed,"canonicalTruth":false}));
     }
+    rows.extend(joint_claims(candidate,context,b,c)?);
     rows.extend(crate::native_program::creator_usability::diagnose(candidate,context,b,c)?);
     Ok(json!({"claims":rows,"supported":rows.iter().filter(|r|r["state"]=="supported").count(),
         "contradicted":rows.iter().filter(|r|r["state"]=="contradicted").count(),
@@ -184,7 +270,8 @@ pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)-
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
     // No original-region observations: keep legacy/ordinary unrelated
     // routes and avoid materializing a decoded Knowledge tree unnecessarily.
-    let captured=context["semanticReferences"].is_object()||context["task"]["objective"].is_object();
+    let texts=text_sources(context,b,c)?;
+    let captured=context["semanticReferences"].is_object()||context["task"]["objective"].is_object()||!texts.is_empty();
     if (locations.is_empty()&&audio.is_empty()&&!captured)||decoded["values"].as_array().is_none(){
         b.reserve(extent.checked_add(1024).ok_or("E_LIMIT: Creator grounding receipt")?)?;
         let mut out=decoded.clone();out["bounded_search"]["sourceGrounding"]=json!({"claims":[],"supported":0,"contradicted":0,"recoverableContradicted":0,"conflicting":0,"unresolved":0,"applicable":false});return Ok(out)
@@ -195,7 +282,7 @@ pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)-
     let mut diagnoses=Vec::new();
     for(i,row)in values.iter().enumerate(){
         let Ok(candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
-        let report=assess(&candidate,context,&locations,&audio,b,c)?;
+        let report=assess(&candidate,context,&locations,&audio,&texts,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);
     }
@@ -233,6 +320,8 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         let key=(prior["path"].as_str(),prior["sourceRoot"].as_str(),prior["left"].as_str(),prior["right"].as_str(),prior["metric"].as_str());
         let Some(next)=index.get(&key)else{return Ok(original.clone())};
         if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
+        if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-joint-representation"&&
+            prior["observations"][0]["requestedBindingDigest"]!=next["observations"][0]["requestedBindingDigest"]{return Ok(original.clone())}
         if prior["state"]=="supported"&&matches!(prior["observations"][0]["association"].as_str(),Some("exact-catalog-binding"|"exact-catalog-program-contract"))&&
             (prior["observations"][0]["actual"]["requested"]!=next["observations"][0]["actual"]["requested"]||
                 prior["observations"][0]["actual"]["expectedContractDigest"]!=next["observations"][0]["actual"]["expectedContractDigest"]){
@@ -240,8 +329,8 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         }
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
             next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),
-                Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
-                    "exact-frozen-theme-selection"|"native-theme-version-resolution")))){repaired+=1}
+                Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
+                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation")))){repaired+=1}
         if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);
@@ -304,6 +393,46 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         let got=ground(&decoded(json!({"sourceRoot":"original-pin","relationship":"left-of","roles":["r/0","r/1"]}))?,&scene,&mut budget(),&c)?;
         assert_eq!(got["bounded_search"]["sourceGrounding"]["supported"],0);
         assert_eq!(got["bounded_search"]["sourceGrounding"]["applicable"],false);
+        Ok(())
+    }
+    #[test] fn text_window_relation_repairs_original_order_not_narrative_time()->Result<()>{
+        use sha2::{Digest,Sha256};
+        let c=AtomicBool::new(false);let raw="雪 then 岩";let root=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        let source=json!({"task":{"evidence":[{"root":root,"sha256":root,"bytes":raw.len(),"native":{
+            "observations":[{"selection":{"text":raw}}],"learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"text","independentlyAccepted":false,
+                "windows":[{"scope":{"startByte":0,"endByte":3}},{"scope":{"startByte":9,"endByte":12}}]}}}]}});
+        let relation=|predicate:&str|json!({"sourceRoot":root,"predicate":predicate,"roles":["w/0","w/1"]});
+        let wrong=ground(&decoded(relation("after"))?,&source,&mut budget(),&c)?;
+        let correct=ground(&decoded(relation("before"))?,&source,&mut budget(),&c)?;
+        assert_eq!(wrong["bounded_search"]["sourceGrounding"]["recoverableContradicted"],1);
+        assert_eq!(correct["bounded_search"]["sourceGrounding"]["claims"][0]["observations"][0]["basis"],"original-presentation-order-not-event-order");
+        assert_eq!(choose(&wrong,&correct,&mut budget(),&c)?["values"][0]["composition"]["repairedClaims"],1);
+        let mut bad=source.clone();bad["task"]["evidence"][0]["native"]["observations"][0]["selection"]["text"]=json!("bad");
+        let invalid=ground(&decoded(relation("before"))?,&bad,&mut budget(),&c)?;
+        assert_eq!(invalid["bounded_search"]["sourceGrounding"]["supported"],0);
+        Ok(())
+    }
+    #[test] fn exact_source_joint_binding_repair_cannot_invent_cross_alternative_combinations()->Result<()>{
+        use sha2::{Digest,Sha256};
+        let c=AtomicBool::new(false);let raw="雪 then 岩";let root=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        let window=|activity:&str,direction:&str|json!({"complete":true,"scope":{"startByte":0,"endByte":raw.len()},
+            "alternatives":[{"value":{"events":[{"entity":"雪","activity":activity,"direction":direction}]},"searchComplete":true,"independentlyAccepted":false,
+                "literalSupport":[{"path":"/events/0/entity","startByte":0,"endByte":3}]}]});
+        let source=json!({"task":{"evidence":[{"root":root,"sha256":root,"bytes":raw.len(),"native":{
+            "observations":[{"selection":{"text":raw}}],"learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"text","independentlyAccepted":false,
+                "windows":[window("melts","down"),window("settles","across")]}}}]}});
+        let proposal=|activity:&str,direction:&str|json!({"basis":"same-original-anchor-occurrence-in-acquired-object-role","role":["field:events","array-item"],"sourceRoot":root,
+            "anchorField":"entity","originalByteSpan":[0,3],"jointFields":{"entity":"雪","activity":activity,"direction":direction}});
+        let wrong=ground(&decoded(proposal("melts","across"))?,&source,&mut budget(),&c)?;
+        let fixed=ground(&decoded(proposal("melts","down"))?,&source,&mut budget(),&c)?;
+        assert_eq!(wrong["bounded_search"]["sourceGrounding"]["recoverableContradicted"],1);
+        assert_eq!(fixed["bounded_search"]["sourceGrounding"]["supported"],1);
+        assert_eq!(choose(&wrong,&fixed,&mut budget(),&c)?["values"][0]["composition"]["repairedClaims"],1);
+        let mut shifted=proposal("melts","down");shifted["originalByteSpan"]=json!([9,12]);
+        let other=ground(&decoded(shifted)?,&source,&mut budget(),&c)?;
+        assert_eq!(choose(&wrong,&other,&mut budget(),&c)?,wrong);
+        let plain=ground(&decoded(json!({"entity":"雪","activity":"melts","direction":"across"}))?,&source,&mut budget(),&c)?;
+        assert_eq!(plain["bounded_search"]["sourceGrounding"]["recoverableContradicted"],0);
         Ok(())
     }
     #[test] fn exact_acoustic_claim_repair_preserves_the_measured_metric()->Result<()>{

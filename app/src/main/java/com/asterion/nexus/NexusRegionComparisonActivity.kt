@@ -153,9 +153,22 @@ class NexusRegionComparisonActivity:ComponentActivity(){
                             val hits=registration.getJSONArray("aligned")
                             if(registration.has("within"))Text("${registration.getInt("within")} relative lengths in range · ${registration.getInt("outside")} outside · ${registration.getInt("rigidPairs")} low-variation pairs")
                             Text("${hits.length()} of ${registration.getInt("recurring")} recurring points share a spatial transform")
-                            Text("Reference · "+registration.getString("reference").take(12))
+                            registration.optString("reference").takeIf{it.isNotBlank()&&it!="null"}?.let{Text("Reference · "+it.take(12))}
                             val w=s.survey.getInt("width")
                             val h=s.survey.getInt("height")
+                            registration.optJSONObject("affineEvidence")?.let{affine->
+                                val observed=affine.optJSONArray("aligned")
+                                if(affine.optString("state")=="resource-pending")Text("Alternate viewpoint comparison needs more available work")
+                                else if(observed!=null&&observed.length()>0){
+                                    Text("${observed.length()} recurring points support an alternate projected viewpoint; not an identity decision.")
+                                    for(j in 0 until observed.length()){
+                                        val point=observed.getJSONObject(j)
+                                        val z=point.getJSONArray("observed");val x=z.getInt(0);val y=z.getInt(1)
+                                        if(4*(4*y/h)+4*x/w==cell){val a=point.getJSONArray("reference")
+                                            Text("Alternate view · (${a.getInt(0)}, ${a.getInt(1)}) → ($x, $y)")}
+                                    }
+                                }
+                            }
                             for(j in 0 until hits.length()){
                                 val point=hits.getJSONObject(j)
                                 val a=point.getJSONArray("reference")

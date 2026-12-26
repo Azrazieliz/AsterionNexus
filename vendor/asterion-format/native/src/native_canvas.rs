@@ -123,7 +123,7 @@ fn source_value(pixel:&[u8],channel:usize)->f32{
 /// grid. Preserve coverage before colour interpolation; no external model or
 /// replacement pixels. This is a second conditioning view of the same scene.
 fn artwork_overview(overview:&Value,w:usize,h:usize,cw:usize,ch:usize,channels:usize,b:&mut Budget<'_>)->Result<Value>{
-    if overview["schema"]!="asterion.artwork-parent-overview/1"{return Err("E_TYPE: Artwork overview protocol".into());}
+    if !matches!(overview["schema"].as_str(),Some("asterion.artwork-parent-overview/1"|"asterion.artwork-parent-overview/2")){return Err("E_TYPE: Artwork overview protocol".into());}
     let (u,v)=(axis(&overview["width"],w)?,axis(&overview["height"],h)?);
     let extent=overview["frame"].as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: Artwork parent overview frame")?;
     let (x,y,span_w,span_h)=(sample(&extent[0])?,sample(&extent[1])?,sample(&extent[2])?,sample(&extent[3])?);
@@ -776,10 +776,23 @@ impl NativeSession{
                 let global=encoded["outputs"]["latent"].take();
                 if global["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired wider parent latent".into());}
                 controls["artworkGlobalSource"]=global;controls["artworkGlobalWeight"]=json!(weight);
+                if q["artworkOverview"]["schema"]=="asterion.artwork-parent-overview/2"{
+                    let frame=q["artworkOverview"]["frame"].as_array().ok_or("E_SHAPE: wider Artwork frame")?;
+                    let(left,top,span_w,span_h)=(sample(&frame[0])?,sample(&frame[1])?,sample(&frame[2])?,sample(&frame[3])?);
+                    let mut bridge_seed=key.clone();bridge_seed.update(b"artwork-overview-frame/2");
+                    let seed=bridge_seed.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>();
+                    controls["artworkGlobalFrame"]=json!({"schema":"asterion.artwork-field-frame/1",
+                        "local":[(x as f64-left)/span_w,(y as f64-top)/span_h,w as f64/span_w,h as f64/span_h],
+                        "visible":[w.min(cw-x)as f64/w as f64,h.min(ch-y)as f64/h as f64],
+                        "noiseFrame":[left*lw as f64/w as f64,top*lh as f64/h as f64,span_w*lw as f64/w as f64,span_h*lh as f64/h as f64],"seed":seed});
+                }
             }
             args=json!({"tensors":args,"controls":controls});
         }
         let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
+        if q["artworkOverview"]["schema"]=="asterion.artwork-parent-overview/2"&&evolved["artworkGlobalFrameExecuted"]!=true{
+            return Err("E_INTEGRITY: aligned wider Artwork field was not executed".into());
+        }
         if specialist_selection.is_some(){executed_specialist_route=evolved["specialistRouting"].take();}
         let state=evolved["outputs"]["state"].take();
         if stage=="flowProbe"{return emit("state",state,b)}
@@ -903,7 +916,9 @@ impl NativeSession{
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
         if !executed_packed_route.is_null(){answer["artworkTextureSpecialistRouting"]=executed_packed_route;}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
-        if let Some(weight)=global_weight{answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true});}
+        if let Some(weight)=global_weight{let aligned=q["artworkOverview"]["schema"]=="asterion.artwork-parent-overview/2";
+            answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true,
+                "coordinateAligned":aligned,"exteriorState":if aligned{"deterministic-parent-conditioned-bridge"}else{"legacy-same-index"}});}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
         if lattice_decode{

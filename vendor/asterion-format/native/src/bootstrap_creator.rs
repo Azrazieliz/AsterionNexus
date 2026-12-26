@@ -345,7 +345,7 @@ fn creator_grounding_context(base:Value,observation:Value)->Value{
         "schema":constant(json!("asterion.creator-source-correction/1")),
         "epistemic":constant(json!("conditional-source-local-observation")),
         "observation":observation,
-        "direction":constant(json!("Resolve measured interval contradictions using the original source. Region labels are hypotheses, not canonical facts. Preserve supported relationships and mark unresolved evidence."))
+        "direction":constant(json!("Resolve measured source-interval contradictions and mismatched explicitly attributed acquired joint bindings using the original evidence. Preserve the same source scope and existing supported relationships. Copy a complete observed alternative rather than combining its fields with another. Source interpretations are hypotheses, not canonical facts; original text order is not story event order. Mark unresolved evidence."))
     }));
     merge(base,record(json!({"task":merge(task,record(json!({"sourceGroundingDiagnostics":diagnostic})))})))
 }

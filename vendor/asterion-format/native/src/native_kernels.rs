@@ -666,6 +666,8 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 if q["inputs"]["controls"].get("artworkGlobalWeight").is_some(){return Err("E_TYPE: Artwork global weight has no actual view".into());}
                 None
             };
+            let global_frame=q["inputs"]["controls"].get("artworkGlobalFrame").map(owned_inference::artwork_frame::ArtworkFieldFrame::parse).transpose()?;
+            if global_frame.is_some()&&global_source.is_none(){return Err("E_TYPE: wider Artwork frame without a source view".into());}
             // Exact velocity observation for one global Artwork lattice
             // stage. The caller integrates all intersecting signed field
             // windows together; this is not a completed local flow result.
@@ -708,11 +710,18 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                             arguments.insert("native".into(),inputs.get("native").ok_or("E_TYPE: Artwork native context")?.clone());
                             arguments.insert("native_mask".into(),inputs.get("native_mask").ok_or("E_TYPE: Artwork native mask")?.clone());
                             arguments.insert("source".into(),global.clone());
+                            if let Some(frame)=&global_frame{
+                                // Replacing a retained argument briefly needs both arrays.
+                                let bytes=state.bytes()?;b.reserve(bytes)?;
+                                let projected=frame.wider_state(state,global,time,b,cancelled);
+                                b.release(bytes);arguments.insert(state_name.into(),projected?);
+                            }
                             let next=owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name)
                                 .ok_or("E_TYPE: wider Artwork velocity")?;
                             if next.shape!=combined.shape{return Err("E_SHAPE: wider Artwork velocity".into());}
                             b.charge(combined.values.len()as u64*4,cancelled)?;
-                            for (a,z) in combined.values.iter_mut().zip(next.values){*a+= (z-*a)**weight;}
+                            if let Some(frame)=&global_frame{frame.merge_velocity(&mut combined,&next,*weight,b,cancelled)?;}
+                            else{for (a,z) in combined.values.iter_mut().zip(next.values){*a+= (z-*a)**weight;}}
                             Ok(())
                         })();b.release(amount);evaluated?;
                     }
@@ -727,7 +736,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 calculate(original,t,&mut numeric)?
             }else if let Some(storage)=spill{
                 if matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))||!artwork_contexts.is_empty(){
-                    owned_inference::integrate_paged_artwork(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,global_source.as_ref().map(|(v,g)|(v,*g)),&mut numeric,cancelled)?
+                    owned_inference::integrate_paged_artwork_aligned(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,global_source.as_ref().map(|(v,g)|(v,*g)),global_frame.as_ref(),&mut numeric,cancelled)?
                 }else{owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?}
             }else{
                 if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
@@ -749,6 +758,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     if q["kernel"]=="tensor.flow"&&matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
         value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());
         if q["inputs"]["controls"]["artworkVelocityProbe"]==true{value["artworkVelocityProbe"]=json!(true);}
+    }
+    if q["kernel"]=="tensor.flow"&&q["inputs"]["controls"].get("artworkGlobalFrame").is_some(){
+        value["artworkGlobalFrameExecuted"]=json!(true);
     }
     if q["kernel"]=="tensor.flow"&&source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(4))&&q["inputs"]["controls"]["animationVelocityProbe"]==true{value["animationVelocityProbe"]=json!(true);}
     Ok(value)

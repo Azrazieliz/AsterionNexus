@@ -148,8 +148,26 @@ static AstTensorV1 matrix_view(AstTensorV1 t,uint32_t batches,uint32_t rows,uint
     if(batched){t.dims[0]=batches;t.dims[1]=rows;t.dims[2]=cols;}else{t.dims[0]=rows;t.dims[1]=cols;}
     return t;
 }
+static bool same_extent(const AstTensorV1&a,const AstTensorV1&b){
+    return a.rank==b.rank&&a.count==b.count&&a.rank<=16&&a.rank>0&&
+        std::equal(a.dims,a.dims+a.rank,b.dims);
+}
+static bool nonlinear_adjoint(uint32_t op){return op==AST_SILU||op==AST_SIGMOID||op==AST_TANH;}
 static AstDispatchV1 lower_adjoint(const AstDispatchV1&r){
     if(r.stage!=AST_BACKWARD)return r;
+    if(nonlinear_adjoint(r.operation)){
+        if(r.precision!=AST_F16||r.input_count!=1||r.argument!=0||
+           !same_extent(r.inputs[0],r.inputs[4])||!same_extent(r.inputs[0],r.output))
+            throw QFailure(AST_UNSUPPORTED,"HTP nonlinear adjoint requires exact FP16 elementwise tensors");
+        // The scalar is a real uploaded operand, not an unexplained
+        // assumption about a vendor-specific fused derivative.
+        static const float one=1.0f;
+        AstDispatchV1 m=r;m.input_count=3;
+        for(auto&t:m.inputs)t=AstTensorV1{};
+        m.inputs[0]=r.inputs[0];m.inputs[1]=r.inputs[4];
+        m.inputs[2].data=&one;m.inputs[2].count=1;m.inputs[2].rank=1;m.inputs[2].dims[0]=1;
+        return m;
+    }
     if(r.operation==AST_MUL){
         if(r.precision!=AST_F16||r.input_count!=2||r.argument>1)
             throw QFailure(AST_UNSUPPORTED,"HTP product adjoint requires two real FP16 operands");
@@ -198,10 +216,11 @@ struct Driver {
     void evict(){for(auto& graph:retained)graph.reset();current.reset();}
     void retain_current(){retained[1]=std::move(retained[0]);retained[0]=std::move(current);}
     std::shared_ptr<Graph>prepare(const AstDispatchV1&r,AstReceiptV1&receipt){
-        if(r.stage!=AST_FORWARD&&(r.stage!=AST_BACKWARD||r.operation!=AST_MATMUL||r.precision!=AST_F16||r.input_count!=2))throw QFailure(AST_UNSUPPORTED,"HTP has no lowering for this phase");
+        const bool nonlinear_backward=r.stage==AST_BACKWARD&&nonlinear_adjoint(r.operation)&&r.precision==AST_F16&&r.input_count==3;
+        if(!nonlinear_backward&&r.stage!=AST_FORWARD&&(r.stage!=AST_BACKWARD||r.operation!=AST_MATMUL||r.precision!=AST_F16||r.input_count!=2))throw QFailure(AST_UNSUPPORTED,"HTP has no lowering for this phase");
         if(r.precision!=AST_F16&&r.precision!=AST_I8)throw QFailure(AST_UNSUPPORTED,"HTP precision must be explicitly FP16 or calibrated INT8");
         const char*type=operation(r.operation);if(r.input_count==0||r.input_count>3)throw QFailure(AST_UNSUPPORTED,"QNN native operator arity");
-        if(r.operation<AST_LINEAR&&r.input_count>2)throw QFailure(AST_UNSUPPORTED,"QNN elementwise arity");
+        if(!nonlinear_backward&&r.operation<AST_LINEAR&&r.input_count>2)throw QFailure(AST_UNSUPPORTED,"QNN elementwise arity");
         if(r.operation<AST_LINEAR&&r.input_count==1&&r.operation<=AST_DIV)throw QFailure(AST_UNSUPPORTED,"QNN scalar operand must be an actual owned tensor");
         if(r.operation==AST_LINEAR&&r.input_count==3&&r.precision==AST_I8)throw QFailure(AST_UNSUPPORTED,"INT8 biased matrix requires separately calibrated intermediate range");
         if(auto pending=unsettled.lock()){std::lock_guard<std::mutex>lock(pending->mutex);if(!pending->done)throw QFailure(AST_UNAVAILABLE,"prior cancelled HTP operation still owns its buffers");}
@@ -225,6 +244,18 @@ struct Driver {
             const auto rounded=(payload+page-1)/page*page;
             if(rounded>r.maximum_bytes||bytes>r.maximum_bytes-rounded)throw QFailure(AST_LIMIT,"QNN shared buffers exceed granted working set");
             bytes+=rounded;
+        }
+        if(nonlinear_backward){
+            // Reserve a conservative full-size native intermediate allowance
+            // in addition to the client buffers. No CPU/HTP overlap may
+            // silently consume the same memory grant a second time.
+            const uint64_t n=r.operation==AST_SILU?5:3;
+            const uint64_t payload=r.output.count*2;
+            if(payload>UINT64_MAX-(page-1))throw QFailure(AST_LIMIT,"HTP nonlinear intermediate extent");
+            const uint64_t rounded=(payload+page-1)/page*page;
+            if(rounded>r.maximum_bytes/n||bytes>r.maximum_bytes-rounded*n)
+                throw QFailure(AST_LIMIT,"HTP native nonlinear intermediates exceed grant");
+            bytes+=rounded*n;
         }
         uint64_t available=0,system_total=0;
         if(asterion_accel_system_memory_v1(&available,&system_total)==AST_OK&&bytes>available)
@@ -252,6 +283,39 @@ struct Driver {
             if(r.operation==AST_LINEAR||r.operation==AST_MATMUL){np=2;for(uint32_t i=0;i<2;++i){params[i].paramType=QNN_PARAMTYPE_SCALAR;params[i].name=i==0?QNN_OP_MAT_MUL_PARAM_TRANSPOSE_IN0:QNN_OP_MAT_MUL_PARAM_TRANSPOSE_IN1;params[i].scalarParam.dataType=QNN_DATATYPE_BOOL_8;params[i].scalarParam.bool8Value=r.stage==AST_BACKWARD?r.params[i]!=0:(i==1&&r.operation==AST_LINEAR);}}
             if(r.operation==AST_LINEAR&&r.input_count==3){Qnn_Tensor_t intermediate=g->tensors[3];intermediate.v1.id=5;intermediate.v1.name="matrix_before_bias";intermediate.v1.type=QNN_TENSOR_TYPE_NATIVE;qcheck(runtime->api.tensorCreateGraphTensor(g->graph,&intermediate),"QNN HTP fused intermediate");
                 node(*g,"owned_matrix",type,g->tensors.data(),2,&intermediate,params.data(),np);Qnn_Tensor_t add[2]={intermediate,g->tensors[2]};node(*g,"owned_bias",QNN_OP_ELEMENT_WISE_ADD,add,2,&g->tensors[3]);}
+            else if(nonlinear_backward){
+                // Use normal QNN operations and native graph temporaries.
+                // All actual FP16 proposals remain subject to the independent
+                // f64 CPU adjoint oracle/qualification and measured routing.
+                uint32_t next=5;
+                auto temporary=[&](const char*name){
+                    auto t=g->tensors[3];t.v1.id=next++;t.v1.name=name;t.v1.type=QNN_TENSOR_TYPE_NATIVE;
+                    qcheck(runtime->api.tensorCreateGraphTensor(g->graph,&t),"QNN HTP nonlinear intermediate");return t;
+                };
+                auto binary=[&](const char*name,const char*op,Qnn_Tensor_t a,Qnn_Tensor_t z,Qnn_Tensor_t*out){
+                    Qnn_Tensor_t operands[2]={a,z};node(*g,name,op,operands,2,out,nullptr,0);
+                };
+                auto gate=temporary("owned_adj_gate"),term=temporary("owned_adj_term");
+                node(*g,"owned_adj_activate",type,g->tensors.data(),1,&gate,nullptr,0);
+                // SiLU's type mapping is sigmoid. Derivatives:
+                // sigmoid: s(1-s); tanh: 1-t²; SiLU: s(1+x(1-s)).
+                if(r.operation==AST_TANH){
+                    binary("owned_adj_square",QNN_OP_ELEMENT_WISE_MULTIPLY,gate,gate,&term);
+                    auto derivative=temporary("owned_adj_derivative");
+                    binary("owned_adj_complement",QNN_OP_ELEMENT_WISE_SUBTRACT,g->tensors[2],term,&derivative);
+                    binary("owned_adj_upstream",QNN_OP_ELEMENT_WISE_MULTIPLY,g->tensors[1],derivative,&g->tensors[3]);
+                }else{
+                    binary("owned_adj_complement",QNN_OP_ELEMENT_WISE_SUBTRACT,g->tensors[2],gate,&term);
+                    auto derivative=temporary("owned_adj_derivative");
+                    if(r.operation==AST_SILU){
+                        auto scaled=temporary("owned_adj_scaled"),shifted=temporary("owned_adj_shifted");
+                        binary("owned_adj_input",QNN_OP_ELEMENT_WISE_MULTIPLY,g->tensors[0],term,&scaled);
+                        binary("owned_adj_shift",QNN_OP_ELEMENT_WISE_ADD,g->tensors[2],scaled,&shifted);
+                        binary("owned_adj_gate_product",QNN_OP_ELEMENT_WISE_MULTIPLY,gate,shifted,&derivative);
+                    }else binary("owned_adj_gate_product",QNN_OP_ELEMENT_WISE_MULTIPLY,gate,term,&derivative);
+                    binary("owned_adj_upstream",QNN_OP_ELEMENT_WISE_MULTIPLY,g->tensors[1],derivative,&g->tensors[3]);
+                }
+            }
             else if(r.operation==AST_SILU){
                 if(r.input_count!=1||r.precision!=AST_F16)throw QFailure(AST_UNSUPPORTED,"HTP SiLU requires exact FP16 input");
                 // One resident HTP graph: sigmoid and product share the

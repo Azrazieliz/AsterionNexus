@@ -155,7 +155,106 @@ fn interval_coverage(mut ranges:Vec<(usize,usize)>,total:usize)->(usize,Vec<Valu
         if z>cursor{covered+=z-cursor;cursor=z;}}
     if cursor<total{gaps.push(json!([cursor,total]));}(covered,gaps)
 }
-fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+// A role is the actual typed object path, with array positions abstracted
+// only where the decoded value really contains an array. Keep role bindings
+// inside one acquired alternative; intersecting independent leaf marginals
+// would fabricate combinations never proposed by the learned interpreter.
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+struct RelationKey{role:Vec<String>,anchor_field:String,start:usize,end:usize}
+#[derive(Clone)]
+struct RelationCandidate{window:usize,alternative:usize,complete:bool,object_path:String,fields:BTreeMap<String,Value>}
+fn collect_relations(value:&Value,path:&str,role:&mut Vec<String>,window:usize,alternative:usize,complete:bool,
+    literals:&BTreeMap<String,Vec<(usize,usize)>>,out:&mut BTreeMap<RelationKey,Vec<RelationCandidate>>,
+    b:&mut Budget,c:&AtomicBool)->Result<()> {
+    b.charge(path.len()as u64+1,c)?;
+    match value{
+        Value::Object(object)=>{
+            let fields=object.iter().filter(|(_,v)|v.is_string()||v.is_number()||v.is_boolean())
+                .map(|(k,v)|(k.clone(),v.clone())).collect::<BTreeMap<_,_>>();
+            // Joint object bindings, not independent occurrence frequency.
+            if fields.len()>1{for(field,v)in &fields{
+                if !v.is_string(){continue}
+                let anchor_path=pointer(path,field);
+                for &(start,end) in literals.get(&anchor_path).into_iter().flatten(){
+                    let extent=crate::native_program::value_bytes(&json!(fields),b.max_bytes,0)?;
+                    b.reserve(extent.checked_add(path.len()as u64+field.len()as u64+role.iter().map(|p|p.len()as u64).sum::<u64>()+256).ok_or("E_LIMIT: source relation binding")?)?;
+                    out.entry(RelationKey{role:role.clone(),anchor_field:field.clone(),start,end}).or_default()
+                        .push(RelationCandidate{window,alternative,complete,object_path:path.to_owned(),fields:fields.clone()});
+                }
+            }}
+            for(k,v)in object{role.push(format!("field:{k}"));collect_relations(v,&pointer(path,k),role,window,alternative,complete,literals,out,b,c)?;role.pop();}
+        }
+        Value::Array(values)=>for(i,v)in values.iter().enumerate(){role.push("array-item".into());
+            collect_relations(v,&format!("{path}/{i}"),role,window,alternative,complete,literals,out,b,c)?;role.pop();},
+        _=>{}
+    }Ok(())
+}
+fn relational_context(index:BTreeMap<RelationKey,Vec<RelationCandidate>>,root:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut groups=Vec::new();
+    // Abstract recurring relation shapes across different source literals.
+    // Typed role signatures do not depend upon names or array positions;
+    // retain actual separate supporting spans so a duplicate overlapping
+    // crop cannot inflate the number of examples.
+    let mut patterns=BTreeMap::<(Vec<String>,String,Vec<(String,&'static str)>),BTreeSet<(usize,usize)>>::new();
+    for(key,bindings)in index{
+        b.charge(bindings.len()as u64+1,c)?;
+        let windows=bindings.iter().map(|r|r.window).collect::<BTreeSet<_>>();
+        for binding in &bindings{
+            if !binding.complete{continue}
+            let shape=binding.fields.iter().map(|(field,value)|(field.clone(),if value.is_string(){"string"}else if value.is_boolean(){"boolean"}else{"number"})).collect::<Vec<_>>();
+            b.charge(shape.len()as u64+1,c)?;
+            b.reserve(key.role.iter().map(|p|p.len()as u64).sum::<u64>()+key.anchor_field.len()as u64+shape.iter().map(|(f,_)|f.len()as u64+32).sum::<u64>()+192)?;
+            patterns.entry((key.role.clone(),key.anchor_field.clone(),shape)).or_default().insert((key.start,key.end));
+        }
+        // A shared original occurrence, not merely equal names elsewhere,
+        // provides the join. Alternative IDs remain explicit. Do not select
+        // a preferred binding or silently unify competing semantic facts.
+        if windows.len()<2{continue}
+        let mut variants=BTreeMap::<String,(BTreeMap<String,Value>,Vec<Value>)>::new();
+        let mut field_values=BTreeMap::<String,BTreeMap<String,BTreeSet<usize>>>::new();
+        for binding in bindings{
+            let raw=json!(binding.fields);
+            let digest=crate::operative::digest_metered("creator-source-joint-role/1",&raw,&mut|n|b.charge(n,c))?;
+            let entry=variants.entry(digest).or_insert_with(||(binding.fields.clone(),Vec::new()));
+            if entry.0!=binding.fields{return Err("E_INTEGRITY: Creator relational binding digest collision".into())}
+            entry.1.push(json!({"window":format!("w/{}",binding.window),"alternative":binding.alternative,"searchComplete":binding.complete,"objectPointer":binding.object_path}));
+            for(k,v)in &binding.fields{
+                let digest=crate::operative::digest_metered("creator-source-joint-field/1",v,&mut|n|b.charge(n,c))?;
+                field_values.entry(k.clone()).or_default().entry(digest).or_default().insert(binding.window);
+            }
+        }
+        let differences=field_values.into_iter().filter_map(|(field,values)|{
+            if values.len()<2{return None}
+            // Scope disagreement can reflect alternative reading, not a
+            // contradiction in the original text.
+            Some(field)
+        }).collect::<Vec<_>>();
+        let item=json!({"role":key.role,"anchorField":key.anchor_field,"originalByteSpan":[key.start,key.end],"sourceRoot":root,
+            "jointAlternatives":variants.into_iter().map(|(digest,(fields,observations))|json!({"bindingDigest":digest,"jointFields":fields,"observations":observations})).collect::<Vec<_>>(),
+            "varyingRoles":differences,"basis":"same-original-anchor-occurrence-in-acquired-object-role",
+            "bindingTruthEstablished":false,"identityEstablished":false});
+        let extent=crate::native_program::value_bytes(&item,b.max_bytes,0)?;b.reserve(extent.checked_add(256).ok_or("E_LIMIT: Creator relation abstraction")?)?;
+        groups.push(item);
+    }
+    let mut templates=Vec::new();
+    for((role,anchor,shape),spans)in patterns{
+        // count only nonoverlapping original occurrences, not duplicated
+        // substrings/sibling window projections of one occurrence.
+        let mut spans=spans.into_iter().collect::<Vec<_>>();spans.sort_by_key(|(a,z)|(*z,*a));
+        let mut independent=Vec::new();let mut end=0;
+        for(a,z)in spans{b.charge(1,c)?;if a>=end{independent.push([a,z]);end=z;}}
+        if independent.len()<2{continue}
+        let item=json!({"role":role,"anchorField":anchor,"jointRoleTypes":shape,"independentOriginalAnchorSpans":independent,
+            "sourceRoot":root,"basis":"recurrent-acquired-joint-role-shape","universalRuleEstablished":false,
+            "semanticTruthEstablished":false});
+        let extent=crate::native_program::value_bytes(&item,b.max_bytes,0)?;b.reserve(extent.checked_add(256).ok_or("E_LIMIT: Creator relation template")?)?;templates.push(item);
+    }
+    Ok(json!({"sharedOccurrenceBindings":groups,"recurringTypedRoleTemplates":templates,
+        "optionalJointBindingWitness":{"basis":"same-original-anchor-occurrence-in-acquired-object-role",
+            "scopeFields":["sourceRoot","role","anchorField","originalByteSpan"],"copyOneAlternativeFields":["jointFields","bindingDigest"],
+            "epistemic":"provisional-acquired-representation-not-semantic-truth"}}))
+}
+pub(crate) fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(report)=accepted_report(native,root,"text")else{return Ok(None)};
     let Some(source)=native["observations"].as_array().and_then(|a|{
         let mut texts=a.iter().filter_map(|v|v["selection"]["text"].as_str());
@@ -167,6 +266,7 @@ fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<
     let mut literals=Vec::new();let mut local=Vec::new();let mut source_ranges=Vec::new();let mut complete_ranges=Vec::new();
     let mut role_values=BTreeMap::<String,BTreeMap<String,Vec<String>>>::new();
     let mut occurrence_index=BTreeMap::<(String,String,u64,u64),BTreeSet<String>>::new();let mut ordered=Vec::new();
+    let mut relation_index=BTreeMap::<RelationKey,Vec<RelationCandidate>>::new();
     for(i,window)in windows.iter().enumerate(){
         b.charge(1,c)?;let scope=&window["scope"];
         let(Some(start),Some(end))=(scope["startByte"].as_u64().and_then(|n|usize::try_from(n).ok()),scope["endByte"].as_u64().and_then(|n|usize::try_from(n).ok()))else{continue};
@@ -174,7 +274,8 @@ fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<
         source_ranges.push((start,end));let id=format!("w/{i}");ordered.push((start,end,id.clone()));
         // A complete alternative agreement is more precise than an isolated
         // generated candidate. Neither establishes the truth of a claim.
-        let (fields,occurrences,all_complete)=b.with_live_scope(|b|{
+        let (fields,occurrences,all_complete,local_relations)=b.with_live_scope(|b|{
+            let mut local_relations=BTreeMap::new();
             let agreed=agreement(window,b,c)?;
             let alternatives=window["alternatives"].as_array().map(Vec::as_slice).unwrap_or_default();
             let all_complete=window["complete"]==true&&!alternatives.is_empty()&&alternatives.iter().all(|r|r["searchComplete"]==true&&r["independentlyAccepted"]==false);
@@ -182,6 +283,16 @@ fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<
             for(j,alt)in alternatives.iter().enumerate(){
                 b.charge(1,c)?;if alt["independentlyAccepted"]!=false{continue;}
                 let mut typed=BTreeMap::new();leaves(&alt["value"],"",&mut typed,b,c)?;
+                let mut exact_literals=BTreeMap::<String,Vec<(usize,usize)>>::new();
+                for item in alt["literalSupport"].as_array().into_iter().flatten(){
+                    b.charge(1,c)?;let Some(path)=item["path"].as_str()else{continue};
+                    let Some(v)=typed.get(path).and_then(Value::as_str)else{continue};
+                    let(Some(a),Some(z))=(item["startByte"].as_u64().and_then(|n|usize::try_from(n).ok()),item["endByte"].as_u64().and_then(|n|usize::try_from(n).ok()))else{continue};
+                    if a>=z||fragment.get(a..z)!=Some(v){continue}
+                    exact_literals.entry(path.to_owned()).or_default().push((start+a,start+z));
+                }
+                for spans in exact_literals.values_mut(){spans.sort_unstable();spans.dedup();}
+                collect_relations(&alt["value"],"",&mut Vec::new(),i,j,window["complete"]==true&&alt["searchComplete"]==true,&exact_literals,&mut local_relations,b,c)?;
                 for(path,value)in typed{
                     let digest=crate::operative::digest_metered("creator-source-typed-value/1",&value,&mut|n|b.charge(n,c))?;
                     let entry=candidates.entry((path.clone(),digest)).or_insert_with(||(value.clone(),BTreeSet::new(),BTreeMap::new()));
@@ -207,8 +318,14 @@ fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<
                     "alternativesExamined":alternatives.len(),"unanimousCompleteFrontier":unanimous,"candidateLiteralLocations":locations,
                     "epistemic":"provisional-acquired-role-hypothesis"}));
             }
-            Ok((fields,occurrences,all_complete))
+            Ok((fields,occurrences,all_complete,local_relations))
         })?;
+        // The relation index survives the temporary alternatives arena. Account
+        // retained per-window bindings after that arena is released.
+        for (key,bindings) in local_relations{for binding in &bindings{
+            b.charge(1,c)?;let extent=crate::native_program::value_bytes(&json!(binding.fields),b.max_bytes,0)?;
+            b.reserve(extent.checked_add(binding.object_path.len()as u64+key.anchor_field.len()as u64+key.role.iter().map(|p|p.len()as u64).sum::<u64>()+256).ok_or("E_LIMIT: retained Creator relation binding")?)?;
+        }relation_index.entry(key).or_default().extend(bindings);}
         if all_complete{complete_ranges.push((start,end));}
         for field in &fields{
             let path=field["path"].as_str().unwrap();let digest=field["valueDigest"].as_str().unwrap();
@@ -255,6 +372,7 @@ fn text(native:&Value,row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<
     }).collect::<Vec<_>>();
     let (observed,unobserved)=interval_coverage(source_ranges,source.len());let(complete,incomplete)=interval_coverage(complete_ranges,source.len());
     Ok(Some(json!({"literalEvidence":literals,"sourceBytes":source.len(),"localAcquiredRoleGraphs":local,"relations":edges,"roleContinuity":continuity,"sharedExactOccurrences":shared_occurrences,
+        "jointRoleAbstractions":relational_context(relation_index,root,b,c)?,
         "coverage":{"observedBytes":observed,"completeFrontierBytes":complete,"unobservedByteRanges":unobserved,"incompleteFrontierByteRanges":incomplete},
         "allSourceBytesObserved":observed==source.len(),"semanticEntailmentEstablished":false,"crossWindowSemanticContinuityUnverified":true})))
 }
@@ -361,6 +479,29 @@ pub(crate) fn structure(mut context:Value,b:&mut Budget,c:&AtomicBool)->Result<V
         assert_eq!(repeated["state"],"repeated-exact-role-value");assert_eq!(repeated["sameEntityEstablished"],false);
         assert_eq!(graph["localAcquiredRoleGraphs"][1]["allAlternativesComplete"],false);
         assert_eq!(graph["literalEvidence"].as_array().unwrap().len(),1);
+        Ok(())
+    }
+    #[test] fn joint_roles_survive_array_reordering_without_inventing_bindings()->Result<()>{
+        let c=AtomicBool::new(false);let raw="雪; 岩; 火";let root=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        let make=|values:Value,support:Value|json!({"value":{"events":values},"literalSupport":support,"searchComplete":true,"independentlyAccepted":false});
+        let one=make(json!([{"entity":"雪","activity":"melts","direction":"down"},{"entity":"岩","activity":"rests","direction":"still"}]),json!([
+            {"path":"/events/0/entity","startByte":0,"endByte":3},{"path":"/events/1/entity","startByte":5,"endByte":8}]));
+        let two=make(json!([{"entity":"火","activity":"rises","direction":"up"},{"entity":"雪","activity":"settles","direction":"across"}]),json!([
+            {"path":"/events/0/entity","startByte":10,"endByte":13},{"path":"/events/1/entity","startByte":0,"endByte":3}]));
+        let native=json!({"observations":[{"selection":{"text":raw}}],"learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"text","independentlyAccepted":false,
+            "windows":[{"complete":true,"scope":{"startByte":0,"endByte":raw.len()},"alternatives":[one]},
+                       {"complete":true,"scope":{"startByte":0,"endByte":raw.len()},"alternatives":[two]}]}});
+        let row=json!({"root":root,"sha256":root,"bytes":raw.len(),"native":native});
+        let graph=text(&native,&row,&root,&mut budget(),&c)?.unwrap();
+        let abstractions=&graph["jointRoleAbstractions"];
+        let bindings=abstractions["sharedOccurrenceBindings"].as_array().unwrap();assert_eq!(bindings.len(),1);
+        assert_eq!(bindings[0]["role"],json!(["field:events","array-item"]));
+        assert_eq!(bindings[0]["originalByteSpan"],json!([0,3]));
+        assert_eq!(bindings[0]["varyingRoles"],json!(["activity","direction"]));
+        let variants=bindings[0]["jointAlternatives"].as_array().unwrap();assert_eq!(variants.len(),2);
+        assert!(variants.iter().all(|v|matches!((v["jointFields"]["activity"].as_str(),v["jointFields"]["direction"].as_str()),(Some("melts"),Some("down"))|(Some("settles"),Some("across")))));
+        let templates=abstractions["recurringTypedRoleTemplates"].as_array().unwrap();assert_eq!(templates.len(),1);
+        assert_eq!(templates[0]["independentOriginalAnchorSpans"],json!([[0,3],[5,8],[10,13]]));assert_eq!(templates[0]["universalRuleEstablished"],false);
         Ok(())
     }
     #[test] fn preexisting_unverified_graph_is_not_reused_as_observation()->Result<()>{

@@ -242,7 +242,7 @@ internal object NexusProgressiveCanvas {
     }
 
     private data class WiderView(val w:Int,val h:Int,val left:Double,val top:Double,val spanW:Double,val spanH:Double,val rgba:ByteArray){
-        fun wire()=JSONObject().put("schema","asterion.artwork-parent-overview/1").put("width",w).put("height",h)
+        fun wire()=JSONObject().put("schema","asterion.artwork-parent-overview/2").put("width",w).put("height",h)
             .put("frame",JSONArray(listOf(left,top,spanW,spanH))).put("rgba",NexusProgressiveCanvas.wire(rgba))
     }
     private fun wider(parent:Layer,input:RandomAccessFile,next:Layer,x:Int,y:Int,tw:Int,th:Int,scale:Double,signal:CancellationSignal):WiderView{
@@ -770,7 +770,7 @@ internal object NexusProgressiveCanvas {
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
                             if(textureCodec&&packedTexture)packedRoute?.observe(r.getJSONObject("artworkTextureSpecialistRouting"))
                             if(q.has("artworkOverview"))require(r.getJSONObject("artworkContextFusion").getString("schema")=="asterion.artwork-local-global-field/1"&&
-                                r.getJSONObject("artworkContextFusion").getBoolean("sameStateAndTime"))
+                                r.getJSONObject("artworkContextFusion").getBoolean("sameStateAndTime")&&r.getJSONObject("artworkContextFusion").getBoolean("coordinateAligned"))
                             rgba(r.getString("rgba"))
                         }
                         val result=try{execute()}catch(e:Exception){

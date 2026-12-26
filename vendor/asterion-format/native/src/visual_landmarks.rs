@@ -3,6 +3,7 @@
 //! geometric transform. No isolated corner can establish an identity.
 use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
+#[path="visual_landmark_affine.rs"]mod affine;
 
 pub(crate) fn detect(pixels:&[[f64;5]],stride:usize,origin:[usize;2],core:[usize;4],extent:[usize;2],
                      b:&mut Budget<'_>)->Result<Value>{
@@ -287,13 +288,34 @@ fn atlas(rows:&[Value],distinct:&[usize],legacy:&Value,b:&mut Budget<'_>)->Resul
 }
 pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Value>{
     let legacy=recurring_chart(rows,distinct,b)?;
-    if let Some((charts,assessment))=atlas(rows,distinct,&legacy,b)?{
+    let mut model=if let Some((charts,assessment))=atlas(rows,distinct,&legacy,b)?{
         let mut model=if legacy.is_null(){charts[0].clone()}else{legacy};
         model["atlas"]=json!({"schema":ATLAS,"charts":charts,"assessment":assessment});
-        Ok(model)
-    }else{Ok(legacy)}
+        model
+    }else{legacy};
+    let used=crate::native_program::value_bytes(&model,b.limits.memory_bytes,0)?;
+    if let Some(free)=b.limits.memory_bytes.checked_sub(used){
+        if let Some(addition)=b.with_memory_cap(free,|b|affine::learn(rows,distinct,b))?{
+            if model.is_null(){model=json!({"reference":Value::Null,"landmarks":[],"deformation":[]});}
+            model["affineAtlas"]=addition;
+        }
+    }
+    Ok(model)
 }
 pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut result=rigid_correspondence(model,query,b)?;
+    if let Some(atlas)=model.get("affineAtlas"){
+        // Retain the old rigid output and evidence semantics exactly.
+        // Optional geometry may expand applicability, not identity authority.
+        let used=crate::native_program::value_bytes(model,b.limits.memory_bytes,0)?
+            .saturating_add(crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?);
+        if let Some(free)=b.limits.memory_bytes.checked_sub(used){
+            result["affineEvidence"]=b.with_memory_cap(free,|b|affine::compare(atlas,query,b))?;
+        }else{result["affineEvidence"]=json!({"state":"resource-pending","identityClaim":false});}
+    }
+    Ok(result)
+}
+pub(crate) fn rigid_correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
     let Some(atlas)=model.get("atlas")else{return correspondence_chart(model,query,b);};
     if atlas["schema"]!=ATLAS||atlas["assessment"]["state"]!="held-out-view-coverage-gain"||
         atlas["assessment"]["sourceDisjoint"]!=true||atlas["assessment"]["identityClaim"]!=false||
@@ -317,6 +339,9 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
     }
     best["atlasEvidence"]=json!({"references":alternatives,"selectedReference":best["reference"],"independentIdentity":false});
     Ok(best)
+}
+pub(crate) fn affine_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if let Some(atlas)=model.get("affineAtlas"){Ok(Some(affine::compare(atlas,query,b)?))}else{Ok(None)}
 }
 fn root_from_chart(chart:&Value)->Result<&str>{
     let value=crate::operative::field(chart,"reference")?;let _:crate::neutral::Digest=value.parse()?;Ok(value)

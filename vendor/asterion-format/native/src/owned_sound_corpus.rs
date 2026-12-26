@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_form_hierarchy.rs"]mod hierarchy;
 #[path="sound_future_plan.rs"]pub(crate) mod future_plan;
+#[path="sound_production_curriculum.rs"]mod production_curriculum;
 pub(crate) use hierarchy::{contour_distance as acoustic_contour_distance,CausalHistory,Cell as SoundHistoryCell};
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E05"&&a["source"]["purpose"]=="owned-sound-corpus-acquisition"}
@@ -391,11 +392,34 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
     let lex=crate::native_session::artwork_corpus_tokenizer(a,b)?;
     for ((name,ordinal),shared) in rows.iter_mut(){b.check()?;let stage=checked.recipe["stages"].as_array().and_then(|r|r.iter().find(|s|s["name"]==*name)).ok_or("E_MODEL: Sound stage")?;let role=operative::field(stage,"graph")?;let graph=&checked.graphs[role];let row=Arc::get_mut(shared).ok_or("E_INVARIANT: Sound sample alias")?;let source=actual(row)?.clone();
         let raw=tensor_for(&row["fields"]["media"],&Value::Null)?;let raw_valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;let (media,valid,projection)=normalize(&raw,&raw_valid,&source,rate,n,b)?;
-        let (mut brief,structure,mut observation)=observed_terms(row,&source,&projection,&media,&valid,rate,b)?;
+        let (mut brief,mut structure,mut observation)=observed_terms(row,&source,&projection,&media,&valid,rate,b)?;
         let future_enabled=a["source"]["soundAcousticForecast"]==future_plan::POLICY;
         let macro_enabled=a["source"]["soundAcousticMacroForecast"]==future_plan::MACRO_POLICY;
         let prefix=a["source"]["soundProfile"]["long_form"]["prefixSamples"].as_u64().ok_or("E_MODEL: Sound prefix")? as usize;
         let score_cap=a["source"]["soundProfile"]["token_capacity"].as_u64().ok_or("E_MODEL: Sound score extent")? as usize;
+        let causal_production=a["source"]["soundCausalProductionCurriculum"]==production_curriculum::POLICY;
+        let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
+        if causal_production{
+            // Every ordinary waveform lesson uses the same class of inputs
+            // as production: a natural-language request, a separately
+            // supplied aligned causal history, and optionally learned plan.
+            // In particular, never feed future target timing, PCM envelope,
+            // spectral features, title or recording identity into the score.
+            let style=production_curriculum::style_lesson(*ordinal,round);
+            let context_cap=a["source"]["soundProfile"]["context_capacity"].as_u64().ok_or("E_MODEL: Sound production context")? as usize;
+            let room=context_cap.min(score_cap);
+            let natural=production_curriculum::intent(&observation,room.saturating_sub(score_cap/3+16).max(8),style);
+            let goals=production_curriculum::acoustic_target(&observation,&natural,score_cap+1);
+            brief=natural.clone();
+            structure=match role{
+                "sound-structure"=>goals,
+                "audio-flow"|"native-conditioning" if production_curriculum::acoustic_goal_lesson(*ordinal,round)=>goals,
+                _=>natural,
+            };
+            observation["causalProductionCurriculum"]=json!({"policy":production_curriculum::POLICY,"genreFromVerifiedMetadata":style&&brief!="Sound",
+                "explicitAcousticGoal":matches!(role,"audio-flow"|"native-conditioning")&&production_curriculum::acoustic_goal_lesson(*ordinal,round),
+                "targetDescriptorInContinuationScore":false,"independentMusicalQualityAccepted":false});
+        }
         let mut forecast_label=None;
         let form=if role=="long-form-sound"{
             let cap=graph["inputs"]["form"]["shape"][1].as_u64().ok_or("E_MODEL: Sound form extent")? as usize;
@@ -404,12 +428,11 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             let frames=receipt["originalFrames"].as_u64().unwrap_or(1).max(1);
             // Give the form head source position and length, not its targets.
             // Retain the same user-visible tokenizer/graph and local flow curriculum.
-            brief=format!("Observed Sound form position {} permille. {}",(1000u128*first as u128/frames as u128),brief);
+            if !causal_production{brief=format!("Observed Sound form position {} permille. {}",(1000u128*first as u128/frames as u128),brief);}
             observation["formWindow"]=receipt;
             // Alternate independently observed forecast lessons with complete
             // hierarchy lessons. Only the single new category is supervised
             // on a forecast lesson; historical tokens are causal inputs.
-            let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
             let mode=ordinal.wrapping_add(round)%(if macro_enabled{3}else{2});
             if macro_enabled&&mode==1{
                 if let Some((history,label,pin))=macro_lesson(&raw,&raw_valid,&source,&projection,rate,prefix,n,score_cap/3,false,b)?{

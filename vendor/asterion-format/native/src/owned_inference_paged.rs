@@ -188,7 +188,7 @@ pub(super) fn execute(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeM
 /// Heun state, both velocity fields and the predictor live in authenticated
 /// private records. Keep exactly the f32 operations and rounding of integrate().
 pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
-    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],global:Option<(&Tensor,f32)>,cache_parameters:bool,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,cache_parameters:bool,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
     if steps==0||steps.checked_mul(2).is_none()||state_name==time_name{return Err("E_MODEL: invalid paged flow integration".into());}
     let original=inputs.get(state_name).ok_or("E_MODEL: initial flow state")?;
     let shape=&original.shape;let count=extent(shape)?;
@@ -312,6 +312,15 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
                     put(&mut args,"native".into(),fixed.get("native").ok_or("E_MODEL: Artwork native context")?.clone(),b)?;
                     put(&mut args,"native_mask".into(),fixed.get("native_mask").ok_or("E_MODEL: Artwork native mask")?.clone(),b)?;
                     put(&mut args,"source".into(),view.clone(),b)?;
+                    if let Some(frame)=frame{
+                        let state=b.with_live_scope(|b|{
+                            let local=load(store,current,b,c)?;let parent=load(store,view,b,c)?;
+                            b.reserve(local.bytes()?)?;
+                            let state=frame.wider_state(&local,&parent,time,b,c)?;
+                            store.save_f32(&state,b,c)
+                        })?;
+                        put(&mut args,state_name.to_owned(),state,b)?;
+                    }
                     let mut live=held.clone();live.push(&result);
                     let next=execute_records(store,program,&args,source,&live,&cached,b,c)?.remove(velocity_name)
                         .ok_or("E_MODEL: wider Artwork field velocity")?;
@@ -319,6 +328,11 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
                     b.charge((count as u64).checked_mul(4).ok_or("E_LIMIT: wider Artwork merge")?,c)?;
                     b.reserve(metadata(&result,b)?.checked_add(metadata(&next,b)?).ok_or("E_LIMIT: wider Artwork velocity records")?)?;
                     let merged=b.with_live_scope(|b|{
+                        if let Some(frame)=frame{
+                            let mut local=load(store,&result,b,c)?;let wider=load(store,&next,b,c)?;
+                            frame.merge_velocity(&mut local,&wider,*weight,b,c)?;
+                            return store.save_f32(&local,b,c);
+                        }
                         let mut a=Stream::open(store,&result,shape,"f32le",b,c)?;
                         let mut z=Stream::open(store,&next,shape,"f32le",b,c)?;
                         let merged=store.write_f32_blocks(shape,&mut |start,length,b,c|{

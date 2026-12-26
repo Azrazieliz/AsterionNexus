@@ -589,7 +589,8 @@ pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)
     let chart=crate::visual_landmarks::recurring(rows,&distinct,b)?;
     Ok((json!({"schema":"asterion.character-survey/1","chart":chart,"distinct":count,"intervals":intervals,"sources":ids}),
         json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"shapeLinks":chart["deformation"].as_array().map_or(0,Vec::len),"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),
-            "atlasCharts":chart["atlas"]["charts"].as_array().map_or(0,Vec::len),"atlasAssessment":chart["atlas"]["assessment"],"canonicalWrite":false})))
+            "atlasCharts":chart["atlas"]["charts"].as_array().map_or(0,Vec::len),"atlasAssessment":chart["atlas"]["assessment"],
+            "affineViewCharts":chart["affineAtlas"]["charts"].as_array().map_or(0,Vec::len),"affineViewAssessment":chart["affineAtlas"]["assessment"],"canonicalWrite":false})))
 }
 
 #[path="knowledge_evidence_plan.rs"]mod evidence_plan;
@@ -622,7 +623,7 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     for (i,env) in ranges.iter().enumerate(){
         let out=&mut result["comparisons"][i];
         let Some(a)=env else{out["regionalStatus"]=json!("missing, reused or insufficient independent views");continue};
-        out["alignment"]=b.with_memory_cap(free,|b|crate::visual_landmarks::correspondence(&rows[i]["regional"]["chart"],&q["survey"],b))?;
+        out["alignment"]=b.with_memory_cap(free,|b|crate::visual_landmarks::rigid_correspondence(&rows[i]["regional"]["chart"],&q["survey"],b))?;
         let extent=crate::native_program::value_bytes(&out["alignment"],free,0)?;
         free=free.checked_sub(extent+256).ok_or("E_RESOURCE_EXHAUSTED: retained regional alignment")?;
         let mut tests=Vec::new();
@@ -699,6 +700,36 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     result["original"]=json!(key);
     result["coverageDigest"]=q["survey"]["coverageDigest"].clone();
     result["revision"]=q["expected"].clone();
+    // Complete ordinary rigid/contrast inspection first. A wider geometric
+    // family must not consume the work or byte allowance of already supported
+    // evidence. Lend only the residual scope after reserving base output.
+    let (_,mut output)=crate::native_program::canonical_extent(&result,ram,0)?;
+    let limit=b.limits.work;
+    let mut supporting=0usize;
+    for (i,row) in rows.iter().enumerate(){
+        if ranges[i].is_none()||row["regional"]["chart"].get("affineAtlas").is_none(){continue;}
+        b.check()?;
+        let reserve=output.div_ceil(64).saturating_add(64);
+        if reserve>limit.saturating_sub(b.work){break;}
+        b.limits.work=limit-reserve;
+        let evidence=b.with_memory_cap(available,|b|crate::visual_landmarks::affine_evidence(&row["regional"]["chart"],&q["survey"],b));
+        b.limits.work=limit;
+        let Some(evidence)=evidence?else{continue;};
+        let Ok(bytes)=crate::native_program::value_bytes(&evidence,available,0)else{continue;};
+        let Ok((_,extent))=crate::native_program::canonical_extent(&evidence,available,0)else{continue;};
+        let extended=output.saturating_add(extent).saturating_add(128);
+        if extended>b.limits.output_bytes.saturating_sub(b.output_bytes)||extended.div_ceil(64)>limit.saturating_sub(b.work){continue;}
+        let Some(next)=available.checked_sub(bytes.saturating_add(128))else{continue;};available=next;
+        output=extended;
+        if evidence["state"]=="positive-geometric-witness"{supporting+=1;}
+        result["comparisons"][i]["alignment"]["affineEvidence"]=evidence;
+    }
+    // Multiple hypotheses may share a plausible projected pattern. Neither
+    // a sole nor a shared positive-only geometry is an acceptance threshold.
+    if supporting>0&&available>=256&&output.saturating_add(256)<=b.limits.output_bytes.saturating_sub(b.output_bytes)&&
+        output.saturating_add(256).div_ceil(64)<=limit.saturating_sub(b.work){
+        result["affineViewAlternatives"]=json!({"supported":supporting,"identityAssigned":false,"canonicalWrite":false});
+    }
     b.output(&result)?;Ok(result)
 }
 
@@ -921,5 +952,49 @@ mod scene_relation_tests{
         assert_eq!(with["independentComparison"]["relations"].as_array().unwrap().len(),without["patterns"].as_array().unwrap().len());
         assert!(with["independentComparison"]["relations"].as_array().unwrap().iter().any(|r|r["state"]=="opposed"));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod affine_regional_tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    fn survey(source:char,affine:bool)->Value{
+        let descriptors=[0xaaaaaaaaaaaaaaaau64,0xcccccccccccccccc,0xf0f0f0f0f0f0f0f0,
+            0x3333333333333333,0x00ff00ff00ff00ff,0x5555aaaa5555aaaa];
+        let positions=[[20,20],[80,20],[20,80],[80,80],[50,45],[100,65]];
+        let cell=[1.,0.4,0.5,0.6,0.1,0.1,0.,0.1,0.,0.,0.1,0.1,0.1,0.1];
+        json!({"schema":"asterion.raster-survey/1","sha256":source.to_string().repeat(64),"coverageDigest":"a".repeat(64),
+            "width":400,"height":400,"covered":160000,"cells":vec![cell;16],
+            "landmarks":positions.iter().zip(descriptors).map(|(p,descriptor)|{
+                let [x,y]=p.map(|n|n as f64);
+                let (u,v)=if affine{(1.6*x+1.1*y+20.,0.1*x+0.45*y+40.)}else{(x,y)};
+                json!([u.round()as u64,v.round()as u64,format!("{descriptor:016x}"),1.])
+            }).collect::<Vec<_>>()})
+    }
+    #[test]fn ordinary_regional_comparison_retains_affine_witness_without_changing_identity_or_rigid_evidence(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let images=vec![(0..1024).map(|i|{
+            let x=i%32;let y=i/32;
+            if (5..10).contains(&x)&&(8..21).contains(&y){[0.8,0.2,0.2]}
+            else if (14..19).contains(&x)&&(8..21).contains(&y){[0.2,0.8,0.2]}
+            else{[0.45;3]}
+        }).collect::<Vec<_>>();3];
+        let (model,_)=construct("fixture-character",&images,&mut b).unwrap();
+        let pixels=(0..3).flat_map(|c|images[0].iter().map(move|p|p[c]*2.-1.)).collect::<Vec<_>>();
+        let rows=vec![survey('1',false),survey('2',false),survey('3',false),survey('4',true)];
+        let chart=crate::visual_landmarks::recurring(&rows,&[0,1,2,3],&mut b).unwrap();
+        let mut baseline=chart.clone();baseline.as_object_mut().unwrap().remove("affineAtlas");
+        let original=survey('5',true);
+        let make=|chart:Value|json!({"media":{"shape":[1,3,32,32],"values":pixels},"survey":original,
+            "roster":[{"model":model,"regional":{"schema":"asterion.character-survey/1","chart":chart,"distinct":4,
+                "intervals":vec![[-2.,2.];144],"sources":rows.iter().map(|r|&r["sha256"]).collect::<Vec<_>>()}}]});
+        let before=regional_comparison(&make(baseline),&mut b).unwrap();
+        let after=regional_comparison(&make(chart),&mut b).unwrap();
+        assert_eq!(after["comparisons"][0]["alignment"]["aligned"],before["comparisons"][0]["alignment"]["aligned"]);
+        assert_eq!(after["comparisons"][0]["hypothesis"],before["comparisons"][0]["hypothesis"]);
+        assert_eq!(after["comparisons"][0]["identity"],Value::Null);
+        assert_eq!(after["comparisons"][0]["alignment"]["affineEvidence"]["aligned"].as_array().unwrap().len(),6);
+        assert_eq!(after["affineViewAlternatives"]["supported"],1);
     }
 }
