@@ -299,6 +299,8 @@ impl NativeSession{
         let capacity=positive(&form["contextCapacity"])?;
         let mut choices=m.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));
         let label=choices.next().ok_or("E_INCOMPLETE: acquired source-conditioned Animation field")?;
+        use crate::owned_animation_corpus::appearance_memory;
+        let appearance_trained=label.ends_with(appearance_memory::FAMILY_SUFFIX);
         if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
         let op=|name:&str|format!("owned/{label}/{name}");
         let mut source_program=self.animation_head(&op("flow-source"),b)?;
@@ -352,6 +354,7 @@ impl NativeSession{
         drop(source_head);
         let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false,"knownMotionPrefixFrames":if motion_prefix{2}else{1}});
+        if appearance_trained{result["appearanceMemory"]=json!(appearance_memory::MARKER);}
         // Authority, revision and the trained workspace were checked above.
         // Do not hold generation scratch while saving completed samples.
         if matches!(q["mode"].as_str(),Some("movie"|"movie-silent")){
@@ -652,6 +655,66 @@ impl NativeSession{
         let mut prior=q.get("previous").map(|_|super::canvas::bytes(operative::field(q,"previous")?,stride*2)).transpose()?;
         let anchor=q.get("anchor").map(|_|super::canvas::bytes(operative::field(q,"anchor")?,stride)).transpose()?;
         let keys=q.get("keys").map(|row|KeyFrames::read(row,stride,prior.is_some(),b)).transpose()?;
+        let mut _appearance_workspace=None;
+        if appearance_trained{
+            // Compiled Knowledge pages are retained. The acquired structural
+            // head adds the exact source opening/current pair as a separate
+            // causally observed page, not another shot or hidden future key.
+            let current=prior.as_deref().map(|p|(&p[..stride],Some(&p[stride..]))).or_else(||keys.as_ref().map(|k|(k.opening.as_slice(),None))).or_else(||anchor.as_deref().map(|a|(a,None)));
+            if let Some((first,next))=current{
+                let graph=self.animation_head(&op("native-construction"),b)?;
+                let nodes=positive(&graph["inputs"]["labels"]["shape"][1])?;
+                let tokens=positive(&graph["inputs"]["labels"]["shape"][2])?;
+                if slots!=capacity+nodes||graph["inputs"]["fields"]["shape"]!=json!([1,nodes,16]){return Err("E_SHAPE: acquired causal appearance construction".into());}
+                let per_page=(slots*width+slots)as u64*40+8192;
+                let mut receipts=Vec::new();
+                // The exact stable anchor is useful across physical cuts.
+                // Never force same-position identity or duplicate an already
+                // consumed opening; the ordinary source-conditioned latent
+                // and explicit authored shot direction remain authoritative.
+                let mut sources=vec![("current-known",first,next)];
+                if let Some(identity)=anchor.as_deref(){if identity!=first&&next.is_none_or(|v|v!=identity){sources.push(("sequence-opening",identity,None));}}
+                let needed=per_page.checked_mul(sources.len()as u64).ok_or("E_LIMIT: causal appearance context pages")?;
+                let available=b.limits.memory_bytes.saturating_sub(reserve)/3;
+                if needed>available{return Err("E_RESOURCE_EXHAUSTED: actual E04 causal appearance context pages".into());}
+                let _appearance_hold=self.reserve_external(needed)?;
+                for (role,first,next) in sources{
+                    let first_sha=format!("{:x}",Sha256::digest(first));
+                    let stable=next.is_none()&&anchor.as_deref()==Some(first);
+                    let cache_key=if stable{Some(operative::digest_metered("e04-actual-opening-appearance/1",&json!({"revision":self.source.revision(),"source":first_sha,
+                        "extent":[w,h,nodes,tokens],"specialistRoute":requested}),&mut |n|b.charge(n,0))?)}else{None};
+                    let cached=cache_key.as_ref().and_then(|key|self.e04_opening_appearance_cache.borrow().as_ref().filter(|row|&row.key==key).map(|row|row.primary.clone()));
+                    let reused=cached.is_some();
+                    let outputs=if let Some(row)=cached{row}else{
+                        let fields=appearance_memory::from_bytes(w,h,first,next,nodes,tokens,b)?;
+                        let mut encoded=call("native-construction",fields,b)?;encoded["outputs"].take()
+                    };
+                    if outputs["context"]["shape"]!=json!([1,nodes,width])||outputs["mask"]["shape"]!=json!([1,1,1,nodes]){return Err("E_SHAPE: actual learned appearance memory".into());}
+                    if !reused{if let Some(key)=cache_key{
+                        let bytes=crate::native_program::value_bytes(&outputs,b.limits.memory_bytes,0)?;
+                        *self.e04_opening_appearance_cache.borrow_mut()=None;
+                        if let Ok(reservation)=self.reserve_external(bytes){
+                            *self.e04_opening_appearance_cache.borrow_mut()=Some(super::canvas::ArtworkContextCache{key,primary:outputs.clone(),pages:Vec::new(),bytes,_reservation:reservation});
+                        }
+                    }}
+                    let mut native=args["native"].clone();let mut mask=args["native_mask"].clone();
+                    for(target,name,offset,count)in[(&mut native,"context",capacity*width,nodes*width),(&mut mask,"mask",capacity,nodes)]{
+                        let values=outputs[name]["values"].as_array().filter(|v|v.len()==count).ok_or("E_SHAPE: actual learned appearance memory row")?;
+                        let dest=target["values"].as_array_mut().filter(|v|v.len()==offset+count).ok_or("E_SHAPE: actual causal appearance context extent")?;
+                        dest[offset..offset+count].clone_from_slice(values);
+                    }
+                    if q.get("animationConstruction").is_none()&&q.get("writing").is_none()&&receipts.is_empty(){args["native"]=native;args["native_mask"]=mask;}
+                    else{construction_pages.push(json!({"native":native,"native_mask":mask}));}
+                    receipts.push(json!({"role":role,"firstSha256":first_sha,
+                        "secondSha256":next.map(|z|format!("{:x}",Sha256::digest(z))),"knownFrames":1+usize::from(next.is_some()),"reusedExactOpeningContext":reused}));
+                }
+                result["appearanceMemoryReceipt"]=json!({"schema":appearance_memory::MARKER,"pages":receipts,"futureFramesUsed":false,"identityEstablished":false});
+                // Keep the reservation through the numerical invocation.
+                // The existing window reserve includes baseline context; the
+                // additional pages are dropped only after its invocation.
+                _appearance_workspace=Some(_appearance_hold);
+            }
+        }
         let condition=|rgba:&[u8],next:Option<&[u8]>,b:&mut Budget<'_>|->Result<Value>{
             b.charge(stride as u64*if motion_prefix{32}else{16},0)?;
             let image=|bytes:&[u8]|json!({"shape":[1,4,h,w],"values":(0..4).flat_map(|k|bytes.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>()});

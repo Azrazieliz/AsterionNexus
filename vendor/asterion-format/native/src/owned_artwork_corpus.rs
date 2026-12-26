@@ -15,6 +15,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_interior.rs"] pub(crate) mod interior;
 #[path="owned_artwork_refinement.rs"] pub(crate) mod refinement;
 #[path="owned_artwork_typed_observation.rs"] pub(crate) mod typed_observation;
+#[path="owned_artwork_radiance.rs"] pub(crate) mod radiance;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
 #[path="owned_artwork_enrollment.rs"] pub(crate) mod enrollment;
@@ -45,13 +46,14 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=8).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields")))||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=9).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid")))||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("orientedDetail").is_some_and(|v|v!=orientation::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true)||
-            policy.get("typedObservedFields").is_some_and(|v|v!=typed_observation::POLICY||policy["regions"]!=true){
+            policy.get("typedObservedFields").is_some_and(|v|v!=typed_observation::POLICY||policy["regions"]!=true)||
+            policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true){
             return Err("E_MODEL: explicit same-original Artwork intervention policy".into());
         }
         if policy["contours"]==true&&(architecture["profile"]=="E02"||architecture["source"]["imageProfile"].get("drawingFrame").is_some()){
@@ -162,6 +164,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
                 return Err("E_MODEL: native edit endpoint must preserve its actual protected original".into());
             }
             if role=="native-conditioning"{
+                radiance::verify_objectives(&architecture["source"]["imageProfile"],graph,stage)?;
                 if config["selfSupervision"]["refinementSource"]==refinement::POLICY{refinement::verify_objective(stage)?;}
                 else if objectives.iter().any(|r|r["validity"]==format!("/{}",refinement::VALIDITY)){
                     return Err("E_MODEL: undeclared Artwork refinement endpoint objective".into());
@@ -629,6 +632,11 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                     return Err("E_EVIDENCE: actual paired Artwork originals do not preserve their declared protected observations".into());
                 }
             }
+        }
+        if role=="native-conditioning"&&config["selfSupervision"]["radiancePyramid"]==radiance::POLICY{
+            let observed=radiance::targets(&media,&valid,b)?;
+            additions.insert(radiance::EXTENT,record(&observed.extent.shape,observed.extent.values)?);
+            for (port,target,coverage) in observed.outputs{structure_additions.insert(port.clone(),record(&target.shape,target.values)?);structure_additions.insert(format!("{port}_valid"),record(&coverage.shape,coverage.values)?);}
         }
         if role=="native-conditioning"&&config["selfSupervision"]["refinementSource"]==refinement::POLICY{
             additions.insert(refinement::VALIDITY,record(&media.shape,mask)?);

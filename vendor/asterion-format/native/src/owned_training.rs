@@ -921,6 +921,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             if !route_reports.is_empty(){capacity["actualTeachingRoutes"]=Value::Object(route_reports);}
         }
         let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
+        let mut optimizer_element_steps=0u64;let mut optimizer_tensor_steps=0u64;let mut optimizer_steps_executed=0u64;
         let mut teaching=cadence::SliceCadence::default();
         let observe_teaching=program["policy"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE;
         for step in start..end{
@@ -985,6 +986,14 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                         }
                     }
                 }
+                if !updated.is_empty(){
+                    optimizer_steps_executed=optimizer_steps_executed.checked_add(1).ok_or("E_LIMIT: actual optimizer step count")?;
+                    optimizer_tensor_steps=optimizer_tensor_steps.checked_add(updated.len()as u64).ok_or("E_LIMIT: actual optimizer tensor steps")?;
+                    for key in &updated{
+                        let n=extent(&integers(&declarations[key]["shape"])?)? as u64;
+                        optimizer_element_steps=optimizer_element_steps.checked_add(n).ok_or("E_LIMIT: actual optimizer element steps")?;
+                    }
+                }
                 if observe_teaching{teaching.observe(stage,&last,!updated.is_empty(),b,c)?;}
                 changed.extend(updated);
                 cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
@@ -1028,7 +1037,10 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 let norm=libm::sqrt(gradients.values().flat_map(|values|values.iter()).map(|x|x*x).sum::<f64>());
                 if !norm.is_finite(){return Err("E_NUMERIC: finite observed gradient norm required".into());}
                 let scale=(clipping/(norm+1e-6)).min(1.0);let objective_digest=hash_value("native-acquisition-objectives",&json!({"graph":stage["graph"],"objectives":stage["objectives"]}),b,c)?;
+                optimizer_steps_executed=optimizer_steps_executed.checked_add(1).ok_or("E_LIMIT: actual optimizer step count")?;
+                optimizer_tensor_steps=optimizer_tensor_steps.checked_add(gradients.len()as u64).ok_or("E_LIMIT: actual optimizer tensor steps")?;
                 for(name,gradient)in gradients{
+                    optimizer_element_steps=optimizer_element_steps.checked_add(gradient.len()as u64).ok_or("E_LIMIT: actual optimizer element steps")?;
                     let parameter=parameters.get_mut(&name).ok_or("E_INVARIANT: selected parameter state")?;
                     parameter.step=parameter.step.checked_add(1).ok_or("E_LIMIT: optimizer step")?;
                     let correction1=1.0-libm::pow(beta1,parameter.step as f64);let correction2=1.0-libm::pow(beta2,parameter.step as f64);
@@ -1085,6 +1097,8 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             "changedParameters":changed,"last":last,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false,
             "actualOptimizerUpdates":{"schema":"asterion.optimizer-slice-observation/1","updatedParameters":slice_changed,
                 "updatedDistinctParameterElements":slice_elements,"optimizerActuallyUpdated":!slice_changed.is_empty(),
+                "optimizerStepsExecuted":optimizer_steps_executed,"optimizerTensorSteps":optimizer_tensor_steps,
+                "optimizerElementSteps":optimizer_element_steps,"countsParticipatingElementsNotBitwiseChanged":true,
                 "scheduledEvidenceSteps":end-start,"previouslyLearnedParametersNotCounted":true,
                 "competenceVerified":false},
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),

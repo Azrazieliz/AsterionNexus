@@ -25,7 +25,7 @@ class NexusSpatialSeedTierTest{
                     val parts=folder.listFiles().orEmpty().filter{it.name.startsWith(label)}.sortedBy{it.name}
                     assertTrue(parts.isNotEmpty());assertTrue(parts.all{it.length()<=(1L shl 20)})
                     SequenceInputStream(Collections.enumeration(parts.map{it.inputStream()}))
-                }else File(folder,stem+"_training_seed_"+tier.key+".json.gz").inputStream()
+                }else File(folder,stem+"_training_seed_"+tier.key.removeSuffix("-appearance-memory-v1")+".json.gz").inputStream()
                 val descriptor=GZIPInputStream(stream).bufferedReader().use{JSONObject(it.readText())}.getJSONObject("sourceTier")
                 if(tier.key.endsWith("-pbr-rig-reference-v3")){
                     assertEquals(tier.key.replace("-pbr-rig-reference-v3","-reference-v1"),descriptor.getString("id"))
@@ -33,6 +33,11 @@ class NexusSpatialSeedTierTest{
                     // Native source fixture proves the exact v2 derivation;
                     // this host test isolates the selector's declaration check.
                     descriptor.put("derivedFromSourceTier",tier.key.replace("-pbr-rig-reference-v3","-rig-reference-v2")).put("nativeRigSurfaceCurriculum","actual-original-bind-palette/2").put("nativeMaterialMapCurriculum","glTF-PBR-map-role/3").put("id",tier.key)
+                }
+                if(tier.key.endsWith("-appearance-memory-v1")){
+                    assertEquals(tier.key.removeSuffix("-appearance-memory-v1"),descriptor.getString("id"))
+                    NexusSpatialSeedTier.verify(profile,descriptor.getString("id"),JSONObject().put("sourceTier",descriptor))
+                    descriptor.put("derivedFromSourceTier",descriptor.getString("id")).put("nativeAppearanceMemoryCurriculum","observed-causal-appearance-regions/1").put("id",tier.key)
                 }
                 assertEquals(tier.parameters,descriptor.getLong("declaredTrainableParameters"))
                 assertEquals(tier.denseStateBytes,descriptor.getLong("parameterBytesIncludingDenseAdamMasterAndMomentsIfFullyResident"))

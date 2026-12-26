@@ -16,7 +16,7 @@ internal object NexusSpatialSeedTier{
     }
     fun options(profile:String):List<Source> = when(profile){
         "E03"->listOf(Source("large-pbr-rig-reference-v3",3_864_586_808L,512*MIB),Source("professional-pbr-rig-reference-v3",627_367_224L,320*MIB))
-        "E04"->listOf(Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB))
+        "E04"->listOf(Source("large-appearance-memory-v1",4_944_963_605L,128*MIB),Source("professional-appearance-memory-v1",803_216_405L,128*MIB))
         else->error("Unsupported native spatial source profile")
     }
     /** Exact historical source identifiers are valid only when reopened,
@@ -25,7 +25,7 @@ internal object NexusSpatialSeedTier{
         options(profile)+listOf(Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB),
             Source("large-reference-v1",3_864_586_808L,512*MIB),Source("professional-reference-v1",627_367_224L,320*MIB),
             Source("large",3_864_586_808L,512*MIB),Source("professional",627_367_224L,256*MIB))
-        else options(profile)
+        else if(profile=="E04")options(profile)+listOf(Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB)) else options(profile)
     fun choose(profile:String,sourceMemory:Long,storage:Long):Source=
         options(profile).firstOrNull{sourceMemory>=it.sourceMemory&&storage>=it.retainedRollbackBytes}
             ?:error("A direct "+profile+" source requires available source-construction memory and at least "+
@@ -40,6 +40,8 @@ internal object NexusSpatialSeedTier{
             tier.getString("nativeRigSurfaceCurriculum")=="actual-original-bind-palette/2")
         if(expected.endsWith("-pbr-rig-reference-v3"))require(tier.getString("derivedFromSourceTier")==expected.replace("-pbr-rig-reference-v3","-rig-reference-v2")&&
             tier.getString("nativeMaterialMapCurriculum")=="glTF-PBR-map-role/3")
+        if(expected.endsWith("-appearance-memory-v1"))require(tier.getString("derivedFromSourceTier")==expected.removeSuffix("-appearance-memory-v1")&&
+            tier.getString("nativeAppearanceMemoryCurriculum")=="observed-causal-appearance-regions/1")
         require(tier.getString("id")==selected.key&&tier.getLong("declaredTrainableParameters")==selected.parameters&&
             tier.getLong("physicalBytesForFullRetainedAndRollbackBanks")==selected.retainedRollbackBytes&&
             tier.getString("state")=="unacquired-native-source"&&!tier.getBoolean("learnedQualityEstablished"))

@@ -9,6 +9,28 @@ mod evidence;
 #[path = "bootstrap_animation_graphs.rs"]
 mod graphs;
 
+/// Fresh signed E04 source semantics; old numerical graphs and source
+/// identifiers remain reopenable. The exact profile family marks the
+/// acquired production mechanism whose typed appearance inputs were taught.
+pub(super) fn derive_appearance_memory_seed(definition:&mut Value,tier:&str,b:&mut Budget<'_>)->Result<()>{
+    use crate::owned_animation_corpus::appearance_memory::{FAMILY_SUFFIX,MARKER};
+    let base=tier.strip_suffix(FAMILY_SUFFIX).filter(|v|matches!(*v,"professional"|"large")).ok_or("E_TYPE: actual E04 appearance source tier")?;
+    if definition["profile"]!="E04"||definition["sourceTier"]["id"]!=base{return Err("E_INTEGRITY: exact prior E04 source tier".into());}
+    let profile=&mut definition["animationProfile"];
+    let family=nonempty(profile,"id")?.to_owned();
+    if family.ends_with(FAMILY_SUFFIX)||profile.get("appearanceMemory").is_some(){return Err("E_INTEGRITY: appearance source already evolved".into());}
+    profile["id"]=json!(format!("{family}{FAMILY_SUFFIX}"));profile["appearanceMemory"]=json!(MARKER);
+    let architecture=nonempty(definition,"architecture")?.to_owned();
+    let row=definition["programs"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["operation"]==architecture)).ok_or("E_MODEL: actual E04 source architecture provider")?;
+    let source=row["program"]["body"]["bindings"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["name"]=="source")).and_then(|r|r.pointer_mut("/value/args/0/value")).ok_or("E_MODEL: exact owned E04 source profile")?;
+    if source["animationProfile"]["id"]!=family||source["animationProfile"].get("appearanceMemory").is_some(){return Err("E_INTEGRITY: competing E04 source profile".into());}
+    source["animationProfile"]["id"]=json!(format!("{family}{FAMILY_SUFFIX}"));
+    source["animationProfile"]["appearanceMemory"]=json!(MARKER);
+    definition["sourceTier"]["id"]=json!(tier);definition["sourceTier"]["derivedFromSourceTier"]=json!(base);
+    definition["sourceTier"]["nativeAppearanceMemoryCurriculum"]=json!(MARKER);
+    b.charge(4096,0)?;Ok(())
+}
+
 pub(super) fn observations(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<()> {
     evidence::read(request, work, b)?;
     Ok(())
@@ -323,3 +345,25 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
 
 /// Reuse the production head recovery before a proposed spatial growth.
 pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}
+
+#[cfg(test)]
+mod appearance_source_tests{
+    use super::*;
+    use std::io::Read;
+    #[test]fn appearance_source_editions_keep_exact_numerical_graphs_and_admission_contract()->Result<()>{
+        use crate::owned_animation_corpus::appearance_memory::{FAMILY_SUFFIX,MARKER};
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:128<<20,output_bytes:128<<20,memory_bytes:2<<30,..Default::default()},&c);
+        for (base,bytes) in [("professional",include_bytes!("animation_training_seed_professional.json.gz").as_slice()),("large",include_bytes!("animation_training_seed_large.json.gz").as_slice())]{
+            let mut raw=Vec::new();flate2::read::GzDecoder::new(bytes).read_to_end(&mut raw)?;let mut d:Value=serde_json::from_slice(&raw)?;
+            let extract=|v:&Value,name:&str|v["programs"].as_array().unwrap().iter().find(|row|row["operation"]==v["architecture"]).unwrap()["program"]["body"]["bindings"].as_array().unwrap().iter().find(|row|row["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+            let graph=extract(&d,"architecture");let source=extract(&d,"source");let params=d["sourceTier"]["declaredTrainableParameters"].clone();
+            let physical=d["sourceTier"]["physicalBytesForFullRetainedAndRollbackBanks"].clone();let tier=format!("{base}{FAMILY_SUFFIX}");
+            derive_appearance_memory_seed(&mut d,&tier,&mut b)?;
+            assert_eq!(extract(&d,"architecture"),graph);assert_eq!(d["sourceTier"]["derivedFromSourceTier"],base);
+            assert_eq!(d["sourceTier"]["declaredTrainableParameters"],params);assert_eq!(d["sourceTier"]["physicalBytesForFullRetainedAndRollbackBanks"],physical);
+            let newer=extract(&d,"source");assert_eq!(newer["animationProfile"]["adjacentDifferences"],source["animationProfile"]["adjacentDifferences"]);
+            assert_eq!(newer["animationProfile"]["appearanceMemory"],MARKER);assert!(newer["animationProfile"]["id"].as_str().unwrap().ends_with(FAMILY_SUFFIX));
+        }Ok(())
+    }
+}

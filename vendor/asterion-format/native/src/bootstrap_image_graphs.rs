@@ -224,7 +224,7 @@ fn split(heads: &mut Heads, g: &Value, role: &str, b: &mut Budget<'_>) -> Result
             "decode",
             "codec.decode",
             dec,
-            nodes.len(),
+            producer(nodes,out("protected_endpoint")?)?+1,
             &[("latent", key(&nodes[dec], 0)?)],
             &[("media", out("protected_endpoint")?)],
             b,
@@ -254,6 +254,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
         Some("E02") => "realistic-image-flow",
         _ => return Err("E_MODEL: selected visual profile required".into()),
     };
+    crate::owned_artwork_corpus::radiance::verify_graph(profile,&arch["programs"]["native-conditioning"],b)?;
     for role in ["codec", flow, "native-conditioning", "edit-localization"] {
         split(&mut heads, &arch["programs"][role], role, b)?;
     }

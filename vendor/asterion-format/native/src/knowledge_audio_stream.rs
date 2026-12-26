@@ -14,7 +14,7 @@ pub(crate) struct Roster{
     directory:PathBuf,tracks:Vec<(String,u64)>,pub workspace:u64,contour_bytes:u64,
 }
 pub(crate) struct Measurement{
-    pub bands:Bands,pub articulation:Option<colour::Response>,pub spread:Option<f64>,pub attack:Option<f64>,pub release:Option<f64>,pub projection:Vec<f64>,
+    pub bands:Bands,pub articulation:colour::Observation,pub spread:Option<f64>,pub attack:Option<f64>,pub release:Option<f64>,pub projection:Vec<f64>,
     pub observation:Value,pub descriptors:Vec<Value>,
     levels:Vec<f64>,spec:Spec,
 }
@@ -137,7 +137,7 @@ impl Roster{
             return Err("E_SHAPE: compact E09 audio projection".into())
         }
         let ((spec,bands,spread,levels,articulation,projection),descriptors)=self.visit(index,true,b,|spec,pcm,b|{
-            b.charge(spec.frames as u64*144,0)?;
+            b.charge(spec.frames as u64*148,0)?;
             let mut measure=Survey::new(spec)?;
             let mut projection=Vec::new();projection.try_reserve_exact(width*channels)?;
             for (i,x) in pcm.enumerate(){
@@ -157,13 +157,13 @@ impl Roster{
         })?;
         let attack=attack_spread(&levels);
         let release=release_spread(&levels,spec.rate,b)?;
-        let observation=json!({"articulationSlopes":articulation,"releaseDepthP75":release,"attackRiseP90":attack,"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
+        let observation=json!({"articulationSlopes":articulation.linear,"extendedArticulationSlopes":articulation.extended,"releaseDepthP75":release,"attackRiseP90":attack,"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
             "sampleRate":spec.rate,"measurement":"complete mono fold-down","learnedProjectionFrames":width,
             "levelWindows":levels.len(),"control":index%2==0,"selection":index>=self.tracks.len()-2});
         Ok(Measurement{spec,bands,spread,attack,release,projection,observation,descriptors,levels,articulation})
     }
     pub(crate) fn select(&self,control:&Measurement,pairs:&[Bands],levels:&[[Option<f64>;2]],
-        attacks:&[[Option<f64>;2]],releases:&[[Option<f64>;2]],articulations:&[Option<colour::Response>],
+        attacks:&[[Option<f64>;2]],releases:&[[Option<f64>;2]],articulations:&[colour::Observation],
         target:Bands,prior:&Value,b:&mut Budget<'_>)->Result<(Value,Value,Vec<u8>)>{
         let index=self.tracks.len()-2;
         let reference=levels.last().ok_or("E_EVIDENCE: missing Artist comparison")?[1];
@@ -185,7 +185,7 @@ impl Roster{
             b.check()?;
             let ((observed,auditions,measured),_)=self.visit(index,false,b,|spec,pcm,b|{
                 if spec!=control.spec{return Err("E_INTEGRITY: changed Artist control shape".into())}
-                b.charge((spec.frames as u64).checked_mul(80+320*group.len()as u64).ok_or("E_LIMIT: Artist rendering")?,0)?;
+                b.charge((spec.frames as u64).checked_mul(80+324*group.len()as u64).ok_or("E_LIMIT: Artist rendering")?,0)?;
                 let mut variants=Vec::new();
                 for (_,model) in group{
                     let offset=model["offset"].as_array().filter(|a|a.len()==4&&model["kind"]=="ArtistContrast")
@@ -315,7 +315,7 @@ impl Survey{
             self.windows.push(power);self.local=0.;self.local_bands=[0.;4];
         }
     }
-    fn finish(mut self)->Result<(Bands,Option<f64>,Vec<f64>,Option<colour::Response>)>{
+    fn finish(mut self)->Result<(Bands,Option<f64>,Vec<f64>,colour::Observation)>{
         let total=self.energy.iter().sum::<f64>();
         if self.seen!=self.frames||!total.is_finite()||total<1e-10{return Err("E_INCONCLUSIVE: no measurable complete audio".into())}
         let bands=self.energy.map(|v|0.5*libm::log((v/total).max(1e-8)));

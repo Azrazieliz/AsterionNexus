@@ -9,6 +9,7 @@ use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_macro_realization.rs"]pub(crate) mod macro_realization;
 #[path="sound_macro_reprise.rs"]pub(crate) mod macro_reprise;
 #[path="sound_production_curriculum.rs"]mod production_curriculum;
+#[path="sound_arrangement_language.rs"]pub(crate) mod arrangement_language;
 pub(crate) use hierarchy::{contour_distance as acoustic_contour_distance,CausalHistory,Cell as SoundHistoryCell};
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E05"&&a["source"]["purpose"]=="owned-sound-corpus-acquisition"}
@@ -390,6 +391,25 @@ pub(crate) fn admit(a:&Value,recipe:&Value,graphs:&BTreeMap<String,Value>,b:&mut
     for(i,role)in ROLES.iter().enumerate(){b.branch()?;if stages[i]["graph"]!=*role||!graphs.contains_key(*role){return Err("E_MODEL: complete Sound curriculum ordering".into());}}
     let _=sound_encoder(&graphs["audio-codec"],&graphs["audio-flow"]["inputs"]["state"]["shape"])?;Ok(())}
 pub(crate) fn slice_ceiling(a:&Value,r:&Value,cp:&Value,counts:&BTreeMap<String,u64>,b:&mut Budget<'_>)->Result<Option<u64>>{if !enabled(a){return Ok(None);}let stages=r["stages"].as_array().ok_or("E_MODEL: Sound stages")?;let total=stages.iter().map(|s|s["weight"].as_u64().unwrap_or(0)).sum::<u64>();if total==0{return Err("E_MODEL: Sound stage schedule".into());}let mut pos=cp["step"].as_u64().unwrap_or(0)%total;for s in stages{b.branch()?;let w=s["weight"].as_u64().unwrap_or(0);if pos<w{return Ok(Some((w-pos).min(*counts.get(operative::field(s,"name")?).ok_or("E_MODEL: Sound population")?)));}pos-=w;}Err("E_INVARIANT: Sound stage clock".into())}
+/// Explicit acoustic instruction lesson grounded in the actual novel target
+/// interval, never supplied to an ordinary under-specified continuation.
+fn lexical_goal(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,target_rate:usize,n:usize,prefix:usize,b:&mut Budget<'_>)->Result<Option<(String,Value)>>{
+    let (_,extent)=dimensions(raw)?;
+    let channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: arrangement goal channels")? as usize;
+    let count=source["window"]["validExtent"][1].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_CLOCK: arrangement goal source extent")?;
+    let rate=source["clock"]["sampleRate"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v>0).ok_or("E_CLOCK: arrangement goal original rate")?;
+    let project=projection["sourceStart"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_CLOCK: arrangement goal source offset")?;
+    let start=project.checked_add(usize::try_from(prefix as u128*rate as u128/target_rate as u128)?).ok_or("E_CLOCK: novel Sound goal origin")?;
+    let end=project.checked_add(usize::try_from((n as u128*rate as u128).div_ceil(target_rate as u128))?).ok_or("E_CLOCK: novel Sound goal end")?.min(count);
+    let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+    let goal=arrangement_language::goal(&raw.values,&valid.values,channels,extent,start,end,rate,&|work|{
+        b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: arrangement goal work")?;
+        if next>remaining{return Err("E_RESOURCE_EXHAUSTED: arrangement goal evidence".into());}used.set(next);Ok(())
+    })?;b.charge(used.get(),0)?;
+    let first=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: arrangement goal original start")?;
+    Ok(goal.map(|goal|(goal,json!({"policy":arrangement_language::POLICY,"sourceStart":first,"observedTargetStart":start,"observedTargetEnd":end,"sourceRate":rate,
+        "explicitSupervisedGoal":true,"ordinaryCausalHistoryUsesFuture":false,"independentMusicalQualityAccepted":false}))))
+}
 pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointStorage,rows:&mut BTreeMap<(String,u64),Arc<Value>>,maximum:u64,b:&mut Budget<'_>)->Result<u64>{if !enabled(a){return Ok(0);}let mut held=0;let codec=&checked.graphs["audio-codec"];let n=codec["inputs"]["media"]["shape"][2].as_u64().ok_or("E_MODEL: Sound codec extent")? as usize;let rate=a["source"]["ownedArchitecture"]["sample_rate"].as_u64().ok_or("E_MODEL: Sound rate")? as usize;
     let lex=crate::native_session::artwork_corpus_tokenizer(a,b)?;
     for ((name,ordinal),shared) in rows.iter_mut(){b.check()?;let stage=checked.recipe["stages"].as_array().and_then(|r|r.iter().find(|s|s["name"]==*name)).ok_or("E_MODEL: Sound stage")?;let role=operative::field(stage,"graph")?;let graph=&checked.graphs[role];let row=Arc::get_mut(shared).ok_or("E_INVARIANT: Sound sample alias")?;let source=actual(row)?.clone();
@@ -400,6 +420,9 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let prefix=a["source"]["soundProfile"]["long_form"]["prefixSamples"].as_u64().ok_or("E_MODEL: Sound prefix")? as usize;
         let score_cap=a["source"]["soundProfile"]["token_capacity"].as_u64().ok_or("E_MODEL: Sound score extent")? as usize;
         let causal_production=a["source"]["soundCausalProductionCurriculum"]==production_curriculum::POLICY;
+        let arrangement=a["source"]["soundArrangementLanguage"]==arrangement_language::POLICY;
+        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"));
+        if arrangement!=edition||a["source"].get("soundArrangementLanguage").is_some()&&!arrangement||arrangement&&(!causal_production||!macro_enabled||!future_enabled){return Err("E_MODEL: exact observed Sound arrangement-language edition".into());}
         let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
         if causal_production{
             // Every ordinary waveform lesson uses the same class of inputs
@@ -418,13 +441,44 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 "audio-flow"|"native-conditioning" if production_curriculum::acoustic_goal_lesson(*ordinal,round)=>goals,
                 _=>natural,
             };
+            let lexical=if arrangement&&matches!(role,"sound-structure"|"audio-flow"|"native-conditioning"|"audio-continuation")&&production_curriculum::acoustic_goal_lesson(*ordinal,round){
+                lexical_goal(&raw,&raw_valid,&source,&projection,rate,n,if role=="audio-continuation"{prefix}else{0},b)?
+            }else{None};
+            let lexical_control=lexical.is_some();
+            if let Some((goal,receipt))=lexical{structure=goal;observation["explicitArrangementGoal"]=receipt;}
             observation["causalProductionCurriculum"]=json!({"policy":production_curriculum::POLICY,"genreFromVerifiedMetadata":style&&brief!="Sound",
-                "explicitAcousticGoal":matches!(role,"audio-flow"|"native-conditioning")&&production_curriculum::acoustic_goal_lesson(*ordinal,round),
-                "targetDescriptorInContinuationScore":false,"independentMusicalQualityAccepted":false});
+                "explicitAcousticGoal":lexical_control||matches!(role,"audio-flow"|"native-conditioning")&&production_curriculum::acoustic_goal_lesson(*ordinal,round),
+                "targetDescriptorInContinuationScore":role=="audio-continuation"&&lexical_control,"independentMusicalQualityAccepted":false});
         }
         let mut forecast_label=None;
         let form=if role=="long-form-sound"{
             let cap=graph["inputs"]["form"]["shape"][1].as_u64().ok_or("E_MODEL: Sound form extent")? as usize;
+            let mode=ordinal.wrapping_add(round)%(if arrangement{4}else if macro_enabled{3}else{2});
+            // Lexical arrangement lessons use the same section line syntax
+            // consumed by native form-search. No source-specific title, score
+            // or future descriptor enters the independently supplied brief.
+            let lexical=if arrangement&&mode==3{
+                let (_,extent)=dimensions(&raw)?;
+                let channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: lexical Sound source channels")? as usize;
+                let count=source["window"]["validExtent"][1].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_CLOCK: lexical Sound observed extent")?;
+                let original_rate=source["clock"]["sampleRate"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_CLOCK: lexical Sound source rate")?;
+                let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+                let value=arrangement_language::observe(&raw.values,&raw_valid.values,channels,extent,count,original_rate,cap+1,ordinal.wrapping_add(round)/4,&|work|{
+                    b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: lexical Sound arrangement work")?;
+                    if next>remaining{return Err("E_RESOURCE_EXHAUSTED: lexical Sound arrangement".into());}used.set(next);Ok(())
+                })?;
+                b.charge(used.get(),0)?;
+                if let Some(value)=value{
+                    let first=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: lexical Sound source start")?;
+                    let original=source["window"]["sourceShape"][2].as_u64().ok_or("E_CLOCK: lexical Sound original extent")?;
+                    if first.checked_add(count as u64).is_none_or(|end|end>original){return Err("E_EVIDENCE: lexical Sound source extent".into());}
+                    observation["arrangementLanguage"]=json!({"policy":arrangement_language::POLICY,"sourceStart":first,
+                        "sourceRate":original_rate,"sourceFrames":count,"spanBoundaries":value.boundaries,"semanticSectionBoundariesObserved":false,
+                        "orderedContiguousObservedWindow":true,"futureDescriptorInBrief":false,"independentMusicalQualityAccepted":false});
+                    Some(value.text)
+                }else{None}
+            }else{None};
+            if lexical.is_some(){lexical}else{
             let (text,receipt)=observed_form_hierarchy(&raw,&raw_valid,&source,cap.checked_add(1).ok_or("E_LIMIT: Sound form target")?,b)?;
             let first=receipt["sourceWindowStart"].as_u64().unwrap_or(0);
             let frames=receipt["originalFrames"].as_u64().unwrap_or(1).max(1);
@@ -435,7 +489,6 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             // Alternate independently observed forecast lessons with complete
             // hierarchy lessons. Only the single new category is supervised
             // on a forecast lesson; historical tokens are causal inputs.
-            let mode=ordinal.wrapping_add(round)%(if macro_enabled{3}else{2});
             if macro_enabled&&mode==1{
                 if let Some((history,label,pin))=macro_lesson(&raw,&raw_valid,&source,&projection,rate,prefix,n,score_cap/3,false,b)?{
                     let plan_text=format!("{}{label}",future_plan::macro_prefix(&history)?);
@@ -454,6 +507,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                     }else{Some(text)}
                 }else{Some(text)}
             }else{Some(text)}
+            }
         }else{None};
         let score_text=if role=="audio-continuation"{
             let cap=graph["inputs"]["score_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound history score extent")? as usize;

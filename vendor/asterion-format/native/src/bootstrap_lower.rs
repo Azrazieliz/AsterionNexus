@@ -1584,8 +1584,8 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
     let tier=match q.get("spatialSourceTier"){None=> "legacy",Some(v)=>v.as_str().ok_or("E_TYPE: E04 direct source tier")?};
     let (bundle,limit):(&[u8],u64)=match tier{
         "legacy"=>(include_bytes!("animation_training_seed.json.gz").as_slice(),8u64<<20),
-        "professional"=>(include_bytes!("animation_training_seed_professional.json.gz").as_slice(),8u64<<20),
-        "large"=>(include_bytes!("animation_training_seed_large.json.gz").as_slice(),8u64<<20),
+        "professional"|"professional-appearance-memory-v1"=>(include_bytes!("animation_training_seed_professional.json.gz").as_slice(),8u64<<20),
+        "large"|"large-appearance-memory-v1"=>(include_bytes!("animation_training_seed_large.json.gz").as_slice(),8u64<<20),
         _=>return Err("E_TYPE: unknown direct E04 source tier".into())
     };
     let source_memory=b.limits.memory_bytes;
@@ -1594,6 +1594,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
     flate2::read::GzDecoder::new(bundle).take(limit+1).read_to_end(&mut raw)?;
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled animation source definition".into());}
     let mut definition=super::parse(&raw,b)?;
+    if tier.ends_with("-appearance-memory-v1"){animation::derive_appearance_memory_seed(&mut definition,tier,b)?;}
     if definition["profile"]!="E04"{return Err("E_INTEGRITY: bundled animation source profile".into());}
     let source_tier=definition.get("sourceTier").cloned();
     if tier=="legacy"&&source_tier.is_some()||tier!="legacy"&&source_tier.as_ref().is_none_or(|m|
@@ -1712,6 +1713,9 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     let tier=q.get("soundCapacityEdition").and_then(Value::as_str);
     let (source,required_storage,required_memory)=match tier{
         None=>(include_bytes!("sound_training_seed.json.gz").as_slice(),0,0),
+        Some("nexus.sound.studio.v5")=>(include_bytes!("sound_training_seed_studio_v5.json.gz").as_slice(),0,0),
+        Some("nexus.sound.concert.v5")=>(include_bytes!("sound_training_seed_concert_v5.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
+        Some("nexus.sound.symphonic.v5")=>(include_bytes!("sound_training_seed_symphonic_v5.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),
         Some("nexus.sound.studio.v4")=>(include_bytes!("sound_training_seed_studio_v4.json.gz").as_slice(),0,0),
         Some("nexus.sound.concert.v4")=>(include_bytes!("sound_training_seed_concert_v4.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
         Some("nexus.sound.symphonic.v4")=>(include_bytes!("sound_training_seed_symphonic_v4.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),

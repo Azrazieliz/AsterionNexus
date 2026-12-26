@@ -1863,6 +1863,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut radiance_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::radiance::construct(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::radiance::exact_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: original radiance teacher must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["originalRadianceSupervision"]=json!({"schema":crate::owned_artwork_corpus::radiance::POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;radiance_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         let override_base=base!=*provider;
         let retained=||if override_base{Some(base.clone())}else{None};
         let Some(growth)=state["request"].get("specialistCapacityGrowth") else{return Ok((retained(),retention,None,interior_deferred));};
@@ -1901,7 +1930,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_growth=image&&!refinement_applied&&!typed_observation_applied&&packing.get("interiorWeight").is_some()&&(interior_applied||packed_count<=flow_count);
+        let packed_growth=image&&!refinement_applied&&!typed_observation_applied&&!radiance_applied&&packing.get("interiorWeight").is_some()&&(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
             let shape=crate::owned_inference::integers(&base["architecture"]["programs"]["codec"]["inputs"]["texture_source"]["shape"])?;
             let [_,c,h,w]:[usize;4]=shape.try_into().map_err(|_|"E_SHAPE: actual packed detail source grid")?;
@@ -1987,7 +2016,7 @@ impl NativeSession{
             Err(error)=>return Err(error)
         }
         let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
-        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,"plan":plan,"baseProposalDigest":base_digest,
+        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,"radianceTeacherApplied":radiance_applied,"plan":plan,"baseProposalDigest":base_digest,
             "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
             "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":target,
             "branchMasterAndMomentBytes":new_parameters.checked_mul(20).ok_or("E_LIMIT: logical specialty storage")?,
@@ -2444,32 +2473,37 @@ impl NativeSession{
             // The exact previous signed inventory can stay directly
             // compatible; additive packed migration is independently proven.
             if check_incremental_topology(old,z).is_ok(){return Ok(BTreeSet::new());}
-            let (base,_,fresh)=incremental_base(old,provider,image,b)?;
+            let (mut base,_,fresh)=incremental_base(old,provider,image,b)?;
             if &base==z{return Ok(fresh);}
             if image{
-                let matches_typed=|teacher:&Value,b:&mut Budget<'_>|->Result<bool>{
-                    if let Some(typed)=crate::owned_artwork_corpus::typed_observation::construct(teacher,b)?{
-                        return Ok(&typed==z&&crate::owned_artwork_corpus::typed_observation::exact_successor(teacher,z,b)?.is_empty());
-                    }
-                    Ok(false)
-                };
-                let matches_refinement=|teacher:&Value,b:&mut Budget<'_>|->Result<bool>{
-                    if matches_typed(teacher,b)?{return Ok(true);}
-                    if let Some(coarse)=crate::owned_artwork_corpus::refinement::construct(teacher,b)?{
-                        if !crate::owned_artwork_corpus::refinement::exact_successor(teacher,&coarse,b)?.is_empty(){
-                            return Err("E_INTEGRITY: reconstructed coarse teacher changed learned slots".into());
-                        }
-                        return Ok(&coarse==z||matches_typed(&coarse,b)?);
-                    }
-                    Ok(false)
-                };
-                if matches_refinement(&base,b)?{return Ok(fresh);}
-                if let Some(teacher)=crate::owned_artwork_corpus::interior::construct(&base,b)?{
-                    if !crate::owned_artwork_corpus::interior::exact_successor(&base,&teacher,b)?.is_empty(){
-                        return Err("E_INTEGRITY: recorded interior teacher changed parameters".into());
-                    }
-                    if &teacher==z||matches_refinement(&teacher,b)?{return Ok(fresh);}
+                // Read the claimed exact markers and reconstruct only those
+                // native migrations that were actually selected. Do not
+                // clone giant graphs repeatedly to try every subset.
+                let profile=|q:&Value|q.pointer("/architecture/source/imageProfile").cloned().unwrap_or(Value::Null);
+                let wanted=profile(z);let seen=profile(&base);
+                if wanted["artworkDetailPacking"].get("interiorWeight").is_some()&&seen["artworkDetailPacking"].get("interiorWeight").is_none(){
+                    let teacher=crate::owned_artwork_corpus::interior::construct(&base,b)?.ok_or("E_INTEGRITY: recorded interior teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::interior::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: interior teacher changed learned slots".into());}
+                    base=teacher;
                 }
+                let wish=&wanted["corpusFlowProjection"]["selfSupervision"];
+                let path="/architecture/source/imageProfile/corpusFlowProjection/selfSupervision";
+                if wish.get("refinementSource").is_some()&&base.pointer(path).and_then(|v|v.get("refinementSource")).is_none(){
+                    let teacher=crate::owned_artwork_corpus::refinement::construct(&base,b)?.ok_or("E_INTEGRITY: recorded coarse-parent teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::refinement::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: coarse-parent teacher changed learned slots".into());}
+                    base=teacher;
+                }
+                if wish.get("typedObservedFields").is_some()&&base.pointer(path).and_then(|v|v.get("typedObservedFields")).is_none(){
+                    let teacher=crate::owned_artwork_corpus::typed_observation::construct(&base,b)?.ok_or("E_INTEGRITY: recorded typed source teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::typed_observation::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: typed source teacher changed learned slots".into());}
+                    base=teacher;
+                }
+                if wish.get("radiancePyramid").is_some()&&base.pointer(path).and_then(|v|v.get("radiancePyramid")).is_none(){
+                    let teacher=crate::owned_artwork_corpus::radiance::construct(&base,b)?.ok_or("E_INTEGRITY: recorded radiance source teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::radiance::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: radiance source teacher changed learned slots".into());}
+                    base=teacher;
+                }
+                if &base==z{return Ok(fresh);}
             }
             Err("E_INCOMPATIBLE: retained corpus proposal is not the exact native reconstructed teacher or parameter migration".into())
         };
@@ -2486,9 +2520,12 @@ impl NativeSession{
                 let coarse=if image&&growth["coarseParentTeacherApplied"]==true{
                     crate::owned_artwork_corpus::refinement::construct(&interior,b)?.ok_or("E_INTEGRITY: recorded coarse-parent teacher extension is unavailable")?
                 }else{interior};
-                derived=if image&&growth["typedObservationTeacherApplied"]==true{
+                let typed=if image&&growth["typedObservationTeacherApplied"]==true{
                     crate::owned_artwork_corpus::typed_observation::construct(&coarse,b)?.ok_or("E_INTEGRITY: recorded typed source teacher extension is unavailable")?
                 }else{coarse};
+                derived=if image&&growth["radianceTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::radiance::construct(&typed,b)?.ok_or("E_INTEGRITY: recorded radiance source teacher extension is unavailable")?
+                }else{typed};
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived

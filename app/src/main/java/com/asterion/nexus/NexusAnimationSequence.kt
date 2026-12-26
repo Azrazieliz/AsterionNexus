@@ -32,7 +32,18 @@ internal object NexusAnimationSequence {
         require(request.has("transport")== (transport!=null))
         val key=p.digest(request)
         val index=File(store.directory(base,"index"),key)
-        val studio=request.has("animationConstruction")||request.has("steps")
+        val appearance=request.optJSONObject("layout")?.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&
+            (request.has("anchor")||request.has("previous")||request.has("keys"))
+        val studio=request.has("animationConstruction")||request.has("steps")||appearance
+        fun appearanceReceipt(row:JSONObject){
+            val result=row.getJSONObject("appearanceMemoryReceipt")
+            require(result.getString("schema")=="observed-causal-appearance-regions/1"&&!result.getBoolean("futureFramesUsed")&&!result.getBoolean("identityEstablished"))
+            val pages=result.getJSONArray("pages");require(pages.length() in 1..2)
+            for(i in 0 until pages.length()){
+                val page=pages.getJSONObject(i);require(p.sha.matches(page.getString("firstSha256"))&&page.getInt("knownFrames") in 1..2)
+                if(page.getInt("knownFrames")==2)require(p.sha.matches(page.getString("secondSha256")))
+            }
+        }
         val blobs=store.directory(base,"plates")
         fun checked(data:ByteArray,id:String):Window {
             require(sha(data)==id&&data.size%stride==0){"A saved Animation window changed"}
@@ -49,6 +60,7 @@ internal object NexusAnimationSequence {
                 val receipt=row.remove("receipt")
                 require(row.get("scope")==key&&receipt==p.digest(row)&&row.has("writing")== (writing!=null))
                 transport.observe(key,blob,request,row.getJSONObject("transport"))
+                if(appearance)appearanceReceipt(row)
                 writing?.observe(row.getJSONObject("writing"))
                 blob
             }else if(studio&&writing==null){
@@ -57,6 +69,7 @@ internal object NexusAnimationSequence {
                 require(row.getString("scope")==key&&receipt==p.digest(row))
                 if(request.has("steps"))require(row.getInt("steps")==request.getInt("steps"))
                 if(request.has("animationConstruction"))require(row.getInt("pages")>0&&p.sha.matches(row.getString("construction")))
+                if(appearance)appearanceReceipt(row)
                 row.getString("blob")
             }else if(writing==null){
                 require(index.length()==64L)
@@ -67,7 +80,8 @@ internal object NexusAnimationSequence {
                 require(row.get("scope")==key)
                 val evidence=row.getJSONObject("writing")
                 val blob=row.getString("blob")
-                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)))
+                val memory=if(appearance){appearanceReceipt(row);p.canonical(row.getJSONObject("appearanceMemoryReceipt"))}else ""
+                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)+memory))
                 writing.observe(evidence)
                 blob
             }
@@ -77,6 +91,7 @@ internal object NexusAnimationSequence {
             return checked(source.readBytes(),id)
         }
         val out=invoke(request)
+        if(appearance)appearanceReceipt(out)
         if(request.has("steps"))require(out.getInt("integrationSteps")==request.getInt("steps"))
         if(request.has("animationConstruction"))require(out.getInt("nativeConstructionPages")>0&&p.sha.matches(out.getString("nativeConstructionDigest")))
         if(request.has("motionClock"))require(p.same(request.getJSONObject("motionClock"),out.getJSONObject("motionClock"))){
@@ -94,6 +109,7 @@ internal object NexusAnimationSequence {
             val matches=out.getJSONObject("transport")
             transport.observe(key,result.id,request,matches)
             val row=JSONObject().put("scope",key).put("blob",result.id).put("transport",matches)
+            if(appearance)row.put("appearanceMemoryReceipt",out.getJSONObject("appearanceMemoryReceipt"))
             if(writing!=null){
                 val evidence=out.getJSONObject("writing")
                 writing.observe(evidence)
@@ -105,12 +121,14 @@ internal object NexusAnimationSequence {
             val row=JSONObject().put("scope",key).put("blob",result.id)
             if(request.has("steps"))row.put("steps",out.getInt("integrationSteps"))
             if(request.has("animationConstruction"))row.put("pages",out.getInt("nativeConstructionPages")).put("construction",out.getString("nativeConstructionDigest"))
+            if(appearance)row.put("appearanceMemoryReceipt",out.getJSONObject("appearanceMemoryReceipt"))
             row.put("receipt",p.digest(row));store.write(index,p.utf8(p.canonical(row)))
         }else if(writing==null)store.write(index,p.utf8(result.id)) else{
             val evidence=out.getJSONObject("writing")
             writing.observe(evidence)
             val row=JSONObject().put("scope",key).put("blob",result.id).put("writing",evidence)
-                .put("receipt",p.digest(key+result.id+p.canonical(evidence)))
+            val memory=if(appearance){val receipt=out.getJSONObject("appearanceMemoryReceipt");row.put("appearanceMemoryReceipt",receipt);p.canonical(receipt)}else ""
+            row.put("receipt",p.digest(key+result.id+p.canonical(evidence)+memory))
             store.write(index,p.utf8(p.canonical(row)))
         }
         return result
@@ -335,6 +353,13 @@ internal object NexusAnimationSequence {
             val scripts=NexusAnimationWriting.Selection(c,take.project,signal)
             val pulses=E04PulseSession.Sources(c,take,total,signal)
             val shotEvidence=JSONArray()
+            // In a fresh causal-memory edition, use one actual selected
+            // Knowledge construction across the authored film, rather than
+            // resampling its thematic/material identity on every cut. A cut
+            // changes direction and camera, not the underlying selected file.
+            val stableScene=if(layout.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&take.studioBrief!=null&&selected.isNotEmpty()){
+                NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(),signal,"E04").construction
+            }else null
             var unseen=0L;var opaque=true
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
                 codec.write(animation,::pictureRoom){sink->
@@ -347,8 +372,7 @@ internal object NexusAnimationSequence {
                     val openingOnly=draft?.needsOpening(i,identity!=null)==true
                     if(draft!=null&&i!=draft.index&&!openingOnly)continue
                     val semantic=if(take.studioBrief!=null&&selected.isNotEmpty()&&(prior==null||shot.id==take.reviseOnly)){
-                        val prepared=NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04")
-                        val construction=prepared.construction
+                        val construction=stableScene?.let{JSONObject(it.toString())}?:NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04").construction
                         construction.put("shot",JSONObject().put("direction",shot.instruction).put("frames",shot.frames).put("fps",take.fps))
                         construction
                     }else null

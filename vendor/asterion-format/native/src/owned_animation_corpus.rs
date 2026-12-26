@@ -5,6 +5,7 @@ use crate::{Result,operative::{self,Budget},owned_graph::Checked,
     owned_training::CheckpointStorage,native_kernels::tensor_for};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::Arc};
+#[path="owned_animation_appearance_memory.rs"]pub(crate) mod appearance_memory;
 const ROLES:[&str;7]=["temporal-codec","temporal-flow","native-conditioning","spatial-motion","spatial-construction","artwork-correspondence","edit-localization"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E04"&&a["source"]["purpose"]=="owned-animation-corpus-acquisition"}
 fn rec(shape:&[usize],values:Vec<f32>)->Value{json!({"shape":shape,"dtype":"f32le","values":values})}
@@ -489,17 +490,40 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 // Typed scene evidence uses only the known opening raster.
                 // Measured screen-space direction, above, is a supervised
                 // instruction; the remaining target frames are never inputs.
-                let(_,h,w)=axes(&media)?;
-                let construction=json!({"kind":"observed-raster","width":w,"height":h});
-                let mut profile=a["source"]["animationProfile"]["construction"].clone();profile["maximum_depth"]=json!(8);
-                let typed=crate::native_session::typed_geometry(&construction,&profile,&tokenizer["merges"],b)?;
+                let(f,h,w)=axes(&media)?;
+                let profile=&a["source"]["animationProfile"];
+                let visit=source["selection"]["animationVisit"].as_u64().unwrap_or(0);
+                // Keep one ordinary typed-structure view in the curriculum
+                // rotation; the new role is additional acquisition, not an
+                // erasure of the signed general scene-field mechanism.
+                let appearance_enabled=profile["appearanceMemory"]==appearance_memory::MARKER;
+                let (appearance_lesson,pair_lesson)=if appearance_enabled{appearance_memory::lesson(operative::field(&source,"sha256")?,visit)?}else{(false,visit%2==1)};
+                let observed_memory=appearance_enabled&&appearance_lesson;
+                if profile["appearanceMemory"]==appearance_memory::MARKER{direction["causalAppearanceTeacher"]=json!(observed_memory);}
+                let typed=if observed_memory{
+                    let nodes=usize::try_from(profile["construction"]["nodes"].as_u64().ok_or("E_MODEL: E04 typed appearance nodes")?)?;
+                    let labels=usize::try_from(profile["construction"]["label_tokens"].as_u64().ok_or("E_MODEL: E04 typed appearance labels")?)?;
+                    let paired=role=="native-conditioning"&&graph["inputs"].get("next_image").is_some()&&pair_lesson;
+                    let plane=h*w;let known=1+usize::from(paired&&valid.values[plane..2*plane].contains(&1.));
+                    appearance_memory::graph(w,h,known,nodes,labels,&|t,i|{
+                        if valid.values[t*plane+i]!=1.{return None;}
+                        Some(std::array::from_fn(|ch|((media.values[(ch*f+t)*plane+i]+1.)*127.5).round().clamp(0.,255.)as u8))
+                    },b)?
+                }else{
+                    let construction=json!({"kind":"observed-raster","width":w,"height":h});
+                    let mut profile=profile["construction"].clone();profile["maximum_depth"]=json!(8);
+                    crate::native_session::typed_geometry(&construction,&profile,&tokenizer["merges"],b)?
+                };
                 for(k,v)in typed.as_object().ok_or("E_MODEL: actual animation typed fields")?{put(fields,k,v.clone())?;}
             }
             if matches!(role,"native-conditioning"|"edit-localization"){put(fields,"image",image.clone())?;}
             if role=="native-conditioning"&&graph["inputs"].get("next_image").is_some(){
                 // Alternate a still-to-motion visit with a known two-frame
                 // opening. No frame after those two is ever conditioning.
-                let paired=source["selection"]["animationVisit"].as_u64().unwrap_or(0)%2==1;
+                let visit=source["selection"]["animationVisit"].as_u64().unwrap_or(0);
+                let paired=if a["source"]["animationProfile"]["appearanceMemory"]==appearance_memory::MARKER{
+                    appearance_memory::lesson(operative::field(&source,"sha256")?,visit)?.1
+                }else{visit%2==1};
                 let(next,known)=known_opening(&media,&valid,paired)?;
                 put(fields,"next_image",next)?;direction["knownOpeningFrames"]=json!(known);
             }

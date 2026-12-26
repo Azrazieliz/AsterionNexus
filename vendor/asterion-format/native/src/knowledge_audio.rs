@@ -171,7 +171,7 @@ fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
     if models.len()!=evaluated.len()||articulation.as_ref().is_some_and(|v|v.len()!=models.len()){
         return Err("E_INTEGRITY: incomplete audio comparison".into())
     }
-    let timbre=|index:usize|articulation.as_ref().and_then(|v|v[index]);
+    let timbre=|index:usize|articulation.as_ref().map(|v|v[index]).unwrap_or_default();
     let compare=|new:Errors,old:Errors,i:usize,j:usize|{
         let (safe,better)=comparison(new,old);
         let (stable,improved)=colour::comparison(timbre(i),timbre(j));
@@ -185,16 +185,17 @@ fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
             report["previous"]["attackError"]=json!(errors.2);
             report["previous"]["releaseError"]=json!(errors.3);
         }
-        if colour::active(&prior_model.1)&&timbre(models.len()).is_none(){
+        if colour::active(&prior_model.1)&&!timbre(models.len()).complete_for(&prior_model.1){
             return Err("E_INCONCLUSIVE: lost preceding Artist timbre evidence".into())
         }
-        if articulation.is_some(){report["previous"]["articulationMAE"]=json!(timbre(models.len()));}
+        if articulation.is_some(){report["previous"]["articulationMAE"]=json!(timbre(models.len()).linear);
+            report["previous"]["extendedArticulationMAE"]=json!(timbre(models.len()).extended);}
         Some(errors)
     }else{None};
     let mut alternatives=Vec::new();
     let mut best=None;
     let base=*evaluated.first().ok_or("E_INCOMPLETE: missing Artist baseline")?;
-    let ranking=|i:usize|(rank(evaluated[i]),timbre(i).unwrap_or([f64::INFINITY;2]));
+    let ranking=|i:usize|(rank(evaluated[i]),timbre(i).rank());
     for (index,((weight,model),&errors)) in models.iter().zip(&evaluated).enumerate(){
         let level=&model["levelExponent"];
         let (_,benefit)=compare(errors,base,index,0);
@@ -206,7 +207,7 @@ fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
             Some(colour::ablation(model,&models[..index])?)
         }else{None};
         let contribution=control.is_none_or(|j|{
-            comparison(errors,evaluated[j]).0&&colour::comparison(timbre(index),timbre(j)).1
+            comparison(errors,evaluated[j]).0&&colour::own_benefit(model,timbre(index),timbre(j))
         });
         let admissible=benefit&&contribution&&vs_previous.is_none_or(|(safe,_)|safe);
         let mut entry=json!({"spectralStrength":weight,"levelExponent":level,"bandMAE":errors.0,
@@ -216,7 +217,8 @@ fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
             entry["improvesPrevious"]=json!(improved);
         }
         if articulation.is_some(){
-            entry["articulationMAE"]=json!(timbre(index));
+            entry["articulationMAE"]=json!(timbre(index).linear);
+            entry["extendedArticulationMAE"]=json!(timbre(index).extended);
             if let Some(j)=control{
                 entry["withoutArticulation"]=json!(j);
                 entry["articulationBenefit"]=json!(contribution);
@@ -238,7 +240,8 @@ fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
     let (_,model)=models.swap_remove(choice);
     report["offset"]=model["offset"].clone();
     report["levelExponent"]=model["levelExponent"].clone();
-    if articulation.is_some(){report["articulation"]["selected"]=json!(colour::active(&model));}
+    if articulation.is_some(){report["articulation"]["selected"]=json!(colour::active(&model));
+        if report["articulation"].get("extended").is_some(){report["articulation"]["extended"]["selected"]=json!(model.get("articulationV2").is_some());}}
     for field in ["attackExponent","releaseExponent"]{
         if let Some(gain)=model.get(field){report[field]=gain.clone();}
     }
