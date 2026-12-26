@@ -1664,6 +1664,7 @@ impl NativeSession {
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
+            "nativeWrittenMethodologyLiteral"=>self.written_methodology_literal(&q,&mut b,cancel.clone()),
             "nativeTextSpecialistPlan"=>self.text_specialist_plan(&q,&mut b),
             "nativeIdentificationEvidence" if q.get("timeline").is_some()=>self.identification_frame(&q,&mut b,cancel.clone()),
             "nativeIdentificationEvidence"=>self.identification_evidence(&q,&mut b,cancel.clone()),

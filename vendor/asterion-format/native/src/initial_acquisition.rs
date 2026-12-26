@@ -45,6 +45,7 @@ mod storage;
 #[path = "initial_seed_prefix.rs"]
 mod seed_prefix;
 pub(crate) use storage::{visual_fields,visual_field_pages,visual_selected_page,typed_geometry};
+#[path = "voice_acoustic_correction.rs"]mod acoustic_correction;
 #[path = "initial_refinement.rs"]
 mod refinement;
 #[path = "initial_text_foundation.rs"]
@@ -397,6 +398,19 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         "maximumScheduleWeight":1048576,"learningRateRange":[1e-10,1.0],
         "weightDecayRange":[0.0,1.0],"gradientClipRange":[1e-9,10000.0]});
     let mut checked=owned_graph::admit(&request["proposal"], &enrollment, &authority, &json!({}), b)?;
+    if acoustic_correction::validate(request)?{
+        let graph=checked.graphs.get("voice.waveform-continuation").ok_or("E_MODEL: exact acoustic corrective graph")?;
+        let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+        let local=acoustic_correction::select(graph,&|w|{b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: acoustic correction ancestry")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: acoustic correction ancestry".into())}used.set(next);Ok(())})?;
+        b.charge(used.get(),0)?;
+        let selected=local.iter().map(|name|operative::field(&graph["parameters"][*name],"acquisitionKey").map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+        let selected_graph=checked.recipe["stages"].as_array().and_then(|v|v.first()).ok_or("E_MODEL: exact acoustic corrective stage")?;
+        if selected_graph["graph"]!="voice.waveform-continuation"{return Err("E_MODEL: actual corrective graph differs".into())}
+        checked.recipe["exclusiveParameters"]=json!(selected);
+        checked.recipe["refinementFocus"]=json!(acoustic_correction::POLICY);
+        checked.recipe["refinementGraphs"]=json!(["voice.waveform-continuation"]);
+    }
     if let Some(component)=request["authority"]["refinementFocus"].as_str(){
         // Select by graph incidence, never by a parameter-name prefix.
         // An edge reached by another component freezes the entire tensor,
@@ -661,7 +675,7 @@ fn advance_with_recovery(
     let mut request = parse(bytes, &mut b)?;
     authorize(&request, grant, &mut b)?;
     if let Some(g)=grant{b.limits.work=private_work(&request,g)?;}
-    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some()||text_foundation::selected(&request)&&!grant.is_some_and(|g|g.verify))&&parent.is_none(){
+    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some()||request["proposal"]["architecture"]["source"].get("voiceAcousticCorrection").is_some()||text_foundation::selected(&request)&&!grant.is_some_and(|g|g.verify))&&parent.is_none(){
         return Err("E_PERMISSION: targeted acquisition requires an authenticated predecessor".into())
     }
     let revision = format!("{:x}", Sha256::digest(bytes));

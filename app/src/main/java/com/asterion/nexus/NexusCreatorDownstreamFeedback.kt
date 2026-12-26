@@ -1,0 +1,190 @@
+package com.asterion.nexus
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+
+/** Incremental exact consumer measurement, separate from the K-file's own
+ * evolution and the E09 optimizer. The index is merely a lookup accelerator;
+ * the evidence used by curriculum selection is reopened signed proof. */
+internal object NexusCreatorDownstreamFeedback {
+    private val p=NexusCorpusProtocol
+    private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-creator-downstream-evidence").also{
+        require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))
+    }
+    private fun proof(c:Context,knowledge:String,output:String)=AtomicFile(File(root(c),"$knowledge-$output.signed").also{
+        require(p.sha.matches(knowledge)&&p.sha.matches(output)&&it.canonicalFile==it)
+    })
+    private fun sectionProof(c:Context,pin:NexusPrivateReviewSource.Binding,output:String,ordinal:Int)=AtomicFile(
+        File(root(c),"${pin.sha}-$output-$ordinal.section.signed").also{
+            require(p.sha.matches(pin.sha)&&p.sha.matches(output)&&ordinal>0&&it.canonicalFile==it)
+        })
+    private fun reopenSection(c:Context,pin:NexusPrivateReviewSource.Binding,output:String,ordinal:Int,receiptSha:String,literalSha:String):JSONObject?{
+        val value=NexusPhoneReview.load(sectionProof(c,pin,output,ordinal))?:return null
+        if(value.getString("schema")!="nexus.creator-downstream-methodology-section/1"||value.getString("knowledgeSha256")!=pin.sha||
+            value.getString("knowledgeRevision")!=pin.revision||value.getString("outputSha256")!=output||
+            value.getString("receiptSha256")!=receiptSha||value.getInt("ordinal")!=ordinal||
+            value.getJSONObject("proof").getString("literalSha256")!=literalSha)return null
+        return value.getJSONObject("proof")
+    }
+    private fun checked(c:Context,pin:NexusPrivateReviewSource.Binding,output:String):JSONObject?{
+        val value=NexusPhoneReview.load(proof(c,pin.sha,output))?:return null
+        require(value.getString("schema")==NexusCreatorDownstreamCore.SCHEMA&&value.getString("knowledgeSha256")==pin.sha&&
+            value.getString("knowledgeNamespace")==pin.namespace&&value.getString("knowledgeRevision")==pin.revision&&
+            value.getString("outputSha256")==output&&value.getString("consumerProfile")=="E07"&&
+            !value.getBoolean("productionQualityAccepted")&&!value.getBoolean("causalUtilityEstablished"))
+        return value
+    }
+    private class Index(c:Context):SQLiteOpenHelper(c,"nexus-creator-downstream-evidence.db",null,1){
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE uses(knowledge TEXT NOT NULL,output TEXT NOT NULL,positive INTEGER NOT NULL,failure INTEGER NOT NULL,PRIMARY KEY(knowledge,output))")
+            db.execSQL("CREATE INDEX uses_positive ON uses(knowledge,positive,output)")
+            db.execSQL("CREATE INDEX uses_failure ON uses(knowledge,failure,output)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("No downstream evidence migration")
+        fun remember(pin:NexusPrivateReviewSource.Binding,value:JSONObject){
+            writableDatabase.insertWithOnConflict("uses",null,ContentValues().apply{
+                put("knowledge",pin.sha);put("output",value.getString("outputSha256"))
+                put("positive",if(value.optBoolean("verifiedPositiveUse"))1 else 0)
+                put("failure",if(value.optBoolean("diagnosticFailure"))1 else 0)
+            },SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        fun example(c:Context,pin:NexusPrivateReviewSource.Binding,positive:Boolean):JSONObject?{
+            val field=if(positive)"positive"else "failure";val flag=if(positive)"verifiedPositiveUse"else "diagnosticFailure"
+            readableDatabase.rawQuery("SELECT output FROM uses WHERE knowledge=? AND $field=1 ORDER BY output",arrayOf(pin.sha)).use{rows->
+                while(rows.moveToNext()){
+                    val actual=runCatching{checked(c,pin,rows.getString(0))}.getOrNull()
+                    if(actual?.optBoolean(flag)==true)return actual
+                }
+            };return null
+        }
+    }
+    /** Exact positive and negative consumer observations are independent and
+     * never converted into a synthetic score. Only a source-qualified
+     * positive example can increase the priority of an already tested pair. */
+    fun summary(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
+        if(pin.profile!="K02")return JSONObject()
+        return Index(c).use{index->
+            val positive=index.example(c,pin,true);val failure=index.example(c,pin,false)
+            JSONObject().put("verifiedPositiveUse",positive!=null).put("diagnosticFailure",failure!=null)
+                .apply{
+                    if(positive!=null)put("positiveEvidenceSha256",p.digest(positive)).put("positiveOutputSha256",positive.getString("outputSha256"))
+                    if(failure!=null)put("diagnosticEvidenceSha256",p.digest(failure)).put("diagnosticOutputSha256",failure.getString("outputSha256"))
+                }.put("productionQualityAccepted",false).put("causalUtilityEstablished",false)
+        }
+    }
+    fun priority(summary:JSONObject?):Int=when{
+        summary?.optBoolean("verifiedPositiveUse")!=true->0
+        summary.optBoolean("diagnosticFailure")->1
+        else->2
+    }
+    /** Worker supplies an already completely verified producer receipt.
+     * Each final effective section is independently re-read by exact byte
+     * offset and digest, not by opening the producer or replaying generation. */
+    fun collect(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,s:CancellationSignal){
+        if(ref.profile!="K02"||receipt.optString("profile")!="E07")return
+        val used=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)
+        val pin=NexusKnowledgeFiles.binding(used)
+        require(pin.profile==ref.profile&&pin.namespace==ref.namespace&&pin.revision==ref.revision&&pin.sha==ref.sha)
+        val result=receipt.optJSONObject("nativeResult")?:return
+        if(result.optString("schema")!=NexusWritingSequence.SCHEMA)return
+        val files=receipt.getJSONArray("files")
+        if(files.length()!=1)return
+        val meta=files.getJSONObject(0)
+        if(meta.getString("mime")!="text/plain"||meta.getString("file")!="output-0.txt")return
+        val output=meta.getString("sha256")
+        val verified=checked(c,pin,output)
+        if(verified!=null){
+            Index(c).use{it.remember(pin,verified)}
+            return
+        }
+        val sections=NexusWritingSequence.effectiveSections(result)
+        if(sections.none{section->section.optJSONObject("writtenMethodologyEvidence")?.optJSONArray("policies")?.let{rows->
+            (0 until rows.length()).any{i->rows.getJSONObject(i).let{it.optString("namespace")==pin.namespace&&it.optString("revision")==pin.revision&&it.optString("sha256")==pin.sha}}
+        }==true})return
+        val id=receipt.getString("id")
+        val stub=NexusIntegratedResults.Saved(id,"E07","","text/plain","output-0.txt",meta.getLong("bytes"),output,0L)
+        val (saved,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,stub))
+        require(saved.sha==output&&saved.bytes==meta.getLong("bytes")&&saved.namespace==receipt.getString("namespace")&&
+            saved.revision==receipt.getString("revision")&&saved.producer==receipt.getString("executableSha256"))
+        val index=NexusAnimationWriting.index(result,saved).getJSONArray("sections")
+        val originalStamp=file.lastModified()
+        val measured=NexusPhoneBudget.exclusive(c,s){
+            NexusVisualKnowledge.read(c,pin,s){native->
+                fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
+                    .put("namespace",pin.namespace).put("revision",pin.revision)
+                val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",used.getString("manifestChunk")).toString()))
+                require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K02")
+                val exports=manifest.getJSONObject("exports")
+                if(!exports.has("methodology.evaluate-written"))return@read null
+                val profileObject=exports.getJSONObject("asterion.profile").getString("object")
+                val records=JSONObject(native.request(query("get").put("kind","objects").put("id",profileObject)
+                    .put("pointer","/payload/data/methodology/writtenPolicy").put("limit",1).toString())).getJSONArray("records")
+                require(records.length()==1&&records.getJSONObject(0).getString("id")==profileObject&&records.getJSONObject(0).getBoolean("present"))
+                val policy=records.getJSONObject(0).getJSONObject("value")
+                val proofs=mutableListOf<JSONObject>();var unresolved=0;var eligible=0
+                RandomAccessFile(file,"r").use{reader->
+                    for((i,section) in sections.withIndex()){
+                        s.throwIfCanceled()
+                        val producer=section.optJSONObject("writtenMethodologyEvidence")?:continue
+                        val policies=producer.optJSONArray("policies")?:continue
+                        if((0 until policies.length()).none{j->policies.getJSONObject(j).let{
+                            it.optString("namespace")==pin.namespace&&it.optString("revision")==pin.revision&&it.optString("sha256")==pin.sha
+                        }})continue
+                        eligible++
+                        // The whole retained original was rehashed by the
+                        // existing evolution receipt, so an exact signed
+                        // section observation can resume without another
+                        // evaluator invocation or re-reading its text.
+                        val prior=reopenSection(c,pin,output,i+1,receiptSha,section.getString("literalSha256"))
+                        if(prior!=null){proofs+=prior;continue}
+                        val phase=NexusCreatorDownstreamCore.context(result,section,i+1,sections.size)
+                        if(phase==null){unresolved++;continue}
+                        val span=index.getJSONObject(i)
+                        val extent=span.getLong("bytes")
+                        if(extent>Int.MAX_VALUE||!NexusJournalWire.admitLocal(extent,12))throw NexusResidentBudget.MemoryPressure()
+                        require(span.getString("sha256")==section.getString("literalSha256")&&span.getLong("offset")>=0&&span.getLong("offset")<=reader.length()-extent)
+                        val bytes=ByteArray(extent.toInt());reader.seek(span.getLong("offset"))
+                        var at=0
+                        while(at<bytes.size){s.throwIfCanceled();val n=minOf(65536,bytes.size-at);reader.readFully(bytes,at,n);at+=n}
+                        val text=String(bytes,Charsets.UTF_8)
+                        require(text.toByteArray(Charsets.UTF_8).contentEquals(bytes)&&p.digest(text)==span.getString("sha256"))
+                        val request=JSONObject().put("method","nativeWrittenMethodologyLiteral").put("expected",pin.revision)
+                            .put("literal",text).put("literalSha256",span.getString("sha256"))
+                            .put("mode",phase.first).put("writingContext",phase.second)
+                        val wire=request.toString()
+                        NexusJournalWire.admit(wire.toByteArray(Charsets.UTF_8).size,NexusJournalWire.request,8)
+                        val independent=JSONObject(native.request(wire))
+                        val matched=NexusCreatorDownstreamCore.compare(section,producer,independent,policy,pin.namespace,pin.revision,pin.sha)
+                        if(matched==null)unresolved++else{
+                            s.throwIfCanceled()
+                            NexusPhoneReview.save(sectionProof(c,pin,output,i+1),JSONObject().put("schema","nexus.creator-downstream-methodology-section/1")
+                                .put("knowledgeSha256",pin.sha).put("knowledgeRevision",pin.revision).put("outputSha256",output)
+                                .put("receiptSha256",receiptSha).put("ordinal",i+1).put("proof",matched))
+                            proofs+=matched
+                        }
+                    }
+                }
+                require(file.isFile&&file.length()==saved.bytes&&file.lastModified()==originalStamp)
+                val summary=NexusCreatorDownstreamCore.summarize(proofs)
+                summary.put("verifiedPositiveUse",summary.getBoolean("verifiedPositiveUse")&&unresolved==0&&eligible==proofs.size)
+                    .put("eligibleSections",eligible).put("unresolvedSections",unresolved)
+                    .put("sectionEvidenceDigest",p.digest(JSONObject().put("verified",org.json.JSONArray(proofs))))
+            }
+        }?:return
+        if(measured.getInt("eligibleSections")==0)return
+        val value=measured.put("schema",NexusCreatorDownstreamCore.SCHEMA)
+            .put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision).put("knowledgeSha256",pin.sha)
+            .put("consumerProfile","E07").put("consumerNamespace",saved.namespace).put("consumerRevision",saved.revision)
+            .put("consumerSha256",saved.producer).put("outputSha256",output).put("receiptSha256",receiptSha)
+        s.throwIfCanceled()
+        NexusPhoneReview.save(proof(c,pin.sha,output),value)
+        Index(c).use{it.remember(pin,value)}
+    }
+}

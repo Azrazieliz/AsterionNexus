@@ -530,8 +530,13 @@ internal object NexusSelfTraining {
                     course(training,id).also{q->
                         q.getJSONObject("authority").put("maximumStorageBytes",maximum)
                         NexusCreatorTraining.acousticTopology(q)
-                        prior?.optJSONObject("parent")?.let{old->q.getJSONObject("proposal").getJSONObject("architecture")
-                            .getJSONObject("source").put("componentAcousticParent",old)}
+                        prior?.optJSONObject("parent")?.let{old->
+                            val source=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                            source.put("componentAcousticParent",old)
+                            if(spectral&&corrective!=null&&witnesses!=null)source.put("voiceAcousticCorrection",JSONObject()
+                                .put("policy","asterion.voice-acoustic-continuation-correction/1").put("focus",corrective)
+                                .put("evidenceDigest",p.digest(JSONObject().put("witnesses",witnesses).put("focus",corrective))))
+                        }
                     }
                 }else null
                 NexusLessonCustody.enroll(c,s){
@@ -648,6 +653,8 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val id=inputData.getString("lab")?:return Result.failure()
         val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
+            signal.throwIfCanceled()
+            runCatching{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,id,profile)).get(10,TimeUnit.SECONDS)}
             signal.throwIfCanceled()
             val deadline=android.os.SystemClock.elapsedRealtime()+6*60_000
             var pending=NexusSelfTraining.advance(c,profile,id,signal)

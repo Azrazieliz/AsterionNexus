@@ -52,7 +52,10 @@ internal object NexusKnowledgeObservationQueue {
     fun enqueue(c:Context,id:String,bytes:ByteArray){
         require(p.uuid.matches(id))
         val row=JSONObject(bytes.toString(Charsets.UTF_8))
-        if(references(row).none{ref->NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}==true})return
+        if(references(row).none{ref->
+            (row.optString("profile")=="E07"&&ref.profile=="K02")||
+                NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}==true
+        })return
         val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
         val work=OneTimeWorkRequestBuilder<NexusKnowledgeObservationWorker>().setInputData(workDataOf("id" to id,"sha" to digest))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()).build()
@@ -81,6 +84,14 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
             NexusKnowledgeObservationQueue.Ledger(c).use{ledger->
                 for(ref in NexusKnowledgeObservationQueue.references(receipt)){
                     signal.throwIfCanceled()
+                    // Creator evidence is independent of permission to
+                    // modify the Knowledge. A retained downstream use never
+                    // becomes a self-accepted training example.
+                    if(producer=="E07"&&ref.profile=="K02"){
+                        try{NexusCreatorDownstreamFeedback.collect(c,ref,receipt,sha,signal)}
+                        catch(cancel:android.os.OperationCanceledException){throw cancel}
+                        catch(e:Exception){retry=true}
+                    }
                     try{
                         if(NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}!=true)continue
                         val used=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)

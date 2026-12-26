@@ -483,6 +483,33 @@ Complete draft to revise:
         Ok((observed,captured,selected_evidence,Some(receipt)))
     }
 
+    /// Independent K02 read-only invocation over the actual downstream
+    /// Writing literal. The caller must bind the bytes to its retained
+    /// output; this session binds the opened owner, signed evaluator and
+    /// observed metrics, never the producer's self-evaluation.
+    pub(crate) fn written_methodology_literal(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||self.foreign_request(q)||!self.compute||self.source.reader.authority()!=AuthorityState::Authorized||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2))||q["expected"]!=self.source.revision(){
+            return Err("E_PERMISSION: exact separately opened K02 written evaluator required".into())
+        }
+        let literal=text(q,"literal")?;
+        let sha=sha_text(literal);
+        if q["literalSha256"]!=sha{return Err("E_INTEGRITY: exact downstream literal bytes".into())}
+        let (inputs,facts)=methodology::retained_literal_arguments(q,literal,b)?;
+        let case=inputs["context"].clone();
+        let operation="methodology.evaluate-written";
+        let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual K02 written evaluator export")?;
+        let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs}),b,cancel.clone())?;
+        if output["namespace"]!=self.source.namespace()||output["revision"]!=self.source.revision()||
+            output["mechanism"]!=export.object.to_string()||output["result"]["schema"]!="asterion.written-method-evaluation/1"||
+            output["validatedPure"]!=true||output["acquisitionGranted"]!=false{return Err("E_INTEGRITY: actual read-only K02 evaluator result".into())}
+        self.check_output_retention(&output["dependencies"],"local",&cancel)?;
+        let result=json!({"schema":"asterion.retained-written-methodology-use/1","namespace":self.source.namespace(),
+            "revision":self.source.revision(),"operation":operation,"mechanism":output["mechanism"],"contractChunk":export.contract.to_string(),
+            "literalSha256":sha,"case":case,"observedFacts":facts,"evaluation":output["result"],"qualityAccepted":false,"canonicalWrite":false});
+        b.output(&result)?;Ok(result)
+    }
+
     pub(crate) fn writing_section(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||

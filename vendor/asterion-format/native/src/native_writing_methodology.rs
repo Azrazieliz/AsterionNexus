@@ -64,6 +64,20 @@ fn metrics(text:&str,b:&mut Budget<'_>)->Result<Value>{
         "wordCount":count,"lineCount":lines,"nonemptyLines":nonempty,"paragraphCount":paragraphs,
         "lineBreakCount":text.bytes().filter(|&v|v==b'\n').count()}))
 }
+/// Reconstruct the consumer's independently observable literal facts from
+/// its exact retained UTF-8 bytes. The separately opened K02 evaluator
+/// receives these actual metrics instead of the generator's own claims.
+pub(super) fn retained_literal_arguments(q:&Value,literal:&str,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    if !matches!(q["mode"].as_str(),Some("open"|"continue"|"revise"|"revise-context")){return Err("E_TYPE: actual retained Writing mode".into())}
+    let case=case(q)?;
+    if !matches!(case["writing"]["phase"].as_str(),Some("production"|"revision")){return Err("E_EVIDENCE: actual production section required".into())}
+    let resident=(literal.len()as u64).checked_mul(3).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: retained literal observation workspace")?;
+    if resident>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact retained literal bytes".into())}
+    let facts=metrics(literal,b)?;
+    let native=json!({"writing":{"text":literal,"metrics":facts},"text":literal,"wordCount":facts["wordCount"],
+        "lineCount":facts["lineCount"],"paragraphCount":facts["paragraphCount"]});
+    Ok((json!({"native":native,"context":case}),facts))
+}
 fn known_native(path:&str)->bool{
     matches!(path,"/writing/text"|"/text"|"/writing/metrics/utf8Bytes"|"/writing/metrics/unicodeScalars"|
         "/writing/metrics/graphemes"|"/writing/metrics/wordCount"|"/writing/metrics/lineCount"|
@@ -177,6 +191,21 @@ pub(super) fn evaluate_output(q:&Value,literal:&str,guidance:Value,b:&mut Budget
         json!({"mode":"open","writingContext":{"kind":"light-novel","genres":["Fantasy"],"sectionOrdinal":1,"sections":1,"phase":"production"},
             "knowledge":[{"profile":"K02","namespace":"native-K02","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64),
                 "writtenSourceSha256":digest(text),"writtenPolicy":policy}]})
+    }
+    #[test]fn retained_literal_arguments_recompute_exact_unicode_facts_and_writer_context()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);let q=request();
+        let text="雪の夜。\nWind turns.";
+        let (args,metrics)=retained_literal_arguments(&q,text,&mut b)?;
+        let observed=evaluate_output(&q,text,Value::Null,&mut b)?;
+        assert_eq!(args["context"],observed["case"]);
+        assert_eq!(metrics,observed["observedFacts"]);
+        assert_eq!(args["native"]["writing"]["text"],text);
+        let independently=crate::knowledge_native::evaluate_written_policy(&q["knowledge"][0]["writtenPolicy"],&args["context"],&args["native"],&mut b)?;
+        assert_eq!(independently,observed["policies"][0]["evaluation"]);
+        let mut outline=q.clone();outline["writingContext"]["phase"]=json!("outline");
+        assert!(retained_literal_arguments(&outline,text,&mut b).is_err());
+        Ok(())
     }
     #[test]fn authored_methodology_conditions_actual_output_and_never_guesses_or_vetoes()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);

@@ -387,6 +387,8 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val learning=NexusBackgroundLearningDemand.observe(applicationContext,signal)
         return try{
             signal.throwIfCanceled()
+            runCatching{setForegroundAsync(NexusBackgroundLearningDemand.foreground(applicationContext,key,"E08")).get(10,java.util.concurrent.TimeUnit.SECONDS)}
+            signal.throwIfCanceled()
             val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:return Result.success()
             if(isStopped)return Result.success()
             if(next.retry)return Result.retry()

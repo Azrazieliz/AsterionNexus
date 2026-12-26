@@ -2,6 +2,11 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.ServiceInfo
+import androidx.work.ForegroundInfo
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -98,6 +103,21 @@ internal object NexusBackgroundLearningDemand {
         }
         internal fun yieldFor(message:String){if(!closed.get()&&reason.compareAndSet(null,message))runCatching{signal.cancel()}}
         override fun close(){if(closed.compareAndSet(false,true)){watchers.remove(this);future?.cancel(false)}}
+    }
+    /** A single native update may outlast a normal WorkManager activation.
+     * Use the existing owner-visible foreground service capability rather
+     * than repeatedly cancelling the same expensive indivisible update. */
+    fun foreground(c:Context,identity:String,profile:String):ForegroundInfo{
+        require(profile in NexusIntegratedExecutables.profiles)
+        val channel="nexus-executable-learning"
+        requireNotNull(c.getSystemService(NotificationManager::class.java)).createNotificationChannel(
+            NotificationChannel(channel,"Executable learning",NotificationManager.IMPORTANCE_LOW))
+        val note=Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setContentTitle("Asterion Nexus · $profile learning")
+            .setContentText("Learning from retained evidence · resumes after interruption")
+            .setOngoing(true).setOnlyAlertOnce(true).build()
+        val id=(identity.hashCode() and 0x0fffffff).coerceAtLeast(1)
+        return ForegroundInfo(id,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
     fun observe(c:Context,signal:CancellationSignal):Watch=Watch(c.applicationContext,signal).also{it.start()}
     /** The user is actively setting up Create. A retained form on a sleeping

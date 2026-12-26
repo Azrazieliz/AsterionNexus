@@ -149,14 +149,21 @@ internal object NexusCreatorFullPair {
             // exists. An early oversized or missing pair must not hide a
             // usable fifth, eighth, or later Library entry.
             val priority=compareBy<JSONObject>{it.getString("fileSha256") in learned}
-                .thenByDescending{it.optBoolean("operationalTestPassed")}.thenByDescending{it.getInt("ownerRating")}
+                .thenByDescending{it.optBoolean("operationalTestPassed")}
+                .thenByDescending{NexusCreatorDownstreamFeedback.priority(it.optJSONObject("downstreamEvidence"))}.thenByDescending{it.getInt("ownerRating")}
                 .thenBy{it.getString("fileSha256")}
             var offered=0
             val candidates=NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned,profile=kind,
                 excluded={sha->sha in learned||excluded(sha)}).iterator()
             val chosen=NexusCreatorCandidateSearch.choose(
-                candidates.asSequence().onEach{if(it.optString("trainingPair").isNotBlank())offered++},priority,
+                candidates.asSequence().onEach{if(it.optBoolean("operationalTestPassed")&&it.optString("trainingPair").isNotBlank())offered++},priority,
                 eligible={row->
+                    // A structurally admitted self-output is not an
+                    // independently qualified teacher. Consumer evidence
+                    // only ranks already operation-tested exact examples;
+                    // a failed or unavailable check falls back to independent
+                    // authored construction, not self-reinforcement.
+                    if(!row.optBoolean("operationalTestPassed"))return@choose false
                     val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:return@choose false
                     require(p.digest(raw)==row.getString("trainingPairSha256"))
                     val wrapped=wrap(raw,row.getString("fileSha256"),p.digest(row.getString("namespace")),row.getString("observationSha256"))
@@ -210,6 +217,7 @@ internal object NexusCreatorFullPair {
         // locally issued file can teach the actual constructor without manual
         // exports, prompts, JSON entry, or loading the sealed examples.
         if(!heldOut)for(row in NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned)){
+            if(!row.optBoolean("operationalTestPassed"))continue
             val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:continue
             val source=row.getString("fileSha256")
             require(p.digest(raw)==row.getString("trainingPairSha256"))

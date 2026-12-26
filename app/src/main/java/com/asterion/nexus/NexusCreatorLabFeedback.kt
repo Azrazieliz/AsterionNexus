@@ -195,10 +195,10 @@ internal object NexusCreatorLabFeedback {
         return NexusKnowledgeFiles.entries(c,s).asSequence().filter{it.optString("profile") in setOf("K01","K02","K03","K04","K05","K06")&&
             (profile==null||it.optString("profile")==profile)}
             .map{row->NexusKnowledgeFiles.binding(row)}.filterNot{excluded(it.sha)}
-            .map{pin->pin to NexusKnowledgeRatings.get(c,pin)}
-            .sortedWith(compareBy<Pair<NexusPrivateReviewSource.Binding,Int>>{it.first.sha in learned}
-                .thenByDescending{it.second}.thenBy{it.first.sha})
-            .mapNotNull{(pin,rating)->
+            .map{pin->Triple(pin,NexusKnowledgeRatings.get(c,pin),runCatching{NexusCreatorDownstreamFeedback.summary(c,pin)}.getOrDefault(JSONObject()))}
+            .sortedWith(compareBy<Triple<NexusPrivateReviewSource.Binding,Int,JSONObject>>{it.first.sha in learned}
+                .thenByDescending{NexusCreatorDownstreamFeedback.priority(it.third)}.thenByDescending{it.second}.thenBy{it.first.sha})
+            .mapNotNull{(pin,rating,downstream)->
                 s.throwIfCanceled()
                 val test=try{verify(c,pin,s)}catch(stop:android.os.OperationCanceledException){throw stop}
                     catch(_:Exception){s.throwIfCanceled();return@mapNotNull null}
@@ -207,11 +207,16 @@ internal object NexusCreatorLabFeedback {
                 test.optJSONObject("testedRuleStructure")?.let{output.put("writtenRules",it)}
                 val operational=test.optJSONObject("domainOperationTests")
                 val written=test.optJSONObject("writtenTrials")
-                val checkedDomain=(operational?.optInt("total")?:0)>0&&operational?.optInt("passed")==operational?.optInt("total")||
-                    (written?.optInt("total")?:0)>0&&written?.optInt("matched")==written?.optInt("total")
+                val operationalTotal=operational?.optInt("total")?:0
+                val writtenTotal=written?.optInt("total")?:0
+                // A positive boundary probe cannot mask a known failure in
+                // another independently exercised part of the same file.
+                val checkedDomain=(operationalTotal>0||writtenTotal>0)&&
+                    (operationalTotal==0||operational?.optInt("passed")==operationalTotal)&&
+                    (writtenTotal==0||written?.optInt("matched")==writtenTotal)
                 JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha).put("profile",pin.profile)
                     .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",rating)
-                    .put("operationalTestPassed",checkedDomain)
+                    .put("operationalTestPassed",checkedDomain).put("downstreamEvidence",downstream)
                     .apply{(try{retainedConstruction(c,pin,s)}catch(stop:android.os.OperationCanceledException){throw stop}
                         catch(_:Exception){s.throwIfCanceled();null})?.let{full->
                         full.optString("proposal").takeIf{it.isNotBlank()}?.let{proposal->put("fullProposal",proposal)

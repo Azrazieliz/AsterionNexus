@@ -900,12 +900,17 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
         if(!NexusNativeAcquisitionJobs.attach(c,id,generation,signal))return Result.success()
         val timer=Executors.newSingleThreadScheduledExecutor()
         val deadline=SystemClock.elapsedRealtime()+4*60*1000L
-        timer.schedule({signal.cancel()},250,TimeUnit.SECONDS)
         fun current()=NexusNativeAcquisitionJobs.active(NexusNativeAcquisitionJobs.read(c,id),generation)&&!isStopped
         var learning:NexusBackgroundLearningDemand.Watch?=null
         try{
             if(!NexusNativeAcquisitionJobs.update(c,id,generation,"running"))return Result.success()
             val job=checkNotNull(NexusNativeAcquisitionJobs.read(c,id))
+            val numericLearning=job.optString("kind")=="acquisition"&&job.optString("targetDerivative") in NexusIntegratedExecutables.profiles&&job.optString("mode")!="cancel"
+            // Retain the scheduling boundary between durable updates, but
+            // never hard-cancel a large numeric update solely because an
+            // activation's old four-minute target elapsed. OS stop, actual
+            // pressure and foreground demand still interrupt cooperatively.
+            if(!numericLearning)timer.schedule({signal.cancel()},250,TimeUnit.SECONDS)
             if(job.optString("kind")=="production"){
                 return NexusBackgroundLearningDemand.production(c).use{complete(c,id,generation,runProduction(c,job,id,generation,deadline,::current))}
             }
@@ -916,8 +921,13 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 val outcome=runResearch(c,job,id,generation,deadline,::current)
                 return complete(c,id,generation,outcome)
             }
-            if(job.optString("kind")=="acquisition"&&job.optString("targetDerivative") in NexusIntegratedExecutables.profiles&&job.optString("mode")!="cancel"){
+            if(numericLearning){
                 learning=NexusBackgroundLearningDemand.observe(c,signal);signal.throwIfCanceled()
+                // Older Android policies or revoked service access may
+                // prevent foreground promotion. Fall back to the existing
+                // WorkManager stop signal; do not fail the signed job.
+                runCatching{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,id,job.getString("targetDerivative"))).get(10,TimeUnit.SECONDS)}
+                signal.throwIfCanceled()
             }
             val opening=NexusNativeAcquisitionJobs.opening(c,job,signal)
             fun invoke(operation:String):JSONObject{
