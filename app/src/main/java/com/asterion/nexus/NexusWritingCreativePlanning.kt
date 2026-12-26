@@ -50,6 +50,8 @@ internal object NexusWritingCreativePlanning {
                 progress("Planning section $number of ${request.sections}")
                 val input=JSONObject().put("method","nativeWritingSection").put("expected",pin.revision)
                     .put("mode",if(number==1)"open" else "continue").put("brief",request.outlineBrief()).put("knowledge",knowledge)
+                if((0 until knowledge.length()).any{knowledge.getJSONObject(it).has("writtenPolicy")})
+                    input.put("writingContext",NexusWritingMethodologyCooperation.context(request,"outline",number,request.sections))
                 var requested=emptyList<Int>()
                 if(number>1){
                     val direction=request.outlineDirection(number)

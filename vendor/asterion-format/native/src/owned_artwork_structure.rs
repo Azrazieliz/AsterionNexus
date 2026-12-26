@@ -37,7 +37,7 @@ pub(crate) fn verify_suffix(profile:&Value,g:&Value,residual_end:usize,b:&mut Bu
     let packing=&profile["artworkDetailPacking"];
     let rows=g["nodes"].as_array().ok_or("E_MODEL: Artwork local structure graph")?;
     let Some(weight)=packing.get("structureWeight")else{
-        if residual_end!=rows.len(){return Err("E_MODEL: detached packed Artwork residual output".into());}return Ok(())
+        return super::interior::verify_tail(profile,g,residual_end,b)
     };
     if weight.as_f64().is_none_or(|v|!v.is_finite()||v<=0.){return Err("E_MODEL: positive actual Artwork structure objective".into());}
     let raster=g["outputs"]["packed_texture_reconstruction"].as_str().ok_or("E_MODEL: Artwork local structure origin")?.to_owned();
@@ -79,8 +79,7 @@ pub(crate) fn verify_suffix(profile:&Value,g:&Value,residual_end:usize,b:&mut Bu
         let out=node("concat",feats,json!([1,4*c,hh,ww]),json!({"axis":1}),b)?;
         if g["outputs"][port(f as usize)]!=out{return Err("E_MODEL: actual Artwork structure teacher output".into());}
     }
-    if pos!=rows.len(){return Err("E_MODEL: detached Artwork structure suffix".into());}
-    Ok(())
+    super::interior::verify_tail(profile,g,pos,b)
 }
 
 #[cfg(test)]

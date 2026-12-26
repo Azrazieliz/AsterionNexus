@@ -46,6 +46,27 @@ internal object NexusKnowledgeFiles {
         require(!row.optBoolean("workingK07")){"Canonical K07 belongs to the authority review"}
         return row
     }
+    /** Disposable capability metadata from a verified exact K02 profile.
+     * This never alters the signed Knowledge file or its head revision. */
+    internal fun recordWrittenMethodologyInspection(c:Context,pin:NexusPrivateReviewSource.Binding,source:JSONObject?):JSONObject{
+        require(pin.profile=="K02")
+        val directory=folder(c,pin.namespace)
+        RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is already being revised")).use{
+                val row=metadata(c,pin)
+                if(source!=null){
+                    require(listOf("profile","namespace","revision","sha256","manifestChunk").all{source.get(it)==row.get(it)})
+                    val digest=source.getString("writtenSourceSha256")
+                    val rules=source.getJSONObject("writtenPolicy").getJSONArray("rules").length()
+                    require(p.sha.matches(digest)&&p.digest(source.getJSONObject("writtenPolicy").getString("source"))==digest&&rules>0)
+                    row.put("writtenSourceSha256",digest).put("writtenRuleCount",rules)
+                }
+                row.put("writtenPolicyInspected",true)
+                save(File(directory,pin.sha+".json"),row)
+                return row
+            }
+        }
+    }
     fun binding(row:JSONObject)=NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),
         row.getString("namespace"),row.getString("profile"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"))
     private fun extent(c:Context,pin:NexusPrivateReviewSource.Binding):File =
@@ -578,7 +599,21 @@ internal object NexusKnowledgeFiles {
                     is String->purpose.ifBlank{"Methodology"}
                     else->"Methodology"
                 }
-                JSONObject().put("title",title).put("dependencies",metadata.getJSONArray("dependencies"))
+                JSONObject().put("title",title).put("dependencies",metadata.getJSONArray("dependencies")).apply{
+                    // A separately imported signed written K02 is useful
+                    // directly to E07, without E09 or a visual-study proxy.
+                    if(exports.has("methodology.evaluate-written")){
+                        val policyResult=JSONObject(native.request(query("get").put("kind","objects").put("id",root)
+                            .put("pointer","/payload/data/methodology/writtenPolicy").put("limit",1).toString()))
+                        val policyRows=policyResult.getJSONArray("records")
+                        val policy=policyRows.optJSONObject(0)?.takeIf{it.optBoolean("present")}?.optJSONObject("value")
+                        val source=policy?.optString("source").orEmpty()
+                        val rules=policy?.optJSONArray("rules")
+                        if(policyResult.optBoolean("complete")&&source.isNotBlank()&&(rules?.length()?:0)>0){
+                            put("writtenSourceSha256",p.digest(source));put("writtenRuleCount",rules!!.length())
+                        }
+                    }
+                }
             }
             stage.requireCurrent(c);signal.throwIfCanceled()
             val directory=folder(c,namespace)
@@ -614,8 +649,12 @@ internal object NexusKnowledgeFiles {
                             .put("externalMethodology",true).put("publisherNamespace",namespace)
                             .put("qualityAccepted",false).put("previousRevision",previous?.optString("revision")?:JSONObject.NULL)
                             .put("previousSha",previous?.optString("sha256")?:"").put("created",System.currentTimeMillis())
+                        observed.optString("writtenSourceSha256").takeIf(p.sha::matches)?.let{
+                            row.put("writtenSourceSha256",it).put("writtenRuleCount",observed.getInt("writtenRuleCount"))
+                        }
+                        row.put("writtenPolicyInspected",true)
                         signal.throwIfCanceled()
-                        if(existing==null)save(rowFile,row)
+                        save(rowFile,row)
                         if(previous==null)save(File(directory,"head.json"),row)
                         NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                         row
@@ -1206,7 +1245,7 @@ internal object NexusKnowledgeFiles {
                         row.put("creationResultSha256",p.digest(receipt))
                     signedCreator?.let{row.put("signedCreator",it.task.receipt())}
                     writtenSource?.let{row.put("title",it.name).put("writtenSourceSha256",it.sha)
-                        .put("authoredWrittenMethodology",true)}
+                        .put("authoredWrittenMethodology",true).put("writtenPolicyInspected",true)}
                     conceptSource?.let{row.put("title",it.name).put("conceptSourceSha256",it.sha).put("conceptAuthored",true)}
                     referenceSources?.let{source->
                         row.put("title",source.title).put("referenceConstruction",true)

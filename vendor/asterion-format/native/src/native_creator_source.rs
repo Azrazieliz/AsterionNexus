@@ -5,6 +5,7 @@
 use super::*;
 use sha2::{Digest as HashDigest,Sha256};
 use std::io::{Read,Write};
+#[path="native_creator_acquired_text.rs"]mod acquired_text;
 
 pub(super) fn actual_source<'a>(configuration:&'a Value,id:&str,now:u64)->Result<&'a Value>{
     let source=configuration["evidence"].get(id).ok_or("E_PERMISSION: actual construction source not granted")?;
@@ -333,7 +334,8 @@ impl NativeSession{
             let modality=source["modality"].as_str().unwrap_or("");
             if modality=="character-calibrated-original"{
                 if derivative!="K01"||!matches!(source["mime"].as_str(),Some("application/json"|"image/png")){return Ok(false);}
-            }else{
+            }else if !(modality=="text"&&source["observationOperation"].is_null()&&
+                data["observationOperations"]["text"].as_array().is_none_or(|v|v.is_empty())&&self.creator_acquired_text_card(&profile,b)?.is_some()){
                 let Some(enrollment)=data["observationOperations"][modality].as_array()else{return Ok(false);};
                 let selected=source["observationOperation"].as_str().filter(|name|enrollment.iter().any(|entry|entry==*name))
                     .or_else(||if source["observationOperation"].is_null()&&enrollment.len()==1{enrollment[0].as_str()}else{None});
@@ -842,6 +844,116 @@ impl NativeSession{
         Ok(Value::Array(observed))
     }
 
+    /// The original source observer authenticates actual bytes; the separate
+    /// acquired interpretation head may then reason about those bytes. Older
+    /// native editions without this signed role retain their raw evidence.
+    fn creator_acquired_text_card(&self,profile:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let manifest=&self.source.reader.manifest().manifest;
+        let operation="interpret/text";
+        let Some(export)=manifest.exports.get(operation)else{return Ok(None)};
+        // Both actual file-owned profile and production card must enroll the
+        // same exact learned operation. An incoming evidence row cannot do so.
+        if profile["payload"]["operations"][operation]!=export.object.to_string(){return Ok(None);}
+        let Some(production)=profile["payload"]["content"]["executable.production"].as_array().filter(|v|v.len()==1).and_then(|v|v[0].as_str())else{return Ok(None)};
+        let Some(card)=self.source.record("objects",production,b)?else{return Ok(None)};
+        if card["type"]!="owned:production-interface"||card["payload"]["interpretationOperations"]["text"]!=operation{return Ok(None);}
+        Ok(Some(card["payload"].clone()))
+    }
+    fn creator_acquired_text(&self,profile:&Value,native:&Value,root:&str,bytes:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Option<Value>>{
+        let operation="interpret/text";
+        let Some(card)=self.creator_acquired_text_card(profile,b)?else{return Ok(None)};
+        let capacity=usize::try_from(card["contextCapacity"].as_u64().ok_or("E_MODEL: acquired native text context capacity")?)?
+            .checked_sub(2).filter(|v|*v>0).ok_or("E_MODEL: acquired native text byte context")?;
+        let tokens=card["tokenCapacity"].as_u64().ok_or("E_MODEL: acquired native text decoder capacity")?;
+        let Some(text)=acquired_text::exact_original(native,root,bytes,b)?else{return Ok(Some(json!({"schema":"nexus.creator-acquired-observation/1",
+            "sourceSha256":root,"modality":"text","producerRevision":self.source.revision(),"windows":[],"independentlyAccepted":false,
+            "claimsCanonicalTruth":false,"technicalState":"exact-original-text-not-available"})))};
+        let schema=acquired_text::schema(tokens)?;
+        // Optional interpretation must leave real work for actual knowledge
+        // construction. The original source remains complete regardless.
+        let work_end=b.work.checked_add(b.limits.work.saturating_sub(b.work)/3).ok_or("E_LIMIT: text interpretation work grant")?;
+        let memory_end=b.limits.memory_bytes.min(self.available_memory()?).checked_div(8).unwrap_or(0);
+        let mut rows=Vec::new();let mut held=0u64;let mut reservations=Vec::new();let mut attempted=0usize;let mut completed=0usize;let mut bridges_attempted=0usize;let mut bridges_completed=0usize;
+        let mut stopped=false;
+        // Only actual, metered learned output is admitted. Resource refusal
+        // records a partial frontier; authority/integrity errors still fail.
+        let mut execute=|window:acquired_text::Window<'_>,kind:&str,cross:Option<usize>,b:&mut Budget<'_>|->Result<Option<bool>>{
+            b.check()?;if b.work>=work_end||held>=memory_end{return Ok(None)}
+            let inputs=json!({"text":window.text,"value_schema":schema});
+            let query=json!({"operation":operation,"revision":self.source.revision(),"maximumWork":work_end-b.work,"inputs":inputs});
+            let mut row=json!({"operation":operation,"scope":{"startByte":window.start,"endByte":window.end,"windowKind":kind,
+                "leftBoundaryCandidate":window.left,"rightBoundaryCandidate":window.right,"crossesByteBoundary":cross},
+                "inputSha256":operative::digest_metered("native-creator-text-interpretation-input/1",&inputs,&mut|n|b.charge(n,0))?});
+            let output=match self.invoke_metered(&query,b,cancel.clone()){
+                Ok(v)=>v,Err(error)=>{
+                    b.check()?;let code=error.to_string();
+                    if ["E_RESOURCE","E_BUDGET","E_LIMIT","E_UNAVAILABLE","E_TIMEOUT"].iter().any(|prefix|code.starts_with(prefix)){
+                        row["complete"]=json!(false);row["technicalState"]=json!("acquired-observation-unavailable");
+                        let extent=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;
+                        if held.checked_add(extent).is_some_and(|n|n<=memory_end){reservations.push(self.reserve_external(extent)?);held+=extent;rows.push(row);}
+                        return Ok(None);
+                    }return Err(error)
+                }
+            };
+            self.check_output_retention(&output["dependencies"],"export",cancel)?;
+            if output["namespace"]!=self.source.namespace()||output["revision"]!=self.source.revision(){return Err("E_INTEGRITY: acquired text observer source revision changed".into())}
+            let actual=&output["result"];let alternatives=acquired_text::alternatives(actual,window.text,b)?;
+            let success=actual["complete"]==true&&alternatives.as_array().is_some_and(|a|!a.is_empty());
+            row["outputSha256"]=json!(operative::digest_metered("native-creator-text-interpretation-output/1",actual,&mut|n|b.charge(n,0))?);
+            row["complete"]=actual["complete"].clone();row["decodePolicy"]=actual["decode_policy"].clone();row["searchState"]=actual["bounded_search"]["reason"].clone();row["alternatives"]=alternatives;
+            let extent=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;
+            if held.checked_add(extent).is_none_or(|n|n>memory_end){return Ok(None)}
+            reservations.push(self.reserve_external(extent)?);held+=extent;rows.push(row);Ok(Some(success))
+        };
+        for window in acquired_text::Windows::new(text,capacity){
+            let window=match window{Ok(v)=>v,Err(_)=>{stopped=true;break}};
+            match execute(window,"primary",None,b)?{Some(done)=>{attempted+=window.end-window.start;if done{completed+=window.end-window.start;}},None=>{stopped=true;break}}
+        }
+        if attempted==text.len()&&!stopped{
+            let mut prior=None;
+            for next in acquired_text::Windows::new(text,capacity){let next=next?;
+                if let Some(previous)=prior{if let Some(window)=acquired_text::bridge(text,previous,next,capacity){
+                    match execute(window,"boundary-bridge",Some(previous.end),b)?{Some(done)=>{bridges_attempted+=1;if done{bridges_completed+=1;}},None=>{stopped=true;break}}
+                }}prior=Some(next);
+            }
+        }
+        drop(execute);
+        Ok(Some(json!({"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"producerRevision":self.source.revision(),"modality":"text",
+            "independentlyAccepted":false,"claimsCanonicalTruth":false,"windows":rows,"sourceBytes":bytes,"attemptedBytes":attempted,"completedBytes":completed,
+            "allBytesInterpreted":completed==text.len()&&completed>0,"bridgesAttempted":bridges_attempted,"bridgesCompleted":bridges_completed,"resourceDeferred":stopped})))
+    }
+
+    /// The standalone acquired E09 edition exports interpretation but may
+    /// not contain a separate raw-media observation wrapper. For text only,
+    /// the authorized native resource reader can project the entire original
+    /// byte-exact UTF-8 literal before the acquired head interprets it.
+    fn creator_exact_text_projection(&self,source:&Value,info:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let handle=&source["resource"];let size=info["size"].as_u64().ok_or("E_TYPE: actual original text extent")?;
+        if size>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: exact original text residency".into())}
+        let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size)?)?;let _held=self.reserve_external(size)?;
+        let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("readResource");
+        let mut at=0u64;let span=(b.limits.memory_bytes/512).clamp(1,1<<20);
+        while at<size{
+            b.check()?;
+            if self.creator_evidence_time()?>=source["expires"].as_u64().ok_or("E_PERMISSION: current original text grant")?{return Err("E_REVOKED: original source text grant expired".into())}
+            let end=size.min(at.checked_add(span).ok_or("E_LIMIT: text source byte range")?);
+            query["start"]=json!(at);query["end"]=json!(end);
+            let result=self.query_metered(&query,b,cancel.clone())?;
+            if result["namespace"]!=handle["namespace"]||result["revision"]!=handle["revision"]||result["resource"]!=handle["object"]||
+                result["sha256"]!=info["sha256"]||result["mime"]!=info["mime"]||result["start"]!=at||result["end"]!=end{return Err("E_INTEGRITY: exact authorized text resource byte range".into())}
+            let raw=result["bytes"].get("nativeBytes").unwrap_or(&result["bytes"]);
+            let chunk:Vec<u8>=serde_json::from_value(raw.clone())?;
+            if chunk.len()as u64!=end-at{return Err("E_INTEGRITY: incomplete original text bytes".into())}
+            b.charge(chunk.len()as u64,0)?;bytes.extend_from_slice(&chunk);at=end;
+        }
+        if bytes.len()as u64!=size||info["sha256"]!=format!("{:x}",Sha256::digest(&bytes)){return Err("E_INTEGRITY: actual original text SHA-256".into())}
+        let text=String::from_utf8(bytes).map_err(|_|"E_INCOMPATIBLE: acquired native text observer requires exact UTF-8 original")?;
+        let scalars=text.chars().count();
+        Ok(json!({"observations":[{"selection":{"text":text,"start":0,"end":scalars,"units":"Unicode scalar positions"}}],
+            "source":{"handle":handle,"sha256":info["sha256"],"bytes":size,"mime":info["mime"],"modality":"text"},
+            "sourceBytesPreserved":true,"completeSourceCoverage":true,"canonicalWrite":false,"receiverAdaptation":false}))
+    }
+
     pub(super) fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
         let names=request["evidence"].as_array().ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
         let requested=roster::granted(names,b)?;
@@ -895,6 +1007,23 @@ impl NativeSession{
                         "native":{"observations":[],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
                             "calibratedOriginalAdmission":"signed-K01-metric-input-descriptor-only",
                             "epistemic":"uninterpreted-calibrated-original","claimsCanonicalTruth":false}})
+                }else if modality=="text"&&source["observationOperation"].is_null()&&
+                    profile["payload"]["data"]["observationOperations"]["text"].as_array().is_none_or(|v|v.is_empty())&&
+                    self.creator_acquired_text_card(profile,b)?.is_some(){
+                    let projected=self.creator_exact_text_projection(source,&info,b,cancel)?;
+                    safe_observations(&projected["observations"],&mut usize::try_from(b.limits.memory_bytes/128)?)?;
+                    let name=format!("evidence:{}@{}/{}",operative::field(handle,"namespace")?,operative::field(handle,"revision")?,operative::field(handle,"object")?);
+                    let descriptor=json!({"mime":info["mime"],"size":info["size"],"bytes":info["size"],"sha256":info["sha256"],"chunks":info["chunks"]});
+                    media.insert(name.clone(),json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,"descriptor":descriptor,
+                        "evidence":[source["sha256"]],"lineage":{"rights":source["rightsReceipt"],"provenance":source["provenance"],"sourceHash":source["sha256"],"canonicalAssetId":source["canonicalAssetId"]},"claimsCanonicalTruth":false}));
+                    let mut native=json!({"observations":projected["observations"],"source":projected["source"],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
+                        "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"mode":"verified-original-byte-projection","modality":"text"},
+                        "epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false});
+                    if request["derivative"]=="K02"{if let Some(authored)=creator_written_document(&projected,&info,b)?{native["authoredWriting"]=authored;}}
+                    if let Some(learned)=self.creator_acquired_text(profile,&native,operative::field(&info,"sha256")?,info["size"].as_u64().unwrap(),b,cancel)?{native["learnedInterpretation"]=learned;}
+                    json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"source":handle,
+                        "groups":groups,"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],"native":native,
+                        "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
                 }else{
                     if !matches!(modality,"image"|"audio"|"video"|"geometry"|"text"){return Err("E_TYPE: owned source observation modality".into());}
                     let enrolled=profile["payload"]["data"]["observationOperations"][modality].as_array().ok_or("E_INCOMPLETE: actual E09 owned modality observers")?;
@@ -942,10 +1071,10 @@ impl NativeSession{
                         "native":{"observations":actual["observations"],"source":actual["source"],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
                         "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"operation":operation,"mechanism":output["mechanism"],"modality":modality,"companionEvidence":companion,"seed":request["seed"],"receipt":output["receipt"]},"epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false},
                         "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]});
-                    if modality=="text"&&request["derivative"]=="K02"{
-                        if let Some(authored)=creator_written_document(actual,&info,b)?{
-                            row["native"]["authoredWriting"]=authored;
-                        }
+                    if modality=="text"{
+                        if request["derivative"]=="K02"{if let Some(authored)=creator_written_document(actual,&info,b)?{row["native"]["authoredWriting"]=authored;}}
+                        let digest=operative::field(&info,"sha256")?;let bytes=info["size"].as_u64().ok_or("E_INTEGRITY: exact native source extent")?;
+                        if let Some(learned)=self.creator_acquired_text(profile,&row["native"],digest,bytes,b,cancel)?{row["native"]["learnedInterpretation"]=learned;}
                     }
                     row
                 }

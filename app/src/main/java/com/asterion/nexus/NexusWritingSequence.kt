@@ -313,9 +313,14 @@ internal object NexusWritingSequence {
         val id=p.digest(owner)
         require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
         fun assemblyFile(digest:String)=AtomicFile(File(base,"$digest.assembly"))
-        fun savedMessage(result:JSONObject)="Saved "+result.getJSONArray("sections").length()+" sections in Writing results."+
+        fun savedMessage(result:JSONObject):String{
+            val rows=result.getJSONArray("sections")
+            val methods=(0 until rows.length()).count{rows.optJSONObject(it)?.has("writtenMethodologyEvidence")==true}
+            return "Saved "+rows.length()+" sections in Writing results."+
+            (if(methods>0)" Authored Methodology checks retained for $methods sections." else "")+
             if(result.optInt("unresolvedContinuity",0)>0)" ${result.getInt("unresolvedContinuity")} downstream passages need continuity review; their original wording was retained."
             else if(result.getBoolean("complete"))" The wording still needs your review." else " This draft came from an incomplete search."
+        }
         val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
             .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
             .put("qualityAccepted",false).put("canonicalWrite",false)
@@ -433,6 +438,9 @@ internal object NexusWritingSequence {
                     .put("brief",plan.brief).put("direction",direction).put("opening",opening)
                     .put("previous",previousText).put("draft",draft).put("knowledge",knowledge).apply{
                         if(change!=null)put("change",change)
+                        if((0 until knowledge.length()).any{knowledge.getJSONObject(it).has("writtenPolicy")})
+                            put("writingContext",NexusWritingMethodologyCooperation.context(plan.creative,
+                                if(mode.startsWith("revise"))"revision" else "production",index+1,plan.directions.size+1))
                         if(signed==null&&plan.creative!=null&&(0 until knowledge.length()).any{idx->
                                 (knowledge.getJSONObject(idx).optJSONObject("relations")?.optJSONObject("semanticMemory")?.optJSONObject("signatures")?.length()?:0)>0}){
                             put("retainNarrativeSemantic",true)
@@ -487,7 +495,20 @@ internal object NexusWritingSequence {
                 require(p.digest(text)==digest&&text.isNotBlank())
                 admit(bytes.size.toLong())
                 observed.put("bytes",bytes.size).put("sectionKey",key).put("owner",pin.sha)
-                if(existing!=null)NexusWritingSectionScratch.requireReproduction(existing,observed)
+                if(existing!=null){
+                    // Auxiliary actual rule evidence can be deferred by a
+                    // smaller real grant. If the exact producer operation,
+                    // capture and literal are identical, retain the original
+                    // immutable observation instead of silently replacing it.
+                    val before=existing.optJSONObject("writtenMethodologyEvidence")
+                    val after=observed.optJSONObject("writtenMethodologyEvidence")
+                    if(before!=null&&after!=null&&(before.optString("state")=="resource-pending"||after.optString("state")=="resource-pending")&&
+                        listOf("operationDigest","capturedSha256","literalSha256").all{existing.get(it)==observed.get(it)}&&
+                        before.getString("literalSha256")==digest&&after.getString("literalSha256")==digest){
+                        observed.put("writtenMethodologyEvidence",before)
+                    }
+                    NexusWritingSectionScratch.requireReproduction(existing,observed)
+                }
                 current()
                 NexusWritingSectionScratch.store(base,observed,bytes,signal::throwIfCanceled,
                     admit={extent->

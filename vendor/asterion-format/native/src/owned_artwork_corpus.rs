@@ -12,6 +12,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_detail.rs"] mod detail;
 #[path="owned_artwork_orientation.rs"] mod orientation;
 #[path="owned_artwork_structure.rs"] pub(crate) mod structure;
+#[path="owned_artwork_interior.rs"] pub(crate) mod interior;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
 #[path="owned_artwork_enrollment.rs"] pub(crate) mod enrollment;
@@ -480,6 +481,13 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                 structure_additions.insert(port.clone(),record(&target.shape,target.values)?);
                 structure_additions.insert(format!("{port}_valid"),record(&valid.shape,valid.values)?);
             }
+        }
+        if let Some(packing)=architecture["source"]["imageProfile"].get("artworkDetailPacking").filter(|p|p.get("interiorWeight").is_some()){
+            let f=interior::factor(packing)?.ok_or("E_MODEL: actual packed Artwork interior cell scale")?;
+            let (target,valid)=interior::targets(&media,&mask,f,b)?;
+            let port=interior::port(f);
+            structure_additions.insert(port.clone(),record(&target.shape,target.values)?);
+            structure_additions.insert(format!("{port}_valid"),record(&valid.shape,valid.values)?);
         }
         additions.insert("media_valid",record(&media.shape,mask.clone())?);
         for (axis,port,vport) in [(2,"row_delta","row_delta_valid"),(3,"column_delta","column_delta_valid")]{

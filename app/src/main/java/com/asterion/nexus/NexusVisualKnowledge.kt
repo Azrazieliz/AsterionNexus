@@ -52,6 +52,7 @@ internal object NexusVisualKnowledge {
         return if(consumer=="E09"&&row.optString("profile")=="K01")row.has("title")
         else if(consumer=="E08")row.optString("profile")=="K07"||row.optString("profile")=="K01"&&row.optBoolean("visual")
         else if(consumer=="E06")row.optString("profile")=="K01"&&row.optBoolean("vocalEvidence")
+        else if(consumer=="E07"&&NexusWritingMethodologyCooperation.accepts(row))true
         else row.optBoolean("visual")&&when(consumer){
             "E01","E02"->row.optString("profile") in setOf("K01","K02","K03","K04")
             "E03"->row.optString("profile") in setOf("K02","K03","K04")
@@ -63,7 +64,17 @@ internal object NexusVisualKnowledge {
         }
     }
     fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject>{
-        val available=files.entries(c,signal,unavailable).filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)}
+        val entries=files.entries(c,signal,unavailable)
+        val available=entries.map{row->
+            if(consumer!="E07"||row.optString("profile")!="K02"||row.optBoolean("writtenPolicyInspected")||
+                NexusWritingMethodologyCooperation.accepts(row))row
+            else try{
+                signal.throwIfCanceled()
+                val inspected=NexusWritingMethodologyCooperation.inspect(c,row,signal)
+                files.recordWrittenMethodologyInspection(c,files.binding(row),inspected)
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();unavailable();row}
+        }.filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)}
         return if(consumer=="E08")available+NexusK07Transfer.catalogs(c,signal) else available
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
@@ -688,12 +699,14 @@ internal object NexusVisualKnowledge {
         if(consumer=="E08")return comparison(c,selected,signal)
         if(consumer=="E07"){
             val wires=mutableMapOf<String,String>()
-            val all=resolve(c,selected,signal,wires,writingStack=true)
-            val rules=JSONArray()
+            val visual=selected.filter{it.optBoolean("visual")&&(it.optBoolean("writingRelations")||
+                writingRelations(it.optJSONObject("comparison")?.optJSONObject("relations")))}
+            val all=if(visual.isEmpty())JSONArray()else resolve(c,visual,signal,wires,writingStack=true)
+            val rules=linkedMapOf<String,JSONObject>()
             for(i in 0 until all.length()){
                 val row=all.getJSONObject(i)
                 if(writingRelations(row.optJSONObject("relations"))){
-                    rules.put(JSONObject().apply{
+                    rules[row.getString("namespace")]=JSONObject().apply{
                         for(key in listOf("profile","namespace","revision","manifestChunk","sha256"))put(key,row.get(key))
                         val relations=p.copy(row.getJSONObject("relations"))
                         val memory=relations.optJSONObject("semanticMemory")
@@ -706,11 +719,22 @@ internal object NexusVisualKnowledge {
                             relations.remove("semanticReasoning")
                         }
                         put("relations",relations)
-                    })
+                    }
                 }
             }
-            require(rules.length()>0){"No retained writing relations are available in these Knowledge editions"}
-            return rules
+            for(row in selected.filter(NexusWritingMethodologyCooperation::accepts)){
+                val exact=NexusWritingMethodologyCooperation.source(c,row,signal)
+                val namespace=exact.getString("namespace")
+                val prior=rules[namespace]
+                if(prior==null)rules[namespace]=exact
+                else{
+                    require(listOf("profile","revision","manifestChunk","sha256").all{prior.get(it)==exact.get(it)})
+                    prior.put("writtenSourceSha256",exact.getString("writtenSourceSha256"))
+                        .put("writtenPolicy",exact.getJSONObject("writtenPolicy"))
+                }
+            }
+            require(rules.isNotEmpty()){"No retained writing relations or authored Methodology are available in these Knowledge editions"}
+            return JSONArray(rules.values.toList())
         }
         if(consumer!="E06")return resolve(c,selected,signal,motionStack=consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character voice")

@@ -4,6 +4,7 @@
 use super::*;
 use sha2::{Digest as _,Sha256};
 use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
+#[path="native_writing_methodology.rs"]mod methodology;
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
     operative::field(q,key).and_then(|s|if s.trim().is_empty(){Err("E_TYPE: nonempty writing instruction".into())}else{Ok(s)})
@@ -340,14 +341,30 @@ impl NativeSession{
         let free=b.limits.memory_bytes.checked_sub(reserve).ok_or("E_RESOURCE_EXHAUSTED: Writing context")?;
         let _held=self.reserve_external(reserve)?;
         b.with_memory_cap(free,|b|{
-            let (capture,carry,earlier)=self.writing_capture(q,b)?;
+            let (base,carry,earlier)=self.writing_capture(q,b)?;
+            let (capture,methodology_guidance)=if q["knowledge"].as_array().is_some_and(|rows|rows.iter().any(|row|row["writtenPolicy"].is_object())){
+                let bound=self.probe_input_slots("produce/document","tokens",b)?;
+                methodology::condition_capture(q,base,b,|text,b|{
+                    match self.probe_text("produce/document",&serde_json::to_string(text)?,bound,true,b){
+                        Ok(_)=>Ok(true),
+                        Err(e) if e.to_string().starts_with("E_BUDGET: actual native token sequence exceeds")=>Ok(false),
+                        Err(e)=>Err(e)
+                    }
+                })?
+            }else{(base,Value::Null)};
             let input_digest=format!("{:x}",Sha256::digest(capture.as_bytes()));
             let mut inputs=json!({"captured_context":capture});
             if let Some(rules)=q.get("knowledge"){
-                if !rules.as_array().ok_or("E_TYPE: Writing relations")?.is_empty(){
-                    let mut visible=rules.clone();
-                    if let Some(carriage)=narrative_carriage(q,b)?{visible[0]["manuscriptNarrative"]=carriage;}
-                    inputs["visualKnowledge"]=visible;
+                let mut associations=Vec::new();
+                for row in rules.as_array().ok_or("E_TYPE: actual Writing Knowledge roster")?{
+                    if row["relations"].is_object(){
+                        let mut row=row.clone();row.as_object_mut().unwrap().remove("writtenPolicy");row.as_object_mut().unwrap().remove("writtenSourceSha256");
+                        associations.push(row);
+                    }else if row["writtenPolicy"].is_null(){return Err("E_TYPE: writing Knowledge has neither observed relations nor authored policy".into());}
+                }
+                if !associations.is_empty(){
+                    if let Some(carriage)=narrative_carriage(q,b)?{associations[0]["manuscriptNarrative"]=carriage;}
+                    inputs["visualKnowledge"]=json!(associations);
                 }
             }
             let mut request=json!({"operation":"produce/document","seed":vec![0u8;32]});
@@ -369,6 +386,21 @@ impl NativeSession{
             if q["retainNarrativeSemantic"]==true{
                 if let Some(observation)=compact_narrative_observation(literal,&first["semanticReadback"],b)?{answer["narrativeObservation"]=observation;}
                 if let Some(report)=result["semanticProduction"].get("manuscriptNarrative"){answer["narrativeConditioning"]=report.clone();}
+            }
+            if !methodology_guidance.is_null(){
+                let pending=||json!({"schema":"asterion.writing-methodology-observation/1","state":"resource-pending",
+                    "literalSha256":answer["literalSha256"],"qualityAccepted":false,"canonicalWrite":false,"outputVetoed":false});
+                let evidence=match methodology::evaluate_output(q,literal,methodology_guidance,b){
+                    Ok(evidence)=>{
+                        let remaining=b.limits.output_bytes.saturating_sub(b.output_bytes);
+                        let (_,extent)=crate::native_program::canonical_extent(&answer,b.limits.memory_bytes,0)?;
+                        if crate::native_program::canonical_extent(&evidence,b.limits.memory_bytes,0).ok()
+                            .and_then(|(_,n)|n.checked_add(extent)?.checked_add(64)).is_some_and(|n|n<=remaining){evidence}else{pending()}
+                    },
+                    Err(error) if ["E_RESOURCE_EXHAUSTED:","E_BUDGET:"].iter().any(|prefix|error.to_string().starts_with(*prefix))=>pending(),
+                    Err(error)=>return Err(error),
+                };
+                answer["writtenMethodologyEvidence"]=evidence;
             }
             if carry[2]>0{answer["revisedContextBytes"]=json!(carry[2]);}
             if !earlier.is_empty(){answer["earlierContinuity"]=json!(earlier);}

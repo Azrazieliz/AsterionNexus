@@ -202,7 +202,7 @@ pub(crate) fn verify_artwork_corpus_texture(profile:&Value,graph:&Value,stage:&V
     if let Some(packing)=profile.get("artworkDetailPacking"){
         let extent=profile["extent"].as_array().filter(|v|v.len()==2).ok_or("E_MODEL: packed Artwork native extent")?;
         let min=extent.iter().map(|x|x.as_u64().unwrap_or(0)).min().unwrap_or(0);
-        if packing["schema"]!="asterion.artwork-packed-detail/1"||packing.as_object().is_none_or(|m|!(4..=6).contains(&m.len())||m.keys().any(|k|!matches!(k.as_str(),"schema"|"levels"|"reconstructionWeight"|"residualWeight"|"structureWeight"|"deepSpecialists"))){
+        if packing["schema"]!="asterion.artwork-packed-detail/1"||packing.as_object().is_none_or(|m|!(4..=7).contains(&m.len())||m.keys().any(|k|!matches!(k.as_str(),"schema"|"levels"|"reconstructionWeight"|"residualWeight"|"structureWeight"|"deepSpecialists"|"interiorWeight"))){
             return Err("E_MODEL: explicitly selected packed Artwork detail profile".into());
         }
         let mut previous=min.checked_add(1).ok_or("E_LIMIT: packed Artwork levels")?;
@@ -233,6 +233,14 @@ pub(crate) fn verify_artwork_corpus_texture(profile:&Value,graph:&Value,stage:&V
                     o["validity"]==format!("/{port}_valid")&&o["weight"].as_f64()==weight.as_f64()).count()!=1{
                     return Err("E_EVIDENCE: exact observed Artwork orientation structure supervision".into());
                 }
+            }
+        }
+        if let Some(weight)=packing.get("interiorWeight"){
+            let f=crate::owned_artwork_corpus::interior::factor(packing)?.ok_or("E_MODEL: actual packed interior source scale")?;
+            let port=crate::owned_artwork_corpus::interior::port(f);
+            if losses.iter().filter(|o|o["kind"]=="l1"&&o["output"]==port&&o["target"]==format!("/{port}")&&
+                o["validity"]==format!("/{port}_valid")&&o["weight"].as_f64()==weight.as_f64()).count()!=1{
+                return Err("E_EVIDENCE: exact observed whole-cell Artwork interior supervision".into());
             }
         }
     }else if graph["outputs"].get("packed_texture_reconstruction").is_some()||graph["outputs"].get("packed_texture_residual").is_some(){
