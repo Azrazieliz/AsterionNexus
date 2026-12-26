@@ -949,6 +949,7 @@ internal object NexusCreatorTraining {
                        authorize: () -> Unit,backgroundRequest:String?,
                        retainAuthorization:(String)->Unit,choice:NexusLearningExperiment.WritingChoice?=null,
                        progress: (String) -> Unit): JSONObject {
+        return NexusTrainingTelemetry.attempt(c,"E07",request.getString("job"),"writing-acquisition"){
         require(backgroundRequest==null||choice==null)
         fun approve() {
             signal.throwIfCanceled()
@@ -1023,7 +1024,7 @@ internal object NexusCreatorTraining {
                 journal.commit(0, sign(raw))
             }
         }
-        return refinement(c,journal,"E07",signal){parent->
+        return@attempt refinement(c,journal,"E07",signal){parent->
         val head = writingHead(journal, id, reviewed, signal)
         var step = head.step
         var previous = head.previous
@@ -1068,6 +1069,7 @@ internal object NexusCreatorTraining {
             if(pending!=null)break
         }
         writingReceipt(journal,head.copy(step=step,previous=previous),parent?.checkpointSha?:head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("componentWritingInitialization")?.getString("checkpointSha256"),signal)
+        }
         }
     }
 
@@ -1192,8 +1194,9 @@ internal object NexusCreatorTraining {
     fun runFull(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal,
                 backgroundCampaign:String?=null,backgroundRequest:String?=null,
                 progress: (String) -> Unit): JSONObject {
+        return NexusTrainingTelemetry.attempt(c,intake.profile,intake.job,"full-acquisition"){
         require((backgroundCampaign==null)==(backgroundRequest==null))
-        return NexusIntegratedExecutables.learningLease(c,intake.profile) {
+        return@attempt NexusIntegratedExecutables.learningLease(c,intake.profile) {
             if(intake is NexusCreatorForeground) {
                 if(backgroundCampaign==null)NexusImprovementCampaign.checkCreatorPurpose(c,checkNotNull(intake.purpose))
                 else require(intake.purpose==null && intake.personal==null && intake.resuming==null)
@@ -1238,6 +1241,7 @@ internal object NexusCreatorTraining {
                     if(signal.isCanceled||transient)"interrupted" else "failed","Learning stopped; last usable state preserved") }
                 throw failure
             }
+        }
         }
     }
 
@@ -2037,6 +2041,7 @@ internal object NexusCreatorTraining {
                              progress: (String) -> Unit, oneStoredSlice: Boolean,
                              beforeNewSlice:(()->Unit)?=null,
                              retained:LibraryCursor?=null): JSONObject {
+        return NexusTrainingTelemetry.attempt(c,incoming.getString("profile"),incoming.getString("job"),"component-acquisition"){
         val request=incoming
         val id = request.getString("job")
         val canStore = storedAvailable()
@@ -2155,6 +2160,7 @@ internal object NexusCreatorTraining {
             step = next
             summary = result.put("digest", sha(bytes))
         }
-        return checkNotNull(summary)
+        return@attempt checkNotNull(summary)
+        }
     }
 }

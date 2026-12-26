@@ -25,7 +25,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {ordinary_training:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
+pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -150,6 +150,14 @@ impl State {
     pub(crate) fn requires_device(&self,op:&str,phase:&str)->bool{
         self.rules.get(&format!("{op}/{phase}")).is_some_and(|r|r.required)
     }
+    pub(crate) fn selective_training(&self)->bool{self.ordinary_training}
+    pub(crate) fn record_selective_forward(&mut self,nodes:usize){
+        self.pruned_forward_nodes=self.pruned_forward_nodes.saturating_add(nodes as u64);
+    }
+    pub(crate) fn record_selective_reverse(&mut self,edges:usize,node:bool){
+        self.pruned_adjoint_edges=self.pruned_adjoint_edges.saturating_add(edges as u64);
+        self.pruned_reverse_nodes=self.pruned_reverse_nodes.saturating_add(node as u64);
+    }
     pub(crate) fn has_device_route(&self,op:&str,phase:&str)->bool{
         self.matrix_available(op)&&self.rules.contains_key(&format!("{op}/{phase}"))
     }
@@ -220,7 +228,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic,"actualKernelVariants":v.kernels})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; split reduction proposals are checked but authoritative ordered sums are published"},
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"selectiveForward":{"omittedObjectiveUnrelatedNodes":self.pruned_forward_nodes},"selectiveReverse":{"omittedDifferentiableAdjoints":self.pruned_adjoint_edges,"omittedReverseNodes":self.pruned_reverse_nodes},"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; split reduction proposals are checked but authoritative ordered sums are published"},
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),

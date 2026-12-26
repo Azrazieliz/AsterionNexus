@@ -23,6 +23,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     var matchResponse by remember(profile){mutableStateOf(false)}
     var gated by remember(profile){mutableStateOf(false)}
     var replace by remember(profile){mutableStateOf(false)}
+    var adapter by remember(profile){mutableStateOf(false)}
     var width by remember(profile){mutableStateOf("64")}
     var depth by remember(profile){mutableStateOf("1")}
     var heads by remember(profile){mutableStateOf("0")}
@@ -52,7 +53,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         TextButton(onClick={menu=true},enabled=!busy){Text(edge?.label?:"No eligible learned feature edge")}
         DropdownMenu(expanded=menu,onDismissRequest={menu=false},modifier=Modifier.heightIn(max=300.dp)){
             for(item in edges)DropdownMenuItem(text={Text(item.label+" · "+item.id)},onClick={
-                edge=item;replace=false;matchResponse=false;gated=false;depth="1";width=(if(item.matrix!=null)item.maximumRank else item.channels).toString();heads="0";mirrors=emptyList();menu=false
+                edge=item;adapter=false;replace=false;matchResponse=false;gated=false;depth="1";width=(if(item.matrix!=null)item.maximumRank else item.channels).toString();heads="0";mirrors=emptyList();menu=false
                 spatialKernel=if(item.rank==4&&minOf(item.spatialWidth,item.spatialHeight)==1)"1" else "3"
             })
         }
@@ -72,14 +73,18 @@ internal fun NexusArchitectureGrowthUi(profile:String){
             }
         }else{
             Row{
-                Checkbox(gated,{gated=it},enabled=!busy)
+                Checkbox(adapter,{on->adapter=on;if(on){gated=false;replace=false;matchResponse=false;depth="1";heads="0";spatialKernel="1";width=maxOf(1,current.channels/4).toString()}},enabled=!busy)
+                Text("Learn only a low-rank adapter; preserve existing weights and optimizer history")
+            }
+            Row{
+                Checkbox(gated,{gated=it},enabled=!busy&&!adapter)
                 Text("Learn a separate sigmoid gate for each hidden response")
             }
         }
         val nonlinear=setOf("silu","relu","softplus","sigmoid","tanh")
         if(current.operator in nonlinear){
             Row{
-                Checkbox(replace,{replace=it;matchResponse=false;mirrors=emptyList()},enabled=!busy)
+                Checkbox(replace,{replace=it;matchResponse=false;mirrors=emptyList()},enabled=!busy&&!adapter)
                 Text("Replace the "+current.operator+" representation")
             }
             if(replace&&current.operator in setOf("silu","relu","softplus","sigmoid","tanh")){
@@ -108,7 +113,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         busy=true;message=""
         try{
             withContext(Dispatchers.IO){NexusArchitectureEvolution.select(c,profile,checkNotNull(parent),checkNotNull(current),
-                width.toInt(),depth.toInt(),heads.toInt(),mirrors,spatialKernel.toInt(),replace,matchResponse,gated)}
+                width.toInt(),if(adapter)1 else depth.toInt(),if(adapter)0 else heads.toInt(),mirrors,if(adapter)1 else spatialKernel.toInt(),replace,matchResponse,gated,adapter)}
             selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.expansion(c,profile)}
             message="The constructed successor will be enrolled with the next approved originals."
         }catch(cancel:CancellationException){throw cancel}

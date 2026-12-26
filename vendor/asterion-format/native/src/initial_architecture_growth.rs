@@ -91,6 +91,14 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     for spec in components{
         b.branch()?;let mut fields=vec!["id","graph","edge","width","depth","attentionHeads","causal"];
         let factor=spec["representation"]=="factor-linear/1";
+        let adapter=spec.get("adapter").is_some();
+        if adapter{
+            fields.push("adapter");
+            if spec["adapter"]!=true||spec.get("representation").is_some()||spec.get("gate").is_some()||
+                spec.get("matchResponse").is_some()||spec["depth"]!=1||spec["attentionHeads"]!=0{
+                return Err("E_INCOMPATIBLE: neutral low-rank adapter is one independently trainable projection pair".into());
+            }
+        }
         let gated=if let Some(gate)=spec.get("gate"){
             fields.push("gate");
             if gate!="sigmoid-projection/1"||factor{return Err("E_TYPE: hidden projection gate".into())}
@@ -161,6 +169,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         }else{
             if spec.get("spatialKernel").is_some(){return Err("E_TYPE: spatial kernel requires a rank-four NCHW feature".into())}1
         };
+        if adapter&&is_spatial&&kernel!=1{return Err("E_SHAPE: spatial low-rank adapter is a pointwise projection".into());}
         let channel_axis=if is_spatial{1}else{dimensions.len()-1};let channels=dimensions[channel_axis];
         let fan=channels.checked_mul(kernel).and_then(|n|n.checked_mul(kernel)).ok_or("E_LIMIT: spatial parameter fan-in")?;
         let node_bound=depth.checked_mul((if is_spatial{4}else if heads==0{5}else{6})+if gated{3}else{0}).ok_or("E_LIMIT: expansion depth")?;
@@ -245,7 +254,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 let (_,gate_shape,gate_init)=parameters[0].clone();
                 parameters.push((gate.clone(),gate_shape,gate_init));
             }
-            if !is_spatial&&!factor{parameters.push((norm.clone(),json!([channels]),json!({"kind":"constant","value":1.0})));}
+            if !is_spatial&&!factor&&!adapter{parameters.push((norm.clone(),json!([channels]),json!({"kind":"constant","value":1.0})));}
             for (key,s,init) in parameters{
                 let descriptor=json!({"shape":s,"dtype":"f32le","trainable":true,"initializer":init});
                 if target_index==0{
@@ -260,6 +269,21 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             }
             let normalized=format!("{prefix}.normalized");let lifted=format!("{prefix}.lifted");let nonlinear=format!("{prefix}.nonlinear");
             let projected=format!("{prefix}.projected");let residual=format!("{prefix}.residual");
+            if adapter{
+                // Exact zero down projection gives a neutral residual at
+                // initialization. The acquired feature path and its existing
+                // optimizer slots are retained in the authenticated parent.
+                if is_spatial{
+                    new_nodes.push(json!({"id":lifted,"op":"conv","inputs":[last,up],"shape":hidden,"attrs":{"stride":[1,1],"padding":[0,0]}}));
+                    new_nodes.push(json!({"id":projected,"op":"conv","inputs":[lifted,down],"shape":shape,"attrs":{"stride":[1,1],"padding":[0,0]}}));
+                }else{
+                    new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[last,up],"shape":hidden,"attrs":{}}));
+                    new_nodes.push(json!({"id":projected,"op":"linear","inputs":[lifted,down],"shape":shape,"attrs":{}}));
+                }
+                new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":{}}));
+                last=residual;
+                continue;
+            }
             if factor{
                 new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[last,up],"shape":hidden,"attrs":{}}));
                 let mut args=vec![json!(lifted),json!(down)];
@@ -403,6 +427,18 @@ pub(super) fn transition(source:&Value,request:&Value,b:&mut Budget<'_>)->Result
     Ok(Some(migration))
 }
 
+pub(super) fn adapter_roster(request:&Value)->Result<BTreeSet<String>>{
+    if request["authority"]["adapterFocus"]!="adapter-only/1"||request["authority"].get("refinementFocus").is_some(){
+        return Err("E_PERMISSION: exact dedicated adapter acquisition selection".into());
+    }
+    let record=&request["proposal"]["architecture"]["source"]["nativeEvolution"];
+    if record["schema"]!=RECORD||record["plan"]["components"].as_array().is_none_or(|rows|rows.is_empty()||
+        rows.iter().any(|row|row["adapter"]!=true)){
+        return Err("E_INCOMPATIBLE: adapter-only learning requires the actual neutral projection growth".into());
+    }
+    let mut migration=record.clone();migration["qualityEvaluated"]=json!(false);
+    check_record(&migration,request)
+}
 pub(super) fn check_record(growth:&Value,request:&Value)->Result<BTreeSet<String>>{
     exact(growth,&["schema","parentArchitectureSha256","plan","newParameters","newLearnedParameters","behaviorAtInitialization","empiricallyQualified","qualityEvaluated"])?;
     let mut record=growth.clone();record.as_object_mut().ok_or("E_TYPE: growth record")?.remove("qualityEvaluated");

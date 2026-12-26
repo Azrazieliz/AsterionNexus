@@ -324,6 +324,11 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
         }
     }
     let inherited=super::recovery::optimizer_origin(receipt);
+    let adapter=if request["authority"].get("adapterFocus").is_some(){
+        let roster=super::architecture_growth::adapter_roster(request)?;
+        if base.is_null()||roster!=fresh{return Err("E_INTEGRITY: exact authenticated selective adapter predecessor".into())}
+        Some(roster)
+    }else{None};
     for (name, descriptor) in catalog {
         let row = rows
             .get(name)
@@ -344,6 +349,14 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                 }
             }else if prior.get("origin").is_some()||prior.get("priorUpdates").is_some()||prior["step"]==0{
                 return Err("E_INTEGRITY: unmarked optimizer restart".into())
+            }
+        }
+        if adapter.as_ref().is_some_and(|roster|!roster.contains(name)){
+            let prior=&base["parameters"][name];
+            if row["step"]!=prior["step"]||row["acquisition"]!=prior["acquisition"]||
+                row["tensor"]["sha256"]!=prior["tensorSha256"]||row["first"]["sha256"]!=prior["firstSha256"]||
+                row["second"]["sha256"]!=prior["secondSha256"]{
+                return Err("E_INTEGRITY: selective adapter modified preserved parent weights or optimizer history".into());
             }
         }
         if row["tensor"]["sha256"] != receipt["tensorSha256"][name]

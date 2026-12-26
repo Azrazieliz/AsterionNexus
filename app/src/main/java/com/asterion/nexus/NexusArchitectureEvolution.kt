@@ -84,7 +84,8 @@ internal object NexusArchitectureEvolution {
         .filter{edge.matrix==null&&it.matrix==null&&it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
 
     fun select(c:Context,profile:String,origin:NexusCreatorTraining.ArchitectureSource,edge:Edge,width:Int,depth:Int,heads:Int,
-               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false,matchResponse:Boolean=false,gated:Boolean=false){
+               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false,matchResponse:Boolean=false,gated:Boolean=false,
+               lowRankAdapter:Boolean=false){
         val parent=origin.request
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         require(edge in edges(parent))
@@ -92,6 +93,10 @@ internal object NexusArchitectureEvolution {
             mirrors.map{it.graph}.distinct().size==mirrors.size)
         val component=JSONObject().put("id",UUID.randomUUID().toString()).put("graph",edge.graph).put("edge",edge.id)
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",edge.rank!=4)
+        if(lowRankAdapter){
+            require(edge.matrix==null&&!gated&&!replace&&!matchResponse&&depth==1&&heads==0)
+            component.put("adapter",true)
+        }
         if(gated)component.put("gate","sigmoid-projection/1")
         if(edge.matrix!=null){
             require(!gated&&!matchResponse&&!replace&&depth==1&&heads==0&&width<=edge.maximumRank&&mirrors.isEmpty()){
@@ -107,7 +112,7 @@ internal object NexusArchitectureEvolution {
             require((mirrors+edge).all{it.rank in 2..3&&it.operator in setOf("silu","relu","softplus","sigmoid","tanh")})
             component.put("representation","replace-activation/1")
         }
-        if(edge.rank==4){require(heads==0&&spatialKernel>0&&spatialKernel%2==1);component.put("spatialKernel",spatialKernel)}
+        if(edge.rank==4){require(heads==0&&spatialKernel>0&&spatialKernel%2==1);component.put("spatialKernel",if(lowRankAdapter)1 else spatialKernel)}
         if(mirrors.isNotEmpty())component.put("mirrors",JSONArray().apply{
             for(mirror in mirrors)put(JSONObject().put("graph",mirror.graph).put("edge",mirror.id))
         })
@@ -123,7 +128,8 @@ internal object NexusArchitectureEvolution {
                 val saved=edge.channels.toLong()*edge.inputChannels-growth.getLong("newLearnedParameters")
                 require(saved>0)
                 "Rank $width · $saved fewer weights · "+edge.label
-            }else (if(gated)"Learned gate · " else "")+if(matchResponse)"Replace and match "+edge.operator+" on approved inputs · "+edge.label else if(replace)"Replace "+edge.operator+" · "+edge.label else edge.label)
+            }else if(lowRankAdapter)"Selective low-rank adapter · "+edge.label
+            else (if(gated)"Learned gate · " else "")+if(matchResponse)"Replace and match "+edge.operator+" on approved inputs · "+edge.label else if(replace)"Replace "+edge.operator+" · "+edge.label else edge.label)
         NexusIntegratedExecutables.selectExpansion(c,profile,selected)
     }
 
@@ -171,6 +177,14 @@ internal object NexusArchitectureEvolution {
         // remain from today's intake; only authenticated computation migrates.
         architecture.put("source",current)
         reviewed.getJSONObject("proposal").put("architecture",architecture)
+        val authority=reviewed.getJSONObject("authority")
+        if(signed!=null&&signed.getJSONObject("authority").optString("adapterFocus")=="adapter-only/1")
+            authority.put("adapterFocus","adapter-only/1")
+        else if(selected!=null){
+            val components=selected.getJSONObject("plan").getJSONArray("components")
+            if((0 until components.length()).all{components.getJSONObject(it).optBoolean("adapter")})
+                authority.put("adapterFocus","adapter-only/1")
+        }
         if(signed==null)NexusLearningDiagnosis.requirePrepared(c,profile,reviewed,prior)
     }
 }

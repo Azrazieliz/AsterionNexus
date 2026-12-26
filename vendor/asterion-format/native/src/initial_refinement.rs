@@ -573,6 +573,10 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         let fresh=if migration["schema"]==architecture_growth::RECORD{architecture_growth::check_record(&migration,request)?}else{BTreeSet::new()};
         (migration,fresh,BTreeSet::new())
     };
+    if request["authority"].get("adapterFocus").is_some()&&
+        (migration["schema"]!=architecture_growth::RECORD||fresh!=architecture_growth::adapter_roster(request)?){
+        return Err("E_INCOMPATIBLE: selective adapter acquisition requires the exact new growth from this authenticated parent".into());
+    }
     let old_catalog=prior.parameters.as_object().ok_or("E_MODEL: inherited parameter catalog")?;
     let new_catalog=checked.parameters.as_object().ok_or("E_MODEL: successor parameter catalog")?;
     // Only the independently reconstructed factorization may remove a

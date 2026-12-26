@@ -73,8 +73,59 @@ fn exact_linear_bias(g:&[f64],outputs:usize,b:&mut Budget,c:&AtomicBool,
     b.charge(0,c)
 }
 
+/// Only derivatives with a computational path to the admitted trainable
+/// roster are needed. The selected linear/matmul reductions visit exactly
+/// the same summation order as the full reference, without computing the
+/// other matrix adjoint or allocating inactive destinations.
+pub(crate) fn backward_selected(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,selected:&[bool],
+    b:&mut Budget,c:&AtomicBool,mut add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()>{
+    if selected.len()!=args.len()||g.len()!=out.values.len()||g.iter().any(|v|!v.is_finite())||
+        crate::owned_inference::primitive_shape(op,args,attrs)?!=out.shape{return Err("E_MODEL: selected adjoint topology".into())}
+    let before=b.work;let start=std::time::Instant::now();
+    if matches!(op,"linear"|"batch_matmul"){b.charge(product(&[g.len(),8])?,c)?;}
+    if op=="linear"{
+        let x=args[0];let w=args[1];let(outputs,width)=(w.shape[0],w.shape[1]);
+        let matrix_work=(selected[0]as usize+selected[1]as usize)*3;
+        let bias=args.len()==3&&selected[2];
+        for row in 0..x.values.len()/width{
+            b.charge(product(&[outputs,width,matrix_work])?.checked_add(if bias{outputs as u64}else{0}).ok_or("E_LIMIT: selected linear adjoint work")?,c)?;
+            for column in 0..outputs{
+                let value=g[row*outputs+column];if bias{add(2,column,value)?;}
+                if matrix_work==0{continue;}
+                for inner in 0..width{
+                    if selected[0]{add(0,row*width+inner,value*w.values[column*width+inner]as f64)?;}
+                    if selected[1]{add(1,column*width+inner,value*x.values[row*width+inner]as f64)?;}
+                }
+            }
+        }
+    }else if op=="batch_matmul"{
+        let a=args[0];let z=args[1];let(batch,rows,width,columns)=(a.shape[0],a.shape[1],a.shape[2],z.shape[2]);
+        let work=(selected[0]as usize+selected[1]as usize)*3;
+        if work!=0{for batch in 0..batch{for row in 0..rows{
+            b.charge(product(&[width,columns,work])?,c)?;
+            for column in 0..columns{let value=g[(batch*rows+row)*columns+column];for inner in 0..width{
+                if selected[0]{add(0,(batch*rows+row)*width+inner,value*z.values[(batch*width+inner)*columns+column]as f64)?;}
+                if selected[1]{add(1,(batch*width+inner)*columns+column,value*a.values[(batch*rows+row)*width+inner]as f64)?;}
+            }}
+        }}}
+    }else{
+        backward_reference_core(op,args,out,g,attrs,Some(selected),b,c,|argument,index,value|{
+            let discrete=matches!(op,"constant"|"position_grid"|"not_equal"|"threshold_mask")||
+                op=="embedding"&&argument==0||op=="attention"&&argument==3;
+            if selected[argument]||discrete{add(argument,index,value)?;}
+            Ok(())
+        })?;
+    }
+    b.acceleration.record_reference(op,"backward-selected",start.elapsed().as_nanos().min(u64::MAX as u128)as u64,b.work.saturating_sub(before));
+    Ok(())
+}
 pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,b:&mut Budget,c:&AtomicBool,
+    add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()>{
+    backward_reference_core(op,args,out,g,attrs,None,b,c,add)
+}
+fn backward_reference_core(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,selected:Option<&[bool]>,b:&mut Budget,c:&AtomicBool,
     mut add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()> {
+    let wants=|argument:usize|selected.is_none_or(|mask|mask[argument]);
     if g.len()!=out.values.len()||g.iter().any(|value|!value.is_finite()){return Err("E_NUMERIC: finite adjoint with the exact native output extent required".into());}
     b.charge(product(&[g.len(),8])?,c)?;
     match op{
@@ -121,12 +172,14 @@ pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],at
         "rms_norm"=>{
             let x=args[0];let w=args[1];let width=*x.shape.last().ok_or("E_MODEL: RMS norm rank")?;let epsilon=number(attrs,"epsilon",1e-6)?;
             for row in 0..x.values.len()/width{
-                b.charge(product(&[width,16])?,c)?;let start=row*width;
+                let factor=6+7*wants(0)as usize+3*wants(1)as usize;
+                b.charge(product(&[width,factor])?,c)?;let start=row*width;
                 let square=x.values[start..start+width].iter().map(|x|(*x as f64).powi(2)).sum::<f64>()/width as f64;
                 let inverse=1.0/libm::sqrt(square+epsilon);
-                let dot=(0..width).map(|i|g[start+i]*w.values[i]as f64*x.values[start+i]as f64).sum::<f64>()/width as f64;
+                let dot=if wants(0){(0..width).map(|i|g[start+i]*w.values[i]as f64*x.values[start+i]as f64).sum::<f64>()/width as f64}else{0.0};
                 for i in 0..width{let value=x.values[start+i]as f64;
-                    add(0,start+i,g[start+i]*w.values[i]as f64*inverse-value*dot*inverse.powi(3))?;add(1,i,g[start+i]*value*inverse)?;
+                    if wants(0){add(0,start+i,g[start+i]*w.values[i]as f64*inverse-value*dot*inverse.powi(3))?;}
+                    if wants(1){add(1,i,g[start+i]*value*inverse)?;}
                 }
             }
         },
@@ -178,14 +231,16 @@ pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],at
                 b.charge(keys as u64,c)?;
                 end=mask.values.iter().rposition(|v|*v!=0.0).map_or(0,|i|i+1);
             }
-            let scratch=product(&[end,16])?;b.reserve(scratch)?;
+            let qk=wants(0)||wants(1);let value_path=wants(2);
+            let per_column=9+(if qk{6}else{0})+3*(wants(0)as usize+wants(1)as usize+value_path as usize);
+            let scratch=product(&[end,if qk{16}else{8}])?;b.reserve(scratch)?;
             let result=(||->Result<()>{
                 let mut probabilities=vec![f64::NEG_INFINITY;end];
-                let mut products=vec![0.0;end];
+                let mut products=vec![0.0;if qk{end}else{0}];
                 for batch in 0..batch{for head in 0..heads{for row in 0..queries{
                     let columns=if causal{end.min(row+1)}else{end};
-                    b.charge(product(&[columns.max(1),d,24])?,c)?;
-                    let probability=&mut probabilities[..columns];let dp=&mut products[..columns];
+                    b.charge(product(&[columns.max(1),d,per_column])?,c)?;
+                    let probability=&mut probabilities[..columns];let dp=&mut products[..if qk{columns}else{0}];
                     probability.fill(f64::NEG_INFINITY);dp.fill(0.0);
                     let qstart=(batch*queries+row)*width+head*d;
                     let kstart=batch*keys*width+head*d;
@@ -204,15 +259,18 @@ pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],at
                         if probability[column]==0.0{continue;}
                         let key=kstart+column*width;
                         for i in 0..d{let qi=qstart+i;let ki=key+i;
-                            dp[column]+=g[qi]*v.values[ki]as f64;add(2,ki,probability[column]*g[qi])?;
+                            if qk{dp[column]+=g[qi]*v.values[ki]as f64;}
+                            if value_path{add(2,ki,probability[column]*g[qi])?;}
                         }
                     }
+                    if !qk{continue;}
                     let mean=probability.iter().zip(dp.iter()).map(|(p,d)|p*d).sum::<f64>();
                     for column in 0..columns{
                         if probability[column]==0.0{continue;}
                         let gradient=probability[column]*(dp[column]-mean)*scale;let key=kstart+column*width;
                         for i in 0..d{let qi=qstart+i;let ki=key+i;
-                            add(0,qi,gradient*k.values[ki]as f64)?;add(1,ki,gradient*q.values[qi]as f64)?;
+                            if wants(0){add(0,qi,gradient*k.values[ki]as f64)?;}
+                            if wants(1){add(1,ki,gradient*q.values[qi]as f64)?;}
                         }
                     }
                 }}}Ok(())
@@ -223,21 +281,25 @@ pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],at
             let stride=integers(&attrs["stride"])?;let padding=integers(&attrs["padding"])?;let kernel=&w.shape[2..];let kernel_size=extent(kernel)?;
             let(input_channels,output_channels)=(x.shape[1],out.shape[1]);let in_spatial=extent(&x.shape[2..])?;let out_spatial=extent(&out.shape[2..])?;
             let in_stride=strides(&x.shape[2..]);let out_stride=strides(&out.shape[2..]);
-            if args.len()==3{for batch in 0..x.shape[0]{for oc in 0..output_channels{for index in 0..out_spatial{add(2,oc,g[(batch*output_channels+oc)*out_spatial+index])?;}}}}
+            if args.len()==3&&wants(2){for batch in 0..x.shape[0]{for oc in 0..output_channels{for index in 0..out_spatial{add(2,oc,g[(batch*output_channels+oc)*out_spatial+index])?;}}}}
+            if !wants(0)&&!wants(1){return Ok(())}
+            let factor=6+3*(wants(0)as usize+wants(1)as usize);
             if transposed{
                 for batch in 0..x.shape[0]{for ic in 0..input_channels{for index in 0..in_spatial{
-                    b.charge(product(&[output_channels,kernel_size,12])?,c)?;let coordinate=coordinates(index,&x.shape[2..]);let xi=(batch*input_channels+ic)*in_spatial+index;
+                    b.charge(product(&[output_channels,kernel_size,factor])?,c)?;let coordinate=coordinates(index,&x.shape[2..]);let xi=(batch*input_channels+ic)*in_spatial+index;
                     for oc in 0..output_channels{for ki in 0..kernel_size{
                         if let Some(target)=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&out.shape[2..],&out_stride){let oi=(batch*output_channels+oc)*out_spatial+target;let wi=(ic*output_channels+oc)*kernel_size+ki;
-                            add(0,xi,g[oi]*w.values[wi]as f64)?;add(1,wi,g[oi]*x.values[xi]as f64)?;}
+                            if wants(0){add(0,xi,g[oi]*w.values[wi]as f64)?;}
+                            if wants(1){add(1,wi,g[oi]*x.values[xi]as f64)?;}}
                     }}
                 }}}
             }else{
                 for batch in 0..x.shape[0]{for oc in 0..output_channels{for index in 0..out_spatial{
-                    b.charge(product(&[input_channels,kernel_size,12])?,c)?;let coordinate=coordinates(index,&out.shape[2..]);let oi=(batch*output_channels+oc)*out_spatial+index;
+                    b.charge(product(&[input_channels,kernel_size,factor])?,c)?;let coordinate=coordinates(index,&out.shape[2..]);let oi=(batch*output_channels+oc)*out_spatial+index;
                     for ic in 0..input_channels{for ki in 0..kernel_size{
                         if let Some(source)=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&x.shape[2..],&in_stride){let xi=(batch*input_channels+ic)*in_spatial+source;let wi=(oc*input_channels+ic)*kernel_size+ki;
-                            add(0,xi,g[oi]*w.values[wi]as f64)?;add(1,wi,g[oi]*x.values[xi]as f64)?;}
+                            if wants(0){add(0,xi,g[oi]*w.values[wi]as f64)?;}
+                            if wants(1){add(1,wi,g[oi]*x.values[xi]as f64)?;}}
                     }}
                 }}}
             }

@@ -610,7 +610,17 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
     }
     macro_rules! v{($a:expr,$i:expr)=>{p.get($a,$i,b,c)?}}
     macro_rules! g{($i:expr)=>{p.get(gi,$i,b,c)?}}
-    macro_rules! add{($a:expr,$i:expr,$z:expr)=>{{let value=$z;if let Some(group)=mapping[$a]{workspace.add(group,$i,value,b,c)?;}else if value!=0.0{return Err("E_INVARIANT: nonzero discrete paged adjoint".into());}}}}
+    let selective=b.acceleration.selective_training();
+    macro_rules! add{($a:expr,$i:expr,$z:expr)=>{{
+        let argument=$a;
+        if let Some(group)=mapping[argument]{let value=$z;workspace.add(group,$i,value,b,c)?;}
+        else if !selective||matches!(op,"constant"|"position_grid"|"not_equal"|"threshold_mask")||
+            op=="embedding"&&argument==0||op=="attention"&&argument==3{
+            let value=$z;if value!=0.0{return Err("E_INVARIANT: nonzero discrete paged adjoint".into());}
+        }
+        // Unselected differentiable arguments deliberately neither read
+        // their local derivative operands nor allocate/write adjoints.
+    }}}
     match op{
         "constant"|"position_grid"|"not_equal"|"threshold_mask"=>{},
         "add"|"sub"|"mul"|"div"|"silu"|"sigmoid"|"tanh"|"sin"|"cos"|"exp"|"log"|"sqrt"|"relu"|"softplus"|"clamp"=>{

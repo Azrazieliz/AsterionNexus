@@ -259,7 +259,7 @@ impl<'a> Parameters<'a>{
     // A conservative reverse frontier: consecutive canonical reverse nodes
     // with disjoint edge sets are simultaneously ready. A shared destination
     // or an intra-wave dependency stays serial to preserve contribution order.
-    fn try_reverse_wave(&self,indices:&[usize],nodes:&[Value],values:&Records,gradients:&Records,locals:&Rows,catalog:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(String,Vec<(String,Value)>)>>>{
+    fn try_reverse_wave(&self,indices:&[usize],nodes:&[Value],values:&Records,gradients:&Records,locals:&Rows,catalog:&Rows,source:&dyn ParameterSource,active:Option<&BTreeSet<&str>>,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(String,Vec<(String,Value)>)>>>{
         if !cfg!(target_os="android")||indices.len()<2||!indices.iter().any(|i|nodes[*i]["op"].as_str().is_some_and(|op|b.acceleration.has_device_route(op,"backward"))){return Ok(None);}
         let mut all=BTreeSet::<&str>::new();let mut names=Vec::new();let mut need=0u64;
         for idx in indices{
@@ -268,7 +268,7 @@ impl<'a> Parameters<'a>{
             // Discrete and repeated edges use the canonical direct scatter.
             if matches!(op,"constant"|"position_grid"|"not_equal"|"threshold_mask"|"embedding"|"attention"){return Ok(None);}
             let ns=node["inputs"].as_array().ok_or("E_MODEL: reverse ready edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: reverse ready edge")).collect::<std::result::Result<Vec<_>,_>>()?;
-            if ns.is_empty(){return Ok(None);}
+            if ns.is_empty()||active.is_some_and(|paths|ns.iter().any(|name|!paths.contains(name))){return Ok(None);}
             for name in &ns{if !all.insert(*name){return Ok(None);}need=need.checked_add(bytes(extent(&self.edge_shape(name,values,locals)?)?,48)?).ok_or("E_LIMIT: reverse wave operands")?;}
             let shape=integers(&node["shape"])?;need=need.checked_add(bytes(extent(&shape)?,28)?).ok_or("E_LIMIT: reverse wave upstream")?;names.push(ns);
         }
@@ -309,9 +309,29 @@ impl<'a> Parameters<'a>{
             if graph["version"]!=1||graph["origin"]!="asterion-developed"{return Err("E_MODEL: owned typed graph required for streamed acquisition".into());}
             let signatures=graph["inputs"].as_object().ok_or("E_MODEL: acquisition graph inputs")?;
             let locals=graph["parameters"].as_object().ok_or("E_MODEL: acquisition graph parameters")?;
-            let nodes=graph["nodes"].as_array().ok_or("E_MODEL: actual acquisition graph nodes")?;
+            let all_nodes=graph["nodes"].as_array().ok_or("E_MODEL: actual acquisition graph nodes")?;
+            let objective_edges=if b.acceleration.selective_training()&&self.transfer.is_none(){
+                Some(objective_ancestors(graph,stage,b,c)?)
+            }else{None};
+            let mut pruned_nodes=Vec::new();
+            let nodes=if let Some(edges)=&objective_edges{
+                let live=all_nodes.iter().filter(|node|node["id"].as_str().is_some_and(|id|edges.contains(id))).count();
+                if live<all_nodes.len(){
+                    // Copy only the live topology because the current native
+                    // ready-wave planner requires contiguous typed nodes.
+                    // Meter metadata before allocating, not the whole model.
+                    for node in all_nodes.iter().filter(|node|node["id"].as_str().is_some_and(|id|edges.contains(id))){
+                        let extent=crate::native_program::value_bytes(node,b.max_bytes,0)?;
+                        b.reserve(extent.checked_add(64).ok_or("E_LIMIT: selective forward metadata")?)?;
+                        b.charge(extent,c)?;pruned_nodes.push(node.clone());
+                    }
+                    b.acceleration.record_selective_forward(all_nodes.len()-live);
+                    &pruned_nodes
+                }else{all_nodes}
+            }else{all_nodes};
             let mut values=Records::new();let mut gradients=Records::new();let mut merged=Records::new();
             for (input,location) in stage["inputs"].as_object().ok_or("E_MODEL: stage input bindings")?{
+                if objective_edges.as_ref().is_some_and(|edges|!edges.contains(input.as_str())){continue;}
                 let record=b.with_live_scope(|b|{
                     let d=signatures.get(input).ok_or("E_MODEL: unknown graph input")?;
                     let shape=integers(&d["shape"])?;
@@ -406,27 +426,54 @@ impl<'a> Parameters<'a>{
                 return Ok(json!({"step":step+1,"stage":field(stage,"name")?,"sample":ordinal,"evidence":sample["evidence"],
                     "loss":loss,"gradientNorm":0.0,"objective":digest,"optimizerSkipped":true}))
             }
+            // Forward influence of admitted trainable parameters defines
+            // the reverse computation closure. Inputs and frozen parameters
+            // can still serve as forward operands, but do not need their
+            // own adjoint unless an active parameter lies upstream.
+            let active_path=if b.acceleration.selective_training(){
+                let mut needed=BTreeSet::<&str>::new();
+                for (local,d) in locals{
+                    b.charge(1,c)?;
+                    if trainable.contains(field(d,"acquisitionKey")?){
+                        b.reserve(96+local.len()as u64)?;needed.insert(local.as_str());
+                    }
+                }
+                for node in nodes{
+                    b.charge(1,c)?;let op=field(node,"op")?;
+                    let inputs=node["inputs"].as_array().ok_or("E_MODEL: selective reverse edges")?;
+                    if inputs.iter().enumerate().any(|(i,input)|
+                        !matches!(op,"constant"|"position_grid"|"not_equal"|"threshold_mask")&&
+                        !(op=="embedding"&&i==0)&&!(op=="attention"&&i==3)&&input.as_str().is_some_and(|edge|needed.contains(edge))){
+                        let id=field(node,"id")?;b.reserve(96+id.len()as u64)?;needed.insert(id);
+                    }
+                }
+                Some(needed)
+            }else{None};
             // Reverse traversal counts graph nodes, never sampled corpus rows.
             let mut reverse_index=0usize;
             while reverse_index<nodes.len(){
                 let indices=(reverse_index..(reverse_index+3).min(nodes.len())).map(|i|nodes.len()-1-i).collect::<Vec<_>>();
-                let mut wave=None;for width in (2..=indices.len()).rev(){if let Some(records)=self.try_reverse_wave(&indices[..width],nodes,&values,&gradients,locals,catalog,source,b,c)?{wave=Some((width,records));break;}}
+                let mut wave=None;for width in (2..=indices.len()).rev(){if let Some(records)=self.try_reverse_wave(&indices[..width],nodes,&values,&gradients,locals,catalog,source,active_path.as_ref(),b,c)?{wave=Some((width,records));break;}}
                 if let Some((width,records))=wave{
                     for(id,edges)in records{remove(&mut gradients,&id,b)?;for(name,record)in edges{put(&mut gradients,name,record,b)?;}remove(&mut values,&id,b)?;}
                     reverse_index+=width;self.prune(&values,&gradients,&merged,b,c)?;continue;
                 }
                 let node=&nodes[indices[0]];b.charge(1,c)?;let id=field(node,"id")?;
-                if let Some(adjoint)=gradients.get(id){
+                if let Some(adjoint)=gradients.get(id).filter(|_|active_path.as_ref().is_none_or(|paths|paths.contains(id))){
                     let names=node["inputs"].as_array().ok_or("E_MODEL: reverse edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: reverse edge identity")).collect::<std::result::Result<Vec<_>,_>>()?;
                     let shape=integers(&node["shape"])?;let op=field(node,"op")?;
                     let differentiable=|i:usize|!matches!(op,"constant"|"position_grid"|"not_equal"|"threshold_mask")&&!(op=="embedding"&&i==0)&&!(op=="attention"&&i==3);
+                    let needed=|i:usize|differentiable(i)&&active_path.as_ref().is_none_or(|paths|paths.contains(names[i]));
+                    let omitted=(0..names.len()).filter(|i|differentiable(*i)&&!needed(*i)).count();
+                    let partial=omitted>0;
+                    if partial{b.acceleration.record_selective_reverse(omitted,false);}
                     let records=if !self.resident_fits(&names,&shape,&values,locals,true,b)?{
                         self.prepare_paged(&names,&mut values,locals,catalog,source,b,c)?;
                         b.with_live_scope(|b|{
                             let records=self.paged_records(&names,&values,locals,b)?;
                             let mut unique=Vec::<&str>::new();let mut mapping=Vec::new();let mut groups=Vec::new();
                             for(i,name)in names.iter().enumerate(){
-                                if !differentiable(i){mapping.push(None);continue;}
+                                if !needed(i){mapping.push(None);continue;}
                                 if let Some(group)=unique.iter().position(|v|v==name){mapping.push(Some(group));continue;}
                                 let group=unique.len();unique.push(name);mapping.push(Some(group));
                                 groups.push((integers(&records[i]["shape"])?,gradients.get(*name)));
@@ -442,13 +489,13 @@ impl<'a> Parameters<'a>{
                         let differentiable=|i:usize|!matches!(op,"constant"|"position_grid"|"not_equal"|"threshold_mask")&&!(op=="embedding"&&i==0)&&!(op=="attention"&&i==3);
                         let mut accum=BTreeMap::<&str,(usize,Vec<f64>)>::new();
                         for (i,name) in names.iter().enumerate(){
-                            if !differentiable(i)||accum.contains_key(name){continue;}
+                            if !needed(i)||accum.contains_key(name){continue;}
                             let n=args[i].values.len();
                             let v=if let Some(record)=gradients.get(*name){load64(self.store,record,b,c)?}else{b.reserve(bytes(n,8)?.checked_add(256).ok_or("E_LIMIT: streamed adjoint")?)?;vec![0.0;n]};
                             if v.len()!=n{return Err("E_INTEGRITY: accumulated adjoint shape".into());}accum.insert(*name,(i,v));
                         }
                         let disjoint_bias=op=="linear"&&names.len()==3&&names[2]!=names[0]&&names[2]!=names[1];
-                        if op=="attention"&&names.len()>=3&&names[0]!=names[1]&&names[0]!=names[2]&&names[1]!=names[2]{
+                        if !partial&&op=="attention"&&names.len()>=3&&names[0]!=names[1]&&names[0]!=names[2]&&names[1]!=names[2]{
                             let mut q=accum.remove(names[0]).ok_or("E_INVARIANT: attention query edge")?;
                             let mut k=accum.remove(names[1]).ok_or("E_INVARIANT: attention key edge")?;
                             let mut v=accum.remove(names[2]).ok_or("E_INVARIANT: attention value edge")?;
@@ -456,18 +503,30 @@ impl<'a> Parameters<'a>{
                                 [&mut q.1,&mut k.1,&mut v.1])?;
                             accum.insert(names[0],q);accum.insert(names[1],k);accum.insert(names[2],v);
                         }else{
-                            crate::owned_backward::backward_with_disjoint_bias(op,&refs,&output,&gradient,&node["attrs"],disjoint_bias,b,c,|argument,index,value|{
+                            let mut add=|argument:usize,index:usize,value:f64|->Result<()>{
                                 if !value.is_finite(){return Err("E_NUMERIC: nonfinite derivative".into());}
                                 if !differentiable(argument){if value!=0.0{return Err("E_INVARIANT: discrete input derivative".into());}return Ok(());}
+                                if !needed(argument){return Ok(())}
                                 let target=accum.get_mut(names[argument]).ok_or("E_INVARIANT: admitted adjoint")?.1.get_mut(index).ok_or("E_INVARIANT: derivative index")?;
                                 *target+=value;if !target.is_finite(){return Err("E_NUMERIC: accumulated derivative overflow".into());}Ok(())
-                            })?;
+                            };
+                            if partial{
+                                let selected=(0..names.len()).map(needed).collect::<Vec<_>>();
+                                crate::owned_backward::backward_selected(op,&refs,&output,&gradient,&node["attrs"],&selected,b,c,&mut add)?;
+                            }else{
+                                crate::owned_backward::backward_with_disjoint_bias(op,&refs,&output,&gradient,&node["attrs"],disjoint_bias,b,c,&mut add)?;
+                            }
                         }
                         let mut saved=Vec::new();for(name,(i,v))in accum{let r=record64(self.store,&v,&args[i].shape,b,c)?;b.reserve(meta(&r,b)?)?;saved.push((name.to_owned(),r));}Ok(saved)
                     })?};
                     remove(&mut gradients,id,b)?;
                     for (name,record) in records{put(&mut gradients,name,record,b)?;}
+                }else if gradients.contains_key(id)&&active_path.as_ref().is_some_and(|paths|!paths.contains(id)){
+                    b.acceleration.record_selective_reverse(0,true);
                 }
+                // An objective on a completely frozen branch still reports
+                // its forward loss but its unused gradient is discarded.
+                remove(&mut gradients,id,b)?;
                 remove(&mut values,id,b)?;
                 // Drop consumed graph edges, never an input-generation span.
                 if reverse_index%16==15{self.prune(&values,&gradients,&merged,b,c)?;}reverse_index+=1;

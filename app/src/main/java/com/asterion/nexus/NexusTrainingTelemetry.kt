@@ -115,6 +115,41 @@ internal object NexusTrainingTelemetry {
             prefs.edit().putString(key,result.toString()).apply()
         }
     }
+    /** All actual acquisition attempts (including a cancelled, failed or
+     * preparation-only opening) have a separate resource denominator.
+     * Successful optimizer observations remain independently counted. */
+    fun <T> attempt(context:Context,profile:String,job:String,kind:String,enabled:Boolean=true,block:()->T):T{
+        if(!enabled)return block()
+        val before=runCatching{sample(context)}.getOrNull()
+        var completed=false
+        try{
+            return block().also{completed=true}
+        }finally{
+            if(before!=null)runCatching{retainAttempt(context,profile,job,kind,completed,interval(before,sample(context),0L))}
+        }
+    }
+    @Synchronized private fun retainAttempt(context:Context,profile:String,job:String,kind:String,completed:Boolean,observation:JSONObject){
+        val prefs=context.applicationContext.getSharedPreferences("nexus-training-telemetry",Context.MODE_PRIVATE)
+        val key="$profile:$job:attempts"
+        val prior=prefs.getString(key,null)?.let(::JSONObject)?:JSONObject()
+        fun total(field:String,n:Long)=Math.addExact(prior.optLong(field,0L),n)
+        val measured=observation.optLong("deviceBatteryDischargeNwh",-1L)
+        val phases=prior.optJSONObject("phases")?:JSONObject()
+        val phase=phases.optJSONObject(kind)?:JSONObject()
+        phase.put("attempts",Math.addExact(phase.optLong("attempts",0L),1L))
+            .put("wallNanoseconds",Math.addExact(phase.optLong("wallNanoseconds",0L),observation.getLong("wallNanoseconds")))
+        phases.put(kind,phase)
+        val out=JSONObject().put("schema","nexus.ordinary-training-attempt-aggregate/1")
+            .put("attempts",total("attempts",1L)).put("failedOrInterrupted",total("failedOrInterrupted",if(completed)0 else 1))
+            .put("wallNanoseconds",total("wallNanoseconds",observation.getLong("wallNanoseconds")))
+            .put("batteryObservedIntervals",total("batteryObservedIntervals",if(measured>=0)1 else 0))
+            .put("deviceBatteryDischargeNwh",total("deviceBatteryDischargeNwh",measured.coerceAtLeast(0)))
+            .put("phases",phases).put("scope","actual acquisition openings including preparation, verification and failures; upstream library acquisition before opening not measured")
+        prefs.edit().putString(key,out.toString()).apply()
+    }
+    fun attempts(context:Context,profile:String,job:String):JSONObject?=
+        context.applicationContext.getSharedPreferences("nexus-training-telemetry",Context.MODE_PRIVATE)
+            .getString("$profile:$job:attempts",null)?.let(::JSONObject)
     /** Independent paired competence is kept separate from optimization
      * loss. Only an exact completed job with complete timing observations
      * receives acquisition-efficiency denominators. Each metric retains
@@ -125,11 +160,14 @@ internal object NexusTrainingTelemetry {
             device.getLong("steps")!=device.getLong("lastStep"))return null
         val metrics=certificate.getJSONObject("body").getJSONObject("review").getJSONObject("body")
             .getJSONObject("decision").getJSONArray("metrics")
-        val seconds=device.getLong("wallNanoseconds")/1e9
-        if(seconds<=0.0)return null
+        val attempts=attempts(context,profile,job)?:return null
+        val seconds=attempts.getLong("wallNanoseconds")/1e9
+        if(seconds<=0.0||attempts.getLong("wallNanoseconds")<device.getLong("wallNanoseconds"))return null
         val intervals=device.getLong("observations")
-        val joules=if(device.optLong("batteryObservedIntervals")==intervals)
-            device.getLong("deviceBatteryDischargeNwh")*3.6e-6 else 0.0
+        val joules=if(attempts.optLong("batteryObservedIntervals")==attempts.getLong("attempts"))
+            attempts.getLong("deviceBatteryDischargeNwh")*3.6e-6 else 0.0
+        // Native byte counts are known for successful committed slices.
+        // Unmeasured failure/preparation I/O is not presumed to be zero.
         val bytes=if(device.optLong("nativeIoObservedIntervals")==intervals)
             device.getLong("nativeReadBytes").toDouble()+device.getLong("nativeWriteBytes").toDouble() else 0.0
         val originals=device.optLong("distinctOriginalsStudied",0L)
@@ -143,7 +181,7 @@ internal object NexusTrainingTelemetry {
                 .put("independentGroups",metric.getLong("groups")).put("pairedGain",gain).put("conservativeGain",lower)
                 .put("gainPerTrainingSecond",gain/seconds).put("conservativeGainPerTrainingSecond",lower/seconds)
             if(joules>0)row.put("gainPerObservedDeviceJoule",gain/joules)
-            if(bytes>0)row.put("gainPerNativeIoByte",gain/bytes)
+            if(bytes>0)row.put("gainPerObservedCommittedNativeIoByte",gain/bytes)
             if(originals>0)row.put("gainPerDistinctOriginalStudied",gain/originals)
             if(occurrences>0)row.put("gainPerAuthenticatedCorpusOccurrence",gain/occurrences)
             rows.put(row)
@@ -151,7 +189,7 @@ internal object NexusTrainingTelemetry {
         return JSONObject().put("schema","nexus.independently-measured-learning-efficiency/1")
             .put("certificateDigest",verified.getString("certificateDigest")).put("job",job)
             .put("candidateSha256",verified.getString("candidateSha256")).put("device",device)
-            .put("metrics",rows).put("energyScope","whole-device battery discharge between observed training boundaries")
+            .put("attempts",attempts).put("metrics",rows).put("byteScope","committed native slices only; unmeasured failed/preparation I/O is not included").put("energyScope","whole-device battery discharge between observed training boundaries")
     }
     fun retained(context:Context,profile:String,job:String):JSONObject?=
         context.applicationContext.getSharedPreferences("nexus-training-telemetry",Context.MODE_PRIVATE)

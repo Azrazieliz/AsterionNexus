@@ -328,7 +328,9 @@ internal object NexusNativeAcquisition {
      * interruption does not start a different population or job. */
     fun operation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,operation:String,
                   signal:CancellationSignal,materialization:NexusPrivateAcquiredCandidate.Authorization?=null,
-                  continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject=execution.admit{
+                  continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject=
+        NexusTrainingTelemetry.attempt(c,g.request.getString("derivative"),g.job,"corpus-"+operation,operation in setOf("start","advance")){
+        execution.admit{
         signal.throwIfCanceled()
         require(!continueUntilBoundary||operation=="advance")
         require(operation in setOf("start","advance","inspect","candidate","cancel"))
@@ -467,4 +469,5 @@ internal object NexusNativeAcquisition {
             }
         }
      }
+    }
 }

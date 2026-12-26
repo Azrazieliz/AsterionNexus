@@ -210,6 +210,10 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
             operative::field(authority,"refinementFocus")?;
             allowed.push("refinementFocus");
         }
+        if authority.get("adapterFocus").is_some(){
+            architecture_growth::adapter_roster(request)?;
+            allowed.push("adapterFocus");
+        }
         if authority.get("maximumSliceWork").is_some(){
             private_work(request,g)?;
             allowed.push("maximumSliceWork");
@@ -402,6 +406,21 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         if !group.is_empty(){checked.recipe["refinementGroup"]=json!(group);}
         checked.recipe["exclusiveParameters"]=json!(selected);
         checked.recipe["refinementFocus"]=json!(component);
+    }
+    if request["authority"].get("adapterFocus").is_some(){
+        let selected=architecture_growth::adapter_roster(request)?;
+        let mut group=BTreeSet::new();
+        for stage in checked.recipe["stages"].as_array().ok_or("E_MODEL: actual adapter curriculum")?{
+            let graph=checked.graphs.get(operative::field(stage,"graph")?).ok_or("E_MODEL: actual adapter graph")?;
+            if graph["parameters"].as_object().ok_or("E_MODEL: adapter bank")?.values().any(|d|
+                d["acquisitionKey"].as_str().is_some_and(|key|selected.contains(key))){
+                group.insert(operative::field(stage,"corpus")?.to_owned());
+            }
+        }
+        if group.is_empty(){return Err("E_MODEL: independently trainable adapter has no teaching stage".into())}
+        checked.recipe["exclusiveParameters"]=json!(selected);
+        checked.recipe["refinementFocus"]=json!("adapter-only/1");
+        checked.recipe["refinementGroup"]=json!(group);
     }
     Ok(checked)
 }
@@ -619,7 +638,7 @@ fn advance_with_recovery(
     let mut request = parse(bytes, &mut b)?;
     authorize(&request, grant, &mut b)?;
     if let Some(g)=grant{b.limits.work=private_work(&request,g)?;}
-    if request["authority"].get("refinementFocus").is_some()&&parent.is_none(){
+    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some())&&parent.is_none(){
         return Err("E_PERMISSION: targeted acquisition requires an authenticated predecessor".into())
     }
     let revision = format!("{:x}", Sha256::digest(bytes));
@@ -787,6 +806,12 @@ fn advance_with_recovery(
     if !base.is_null(){
         let changed=output["tensorSha256"].as_object().ok_or("E_TYPE: refined parameter hashes")?.iter()
             .filter(|(name,sha)|sha.as_str()!=base["parameters"][name.as_str()]["tensorSha256"].as_str()).map(|(name,_)|name.clone()).collect::<Vec<_>>();
+        if request["authority"].get("adapterFocus").is_some(){
+            let adapters=architecture_growth::adapter_roster(&request)?;
+            if changed.iter().any(|name|!adapters.contains(name))||output["complete"]==true&&changed.is_empty(){
+                return Err("E_EVIDENCE: selected low-rank adapter did not produce an isolated learned change".into());
+            }
+        }
         output["refinementMovedParameters"]=json!(changed);
         output["refinementBase"]=base;
         output["improvementEvaluated"]=json!(false);

@@ -672,6 +672,26 @@ pub(crate) fn acquire_windowed(program:&Value,graphs:&BTreeMap<String,Value>,inp
     acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,Some(batch),warm,Some(slice),None,None)
 }
 
+/// Exact data-dependency closure of the objectives of one acquisition
+/// stage. This is not a lossy activation heuristic: unrelated output heads
+/// cannot affect the selected objective, and therefore need not execute.
+fn objective_ancestors<'a>(graph:&'a Value,stage:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeSet<&'a str>>{
+    let mut needed=BTreeSet::new();
+    for spec in stage["objectives"].as_array().ok_or("E_MODEL: objective closure roster")?{
+        b.charge(1,c)?;
+        let edge=graph["outputs"][field(spec,"output")?].as_str().ok_or("E_MODEL: actual objective closure output")?;
+        if needed.insert(edge){b.reserve(96+edge.len()as u64)?;}
+    }
+    for node in graph["nodes"].as_array().ok_or("E_MODEL: objective closure nodes")?.iter().rev(){
+        b.charge(1,c)?;let id=field(node,"id")?;
+        if !needed.contains(id){continue;}
+        for input in node["inputs"].as_array().ok_or("E_MODEL: objective closure inputs")?{
+            let edge=input.as_str().ok_or("E_MODEL: objective closure input identity")?;
+            if needed.insert(edge){b.reserve(96+edge.len()as u64)?;}
+        }
+    }
+    Ok(needed)
+}
 fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
     parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,slice:Option<&AcquisitionSlice>,transfer:Option<&Value>,paired:Option<&str>)->Result<Value>{
     if program["schema"]!="asterion.native-acquisition/1"||program["origin"]!="asterion-developed"{
@@ -824,7 +844,9 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             for (_,stage,graph,_,_) in &schedule{
                 let name=field(stage,"name")?;
                 let mut incident=BTreeSet::new();
-                for descriptor in graph["parameters"].as_object().ok_or("E_MODEL: actual specialist graph parameters")?.values(){
+                let objective_edges=if transfer.is_none(){Some(objective_ancestors(graph,stage,b,c)?)}else{None};
+                for (local,descriptor) in graph["parameters"].as_object().ok_or("E_MODEL: actual specialist graph parameters")?{
+                    if objective_edges.as_ref().is_some_and(|edges|!edges.contains(local.as_str())){continue;}
                     let key=field(descriptor,"acquisitionKey")?;
                     if incident.insert(key.to_owned()){b.reserve(key.len()as u64+96)?;}
                     b.charge(1,c)?;
