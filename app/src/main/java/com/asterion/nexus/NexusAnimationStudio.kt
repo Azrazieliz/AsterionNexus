@@ -33,7 +33,7 @@ import org.json.JSONObject
     var state by remember(project){mutableStateOf("")};var refresh by remember{mutableIntStateOf(0)};var output by remember(project){mutableStateOf<NexusDirectorResultOpen.Target?>(null)}
     val running=state in setOf("queued","running");val idle=hostIdle&&!running&&busy==null
     val read=remember(project){CancellationSignal()};DisposableEffect(read){onDispose{read.cancel();busy?.cancel()}}
-    LaunchedEffect(read){all=withContext(Dispatchers.IO){runCatching{NexusVisualKnowledge.list(app,"E04",read).filter{it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}}}.getOrDefault(emptyList())}}
+    LaunchedEffect(read){all=withContext(Dispatchers.IO){runCatching{NexusVisualKnowledge.list(app,"E04",read,responsiveRig=true).filter{it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}}}.getOrDefault(emptyList())}}
     LaunchedEffect(project,job,refresh){
         if(job==null)job=withContext(Dispatchers.IO){NexusAnimationStudioJobs.latest(app,project)?.getString("id")}
         val id=job?:return@LaunchedEffect
@@ -70,7 +70,7 @@ import org.json.JSONObject
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("Animation Studio",style=MaterialTheme.typography.headlineSmall)
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option},enabled=idle,label={Text(option.label)})}
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option;if(option!=NexusAnimationStudioPlan.Mode.RIG)selected=selected.filterValues{!NexusResponsiveMotion.accepts(it)}},enabled=idle,label={Text(option.label)})}
         if(mode==NexusAnimationStudioPlan.Mode.PLANNED)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Authored plan (optional with Knowledge)")},minLines=3,modifier=Modifier.fillMaxWidth())
         else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE)Text("Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
         else{
@@ -112,7 +112,8 @@ import org.json.JSONObject
     }
     if(training)NexusExecutableTrainingChoice(activity,"E04",project=project.orEmpty()){training=false}
     picker?.let{role->AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-        OutlinedTextField(filter,{filter=it},label={Text("Find Knowledge")},singleLine=true);val rows=all.orEmpty().filter{it.optString("profile")==role&&label(it).contains(filter,true)}
+        OutlinedTextField(filter,{filter=it},label={Text("Find Knowledge")},singleLine=true);val rows=all.orEmpty().filter{it.optString("profile")==role&&label(it).contains(filter,true)&&
+            (mode==NexusAnimationStudioPlan.Mode.RIG||!NexusResponsiveMotion.accepts(it))}
         if(rows.isEmpty())Text(if(all==null)"Loading Knowledge…" else "No matching saved Knowledge")
         LazyColumn(Modifier.heightIn(max=360.dp)){items(rows,key={it.getString("namespace")}){row->val id=row.getString("namespace");TextButton(onClick={selected=if(id in selected)selected-id else if(role=="K06")selected+(id to row) else selected.filterValues{it.optString("profile")!=role}+(id to row);if(role!="K06")picker=null}){Text((if(id in selected)"✓ " else "")+label(row))}}}
     }},confirmButton={TextButton(onClick={picker=null}){Text("Done")}})}

@@ -1498,6 +1498,38 @@ mod tests{
         assert!(storage.validate_record(record,false,&mut b,&c).is_err(),"changed physical bytes must fail exact revalidation");
     }
     #[test]
+    fn actual_detached_encoder_reuses_only_exact_retained_weights_and_input()->Result<()>{
+        use crate::owned_artwork_flow::{cached_encoder,Acquired};
+        let root=tempfile::tempdir()?;let cancel=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&cancel);
+        let mut numeric=NumericBudget::new(32<<20,2_000_000_000);
+        let key="parameter/codec.encoder.actual_fixture.weight";
+        let initial=Storage::open(root.path(),32<<20,None,&mut host)?;
+        initial.admit_metadata(2<<20)?;initial.grant(Arc::new(operative::ReadMeter::new(32<<20)),16<<20)?;
+        let tensor=initial.save_f32(&Tensor::new(vec![1,2],vec![2.0,-3.0])?,&mut numeric,&cancel)?;
+        let zero=initial.zero_f64(&[1,2],&mut numeric,&cancel)?;
+        let checkpoint=json!({"sourceRevision":"exact-encoder-fixture","step":1,"parameters":{(key):{"tensor":tensor,"first":zero,"second":zero,
+            "step":100,"acquisition":{"updates":100,"evidence":["actual-source"],"objectives":["actual-codec"]}}}});
+        initial.persist_seed(&checkpoint,&mut numeric,&cancel)?;drop(initial);
+        let storage=Storage::open(root.path(),32<<20,Some(&checkpoint),&mut host)?;
+        storage.admit_metadata(2<<20)?;storage.grant(Arc::new(operative::ReadMeter::new(32<<20)),16<<20)?;
+        let source=Acquired{saved:&checkpoint,store:&storage};
+        let program=json!({"version":1,"origin":"asterion-developed",
+            "inputs":{"media":{"shape":[1,2],"dtype":"f32le"}},
+            "parameters":{(key):{"shape":[1,2],"dtype":"f32le","acquisitionKey":key}},
+            "nodes":[{"id":"latent-value","op":"linear","inputs":["media",key],"shape":[1,1],"attrs":{}}],
+            "outputs":{"latent":"latent-value"}});
+        let input=Tensor::new(vec![1,2],vec![0.5,0.25])?;
+        let first=cached_encoder(&program,&input,&source,&checkpoint,&storage,&mut numeric,&cancel)?;
+        let repeated=cached_encoder(&program,&input,&source,&checkpoint,&storage,&mut numeric,&cancel)?;
+        assert_eq!(first.values,vec![0.25]);assert_eq!(repeated.values,first.values);
+        assert_eq!(numeric.acceleration.receipt()["pagedPrimitiveCalls"]["immutable-acquired-encoder/projection-cache-hit"],1);
+        let different=Tensor::new(vec![1,2],vec![0.5,0.5])?;
+        assert_eq!(cached_encoder(&program,&different,&source,&checkpoint,&storage,&mut numeric,&cancel)?.values,vec![-0.5]);
+        assert_eq!(numeric.acceleration.receipt()["pagedPrimitiveCalls"]["immutable-acquired-encoder/projection-cache-hit"],1);
+        Ok(())
+    }
+    #[test]
     fn ordered_scan_authenticates_each_span_once_and_checks_the_final_digest(){
         use crate::owned_training::ordered::Stream;
         let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);

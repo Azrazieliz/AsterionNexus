@@ -42,6 +42,7 @@ internal object NexusAnimationStudioJobs {
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
                               format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null):String{
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
+        require(mode==NexusAnimationStudioPlan.Mode.RIG||knowledge.none(NexusResponsiveMotion::accepts)){"This responsive screen Motion is enacted on the selected rig."}
         require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null){"Choose Knowledge, a plan or an original illustration"}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
         val layout=NexusVisualKnowledge.read(c,producer,signal){native->

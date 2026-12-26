@@ -154,7 +154,7 @@ internal object NexusAnimationSequence {
         // A plain cut has no dependency on the optional Knowledge shelf.
         // An explicitly selected revision is still mandatory, never skipped.
         val selected=approvedTask?.knowledge(c)?:kotlin.run{
-            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal)
+            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=take.shots.all{it.surface?.skin!=null})
             take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
                 ?:error("A selected Knowledge revision is no longer available")}
         }
@@ -165,6 +165,15 @@ internal object NexusAnimationSequence {
             closure.put(JSONObject().apply{
                 for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))put(k,entry.getString(k))
             })
+        }
+        // A responsive authored law has already generated the retained
+        // actual rig timeline. It is not a visual optical-flow operator.
+        // Keep its exact source revision in delivery/readback without
+        // misrepresenting it as a learned plate conditioning tensor.
+        for(row in selected.filter(NexusResponsiveMotion::accepts)){
+            require(take.shots.all{it.surface?.skin!=null}&&!take.shotMotion)
+            NexusKnowledgeFiles.requireStudySelection(c,row)
+            closure.put(NexusResponsiveMotion.pin(row))
         }
         NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
         approvedTask?.closure(closure)

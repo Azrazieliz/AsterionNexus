@@ -250,25 +250,44 @@ fn select_restarts(profile:&Value,continued:Option<&Value>,parent:&serde_json::M
 // own completed, exact signed optimizer checkpoint. This does not certify
 // the complete nine-role Voice architecture; ordinary executable refinement
 // still uses the full bootstrap component admission below.
+pub(super) fn spectral_voice_component(request:&Value)->bool{
+    let source=&request["proposal"]["architecture"]["source"];
+    request["profile"]=="E06"&&source["purpose"]=="private-component-study"
+        &&source["task"]=="voice.waveform-continuation"
+        &&source["voiceCapacityEdition"]=="nexus.voice.studio48k.v3"
+        &&source["acousticSampling"]=="verified-original-observed-mono-48khz-studio-spectral-pcm/3"
+
+}
 fn studio_voice_component(request:&Value)->bool{
     let source=&request["proposal"]["architecture"]["source"];
     request["profile"]=="E06"&&source["purpose"]=="private-component-study"
         &&source["task"]=="voice.waveform-continuation"
         &&source["voiceCapacityEdition"]=="nexus.voice.studio48k.v3"
-        &&source["acousticSampling"]=="verified-original-observed-mono-48khz-studio-causal-pcm/2"
+        &&(source["acousticSampling"]=="verified-original-observed-mono-48khz-studio-causal-pcm/2"||spectral_voice_component(request))
 }
 pub(super) fn admit_studio_voice_component(q:&Value)->Result<()>{
     if !studio_voice_component(q){return Ok(())}
     let arch=&q["proposal"]["architecture"];
     let graph=&arch["programs"]["voice.waveform-continuation"];
+    let spectral=spectral_voice_component(q);
+    if spectral&&arch["source"]["spectralObservation"]!="exact-authored-q20-magnitude-and-envelope/1"{return Err("E_EVIDENCE: exact spectral acoustic observations".into())}
+    let digest=if spectral{"93ca6586682abe0a0a0c9b7b02679c9d806b3450c505f1b3e3345d0d62fc8523"}
+        else{"85c03b2e8777693f3371aadbcdf67bed2cae7683f7376eab98e9f13bc457f843"};
     if arch["programs"].as_object().map_or(0,|v|v.len())!=1||
-        format!("{:x}",Sha256::digest(serde_json::to_vec(graph)?))!="85c03b2e8777693f3371aadbcdf67bed2cae7683f7376eab98e9f13bc457f843"{
+        format!("{:x}",Sha256::digest(serde_json::to_vec(graph)?))!=digest{
         return Err("E_INTEGRITY: exact studio acoustic-only training graph required".into())
     }
-    let stage=json!([{"entry":"voice.waveform-continuation","corpus":"local","inputs":{"media":"media","native_mask":"native_mask","time":"time"},
+    let mut stage=json!([{"entry":"voice.waveform-continuation","corpus":"local","inputs":{"media":"media","native_mask":"native_mask","time":"time"},
         "objectives":[{"kind":"l1","output":"reconstruction","target":"media","weight":1},
             {"kind":"l1","output":"continuation","target":"future","weight":1},
             {"kind":"l1","output":"futureDelta","target":"futureDeltaTarget","weight":1}],"weight":1}]);
+    if spectral{
+        let objectives=stage[0]["objectives"].as_array_mut().unwrap();
+        for output in ["prefixSpectrum64","futureSpectrum64","prefixSpectrum256","futureSpectrum256",
+            "prefixSpectrum1024","futureSpectrum1024","prefixEnergy","prefixArticulation","futureEnergy","futureArticulation"]{
+            objectives.push(json!({"kind":"l1","output":output,"target":format!("{output}Target"),"weight":1}));
+        }
+    }
     if q["proposal"]["acquisition"]["stages"]!=stage{
         return Err("E_EVIDENCE: exact studio acoustic-only prediction objectives required".into())
     }
@@ -384,7 +403,7 @@ fn admit_raw_voice_proof(source:&Value,proof:&Value)->Result<()>{
     let stages=source["proposal"]["acquisition"]["stages"].as_array().ok_or("E_MODEL: acoustic component schedule")?;
     if windows.len()!=samples.len()||windows.is_empty()||stages.len()!=1||!stages[0]["objectives"].as_array().is_some_and(|rows|
         if studio_voice_component(source){
-            rows.len()==3 && [("reconstruction","media"),("continuation","future"),("futureDelta","futureDeltaTarget")].iter()
+            rows.len()==(if spectral_voice_component(source){13}else{3}) && [("reconstruction","media"),("continuation","future"),("futureDelta","futureDeltaTarget")].iter()
                 .all(|(o,t)|rows.iter().any(|r|r["output"]==*o&&r["target"]==*t&&r["kind"]=="l1"))
         }else{rows.iter().any(|r|r["output"]=="acousticContext"&&r["target"]=="laterAcoustics")}){
         return Err("E_EVIDENCE: actual private acoustic objective and observation roster required".into());

@@ -3,6 +3,7 @@
 use super::*;
 use crate::{native_session::{acquisition_storage::span_path,learning_cycle::Work},owned_inference};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet},io::Read,fs::File};
+#[path="studio_spectral_observation.rs"]mod spectral_observation;
 
 struct Parameters<'a>{work:&'a Work, saved:Option<&'a Value>, seed:&'a Value, declarations:&'a Value}
 impl ParameterSource for Parameters<'_>{
@@ -107,10 +108,10 @@ fn held_cache(checked:&owned_graph::Checked,rows:&[Value],memory:u64)->Result<(B
     for (key,(_,size)) in ranked{if let Some(next)=used.checked_add(size).filter(|n|*n<=budget){used=next;keys.insert(key);}}
     Ok((keys,used))
 }
-fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],memory:u64,work:u64,c:&AtomicBool)->Result<Vec<f64>>{
+fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],memory:u64,work:u64,c:&AtomicBool,detail:bool)->Result<(Vec<f64>,BTreeMap<String,Vec<f64>>)>{
     let (keys,cache_bytes)=held_cache(checked,rows,memory)?;
     let retained=HeldParameters{source,keys,values:RefCell::new(BTreeMap::new())};
-    let mut numeric=Numeric::new(memory.checked_sub(cache_bytes).ok_or("E_RESOURCE: held parameter cache")?,work);let mut losses=Vec::new();
+    let mut numeric=Numeric::new(memory.checked_sub(cache_bytes).ok_or("E_RESOURCE: held parameter cache")?,work);let mut losses=Vec::new();let mut objectives=BTreeMap::<String,Vec<f64>>::new();
     for row in rows{
         numeric.charge(1,c)?;
         let stage=checked.recipe["stages"].as_array().and_then(|v|v.iter().find(|s|s["name"]==row["stage"])).ok_or("E_MODEL: held-out stage")?;
@@ -134,14 +135,16 @@ fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],
                 let valid=objective["validity"].as_str().map(|p|->Result<Tensor>{
                     tensor_for(row["fields"].pointer(p).ok_or("E_EVIDENCE: held-out validity absent")?,&Value::Null)
                 }).transpose()?;
-                total+=owned_training::objective(prediction,&target,valid.as_ref(),objective,&mut numeric,c)?.0;
+                let loss=owned_training::objective(prediction,&target,valid.as_ref(),objective,&mut numeric,c)?.0;
+                if detail{objectives.entry(operative::field(objective,"output")?.to_owned()).or_default().push(loss);}
+                total+=loss;
             }
             if !total.is_finite()||total<0.{return Err("E_NUMERIC: held-out loss".into());}Ok(total)
         })();
         numeric.live_bytes=before;
         losses.push(result?);
     }
-    Ok(losses)
+    Ok((losses,objectives))
 }
 /// A sealed exercise observes the same input/output contract, not the
 /// internal hidden width. Authenticated neutral residual expansions may be
@@ -266,6 +269,8 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     }
     if observed!=held{return Err("E_EVIDENCE: held-out original missing".into());}
     let checked=admit(&request,&mut b)?;
+    let spectral=refinement::spectral_voice_component(&request);
+    if spectral{spectral_observation::verify(&request,rows,&mut b)?;}
     let limit=b.limits.memory_bytes.checked_sub(value_bytes(&holdout,b.limits.memory_bytes,0)?).ok_or("E_RESOURCE: laboratory holdout residency")?;
     let source=Parameters{work:&work,saved:Some(&saved),seed:&checked.recipe["seed"],declarations:&checked.parameters};
     let initial=Parameters{saved:None,..source};
@@ -278,12 +283,18 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
         _=>return Err("E_TYPE: unsupported laboratory comparison mode".into())
     };
     let observation_work=b.limits.work.saturating_sub(b.work)/if retained_only{1}else{2};
-    let before=if retained_only{Vec::new()}else{loss(&checked,&initial,rows,limit,observation_work,c)?};
-    let after=loss(&checked,&source,rows,limit,observation_work,c)?;
-    Ok(serde_json::to_vec(&json!({"schema":"asterion.local-laboratory-comparison/1","profile":request["profile"],
+    let (before,before_objectives)=if retained_only{(Vec::new(),BTreeMap::new())}else{loss(&checked,&initial,rows,limit,observation_work,c,spectral)?};
+    let (after,after_objectives)=loss(&checked,&source,rows,limit,observation_work,c,spectral)?;
+    let mut reply=json!({"schema":"asterion.local-laboratory-comparison/1","profile":request["profile"],
         "requestSha256":rev,"checkpointSha256":format!("{:x}",Sha256::digest(previous)),
         "holdoutSha256":format!("{:x}",Sha256::digest(holdout_raw)),"before":before,"after":after,
-        "heldoutConsumedByOptimizer":false,"canonicalWrite":false,"qualificationAccepted":false}))?)
+        "heldoutConsumedByOptimizer":false,"canonicalWrite":false,"qualificationAccepted":false});
+    if spectral{
+        reply["objectiveReadback"]=json!({"policy":"asterion.independent-studio-spectral-readback/1",
+            "before":before_objectives,"after":after_objectives,"targetsIndependentlyMeasured":true,
+            "claimsCanonicalIdentity":false,"claimsPronunciation":false,"claimsProfessionalVocalQuality":false});
+    }
+    Ok(serde_json::to_vec(&reply)?)
 }
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_laboratoryEvaluate0(mut env:JNIEnv,_:JClass,request:JByteArray,

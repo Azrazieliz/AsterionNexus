@@ -269,12 +269,12 @@ internal object NexusAnimationRigMotion {
      * least-squares circular fit, preserving the actual bone hierarchy. */
     internal data class SolvedMotion(val rig:E04Rig,val rootScreen:List<List<Double>>,val metricSpan:Double)
     fun solve(tree:E04PivotTree,base:E04Rig,rules:List<JSONObject>,frames:Int,fps:Int,loop:Boolean,check:()->Unit={}):E04Rig=
-        solveMotion(tree,base,rules,frames,fps,loop,check).rig
+        solveMotion(tree,base,rules,frames,fps,loop,check=check).rig
 
-    internal fun solveMotion(tree:E04PivotTree,base:E04Rig,rules:List<JSONObject>,frames:Int,fps:Int,loop:Boolean,check:()->Unit={}):SolvedMotion{
+    internal fun solveMotion(tree:E04PivotTree,base:E04Rig,rules:List<JSONObject>,frames:Int,fps:Int,loop:Boolean,responsive:List<NexusResponsiveMotion.Field> = emptyList(),check:()->Unit={}):SolvedMotion{
         require(base.joints==tree.count&&base.keys.isEmpty()&&frames>=2&&fps>0)
         val laws=rules.map(::law).filter{it.strength>0.0}
-        require(laws.isNotEmpty()){"Choose Motion Knowledge with an acquired screen-space law"}
+        require(laws.isNotEmpty()||responsive.isNotEmpty()){"Choose Motion Knowledge with an acquired screen-space law"}
         if(loop)require(laws.all{it.cyclic}){"The selected finite Motion has no observed closed cycle"}
         val minX=(0 until tree.count).minOf{tree.point(it,0)};val maxX=(0 until tree.count).maxOf{tree.point(it,0)}
         val minY=(0 until tree.count).minOf{tree.point(it,1)};val maxY=(0 until tree.count).maxOf{tree.point(it,1)}
@@ -300,6 +300,10 @@ internal object NexusAnimationRigMotion {
                 else m.tracks.size*frame.toDouble()/(frames-1)
                 val point=if(loop&&frame==frames-1)rest[i] else m.path(trajectories[mi][i],phase)?:continue
                 sum+=(point-rest[i])*m.strength;mass+=m.strength
+            }
+            for(field in responsive){
+                val delta=field.at(frame,rest[i].x,rest[i].y)?:continue
+                sum+=Point(delta[0],delta[1]);mass+=1.0
             }
             // One law at 25% strength must not become full strength just
             // because it is the only supported source. Concurrent weighted
@@ -379,8 +383,12 @@ internal object NexusAnimationRigMotion {
         val palette=NexusAnimationSequence.unpack(proof.palette,rig.joints*38)
         val tree=E04PivotTree.read(palette,rig.joints){signal.throwIfCanceled()}
         val selected=knowledge.filter{it.optString("profile")=="K06"}
+        val responsive=selected.filter(NexusResponsiveMotion::accepts).map{row->
+            NexusResponsiveMotion.open(c,row,tree,frames,fps,loop,signal)
+        }
+        val visual=selected.filterNot(NexusResponsiveMotion::accepts)
         val motion=if(selected.isNotEmpty()){
-            require(generated==null);val rules=NexusVisualKnowledge.resolve(c,selected,signal,motionStack=true);List(rules.length()){rules.getJSONObject(it)}
+            require(generated==null);val rules=NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true);List(rules.length()){rules.getJSONObject(it)}
         }else{
             val guide=checkNotNull(generated){"A learned motion guide or Motion Knowledge is needed for this rig"}
             require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
@@ -395,7 +403,7 @@ internal object NexusAnimationRigMotion {
             val keys=(forward.rig.keys+forward.rig.keys.map{key->key.copy(frame=frames-1-key.frame)}).distinctBy{it.joint to it.frame}.sortedWith(compareBy({it.joint},{it.frame}))
             val root=List(frames){forward.rootScreen[minOf(it,frames-1-it)]}
             forward.copy(rig=forward.rig.copy(keys=keys),rootScreen=root)
-        }else solveMotion(tree,rig,motion,frames,fps,loop){signal.throwIfCanceled()}
+        }else solveMotion(tree,rig,motion,frames,fps,loop,responsive){signal.throwIfCanceled()}
         val surface=proof.detail.getJSONObject("surface");val low=surface.getJSONArray("min");val high=surface.getJSONArray("max")
         val diagonal=(0..2).fold(0.0){n,i->hypot(n,high.getDouble(i)-low.getDouble(i))}
         return placed(mesh,animated,diagonal)

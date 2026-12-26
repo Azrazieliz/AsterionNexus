@@ -120,12 +120,13 @@ internal class NexusCreatorAcoustics {
         return n
     }
 
-    fun bindStudio(samples:JSONArray,source:JSONObject){
+    fun bindStudio(samples:JSONArray,source:JSONObject,template:JSONObject){
         // Fixed shared production tensor geometry. Multiple genuine adjacent
         // windows are retained; unsupported short recordings are not padded.
         val n=4096
         require(windows.size==samples.length()&&windows.isNotEmpty())
         val manifest=JSONArray()
+        val spectral=if(template.has("projection"))NexusVoiceSpectralObservation(template)else null
         for((i,w) in windows.withIndex()){
             require(w.prefix.size>=n&&w.following.size>=n&&w.projection!=null)
             val sample=samples.getJSONObject(i)
@@ -137,11 +138,13 @@ internal class NexusCreatorAcoustics {
                 .put("native_mask",tensor(listOf(1,1,1,4)).put("values",JSONArray(listOf(1,1,1,1))))
                 .put("future",tensor(listOf(1,1,n)).put("values",JSONArray(future)))
                 .put("futureDeltaTarget",tensor(listOf(1,1,n-1)).put("values",JSONArray((1 until n).map{future[it]-future[it-1]}))))
+            spectral?.bind(sample.getJSONObject("fields"),w.prefix.takeLast(n).toFloatArray(),future.toFloatArray())
             manifest.put(JSONObject().put("sourceSha256",w.sha).put("sampleRate",w.hz)
                 .put("sourceFrames",w.frames).put("sourceChannels",w.channels).put("firstFrame",w.split-n)
                 .put("frames",n).put("targetStart",w.split).put("actualOriginalProjection",w.projection))
         }
         source.put("acousticWindows",manifest)
+        if(spectral!=null)source.put("spectralObservation","exact-authored-q20-magnitude-and-envelope/1")
     }
 
     /** Same stride-4 convolution, channel order, projection and parameter

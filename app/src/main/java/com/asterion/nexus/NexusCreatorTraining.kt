@@ -1907,7 +1907,7 @@ internal object NexusCreatorTraining {
         val plan=request.getJSONObject("proposal");val arch=plan.getJSONObject("architecture");val source=arch.getJSONObject("source")
         require(source.getString("purpose")=="private-component-study"&&source.getString("task")=="voice.waveform-continuation"&&
             (source.getString("acousticSampling")=="verified-original-observed-mono-48khz-next-block-samples-and-deltas/1"||
-                source.optString("voiceCapacityEdition")=="nexus.voice.studio48k.v3"&&source.getString("acousticSampling")=="verified-original-observed-mono-48khz-studio-causal-pcm/2"))
+                source.optString("voiceCapacityEdition")=="nexus.voice.studio48k.v3"&&source.getString("acousticSampling") in setOf("verified-original-observed-mono-48khz-studio-causal-pcm/2","verified-original-observed-mono-48khz-studio-spectral-pcm/3")))
         return p.digest(JSONObject().put("profile","E06").put("parameters",arch.getJSONObject("parameters"))
             .put("programs",arch.getJSONObject("programs")).put("boundaries",arch.getJSONObject("boundaries"))
             .put("acquisition",p.copy(plan.getJSONObject("acquisition")).apply{remove("seed");put("device","cpu")}))

@@ -228,7 +228,7 @@ internal class NexusCreatorCurriculum(
             require(profile=="E06")
             return p.copy(it.getJSONObject("architecture")).also{arch->
                 val source=arch.getJSONObject("source").put("approvalBinding",approvalBinding)
-                checkNotNull(acoustic).bindStudio(samples,source)
+                checkNotNull(acoustic).bindStudio(samples,source,it)
             }
         }
         val boundary = JSONObject().put("owner_revision", "self").put("numeric_policy", "strict-reference-v1")

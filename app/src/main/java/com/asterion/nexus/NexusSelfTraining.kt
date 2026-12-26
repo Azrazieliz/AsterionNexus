@@ -424,13 +424,17 @@ internal object NexusSelfTraining {
         val studio=row.optString("capacityEdition")=="nexus.voice.studio48k.v3"||
             prior?.optString("capacityEdition")=="nexus.voice.studio48k.v3"||
             (prior==null&&!row.has("population"))
+        val spectral=studio&&(row.optString("acousticEdition")=="spectral/1"||prior?.optString("acousticEdition")=="spectral/1"||
+            (prior==null&&!row.has("population")&&!row.has("capacityEdition")))
         if(studio&&!row.has("capacityEdition")){
             row.put("capacityEdition","nexus.voice.studio48k.v3")
-            record(c,row,"preparing","Direct studio acoustic construction selected",s)
+            if(spectral)row.put("acousticEdition","spectral/1")
+            record(c,row,"preparing",if(spectral)"Direct studio spectral and articulation construction selected" else "Direct studio acoustic construction selected",s)
         }
-        val studioTemplate=if(studio)c.assets.open("asterion/voice-studio-acoustic-lab.json").use{stream->
+        val studioTemplate=if(studio)c.assets.open(if(spectral)"asterion/voice-studio-spectral-lab.json" else "asterion/voice-studio-acoustic-lab.json").use{stream->
             val bytes=stream.readBytes()
-            require(bytes.size==221258&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))=="282a28ae45caff9b99938d1d0cd1b04a81a717dca5f272005b4eed8179d07ee7")
+            val expected=if(spectral)"698d63239a176a6ed7a1afb7c2133659ac3d3664471d16161e83dd9c4616c36f" else "282a28ae45caff9b99938d1d0cd1b04a81a717dca5f272005b4eed8179d07ee7"
+            require(bytes.size==(if(spectral)474967 else 221258)&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))==expected)
             JSONObject(bytes.toString(Charsets.UTF_8))
         }else null
         val seen=prior?.optJSONArray("learned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
@@ -506,13 +510,39 @@ internal object NexusSelfTraining {
                 NexusCreatorTraining.evaluateLaboratory(c,previous.getString("job"),sealedBank,s)
             }}
         }
-        val approved=beneficial(parentTest?.getJSONArray("after")?:tested.getJSONArray("before"),tested.getJSONArray("after"))
+        // A weighted overall loss must not hide a regression in the
+        // independently observed quiet spectral bands, dynamics or local
+        // articulation. Compare each actual objective across the same sealed
+        // examples, in addition to the existing per-example test.
+        val expressiveImprovement=if(spectral){
+            val current=tested.getJSONObject("objectiveReadback")
+            val previous=parentTest?.getJSONObject("objectiveReadback")
+            fun objectives(row:JSONObject,port:String):JSONObject{
+                require(row.getString("policy")=="asterion.independent-studio-spectral-readback/1"&&
+                    row.getBoolean("targetsIndependentlyMeasured")&&!row.getBoolean("claimsCanonicalIdentity")&&
+                    !row.getBoolean("claimsPronunciation")&&!row.getBoolean("claimsProfessionalVocalQuality"))
+                return row.getJSONObject(port)
+            }
+            val before=if(previous==null)objectives(current,"before")else objectives(previous,"after")
+            val after=objectives(current,"after");val keys=after.keys().asSequence().sorted().toList()
+            require(keys.size==13&&before.keys().asSequence().toSet()==keys.toSet())
+            fun totals(row:JSONObject):JSONArray=JSONArray(keys.map{key->
+                val values=row.getJSONArray(key)
+                require(values.length()==tested.getJSONArray("after").length())
+                val numbers=(0 until values.length()).map(values::getDouble)
+                require(numbers.all{it.isFinite()&&it>=0.0})
+                numbers.sum()
+            })
+            beneficial(totals(before),totals(after))
+        }else true
+        val approved=beneficial(parentTest?.getJSONArray("after")?:tested.getJSONArray("before"),tested.getJSONArray("after"))&&expressiveImprovement
         row.put("comparison",tested).put("componentImproved",approved)
+        if(spectral)row.put("independentSpectralObjectivesImproved",expressiveImprovement)
         if(approved){
             val terminal=NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.acousticTerminal(c,id,s)}
             val acceptedRow=JSONObject().put("lab",id).put("parent",NexusVoiceIntake.Parent.read(terminal).wire())
                 .put("learned",JSONArray(roots)).put("comparison",p.digest(tested))
-                .apply{if(studio)put("capacityEdition","nexus.voice.studio48k.v3")}
+                .apply{if(studio)put("capacityEdition","nexus.voice.studio48k.v3");if(spectral)put("acousticEdition","spectral/1")}
             live();NexusPhoneReview.save(accepted(c,profile),acceptedRow)
         }
         NexusSelfTrainingCoverage(c).use{it.mark(campaign,roots,approved)}

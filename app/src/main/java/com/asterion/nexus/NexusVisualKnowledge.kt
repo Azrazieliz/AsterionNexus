@@ -53,6 +53,7 @@ internal object NexusVisualKnowledge {
         else if(consumer=="E08")row.optString("profile")=="K07"||row.optString("profile")=="K01"&&row.optBoolean("visual")
         else if(consumer=="E06")row.optString("profile")=="K01"&&row.optBoolean("vocalEvidence")
         else if(consumer=="E07"&&NexusWritingMethodologyCooperation.accepts(row))true
+        else if(consumer=="E04"&&NexusResponsiveMotion.accepts(row))true
         else row.optBoolean("visual")&&when(consumer){
             "E01","E02"->row.optString("profile") in setOf("K01","K02","K03","K04")
             "E03"->row.optString("profile") in setOf("K02","K03","K04")
@@ -63,7 +64,7 @@ internal object NexusVisualKnowledge {
             else->false
         }
     }
-    fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject>{
+    fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal(),responsiveRig:Boolean=false,unavailable:()->Unit={}):List<JSONObject>{
         val entries=files.entries(c,signal,unavailable)
         val available=entries.map{row->
             if(consumer!="E07"||row.optString("profile")!="K02"||row.optBoolean("writtenPolicyInspected")||
@@ -74,7 +75,8 @@ internal object NexusVisualKnowledge {
                 files.recordWrittenMethodologyInspection(c,files.binding(row),inspected)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();unavailable();row}
-        }.filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)}
+        }.filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)&&
+            (!NexusResponsiveMotion.accepts(row)||consumer!="E04"||responsiveRig)}
         return if(consumer=="E08")available+NexusK07Transfer.catalogs(c,signal) else available
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
@@ -736,7 +738,7 @@ internal object NexusVisualKnowledge {
             require(rules.isNotEmpty()){"No retained writing relations or authored Methodology are available in these Knowledge editions"}
             return JSONArray(rules.values.toList())
         }
-        if(consumer!="E06")return resolve(c,selected,signal,motionStack=consumer=="E04")
+        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot(NexusResponsiveMotion::accepts)else selected,signal,motionStack=consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character voice")
         val pin=files.binding(row)
         require(pin.profile=="K01")
