@@ -62,3 +62,25 @@ acquisition, device resource and lineage checks, generated output reopened
 from Nexus Library, and domain-specific independent performance/quality
 tests on distinct source work. Do not silently substitute E09 learning,
 another executable's model, or a numerical demonstration for that proof.
+
+## Subsequent shared recovery corrections
+
+Fresh automatic E06/E07/E08/E09 numerical studies no longer inherit the
+historical fixed 128 MiB lesson allowance. A new job measures spendable
+device storage, reserves additional filesystem/receipt overhead, and
+freezes its actual allowance before signing. Existing signed jobs are not
+resized. The E03/E06/E09 local laboratory also retains its exact job and
+numerical cursor across temporary memory, thermal, power and contention
+interruptions; restarting a blocked or paused laboratory no longer silently
+creates a replacement population. Immutable grant and integrity failures
+are not misclassified as temporary pressure.
+
+The six complete-file compilers now pass their existing specialist data
+member to the connected native decoder. A syntactically complete empty
+data object or a wrong-domain object cannot suppress a viable alternative
+before the actual compiler is invoked. Arbitrary additional fields remain
+admissible and all independent domain predicates are still evaluated by
+the compiler. An isolated real-source test passed all six derivative
+contracts and both compact encodings of all thirteen authored exercises.
+Native library source compilation and three focused Android/JVM grant and
+retry tests passed. This does not establish a trained production result.

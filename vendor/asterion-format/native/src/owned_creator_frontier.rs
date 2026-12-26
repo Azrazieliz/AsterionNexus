@@ -6,24 +6,27 @@ use std::sync::atomic::AtomicBool;
 
 const MAX_TREE_DEPTH:usize=256;
 const MIN_ROW_BYTES:usize=7; // {"a":0} (no separators counted)
-#[derive(Clone,Copy,Debug)] struct Frame { remaining:usize, root:bool }
-#[derive(Clone,Copy,PartialEq,Eq,Debug)] enum Expect { Root, Object, Array, Derivative, Any }
+#[derive(Clone,Copy,Debug)] struct Frame { remaining:usize, role:Expect }
+#[derive(Clone,Copy,PartialEq,Eq,Debug)] enum Expect { Root, Data, Object, Array, Derivative, Any }
 
 #[derive(Clone,Debug)]
 pub(super) struct Frontier {
     depth:usize, quoted:bool, escaped:bool, nodes:bool, closed:bool,
     start:Option<usize>, rows:usize, pending:usize, frames:Vec<Frame>,
-    root_roles:Vec<Expect>,
+    root_roles:Vec<Expect>, data_roles:Vec<Expect>, domain:Option<String>,
 }
 impl Frontier {
-    pub(super) fn new(_blueprint:bool)->Self{Self{depth:0,quoted:false,escaped:false,nodes:false,closed:false,
-        start:None,rows:0,pending:1,frames:Vec::new(),root_roles:Vec::new()}}
-    pub(super) fn bytes(&self)->u64{256+(self.frames.capacity() as u64)*std::mem::size_of::<Frame>() as u64*2+(self.root_roles.capacity() as u64)*2}
+    pub(super) fn new(domain:Option<&str>)->Self{Self{depth:0,quoted:false,escaped:false,nodes:false,closed:false,
+        start:None,rows:0,pending:1,frames:Vec::new(),root_roles:Vec::new(),data_roles:Vec::new(),
+        domain:domain.map(str::to_owned)}}
+    pub(super) fn bytes(&self)->u64{256+(self.frames.capacity() as u64)*std::mem::size_of::<Frame>() as u64*2+
+        ((self.root_roles.capacity()+self.data_roles.capacity())as u64)*2+self.domain.as_ref().map_or(0,|s|s.capacity()as u64)}
     fn expected(&self)->Expect{
         if self.rows==0{return Expect::Root;}
-        if let Some(frame)=self.frames.last().filter(|f|f.root){
-            let next=self.root_roles.len()-frame.remaining;
-            return self.root_roles[next];
+        if let Some(frame)=self.frames.last(){
+            let roles=match frame.role{Expect::Root=>Some(&self.root_roles),
+                Expect::Data=>Some(&self.data_roles),_=>None};
+            if let Some(roles)=roles{return roles[roles.len()-frame.remaining];}
         }
         Expect::Any
     }
@@ -37,7 +40,7 @@ impl Frontier {
         let Some(m)=row.as_object().filter(|x|x.len()==1)else{return false;};
         let (tag,value)=m.iter().next().unwrap();
         let expected=self.expected();
-        if matches!(expected,Expect::Root|Expect::Object)&&tag!="o"{return false;}
+        if matches!(expected,Expect::Root|Expect::Data|Expect::Object)&&tag!="o"{return false;}
         if expected==Expect::Array&&tag!="a"{return false;}
         if expected==Expect::Derivative&&(tag!="s"||value.as_str()!=Some(derivative)){return false;}
         let children=match tag.as_str(){
@@ -54,11 +57,21 @@ impl Frontier {
                     // collection interfaces, not semantic admission rules.
                     // Extension fields are still preserved without a guessed type.
                     self.root_roles=keys.iter().map(|key|match key.as_str().unwrap(){
+                        "data" if self.domain.is_some()=>Expect::Data,
                         "data"|"content"|"discovery"|"exports"|"operations"=>Expect::Object,
                         "assertions"|"mechanisms"|"objects"|"relations"|"uncertainty"=>Expect::Array,
                         "derivative"=>Expect::Derivative,
                         _=>Expect::Any,
                     }).collect();
+                }
+                if expected==Expect::Data{
+                    // The selected complete-file compiler reads this existing
+                    // specialist member. Do not rank empty/other-domain data
+                    // as a completed candidate, or prune valid alternatives.
+                    let domain=self.domain.as_deref().unwrap();
+                    if !unique.contains(domain){return false;}
+                    self.data_roles=keys.iter().map(|key|if key.as_str()==Some(domain){
+                        Expect::Object}else{Expect::Any}).collect();
                 }
                 keys.len()
             },
@@ -78,7 +91,7 @@ impl Frontier {
         }
         if children>0{
             if self.frames.len()>=MAX_TREE_DEPTH{return false;}
-            self.frames.push(Frame{remaining:children,root:self.rows==0});
+            self.frames.push(Frame{remaining:children,role:expected});
         }
         while self.frames.last().is_some_and(|frame|frame.remaining==0){self.frames.pop();}
         self.pending=next;self.rows+=1;true
@@ -103,7 +116,7 @@ impl Frontier {
                             else if offset-prefix.len()<derivative.len(){derivative.as_bytes().get(offset-prefix.len())}
                             else{b"\"}".get(offset-prefix.len()-derivative.len())};
                         if expected!=Some(&byte){return Ok(None);}
-                    }else if matches!(next.expected(),Expect::Root|Expect::Object|Expect::Array){
+                    }else if matches!(next.expected(),Expect::Root|Expect::Data|Expect::Object|Expect::Array){
                         let prefix=if next.expected()==Expect::Array{b"{\"a\":"}else{b"{\"o\":"};
                         if offset<prefix.len()&&prefix[offset]!=byte{return Ok(None);}
                     }
@@ -163,7 +176,7 @@ impl Frontier {
 mod tests{
     use super::*;
     fn walk(s:&str)->Result<Option<Frontier>>{let mut b=Budget::new(1<<24,100_000_000);let c=AtomicBool::new(false);
-        let mut f=Frontier::new(true);for(i,byte)in s.bytes().enumerate(){let Some(n)=f.extend(&s.as_bytes()[..i],&[byte],"K02",&mut b,&c)?else{return Ok(None);};f=n;}Ok(Some(f))}
+        let mut f=Frontier::new(None);for(i,byte)in s.bytes().enumerate(){let Some(n)=f.extend(&s.as_bytes()[..i],&[byte],"K02",&mut b,&c)?else{return Ok(None);};f=n;}Ok(Some(f))}
     #[test]fn rejects_disconnected_or_unfilled_rows_during_generation()->Result<()>{
         let good=r#"{"derivative":"K02","nodes":[{"o":["data","derivative"]},{"o":[]},{"s":"K02"}]}"#;
         assert!(walk(good)?.unwrap().complete());
@@ -177,6 +190,24 @@ mod tests{
         let extension=r#"{"nodes":[{"o":["data","derivative","operations","assertions","custom"]},{"o":[]},{"s":"K02"},{"o":[]},{"a":0},{"n":1.0}],"derivative":"K02"}"#;
         assert!(walk(extension)?.unwrap().complete());
         Ok(())
+    }
+    #[test]fn exact_specialist_member_is_not_an_empty_data_candidate()->Result<()>{
+        for (profile,domain) in [("K01","character"),("K02","methodology"),("K03","theme"),
+            ("K04","style"),("K05","artist"),("K06","motion")]{
+            let run=|s:&str|->Result<Option<Frontier>>{let mut b=Budget::new(1<<24,100_000_000);
+                let c=AtomicBool::new(false);let mut f=Frontier::new(Some(domain));
+                for (i,byte) in s.bytes().enumerate(){let Some(n)=f.extend(&s.as_bytes()[..i],&[byte],profile,&mut b,&c)?else{return Ok(None);};f=n;}Ok(Some(f))};
+            let valid=serde_json::json!({"derivative":profile,"nodes":[{"o":["data","derivative"]},
+                {"o":["custom",domain]},{"a":0},{"o":["arbitrary"]},{"s":"retained knowledge"},{"s":profile}]});
+            assert!(run(&valid.to_string())?.unwrap().complete());
+            for data in [serde_json::json!({"o":[]}),serde_json::json!({"o":["wrong"]})] {
+                let invalid=serde_json::json!({"derivative":profile,"nodes":[{"o":["data","derivative"]},data]});
+                assert!(run(&invalid.to_string())?.is_none());
+            }
+            let wrong=serde_json::json!({"derivative":profile,"nodes":[{"o":["data","derivative"]},
+                {"o":[domain]},{"a":0},{"s":profile}]});
+            assert!(run(&wrong.to_string())?.is_none());
+        } Ok(())
     }
     #[test]fn counts_nested_children_and_handles_escaped_strings()->Result<()>{
         let partial=r#"{"nodes":[{"o":["data","derivative"]},{"o":["x"]},{"a":3},{"s":"escaped \" [ }"}"#;

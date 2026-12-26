@@ -337,6 +337,14 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, b: &mu
         let mut source=parse(&bytes,b)?;
         if source["profile"]!=profile {return Err("E_INTEGRITY: Knowledge compiler profile".into());}
         let mut schema=source["value_schema"].take();
+        // The existing specialist compiler consumes this owned data member.
+        // Teach the connected decoder its type before ranking completions;
+        // the compiler's independent semantic verification remains unchanged.
+        schema["knowledgeDomain"]=json!(match profile{
+            "K01"=>"character","K02"=>"methodology","K03"=>"theme",
+            "K04"=>"style","K05"=>"artist","K06"=>"motion",
+            _=>return Err("E_TYPE: Creator Knowledge compiler domain".into())
+        });
         // A retained revision keeps the exact wire taught to its head.
         // Old personal/full-pair journals must not silently switch grammars.
         if !blueprint {

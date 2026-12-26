@@ -41,7 +41,9 @@ internal object NexusSelfTraining {
         require(profile in profiles)
         val prior=status(c,profile)
         if(prior!=null&&prior.optString("phase") in active){schedule(c,prior);return prior.getString("id")}
-        if(prior?.optString("phase")=="paused"){
+        if(prior!=null&&prior.optString("phase") in setOf("paused","blocked")){
+            // Re-entry after a temporary failure must not create another
+            // population or discard a signed numerical cursor.
             prior.put("phase","queued").put("message","Resuming the exact retained laboratory.")
             save(c,profile,prior);schedule(c,prior);return prior.getString("id")
         }
@@ -74,6 +76,18 @@ internal object NexusSelfTraining {
         val row=status(c,profile)?:return
         if(row.getString("id")!=id||row.getString("phase") !in active)return
         row.put("phase","blocked").put("message",message);save(c,profile,row)
+    }
+    @Synchronized fun retrying(c:Context,profile:String,id:String,message:String){
+        val row=status(c,profile)?:return
+        if(row.getString("id")!=id||row.getString("phase") !in active)return
+        row.put("message",message+" Retained training will retry automatically.")
+        save(c,profile,row)
+    }
+    internal fun temporaryFailure(e:Throwable):Boolean=when(NexusResidentBudget.refusal(e)){
+        NexusResidentBudget.Refusal.MEMORY,NexusResidentBudget.Refusal.HEAT,
+        NexusResidentBudget.Refusal.POWER,NexusResidentBudget.Refusal.BUSY,
+        NexusResidentBudget.Refusal.CANCELLED->true
+        else->false
     }
     fun advance(c:Context,profile:String,id:String,s:CancellationSignal):Boolean{
         val row=status(c,profile)?:return false
@@ -378,7 +392,16 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             if(pending&&!isStopped)Result.retry()else Result.success()
         }catch(_:OperationCanceledException){Result.retry()}
-        catch(e:Exception){if(!isStopped&&!signal.isCanceled)NexusSelfTraining.failure(c,profile,id,e.message?: "Local laboratory unavailable");Result.success()}
+        catch(e:Exception){
+            if(isStopped||signal.isCanceled)Result.retry()
+            else if(NexusSelfTraining.temporaryFailure(e)){
+                NexusSelfTraining.retrying(c,profile,id,e.message?: "Temporary learning interruption.")
+                Result.retry()
+            }else{
+                NexusSelfTraining.failure(c,profile,id,e.message?: "Local laboratory unavailable")
+                Result.success()
+            }
+        }
         catch(_:LinkageError){NexusSelfTraining.failure(c,profile,id,"Install the matching native runtime to resume this laboratory.");Result.success()}
     }
 }

@@ -788,7 +788,7 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
     let initial=grammar.closure(BTreeSet::from([grammar.root.clone()]),budget,cancel)?;
     let slots=(beam_width as u64).checked_mul(2*std::mem::size_of::<Beam>()as u64).ok_or("E_LIMIT: simultaneous beam frontiers")?;
     budget.reserve(slots)?;
-    let initial_tree=tree_derivative.map(|_|creator_frontier::Frontier::new(schema["semanticBlueprintTree"]==true));
+    let initial_tree=tree_derivative.map(|_|creator_frontier::Frontier::new(schema["knowledgeDomain"].as_str()));
     let held=beam_memory(prefix.capacity(),0,&initial)?.checked_add(initial_tree.as_ref().map_or(0,|t|t.bytes())).ok_or("E_LIMIT: initial Creator tree frontier")?;budget.reserve(held)?;
     let mut beams=Vec::new();beams.try_reserve_exact(beam_width)?;
     beams.push(Beam{remaining:minimum_bytes,score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held,parent:None,tree:initial_tree});
@@ -1072,7 +1072,7 @@ mod compact_creator_contract_tests{
         // Real grammar and incremental connectedness must accept the same
         // typed proposal for arbitrary tokenizer piece boundaries.
         for stride in [1,3,11,bytes.len()] {
-            let mut f=creator_frontier::Frontier::new(schema["semanticBlueprintTree"]==true);
+            let mut f=creator_frontier::Frontier::new(schema["knowledgeDomain"].as_str());
             let mut cursor=0;
             while cursor<bytes.len(){
                 let end=(cursor+stride).min(bytes.len());
