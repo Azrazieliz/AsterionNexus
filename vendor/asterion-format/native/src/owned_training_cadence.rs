@@ -8,7 +8,7 @@ use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 struct Stage{graph:String,objective:String,observed:u64,updates:u64,first:f64,last:f64,mean:f64,best:f64,mixed:bool}
 #[derive(Default)]
-pub(super) struct SliceCadence{stages:BTreeMap<String,Stage>}
+pub(super) struct SliceCadence{stages:BTreeMap<String,Stage>,steps:Vec<Value>}
 impl SliceCadence{
     pub(super) fn observe(&mut self,stage:&Value,result:&Value,updated:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let name=operative::field(stage,"name")?;let graph=operative::field(stage,"graph")?;
@@ -27,8 +27,24 @@ impl SliceCadence{
                 if mean.is_finite(){row.mean=mean;}else{row.mixed=true;}
                 row.best=row.best.min(loss);}
             row.last=loss;
+            // Each committed optimizer step is an actual source observation.
+            // Retaining only the last step of a resource-admitted slice
+            // otherwise silently drops different originals and objectives.
+            let step=result["step"].as_u64().filter(|n|*n>0).ok_or("E_INTEGRITY: teaching step ordinal")?;
+            if self.steps.last().is_some_and(|last|last["step"].as_u64().is_none_or(|v|v>=step)){
+                return Err("E_INTEGRITY: unordered actual teaching steps".into());
+            }
+            let evidence=result["evidence"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual teaching originals")?;
+            let cost=evidence.iter().try_fold(1024u64,|sum,value|sum.checked_add(value.as_str().ok_or("E_EVIDENCE: teaching original identity")?.len()as u64+128).ok_or("E_LIMIT: teaching evidence receipt"))?;
+            b.reserve(cost)?;b.charge(evidence.len()as u64,c)?;
+            let mut observed=json!({"step":step,"stage":name,"loss":loss,"objective":objective,"evidence":evidence});
+            if let Some(view)=result.get("preparedViewDigest"){observed["preparedViewDigest"]=view.clone();}
+            self.steps.push(observed);
         }
         Ok(())
+    }
+    pub(super) fn evidence_receipt(&self)->Value{
+        json!({"schema":"asterion.native-teaching-step-observations/1","steps":self.steps,"independentQualityVerified":false})
     }
     pub(super) fn receipt(&self)->Value{
         let rows=self.stages.iter().map(|(name,s)|(name.clone(),json!({
@@ -85,3 +101,25 @@ pub(crate) fn difficulty(cadence:&Value,roles:&BTreeSet<&str>)->Option<f64>{
     (count>0).then(||sum/count as f64)
 }
 use std::collections::BTreeSet;
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn retains_all_updated_originals_in_actual_slice_order()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let stage=json!({"name":"step-a","graph":"codec"});
+        let mut slice=SliceCadence::default();
+        for (step,root,updated) in [(2,"original-a",true),(3,"original-b",false),(4,"original-c",true)]{
+            let value=json!({"step":step,"objective":"objective-a","loss":0.5,"evidence":[root],"preparedViewDigest":format!("view-{step}")});
+            slice.observe(&stage,&value,updated,&mut b,&cancel)?;
+        }
+        let receipt=slice.evidence_receipt();
+        assert_eq!(receipt["steps"].as_array().unwrap().len(),2);
+        assert_eq!(receipt["steps"][0]["evidence"][0],"original-a");
+        assert_eq!(receipt["steps"][1]["evidence"][0],"original-c");
+        assert_eq!(receipt["steps"][1]["preparedViewDigest"],"view-4");
+        assert_eq!(slice.receipt()["stages"]["step-a"]["observations"],3);
+        assert_eq!(slice.receipt()["stages"]["step-a"]["optimizerSteps"],2);
+        Ok(())
+    }
+}

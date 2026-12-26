@@ -1799,6 +1799,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut codec_radiance_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::codec_radiance::construct(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::codec_radiance::exact_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: original codec radiance teacher must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["originalCodecRadianceSupervision"]=json!({"schema":crate::owned_artwork_corpus::codec_radiance::POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;codec_radiance_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         let mut refinement_applied=false;
         if image{
             let extension=match crate::owned_artwork_corpus::refinement::construct(&base,b){
@@ -2039,7 +2068,7 @@ impl NativeSession{
             Err(error)=>return Err(error)
         }
         let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
-        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,"radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,"plan":plan,"baseProposalDigest":base_digest,
+        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"codecRadianceTeacherApplied":codec_radiance_applied,"coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,"radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,"plan":plan,"baseProposalDigest":base_digest,
             "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
             "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":target,
             "branchMasterAndMomentBytes":new_parameters.checked_mul(20).ok_or("E_LIMIT: logical specialty storage")?,
@@ -2511,6 +2540,11 @@ impl NativeSession{
                 }
                 let wish=&wanted["corpusFlowProjection"]["selfSupervision"];
                 let path="/architecture/source/imageProfile/corpusFlowProjection/selfSupervision";
+                if wish.get("codecRadiance").is_some()&&base.pointer(path).and_then(|v|v.get("codecRadiance")).is_none(){
+                    let teacher=crate::owned_artwork_corpus::codec_radiance::construct(&base,b)?.ok_or("E_INTEGRITY: recorded codec radiance teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::codec_radiance::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: codec radiance source teacher changed learned slots".into());}
+                    base=teacher;
+                }
                 if wish.get("refinementSource").is_some()&&base.pointer(path).and_then(|v|v.get("refinementSource")).is_none(){
                     let teacher=crate::owned_artwork_corpus::refinement::construct(&base,b)?.ok_or("E_INTEGRITY: recorded coarse-parent teacher unavailable")?;
                     if !crate::owned_artwork_corpus::refinement::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: coarse-parent teacher changed learned slots".into());}
@@ -2545,9 +2579,12 @@ impl NativeSession{
                 let interior=if image&&growth["interiorTeacherApplied"]==true{
                     crate::owned_artwork_corpus::interior::construct(&initial,b)?.ok_or("E_INTEGRITY: recorded interior teacher extension is unavailable")?
                 }else{initial};
-                let coarse=if image&&growth["coarseParentTeacherApplied"]==true{
-                    crate::owned_artwork_corpus::refinement::construct(&interior,b)?.ok_or("E_INTEGRITY: recorded coarse-parent teacher extension is unavailable")?
+                let codec=if image&&growth["codecRadianceTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::codec_radiance::construct(&interior,b)?.ok_or("E_INTEGRITY: recorded codec radiance source teacher extension is unavailable")?
                 }else{interior};
+                let coarse=if image&&growth["coarseParentTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::refinement::construct(&codec,b)?.ok_or("E_INTEGRITY: recorded coarse-parent teacher extension is unavailable")?
+                }else{codec};
                 let typed=if image&&growth["typedObservationTeacherApplied"]==true{
                     crate::owned_artwork_corpus::typed_observation::construct(&coarse,b)?.ok_or("E_INTEGRITY: recorded typed source teacher extension is unavailable")?
                 }else{coarse};
@@ -3048,6 +3085,9 @@ impl NativeSession{
                 if let Some(observations)=outcome["result"].get("stageTeachingObservations"){
                     state["teachingCadence"]=crate::owned_training::cadence::merge(&state["teachingCadence"],observations,b)?;
                     state["progress"]["stageTeachingObservations"]=observations.clone();
+                }
+                if let Some(rows)=outcome["result"].get("stepTeachingObservations"){
+                    state["progress"]["stepTeachingObservations"]=rows.clone();
                 }
                 state["corpora"]=json!(banks);
                 state["preparedObservationCache"]=prepared_index;

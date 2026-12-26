@@ -37,6 +37,24 @@ class NexusAnimationSoundTest {
         assertEquals(hash,NexusAnimationSequence.sha(out.toByteArray()))
         return ByteBuffer.wrap(out.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
     }
+    @Test fun hybridMasterUsesActualVoiceSamplesWithoutAlteringTheVoiceStem(){
+        val n=48_000;val music=source.copy(rate=48_000,samples=n,bytes=44L+3L*n)
+        val voice=music.copy(profile="E06",result=UUID.randomUUID().toString(),sha="d".repeat(64))
+        fun wave(value:(Int)->Int)=folder.newFile().also{file->file.outputStream().use{out->
+            out.write(NexusArrangement.header(n,48_000,1));repeat(n){i->val sample=value(i);out.write(byteArrayOf(sample.toByte(),(sample shr 8).toByte(),(sample shr 16).toByte()))}
+        }}
+        val a=wave{1_048_576};val z=wave{if(it in 12_000 until 36_000)2_097_152 else 0}
+        val m=E04Cue.Placement(E04Cue(music,0,gain=1.0),0,n.toLong());val v=E04Cue.Placement(E04Cue(voice,0,gain=1.0),0,n.toLong())
+        val files=mapOf(music to a,voice to z)
+        fun render(rows:List<E04Cue.Placement>,space:Boolean):ByteArray{
+            val out=ByteArrayOutputStream();NexusAnimationSound.render24(rows,files,48_000,n.toLong(),{},space){data,count->out.write(data,0,count)};return out.toByteArray()
+        }
+        fun frame(bytes:ByteArray,i:Int):Int{val at=i*6;return (bytes[at].toInt() and 255) or ((bytes[at+1].toInt() and 255) shl 8) or (bytes[at+2].toInt() shl 16)}
+        val original=render(listOf(m,v),false);val balanced=render(listOf(m,v),true)
+        assertEquals(frame(original,5000),frame(balanced,5000));assertTrue(frame(balanced,30_000) in 2_097_153 until frame(original,30_000))
+        assertArrayEquals(render(listOf(v),false),render(listOf(v),true))
+        assertEquals(44L+3L*n,a.length());assertEquals(44L+3L*n,z.length())
+    }
     @Test fun nonIntegralFrameClockHasNoAccumulatedDrift(){
         assertEquals(2_068_966L,E04Cue.tick(1250,29,48000))
         val cue=E04Cue(source,frame=1,gain=1.0)

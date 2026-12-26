@@ -137,10 +137,11 @@ pub(crate) fn verify_tail(profile:&Value,g:&Value,start:usize,b:&mut Budget<'_>)
     if weight.as_f64()!=Some(WEIGHT){return Err("E_MODEL: actual signed packed interior weight".into());}
     let f=factor(packing)?.ok_or("E_MODEL: actual packed interior cell level")?;
     let (expected,output)=suffix(g,f,start,b)?;
-    if rows.get(start..)!=Some(expected.as_slice())||g["outputs"][port(f)]!=output{
+    let end=start.checked_add(expected.len()).ok_or("E_LIMIT: actual interior teacher extent")?;
+    if rows.get(start..end)!=Some(expected.as_slice())||g["outputs"][port(f)]!=output{
         return Err("E_MODEL: exact whole-cell Artwork interior teacher correspondence".into());
     }
-    Ok(())
+    super::codec_radiance::verify_tail(profile,g,end,b)
 }
 
 /// Native source-only extension of a signed provider's existing packed

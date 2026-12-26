@@ -1109,7 +1109,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 "activeOptimizerRecordsVerified":true,"inactiveOptimizerBytesUpdated":false,
                 "allRetainedNumericalBytesReverifiedThisSlice":false});
         }
-        if observe_teaching{output["stageTeachingObservations"]=teaching.receipt();}
+        if observe_teaching{output["stageTeachingObservations"]=teaching.receipt();output["stepTeachingObservations"]=teaching.evidence_receipt();}
         if !capacity.is_null(){
             capacity["measuredNumericalPeakBytes"]=json!(b.peak_bytes);
             capacity["residentParameterElementsKnown"]=json!(false);

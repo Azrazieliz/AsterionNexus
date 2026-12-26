@@ -176,21 +176,26 @@ internal object NexusAnimationSound{
      * movie mix and signed energy observations continue using exact PCM16. */
     internal fun render24(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,samples:Long,
                           check:()->Unit,sink:(ByteArray,Int)->Unit):String=
-        rangeDepth(placements,files,rate,0L,samples,24,check,sink)
+        render24(placements,files,rate,samples,check,false,sink)
+    internal fun render24(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,samples:Long,
+                          check:()->Unit,voiceBalance:Boolean,sink:(ByteArray,Int)->Unit):String=
+        rangeDepth(placements,files,rate,0L,samples,24,check,sink,voiceBalance)
     private fun rangeDepth(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,first:Long,samples:Long,
-                           bits:Int,check:()->Unit,sink:(ByteArray,Int)->Unit):String{
+                           bits:Int,check:()->Unit,sink:(ByteArray,Int)->Unit,voiceBalance:Boolean=false):String{
         require(first>=0&&first<samples&&samples in 1..0xffff_ffffL&&rate in 8000..65535&&placements.isNotEmpty())
         require(bits==16||bits==24)
         val hash=MessageDigest.getInstance("SHA-256")
         val block=4096
         val pcm=ByteBuffer.allocate(block*2*(bits/8)).order(ByteOrder.LITTLE_ENDIAN)
         val mixed=DoubleArray(block*2)
+        val vocal=if(voiceBalance)DoubleArray(block*2)else null
+        val follower=if(voiceBalance)NexusVoiceBalance(rate)else null
         val raw=ByteArray((block+2)*6)
         var at=first
         while(at<samples){
             check()
             val n=minOf(block.toLong(),samples-at).toInt()
-            mixed.fill(0.0)
+            mixed.fill(0.0);vocal?.fill(0.0)
             for(item in placements){
                 val from=maxOf(item.first,at);val stop=minOf(item.until,at+n)
                 if(from>=stop)continue
@@ -213,13 +218,19 @@ internal object NexusAnimationSound{
                     require(base in 0 until count)
                     val residual=(tick%rate).toDouble()/rate
                     val gain=cue.gain*item.envelope(index)
+                    val destination=if(vocal!=null&&sound.profile=="E06")vocal else mixed
                     repeat(2){channel->
                         val lane=minOf(channel,sound.channels-1)*3
                         val left=sample(raw,base*stride+lane)
                         val right=sample(raw,minOf(base+1,count-1)*stride+lane)
-                        mixed[(index-at).toInt()*2+channel]+=(left+(right-left)*residual)*gain
+                        destination[(index-at).toInt()*2+channel]+=(left+(right-left)*residual)*gain
                     }
                 }
+            }
+            if(vocal!=null&&follower!=null)repeat(n){i->
+                val gain=follower.accompaniment(vocal[i*2],vocal[i*2+1])
+                mixed[i*2]=mixed[i*2]*gain+vocal[i*2]
+                mixed[i*2+1]=mixed[i*2+1]*gain+vocal[i*2+1]
             }
             pcm.clear()
             repeat(n*2){index->

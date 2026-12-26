@@ -172,7 +172,7 @@ pub(crate) fn verify_resource_selection(arch:&Value,base:&Value,b:&mut Budget<'_
     let source=&arch["source"];
     let neutral=|r:&Value,schema:&str|r["schema"]==schema&&r["behaviorAtInitialization"]=="residual-identity-over-finite-operands"&&r["empiricallyQualified"]==false;
     if source["imageProfile"].get("corpusFlowProjection").is_none()||
-        !(neutral(&source["nativeEvolution"],"asterion.native-component-expansion/1")||neutral(&source["packedTextureEvolution"],SCHEMA)||source["imageProfile"]["artworkDetailPacking"]["interiorWeight"].as_f64()==Some(super::interior::WEIGHT)||super::radiance::enabled(&source["imageProfile"])||super::foundation::enabled(&source["imageProfile"]))||
+        !(neutral(&source["nativeEvolution"],"asterion.native-component-expansion/1")||neutral(&source["packedTextureEvolution"],SCHEMA)||source["imageProfile"]["artworkDetailPacking"]["interiorWeight"].as_f64()==Some(super::interior::WEIGHT)||super::radiance::enabled(&source["imageProfile"])||super::foundation::enabled(&source["imageProfile"])||super::codec_radiance::enabled(&source["imageProfile"]))||
         exact_resource_limits(arch,base,b)?!=arch["limits"]{
         return Err("E_MODEL: actual Artwork growth extent differs from immutable signed base resource selection".into());
     }

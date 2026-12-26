@@ -26,6 +26,7 @@ class NexusLayeredSoundActivity:ComponentActivity(){
         }
     }
     private data class Choice(val direction:NexusSoundDirectionStore.Direction,val start:String="0",val volume:Float?=null)
+    private data class VoiceChoice(val direction:NexusVoiceDirections.Direction,val start:String="0",val volume:Float?=null)
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}
@@ -37,6 +38,9 @@ class NexusLayeredSoundActivity:ComponentActivity(){
         val scope=rememberCoroutineScope()
         var available by remember{mutableStateOf(emptyList<NexusSoundDirectionStore.Direction>())}
         var choices by remember{mutableStateOf(emptyList<Choice>())}
+        var voiceDirections by remember{mutableStateOf(emptyList<NexusVoiceDirections.Direction>())}
+        var voices by remember{mutableStateOf(emptyList<VoiceChoice>())}
+        var voiceBalance by remember{mutableStateOf(true)}
         var previous by remember{mutableStateOf<NexusLayeredSound.Plan?>(null)}
         var loading by remember{mutableStateOf(true)}
         var mixOptions by remember{mutableStateOf(false)}
@@ -48,9 +52,11 @@ class NexusLayeredSoundActivity:ComponentActivity(){
         LaunchedEffect(pin,project){
             try{
                 val data=withContext(Dispatchers.IO){
-                    NexusSoundDirectionStore.list(app,project) to NexusLayeredSound.resume(app,pin,project)
+                    val voicePin=runCatching{NexusControlAssetWork.general(app,"E06")}.getOrNull()
+                    val availableVoices=voicePin?.let{v->listOf(true,false).mapNotNull{literal->runCatching{NexusVoiceDirections.latest(app,v,project,literal)}.getOrNull()}}?:emptyList()
+                    Triple(NexusSoundDirectionStore.list(app,project),NexusLayeredSound.resume(app,pin,project),availableVoices)
                 }
-                available=data.first;previous=data.second
+                available=data.first;previous=data.second;voiceDirections=data.third
             }catch(e:CancellationException){throw e}
             catch(e:Exception){message=e.message?:"Saved directions could not be opened."}
             finally{loading=false}
@@ -79,10 +85,10 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Sound")}
                 Text("Create layered sound",style=MaterialTheme.typography.headlineSmall)
-                Text("Choose two or more authored Sound directions. Each is rendered independently by your current Sound edition, then mixed and saved with its own recording. This is not separation of an existing mix.")
+                Text("Choose authored Sound directions and, optionally, a saved Voice performance. Nexus renders the selected native Sound and Voice editions together, keeps each recording, and saves the finished master.")
                 previous?.let{plan->
                     OutlinedButton(enabled=active==null,onClick={start(plan)},modifier=Modifier.fillMaxWidth()){
-                        Text("Resume previous plan · ${plan.layers.size} layers")
+                        Text("Resume previous plan · ${plan.layers.size+plan.voices.size} layers")
                     }
                 }
                 if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -100,7 +106,26 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                         }
                     }
                 }
-                if(choices.isNotEmpty()){
+                Text("Voice performance",style=MaterialTheme.typography.titleMedium)
+                if(!loading&&voiceDirections.isEmpty())Text("No saved direction for the current Voice edition. Save a speech or sung direction in Voice first.",style=MaterialTheme.typography.bodySmall)
+                for(d in voiceDirections){
+                    val selected=voices.any{it.direction==d}
+                    Row(Modifier.fillMaxWidth()){
+                        Checkbox(selected,{take->voices=if(take)voices+VoiceChoice(d)else voices.filterNot{it.direction==d};result=null},enabled=active==null)
+                        Column(Modifier.weight(1f).padding(top=8.dp)){
+                            Text(if(d.event!=null)"Saved vocal expression"else if(d.literal)"Saved speech"else "Saved controlled vocal performance",style=MaterialTheme.typography.titleMedium)
+                            Text(d.script.lineSequence().firstOrNull().orEmpty().take(80),style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                if(voices.isNotEmpty())Row{
+                    Checkbox(voiceBalance,{voiceBalance=it;result=null},enabled=active==null)
+                    Column(Modifier.padding(top=10.dp)){
+                        Text("Make space for the voice in the master")
+                        Text("Automatically ease accompaniment during actual vocal activity; individual recordings and chosen base levels are preserved.",style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if(choices.isNotEmpty()||voices.isNotEmpty()){
                     TextButton(enabled=active==null,onClick={mixOptions=!mixOptions}){
                         Text(if(mixOptions)"Hide mix options" else "Mix options · aligned starts and automatic levels")
                     }
@@ -108,7 +133,7 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                         Text(track.direction.title,style=MaterialTheme.typography.titleSmall)
                         OutlinedTextField(track.start,{v->choices=choices.mapIndexed{j,t->if(i==j)t.copy(start=v)else t}},
                             enabled=active==null,singleLine=true,label={Text("Starts at (seconds)")})
-                        var level=track.volume?:1f/choices.size
+                        var level=track.volume?:1f/(choices.size+voices.size)
                         Text("Level · ${(level*100).toInt()}%")
                         Slider(level,{v->choices=choices.mapIndexed{j,t->if(i==j)t.copy(volume=v)else t}},
                             enabled=active==null,valueRange=0f..1f)
@@ -116,14 +141,25 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                             Text("Automatic level")
                         }
                     }
+                    if(mixOptions)for((i,track)in voices.withIndex())key(track.direction){
+                        Text("Voice ${i+1}",style=MaterialTheme.typography.titleSmall)
+                        OutlinedTextField(track.start,{v->voices=voices.mapIndexed{j,t->if(i==j)t.copy(start=v)else t}},
+                            enabled=active==null,singleLine=true,label={Text("Starts at (seconds)")})
+                        val level=track.volume?:1f/(choices.size+voices.size)
+                        Text("Level · ${(level*100).toInt()}%")
+                        Slider(level,{v->voices=voices.mapIndexed{j,t->if(i==j)t.copy(volume=v)else t}},enabled=active==null,valueRange=0f..1f)
+                        TextButton(enabled=active==null,onClick={voices=voices.mapIndexed{j,t->if(i==j)t.copy(volume=null)else t}}){Text("Automatic level")}
+                    }
                 }
-                Button(enabled=active==null&&choices.size>=2,onClick={
+                Button(enabled=active==null&&choices.isNotEmpty()&&choices.size+voices.size>=2,onClick={
                     val plan=runCatching{
                         val layers=choices.map{d->
                             NexusLayeredSound.Layer(d.direction,BigDecimal(d.start.trim()).movePointRight(6).longValueExact(),
-                                d.volume?.toDouble()?:1.0/choices.size)
+                                d.volume?.toDouble()?:1.0/(choices.size+voices.size))
                         }
-                        NexusLayeredSound.Plan(pin.sha,pin.revision,project,layers)
+                        val vocal=voices.map{v->NexusLayeredSound.VoiceLayer(v.direction,BigDecimal(v.start.trim()).movePointRight(6).longValueExact(),
+                            v.volume?.toDouble()?:1.0/(choices.size+voices.size))}
+                        NexusLayeredSound.Plan(pin.sha,pin.revision,project,layers,vocal,voiceBalance&&vocal.isNotEmpty())
                     }.getOrElse{message=it.message?:"Check layer settings.";return@Button}
                     start(plan)
                 },modifier=Modifier.fillMaxWidth()){Text("Create layers and master")}
@@ -132,10 +168,10 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                 result?.let{saved->
                     Button(onClick={NexusFileOpen.open(this@NexusLayeredSoundActivity,NexusLibraryProvider.uriForItem(app,saved.mix.item),
                         saved.mix.item.mime,saved.mix.item.displayName)}){Text("Listen to master")}
-                    Text("Separate Sound layers")
+                    Text("Separate recordings")
                     for((i,stem) in saved.stems.withIndex())TextButton(onClick={
                         startActivity(NexusExecutableResultsActivity.focus(this@NexusLayeredSoundActivity,NexusResultIndex.media(stem)))
-                    }){Text("Open layer ${i+1}")}
+                    }){Text(if(stem.profile=="E06")"Open Voice ${i+1}"else "Open Sound ${i+1}")}
                 }
             }
         }

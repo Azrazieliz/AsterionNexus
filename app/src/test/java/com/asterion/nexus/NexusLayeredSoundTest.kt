@@ -15,6 +15,17 @@ class NexusLayeredSoundTest{
         assertEquals(plan,NexusLayeredSound.Plan.read(plan.wire()))
         assertEquals(6_000L,NexusSampleClock.startFrame(plan.layers[1].startUs,48_000))
     }
+    @Test fun hybridPlanPinsIndependentVoiceAndPreservesLegacyShape(){
+        val sound=NexusLayeredSound.Layer(direction("A"),0,0.5)
+        val vocal=NexusVoiceDirections.Direction("c".repeat(64),"d".repeat(64),"project","An original spoken phrase",true,"seed",0,64,null,false)
+        val voice=NexusLayeredSound.VoiceLayer(vocal,125_000,0.5)
+        val plan=NexusLayeredSound.Plan("a".repeat(64),"b".repeat(64),"project",listOf(sound),listOf(voice),true)
+        assertEquals("nexus.layered-sound/2",plan.wire().getString("schema"));assertEquals(plan,NexusLayeredSound.Plan.read(plan.wire()))
+        assertEquals(6_000L,NexusSampleClock.startFrame(plan.voices.single().startUs,48_000))
+        val old=NexusLayeredSound.Plan("a".repeat(64),"b".repeat(64),"project",listOf(sound,sound))
+        assertEquals("nexus.layered-sound/1",old.wire().getString("schema"));assertFalse(old.wire().has("voices"));assertFalse(old.wire().has("voiceBalance"))
+        assertThrows(IllegalArgumentException::class.java){plan.copy(voices=listOf(voice.copy(direction=vocal.copy(project="other"))))}
+    }
     @Test fun preflightUsesActualEditionClockAndDoesNotInventDirection(){
         val elapsed=NexusLayeredSound.prepare(NexusLayeredSound.Layer(direction("A"),0,0.5),layout,true)
         assertEquals(24_000L,elapsed.frames)

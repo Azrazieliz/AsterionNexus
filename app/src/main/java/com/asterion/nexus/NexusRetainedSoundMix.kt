@@ -33,13 +33,15 @@ internal object NexusRetainedSoundMix {
         require(frames in 1L..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/6)){"This mix exceeds one standard WAV container."}
         return Timeline(rate,frames,placed)
     }
-    fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal):Saved{
+    fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal,voiceBalance:Boolean=false):Saved{
+        require(!voiceBalance||layers.any{it.sound.profile=="E05"}&&layers.any{it.sound.profile=="E06"}&&layers.all{it.sound.profile in setOf("E05","E06")})
         val clock=timeline(layers)
         signal.throwIfCanceled()
         val files=layers.associate{it.sound to it.sound.source(c,signal,project)}
         val spec=JSONObject().put("schema","nexus.retained-sound-mix/1").put("project",project.orEmpty())
             .put("sampleRate",clock.rate).put("frames",clock.frames).put("quantization","pcm24-stereo")
             .put("sources",JSONArray(layers.map{JSONObject().put("sound",it.sound.json()).put("startUs",it.startUs).put("level",it.level)}))
+            .apply{if(voiceBalance)put("mixPolicy",NexusVoiceBalance.POLICY)}
         val key=NexusCorpusProtocol.digest(spec)
         val identity="sound-mix/1/$key"
         val extent=44+6*clock.frames
@@ -75,7 +77,7 @@ internal object NexusRetainedSoundMix {
                     out.write(NexusArrangement.header(clock.frames.toInt(),clock.rate,2))
                     var written=44L
                     var nextCheck=0L
-                    NexusAnimationSound.render24(clock.placements,files,clock.rate,clock.frames,signal::throwIfCanceled){data,count->
+                    NexusAnimationSound.render24(clock.placements,files,clock.rate,clock.frames,signal::throwIfCanceled,voiceBalance){data,count->
                         signal.throwIfCanceled()
                         if(written>=nextCheck){
                             require(extent-written<=NexusPhoneBudget.spendable(c.cacheDir)){"Not enough storage to finish this mix."}

@@ -73,24 +73,44 @@ internal object NexusTrainingEvidencePriority {
         val before=previousLoss/scale;val now=loss/scale
         return abs(now-before)/(abs(now)+abs(before)+1e-12)
     }
+    /** New numerical slices publish the exact committed optimizer steps,
+     * not merely their final sample. Older signed progress keeps its original
+     * one-step fallback. An empty new receipt is not a request to relearn. */
+    internal fun observations(progress:JSONObject):List<JSONObject>{
+        val batch=progress.optJSONObject("stepTeachingObservations")
+            ?:return listOfNotNull(progress.optJSONObject("last"))
+        require(batch.getString("schema")=="asterion.native-teaching-step-observations/1"&&
+            batch.get("independentQualityVerified")==false)
+        val rows=batch.getJSONArray("steps")
+        val end=progress.getLong("step")
+        var previous=0L
+        return (0 until rows.length()).map{i->
+            val row=rows.getJSONObject(i);val step=row.getLong("step")
+            require(step>previous&&step<=end)
+            previous=step
+            row
+        }
+    }
     fun observe(c:Context,job:String,progress:JSONObject,parentJob:String?=null) {
-        val last=progress.optJSONObject("last")?:return
-        val step=last.optLong("step",-1L)
-        val stage=last.optString("stage")
-        val loss=last.optDouble("loss",Double.NaN)
-        val roots=last.optJSONArray("evidence")?:return
-        if(step<=0||stage.isBlank()||!loss.isFinite()||loss<0||last.optBoolean("optimizerSkipped"))return
-        val identities=(0 until roots.length()).mapNotNull{roots.opt(it) as? String}.filter(protocol.sha::matches).distinct()
-        if(identities.isEmpty())return
         // This is acquisition guidance, not an independent evaluation.
         // Failure to store advisory difficulty must never undo learned state.
-        runCatching{Database(c).use{helper->val db=helper.writableDatabase
+        runCatching{val observations=observations(progress)
+            if(observations.isEmpty())return@runCatching
+            Database(c).use{helper->val db=helper.writableDatabase
             db.beginTransactionNonExclusive()
             try{
+                for(last in observations){
+                val step=last.optLong("step",-1L)
+                val stage=last.optString("stage")
+                val loss=last.optDouble("loss",Double.NaN)
+                val roots=last.optJSONArray("evidence")?:continue
+                if(step<=0||stage.isBlank()||!loss.isFinite()||loss<0||last.optBoolean("optimizerSkipped"))continue
+                val identities=(0 until roots.length()).mapNotNull{roots.opt(it) as? String}.filter(protocol.sha::matches).distinct()
+                if(identities.isEmpty())continue
                 val prior=db.rawQuery("SELECT mean,observations,last_step FROM stage WHERE job=? AND name=?",arrayOf(job,stage)).use{
                     if(it.moveToFirst())Triple(it.getDouble(0),it.getLong(1),it.getLong(2))else null
                 }
-                if(prior!=null&&step<=prior.third)return@use
+                if(prior!=null&&step<=prior.third)continue
                 val count=(prior?.second?:0L)+1L
                 val reference=prior?.first
                 // The first observation has no comparative evidence. Then
@@ -163,6 +183,7 @@ internal object NexusTrainingEvidencePriority {
                         db.execSQL("INSERT OR REPLACE INTO exact_view_evidence(bank,sha,name,objective,difficulty,paired_change,priority,observations,paired,views) VALUES(?,?,?,?,?,?,?,?,?,?)",
                             arrayOf(inherited,sha,stage,objective,exactDifficulty,pairSignal,exactPriority,exactN,pairN,viewN))
                     }
+                }
                 }
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}

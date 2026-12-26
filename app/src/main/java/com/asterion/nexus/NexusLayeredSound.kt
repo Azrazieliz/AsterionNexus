@@ -18,18 +18,35 @@ internal object NexusLayeredSound {
                 row.getLong("startUs"),row.getDouble("level"))
         }
     }
-    data class Plan(val producer:String,val revision:String,val project:String,val layers:List<Layer>){
-        init{require(NexusCorpusProtocol.sha.matches(producer)&&NexusCorpusProtocol.sha.matches(revision)&&layers.size>=2){
-            "Choose at least two authored Sound layers."
-        }}
-        fun wire()=JSONObject().put("schema","nexus.layered-sound/1").put("producer",producer)
-            .put("revision",revision).put("project",project).put("layers",JSONArray(layers.map{it.wire()}))
+    data class VoiceLayer(val direction:NexusVoiceDirections.Direction,val startUs:Long,val level:Double){
+        init{require(startUs>=0&&level.isFinite()&&level>=0){"Check Voice layer timing and level."}}
+        fun wire()=JSONObject().put("direction",direction.wire()).put("startUs",startUs).put("level",level)
+        companion object{
+            fun read(row:JSONObject)=VoiceLayer(NexusVoiceDirections.from(row.getJSONObject("direction")),row.getLong("startUs"),row.getDouble("level"))
+        }
+    }
+    data class Plan(val producer:String,val revision:String,val project:String,val layers:List<Layer>,
+                    val voices:List<VoiceLayer> = emptyList(),val voiceBalance:Boolean=false){
+        init{
+            require(NexusCorpusProtocol.sha.matches(producer)&&NexusCorpusProtocol.sha.matches(revision)&&layers.isNotEmpty()&&layers.size+voices.size>=2){
+                "Choose at least two authored layers, including a Sound direction."
+            }
+            require(voices.all{it.direction.project==project}&&(!voiceBalance||voices.isNotEmpty()))
+        }
+        fun wire()=JSONObject().put("schema",if(voices.isEmpty())"nexus.layered-sound/1" else "nexus.layered-sound/2").put("producer",producer)
+            .put("revision",revision).put("project",project).put("layers",JSONArray(layers.map{it.wire()})).apply{
+                if(voices.isNotEmpty())put("voices",JSONArray(voices.map{it.wire()})).put("voiceBalance",voiceBalance)
+            }
         companion object{
             fun read(row:JSONObject):Plan{
-                require(row.getString("schema")=="nexus.layered-sound/1")
+                val schema=row.getString("schema");require(schema in setOf("nexus.layered-sound/1","nexus.layered-sound/2"))
                 val layers=row.getJSONArray("layers")
+                val voices=if(schema=="nexus.layered-sound/2")row.getJSONArray("voices")else null
+                require(voices==null||voices.length()>0)
                 return Plan(row.getString("producer"),row.getString("revision"),row.getString("project"),
-                    List(layers.length()){Layer.read(layers.getJSONObject(it))})
+                    List(layers.length()){Layer.read(layers.getJSONObject(it))},
+                    voices?.let{v->List(v.length()){VoiceLayer.read(v.getJSONObject(it))}}?:emptyList(),
+                    if(voices!=null)row.getBoolean("voiceBalance")else false)
             }
         }
     }
@@ -70,8 +87,12 @@ internal object NexusLayeredSound {
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,plan:Plan,signal:CancellationSignal,
             progress:(String)->Unit):Result{
         require(pin.kind=="integrated"&&pin.profile=="E05"&&pin.sha==plan.producer&&pin.revision==plan.revision)
+        val voicePin=if(plan.voices.isEmpty())null else NexusControlAssetWork.general(c,"E06").also{v->
+            require(plan.voices.all{it.direction.matches(v,plan.project,it.direction.literal)}){"The selected Voice edition changed. Reopen its saved direction."}
+        }
         fun current(){
             signal.throwIfCanceled()
+            if(voicePin!=null)require(NexusControlAssetWork.general(c,"E06")==voicePin){"Reopen the current Voice edition."}
             require(NexusControlAssetWork.general(c,"E05")==pin){"Reopen the current Sound edition."}
         }
         current()
@@ -95,9 +116,38 @@ internal object NexusLayeredSound {
         }
         // Every pinned Artist must be available before preparing any layer.
         prepared.forEach{artist(it.layer)}
+        val voiceKnowledge=if(voicePin==null)emptyList()else NexusVisualKnowledge.list(c,"E06",signal)
+        fun character(layer:VoiceLayer):JSONObject?{
+            val sha=layer.direction.character?:return null
+            return requireNotNull(voiceKnowledge.singleOrNull{row->row.optString("sha256")==sha&&row.optString("project").let{it.isBlank()||it==plan.project}}){
+                "The vocal Knowledge edition selected for this performance changed. Choose an updated Voice direction."
+            }.also{NexusKnowledgeFiles.requireStudySelection(c,it)}
+        }
+        plan.voices.forEach{character(it)}
         retain(c,plan)
         val stems=mutableListOf<NexusIntegratedResults.Saved>()
         val inputs=mutableListOf<NexusRetainedSoundMix.Layer>()
+        // Voice owns its pronunciation, exact score and expressive performance.
+        // Render or reopen that independent signed edition before Sound so the
+        // actual duration can participate in the common sample-clock preflight.
+        for((i,layer)in plan.voices.withIndex()){
+            current();val selected=checkNotNull(voicePin);val d=layer.direction
+            progress("Voice ${i+1}/${plan.voices.size} · rendering the selected performance")
+            val saved=NexusVoicePhrases.produce(c,selected,d.event?.line?:d.script,d.seed,d.pauseMs,character(layer),d.listenerText,
+                signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=d.literal&&d.event==null){status->
+                progress("Voice ${i+1}/${plan.voices.size} · $status")
+            }
+            val sound=E04Sound.approve(c,saved,signal,plan.project)
+            require(sound.producer==d.producer&&sound.revision==d.revision&&sound.profile=="E06")
+            NexusSoundLibrary.publish(c,saved,signal)
+            stems+=saved;inputs+=NexusRetainedSoundMix.Layer(sound,layer.startUs,layer.level)
+        }
+        if(inputs.isNotEmpty()){
+            val rate=maxOf(snapshot.layout.rate,inputs.maxOf{it.sound.rate})
+            val total=(prepared.map{Math.addExact(NexusSampleClock.startFrame(it.layer.startUs,rate),NexusSampleClock.durationFrames(it.frames,snapshot.layout.rate,rate))}+
+                inputs.map{Math.addExact(NexusSampleClock.startFrame(it.startUs,rate),NexusSampleClock.durationFrames(it.sound.samples.toLong(),it.sound.rate,rate))}).maxOrNull()!!
+            require(total in 1L..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/6)){"The complete Sound and Voice mix exceeds one standard WAV container."}
+        }
         for((i,part) in prepared.withIndex()){
             current()
             val d=part.layer.direction
@@ -119,6 +169,6 @@ internal object NexusLayeredSound {
         }
         current()
         progress("Mixing the independently retained Sound layers…")
-        return Result(stems,NexusRetainedSoundMix.publish(c,inputs,plan.project,signal))
+        return Result(stems,NexusRetainedSoundMix.publish(c,inputs,plan.project,signal,plan.voiceBalance))
     }
 }

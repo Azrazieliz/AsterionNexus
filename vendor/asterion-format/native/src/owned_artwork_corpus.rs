@@ -15,6 +15,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_interior.rs"] pub(crate) mod interior;
 #[path="owned_artwork_refinement.rs"] pub(crate) mod refinement;
 #[path="owned_artwork_typed_observation.rs"] pub(crate) mod typed_observation;
+#[path="owned_artwork_codec_radiance.rs"] pub(crate) mod codec_radiance;
 #[path="owned_artwork_foundation.rs"] pub(crate) mod foundation;
 #[path="owned_artwork_radiance.rs"] pub(crate) mod radiance;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
@@ -47,7 +48,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=10).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint")))||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=11).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance")))||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
@@ -55,7 +56,8 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true)||
             policy.get("typedObservedFields").is_some_and(|v|v!=typed_observation::POLICY||policy["regions"]!=true)||
             policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
-            policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true){
+            policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
+            policy.get("codecRadiance").is_some_and(|v|v!=codec_radiance::POLICY||policy["regions"]!=true||architecture["source"]["imageProfile"]["artworkDetailPacking"].get("interiorWeight").is_none()){
             return Err("E_MODEL: explicit same-original Artwork intervention policy".into());
         }
         if policy["contours"]==true&&(architecture["profile"]=="E02"||architecture["source"]["imageProfile"].get("drawingFrame").is_some()){
@@ -148,6 +150,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
         let objectives=stage["objectives"].as_array().ok_or("E_MODEL: actual Artwork objectives")?;
         let has=|kind:&str,output:&str,target:&str,valid:&str|objectives.iter().any(|row|row["kind"]==kind&&row["output"]==output&&row["target"]==target&&row["validity"]==valid);
         if role=="codec"{
+            codec_radiance::verify_objectives(&architecture["source"]["imageProfile"],codec,stage,b)?;
             if !has("l1","reconstruction","/media","/media_valid")||!has("l1","row_delta","/row_delta","/row_delta_valid")||
                 !has("l1","column_delta","/column_delta","/column_delta_valid")||
                 objectives.iter().any(|v|v["output"]=="reconstruction"&&(v["target"]!="/media"||v["validity"]!="/media_valid")){
@@ -479,7 +482,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     let scratch=n.checked_mul(if role=="codec"{96}else{40}).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual Artwork original and validity work")?;
     if scratch>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: actual Artwork source observations".into());}
     let mut media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
-    let valid=tensor_for(&row["fields"][extent_field],&Value::Null)?;
+    let mut valid=tensor_for(&row["fields"][extent_field],&Value::Null)?;
     b.charge(n*8+1,0)?;
     let mut mask=actual_valid(&media,&valid)?;
     let mut additions=BTreeMap::new();let mut structure_additions=BTreeMap::<String,Value>::new();
@@ -513,6 +516,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                         let mut source=tensor_for(&row["fields"]["texture_source"],&Value::Null)?;
                         if source.shape!=media.shape{return Err("E_EVIDENCE: aligned oriented Artwork texture source".into());}
                         for values in [&mut media.values,&mut source.values,&mut residual.values,&mut weighted]{transform.apply(values,b)?;}
+                        if config["selfSupervision"]["codecRadiance"]==codec_radiance::POLICY{transform.apply(&mut valid.values,b)?;}
                         row["fields"]["media"]=record(&media.shape,media.values.clone())?;
                         row["fields"]["texture_source"]=record(&media.shape,source.values)?;
                         row["fields"]["texture_residual"]=record(&media.shape,residual.values)?;
@@ -538,6 +542,11 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             let port=interior::port(f);
             structure_additions.insert(port.clone(),record(&target.shape,target.values)?);
             structure_additions.insert(format!("{port}_valid"),record(&valid.shape,valid.values)?);
+        }
+        if config["selfSupervision"]["codecRadiance"]==codec_radiance::POLICY{
+            let observed=radiance::targets(&media,&valid,b)?;
+            additions.insert(radiance::EXTENT,record(&observed.extent.shape,observed.extent.values)?);
+            for (port,target,coverage) in observed.outputs{structure_additions.insert(port.clone(),record(&target.shape,target.values)?);structure_additions.insert(format!("{port}_valid"),record(&coverage.shape,coverage.values)?);}
         }
         additions.insert("media_valid",record(&media.shape,mask.clone())?);
         for (axis,port,vport) in [(2,"row_delta","row_delta_valid"),(3,"column_delta","column_delta_valid")]{
