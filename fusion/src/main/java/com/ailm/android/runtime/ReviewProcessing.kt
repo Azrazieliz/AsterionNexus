@@ -40,12 +40,14 @@ internal object ReviewProcessing {
     private val stageCode=Regex("[a-z0-9_]{1,72}")
     fun stage(value:Any?)=value?.toString()?.takeIf{stageCode.matches(it)}?:"unknown_required_stage"
     data class Attempt(val type:String,val revision:String?,val observed:Set<String>,
-                       val failures:Map<String,String>,val reason:String){
+                       val failures:Map<String,String>,val reason:String,
+                       val retireContentRatingRequirement:Boolean=false){
         init{require(type in analysis)}
         // A missing model, early exit or different fast path has not
         // succeeded just because its stage disappeared from the new errors.
         fun unresolved(previous:Map<String,String>)=
-            (previous.filterKeys{it !in observed}+failures).toSortedMap()
+            (previous.filterKeys{it !in observed &&
+                !(retireContentRatingRequirement && it == "nsfw_classification")}+failures).toSortedMap()
     }
     fun stages(payload:org.json.JSONObject):Map<String,String>{
         val failed=payload.optJSONArray("required_stages")?:return emptyMap()

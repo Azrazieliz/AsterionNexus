@@ -646,9 +646,7 @@ impl NativeSession{
             Some(q["view"].as_str().filter(|v|matches!(*v,"fit"|"heldout"))
                 .ok_or("E_TYPE: select an available original calibrated clinical perspective")?)
         };
-        let instruction=if view.is_some(){
-            "Independently construct a nonsexual, age-appropriate clinical full-body drawing of the selected Character from the calibrated original camera perspective in the typed conditioning. Depict neutral stance and expression, intrinsic morphology and proportions rather than canonical clothing. Do not copy or render a source image, and do not assume front or profile labels."
-        }else{"Construct a nonsexual, age-appropriate clinical full-body study of the selected Character, in neutral stance and expression, emphasizing its intrinsic morphology and proportions rather than canonical clothing."};
+        let instruction="Construct an editable clinical full-body character study using the selected Character Knowledge, measured morphology and available calibrated perspective.";
         if q["seed"].as_i64().is_none(){return Err("E_TYPE: exact private clinical drawing seed required".into());}
         let attachment=&q["attachment"];
         if attachment.as_object().is_none_or(|fields|fields.len()!=5)||
