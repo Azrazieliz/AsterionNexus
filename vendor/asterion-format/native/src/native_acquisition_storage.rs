@@ -771,20 +771,33 @@ impl Drop for Storage{
 // journal. Its logical disk extent and actual transfers are charged before
 // access. Page eviction is write-through to a private file, never publication.
 const ADJOINT_PAGE:usize=8192;
-const ADJOINT_CACHE:usize=4;
-struct GradientPage{index:usize,data:Vec<f64>,dirty:bool,age:u64}
+const GRADIENT_PAGE_COST:u64=(ADJOINT_PAGE*8)as u64+256;
+const GRADIENT_SCRATCH:u64=(ADJOINT_PAGE*8)as u64+65536+GRADIENT_PAGE_COST;
+const NO_PAGE:usize=usize::MAX;
+struct GradientPage{index:usize,data:Vec<f64>,dirty:bool,older:usize,newer:usize}
 struct PrivateGradient<'a>{
     storage:&'a Storage,file:tempfile::NamedTempFile,shape:Vec<usize>,count:usize,bytes:u64,
-    pages:Vec<GradientPage>,clock:u64,
+    pages:Vec<GradientPage>,slots:usize,locations:std::collections::HashMap<usize,usize>,newest:usize,oldest:usize,
+    // Only a freshly allocated scratch file starts with known zero pages.
+    // An evicted dirty page must be read back; inherited prior pages always
+    // use the existing exact verification and seeding route.
+    written_pages:Option<Vec<u64>>,reserved:u64,
 }
 impl Drop for PrivateGradient<'_>{
     fn drop(&mut self){self.storage.entries.fetch_sub(1,Ordering::AcqRel);self.storage.used.fetch_sub(self.bytes,Ordering::AcqRel);}
 }
 impl<'a> PrivateGradient<'a>{
-    fn new(storage:&'a Storage,shape:&[usize],prior:Option<&Value>,b:&mut NumericBudget,c:&AtomicBool)->Result<Self>{
+    fn new(storage:&'a Storage,shape:&[usize],prior:Option<&Value>,slots:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Self>{
         let count=extent(shape)?;let bytes=(count as u64).checked_mul(8).ok_or("E_LIMIT: private adjoint extent")?;
-        if bytes==0{return Err("E_MODEL: empty adjoint workspace".into());}
-        b.reserve((ADJOINT_CACHE*ADJOINT_PAGE*8+ADJOINT_PAGE*8+65536)as u64)?;
+        if bytes==0||slots==0{return Err("E_MODEL: empty adjoint workspace".into());}
+        let pages=count.div_ceil(ADJOINT_PAGE);let slots=slots.min(pages);
+        let written_words=if prior.is_none(){pages.div_ceil(64)}else{0};
+        let reserved=(slots as u64).checked_mul(GRADIENT_PAGE_COST).and_then(|n|n.checked_add(GRADIENT_SCRATCH))
+            .and_then(|n|n.checked_add((written_words as u64).checked_mul(8)?)).ok_or("E_LIMIT: adaptive adjoint cache memory")?;
+        b.reserve(reserved)?;
+        let mut page_cache=Vec::new();page_cache.try_reserve_exact(slots)?;
+        let mut locations=std::collections::HashMap::new();locations.try_reserve(slots)?;
+        let written_pages=if prior.is_none(){Some(vec![0u64;written_words])}else{None};
         storage.admit_device_write(bytes)?;
         let entry=SpanReservation::take(&storage.entries,1,storage.entry_limit,"E_RESOURCE_EXHAUSTED: adjoint directory grant")?;
         storage.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|*n<=storage.maximum))
@@ -793,7 +806,7 @@ impl<'a> PrivateGradient<'a>{
             Ok(f)=>f,Err(e)=>{storage.used.fetch_sub(bytes,Ordering::AcqRel);return Err(e.into());}
         };
         entry.keep(1);
-        let mut state=Self{storage,file,shape:shape.to_vec(),count,bytes,pages:Vec::new(),clock:0};
+        let mut state=Self{storage,file,shape:shape.to_vec(),count,bytes,pages:page_cache,slots,locations,newest:NO_PAGE,oldest:NO_PAGE,written_pages,reserved};
         state.file.as_file().set_len(bytes)?;
         if let Some(record)=prior{
             storage.validate_record(record,false,b,c)?;
@@ -824,24 +837,43 @@ impl<'a> PrivateGradient<'a>{
         let mut raw=Vec::new();raw.try_reserve_exact(p.data.len()*8)?;
         for v in &p.data{if !v.is_finite(){return Err("E_NUMERIC: paged adjoint overflow".into());}raw.extend_from_slice(&v.to_le_bytes());}
         self.storage.charge_scratch_write(raw.len()as u64,b,c)?;
-        self.file.as_file_mut().seek(SeekFrom::Start(start))?;self.file.as_file_mut().write_all(&raw)?;p.dirty=false;Ok(())
+        self.file.as_file_mut().seek(SeekFrom::Start(start))?;self.file.as_file_mut().write_all(&raw)?;
+        if let Some(written)=self.written_pages.as_mut(){written[p.index/64]|=1u64<<(p.index%64);}
+        p.dirty=false;Ok(())
+    }
+    fn detach(&mut self,slot:usize){
+        let (older,newer)=(self.pages[slot].older,self.pages[slot].newer);
+        if older==NO_PAGE{self.oldest=newer;}else{self.pages[older].newer=newer;}
+        if newer==NO_PAGE{self.newest=older;}else{self.pages[newer].older=older;}
+    }
+    fn promote(&mut self,slot:usize){
+        self.pages[slot].older=self.newest;self.pages[slot].newer=NO_PAGE;
+        if self.newest==NO_PAGE{self.oldest=slot;}else{self.pages[self.newest].newer=slot;}
+        self.newest=slot;
     }
     fn get_page(&mut self,index:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<usize>{
-        self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: gradient page clock")?;
-        if let Some(slot)=self.pages.iter().position(|p|p.index==index){self.pages[slot].age=self.clock;return Ok(slot);}
+        if self.newest!=NO_PAGE&&self.pages[self.newest].index==index{return Ok(self.newest);}
+        if let Some(&slot)=self.locations.get(&index){self.detach(slot);self.promote(slot);return Ok(slot);}
         let count=self.page_count(index)?;
-        let slot=if self.pages.len()<ADJOINT_CACHE{self.pages.len()}else{
-            let slot=self.pages.iter().enumerate().min_by_key(|(_,p)|p.age).ok_or("E_INVARIANT: paged gradient cache")?.0;
-            self.flush(slot,b,c)?;slot
+        let slot=if self.pages.len()<self.slots{self.pages.len()}else{
+            let slot=self.oldest;if slot==NO_PAGE{return Err("E_INVARIANT: adaptive adjoint cache".into());}
+            self.flush(slot,b,c)?;self.locations.remove(&self.pages[slot].index);self.detach(slot);slot
         };
-        let mut raw=vec![0u8;count*8];
-        self.storage.charge_read(raw.len()as u64,b,c)?;
-        self.file.as_file_mut().seek(SeekFrom::Start((index as u64)*(ADJOINT_PAGE*8)as u64))?;
-        self.file.as_file_mut().read_exact(&mut raw)?;
         let mut data=Vec::new();data.try_reserve_exact(count)?;
-        for word in raw.chunks_exact(8){let v=f64::from_le_bytes(word.try_into()?);if !v.is_finite(){return Err("E_INTEGRITY: finite private adjoint page".into());}data.push(v);}
-        let p=GradientPage{index,data,dirty:false,age:self.clock};
-        if slot==self.pages.len(){self.pages.push(p);}else{self.pages[slot]=p;}Ok(slot)
+        let known_zero=self.written_pages.as_ref().is_some_and(|written|written[index/64]&(1u64<<(index%64))==0);
+        if known_zero{
+            // set_len defines this untouched private extent as zero. Never
+            // reread a freshly allocated hole simply to recover those zeros.
+            b.charge(count as u64,c)?;data.resize(count,0.0);
+        }else{
+            let mut raw=vec![0u8;count*8];self.storage.charge_read(raw.len()as u64,b,c)?;
+            self.file.as_file_mut().seek(SeekFrom::Start((index as u64)*(ADJOINT_PAGE*8)as u64))?;
+            self.file.as_file_mut().read_exact(&mut raw)?;
+            for word in raw.chunks_exact(8){let v=f64::from_le_bytes(word.try_into()?);if !v.is_finite(){return Err("E_INTEGRITY: finite private adjoint page".into());}data.push(v);}
+        }
+        let page=GradientPage{index,data,dirty:false,older:NO_PAGE,newer:NO_PAGE};
+        if slot==self.pages.len(){self.pages.push(page);}else{self.pages[slot]=page;}
+        self.locations.insert(index,slot);self.promote(slot);Ok(slot)
     }
     fn add(&mut self,index:usize,value:f64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         if index>=self.count||!value.is_finite(){return Err("E_NUMERIC: exact paged adjoint contribution".into());}
@@ -907,8 +939,13 @@ impl<'a> PrivateGradient<'a>{
         result["nativeSpans"]=Value::Array(spans);
         Ok(result)
     }
+    fn release_cache(&mut self,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        for slot in 0..self.pages.len(){self.flush(slot,b,c)?;}
+        self.pages=Vec::new();self.locations=std::collections::HashMap::new();self.written_pages=None;
+        b.release(self.reserved);self.reserved=0;Ok(())
+    }
     fn finish(mut self,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
-        for slot in 0..self.pages.len(){self.flush(slot,b,c)?;}self.pages.clear();
+        self.release_cache(b,c)?;
         // Preserve the normal one-read path if both generations fit. Tight
         // jobs explicitly pay for a second read, not a bigger storage grant.
         let spare=self.storage.maximum.saturating_sub(self.storage.used.load(Ordering::Acquire));
@@ -930,7 +967,10 @@ impl AdjointWorkspace for PrivateAdjoints<'_>{
     }
     fn finish(self:Box<Self>,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<Value>>{
         let Self{groups}=*self;let mut result=Vec::new();
-        for g in groups{
+        for mut g in groups{
+            // Return the group's cache reservation outside the temporary
+            // finalization scope so later groups can use released memory.
+            g.release_cache(b,c)?;
             let record=b.with_live_scope(|b|g.finish(b,c))?;
             b.reserve(crate::native_program::value_bytes(&record,b.max_bytes,0)?.checked_add(512).ok_or("E_LIMIT: paged adjoint result metadata")?)?;
             result.push(record);
@@ -1015,7 +1055,25 @@ impl CheckpointStorage for Storage{
     }
     fn adjoint_workspace<'a>(&'a self,groups:&[(Vec<usize>,Option<&Value>)],b:&mut NumericBudget,c:&AtomicBool)->Result<Box<dyn AdjointWorkspace+'a>>{
         let mut output=Vec::new();
-        for(shape,prior)in groups{output.push(PrivateGradient::new(self,shape,*prior,b,c)?);}
+        let mut demands=Vec::new();let mut scratch=0u64;let mut total=0u64;
+        for(shape,prior)in groups{
+            let pages=extent(shape)?.div_ceil(ADJOINT_PAGE) as u64;
+            total=total.checked_add(pages).ok_or("E_LIMIT: adjoint cache roster")?;
+            scratch=scratch.checked_add(GRADIENT_SCRATCH).and_then(|n|n.checked_add(if prior.is_none(){pages.div_ceil(64)*8}else{0})).ok_or("E_LIMIT: adjoint cache scratch roster")?;
+            demands.push(pages);
+        }
+        let available=b.max_bytes.saturating_sub(b.live_bytes);
+        // Share actual live memory with immutable operand windows, the
+        // current kernel and eventual span finalization. A group can keep
+        // its complete gradient when it fits; a large group is no longer
+        // forced through four pages with repeated dirty evictions.
+        let minimum=groups.len() as u64;
+        let slots=total.min((available/3).saturating_sub(scratch)/GRADIENT_PAGE_COST).max(minimum.min(total));
+        let spare=slots.saturating_sub(minimum);let demand=total.saturating_sub(minimum);
+        let mut capacities=demands.iter().map(|n|if *n==0{0}else{1+if demand==0{0}else{((spare as u128*(*n-1)as u128)/(demand as u128))as u64}}).collect::<Vec<_>>();
+        let mut remaining=slots.saturating_sub(capacities.iter().sum::<u64>());
+        for (capacity,demand) in capacities.iter_mut().zip(demands){if remaining>0&&*capacity<demand{*capacity+=1;remaining-=1;}}
+        for((shape,prior),slots)in groups.iter().zip(capacities){output.push(PrivateGradient::new(self,shape,*prior,usize::try_from(slots)?,b,c)?);}
         Ok(Box::new(PrivateAdjoints{groups:output}))
     }
     fn save_f32(&self,tensor:&Tensor,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(tensor.values.len(),4,&tensor.shape,"f32le",0,b,c,|i,raw|{
@@ -1465,6 +1523,23 @@ mod tests{
         for key in ["tensor","first","second"]{recovered.validate_record(&checkpoint["parameters"]["owned"][key],key=="second",&mut numeric,&cancelled).unwrap();}
     }
     #[test]
+    fn larger_granted_gradient_cache_avoids_dirty_page_replay_without_changing_bits(){
+        fn observe(slots:usize)->(String,u64,u64){
+            let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);
+            let mut host=Budget::new(Limits::default(),&c);let mut b=NumericBudget::new(32<<20,2_000_000_000);
+            let words=24*ADJOINT_PAGE;let storage=Storage::open(root.path(),32<<20,None,&mut host).unwrap();
+            let reads=Arc::new(operative::ReadMeter::new(64<<20));storage.admit_metadata(4<<20).unwrap();storage.grant(reads.clone(),64<<20).unwrap();
+            let mut gradient=PrivateGradient::new(&storage,&[words],None,slots,&mut b,&c).unwrap();
+            // Repeated distant channels reproduce a convolution's scatter
+            // locality. The same ordered f64 contributions reach every page.
+            for round in 0..6{for page in 0..24{gradient.add(page*ADJOINT_PAGE+round%2,(round as f64-2.0)/13.0,&mut b,&c).unwrap();}}
+            let record=gradient.finish(&mut b,&c).unwrap();
+            (record["sha256"].as_str().unwrap().into(),reads.used(),storage.written())
+        }
+        let small=observe(4);let wide=observe(24);
+        assert_eq!(small.0,wide.0);assert!(small.1>wide.1*2);assert!(small.2>wide.2*2);
+    }
+    #[test]
     fn tight_adjoint_tail_transfer_preserves_forward_bytes_and_partial_last_span(){
         let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);
         let mut host=Budget::new(Limits::default(),&c);
@@ -1473,7 +1548,7 @@ mod tests{
         store.admit_metadata(1<<20).unwrap();
         store.grant(Arc::new(operative::ReadMeter::new(32<<20)),8<<20).unwrap();
         let mut b=NumericBudget::new(8<<20,1<<29);
-        let mut g=PrivateGradient::new(&store,&[words],None,&mut b,&c).unwrap();
+        let mut g=PrivateGradient::new(&store,&[words],None,4,&mut b,&c).unwrap();
         g.add(3,0.125,&mut b,&c).unwrap();
         g.add(words-1,-0.375,&mut b,&c).unwrap();
         let record=g.finish(&mut b,&c).unwrap();
@@ -1496,7 +1571,7 @@ mod tests{
         store.admit_metadata(1<<20).unwrap();
         store.grant(Arc::new(operative::ReadMeter::new(2*private)),private-1).unwrap();
         let mut b=NumericBudget::new(8<<20,1<<28);
-        let g=PrivateGradient::new(&store,&[1<<17],None,&mut b,&c).unwrap();
+        let g=PrivateGradient::new(&store,&[1<<17],None,4,&mut b,&c).unwrap();
         assert!(g.finish(&mut b,&c).unwrap_err().to_string().contains("acquisition output grant"));
         assert!(store.references.lock().unwrap().is_empty());
         assert_eq!(store.used.load(Ordering::Acquire),0);
