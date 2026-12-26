@@ -167,6 +167,11 @@ class NexusCreatorPersonalLessonTest {
         }
         assertEquals(NexusCreatorFullPair.profiles.toSet(),domains(training).toSet())
         assertEquals(domains(training),domains(evaluation))
+        val next=NexusCreatorFullPair.curriculum(bank,"six-domain-lab",false,
+            NexusCreatorFullPair.learnedSources(train),training)
+        assertEquals(domains(training),domains(NexusCreatorFullPair.rows(next)))
+        assertTrue(NexusCreatorFullPair.learnedSources(train).intersect(NexusCreatorFullPair.learnedSources(next)).isEmpty())
+        assertTrue(NexusCreatorFullPair.learnedSources(held).intersect(NexusCreatorFullPair.learnedSources(next)).isEmpty())
         val keys=KeyPairGenerator.getInstance("EC").apply{initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
         val owner=NexusCreatorIntake.hash(keys.public.encoded)
         val lesson=personal.prepare(r,frames,audio,owner,true,train,NexusCreatorIntake.Graph.SEMANTIC)

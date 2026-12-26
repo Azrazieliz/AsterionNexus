@@ -71,7 +71,19 @@ internal object NexusCreatorFullPair {
         val ordered=profiles.drop(offset)+profiles.take(offset)
         val selection=ordered.map{kind->
             if(heldOut)exercise(bank,id,true,profile=kind)
-            else retained.firstOrNull{profile(it)==kind}?:exercise(bank,id,false,learned,kind)
+            else{
+                val actual=retained.firstOrNull{profile(it)==kind}
+                val authored=exercise(bank,id,false,learned,kind)
+                // Prefer a new verified native output; use fresh independent
+                // authored work rather than immediately re-teaching an
+                // already acquired retained root. Replay remains possible
+                // once the genuinely distinct sources have been consumed.
+                when{
+                    actual!=null&&actual.getString("sourceSha256") !in learned->actual
+                    authored.getString("sourceSha256") !in learned->authored
+                    else->actual?:authored
+                }
+            }
         }
         return bundle(selection)
     }

@@ -66,6 +66,8 @@ def captured_pair(profile,work,title,text,proposal,written=False):
 def domain_exercises(sealed):
     from asterion.knowledge_providers import DOMAIN,A,Both
     native=lambda name:G(I("/native"),"/"+name)
+    # Numerical equality across typed integer and evaluated real values.
+    exact=lambda left,right:Both(Q("ge",left,right),Q("le",left,right))
     if sealed:
         rows=[
             ("K01","held-character-column","Column mascot","An authored geometric mascot uses three support columns.",
@@ -102,6 +104,74 @@ def domain_exercises(sealed):
              {"identity":{"name":"Horizontal return"},"drivers":{"offset":{"samples":[1,2,1],"units":"coordinate"}}},
              Q("eq",native("start"),native("finish")),{"start":1,"finish":1},{"start":1,"finish":2}),
         ]
+    # Add qualitatively different operative studies per specialist, so a
+    # later autonomous session can select a genuinely new context and law.
+    # These are neutral original analytic cases, never copied artwork,
+    # songs, character references or generated production files.
+    if sealed:
+        rows.extend([
+            ("K01","held-character-pillar-ratio","Pillar mascot proportions",
+             "The central pillar of this invented geometric mascot is exactly twice the side pillar height.",
+             {"identity":{"name":"Pillar mascot","canonicalForm":"fixture-pillar"},
+              "features":{"central":{"relativeHeight":2,"reference":"side"}}},
+             exact(native("centralHeight"),A("mul",native("sideHeight"),C(2))),
+             {"centralHeight":8,"sideHeight":4},{"centralHeight":7,"sideHeight":4}),
+            ("K03","held-theme-window-spacing","Window interval",
+             "Two invented scene elements have a window between them, with the window to the right of the first element.",
+             {"shared":{"relationship":"between","roles":["elementA","window","elementB"]},
+              "versions":{"one":{"relationship":"ordered-between"}}},
+             Both(Q("lt",native("firstX"),native("windowX")),Q("lt",native("windowX"),native("lastX"))),
+             {"firstX":0,"windowX":2,"lastX":5},{"firstX":0,"windowX":6,"lastX":5}),
+            ("K04","held-style-tone-order","Tone hierarchy",
+             "In this authored treatment the mid-tone must remain between the darkest and lightest sample.",
+             {"identity":{"name":"Tone hierarchy"},"rules":{"contrast":{"ordering":["dark","mid","light"]}}},
+             Both(Q("lt",native("dark"),native("mid")),Q("lt",native("mid"),native("light"))),
+             {"dark":0.1,"mid":0.45,"light":0.8},{"dark":0.1,"mid":0.9,"light":0.8}),
+            ("K05","held-artist-phrase-gap","Measured phrase interval",
+             "This abstract timing study places the second onset at least two measured units after the first offset.",
+             {"identity":{"name":"Measured phrase interval"},"eras":{"fixture":{"timing":{"minimumGap":2,"unit":"time-unit"}}}},
+             Q("ge",A("sub",native("secondOnset"),native("firstOffset")),C(2)),
+             {"secondOnset":8,"firstOffset":5},{"secondOnset":6,"firstOffset":5}),
+            ("K06","held-motion-period","Measured oscillation period",
+             "Two successive equivalent phases of this authored motion are separated by exactly four time units.",
+             {"identity":{"name":"Measured oscillation"},"drivers":{"phase":{"period":4,"units":"time-unit"}}},
+             exact(A("sub",native("second"),native("first")),C(4)),
+             {"first":2,"second":6},{"first":2,"second":5}),
+        ])
+    else:
+        rows.extend([
+            ("K01","character-geometric-symmetry","Symmetric emblem mascot",
+             "Two invented lateral landmarks are at equal distances on either side of the central axis.",
+             {"identity":{"name":"Symmetric emblem mascot","canonicalForm":"fixture-emblem"},
+              "features":{"landmarks":{"left":"left-support","right":"right-support","reference":"axis","relation":"symmetric"}}},
+             exact(A("sub",native("axisX"),native("leftX")),A("sub",native("rightX"),native("axisX"))),
+             {"axisX":3,"leftX":1,"rightX":5},{"axisX":3,"leftX":1,"rightX":6}),
+            ("K03","theme-distance-order","Foreground arrangement",
+             "In this authored scene the foreground feature is closer than the figure, which is closer than the backdrop.",
+             {"shared":{"relationship":"depth-order","roles":["foreground","figure","backdrop"]},
+              "versions":{"scene":{"relationship":"near-to-far"}}},
+             Both(Q("lt",native("foregroundDepth"),native("figureDepth")),Q("lt",native("figureDepth"),native("backdropDepth"))),
+             {"foregroundDepth":1,"figureDepth":3,"backdropDepth":8},{"foregroundDepth":4,"figureDepth":3,"backdropDepth":8}),
+            ("K04","style-independent-contrast","Contrast-preserving treatment",
+             "An original tonal transformation preserves the intensity difference between the two sample levels.",
+             {"identity":{"name":"Contrast-preserving treatment"},
+              "rules":{"contrast":{"law":"preserve-difference","units":"relative-intensity"}}},
+             exact(A("sub",native("resultHigh"),native("resultLow")),A("sub",native("sourceHigh"),native("sourceLow"))),
+             {"resultHigh":0.75,"resultLow":0.25,"sourceHigh":0.5,"sourceLow":0.0},
+             {"resultHigh":0.75,"resultLow":0.5,"sourceHigh":0.5,"sourceLow":0.0}),
+            ("K05","artist-neutral-duration","Measured relative durations",
+             "This abstract performance study uses an ending duration twice the entrance duration.",
+             {"identity":{"name":"Measured relative durations"},"eras":{"fixture":{"phrasing":{"endingToEntrance":2,"unit":"time-ratio"}}}},
+             exact(native("endingDuration"),A("mul",native("entranceDuration"),C(2))),
+             {"endingDuration":6,"entranceDuration":3},{"endingDuration":5,"entranceDuration":3}),
+            ("K06","motion-bounded-amplitude","Reversible amplitude envelope",
+             "In this authored excursion, the measured middle coordinate stays within two units of the start and the end returns to the start.",
+             {"identity":{"name":"Reversible amplitude envelope"},
+              "drivers":{"offset":{"bounds":[-2,2],"units":"coordinate","returnToStart":True}}},
+             Both(Q("ge",A("sub",native("middle"),native("start")),C(-2)),
+                  Q("le",A("sub",native("middle"),native("start")),C(2)),Q("eq",native("finish"),native("start"))),
+             {"start":3,"middle":5,"finish":3},{"start":3,"middle":6,"finish":3}),
+        ])
     result=[]
     for profile,work,title,text,knowledge,predicate,positive,negative in rows:
         knowledge={**knowledge,"studyCase":{"predicate":predicate,"scope":"independently authored analytic observation"}}
@@ -117,7 +187,8 @@ def build_bank():
                             pair("authored-verse-method","Verse drafting","verses",3),
                             *[row[0] for row in domain_exercises(False)]],
             "sealed":[pair("authored-chapter-method-heldout","Chapter drafting","scenes",4),
-                      *[row[0] for row in domain_exercises(True)]]}
+                      *[row[0] for row in domain_exercises(True)],
+                      pair("authored-dialogue-turns-heldout","Dialogue exchange","speaking turns",5)]}
 
 if __name__=="__main__":
     root=Path(__file__).resolve().parents[3]
