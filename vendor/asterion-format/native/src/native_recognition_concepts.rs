@@ -6,6 +6,7 @@ use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
+#[path="native_identity_metric.rs"]mod identity_metric;
 
 fn vector(v: &Value) -> Result<Vec<f64>> {
     let a = v.as_array().filter(|a| !a.is_empty()).ok_or("E_SHAPE: recognition embedding")?;
@@ -206,6 +207,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     // apertures are observations, not independent evaluation examples.
     let mut seen=BTreeMap::<(String,String,String,String),bool>::new();
     let mut grouped=BTreeMap::<(String,String,String,bool),(Vec<f64>,u64)>::new();
+    let mut seen_held=0u64;let mut grouped_held=0u64;
     for row in rows{
         b.charge(1,c)?;
         let term=text(&row["term"])?;
@@ -217,7 +219,8 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if let Some(prior)=seen.get(&key){if *prior!=positive{
             return Err("E_EVIDENCE: conflicting exact-aperture concept supervision".into());
         }continue;}
-        b.reserve((sc.len()+term.len()+source.len()+aperture.len()+256) as u64)?;
+        let extent=(sc.len()+term.len()+source.len()+aperture.len()+256) as u64;
+        b.reserve(extent)?;seen_held=seen_held.checked_add(extent).ok_or("E_LIMIT: reviewed apertures")?;
         seen.insert(key,positive);
         let mut embedding=vector(&row["embedding"])?;
         if dimensions.get(sc).is_some_and(|d| *d!=embedding.len())||!normalize(&mut embedding){
@@ -228,22 +231,51 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         // attributes. Keep them separately by class, and pool each exact
         // original's same-class contributions once before fitting.
         let group_key=(sc.to_owned(),term.to_owned(),source.to_owned(),positive);
-        if !grouped.contains_key(&group_key){b.reserve((d as u64).checked_mul(8).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: grouped concept features")?)?;}
+        if !grouped.contains_key(&group_key){
+            let extent=(d as u64).checked_mul(8).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: grouped concept features")?;
+            b.reserve(extent)?;grouped_held=grouped_held.checked_add(extent).ok_or("E_LIMIT: grouped concept features")?;
+        }
         let (sum,count)=grouped.entry(group_key).or_insert_with(||(vec![0.;d],0));
         for(x,y)in sum.iter_mut().zip(embedding){*x+=y;}
         *count=count.checked_add(1).ok_or("E_LIMIT: concept group samples")?;
     }
-    for ((sc,term,source,positive),(mut embedding,_)) in grouped{
+    drop(seen);b.release(seen_held);
+    for ((sc,term,source,positive),(embedding,count)) in &mut grouped{
         b.charge(embedding.len()as u64,c)?;
-        if !normalize(&mut embedding){continue;}
-        let class=bank.entry((sc,term)).or_default();
-        let(sum,sources,modes)=if positive{(&mut class.positive,&mut class.pos,&mut class.positive_modes)}
+        if !normalize(embedding){*count=0;continue;}
+        let class=bank.entry((sc.clone(),term.clone())).or_default();
+        let(sum,sources,modes)=if *positive{(&mut class.positive,&mut class.pos,&mut class.positive_modes)}
             else{(&mut class.negative,&mut class.neg,&mut class.negative_modes)};
-        retain_mode(modes,&embedding,b,c)?;
+        retain_mode(modes,embedding,b,c)?;
         if sum.is_empty(){b.reserve((embedding.len() as u64).checked_mul(8).ok_or("E_LIMIT: concept weights")?)?;sum.resize(embedding.len(),0.0);}
-        for(s,x)in sum.iter_mut().zip(embedding){*s+=x;}
-        b.reserve((source.len()+256) as u64)?;sources.insert(source);
+        for(s,x)in sum.iter_mut().zip(embedding.iter()){*s+=x;}
+        b.reserve((source.len()+256) as u64)?;sources.insert(source.clone());
     }
+    // Borrow actual normalized original groups; do not duplicate every
+    // embedding just to evaluate a possible specialized retrieval metric.
+    // The established concept bank is already fitted. The optional
+    // qualification uses the remaining real grant and cannot invalidate it
+    // merely because the reviewed identity roster has grown.
+    let mut metric_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let identity_result=(||->Result<Value>{
+        let mut samples=Vec::new();
+        for ((sc,term,source,positive),(embedding,count)) in &grouped{
+            metric_budget.charge(1,c)?;
+            if sc=="subject"&&*positive&&*count>0&&identity_metric::identity(term){
+                metric_budget.reserve(128)?;
+                samples.push(identity_metric::Sample{identity:term,source,embedding});
+            }
+        }
+        identity_metric::fit(&samples,&population["subject"],&mut metric_budget,c)
+    })();
+    b.charge(metric_budget.work,c)?;
+    let identity_metric=match identity_result{
+        Ok(value)=>value,
+        Err(error) if error.to_string().starts_with("E_BUDGET")=>json!({"state":"identity-metric-resource-pending",
+            "canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false}),
+        Err(error)=>return Err(error),
+    };
+    drop(grouped);b.release(grouped_held);
     let mut models=Vec::new();
     for ((sc,term),mut class)in bank{
         // A meaningful discriminative prototype needs both observations and
@@ -255,19 +287,22 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             "positiveModes":mode_rows(class.positive_modes),"negativeModes":mode_rows(class.negative_modes)}));
     }
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
-        "concepts":models,"population":population,"representation":"adaptive-angular-modes/1",
+        "concepts":models,"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false}))
 }
-fn similarity(a:&[f64],v:&Value,population:&Value)->Result<Option<f64>>{
+fn similarity(a:&[f64],v:&Value,population:&Value,weights:Option<&[f64]>)->Result<Option<f64>>{
     if v.is_null(){return Ok(None);}
-    let mut v=vector(v)?;if a.len()!=v.len()||!adapt(&mut v,population)?{return Err("E_SHAPE: concept prototype extent".into());}
+    let mut v=vector(v)?;
+    if a.len()!=v.len(){return Err("E_SHAPE: concept prototype extent".into());}
+    let valid=if let Some(w)=weights{identity_metric::weighted(&mut v,w)?}else{adapt(&mut v,population)?};
+    if !valid{return Err("E_SHAPE: concept prototype extent".into());}
     Ok(Some(a.iter().zip(v).map(|(x,y)|x*y).sum::<f64>().clamp(-1.0,1.0)))
 }
 // Compare nearest coherent positive and negative modes, not the global
 // mean of mutually dissimilar examples. Legacy models without modes retain
 // exactly their previous interpretation. Scores are still uncalibrated
 // proposals, not evidence for automatic exclusion or canonical decisions.
-fn mode_similarity(x:&[f64],row:&Value,sign:&str,population:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+fn mode_similarity(x:&[f64],row:&Value,sign:&str,population:&Value,weights:Option<&[f64]>,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     let key=if sign=="positive"{"positiveModes"}else{"negativeModes"};
     if let Some(modes)=row.get(key){
         let modes=modes.as_array().ok_or("E_TYPE: learned concept modes")?;
@@ -278,7 +313,7 @@ fn mode_similarity(x:&[f64],row:&Value,sign:&str,population:&Value,b:&mut Budget
             b.charge(x.len()as u64,c)?;
             let originals=mode["distinctOriginals"].as_u64().filter(|v|*v>0).ok_or("E_EVIDENCE: independent originals in concept mode")?;
             count=count.checked_add(originals).ok_or("E_LIMIT: reviewed concept originals")?;
-            let score=similarity(x,&mode["direction"],population)?.ok_or("E_EVIDENCE: missing concept mode direction")?;
+            let score=similarity(x,&mode["direction"],population,weights)?.ok_or("E_EVIDENCE: missing concept mode direction")?;
             if best.is_none_or(|v|score>v){best=Some(score);}
         }
         // Every independent source belongs to one mode, including classes
@@ -286,26 +321,50 @@ fn mode_similarity(x:&[f64],row:&Value,sign:&str,population:&Value,b:&mut Budget
         if count!=expected{return Err("E_INTEGRITY: concept mode coverage differs from retained originals".into());}
         return Ok(best);
     }
-    similarity(x,&row[sign],population)
+    similarity(x,&row[sign],population,weights)
 }
 pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&q["edition"])?;let sc=scope(&q["scope"])?;let source=sha(&q["source"])?;
     let model=&q["model"];
     if model["schema"]!="asterion.e08-concept-retrieval/1"||model["edition"]!=edition||model["calibrated"]!=false||
         model["canonicalWrite"]!=false{return Err("E_STALE: exact E08 feature producer required".into());}
-    let mut x=vector(&q["embedding"])?;
+    let raw=vector(&q["embedding"])?;
+    let metric=if sc=="subject"{identity_metric::activated(model,raw.len())?}else{None};
+    let identity_x=if let Some(metric)=&metric{
+        let mut v=raw.clone();if identity_metric::weighted(&mut v,&metric.weights)?{Some(v)}else{None}
+    }else{None};
+    let mut x=raw;
     if !adapt(&mut x,&model["population"][sc])?{return Ok(json!([]));}
     if model["dimensions"][sc]!=json!(x.len()) {return Ok(json!([]));}
     let mut proposals=Vec::new();
     let mut positive_only=BTreeMap::<String,(f64,Value)>::new();
+    let mut identity_retrieval=Vec::<(f64,Value)>::new();
     for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
         b.charge(x.len() as u64,c)?;
         if row["scope"]!=sc{continue;}
         let sources=|k:&str|row[k].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)));
         // A familiar exact original does not constitute generalization.
         if sources("positiveSources")||sources("negativeSources"){continue;}
-        let p=mode_similarity(&x,row,"positive",&model["population"][sc],b,c)?;
-        let n=mode_similarity(&x,row,"negative",&model["population"][sc],b,c)?;
+        let term=text(&row["term"])?;
+        if let (Some(metric),Some(features))=(&metric,&identity_x){
+            if metric.contains(term){
+                // Positive prototype rank is assessed against the exact
+                // fit-only bank. Explicit counterexamples remain visible
+                // as separate competing evidence, not exclusion or a
+                // modification of the observed recall frontier.
+                let positive=metric.positive(features,term,b,c)?;
+                let negative=mode_similarity(features,row,"negative",&Value::Null,Some(&metric.weights),b,c)?;
+                let support=negative.is_some_and(|n|positive>n);
+                identity_retrieval.push((positive,json!({"term":term,"scope":sc,"positiveSimilarity":positive,
+                    "negativeSimilarity":negative,"margin":negative.map(|v|positive-v),
+                    "status":if support{"learned-concept-proposal"}else{"learned-positive-retrieval"},
+                    "calibrated":false,"retrievalBasis":"held-out-reviewed-original-metric","exclusionAuthority":false,
+                    "competingNegativeEvidence":negative.is_some_and(|n|n>=positive)})));
+                continue;
+            }
+        }
+        let p=mode_similarity(&x,row,"positive",&model["population"][sc],None,b,c)?;
+        let n=mode_similarity(&x,row,"negative",&model["population"][sc],None,b,c)?;
         if let (Some(p),Some(n))=(p,n){
             if p>n{proposals.push(json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
                 "margin":p-n,"status":"learned-concept-proposal","calibrated":false}));}
@@ -328,6 +387,14 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut retrieval=positive_only.into_values().collect::<Vec<_>>();
     retrieval.sort_by(|a,b|b.0.total_cmp(&a.0));
     proposals.extend(retrieval.into_iter().map(|(_,value)|value));
+    if let Some(metric)=metric{
+        identity_retrieval.sort_by(|a,b|b.0.total_cmp(&a.0));
+        // Preserve the actual worst observed held-out rank as a priority
+        // frontier, including score ties. K07 still traverses every other
+        // candidate; none of these priorities are identity probabilities.
+        let cutoff=identity_retrieval.get(metric.frontier.saturating_sub(1)).map(|(score,_)|*score).unwrap_or(f64::NEG_INFINITY);
+        proposals.extend(identity_retrieval.into_iter().filter(|(score,_)|*score>=cutoff).map(|(_,value)|value));
+    }
     Ok(json!(proposals))
 }
 
@@ -406,6 +473,30 @@ mod tests{
         q["source"]=json!("2".repeat(64));q["embedding"]=json!([1.,0.,0.]);assert_eq!(predict(&q,&mut b,&c).unwrap(),json!([]));
         q["source"]=json!("8".repeat(64));q["model"]["concepts"][0]["positiveModes"][0]["distinctOriginals"]=json!(9);
         assert!(predict(&q,&mut b,&c).is_err());
+    }
+    #[test]fn ordinary_reviewed_identity_prediction_uses_frozen_assessed_multi_candidate_frontier(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let edition="1".repeat(64);
+        let model=fit(&json!({"edition":edition,"examples":[
+            {"term":"CH1","scope":"subject","source":"1".repeat(64),"positive":true,"embedding":[1.,0.25,0.]},
+            {"term":"CH1","scope":"subject","source":"2".repeat(64),"positive":true,"embedding":[-1.,0.25,0.]},
+            {"term":"CH2","scope":"subject","source":"3".repeat(64),"positive":true,"embedding":[0.,-0.25,1.]},
+            {"term":"CH2","scope":"subject","source":"5".repeat(64),"positive":true,"embedding":[0.,-0.25,-1.]},
+            {"term":"CH1","scope":"subject","source":"4".repeat(64),"positive":true,"embedding":[0.,0.25,1.]},
+            {"term":"CH2","scope":"subject","source":"8".repeat(64),"positive":true,"embedding":[1.,-0.25,0.]},
+            {"term":"CH3","scope":"subject","source":"6".repeat(64),"positive":true,"embedding":[1.,0.25,0.]}
+        ]}),&mut b,&c).unwrap();
+        let metric=&model["identityMetric"];
+        assert_eq!(metric["state"],"qualified-retrieval-priority");
+        assert_eq!(metric["heldOutRecallFrontier"],2);
+        // The held-out style never enters the assessed fit bank.
+        assert_eq!(metric["fitModes"]["CH1"].as_array().unwrap().len(),2);
+        let q=json!({"model":model,"edition":edition,"scope":"subject","source":"9".repeat(64),"embedding":[0.,0.25,1.]});
+        let rows=predict(&q,&mut b,&c).unwrap();
+        let chosen=rows.as_array().unwrap().iter().filter(|r|r["retrievalBasis"]=="held-out-reviewed-original-metric")
+            .map(|r|r["term"].as_str().unwrap()).collect::<BTreeSet<_>>();
+        assert_eq!(chosen,BTreeSet::from(["CH1","CH3"]));
+        assert!(rows.as_array().unwrap().iter().all(|r|r["calibrated"]==false));
     }
     #[test]fn embedding_projection_has_no_cross_subject_feature(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,10000);

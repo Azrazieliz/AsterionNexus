@@ -42,11 +42,17 @@ def artwork_corpus_template(profile, tokenizer, derivative="E01"):
         for extent,width,depth,heads,codec in ((512,384,12,8,(64,128,256,384)),(384,256,8,8,(64,128,256))):
             spec=Architecture(derivative,width=width,depth=depth,heads=heads,codec_widths=codec,input_channels=4,
                 latent_channels=16,context_width=128,vocabulary=tokenizer.vocabulary,window=64,memory_slots=32)
-            candidates.append((spec,{"id":"artwork-corpus-"+str(extent),"extent":[extent,extent],
+            base={"id":"artwork-corpus-"+str(extent),"extent":[extent,extent],
                 "context_capacity":96,"token_capacity":256,"construction":{"nodes":32,"label_tokens":256},
                 "steps":24,"maximum_steps":64,"artworkGradientCurriculum":[{"distance":2,"weight":.25},{"distance":8,"weight":.15}],
                 "artworkTextureCurriculum":{"scale":2,"reconstructionWeight":1.0,"residualWeight":.5,
-                    "gradients":[{"distance":2,"weight":.25},{"distance":8,"weight":.15}]}}))
+                    "gradients":[{"distance":2,"weight":.25},{"distance":8,"weight":.15}]}}
+            candidates.append((spec,{**base,"artworkDetailPacking":{"schema":"asterion.artwork-packed-detail/1", "levels":[{"factor":4,"width":64,"depth":1},{"factor":2,"width":16,"depth":1}],
+                    "reconstructionWeight":1.0,"residualWeight":.5}}))
+            # A prior signed enrollment may fit this exact global raster
+            # topology but not the independent local specialist. Keep its
+            # full base resolution rather than shrinking just for packing.
+            candidates.append((spec,base))
     for spec,image in candidates:
         try:
             if spec.profile!=derivative or spec.vocabulary!=tokenizer.vocabulary:

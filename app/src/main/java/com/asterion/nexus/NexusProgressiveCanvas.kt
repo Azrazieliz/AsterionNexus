@@ -600,14 +600,16 @@ internal object NexusProgressiveCanvas {
                         NexusVisualReview.check(canvas,NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th))
                     }
                     if(approved!=null){
-                        require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th,if(artworkRouting)spec.getString("artworkHead")else null))
+                        require(!approved.grid.packedTexture||spec.optBoolean("artworkPackedTextureDetail"))
+                        require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th,if(artworkRouting)spec.getString("artworkHead")else null,approved.grid.packedTexture))
                         record.put("maximumPngBytes",approved.output).put("plannedWindows",approved.windows)
                             .put("peakCanvasBytes",approved.peakFor(oneCopy))
                     }
                     require(tw in 8..4096&&th in 8..4096&&(if(!artworkRouting)tw*th<=65536 else tw.toLong()*th*8+65536<=JNI_REQUEST_BYTES))
                     require(width.toLong()*th<=Int.MAX_VALUE/4&&width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
                     val livePlan=approved?:if(measurement!=null)null else NexusCanvasCapacity.Plan(
-                        NexusCanvasCapacity.Grid(pin.revision,tw,th,if(artworkRouting)spec.getString("artworkHead")else null),width,height,source!=null,artwork)
+                        NexusCanvasCapacity.Grid(pin.revision,tw,th,if(artworkRouting)spec.getString("artworkHead")else null,
+                            artworkRouting&&spec.optBoolean("artworkPackedTextureDetail")),width,height,source!=null,artwork)
                     if(measurement==null)checkNotNull(livePlan).admitProduction(dir,oneCopy)
                     val base=File(dir,"base.rgba")
                     fun coverLayer(file:File,w:Int,h:Int)=Layer(file,w,h,coverage)
@@ -677,7 +679,7 @@ internal object NexusProgressiveCanvas {
                     var anchor:JSONObject?=null
                     var currentPhase:NexusArtworkPlan.Phase?=if(artwork!=null)NexusArtworkPlan.Phase.FOUNDATION else null
                     var enhancement=false
-                    var textureCodec=false
+                    var textureCodec=false;var packedTexture=false
                     var contextWindows=0L
                     fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?,overview:WiderView?=null):ByteArray{
                         signal.throwIfCanceled()
@@ -691,7 +693,8 @@ internal object NexusProgressiveCanvas {
                             q.put("artworkPhase",phase)
                             if(artwork.renderingProtocol=="coverage-native/2")q.put("artworkCompositor","coverage-native/2")
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
-                            if(textureCodec)q.put("artworkTextureCodec",true)else artwork.steps?.let{q.put("artworkSteps",it)}
+                            if(textureCodec){q.put("artworkTextureCodec",true);if(packedTexture)q.put("artworkTexturePacked",true)}
+                            else artwork.steps?.let{q.put("artworkSteps",it)}
                         }
                         if(artworkCorrection){
                             q.put("artworkCorrection",true)
@@ -712,7 +715,7 @@ internal object NexusProgressiveCanvas {
                             if(src!=null)NexusCanvasRefinement.requireNative(r)
                             if(artworkCorrection)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getBoolean("artworkCorrection"))
                             if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
-                                (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
+                                (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==packedTexture&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
                             if(q.has("artworkOverview"))require(r.getJSONObject("artworkContextFusion").getString("schema")=="asterion.artwork-local-global-field/1"&&
@@ -1147,10 +1150,23 @@ internal object NexusProgressiveCanvas {
                             if(accepted){layer=enhanced;observation=refined}else enhanced.file.delete()
                             var selectedAudit=if(accepted)enhancedAudit else rawAudit
                             if(artwork.textureCodecAlternative&&artwork.renderingProtocol=="coverage-native/2"&&spec.optBoolean("artworkTextureCodec")){
-                                val texture=coverLayer(File(dir,"artwork-texture.rgba"),width,height)
-                                textureCodec=true
-                                layoutSeed=p.digest(record.getString("seed")+"/acquired-texture/"+rawSha)
-                                progress("Comparing acquired same-original texture reconstruction")
+                              val packedAllowed=(approved?.grid?.packedTexture?:spec.optBoolean("artworkPackedTextureDetail"))
+                              for(packed in if(packedAllowed)listOf(false,true) else listOf(false)){
+                                val detailKey=if(packed)"artworkPackedTextureDetail" else "artworkTextureCodec"
+                                val tag=if(packed)"packed" else "codec"
+                                val texture=coverLayer(File(dir,if(packed)"artwork-packed-texture.rgba" else "artwork-texture.rgba"),width,height)
+                                textureCodec=true;packedTexture=packed
+                                layoutSeed=p.digest(record.getString("seed")+if(packed)"/acquired-packed-texture/$rawSha" else "/acquired-texture/$rawSha")
+                                progress(if(packed)"Comparing acquired multilevel packed detail" else "Comparing acquired same-original texture reconstruction")
+                                fun replaceTextureWinner(next:Layer,seen:JSONObject,audit:JSONObject,reason:String){
+                                    if(layer.file!=raw.file&&layer.file!=next.file)layer.file.delete()
+                                    for(other in listOf("artworkTextureCodec","artworkPackedTextureDetail").filter{it!=detailKey}){
+                                        record.optJSONObject(other)?.let{previous->previous.put("selected",false).put("unanchoredSelected",false)
+                                            previous.optJSONObject("anchored")?.put("selected",false)}
+                                    }
+                                    layer=next;observation=seen;selectedAudit=audit
+                                    record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy",reason)
+                                }
                                 try{
                                     refine(raw,texture,tw,th,journal,null,signal,progress,true){x,y,data,view->
                                         generate(journal,"refine",width,height,x,y,data,view)
@@ -1165,15 +1181,14 @@ internal object NexusProgressiveCanvas {
                                         (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured)||NexusArtworkAudit.preferableTexture(selectedAudit,measuredAudit))
                                     val textureReceipt=JSONObject().put("rawSha256",rawSha).put("observation",measured)
                                         .put("fullRaster",measuredAudit).put("selected",choose).put("unanchoredSelected",choose).put("acquired",true)
-                                    record.put("artworkTextureCodec",textureReceipt)
-                                    if(choose){if(layer.file==enhanced.file)enhanced.file.delete();layer=texture;observation=measured;selectedAudit=measuredAudit
-                                        record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy","acquired-texture-codec")}
+                                    record.put(detailKey,textureReceipt)
+                                    if(choose)replaceTextureWinner(texture,measured,measuredAudit,"acquired-texture-$tag")
                                     // The independently acquired fine band can be useful even if
                                     // its whole-raster decode drifted. Preserve the actual raw
                                     // parent and evaluate a separate anchored candidate.
                                     val scale=spec.optInt("artworkTextureScale",0)
                                     if(scale>=2){
-                                        val anchored=coverLayer(File(dir,"artwork-texture-anchored.rgba"),width,height)
+                                        val anchored=coverLayer(File(dir,if(packed)"artwork-packed-texture-anchored.rgba" else "artwork-texture-anchored.rgba"),width,height)
                                         try{
                                             progress("Comparing acquired fine detail with the preserved raw composition")
                                             val evidence=NexusArtworkTextureResidual.compose(raw.file,texture.file,anchored.file,width,height,scale){signal.throwIfCanceled()}
@@ -1189,10 +1204,8 @@ internal object NexusProgressiveCanvas {
                                             textureReceipt.put("anchored",JSONObject().put("composition",evidence).put("observation",anchoredObservation)
                                                 .put("fullRaster",anchoredAudit).put("selected",selectAnchor))
                                             if(selectAnchor){
-                                                if(layer.file==enhanced.file)enhanced.file.delete()
-                                                layer=anchored;observation=anchoredObservation;selectedAudit=anchoredAudit
+                                                replaceTextureWinner(anchored,anchoredObservation,anchoredAudit,"acquired-anchored-texture-$tag")
                                                 textureReceipt.put("selected",true).put("unanchoredSelected",false)
-                                                record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy","acquired-anchored-texture")
                                             }else anchored.file.delete()
                                         }catch(e:Exception){
                                             signal.throwIfCanceled()
@@ -1209,10 +1222,11 @@ internal object NexusProgressiveCanvas {
                                     if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
                                     run {
                                         texture.file.delete()
-                                        record.put("artworkTextureCodec",JSONObject().put("rawSha256",rawSha).put("acquired",true)
+                                        record.put(detailKey,JSONObject().put("rawSha256",rawSha).put("acquired",true)
                                             .put("selected",false).put("status","temporarily-unavailable"))
                                     }
-                                }finally{textureCodec=false}
+                                }finally{textureCodec=false;packedTexture=false}
+                              }
                             }
                             record.put("artworkFullRaster",preferenceObservation(layer,selectedAudit))
                             record.put("artworkPhases",artworkPhases).put("artisticAcceptance","unreviewed")

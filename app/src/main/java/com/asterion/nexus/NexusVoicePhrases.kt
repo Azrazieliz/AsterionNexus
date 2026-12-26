@@ -168,6 +168,16 @@ internal object NexusVoicePhrases {
                 }
             }
             val limits=invoke(JSONObject().put("mode","inspect"))
+            val continuityAvailable=limits.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"&&
+                route==null&&requiredVoice==null&&approvedTask==null
+            val existingFirst=if(continuityAvailable)try{NexusVoiceTimeline.read(dir,0)}catch(e:java.io.FileNotFoundException){
+                if(File(dir,"0.json").exists())throw e else null
+            }else null
+            // Do not change request identity halfway through an older
+            // already-retained work produced without causal state.
+            val continuityEnabled=continuityAvailable&&(existingFirst==null||existingFirst.has("voiceContinuity"))
+            var continuityState:JSONObject?=null
+            var observedVoiceFrames=0L
             val inventory=NexusVoiceInventory.read(limits,pin.revision)
             val rate=inventory.rate
             val maximum=inventory.samples.toLong()
@@ -191,6 +201,11 @@ internal object NexusVoicePhrases {
                     val checkpoint=AtomicFile(File(dir,"$index.json"))
                     val request=p.copy(line).put("mode","produce").put("knowledge",knowledge)
                         .put("seed",if(route==null)JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)})else JSONArray(List(32){0}))
+                    if(continuityEnabled){
+                        val continuity=JSONObject().put("policy","asterion.voice-causal-continuity/1").put("root",key).put("phrase",index)
+                        if(index>0)continuity.put("previous",checkNotNull(continuityState){"The verified prior Voice continuity state is missing."})
+                        request.put("continuity",continuity)
+                    }
                     val requestId=p.digest(request)
                     val prior=try{
                         checkpoint.openRead().use{
@@ -268,6 +283,30 @@ internal object NexusVoicePhrases {
                         out.fd.sync()
                         NexusVoiceTimeline.write(dir,index,record,check)
                     }
+                    if(continuityEnabled){
+                        // This row is now bound to its actual durable PCM.
+                        // Restore the compact native moment state directly
+                        // from the existing phrase journal on resume, without
+                        // re-reading or re-estimating the earlier waveform.
+                        val state=record.getJSONObject("voiceContinuity")
+                        val body=state.getJSONObject("body")
+                        observedVoiceFrames=Math.addExact(observedVoiceFrames,n.toLong())
+                        require(record.getString("continuityPolicy")=="asterion.voice-causal-continuity/1"&&
+                            p.sha.matches(state.getString("digest"))&&body.getString("schema")=="asterion.voice-causal-continuity/1"&&
+                            body.getString("root")==key&&body.getString("revision")==pin.revision&&body.getInt("nextPhrase")==index+1&&
+                            body.getInt("rate")==rate&&body.getLong("observedFrames")==observedVoiceFrames&&
+                            body.getString("lastWavSha256")==record.getString("wavSha256")&&p.sha.matches(body.getString("lastPcmSha256"))&&
+                            !body.getBoolean("claimsCanonicalIdentity"))
+                        if(index==0)require(!record.has("continuityConditioning"))
+                        else{
+                            val binding=record.getJSONObject("continuityConditioning")
+                            require(binding.getString("policy")=="asterion.voice-causal-continuity/1"&&
+                                binding.getString("previousDigest")==checkNotNull(continuityState).getString("digest")&&
+                                binding.getLong("observedFrames")==observedVoiceFrames-n&&p.sha.matches(binding.getString("conditionDigest"))&&
+                                !binding.getBoolean("usesFutureTarget")&&!binding.getBoolean("claimsCanonicalIdentity"))
+                        }
+                        continuityState=state
+                    }
                     chain=p.digest(record)
                     offset=next;frames=lastFrame
                 }
@@ -280,6 +319,8 @@ internal object NexusVoicePhrases {
             signal.throwIfCanceled()
             // The grant is for this explicit render, not part of the seeded
             // synthesis. A larger approved retry can reuse the exact prefix.
+            if(continuityEnabled)identity.put("voiceContinuityPolicy","asterion.voice-causal-continuity/1")
+                .put("finalVoiceContinuity",checkNotNull(continuityState).getString("digest"))
             identity.put("maximumWaveBytes",maximumWave)
             identity.put("audioWork",key).put("waveSha256",finalWaveDigest)
             identity.put("chain",chain).put("phraseTimeline",NexusVoiceTimeline.seal(dir,key,lines.size,chain,signal::throwIfCanceled))

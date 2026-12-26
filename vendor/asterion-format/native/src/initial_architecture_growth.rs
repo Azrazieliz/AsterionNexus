@@ -406,6 +406,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     // unsupported cut crossings and missing mirrors before any acquisition.
     if spatial{super::bootstrap_lower::validate_spatial_expansion(arch,b)?;}
     else if replaced&&matches!(arch["profile"].as_str(),Some("E01"|"E02")){super::bootstrap_lower::validate_visual_architecture(arch,b)?;}
+    if arch["profile"]=="E09"{super::bootstrap_lower::validate_creator_expansion(arch,b)?;}
     Ok(result)
 }
 

@@ -193,6 +193,9 @@ pub(super) fn validate_visual_architecture(arch:&Value,b:&mut Budget<'_>)->Resul
 /// convolution feature. The profile's actual production extractor must
 /// admit the transformed graph before training, rather than assuming a
 /// compatible-looking training tensor implies a usable executable.
+pub(super) fn validate_creator_expansion(arch:&Value,b:&mut Budget<'_>)->Result<()>{
+    creator::validate_creator_architecture(arch,b)
+}
 pub(super) fn validate_spatial_expansion(arch:&Value,b:&mut Budget<'_>)->Result<()>{
     match arch["profile"].as_str(){
         Some("E01"|"E02")=>validate_visual_architecture(arch,b),

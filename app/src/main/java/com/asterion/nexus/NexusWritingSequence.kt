@@ -427,19 +427,34 @@ internal object NexusWritingSequence {
         NexusVisualKnowledge.read(c,pin,signal){native->
             signed?.readback?.invoke(native)
             fun render(mode:String,index:Int,direction:String?,opening:String?,previousText:String?,draft:String?,change:String?=null,
-                       earlier:JSONArray?=null):JSONObject{
+                       earlier:JSONArray?=null,semantic:JSONArray?=null):JSONObject{
                 NexusPhoneBudget.ready(c,signal)
                 val request=JSONObject().put("method","nativeWritingSection").put("mode",mode).put("expected",pin.revision)
                     .put("brief",plan.brief).put("direction",direction).put("opening",opening)
                     .put("previous",previousText).put("draft",draft).put("knowledge",knowledge).apply{
                         if(change!=null)put("change",change)
+                        if(signed==null&&plan.creative!=null&&(0 until knowledge.length()).any{idx->
+                                (knowledge.getJSONObject(idx).optJSONObject("relations")?.optJSONObject("semanticMemory")?.optJSONObject("signatures")?.length()?:0)>0}){
+                            put("retainNarrativeSemantic",true)
+                            if(semantic!=null&&semantic.length()>0)put("manuscriptSemantic",semantic).put("sectionOrdinal",index+1)
+                        }
                         if(earlier!=null&&earlier.length()>0){
                             put("earlierContinuity",earlier).put("sectionOrdinal",index+1)
                             if(signed==null&&plan.creative!=null&&plan.earlier.isEmpty())put("retrievalContinuity",true)
                         }
                     }
-                val key=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
+                fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
+                var key=grantKey()
+                // A partially generated manuscript may predate semantic
+                // carry. Reuse its exact older section grant when no actual
+                // semantic observation is being supplied, rather than
+                // regenerating a previously retained literal after upgrade.
+                if(request.optBoolean("retainNarrativeSemantic")&&!request.has("manuscriptSemantic")&&
+                    !File(base,"$key.signed").exists()){
+                    request.remove("retainNarrativeSemantic");val prior=grantKey()
+                    if(File(base,"$prior.signed").exists())key=prior else request.put("retainNarrativeSemantic",true)
+                }
                 val grant=AtomicFile(File(base,"$key.signed"))
                 val existing=NexusPhoneReview.load(grant)
                 if(existing!=null){
@@ -489,14 +504,28 @@ internal object NexusWritingSequence {
                 }
                 return existing?:observed
             }
+            fun semantic(index:Int,earlier:JSONArray?,resolved:(Int)->JSONObject):JSONArray=JSONArray().apply{
+                if(signed!=null||plan.creative==null||index==0)return@apply
+                val selected=(listOf(1,index)+(0 until (earlier?.length()?:0)).map{checkNotNull(earlier).getJSONObject(it).getInt("section")}).distinct().sorted()
+                for(section in selected){
+                    val source=resolved(section)
+                    source.optJSONObject("narrativeObservation")?.let{observation->
+                        require(observation.getString("literalSha256")==source.getString("literalSha256")&&
+                            !observation.getBoolean("canonicalWrite")&&!observation.getBoolean("independentAcceptance"))
+                        put(JSONObject().put("section",section).put("observation",observation))
+                    }
+                }
+            }
             if(previous!=null)previous.rows.forEach{original.put(it)}
             else for(i in 0..plan.directions.size){
                 progress("Writing section "+(i+1)+" of "+(plan.directions.size+1))
                 val row=if(i==0)render("open",0,null,null,null,null)
                 else {
                     val preceding=literal(original.getJSONObject(i-1))
+                    val resolved:(Int)->JSONObject={original.getJSONObject(it-1)}
+                    val memory=earlier(i,plan.directions[i-1],preceding,resolved)
                     render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),preceding,null,
-                        earlier=earlier(i,plan.directions[i-1],preceding){original.getJSONObject(it-1)})
+                        earlier=memory,semantic=semantic(i,memory,resolved))
                 }
                 original.put(row)
             }
@@ -532,9 +561,10 @@ internal object NexusWritingSequence {
                         }
                         val changed=if(impact!=null&&impact.getString("decision")!="affected")before else{
                             val preceding=literal(previous)
+                            val resolved:(Int)->JSONObject={effective[it]?:original.getJSONObject(it-1)}
+                            val memory=earlier(number-1,direction,preceding,resolved)
                             render("revise-context",number-1,direction,literal(opening),preceding,
-                                literal(before),literal(revision),
-                                earlier(number-1,direction,preceding){effective[it]?:original.getJSONObject(it-1)})
+                                literal(before),literal(revision),earlier=memory,semantic=semantic(number-1,memory,resolved))
                         }
                         effective[number]=changed
                         changes.put(JSONObject().put("section",number).put("result",changed)

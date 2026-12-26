@@ -6,6 +6,9 @@ use super::finish::{contract, symbolically_bind};
 use super::*;
 #[path = "bootstrap_creator_graphs.rs"]
 mod graphs;
+pub(super) fn validate_creator_architecture(arch:&Value,b:&mut Budget<'_>)->Result<()>{
+    graphs::recover(arch,b).map(|_|())
+}
 
 // Acquisition study, learned head, demonstrated competency, additional heads.
 const ROLES: [(&str, &str, &str, &[&str]); 8] = [

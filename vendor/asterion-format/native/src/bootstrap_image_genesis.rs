@@ -96,6 +96,7 @@ fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&st
         if matches!(domain,"e01"|"e02")&&matches!(key,"source-encode"|"decode"){
             if let Some(texture)=profile.get("artworkTextureCurriculum"){graph["artworkTextureCurriculum"]=texture.clone();}
         }
+        if key=="texture-detail"{graph["artworkDetailPacking"]=profile.get("artworkDetailPacking").ok_or("E_MODEL: selected packed Artwork detail production profile")?.clone();}
         let ports = |k: &str| -> Result<Vec<&str>> {
             Ok(object(&graph, k)?.keys().map(String::as_str).collect())
         };

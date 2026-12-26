@@ -37,16 +37,16 @@ def identity_band_program(namespace,decoder_operation,maximum_page_bytes, *, cal
         compare("ne",get(var("candidate"),"/probability",None),const(None)),
         get(graph,"/globalOptimumWithinTolerance",False),
         compare("gt",length(get(graph,"/assignments",[])),const(0))))
-    define("slate.leading",["candidates","decision"],filter_(var("candidates"),"candidate",and_(
+    define("slate.leading",["candidates","decision"],map_(filter_(var("candidates"),"candidate",and_(
         call("slate.examined",var("candidate")),
         compare("in",get(var("candidate"),"/identity"),array(
-            get(var("decision"),"/rankSummary/best/identity"),get(var("decision"),"/rankSummary/runner/identity"))))))
+            get(var("decision"),"/rankSummary/best/identity"),get(var("decision"),"/rankSummary/runner/identity"))))),
+        "candidate",record(identity=get(var("candidate"),"/identity"),bestCost=get(graph,"/bestCost"),assignments=length(get(graph,"/assignments")))))
     define("slate.leader",["retained","identity"],bind([
         ("matching",exact_pair(var("retained"),"candidate",var("identity"))),
         ("row",require(compare("eq",length(var("matching")),const(1)),at(var("matching"),const(0)),
-                       "exactly-one-actually-examined-native-leader")),
-        ("graph",get(var("row"),"/graph"))],
-        arithmetic("div",get(var("graph"),"/bestCost"),length(get(var("graph"),"/assignments")))))
+                       "exactly-one-actually-examined-native-leader"))],
+        arithmetic("div",get(var("row"),"/bestCost"),get(var("row"),"/assignments"))))
 
     page=var("page")
     decoded=var("decoded")
@@ -56,7 +56,8 @@ def identity_band_program(namespace,decoder_operation,maximum_page_bytes, *, cal
     ordinal=get(var("prior"),"/ordinal")
     examined=map_(filter_(candidates,"candidate",call("slate.examined",var("candidate"))),
                   "candidate",get(var("candidate"),"/identity"))
-    define("slate.page",["source","page","prior","decision","evidence","pageCount","examinedLimit"],bind([
+    page_args=["source","page","prior","decision","evidence","pageCount","examinedLimit"]
+    define("slate.full-page",page_args,bind([
         ("resource",call("read_resource_bounded",merge(var("source"),record(object=get(page,"/resource"))),const(maximum_page_bytes))),
         ("decoded",get(native_invocation(namespace,decoder_operation,record(bytes=get(var("resource"),"/bytes"))),"/result")),
         ("valid",require(and_(
@@ -83,6 +84,50 @@ def identity_band_program(namespace,decoder_operation,maximum_page_bytes, *, cal
             record(ordinal=integer("add",ordinal,const(1)),admitted=integer("add",get(var("prior"),"/admitted"),length(candidates)),
                 examined=concat(get(var("prior"),"/examined"),var("examined")),
                 leaders=concat(get(var("prior"),"/leaders"),call("slate.leading",candidates,var("decision")))))))
+    # New producer editions retain the exact compact projection bytes, so
+    # calibration never needs to reload every detailed correspondence graph.
+    # Older retained outputs continue through the full graph verification.
+    projection=get(page,"/identityBandProjection")
+    content=get(value,"/content")
+    parent=get(content,"/originalPage")
+    compact=get(content,"/examined")
+    compact_ids=map_(compact,"candidate",get(var("candidate"),"/identity"))
+    define("slate.projected-page",page_args,bind([
+        ("resource",call("read_resource_bounded",merge(var("source"),record(object=get(projection,"/resource"))),const(maximum_page_bytes))),
+        ("decoded",get(native_invocation(namespace,decoder_operation,record(bytes=get(var("resource"),"/bytes"))),"/result")),
+        ("valid",require(and_(
+            compare("eq",get(var("resource"),"/metadata/mime"),const("application/json")),
+            compare("eq",get(var("resource"),"/resourcePin/sha256"),get(projection,"/sha256")),
+            compare("eq",get(decoded,"/sourceSha256"),get(projection,"/sha256")),
+            compare("eq",get(value,"/schema"),const("asterion.recognition-evidence-page/1")),
+            compare("eq",get(value,"/kind"),const("identity-band-projection")),
+            compare("eq",get(projection,"/kind"),const("identity-band-projection")),
+            compare("eq",get(page,"/kind"),const("candidate-comparisons")),
+            compare("ne",get(projection,"/resource"),get(page,"/resource")),
+            compare("eq",get(value,"/scope"),get(page,"/scope")),
+            compare("eq",get(value,"/scope"),get(projection,"/scope")),
+            compare("eq",get(value,"/source"),get(var("evidence"),"/source")),
+            compare("eq",selection,get(projection,"/selection")),compare("eq",selection,get(page,"/selection")),
+            *[compare("eq",get(parent,"/"+field),get(page,"/"+field)) for field in ("resource","sha256","mime","kind","selection","scope","contentDigest")],
+            compare("eq",get(selection,"/subject"),get(var("decision"),"/subject")),
+            compare("eq",get(selection,"/ordinal"),ordinal),
+            compare("eq",get(selection,"/start"),get(var("prior"),"/admitted")),
+            compare("eq",get(selection,"/count"),get(content,"/admitted")),
+            compare("le",length(compact),get(content,"/admitted")),
+            compare("eq",get(content,"/taxonomy"),get(var("evidence"),"/taxonomy")),
+            all_(compact,"candidate",and_(compare("gt",get(var("candidate"),"/assignments"),const(0)),compare("ge",get(var("candidate"),"/bestCost"),const(0)))),
+            branch(compare("eq",integer("add",ordinal,const(1)),var("pageCount")),
+                and_(get(content,"/pageScanComplete"),compare("eq",get(content,"/cursor"),const(None))),
+                compare("eq",get(content,"/pageScanComplete"),const(False)))),const(True),"actual-native-projection-bytes-bound-to-graph-page-and-scan")),
+        ("examined",compact_ids),
+        ("withinClaimedScan",require(compare("le",integer("add",length(get(var("prior"),"/examined")),length(var("examined"))),var("examinedLimit")),
+            const(True),"bounded-actual-examined-candidate-roster"))],
+        record(ordinal=integer("add",ordinal,const(1)),admitted=integer("add",get(var("prior"),"/admitted"),get(content,"/admitted")),
+            examined=concat(get(var("prior"),"/examined"),var("examined")),leaders=concat(get(var("prior"),"/leaders"),
+                filter_(compact,"candidate",compare("in",get(var("candidate"),"/identity"),array(
+                    get(var("decision"),"/rankSummary/best/identity"),get(var("decision"),"/rankSummary/runner/identity"))))))))
+    define("slate.page",page_args,branch(compare("eq",get(page,"/identityBandProjection",None),const(None)),
+        call("slate.full-page",*[var(arg) for arg in page_args]),call("slate.projected-page",*[var(arg) for arg in page_args])))
     subject=get(inputs,"/subject")
     producer=get(var("evidence"),"/identityBandProducer")
     knownness=get(var("member"),"/knownness")
@@ -90,8 +135,10 @@ def identity_band_program(namespace,decoder_operation,maximum_page_bytes, *, cal
     decision=var("decision")
     best=get(decision,"/rankSummary/best/identity")
     runner=get(decision,"/rankSummary/runner/identity")
+    mask_shape=get(var("evidence"),"/observations/mask_logits/shape")
     heldout_aperture=record(originalSha256=get(var("evidence"),"/pixels/sourceSha256"),
-        region=get(var("member"),"/region"),mask=var("regionMask"))
+        region=get(var("member"),"/region"),mask=var("regionMask"),maskFrame=const("E08-perception-grid"),
+        maskShape=array(at(mask_shape,const(2)),at(mask_shape,const(3))))
     aperture={"op":"digest","domain":"owned-identity-calibration-source-aperture/1","value":heldout_aperture}
     inputs_validation=[
             ("opened",scope_read(source)),
@@ -140,9 +187,11 @@ def identity_band_program(namespace,decoder_operation,maximum_page_bytes, *, cal
                     knownnessProbability=get(knownness,"/probability")))),
     ]
     evidence_record=record(record=record(type=const("recognition:identity-band-prediction"),
-        payload=record(slate=var("slate"),sourceAperture=heldout_aperture,
+        payload=record(slate=var("slate"),sourceAperture=heldout_aperture,subject=subject,
                        retainedConstruction=record(namespace=get(source,"/namespace"),revision=get(source,"/revision"),object=record_id),
                        retainedPageDigests=map_(var("pages"),"page",get(var("page"),"/sha256")),
+                       retainedProjectionDigests=map_(filter_(var("pages"),"page",compare("ne",get(var("page"),"/identityBandProjection",None),const(None))),
+                           "page",get(var("page"),"/identityBandProjection/sha256")),
                        referenceAdjudicated=const(False),canonicalWrite=const(False))),
         state=const("measured-ready-for-authorized-retention"),canonicalWrite=const(False))
     body=bind(inputs_validation+[("grounded",require(grounded,const(True),"actual-grounded-retained-reading"))]

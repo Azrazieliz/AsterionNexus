@@ -369,7 +369,7 @@ impl NativeSession{
             (Some(self.reserve_external(extra)?),combined)
         }else{(None,reserve)};
         if q["mode"]=="surface"{
-            let page=camera::surface::reserve(q)?;
+            let page=camera::surface::reserve(q,w,h)?;
             if reserve.checked_add(page).is_none_or(|n|n>b.limits.memory_bytes){
                 return Err("E_RESOURCE_EXHAUSTED: E03 surface page".into())
             }

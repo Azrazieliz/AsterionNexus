@@ -37,14 +37,15 @@ internal object NexusE08ConceptEvidence {
 
     /** Re-fit only on actual changed owner supervision or model revision.
      * Durable examples belong to Core's exact review ledger, not the cache. */
-    @Synchronized fun fit(native:NativePackage,revision:String,edition:String,examples:String):JSONObject{
-        cached?.takeIf{it.edition==edition&&it.examples==examples}?.let{return it.model}
+    @Synchronized fun fit(native:NativePackage,revision:String,edition:String,examples:String,retryPendingIdentityMetric:Boolean=false):JSONObject{
+        fun retry(value:Cached)=retryPendingIdentityMetric&&value.model.optJSONObject("identityMetric")?.optString("state")=="identity-metric-resource-pending"
+        cached?.takeIf{it.edition==edition&&it.examples==examples&&!retry(it)}?.let{return it.model}
         val data=org.json.JSONTokener(examples).nextValue()
         val input=if(data is JSONObject)NexusCorpusProtocol.copy(data)
             else JSONObject().put("examples",data as JSONArray)
         val digest=input.optString("reviewDigest").takeIf(NexusCorpusProtocol.sha::matches)
             ?:NexusCorpusProtocol.digest(input.getJSONArray("examples").toString())
-        val previous=cached?.takeIf{it.edition==edition&&it.reviewDigest==digest}
+        val previous=cached?.takeIf{it.edition==edition&&it.reviewDigest==digest&&!retry(it)}
         val model=if(previous==null)JSONObject(request(native,revision,"fit",input.put("edition",edition)))
             else JSONObject(request(native,revision,"adaptPopulation",JSONObject().put("edition",edition)
                 .put("model",previous.model).put("population",input.optJSONObject("population")?:JSONObject())))

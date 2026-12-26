@@ -32,7 +32,7 @@ fn split(heads: &mut Heads, g: &Value, role: &str, b: &mut Budget<'_>) -> Result
             &[("latent", latent)],
             b,
         )?;
-        return extract(
+        extract(
             heads,
             g,
             "decode",
@@ -42,7 +42,30 @@ fn split(heads: &mut Heads, g: &Value, role: &str, b: &mut Budget<'_>) -> Result
             &[("latent", latent)],
             &[("media", raster)],
             b,
-        );
+        )?;
+        if g["outputs"].get("packed_texture_reconstruction").is_some(){
+            let first=nodes.iter().position(|row|row["op"]=="conv"&&row["inputs"][1].as_str().is_some_and(|v|v.starts_with("parameter/codec.texture_detail.")&&v.ends_with(".in.weight")))
+                .ok_or("E_MODEL: packed Artwork detail learned input")?;
+            // Find the actual reversible packing chain back to texture_source;
+            // the specialist never consumes a teacher target, shared codec
+            // parameter, or an intermediate native flow state.
+            let mut begin=first;let mut wire=key(&nodes[first],0)?;
+            while wire!="texture_source"{
+                let index=producer(nodes,wire)?;
+                if index>=begin||!matches!(nodes[index]["op"].as_str(),Some("reshape"|"transpose"|"pad")){
+                    return Err("E_MODEL: packed Artwork detail input is not a reversible source arrangement".into());
+                }
+                begin=index;wire=key(&nodes[index],0)?;
+            }
+            let media=out("packed_texture_reconstruction")?;let residual=out("packed_texture_residual")?;
+            let end=producer(nodes,residual)?+1;
+            if end!=nodes.len(){return Err("E_MODEL: detached packed Artwork residual output".into());}
+            extract(heads,g,"texture-detail","artwork.texture-detail",begin,end,&[("media","texture_source")],&[("media",media),("residual",residual)],b)?;
+            if heads["texture-detail"]["parameters"].as_object().is_none_or(|m|m.is_empty()||m.keys().any(|k|!k.starts_with("parameter/codec.texture_detail."))){
+                return Err("E_MODEL: packed Artwork detail must own its independent learned parameter slots".into());
+            }
+        }
+        return Ok(());
     }
 
     let typed = role == "native-conditioning";
@@ -266,6 +289,11 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     ]);
     let raster = json!([1, spec["input_channels"], h, w]);
     let input = |key: &str, name: &str| &heads[key]["inputs"][name]["shape"];
+    if profile.get("artworkDetailPacking").is_some()!=heads.contains_key("texture-detail")||heads.get("texture-detail").is_some_and(|head|
+        head["inputs"].as_object().is_none_or(|v|v.len()!=1)||head["outputs"].as_object().is_none_or(|v|v.len()!=2)||
+        head["inputs"]["media"]["shape"]!=raster||head["outputs"]["media"].as_str().is_none()||head["outputs"]["residual"].as_str().is_none()){
+        return Err("E_MODEL: exactly selected packed Artwork detail production head".into());
+    }
     if text < 3
         || *input("context", "tokens") != json!([1, text])
         || *input("source-encode", "media") != raster

@@ -77,7 +77,7 @@ internal object NexusArtworkJobs {
             val row=NexusKnowledgeFiles.metadata(c,source)
             require(row.getString("manifestChunk")==input.getString("manifest"));NexusKnowledgeFiles.requireStudySelection(c,row);row
         }
-        val grid=NexusCanvasCapacity.Grid(producer.revision,request.getInt("gridWidth"),request.getInt("gridHeight"),request.getString("head"))
+        val grid=NexusCanvasCapacity.Grid(producer.revision,request.getInt("gridWidth"),request.getInt("gridHeight"),request.getString("head"),request.optBoolean("packedTexture"))
         return Variation(producer,knowledge,plan(request.getJSONObject("plan")),grid,request.getInt("width"),request.getInt("height"),request.getString("seed"))
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
@@ -104,6 +104,7 @@ internal object NexusArtworkJobs {
         val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString()).also{if(pin.profile!="E01")it.put("profile",pin.profile)}
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
+            .also{if(grid.packedTexture)it.put("packedTexture",true)}
         privateReview?.let{request.put("privateReviewJob",it.job).put("privateReviewGrant",it.targetGrantPin)}
         val id=p.digest(request);val old=read(c,id)
         if(old!=null&&old.getString("state") in setOf("queued","running","complete"))return id
@@ -227,7 +228,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             val plan=NexusArtworkJobs.plan(q.getJSONObject("plan"))
             val width=q.getInt("width");val height=q.getInt("height")
-            val grid=NexusCanvasCapacity.Grid(pin.revision,q.getInt("gridWidth"),q.getInt("gridHeight"),q.getString("head"))
+            val grid=NexusCanvasCapacity.Grid(pin.revision,q.getInt("gridWidth"),q.getInt("gridHeight"),q.getString("head"),q.optBoolean("packedTexture"))
             val frame=NexusCanvasCapacity.Plan(grid,width,height,false,plan)
             val project=q.optString("project").takeIf{it.isNotBlank()}
             var saved:NexusIntegratedResults.Saved?=null

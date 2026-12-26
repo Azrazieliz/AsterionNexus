@@ -13,6 +13,60 @@ fn joined(row: &Value, a: &str, z: &str, axis: usize, shape: &Value) -> bool {
         && row["shape"] == *shape
 }
 
+/// Compare the exact common decoder after removing only shape-preserving
+/// residual specialist paths. A branch may depend on its attachment edge and
+/// exclusively evolution-owned tensors; unrelated base parameters, foreign
+/// context, orphan outputs, or changes to the common decoder remain errors.
+fn common_decoder(graph:&Value,b:&mut Budget<'_>)->Result<Value>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let mut result=graph.clone();let mut aliases=BTreeMap::<String,String>::new();
+    let mut shapes=BTreeMap::<String,Value>::new();let mut branch=BTreeMap::<String,BTreeSet<String>>::new();
+    for (name,row) in object(graph,"inputs")?{aliases.insert(name.clone(),name.clone());shapes.insert(name.clone(),row["shape"].clone());}
+    for (name,row) in object(graph,"parameters")?{
+        shapes.insert(name.clone(),row["shape"].clone());
+        if name.starts_with("parameter/evolution."){branch.insert(name.clone(),BTreeSet::new());}
+        else {aliases.insert(name.clone(),name.clone());}
+    }
+    let mut retained=Vec::new();
+    for node in graph["nodes"].as_array().ok_or("E_MODEL: shared Creator decoder nodes")?{
+        b.branch()?;let id=nonempty(node,"id")?.to_owned();
+        let inputs=node["inputs"].as_array().ok_or("E_MODEL: Creator specialist operands")?.iter()
+            .map(|v|v.as_str().ok_or("E_TYPE: Creator specialist edge")).collect::<std::result::Result<Vec<_>,_>>()?;
+        let derived=inputs.iter().filter(|name|branch.contains_key(**name)).copied().collect::<Vec<_>>();
+        let mut bases=BTreeSet::<String>::new();
+        if !derived.is_empty(){
+            for name in &inputs{
+                if let Some(roots)=branch.get(*name){bases.extend(roots.iter().cloned());}
+                else if !name.starts_with("parameter/"){bases.insert(aliases.get(*name).ok_or("E_MODEL: unknown Creator specialist base")?.clone());}
+                else{return Err("E_MODEL: distinct Creator specialist depends on an old private weight".into());}
+            }
+            if node["op"]=="add"&&inputs.len()==2&&derived.len()==1&&
+                (node["attrs"]==json!({})||node["attrs"]==json!({"optionalSpecialist":true})){
+                let base=inputs.iter().find(|name|!branch.contains_key(**name)).ok_or("E_MODEL: Creator residual base")?;
+                let anchor=aliases.get(*base).ok_or("E_MODEL: Creator residual anchor")?;
+                if !base.starts_with("parameter/")&&bases==BTreeSet::from([anchor.clone()])&&
+                    shapes.get(*base)==Some(&node["shape"])&&shapes.get(derived[0])==Some(&node["shape"]){
+                    aliases.insert(id.clone(),anchor.clone());shapes.insert(id,node["shape"].clone());continue;
+                }
+            }
+            branch.insert(id.clone(),bases);shapes.insert(id,node["shape"].clone());continue;
+        }
+        let mut preserved=node.clone();let canonical=edge(retained.len());
+        preserved["id"]=json!(canonical);
+        for operand in preserved["inputs"].as_array_mut().ok_or("E_MODEL: Creator decoder operands")?{
+            let input=operand.as_str().ok_or("E_TYPE: Creator decoder operand")?;
+            *operand=json!(aliases.get(input).ok_or("E_MODEL: unresolved common Creator decoder")?);
+        }
+        aliases.insert(id.clone(),canonical);shapes.insert(id,node["shape"].clone());retained.push(preserved);
+    }
+    result["nodes"]=json!(retained);
+    result["parameters"].as_object_mut().ok_or("E_MODEL: common Creator parameter map")?.retain(|name,_|!name.starts_with("parameter/evolution."));
+    for output in result["outputs"].as_object_mut().ok_or("E_MODEL: common Creator outputs")?.values_mut(){
+        let id=output.as_str().ok_or("E_TYPE: Creator decoder output")?;
+        *output=json!(aliases.get(id).ok_or("E_MODEL: isolated branch cannot replace Creator shared output")?);
+    }
+    Ok(result)
+}
 pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     let spec = &arch["source"]["ownedArchitecture"];
     let profile = &arch["source"]["creatorProfile"];
@@ -35,7 +89,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
         let g = &arch["programs"][role];
         let nodes = g["nodes"]
             .as_array()
-            .filter(|a| !a.is_empty() && a.len() <= 4096)
+            .filter(|a| !a.is_empty())
             .ok_or("E_MODEL: E09 trained nodes")?;
         b.charge(nodes.len() as u64 * 8, 0)?;
         let brief = match role {
@@ -244,10 +298,17 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
             return Err("E_MODEL: Creator decoder capacity differs".into());
         }
     }
-    // Architecture and native-construction are deliberately distinct tasks
-    // but run the same program decoder, not different untracked weights.
-    if heads.len() != 13 || heads["architecture-synthesis"] != heads["native-construction"] {
-        return Err("E_MODEL: divergent or missing Creator production paths".into());
+    // Retain the exact shared decoder but permit authenticated neutral
+    // role-specialists to evolve independently. Their actual learned graph
+    // is published, not the normalized comparison graph.
+    if heads.len()!=13{return Err("E_MODEL: missing Creator production paths".into());}
+    if heads["architecture-synthesis"]!=heads["native-construction"]{
+        let record=&arch["source"]["nativeEvolution"];
+        if record["schema"]!="asterion.native-component-expansion/1"||
+            record["behaviorAtInitialization"]!="residual-identity-over-finite-operands"||
+            common_decoder(&heads["architecture-synthesis"],b)?!=common_decoder(&heads["native-construction"],b)?{
+            return Err("E_MODEL: divergent Creator shared decoder rather than an isolated residual specialist".into());
+        }
     }
     let mut union = BTreeSet::new();
     for graph in heads.values() {
@@ -257,4 +318,31 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
         return Err("E_MODEL: incomplete Creator parameter closure".into());
     }
     Ok(heads)
+}
+
+#[cfg(test)]
+mod shared_decoder_specialists{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn strip_only_actual_attachment_preserving_residual(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:1_000_000,read_bytes:1_000_000,memory_bytes:16<<20,depth:64,output_bytes:1_000_000,branches:10_000},&cancel);
+        let base=json!({"inputs":{"x":{"shape":[1,4,8]}},"parameters":{"parameter/base":{"shape":[8,8]}},
+            "nodes":[{"id":"value/00000000","op":"linear","inputs":["x","parameter/base"],"shape":[1,4,8],"attrs":{}}],
+            "outputs":{"logits":"value/00000000"}});
+        let mut expanded=base.clone();
+        expanded["parameters"]["parameter/evolution.detail.up"]=json!({"shape":[8,8]});
+        expanded["nodes"].as_array_mut().unwrap().extend([
+            json!({"id":"value/00000001","op":"linear","inputs":["value/00000000","parameter/evolution.detail.up"],"shape":[1,4,8],"attrs":{}}),
+            json!({"id":"value/00000002","op":"add","inputs":["value/00000000","value/00000001"],"shape":[1,4,8],"attrs":{}})
+        ]);
+        expanded["outputs"]["logits"]=json!("value/00000002");
+        assert_eq!(common_decoder(&expanded,&mut b).unwrap(),common_decoder(&base,&mut b).unwrap());
+        expanded["nodes"][2]["attrs"]=json!({"scalar":2});
+        assert!(common_decoder(&expanded,&mut b).is_err());
+        expanded["nodes"][2]["attrs"]=json!({});
+        expanded["nodes"][1]["inputs"][0]=json!("x");
+        assert!(common_decoder(&expanded,&mut b).is_err());
+    }
 }

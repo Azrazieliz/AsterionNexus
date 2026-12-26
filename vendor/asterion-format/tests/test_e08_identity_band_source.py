@@ -80,3 +80,33 @@ def test_retained_pregraph_score_reads_canonical_trace_and_separately_approved_f
     assert pin["fitRevision"] in text and "statistics.apply-pregraph-group-likelihood" in text
     assert "/payload/label" not in text and "characterGraphMatch" not in text
     assert "independentGeneralizationAsserted" in text and "identityAsserted" in text
+
+
+def test_joint_slate_uses_actual_compact_pages_and_legacy_graph_fallback():
+    declaration=identity_band_program("consumer","decoder",1<<20)
+    functions=declaration["functions"]
+    projection=json.dumps(functions["slate.projected-page"],sort_keys=True)
+    full=json.dumps(functions["slate.full-page"],sort_keys=True)
+    dispatch=json.dumps(functions["slate.page"],sort_keys=True)
+    assert "read_resource_bounded" in projection and "actual-native-projection-bytes-bound-to-graph-page-and-scan" in projection
+    assert "/resourcePin/sha256" in projection and "/originalPage" in projection and "/contentDigest" in projection
+    assert "/assignments" in projection and "/bestCost" in projection and "/graph" not in projection
+    assert "exact-retained-candidate-page-bytes-and-full-scan-frontier" in full
+    assert "slate.full-page" in dispatch and "slate.projected-page" in dispatch
+    assert "retainedProjectionDigests" in json.dumps(declaration)
+
+
+def test_joint_fit_policy_cannot_relabel_source_lineage_selectors():
+    from asterion.owned.recognition_calibration_native import calibration_policy
+    base={"target":"joint-identity","producerPointer":"/payload/slate/producer",
+          "sourcePointer":"/payload/slate/sourceBinding","referenceSourcePointer":"/payload/reference/sourceBinding",
+          "labelPointer":"/payload/reference","slatePointer":"/payload/slate",
+          "referenceKind":"recognition:identity-band-reference","workPointer":"/payload/sourceWork",
+          "groupsPointer":"/payload/sourceGroups","rootsPointer":"/payload/sourceRoots",
+          "numerical":{"schema":"asterion.identity-joint-band-policy/1","producer":{},"taxonomy":{}},"consumerPolicy":{}}
+    for key in ("workPointer","groupsPointer","rootsPointer"):
+        banks={"band":{**base,key:"/payload/other"},**{name:{"target":name} for name in ("mask","observation","identity","knownness","partition")}}
+        with pytest.raises(Exception,match="actual separately signed slate and blind reference contracts"):
+            calibration_policy({"maximumSources":100,"maximumObservations":100,"banks":banks})
+    declaration=json.dumps(identity_band_program("producer","decoder",1<<20))
+    assert "maskShape" in declaration and "maskFrame" in declaration and "/observations/mask_logits/shape" in declaration

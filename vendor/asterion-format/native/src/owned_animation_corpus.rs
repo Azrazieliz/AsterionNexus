@@ -128,7 +128,8 @@ fn evidence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Val
 // A coarse search proposes displacement only; the final match and reverse
 // match both use consecutive pixels. The compact 4x4 regional *language*
 // remains unchanged so existing acquired token graphs remain compatible.
-enum MotionPixels<'a>{Training{media:&'a Tensor,valid:&'a Tensor},Generated(&'a [u8])}
+enum MotionPixels<'a>{Training{media:&'a Tensor,valid:&'a Tensor},Generated(&'a [u8]),
+    Reader(&'a dyn Fn(usize,usize)->Option<[f32;4]>)}
 struct MotionRaster<'a>{pixels:MotionPixels<'a>,frames:usize,h:usize,w:usize}
 impl MotionRaster<'_>{
     fn pixel(&self,t:usize,pixel:usize)->Option<[f32;4]>{
@@ -139,6 +140,7 @@ impl MotionRaster<'_>{
                 if valid.values[at]!=1.||media.values[3*self.frames*plane+at]<0.{return None;}
                 Some(std::array::from_fn(|c|media.values[c*self.frames*plane+at]))
             }
+            MotionPixels::Reader(read)=>read(t,pixel),
             MotionPixels::Generated(rgba)=>{
                 let pixel=&rgba[at*4..at*4+4];
                 if pixel[3]<128{return None;}
@@ -264,6 +266,17 @@ fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Resul
         "measuredCanvas":[w,h],"finalSample":"consecutive-prepared-canvas-pixels","previewUsedAsEvidence":false}),
         json!({"kind":"motion","displacementMilliAndSupport":direction}),json!({"kind":"opening-spatial-raster","rgbAndSupport":appearance})))
 }
+/// Coarse normalized correspondence for the actual decoded adjacent
+/// source pictures used by temporal retiming. Borrow the existing raster
+/// reader instead of decoding/reformatting entire animation windows.
+pub(crate) fn borrowed_motion_regions(w:usize,h:usize,read:&dyn Fn(usize,usize)->Option<[f32;4]>,
+    b:&mut Budget<'_>)->Result<[Option<([f64;2],f64)>;16]>{
+    let raster=MotionRaster{pixels:MotionPixels::Reader(read),frames:2,h,w};
+    let mut result=[None;16];
+    for (k,slot) in result.iter_mut().enumerate(){*slot=raster.region(0,1,k,b)?.map(|(v,m,_)|(v,m));}
+    Ok(result)
+}
+
 /// The actual learned E04 rig guide is interpreted with the same pixel
 /// evidence as E04 corpus training. Borrow the generated RGBA directly;
 /// no resizing, second full tensor or invented independent capture.

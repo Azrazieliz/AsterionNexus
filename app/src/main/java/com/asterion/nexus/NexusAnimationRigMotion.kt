@@ -30,18 +30,39 @@ internal object NexusAnimationRigMotion {
             // with no supporting tracked region stays unresolved.
             return if(support>0.0)sum*(1.0/support) else null
         }
-        fun trajectory(p:Point,check:()->Unit):List<Point>{
-            val points=ArrayList<Point>(tracks.size+1);points.add(p)
-            for(i in tracks.indices){check();val current=points.last();val delta=vector(i,current)?:break;points.add(current+delta)}
-            return points
+        // Preserve the actual time of an occluded joint instead of
+        // terminating the complete trajectory at its first unsupported
+        // sample. The parent transports only the search position while the
+        // child is unobserved, never an invented observed child ray.
+        data class Trace(val observed:List<Point?>)
+        fun trajectory(p:Point,parent:Trace?,check:()->Unit):Trace{
+            val observed=ArrayList<Point?>(tracks.size+1);observed.add(p)
+            var current=p
+            for(i in tracks.indices){
+                check();val delta=vector(i,current)
+                if(delta!=null){
+                    val candidate=current+delta
+                    current=candidate;observed.add(candidate)
+                }else{
+                    val inherited=parent?.let{
+                        val a=it.observed[i];val z=it.observed[i+1];if(a!=null&&z!=null)z-a else null
+                    }
+                    val candidate=current+(inherited?:Point(0.0,0.0))
+                    current=candidate;observed.add(null)
+                }
+            }
+            return Trace(observed)
         }
-        fun path(points:List<Point>,phase:Double):Point?{
+        fun path(trace:Trace,phase:Double):Point?{
+            val points=trace.observed
             if(phase<=0.0)return points.first()
             val end=phase.coerceAtMost(tracks.size.toDouble());val i=floor(end).toInt()
             if(i>=points.size)return null
             val frac=end-i
-            if(frac<=1e-12)return points[i]
-            return if(i+1<points.size)points[i]+(points[i+1]-points[i])*frac else null
+            val a=points[i]?:return null
+            if(frac<=1e-12)return a
+            val z=points.getOrNull(i+1)?:return null
+            return a+(z-a)*frac
         }
 
     }
@@ -100,11 +121,11 @@ internal object NexusAnimationRigMotion {
     /** Fit the supported child rays in metric rig coordinates. Known bone
      * lengths and prior depth choose a continuous foreshortening solution;
      * an unobserved out-of-plane branch is never invented for a flat rig. */
-    private fun spatial(tree:E04PivotTree,base:E04Rig,children:List<List<Int>>,frames:Int,span:Double,loop:Boolean,check:()->Unit,
+    private fun spatial(tree:E04PivotTree,base:E04Rig,children:List<List<Int>>,frames:Int,span:Double,loop:Boolean,travel:Boolean,check:()->Unit,
                         targets:(Int)->List<Point?>):E04Rig{
         val rest=List(tree.count){i->Vec(tree.point(i,0),tree.point(i,1),tree.point(i,2))}
         val local=MutableList(tree.count){Quat.identity};val world=MutableList(tree.count){Quat.identity}
-        val angles=MutableList(tree.count){listOf(0.0,0.0,0.0)};val keys=ArrayList<E04PivotKey>();var observed=0L
+        val angles=MutableList(tree.count){listOf(0.0,0.0,0.0)};val keys=ArrayList<E04PivotKey>();val lastKey=IntArray(tree.count){-1};var observed=0L
         for(frame in 0 until frames){check();val points=targets(frame)
             for(j in 0 until tree.count){if(j%64==0)check();val parent=if(j==0)Quat.identity else world[tree.parents[j]]
                 val before=(parent*local[j]).normalized();val rays=children[j].mapNotNull{child->
@@ -133,12 +154,14 @@ internal object NexusAnimationRigMotion {
                 }
                 if(frame==0||loop&&frame==frames-1)fit=parent
                 val chosen=(parent.inverse()*fit).normalized();val next=chosen.euler(angles[j]).map{if(abs(it)<1e-8)0.0 else it}
-                if(frame==0||frame==frames-1||next.zip(angles[j]).any{abs(it.first-it.second)>1e-8})keys.add(E04PivotKey(j,frame,next))
+                val changed=next.zip(angles[j]).any{abs(it.first-it.second)>1e-8}
+                if(changed&&frame>0&&lastKey[j]<frame-1)keys.add(E04PivotKey(j,frame-1,angles[j]))
+                if(frame==0||frame==frames-1||changed){keys.add(E04PivotKey(j,frame,next));lastKey[j]=frame}
                 if(rays.isNotEmpty()&&frame>0)observed++
                 angles[j]=next;local[j]=chosen;world[j]=fit
             }
         }
-        require(observed>0&&keys.any{it.angles.any{a->abs(a)>1e-6}}){"The actual motion did not establish changing spatial rig poses"}
+        require(travel||observed>0&&keys.any{it.angles.any{a->abs(a)>1e-6}}){"The actual motion did not establish changing spatial rig poses"}
         return base.copy(smooth=false,keys=keys.sortedWith(compareBy({it.joint},{it.frame})))
     }
 
@@ -160,7 +183,14 @@ internal object NexusAnimationRigMotion {
         val span=max(maxX-minX,maxY-minY);require(span>1e-8){"The projected rest tree has no measurable joint separation"}
         val centerX=(minX+maxX)/2;val centerY=(minY+maxY)/2
         val rest=List(tree.count){i->Point(0.5+(tree.point(i,0)-centerX)/span*0.8,0.5-(tree.point(i,1)-centerY)/span*0.8)}
-        val trajectories=laws.map{m->rest.map{point->m.trajectory(point,check)}}
+        val trajectories=laws.map{m->
+            val traces=ArrayList<Law.Trace>(tree.count)
+            for(i in 0 until tree.count){
+                val parent=if(i==0)null else traces[tree.parents[i]]
+                traces.add(m.trajectory(rest[i],parent,check))
+            }
+            traces
+        }
         val children=List(tree.count){ArrayList<Int>()};for(i in 1 until tree.count)children[tree.parents[i]].add(i)
         // Every selected law contributes measured displacement at the rest
         // location. Work is bounded by the actual source and shot clock.
@@ -190,8 +220,9 @@ internal object NexusAnimationRigMotion {
             listOf(last.x,last.y)
         }
         val depth=(0 until tree.count).maxOf{tree.point(it,2)}-(0 until tree.count).minOf{tree.point(it,2)}
-        if(depth>1e-8)return SolvedMotion(spatial(tree,base,children,frames,span,loop,check,::targetsAt),root,span)
-        val keys=ArrayList<E04PivotKey>();val prior=DoubleArray(tree.count);val world=DoubleArray(tree.count)
+        val travel=root.any{hypot(it[0],it[1])>1e-8}
+        if(depth>1e-8)return SolvedMotion(spatial(tree,base,children,frames,span,loop,travel,check,::targetsAt),root,span)
+        val keys=ArrayList<E04PivotKey>();val prior=DoubleArray(tree.count);val world=DoubleArray(tree.count);val lastKey=IntArray(tree.count){-1}
         var evidence=0L
         for(frame in 0 until frames){
             check();val targets=targetsAt(frame)
@@ -209,12 +240,16 @@ internal object NexusAnimationRigMotion {
                 val local=if(observed)unwrap(atan2(sine,cosine),prior[j])else prior[j]
                 if(observed&&frame>0)evidence++
                 world[j]=inherited+local
-                if(frame==0||abs(local-prior[j])>1e-8||frame==frames-1)
-                    keys.add(E04PivotKey(j,frame,listOf(0.0,0.0,local*180.0/PI)))
+                val changed=abs(local-prior[j])>1e-8
+                if(changed&&frame>0&&lastKey[j]<frame-1)
+                    keys.add(E04PivotKey(j,frame-1,listOf(0.0,0.0,prior[j]*180.0/PI)))
+                if(frame==0||changed||frame==frames-1){
+                    keys.add(E04PivotKey(j,frame,listOf(0.0,0.0,local*180.0/PI)));lastKey[j]=frame
+                }
                 prior[j]=local
             }
         }
-        require(evidence>0&&keys.any{abs(it.angles[2])>1e-6}){"The selected Motion did not establish changing local joint rotations on this model"}
+        require(travel||evidence>0&&keys.any{abs(it.angles[2])>1e-6}){"The selected Motion did not establish changing local joint rotations on this model"}
         return SolvedMotion(base.copy(smooth=false,keys=keys.sortedWith(compareBy({it.joint},{it.frame}))),root,span)
     }
     /** Transform the observed root travel to the actual rectified model

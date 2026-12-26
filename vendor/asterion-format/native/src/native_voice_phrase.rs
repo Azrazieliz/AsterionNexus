@@ -5,6 +5,8 @@ use super::*;
 use sha2::{Sha256,Digest as _};
 #[path="native_voice_condition_proof.rs"] mod condition_proof;
 #[path="voice_prosody_hierarchy.rs"]pub(super) mod prosody;
+#[path="voice_causal_moments.rs"]pub(super) mod causal_moments;
+#[path="native_voice_continuity.rs"]mod continuity;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -172,7 +174,10 @@ impl NativeSession{
             // grant, publish its intact output instead of starting another.
             let (_,wire)=crate::native_program::canonical_extent(&baseline,b.limits.memory_bytes,0)?;
             let reserve=wire.saturating_add(4096);
-            let work_reserve=reserve.div_ceil(64);
+            let continuity_work=if baseline["continuityPolicy"]==continuity::POLICY{
+                baseline["timeline"]["end"].as_u64().unwrap_or(0).saturating_mul(64+baseline["channels"].as_u64().unwrap_or(1)*4)
+            }else{0};
+            let work_reserve=reserve.div_ceil(64).saturating_add(continuity_work);
             if held<=b.limits.memory_bytes/3&&b.limits.output_bytes.saturating_sub(b.output_bytes)>reserve
                 &&b.limits.work.saturating_sub(b.work)>work_reserve{
                 if let Ok(_hold)=self.reserve_external(held){
@@ -204,6 +209,13 @@ impl NativeSession{
                     Err(error)=>return Err(error),
                 }
                 }else{baseline["performanceRetake"]=json!({"policy":PERFORMANCE_POLICY,"state":"insufficient-operation-resources","selected":false,"claimsIndependentAcceptance":false});}
+            }
+        }
+        if baseline["continuityPolicy"]==continuity::POLICY{
+            if let Some(state)=continuity::State::open(q,self.source.revision(),u32::try_from(baseline["sampleRate"].as_u64().ok_or("E_CLOCK: causal Voice output rate")?)?)?{
+                let proof=state.condition_receipt()?;
+                if proof.as_ref()!=baseline.get("continuityConditioning"){return Err("E_INTEGRITY: causal Voice selected conditioning changed".into());}
+                baseline["voiceContinuity"]=state.delivered(&baseline,b)?;
             }
         }
         b.output(&baseline)?;Ok(baseline)
@@ -257,6 +269,7 @@ impl NativeSession{
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
+            if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none(){result["continuityPolicy"]=json!(continuity::POLICY);}
             if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
             b.output(&result)?;return Ok(result)
         }
@@ -307,13 +320,21 @@ impl NativeSession{
                 "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
             b.output(&output)?;return Ok(output)
         }
-        let input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
+        let causal=if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none()&&q["reviewTransition"]!=true{
+            continuity::State::open(q,self.source.revision(),u32::try_from(rate)?)?
+        }else{None};
+        let features=causal.as_ref().and_then(continuity::State::features);
+        let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
             "visualKnowledge":q["knowledge"]});
+        if let Some(features)=&features{input["voiceContinuity"]=features.clone();}
         let response=self.invoke_metered(&json!({"operation":"produce/voice","seed":seed,"inputs":input}),b,cancel.clone())?;
         if response["revision"]!=self.source.revision()||response["namespace"]!=self.source.namespace(){return Err("E_STALE: Voice source".into())}
         self.check_output_retention(&response["dependencies"],"export",&cancel)?;
         let result=&response["result"];
         let payload=&result["objects"][1]["payload"];
+        if causal.is_some()&&payload["causalVoiceContinuity"]!=features.clone().unwrap_or(Value::Null){
+            return Err("E_INTEGRITY: acquired Voice continuity port did not retain actual input".into());
+        }
         let conditioning=condition.map(|pin|condition_proof::receipt(pin,&q["knowledge"],&payload["knowledge"])).transpose()?;
         let timeline=&payload["timeline"];
         let end=usize::try_from(timeline["end"].as_u64().ok_or("E_INCOMPLETE: phrase clock")?)?;
@@ -379,6 +400,10 @@ impl NativeSession{
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if review{output["saturated"]=json!(saturated);}
         if let Some(fit)=fit{output["performanceFit"]=fit;}
+        if let Some(state)=causal{
+            output["continuityPolicy"]=json!(continuity::POLICY);
+            if let Some(receipt)=state.condition_receipt()?{output["continuityConditioning"]=receipt;}
+        }
         Ok(output)
     }
 }

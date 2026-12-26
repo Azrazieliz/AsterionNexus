@@ -10,7 +10,7 @@ import java.io.File
  * come from the selected edition. A complete journal is priced even on
  * resume, with no assumption that a selective edit touches fewer tiles. */
 internal object NexusCanvasCapacity {
-    data class Grid(val revision:String,val w:Int,val h:Int,val artworkHead:String?=null){
+    data class Grid(val revision:String,val w:Int,val h:Int,val artworkHead:String?=null,val packedTexture:Boolean=false){
         init { require(w in 8..4096&&h in 8..4096&&if(artworkHead==null)w*h<=65536 else w.toLong()*h*8+65536<=4L*1024*1024) }
 
     }
@@ -24,7 +24,8 @@ internal object NexusCanvasCapacity {
             onTextureAvailability?.invoke(artwork&&spec.optBoolean("artworkTextureCodec"))
             onLatticeAvailability?.invoke(artwork&&spec.optJSONObject("artworkLattice")?.optString("schema")=="asterion.artwork-shared-heun/1")
             onAnalyticAvailability?.invoke(artwork&&spec.optBoolean("artworkAnalyticFoundation"))
-            Grid(pin.revision,spec.getInt("width"),spec.getInt("height"),if(artwork)spec.getString("artworkHead") else null)
+            Grid(pin.revision,spec.getInt("width"),spec.getInt("height"),if(artwork)spec.getString("artworkHead") else null,
+                artwork&&spec.optBoolean("artworkPackedTextureDetail"))
         }
     /** Only private application paths participate. A SAF/remote original
      * remains a copied evidence lease and cannot reduce this estimate. */
@@ -50,7 +51,7 @@ internal object NexusCanvasCapacity {
             }
             if(artwork!=null){
                 val full=Math.multiplyExact(intervals(width,grid.w)+1L,intervals(height,grid.h)+1L)
-                count=Math.addExact(count,Math.multiplyExact(full,4L*artwork.candidates+1L+if(artwork.textureCodecAlternative)1L else 0L))
+                count=Math.addExact(count,Math.multiplyExact(full,4L*artwork.candidates+1L+if(artwork.textureCodecAlternative)if(grid.packedTexture)2L else 1L else 0L))
             }
             if(artwork?.sharedFoundationLattice==true&&artwork.candidates>1)count=Math.addExact(count,4L)
             windows=count

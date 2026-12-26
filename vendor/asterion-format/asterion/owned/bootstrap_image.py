@@ -14,7 +14,7 @@ from copy import deepcopy
 import math
 import re
 
-from . import portable
+from . import portable, artwork_detail_packing
 from .bootstrap_media import Join, boundary, media_shapes, parameters
 from .contracts import Architecture, OwnedFault, canonical, digest
 from .graph_contract import GraphArchitecture, validate_graph
@@ -171,6 +171,8 @@ def _product(spec, profile, expected):
     if expected == 'E02' and profile.get('corpusFlowProjection') is None:
         slots['radiance_source_context.weight'] = dict(shape=[spec.context_width, spec.latent_channels], dtype='f32le')
         slots['radiance_source_context.bias'] = dict(shape=[spec.context_width], dtype='f32le')
+    packed_detail=artwork_detail_packing.policy(profile,spec.input_channels,_limits(profile,expected))
+    if packed_detail is not None:slots.update(artwork_detail_packing.slots_for(packed_detail,spec.input_channels))
     source = dict(architecture=spec.record(), parameters=slots)
     native = {k: s[k] for k in ('native', 'native_mask')}
     flow = dict(state=s['state'], time=s['time'], **native)
@@ -184,6 +186,8 @@ def _product(spec, profile, expected):
                                         output_extent=profile['extent']),
         'edit-localization': portable.lower(source, 'visual.edit-localization', {**native, 'image': s['image']}),
     }
+    if packed_detail is not None:
+        heads['texture-detail']=artwork_detail_packing.build(packed_detail,slots,s['image'],_limits(profile,expected))
     if expected == 'E01':
         heads['analytic-drawing'] = portable.lower(source, 'sequence', dict(tokens=s['tokens'], **native),
                                                     root='analytic_drawing')
@@ -259,6 +263,13 @@ def _template(spec, resource_profile, expected):
         for row in texture['gradients']:
             losses.append(dict(kind='spatial_gradient',output='texture_reconstruction',target='media',validity='texture_valid',
                                distance=row['distance'],weight=row['weight']))
+    packed_detail=artwork_detail_packing.policy(resource_profile,spec.input_channels,_limits(resource_profile,expected))
+    if packed_detail is not None:
+        detail=b.apply(heads['texture-detail'],media='texture_source')
+        outputs['packed_texture_reconstruction']=detail['media']
+        outputs['packed_texture_residual']=detail['residual']
+        losses.extend([dict(kind='l1',output='packed_texture_reconstruction',target='media',validity='texture_valid',weight=packed_detail['reconstructionWeight']),
+                       dict(kind='l1',output='packed_texture_residual',target='texture_residual',validity='texture_valid',weight=packed_detail['residualWeight'])])
     finish('codec', b, 'codec', outputs, losses)
 
     def field(name, typed=False):
@@ -328,6 +339,7 @@ def _template(spec, resource_profile, expected):
            output='logits', target='editable', validity='editable_valid', weight=1)])
 
     table = parameters(source['parameters'])
+    if packed_detail is not None:artwork_detail_packing.neutralize(table,packed_detail)
     selected = {k: deepcopy(resource_profile[k]) for k in
                 ('id', 'extent', 'context_capacity', 'token_capacity', 'steps', 'maximum_steps')}
     # A stand-alone curve command has no parent variable or joint table.
@@ -361,6 +373,7 @@ def _template(spec, resource_profile, expected):
         if 'architectureLimits' in resource_profile: selected['architectureLimits']=_limits(resource_profile, expected)
         if 'artworkGradientCurriculum' in resource_profile: selected['artworkGradientCurriculum']=deepcopy(resource_profile['artworkGradientCurriculum'])
         if texture is not None: selected['artworkTextureCurriculum']=texture
+        if packed_detail is not None: selected['artworkDetailPacking']=packed_detail
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
     if expected == 'E02' and corpus is None:
         selected['inverse'] = dict(maximumViews=shapes['reference_valid'][1], tokenCapacity=shapes['inverse_tokens'][1])

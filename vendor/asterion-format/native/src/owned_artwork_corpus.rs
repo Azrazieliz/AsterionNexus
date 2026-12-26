@@ -47,6 +47,37 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     Ok(Some(value))
 }
 pub(crate) fn enabled(architecture:&Value)->Result<bool>{Ok(marker(architecture)?.is_some())}
+fn packed_parameter_layout(architecture:&Value,b:&mut Budget<'_>)->Result<()>{
+    let profile=&architecture["source"]["imageProfile"];
+    let prefix="parameter/codec.texture_detail.";
+    let table=architecture["parameters"].as_object().ok_or("E_MODEL: actual Artwork acquisition parameter table")?;
+    let Some(packing)=profile.get("artworkDetailPacking")else{
+        if table.keys().any(|k|k.starts_with(prefix)){return Err("E_MODEL: undeclared packed Artwork parameters".into());}return Ok(())
+    };
+    let channels=architecture["source"]["ownedArchitecture"]["input_channels"].as_u64().filter(|v|matches!(*v,3|4)).ok_or("E_MODEL: packed Artwork channels")?;
+    let mut names=std::collections::BTreeSet::new();
+    let mut conv=|stem:&str,outputs:u64,inputs:u64,kernel:u64,neutral:bool,b:&mut Budget<'_>|->Result<()>{
+        for (suffix,shape) in [("weight",json!([outputs,inputs,kernel,kernel])),("bias",json!([outputs]))]{
+            b.branch()?;let name=format!("{stem}.{suffix}");let descriptor=table.get(&name).ok_or("E_MODEL: missing packed Artwork parameter")?;
+            if descriptor["shape"]!=shape||descriptor["dtype"]!="f32le"||descriptor["trainable"]!=true||
+                (neutral&&descriptor["initializer"]!=json!({"kind":"constant","value":0}))||!names.insert(name){
+                return Err("E_MODEL: packed Artwork must retain its exact independent, neutral-output learned capacity".into());
+            }
+        }Ok(())
+    };
+    for level in packing["levels"].as_array().ok_or("E_MODEL: actual packed Artwork level roster")?{
+        let factor=level["factor"].as_u64().filter(|v|*v>=2).ok_or("E_MODEL: actual packed Artwork factor")?;
+        let width=level["width"].as_u64().filter(|v|*v>0).ok_or("E_MODEL: actual packed Artwork width")?;
+        let depth=level["depth"].as_u64().filter(|v|*v>0&&*v<=table.len()as u64).ok_or("E_MODEL: actual packed Artwork depth")?;
+        let packed=channels.checked_mul(factor).and_then(|v|v.checked_mul(factor)).ok_or("E_LIMIT: packed Artwork channels")?;
+        let stem=format!("{prefix}{factor}");
+        conv(&format!("{stem}.in"),width,packed,1,false,b)?;
+        for k in 0..depth{conv(&format!("{stem}.local.{k}"),width,width,3,false,b)?;}
+        conv(&format!("{stem}.out"),packed,width,1,true,b)?;
+    }
+    if table.keys().filter(|k|k.starts_with(prefix)).any(|k|!names.contains(k)){return Err("E_MODEL: unbound packed Artwork specialist slot".into());}
+    Ok(())
+}
 pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Value>,b:&mut Budget<'_>)->Result<()>{
     let Some(config)=marker(architecture)?else{return Ok(())};
     let role_list=roles(&architecture["profile"])?;
@@ -59,6 +90,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
     // The full production cuts and actual parameter correspondence must
     // be recoverable BEFORE spending any owner's numerical training grant.
     crate::native_session::verify_artwork_corpus_heads(architecture,b)?;
+    packed_parameter_layout(architecture,b)?;
     let codec=graphs.get("codec").ok_or("E_MODEL: actual Artwork codec graph")?;
     crate::native_session::verify_artwork_corpus_texture(
         &architecture["source"]["imageProfile"],&architecture["programs"]["codec"],&stages[0],b)?;

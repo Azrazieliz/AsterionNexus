@@ -6,6 +6,7 @@ use sha2::Digest as _;
 
 #[path="native_animation_pivots.rs"]pub(crate) mod pivots;
 #[path="native_animation_watch.rs"]pub(super) mod watch;
+#[path="native_animation_texture.rs"]mod texture;
 const FACE:usize=3*5*4;
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn clock(q:&Value)->Result<String>{
@@ -18,15 +19,16 @@ fn clock(q:&Value)->Result<String>{
     if q.get("cameraKeys").is_none()&&q.get("focus").is_none(){return Ok(legacy)}
     Ok(digest(&serde_json::to_vec(&json!(["keyed-staged/1",legacy,q["cameraKeys"],q["focus"]]))?))
 }
-pub(in super::super) fn reserve(q:&Value)->Result<u64>{
+pub(in super::super) fn reserve(q:&Value,w:usize,h:usize)->Result<u64>{
     let n=operative::field(q,"triangles")?.len();
     let (face,extra)=pivots::layout(&q["placement"])?;
     if n==0||n%(face*2)!=0{return Err("E_SHAPE: E03 triangle page".into())}
     let cue=q["shapeWindow"]["power"].as_array().map_or(0,Vec::len).checked_mul(192).ok_or("E_LIMIT: shape clock")?;
     let watch=if q.get("watch").is_some(){product(&[positive(&q["count"])?,192])?}else{0};
+    let atlas=texture::reserve(w,h)?;
     Ok(u64::try_from(n.checked_add(65536).and_then(|v|v.checked_add(extra)).and_then(|v|v.checked_add(cue))
         .and_then(|v|v.checked_add(watch))
-        .ok_or("E_LIMIT: surface page")?)?)
+        .ok_or("E_LIMIT: surface page")?)?.checked_add(atlas).ok_or("E_LIMIT: surface atlas")?)
 }
 
 fn unpack(row:&Value,n:usize,b:&mut Budget<'_>)->Result<Vec<u8>>{
@@ -166,7 +168,7 @@ impl Shot{
         Ok([x*c+y*s,y*c-x*s,dot(delta,self.forward),point[2],v[3],v[4]])
     }
 
-    fn render(&self,face:&[u8],out:&mut [u8],tex:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<()>{
+    fn render(&self,face:&[u8],out:&mut [u8],tex:&texture::Texture<'_>,w:usize,h:usize,b:&mut Budget<'_>)->Result<()>{
         b.charge(2048,0)?;
         let stride=self.pose.as_ref().map_or(20,pivots::Pose::stride);
         if face.len()!=3*stride{return Err("E_SHAPE: E04 posed triangle".into())}
@@ -217,9 +219,16 @@ impl Shot{
                     let start=(y*w+x)*8;
                     let slot=&mut out[start..start+8];
                     if slot[7]!=0&&f32::from_le_bytes(slot[..4].try_into()?)<=z{continue}
-                    let sx=(component(4)*w as f64-0.5).clamp(0.,(w-1)as f64);
-                    let sy=(component(5)*h as f64-0.5).clamp(0.,(h-1)as f64);
-                    let mut color=pixel(tex,w,h,sx,sy);
+                    let (u0,v0)=(component(4),component(5));
+                    // Quotient rule for perspective-correct interpolation.
+                    let derivative=|di:f64,dj:f64,k:usize,uv:f64|{
+                        ((-di-dj)*(a[k]-uv)/a[2]+di*(m[k]-uv)/m[2]+dj*(r[k]-uv)/r[2])/sum
+                    };
+                    let (ix,jx)=(t/area,-v/area);let (iy,jy)=(-s/area,u/area);
+                    let mut color=tex.sample(u0,v0,
+                        [derivative(ix,jx,4,u0),derivative(ix,jx,5,v0)],
+                        [derivative(iy,jy,4,u0),derivative(iy,jy,5,v0)]);
+                    if self.pose.is_none()&&color[3]==0{continue;}
                     if let Some(pose)=&self.pose{
                         let Some(shaded)=pose.color(color,x,y)else{continue};
                         color=shaded;
@@ -299,6 +308,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     if page_digest!=operative::field(q,"pageSha256")?{return Err("E_INTEGRITY: E03 page mismatch".into())}
     let width=product(&[w,h,4])?;
     let tex=unpack(&q["texture"],width,b)?;
+    let atlas=texture::Texture::new(&tex,w,h,b)?;
     let center=vecn::<3>(&q["placement"]["center"])?;
     let diagonal=finite(&q["placement"]["diagonal"])?;
     let track=SurfaceTrack::new(&q["placement"],total,b)?;
@@ -331,7 +341,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let camera=clock(q)?;
     let mesh=operative::field(q,"meshSha256")?;
     if mesh.len()!=64||!mesh.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: E03 identity".into())}
-    let mut geometry=digest(&serde_json::to_vec(&json!([mesh,q["placement"],q["texture"]["sha256"]]))?);
+    let mut geometry=digest(&serde_json::to_vec(&json!(["perspective-material-footprint/1",mesh,q["placement"],q["texture"]["sha256"]]))?);
     if drive.is_some(){geometry=digest(&serde_json::to_vec(&json!([geometry,q["shapeWindow"]]))?);}
     let mut evidence=Sha256::new();
     if rig.is_some(){
@@ -390,7 +400,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         if let Some(observer)=&mut follow{observer.position(&mut shot,optical,b)?;}
         for (k,face) in bytes.chunks_exact(face).enumerate(){
             if k%64==0{b.check()?;}
-            shot.render(face,sample,&tex,w,h,b)?;
+            shot.render(face,sample,&atlas,w,h,b)?;
         }
     }
     b.charge(buffer.len()as u64*16,0)?;

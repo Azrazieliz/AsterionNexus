@@ -38,6 +38,8 @@ def calibration_policy(value, *, portrait_only=False):
                     or bank.get("referenceSourcePointer")!="/payload/reference/sourceBinding"
                     or bank.get("labelPointer")!="/payload/reference" or bank.get("slatePointer")!="/payload/slate"
                     or bank.get("referenceKind")!="recognition:identity-band-reference"
+                    or bank.get("workPointer")!="/payload/sourceWork" or bank.get("groupsPointer")!="/payload/sourceGroups"
+                    or bank.get("rootsPointer")!="/payload/sourceRoots"
                     or joint.get("schema")!="asterion.identity-joint-band-policy/1" or not isinstance(joint.get("producer"),dict)
                     or not isinstance(joint.get("taxonomy"),dict) or not isinstance(bank.get("consumerPolicy"),dict)
                     or (joint.get("completeCatalogProof") is not None)!=("completeCatalogProofSource" in bank)):
@@ -143,6 +145,13 @@ def compile_recognition_calibration(namespace,plan,operations):
                 All(G(V("prediction"),"/payload/sourceRoots"),Q("in",V("item"),V("roots"))),
                 All(G(V("prediction"),"/payload/sourceGroups"),Q("in",V("item"),G(V("reference"),G(V("bank"),"/groupsPointer"))))),C(True)),
             T(Q("eq",G(V("bank"),"/target"),C("joint-identity")),Both(
+                Q("eq",G(V("binding"),"/independentReferenceVerified",False),C(True)),
+                Q("eq",G(V("source"),"/native"),V("reference")),
+                Q("eq",G(V("reference"),"/payload/schema"),C("asterion.identity-band-reference-adjudication/1")),
+                Q("eq",G(V("reference"),"/payload/reference/sourceBinding"),G(V("reference"),"/payload/adjudication/body/reference/sourceBinding")),
+                Q("eq",G(V("prediction"),"/payload/sourceAperture"),G(V("reference"),"/payload/sourceAperture")),
+                Q("eq",G(V("binding"),"/sourceRoots"),G(V("reference"),"/payload/sourceRoots")),
+                Q("eq",G(V("binding"),"/sourceGroups"),G(V("reference"),"/payload/sourceGroups")),
                 Q("eq",G(V("prediction"),"/type"),C("recognition:identity-band-prediction")),
                 Q("eq",G(V("prediction"),"/payload/slate/schema"),C("asterion.identity-candidate-band/1")),
                 Q("eq",G(V("prediction"),"/payload/slate/producer"),G(G(V("bank"),"/numerical"),"/producer")),

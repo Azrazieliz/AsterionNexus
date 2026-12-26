@@ -192,7 +192,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
 
     fun trainReviewed(ref:CoreOwnerArtworkAnalysis.Ref,examples:String,signal:CancellationSignal,current:()->Unit):JSONObject =
         open(ref,signal,current){native,pin,_,_,_->
-            NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,examples)
+            NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,examples,retryPendingIdentityMetric=true)
         }
 
     fun analyze(ref:CoreOwnerArtworkAnalysis.Ref,original:CoreOwnerArtworkAnalysis.Original,

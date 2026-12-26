@@ -107,42 +107,71 @@ fn plan(map:&[Position],b:&mut Budget<'_>)->Result<Plan>{
     Ok(Plan{order,last,peak})
 }
 
-fn frame(source:&Surface<'_>,out:&mut Vec<[f32;4]>,pos:Position,plane:usize,w:usize,h:usize,b:&mut Budget<'_>)->Result<()>{
-    let Position{lo,frac}=pos;
-    let pixels=w*h;
-    let field=if frac>1e-8&&frac<1.-1e-8{displacement(source,plane,w,h,lo,b)?}else{Vec::new()};
+fn interpolated_pixel(source:&Surface<'_>,frame:usize,plane:usize,w:usize,h:usize,x:f64,y:f64)->Option<[f64;4]>{
+    // Do not clamp an unsupported ray to the edge of the source frame: that
+    // creates a long streak of unrelated repeated edge paint. Sample once
+    // in premultiplied color so transparent neighbors cannot darken paint.
+    if !(0. ..=(w-1)as f64).contains(&x)||!(0. ..=(h-1)as f64).contains(&y){return None;}
+    let i=x.floor()as usize;let j=y.floor()as usize;let dx=x-i as f64;let dy=y-j as f64;
+    let mut result=[0.;4];let start=frame*w*h;
+    for (col,u) in [(i,1.-dx),((i+1).min(w-1),dx)]{for (row,v) in [(j,1.-dy),((j+1).min(h-1),dy)]{
+        let pixel=premultiplied(source,start+row*w+col,plane);let mass=u*v;
+        for c in 0..4{result[c]+=mass*pixel[c];}
+    }}
+    Some(result)
+}
+fn unpremultiply(p:[f64;4])->[f32;4]{
+    let alpha=p[3].clamp(0.,1.);
+    let rgb=|c:usize|if alpha>0.{(p[c]/alpha).clamp(0.,1.)*2.-1.}else{-1.};
+    [rgb(0)as f32,rgb(1)as f32,rgb(2)as f32,(alpha*2.-1.)as f32]
+}
+fn frame_registered(source:&Surface<'_>,out:&mut Vec<[f32;4]>,pos:Position,plane:usize,w:usize,h:usize,
+    field:&[FlowCell],b:&mut Budget<'_>)->Result<()>{
+    let Position{lo,frac}=pos;let pixels=w*h;
     b.charge((pixels as u64).checked_mul(680).ok_or("E_LIMIT: registered Motion plate")?,0)?;
     out.clear();out.try_reserve_exact(pixels)?;
     for p in 0..pixels{
         if p%4096==0{b.check()?}
+        if frac==0.||frac==1.{
+            let at=(lo+usize::from(frac==1.))*pixels+p;
+            out.push(std::array::from_fn(|c|source.at(c*plane+at,plane)as f32));continue;
+        }
         let x=(p%w)as f64;let y=(p/w)as f64;
-        let shift=|axis:usize|if field.is_empty(){0.}else{
-            bilinear((x-4.)/8.,(y-4.)/8.,w.div_ceil(8),h.div_ceil(8),|k|field[k][axis])
-        };
+        let grid=|value:&dyn Fn(usize)->f64|bilinear((x-4.)/8.,(y-4.)/8.,w.div_ceil(8),h.div_ceil(8),value);
+        let confidence=if field.is_empty(){0.}else{grid(&|i|field[i].confidence)};
+        // Normalized by known support: an absent neighboring observation
+        // does not pull the actual supported movement toward zero.
+        let shift=|axis:usize|if confidence<=0.{0.}else{grid(&|i|field[i].delta[axis]*field[i].confidence)/confidence};
         let (dx,dy)=(shift(0),shift(1));
-        let mut shifted=[[0.;2];4];let mut old=0.;let mut residual=0.;
-        let mut basic=[0.;4];
-        for c in 0..4{
-            let k=c*plane+lo*pixels;
-            let a=source.at(k+p,plane);let z=source.at(k+pixels+p,plane);
-            old+=(a-z).powi(2);
-            basic[c]=a*(1.-frac)+z*frac;
-            shifted[c]=[
-                bilinear(x-frac*dx,y-frac*dy,w,h,|i|source.at(k+i,plane)),
-                bilinear(x+(1.-frac)*dx,y+(1.-frac)*dy,w,h,|i|source.at(k+pixels+i,plane)),
-            ];
-            residual+=(shifted[c][0]-shifted[c][1]).powi(2);
+        let a=premultiplied(source,lo*pixels+p,plane);let z=premultiplied(source,(lo+1)*pixels+p,plane);
+        let blend=|a:[f64;4],z:[f64;4]|std::array::from_fn(|c|a[c]*(1.-frac)+z[c]*frac);
+        let basic=blend(a,z);
+        let mut sample=basic;
+        if confidence>0.{
+            let left=interpolated_pixel(source,lo,plane,w,h,x-frac*dx,y-frac*dy);
+            let right=interpolated_pixel(source,lo+1,plane,w,h,x+(1.-frac)*dx,y+(1.-frac)*dy);
+            let (aligned,trust)=match(left,right){
+                (Some(a1),Some(z1))=>{
+                    let old=(0..4).map(|c|(a[c]-z[c]).powi(2)).sum::<f64>();
+                    let residual=(0..4).map(|c|(a1[c]-z1[c]).powi(2)).sum::<f64>();
+                    (blend(a1,z1),confidence*(1.-residual/(old+1e-14)).clamp(0.,1.)*(old/(old+1e-12)))
+                },
+                (Some(observed),None)=>(observed,confidence*(1.-frac)),
+                (None,Some(observed))=>(observed,confidence*frac),
+                (None,None)=>(basic,0.),
+            };
+            for c in 0..4{sample[c]=basic[c]+trust*(aligned[c]-basic[c]);}
         }
-        let trust=(1.-residual/(old+1e-14)).clamp(0.,1.)*(old/(old+1e-12));
-        let mut sample=[0f32;4];
-        for c in 0..4{
-            let aligned=shifted[c][0]*(1.-frac)+shifted[c][1]*frac;
-            sample[c]=(basic[c]+trust*(aligned-basic[c]))as f32;
-            if !sample[c].is_finite(){return Err("E_NUMERIC: interpolated Motion plane".into())}
-        }
+        let sample=unpremultiply(sample);
+        if sample.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: interpolated Motion plane".into())}
         out.push(sample);
     }
     Ok(())
+}
+#[cfg(test)]
+fn frame(source:&Surface<'_>,out:&mut Vec<[f32;4]>,pos:Position,plane:usize,w:usize,h:usize,b:&mut Budget<'_>)->Result<()>{
+    let field=if pos.frac>1e-8&&pos.frac<1.-1e-8{displacement(source,plane,w,h,pos.lo,b)?}else{Vec::new()};
+    frame_registered(source,out,pos,plane,w,h,&field,b)
 }
 
 pub(super) fn retime(mut source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,b:&mut Budget<'_>)->Result<()>{
@@ -192,15 +221,35 @@ pub(super) fn retime(mut source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,ga
 fn render(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usize,h:usize,available:u64,b:&mut Budget<'_>)->Result<()>{
     let Plan{order,last,peak}=plan(map,b)?;
     let grid=(w.div_ceil(8)as u64).checked_mul(h.div_ceil(8)as u64).ok_or("E_LIMIT: Motion tile grid")?;
-    let scratch=(w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(peak as u64))
-        .and_then(|n|n.checked_add(grid)).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: Motion plates")?;
-    if scratch>available{return Err("E_RESOURCE_EXHAUSTED: Motion registration and pending plates".into())}
+    let pending=(w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(peak as u64))
+        .and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: Motion pending plates")?;
+    let field_bytes=grid.checked_mul(if w<7||h<7{16}else{std::mem::size_of::<FlowCell>()as u64})
+        .ok_or("E_LIMIT: adjacent Motion registration")?;
+    let free=available.checked_sub(pending).filter(|n|*n>=field_bytes).ok_or("E_RESOURCE_EXHAUSTED: Motion registration and pending plates")?;
+    // One flow per actual original adjacent pair, reused while the
+    // dependency planner still has readers for that pair. The available
+    // workspace determines how many pairs are retained, never a fixed
+    // product-resolution or animation-duration ceiling.
+    let cache_slots=usize::try_from((free/field_bytes).min(map.len()as u64))?;
+    let mut fields=std::collections::VecDeque::<(usize,Vec<FlowCell>)>::new();
+    let mut final_pair_use=vec![0usize;map.len()];
+    for (i,&f) in order.iter().enumerate(){if map[f].frac>1e-8&&map[f].frac<1.-1e-8{final_pair_use[map[f].lo]=i;}}
     let mut waiting=Vec::new();waiting.try_reserve_exact(map.len())?;waiting.resize_with(map.len(),||None::<Vec<[f32;4]>>);
     let mut pool=Vec::new();pool.try_reserve_exact(peak)?;
     for (i,f) in order.into_iter().enumerate(){
         b.check()?;
         let mut plate=pool.pop().unwrap_or_default();
-        frame(source,&mut plate,map[f],plane,w,h,b)?;
+        let pos=map[f];
+        if pos.frac>1e-8&&pos.frac<1.-1e-8{
+            let field=if let Some(index)=fields.iter().position(|(lo,_)|*lo==pos.lo){
+                fields.remove(index).ok_or("E_INTEGRITY: retained Motion pair field")?.1
+            }else{
+                if fields.len()>=cache_slots{fields.pop_front();}
+                displacement(source,plane,w,h,pos.lo,b)?
+            };
+            frame_registered(source,&mut plate,pos,plane,w,h,&field,b)?;
+            if final_pair_use[pos.lo]>i{fields.push_back((pos.lo,field));}
+        }else{frame_registered(source,&mut plate,pos,plane,w,h,&[],b)?;}
         for src in map[f].pair(){
             if last[src]==i{
                 if let Some(done)=waiting[src].take(){
@@ -234,7 +283,55 @@ mod tests{
         let mut view=Surface::Packed(&mut pixels);
         assert!(render(&mut view,&map,4,1,1,47,&mut b).is_err());
         render(&mut view,&map,4,1,1,48,&mut b).unwrap();
-        assert_eq!(pixels,[0,0,0,0,70,70,70,70,170,170,170,170,255,255,255,255]);
+        assert_eq!(pixels,[0,0,0,0,177,177,177,70,214,214,214,170,255,255,255,255]);
+    }
+
+    #[test]
+    fn actual_large_motion_midpoint_uses_shared_registration_and_no_transparent_color_fringe(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:1_000_000_000,..Default::default()},&cancel);
+        let(w,h,t)=(96usize,80usize,2usize);let plane=w*h*t;
+        let mut raw=vec![0u8;4*plane];
+        for y in 0..h{for x in 0..w{
+            let i=(y*w+x)*4;
+            let value=|c:usize|(((x*13+y*7+c*17+x*y)%137)*255/136)as u8;
+            let rgba=[value(0),value(1),value(2),255];
+            raw[i..i+4].copy_from_slice(&rgba);
+            if x+8<w&&y+4<h{let j=((w*h)+(y+4)*w+x+8)*4;raw[j..j+4].copy_from_slice(&rgba);}
+        }}
+        let expected=raw[(34*w+40)*4..(34*w+40)*4+4].to_vec();
+        let source=Surface::Packed(&mut raw);
+        let field=displacement(&source,plane,w,h,0,&mut b).unwrap();
+        let centre=field[(36/8)*w.div_ceil(8)+44/8];
+        assert_eq!(centre.delta,[8.,4.]);assert!(centre.confidence>0.9);
+        let mut plate=Vec::new();
+        frame_registered(&source,&mut plate,Position{lo:0,frac:0.5},plane,w,h,&field,&mut b).unwrap();
+        // Ground truth is the actual source texture moved half of (8,4),
+        // not an independently invented center blend.
+        for (c,&value) in expected.iter().enumerate(){
+            let pixel=((plate[36*w+44][c]as f64+1.)*127.5).round()as i32;
+            assert!((pixel-value as i32).abs()<=1);
+        }
+        let mut alpha=[255,0,0,255,0,0,255,0];let source=Surface::Packed(&mut alpha);
+        frame_registered(&source,&mut plate,Position{lo:0,frac:0.5},2,1,1,&[],&mut b).unwrap();
+        assert_eq!(plate[0],[1.,-1.,-1.,0.]);
+    }
+
+    #[test]
+    fn repeated_temporal_reads_reuse_the_actual_adjacent_registration(){
+        let cancel=AtomicBool::new(false);let limits=Limits{work:1_000_000_000,..Default::default()};
+        let(w,h,t)=(32usize,24usize,5usize);let plane=w*h*t;
+        let mut original=(0..4*plane).map(|i|((i*37+i/11*5)%256)as u8).collect::<Vec<_>>();
+        let mut output=original.clone();
+        let map=[Position::default(),Position{lo:0,frac:0.25},Position{lo:0,frac:0.5},Position{lo:0,frac:0.75},Position::default()];
+        let mut reused=Budget::new(limits,&cancel);let mut independent=Budget::new(Limits{work:1_000_000_000,..Default::default()},&cancel);
+        render(&mut Surface::Packed(&mut output),&map,plane,w,h,1<<20,&mut reused).unwrap();
+        let mut expected=original.clone();let reference=Surface::Packed(&mut original);
+        for f in 1..t-1{
+            let mut plate=Vec::new();frame(&reference,&mut plate,map[f],plane,w,h,&mut independent).unwrap();
+            Surface::Packed(&mut expected).emit(f,plane,&plate,&mut independent).unwrap();
+        }
+        assert_eq!(output,expected);
+        assert!(reused.work<independent.work);
     }
 
     #[test]

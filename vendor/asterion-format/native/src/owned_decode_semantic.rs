@@ -196,6 +196,98 @@ fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&
     Ok(observation)
 }
 
+// Source-backed prose observations are a manuscript-local temporal view,
+// never additions to canonical Knowledge or a rule that forbids a state
+// transition. Retain every polarity/speaker variant of a chosen proposition
+// family; the learned writer can distinguish prior circumstances and quotes.
+fn narrative_groups(carriage:&Value,memory:&Value,parser_pin:&str,brief:&str,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vec<Value>>>{
+    let signatures=memory["signatures"].as_object().ok_or("E_TYPE: actual narrative predicate vocabulary")?;
+    if carriage["schema"]!="asterion.writing-narrative-carriage/1"||carriage["canonicalWrite"]!=false||carriage["independentAcceptance"]!=false{
+        return Err("E_SCOPE: manuscript-local narrative context only".into());}
+    let current=carriage["currentSection"].as_u64().ok_or("E_TYPE: narrative section")?;
+    let terms=|text:&str|text.split(|ch:char|!ch.is_alphanumeric()).filter(|s|!s.is_empty()).map(str::to_lowercase).collect::<BTreeSet<_>>();
+    let wanted=terms(brief);let mut groups=BTreeMap::<String,(usize,u64,Vec<Value>)>::new();let mut last=0;
+    for row in carriage["sources"].as_array().ok_or("E_TYPE: narrative source rows")?{
+        let section=row["section"].as_u64().filter(|n|*n>last&&*n<current).ok_or("E_SCOPE: actual chronological narrative source")?;last=section;
+        // A previous parser's unqualified interpretation is not reusable as
+        // actual evidence of this acquired revision's understanding.
+        if row["parserProgramDigest"]!=parser_pin{continue;}
+        let source=row["literalSha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_TYPE: narrative literal pin")?;
+        for claim in row["claims"].as_array().ok_or("E_TYPE: actual narrative claims")?{
+            b.charge(1,c)?;let atom=&claim["atom"];
+            let predicate=atom["predicate"].as_str().ok_or("E_TYPE: narrative predicate")?;
+            let Some(types)=signatures.get(predicate).and_then(Value::as_array)else{continue;};
+            let args=atom["arguments"].as_array().ok_or("E_TYPE: narrative term arguments")?;
+            if atom.as_object().map_or(0,|o|o.len())!=4||atom["negative"].as_bool().is_none()||atom["scope"].as_str().is_none_or(str::is_empty)||
+                args.len()!=types.len()||args.iter().zip(types).any(|(arg,kind)|arg["type"]!=*kind||arg.as_object().map_or(0,|o|o.len())!=2||
+                    !(arg["entity"].as_str().is_some_and(|s|!s.is_empty())||arg["claim"].as_str().is_some_and(|s|s.len()==64)||
+                        arg.get("literal").is_some_and(|v|!v.is_array()&&!v.is_object()))){continue;}
+            let commitment=claim["commitment"].as_str().ok_or("E_TYPE: manuscript statement modality")?;
+            if !matches!(commitment,"asserted"|"quoted"|"hypothetical")||
+                (commitment=="quoted"&&claim["speaker"].as_str().is_none_or(str::is_empty))||
+                (commitment!="quoted"&&!claim["speaker"].is_null()){continue;}
+            let mut family=atom.clone();family["negative"]=json!(false);
+            let key=digest("manuscript-proposition-family/1",&family,b,c)?;
+            let relevance=terms(predicate).intersection(&wanted).count()+args.iter().filter_map(|arg|arg["entity"].as_str().or_else(||arg["literal"].as_str()))
+                .map(|term|terms(term).intersection(&wanted).count()).sum::<usize>();
+            let span=claim["spanSha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_TYPE: narrative span pin")?;
+            let record=json!([section,commitment,claim["speaker"],atom,source,span]);retain(&record,b,c)?;
+            let group=groups.entry(key).or_insert((0,0,Vec::new()));group.0=group.0.max(relevance);group.1=group.1.max(section);group.2.push(record);
+        }
+    }
+    let mut ranked=groups.into_values().collect::<Vec<_>>();
+    ranked.sort_by(|a,z|(z.0,z.1).cmp(&(a.0,a.1)));
+    Ok(ranked.into_iter().map(|(_,_,mut records)|{records.sort_by_key(|r|r[0].as_u64());records.dedup();records}).collect())
+}
+fn narrative_context(program:&Value,context:&mut Value,carriage:&Value,memory:&Value,protocol:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let parser_pin=digest("writing-actual-semantic-parser/1",&protocol["parser"],b,c)?;
+    let brief=context["brief"].as_str().ok_or("E_TYPE: complete Writing context brief")?;
+    let groups=narrative_groups(carriage,memory,&parser_pin,brief,b,c)?;
+    let available=groups.iter().map(Vec::len).sum::<usize>();
+    let mut report=json!({"schema":"asterion.writing-narrative-conditioning/1","available":available,"included":0,
+        "parserProgramDigest":parser_pin,"applied":false,"independentAcceptance":false,"canonicalWrite":false});
+    if groups.is_empty(){return Ok(report);}
+    let port=program["context_encode"]["token_input"].as_str().ok_or("E_MODEL: Writing narrative encoder port")?;
+    let capacity=usize::try_from(program["encoder"]["inputs"][port]["shape"][1].as_u64().ok_or("E_MODEL: Writing narrative encoder extent")?)?;
+    let tokenizer=&program["tokenizer"];let table=crate::native_program::value_bytes(tokenizer,b.max_bytes,0)?;
+    b.reserve(table.checked_mul(4).ok_or("E_LIMIT: narrative tokenizer workspace")?)?;b.charge(table.div_ceil(16)+1,c)?;
+    let pieces=super::token_pieces(tokenizer)?;
+    let count=|value:&Value,b:&mut Budget,c:&AtomicBool|->Result<usize>{b.with_live_scope(|b|{
+        let extent=crate::native_program::value_bytes(value,b.max_bytes,0)?;
+        b.reserve(extent.checked_mul(8).ok_or("E_LIMIT: narrative context projection")?)?;b.charge(extent.div_ceil(8)+1,c)?;
+        Ok(super::encode_bytes(&serde_json::to_vec(value)?,tokenizer,&pieces,b,c)?.len())
+    })};
+    let baseline=count(context,b,c)?;
+    if baseline>=capacity{return Ok(report);}
+    // Estimate a maximal byte-limited prefix, then use exact BPE counts to
+    // find an intact group prefix that fits. No single fact is truncated and
+    // all prior variants of each chosen family stay together.
+    let max_piece=pieces.values().map(Vec::len).max().unwrap_or(1);
+    let byte_bound=capacity.saturating_sub(2).saturating_mul(max_piece);
+    let base_bytes=serde_json::to_vec(context)?.len();
+    let mut estimate=base_bytes;let mut top=0;
+    for group in &groups{
+        let bytes=serde_json::to_vec(group)?.len();b.charge(bytes as u64,c)?;
+        estimate=estimate.saturating_add(bytes+1);if estimate>byte_bound{break;}top+=1;
+    }
+    let with_prefix=|n:usize|json!({"schema":"asterion.manuscript-narrative/1",
+        "epistemic":"prior-unaccepted-parser-readback; circumstances may change; quoted and hypothetical statements are not world facts",
+        "columns":["section","commitment","speaker","atom","literalSha256","spanSha256"],
+        "propositionFamilies":groups[..n]});
+    let mut low=0;let mut high=top;
+    while low<high{
+        let mid=low+(high-low+1)/2;
+        context["manuscriptNarrative"]=with_prefix(mid);
+        if count(context,b,c)?<=capacity{low=mid;}else{high=mid-1;}
+    }
+    if low==0{context.as_object_mut().ok_or("E_TYPE: Writing context record")?.remove("manuscriptNarrative");return Ok(report);}
+    context["manuscriptNarrative"]=with_prefix(low);
+    let tokens=count(context,b,c)?;
+    if tokens>capacity{context.as_object_mut().ok_or("E_TYPE: Writing context record")?.remove("manuscriptNarrative");return Ok(report);}
+    report["included"]=json!(groups[..low].iter().map(Vec::len).sum::<usize>());report["applied"]=json!(true);
+    report["tokenCount"]=json!(tokens);report["capacity"]=json!(capacity);Ok(report)
+}
+
 pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if program["observedAssociations"]!=true{return Ok(None);}
     let Some(rows)=inputs["visualKnowledge"].as_array()else{return Ok(None);};
@@ -241,12 +333,32 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
     // Both the complete premise graph and its separately tiered closure
     // condition actual learned construction. Source contradictions remain
     // explicit; no inference result is silently promoted to a world fact.
-    let (context,mut retrieval)=if focused{
+    let (mut context,mut retrieval)=if focused{
         b.with_live_scope(|b|focus::select(program,&inputs["captured_context"],&reasoning,b,c))?
     }else{(json!({"brief":inputs["captured_context"],"relationMemory":memory,
         "relationalReasoning":{"conclusions":reasoning["conclusions"],"contradictions":reasoning["contradictions"],"complete":reasoning["complete"]},
         "sourcePins":reasoning["sourcePins"]}),Value::Null)};
-    retain(&context,b,c)?;retain(&retrieval,b,c)?;
+    let mut narrative=if let Some(carriage)=rows.first().and_then(|row|row.get("manuscriptNarrative")){
+        // Optional memory preparation must leave the majority of the live
+        // device/work grant for actual learned generation and parse-back.
+        // Exceeding that allocation leaves the old source-conditioned path
+        // intact; no manuscript is rejected or truncated to fit this view.
+        let remaining=b.max_work.saturating_sub(b.work);let free=b.max_bytes.saturating_sub(b.live_bytes);
+        let mut local=Budget::new(free/4,remaining/8);let mut trial=Value::Null;
+        let measured=(||->Result<Value>{
+            let extent=crate::native_program::value_bytes(&context,local.max_bytes,0)?;local.reserve(extent)?;
+            trial=context.clone();narrative_context(program,&mut trial,carriage,memory,protocol,&mut local,c)
+        })();
+        b.charge(local.work,c)?;b.reserve(local.peak_bytes)?;b.release(local.peak_bytes);
+        match measured{
+            Ok(report)=>{context=trial;report},
+            Err(error)if error.to_string().starts_with("E_BUDGET")||error.to_string().starts_with("E_RESOURCE_EXHAUSTED")=>
+                json!({"schema":"asterion.writing-narrative-conditioning/1","applied":false,"reason":"current-production-resource-allocation",
+                    "independentAcceptance":false,"canonicalWrite":false}),
+            Err(error)=>return Err(error),
+        }
+    }else{Value::Null};
+    retain(&context,b,c)?;retain(&retrieval,b,c)?;retain(&narrative,b,c)?;
     retain(inputs,b,c)?;retain(program,b,c)?;
     let mut contextual=inputs.clone();contextual["captured_semantic_context"]=context;
     let mut producer=program.clone();producer["context_encode"]["input"]=json!("captured_semantic_context");
@@ -275,6 +387,7 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
                 retained=std::mem::take(revised["values"].as_array_mut().ok_or("E_INTEGRITY: revised documents")?);
                 if result["complete"]!=true{revised["complete"]=json!(false);}
                 result=revised;
+                if !narrative.is_null(){narrative["retainedCandidateUsedNarrative"]=json!(false);}
             }
             revision=Some(report);
         }
@@ -286,6 +399,10 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
         "sourceConsistencyComplete":all_complete&&has_output,"rejectedCandidates":rejected,
         "observationSource":"actual-completed-literal-through-acquired-semantic-parser",
         "sourceAuthentication":"attributed-host-selected-source-pins","independentAcceptance":false,"canonicalWrite":false});
+    if !narrative.is_null(){
+        if narrative.get("retainedCandidateUsedNarrative").is_none(){narrative["retainedCandidateUsedNarrative"]=narrative["applied"].clone();}
+        result["semanticProduction"]["manuscriptNarrative"]=narrative;
+    }
     if let Some(report)=revision{result["semanticProduction"]["revisionAttempt"]=report;}
     if focused{
         result["semanticProduction"]["retrieval"]=retrieval.clone();
@@ -296,4 +413,43 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
     }
     if !all_complete||!has_output{result["bounded_search"]["semanticSourceConsistencyIncomplete"]=json!(true);}
     retain(&result,b,c)?;Ok(Some(result))
+}
+
+
+#[cfg(test)]mod narrative_tests{
+    use super::*;
+    fn atom(negative:bool)->Value{json!({"predicate":"holds","scope":"scene-one","negative":negative,"arguments":[{"entity":"A","type":"character"},{"entity":"key","type":"object"}]})}
+    fn claim(negative:bool,kind:&str,speaker:Value)->Value{json!({"atom":atom(negative),"commitment":kind,"speaker":speaker,"spanSha256":"b".repeat(64)})}
+    #[test]fn keeps_acquired_temporal_polarities_and_quoted_speaker_together()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);let parser="a".repeat(64);
+        let memory=json!({"signatures":{"holds":["character","object"]}});
+        let carry=json!({"schema":"asterion.writing-narrative-carriage/1","currentSection":5,"canonicalWrite":false,"independentAcceptance":false,"sources":[
+            {"section":1,"literalSha256":"c".repeat(64),"parserProgramDigest":parser,"claims":[claim(false,"asserted",Value::Null)]},
+            {"section":2,"literalSha256":"d".repeat(64),"parserProgramDigest":parser,"claims":[claim(true,"quoted",json!("B"))]},
+            {"section":3,"literalSha256":"e".repeat(64),"parserProgramDigest":"f".repeat(64),"claims":[claim(true,"asserted",Value::Null)]},
+            {"section":4,"literalSha256":"1".repeat(64),"parserProgramDigest":parser,"claims":[claim(true,"asserted",Value::Null)]}]});
+        let groups=narrative_groups(&carry,&memory,&parser,"Return to A and the key",&mut b,&c)?;
+        assert_eq!(groups.len(),1);assert_eq!(groups[0].len(),3);
+        assert_eq!(groups[0].iter().map(|r|r[0].as_u64().unwrap()).collect::<Vec<_>>(),[1,2,4]);
+        assert_eq!(groups[0][1][1],"quoted");assert_eq!(groups[0][1][2],"B");assert_eq!(groups[0][2][3]["negative"],true);Ok(())
+    }
+    #[test]fn conditions_actual_encoder_with_a_whole_temporal_family_without_changing_canonical_memory()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let protocol=json!({"parser":{"acquired":"actual-parser"}});
+        let parser=digest("writing-actual-semantic-parser/1",&protocol["parser"],&mut b,&c)?;
+        let memory=json!({"signatures":{"holds":["character","object"]},"canonical":"retained independently"});
+        let carry=json!({"schema":"asterion.writing-narrative-carriage/1","currentSection":4,"canonicalWrite":false,"independentAcceptance":false,"sources":[
+            {"section":1,"literalSha256":"c".repeat(64),"parserProgramDigest":parser,"claims":[claim(false,"asserted",Value::Null)]},
+            {"section":2,"literalSha256":"d".repeat(64),"parserProgramDigest":parser,"claims":[claim(true,"quoted",json!("B"))]}]});
+        let pieces=(0..=255u16).map(|byte|((8+byte).to_string(),json!([byte]))).collect::<serde_json::Map<_,_>>();
+        let mut program=json!({"tokenizer":{"bos":1,"eos":2,"pad":0,"byte_offset":8,"pieces":pieces,"merges":[]},
+            "context_encode":{"token_input":"tokens"},"encoder":{"inputs":{"tokens":{"shape":[1,4096]}}}});
+        let original=json!({"brief":"Return to A and the key","relationMemory":memory});let mut context=original.clone();
+        let report=narrative_context(&program,&mut context,&carry,&memory,&protocol,&mut b,&c)?;
+        assert_eq!(report["applied"],true);assert_eq!(report["included"],2);assert_eq!(context["relationMemory"],original["relationMemory"]);
+        let family=&context["manuscriptNarrative"]["propositionFamilies"][0];assert_eq!(family[0][1],"asserted");assert_eq!(family[1][1],"quoted");
+        program["encoder"]["inputs"]["tokens"]["shape"][1]=json!(16);let mut small=original.clone();
+        assert_eq!(narrative_context(&program,&mut small,&carry,&memory,&protocol,&mut b,&c)?["applied"],false);assert_eq!(small,original);Ok(())
+    }
+
 }

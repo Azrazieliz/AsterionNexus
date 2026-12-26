@@ -83,4 +83,26 @@ class NexusAnimationRigMotionTest {
         assertTrue(solved.keys.any{it.joint==0&&abs(it.angles[1])>1.0})
         assertEquals(0.0,solved.at(0,0)[1],1e-8)
     }
+    @Test fun anOccludedLimbResumesObservedMotionAndTranslationCanStandAlone(){
+        val b=ByteBuffer.allocate(2*38).order(ByteOrder.LITTLE_ENDIAN)
+        fun node(parent:Int,x:Double){b.putShort((parent+1).toShort());b.putDouble(x);b.putDouble(0.0);b.putDouble(0.0)
+            b.putFloat(-x.toFloat());b.putFloat(0f);b.putFloat(0f)}
+        node(-1,0.0);node(0,1.0);val tree=E04PivotTree.read(b.array(),2)
+        fun rule(gap:Boolean):JSONObject{
+            val rows=JSONArray()
+            repeat(4){i->val row=JSONArray();repeat(16){k->
+                if(gap&&i==1&&k%4==3)row.put(JSONObject.NULL)
+                else row.put(JSONArray(listOf(0.01,if(gap&&k%4==3&&i>=2)-0.07 else 0.0)))
+            };rows.put(row)}
+            return JSONObject().put("strength",1.0).put("model",JSONObject().put("kind","Motion").put("fps",12).put("tracks",rows))
+        }
+        val rig=E04Rig(2,"a".repeat(64))
+        val solved=NexusAnimationRigMotion.solveMotion(tree,rig,listOf(rule(true)),5,12,false)
+        assertEquals(0.0,solved.rig.at(0,2)[2],1e-8)
+        assertTrue(abs(solved.rig.at(0,4)[2])>5.0)
+        assertEquals(0.04,solved.rootScreen.last()[0],1e-8)
+        val pure=NexusAnimationRigMotion.solveMotion(tree,rig,listOf(rule(false)),5,12,false)
+        assertEquals(0.04,pure.rootScreen.last()[0],1e-8)
+        assertTrue(pure.rig.keys.all{key->key.angles.all{abs(it)<1e-8}})
+    }
 }

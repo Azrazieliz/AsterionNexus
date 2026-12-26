@@ -126,6 +126,99 @@ fn ordered_memory<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<(u64,&'a str,&'
     }
     Ok(ordered)
 }
+// Manuscript facts come from the already executed acquired parser, never
+// from desired Knowledge or a lexical guess. Preserve only identical claims
+// across a complete frontier, with source spans independently rechecked.
+fn sha_text(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
+fn pin(value:&Value)->bool{value.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit()))}
+fn literal_span<'a>(literal:&'a str,boundaries:&[usize],a:usize,z:usize)->Result<&'a str>{
+    if a>=z||z>=boundaries.len(){return Err("E_SCOPE: narrative observation span".into());}
+    Ok(&literal[boundaries[a]..boundaries[z]])
+}
+fn compact_narrative_observation(literal:&str,readback:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    use std::collections::BTreeMap;
+    if readback["observerExecuted"]!=true||readback["boundedSearch"]["truncated"]!=false||
+        readback["literalSha256"]!=sha_text(literal)||!pin(&readback["parserProgramDigest"]){return Ok(None);}
+    let Some(readings)=readback["readings"].as_array().filter(|v|!v.is_empty())else{return Ok(None)};
+    let mut bounds=literal.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(literal.len());
+    let mut agreed:Option<BTreeMap<String,Value>>=None;
+    for reading in readings{
+        let check=&reading["check"];
+        if check["completeLiteralCoverage"]!=true{return Ok(None);}
+        let Some(claims)=check["claims"].as_array()else{return Ok(None)};
+        let mut observed=BTreeMap::new();
+        for claim in claims{
+            b.charge(1,0)?;let trace=&claim["literal"];let span=&trace["span"];
+            let start=usize::try_from(span["start"].as_u64().ok_or("E_SCOPE: narrative claim start")?)?;
+            let end=usize::try_from(span["end"].as_u64().ok_or("E_SCOPE: narrative claim end")?)?;
+            let actual=literal_span(literal,&bounds,start,end)?;
+            if span["text"]!=actual{return Err("E_INTEGRITY: acquired semantic claim differs from actual literal".into());}
+            let kind=trace["commitment"].as_str().ok_or("E_TYPE: actual narrative commitment")?;
+            if !matches!(kind,"asserted"|"quoted"|"hypothetical")||
+                (kind=="quoted"&&!trace["speaker"].as_str().is_some_and(|s|!s.is_empty()))||
+                (kind!="quoted"&&!trace["speaker"].is_null()){
+                return Err("E_SCOPE: narrative commitment or speaker changed".into());}
+            let record=json!({"atom":claim["claim"],"commitment":kind,"speaker":trace["speaker"],
+                "span":[start,end],"spanSha256":sha_text(actual)});
+            let key=operative::digest_metered("writing-narrative-claim/1",&record,&mut |n|b.charge(n,0))?;
+            observed.insert(key,record);
+        }
+        if let Some(prior)=agreed.as_mut(){prior.retain(|key,value|observed.get(key)==Some(value));}
+        else{agreed=Some(observed);}
+    }
+    let claims=agreed.unwrap_or_default().into_values().collect::<Vec<_>>();
+    if claims.is_empty(){return Ok(None);}
+    Ok(Some(json!({"schema":"asterion.writing-narrative-observation/1","literalSha256":sha_text(literal),
+        "parserProgramDigest":readback["parserProgramDigest"],"alternatives":readings.len(),"claims":claims,
+        "independentAcceptance":false,"canonicalWrite":false})))
+}
+
+/// Rebind carried observations to exact previous, opening or retrieved
+/// section text. This is manuscript-local context, not a canonical fact
+/// store, and a retained readback is not a new independent observation.
+fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    use std::collections::BTreeMap;
+    let Some(rows)=q.get("manuscriptSemantic")else{return Ok(None)};
+    let rows=rows.as_array().ok_or("E_TYPE: earlier semantic observations")?;
+    if rows.is_empty(){return Ok(None);}
+    let ordinal=q["sectionOrdinal"].as_u64().filter(|n|*n>1).ok_or("E_TYPE: narrative section ordinal")?;
+    if !matches!(q["mode"].as_str(),Some("continue"|"revise-context")){return Err("E_SCOPE: narrative carry is continuation-only".into());}
+    let mut sources=BTreeMap::new();sources.insert(1,text(q,"opening")?);sources.insert(ordinal-1,text(q,"previous")?);
+    for (number,source,_) in ordered_memory(q,b)?{sources.insert(number,source);}
+    let mut last=0;let mut output=Vec::new();
+    for row in rows{
+        let section=row["section"].as_u64().filter(|n|*n>last&&*n<ordinal).ok_or("E_SCOPE: ordered actual narrative source")?;last=section;
+        let literal=sources.get(&section).ok_or("E_SCOPE: narrative source not in actual continuation")?;
+        let observation=&row["observation"];
+        if observation["schema"]!="asterion.writing-narrative-observation/1"||observation["literalSha256"]!=sha_text(literal)||
+            !pin(&observation["parserProgramDigest"])||observation["canonicalWrite"]!=false||observation["independentAcceptance"]!=false{
+            return Err("E_INTEGRITY: retained narrative observation is not bound to actual source".into());}
+        let claims=observation["claims"].as_array().ok_or("E_TYPE: retained narrative claims")?;
+        let mut bounds=literal.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(literal.len());
+        let mut checked=Vec::new();
+        for claim in claims{
+            let span=claim["span"].as_array().filter(|a|a.len()==2).ok_or("E_TYPE: narrative claim span")?;
+            let a=usize::try_from(span[0].as_u64().ok_or("E_SCOPE: narrative claim start")?)?;
+            let z=usize::try_from(span[1].as_u64().ok_or("E_SCOPE: narrative claim end")?)?;
+            let part=literal_span(literal,&bounds,a,z)?;
+            b.charge(part.len()as u64+1,0)?;
+            if claim["spanSha256"]!=sha_text(part){return Err("E_INTEGRITY: retained narrative claim source changed".into());}
+            // Never transport quote/hypothesis as asserted world truth.
+            let commitment=claim["commitment"].as_str().ok_or("E_TYPE: actual narrative commitment")?;
+            if !matches!(commitment,"asserted"|"quoted"|"hypothetical")||
+                (commitment=="quoted"&&!claim["speaker"].as_str().is_some_and(|s|!s.is_empty()))||
+                (commitment!="quoted"&&!claim["speaker"].is_null()){
+                return Err("E_SCOPE: narrative speaker scope changed".into());}
+            checked.push(json!({"atom":claim["atom"],"commitment":commitment,"speaker":claim["speaker"],"span":span,"spanSha256":claim["spanSha256"]}));
+        }
+        if !checked.is_empty(){output.push(json!({"section":section,"literalSha256":observation["literalSha256"],
+            "parserProgramDigest":observation["parserProgramDigest"],"claims":checked}));}
+    }
+    if output.is_empty(){return Ok(None);}
+    Ok(Some(json!({"schema":"asterion.writing-narrative-carriage/1","currentSection":ordinal,"sources":output,
+        "epistemic":"source-bound-retained-producer-readback","independentAcceptance":false,"canonicalWrite":false})))
+}
+
 impl NativeSession{
     // Keep the complete owner's brief, directions, and replacement target.
     // Only the explicitly identified continuity excerpts may contract.
@@ -216,7 +309,11 @@ impl NativeSession{
             let input_digest=format!("{:x}",Sha256::digest(capture.as_bytes()));
             let mut inputs=json!({"captured_context":capture});
             if let Some(rules)=q.get("knowledge"){
-                if !rules.as_array().ok_or("E_TYPE: Writing relations")?.is_empty(){inputs["visualKnowledge"]=rules.clone();}
+                if !rules.as_array().ok_or("E_TYPE: Writing relations")?.is_empty(){
+                    let mut visible=rules.clone();
+                    if let Some(carriage)=narrative_carriage(q,b)?{visible[0]["manuscriptNarrative"]=carriage;}
+                    inputs["visualKnowledge"]=visible;
+                }
             }
             let mut request=json!({"operation":"produce/document","seed":vec![0u8;32]});
             request["inputs"]=inputs;
@@ -234,6 +331,10 @@ impl NativeSession{
                 "namespace":self.source.namespace(),"operationDigest":digest,"capturedSha256":input_digest,
                 "carryBytes":[carry[0],carry[1]],"literalSha256":format!("{:x}",Sha256::digest(literal.as_bytes())),
                 "text":literal,"complete":result["complete"]==true,"qualityAccepted":false,"canonicalWrite":false});
+            if q["retainNarrativeSemantic"]==true{
+                if let Some(observation)=compact_narrative_observation(literal,&first["semanticReadback"],b)?{answer["narrativeObservation"]=observation;}
+                if let Some(report)=result["semanticProduction"].get("manuscriptNarrative"){answer["narrativeConditioning"]=report.clone();}
+            }
             if carry[2]>0{answer["revisedContextBytes"]=json!(carry[2]);}
             if !earlier.is_empty(){answer["earlierContinuity"]=json!(earlier);}
             b.output(&answer)?;
@@ -307,6 +408,26 @@ mod tests{
         let source="Unrelated introduction. He\u{301}loi\u{308}se hid the map. Irrelevant ending.";
         let (offset,literal)=relevant_excerpt(source,"Héloïse",20,&mut b)?;
         assert!(literal.contains("He\u{301}loi\u{308}se"));assert_eq!(&source[offset..offset+literal.len()],literal);Ok(())
+    }
+
+    #[test]
+    fn narrative_observation_requires_complete_consensus_and_exact_retained_source()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let literal="A found the key. B said it was lost.";
+        let parser="a".repeat(64);
+        let claim=|predicate:&str,start:usize,end:usize,kind:&str,speaker:Value|json!({"claim":{"predicate":predicate,"scope":"scene-one","negative":false,"arguments":[{"entity":"key","type":"object"}]},
+            "literal":{"commitment":kind,"speaker":speaker,"span":{"start":start,"end":end,"text":literal.chars().skip(start).take(end-start).collect::<String>()}}});
+        let shared=claim("found",0,16,"asserted",Value::Null);
+        let quote=claim("lost",17,literal.chars().count(),"quoted",json!("B"));
+        let other=claim("hidden",17,literal.chars().count(),"quoted",json!("B"));
+        let readback=json!({"observerExecuted":true,"boundedSearch":{"truncated":false},"literalSha256":sha_text(literal),"parserProgramDigest":parser,
+            "readings":[{"check":{"completeLiteralCoverage":true,"claims":[shared,quote]}},{"check":{"completeLiteralCoverage":true,"claims":[shared,other]}}]});
+        let observation=compact_narrative_observation(literal,&readback,&mut b)?.unwrap();
+        assert_eq!(observation["claims"].as_array().unwrap().len(),1);assert_eq!(observation["claims"][0]["atom"]["predicate"],"found");
+        let q=json!({"mode":"continue","sectionOrdinal":2,"opening":literal,"previous":literal,"manuscriptSemantic":[{"section":1,"observation":observation}]});
+        let carry=narrative_carriage(&q,&mut b)?.unwrap();assert_eq!(carry["sources"][0]["claims"][0]["commitment"],"asserted");
+        let mut changed=q;changed["previous"]=json!("The key was never found.");assert!(narrative_carriage(&changed,&mut b).is_err());
+        let mut truncated=readback;truncated["boundedSearch"]["truncated"]=json!(true);assert!(compact_narrative_observation(literal,&truncated,&mut b)?.is_none());Ok(())
     }
 
 }

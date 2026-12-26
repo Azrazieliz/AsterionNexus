@@ -303,37 +303,69 @@ fn regional_clock(source:&warp::Surface<'_>,t:usize,w:usize,h:usize,m:&Motion,b:
     Ok(clock)
 }
 
-// Build a shared displacement field on the actual decoded frame pair.
-// A reciprocal, distinctive match is needed before moving any samples.
-fn displacement(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,b:&mut Budget<'_>)->Result<Vec<[f64;2]>>{
+// Use the exact same actual-raster regional mechanism as E04's learned
+// training and generated rig guidance for large movement hypotheses.
+// Refine them locally rather than limiting the temporal renderer to three
+// pixel displacements regardless of resolution. Unknown is not zero flow.
+#[derive(Clone,Copy,Default)]
+struct FlowCell{delta:[f64;2],confidence:f64}
+fn premultiplied(s:&warp::Surface<'_>,at:usize,plane:usize)->[f64;4]{
+    let alpha=((s.at(3*plane+at,plane)+1.)*0.5).clamp(0.,1.);
+    let rgb=|c:usize|((s.at(c*plane+at,plane)+1.)*0.5).clamp(0.,1.)*alpha;
+    [rgb(0),rgb(1),rgb(2),alpha]
+}
+fn displacement(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,b:&mut Budget<'_>)->Result<Vec<FlowCell>>{
     if w<7||h<7{return Ok(Vec::new())}
-    let nx=(w+7)/8;let ny=(h+7)/8;
-    let pixels=w*h;
-    let find=|a:usize,z:usize,x:i32,y:i32|->Option<[i32;2]>{
+    let nx=(w+7)/8;let ny=(h+7)/8;let pixels=w*h;
+    let read=|t:usize,i:usize|{
+        let at=(lo+t)*pixels+i;
+        let alpha=s.at(3*plane+at,plane);
+        if alpha<0.{return None;}
+        Some(std::array::from_fn(|c|s.at(c*plane+at,plane)as f32))
+    };
+    let coarse=crate::owned_animation_corpus::borrowed_motion_regions(w,h,&read,b)?;
+    let find=|a:usize,z:usize,x:i32,y:i32,guess:[i32;2],b:&mut Budget<'_>|->Result<Option<([i32;2],f64)>>{
         let mut best=f64::INFINITY;let mut next=best;
-        let mut delta=[0,0];let mut same=0.;
-        for v in -3..=3{for u in -3..=3{
-            if !(1..w as i32-1).contains(&(x+u))||!(1..h as i32-1).contains(&(y+v)){continue}
+        let mut delta=[0,0];let mut same=f64::INFINITY;
+        let mut candidates=std::collections::BTreeSet::new();
+        // Search the learned-coherent large hypothesis and the independent
+        // small/stationary alternative. The local refinement radius does
+        // not bound the displacement predicted by the original raster.
+        for center in [[0,0],guess]{for dv in -3..=3{for du in -3..=3{
+            let u=center[0]+du;let v=center[1]+dv;
+            if x.checked_add(u).zip(y.checked_add(v)).is_some_and(|(a,z)|(1..w as i32-1).contains(&a)&&(1..h as i32-1).contains(&z)){candidates.insert([u,v]);}
+        }}}
+        b.charge((candidates.len()as u64).saturating_mul(512),0)?;
+        for [u,v] in candidates{
             let mut err=0.;
             for j in -1..=1{for i in -1..=1{
                 let p=(y+j)as usize*w+(x+i)as usize;
                 let q=(y+j+v)as usize*w+(x+i+u)as usize;
-                for k in 0..4{err+=(s.at(k*plane+a*pixels+p,plane)-s.at(k*plane+z*pixels+q,plane)).powi(2);}
+                // Hidden transparent RGB is not a correspondence witness.
+                let first=premultiplied(s,a*pixels+p,plane);let second=premultiplied(s,z*pixels+q,plane);
+                for k in 0..4{err+=(first[k]-second[k]).powi(2);}
             }}
             if u==0&&v==0{same=err;}
             if err<best{next=best;best=err;delta=[u,v];}else{next=next.min(err);}
-        }}
-        (best+1e-10<0.7*same&&best+1e-10<0.88*next).then_some(delta)
+        }
+        let confidence=if next.is_finite()&&next>best&&same.is_finite()&&best+1e-10<0.7*same&&best+1e-10<0.88*next{
+            ((1.-best/(next+1e-14))*(1.-best/(same+1e-14))).clamp(0.,1.)
+        }else{0.};
+        Ok((confidence>0.).then_some((delta,confidence)))
     };
-    let mut field=Vec::new();field.try_reserve_exact(nx*ny)?;field.resize(nx*ny,[0.;2]);
+    let mut field=Vec::new();field.try_reserve_exact(nx*ny)?;field.resize(nx*ny,FlowCell::default());
     for y in 0..ny{
-        b.charge(nx as u64*74000,0)?;
+        b.check()?;
         for x in 0..nx{
             if x%32==0{b.check()?}
             let i=(8*x+4).min(w-2)as i32;let j=(8*y+4).min(h-2)as i32;
-            let Some([u,v])=find(lo,lo+1,i,j)else{continue};
-            let Some([r,t])=find(lo+1,lo,i+u,j+v)else{continue};
-            if r+u==0&&t+v==0{field[y*nx+x]=[u as f64,v as f64];}
+            let col=(i as usize*4/w).min(3);let row=(j as usize*4/h).min(3);
+            let guess=coarse[row*4+col].map_or([0,0],|(v,_)|[(v[0]*w as f64).round()as i32,(v[1]*h as f64).round()as i32]);
+            let Some(([u,v],confidence))=find(lo,lo+1,i,j,guess,b)?else{continue;};
+            let Some(([r,t],back))=find(lo+1,lo,i+u,j+v,[-u,-v],b)?else{continue;};
+            if r+u==0&&t+v==0{
+                field[y*nx+x]=FlowCell{delta:[u as f64,v as f64],confidence:confidence.min(back)};
+            }
         }
     }
     Ok(field)

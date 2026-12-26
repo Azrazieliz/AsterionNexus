@@ -1,0 +1,67 @@
+//! Lower causal Voice context into the existing acquired acoustic realization
+//! port. The phonetic plan and learned current performance remain unchanged;
+//! selected Character/Artist physical realization bypasses this free branch.
+use crate::Result;
+use serde_json::{json,Value};
+
+pub(super) fn input()->Value{
+    json!({"op":"get","value":{"op":"input","path":""},"path":"/voiceContinuity","default":{"op":"const","value":null}})
+}
+pub(super) fn bind(program:&mut Value,capacity:usize,width:usize)->Result<()>{
+    if width<8||capacity==0{return Err("E_MODEL: causal Voice conditioning dimensions".into());}
+    let count=capacity.checked_mul(width).ok_or("E_LIMIT: causal Voice conditioning dimensions")?;
+    fn patch(value:&mut Value,count:usize,width:usize)->usize{
+        let old=json!({"op":"get","path":"/acoustic","value":{"op":"var","name":"performance"}});
+        if let Some(fields)=value.as_object_mut(){
+            if fields.get("identity")==Some(&old){
+                let prior=input();
+                let index=json!({"op":"var","name":"causalIndex"});
+                let column=json!({"op":"integer","operator":"rem","args":[index,{"op":"const","value":width}]});
+                // Replace only the explicitly learned eight continuity
+                // coordinates. Additional specialist features from the
+                // current performance remain present on wider architectures.
+                fields.insert("identity".into(),json!({
+                    "op":"if","condition":{"op":"compare","operator":"eq","args":[prior,{"op":"const","value":null}]},
+                    "then":old,"else":{"op":"assert","code":"actual-causal-voice-coordinate-count",
+                        "condition":{"op":"compare","operator":"eq","args":[{"op":"length","value":prior},{"op":"const","value":8}]},
+                        "value":{"op":"record","fields":{"shape":{"op":"get","path":"/shape","value":old},
+                            "values":{"op":"map","value":{"op":"range","start":{"op":"const","value":0},"end":{"op":"const","value":count}},
+                                "itemName":"causalIndex","body":{"op":"if",
+                                    "condition":{"op":"compare","operator":"lt","numeric":"exact-real","args":[column,{"op":"const","value":8}]},
+                                    "then":{"op":"at","value":prior,"key":column},
+                                    "else":{"op":"at","value":{"op":"get","path":"/values","value":old},"key":index}}}}}}}));
+                return 1;
+            }
+            return fields.values_mut().map(|z|patch(z,count,width)).sum()
+        }
+        if let Some(rows)=value.as_array_mut(){return rows.iter_mut().map(|z|patch(z,count,width)).sum();}
+        0
+    }
+    if patch(program,count,width)!=1{return Err("E_MODEL: exact free Voice continuity binding".into());}
+    let fields=program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields")
+        .filter(|f|f.is_object()).ok_or("E_MODEL: Voice causal provenance")?;
+    fields["causalVoiceContinuity"]=input();
+    Ok(())
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn both_actual_templates_bind_only_free_realization_not_phonology_or_timing()->Result<()>{
+        for raw in [include_str!("bootstrap_voice.json"),include_str!("bootstrap_voice_identity.json")]{
+            let template:Value=serde_json::from_str(raw)?;
+            let original=template["window"].clone();
+            let mut program=original.clone();
+            bind(&mut program,32,16)?;
+            let a=original["body"]["value"]["bindings"].as_array().unwrap();
+            let z=program["body"]["value"]["bindings"].as_array().unwrap();
+            for (x,y) in a.iter().zip(z){
+                if matches!(x["name"].as_str(),Some("brief"|"pronunciation"|"ids"|"phones"|"performance"|"timeline")){assert_eq!(x,y);}
+            }
+            assert_eq!(program.pointer("/body/value/body/body/fields/objects/items/1/fields/payload/fields/causalVoiceContinuity"),Some(&input()));
+            let text=serde_json::to_string(&program)?;
+            assert!(text.contains("actual-causal-voice-coordinate-count")&&text.contains("causalIndex"));
+            assert!(bind(&mut program,32,16).is_err());
+        }
+        Ok(())
+    }
+}

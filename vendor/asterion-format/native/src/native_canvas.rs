@@ -371,6 +371,16 @@ impl NativeSession{
             }else{None}
         }else{None};
         let texture_available=texture_scale.is_some();
+        let packed_requested=q["artworkTexturePacked"]==true;
+        let packed_available=if texture_available&&(q["mode"]=="inspect"||packed_requested)&&manifest.exports.contains_key(&op("texture-detail")){
+            match self.canvas_program(&op("texture-detail"),b){
+                Ok(graph)=>graph["artworkDetailPacking"]["schema"]=="asterion.artwork-packed-detail/1"&&
+                    graph["inputs"]["media"]["shape"]==json!([1,channels,h,w])&&graph["outputs"]["media"].is_string()&&graph["outputs"]["residual"].is_string(),
+                Err(error) if !packed_requested&&error.to_string().starts_with("E_UNAVAILABLE")=>false,
+                Err(error)=>return Err(error)
+            }
+        }else{false};
+        if packed_requested&&(!texture_requested||!packed_available){return Err("E_UNAVAILABLE: acquired packed Artwork detail specialist".into());}
         if texture_requested&&(!texture_available||!creative_coverage||correction||artwork!=Some(ArtworkPhase::Enhancement)||q["mode"]!="refine"||q.get("artworkOverview").is_some()){
             return Err("E_SCOPE: acquired same-original Artwork texture codec requires a creative enhancement window".into());
         }
@@ -384,6 +394,7 @@ impl NativeSession{
         if studio{
             config["artworkHead"]=json!(label);
             if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
+            if packed_available{config["artworkPackedTextureDetail"]=json!(true);}
             if manifest.exports.contains_key(&format!("produce/drawing/{label}")){
                 config["artworkAnalyticFoundation"]=json!(true);
             }
@@ -518,18 +529,28 @@ impl NativeSession{
                 _=>return Err("E_SCOPE: wider context is only an early spatial/material proposal".into()),
             })
         }else{None};
-        let mut source=None;let mut executed_specialist_route=Value::Null;
+        let mut source=None;let mut executed_specialist_route=Value::Null;let mut packed_raster=None;
         let specialist_selection=q.get("artworkSpecialists");
         let state=if lattice_decode{
             lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?
         }else if texture_requested{
             let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
             let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
-            let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
-            let latent=encoded["outputs"]["latent"].take();
-            if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired texture codec parent".into());}
+            let input=json!({"media":{"shape":[1,channels,h,w],"values":values}});
             source=Some(rgba);
-            latent
+            if packed_requested{
+                let mut detail=call("texture-detail",input,b)?;
+                let media=detail["outputs"]["media"].take();
+                if media["shape"]!=json!([1,channels,h,w])||detail["outputs"]["residual"]["shape"]!=json!([1,channels,h,w]){
+                    return Err("E_SHAPE: actual packed Artwork learned reconstruction".into());
+                }
+                packed_raster=Some(media);Value::Null
+            }else{
+                let mut encoded=call("source-encode",input,b)?;
+                let latent=encoded["outputs"]["latent"].take();
+                if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired texture codec parent".into());}
+                latent
+            }
         }else if stage=="decodeProbe"{
             let state=&q["state"];
             if state["shape"]!=json!([1,lc,lh,lw])||state["values"].as_array().is_none_or(|a|a.len()!=lc*lh*lw){
@@ -681,8 +702,10 @@ impl NativeSession{
         if stage=="flowProbe"{return emit("state",state,b)}
         state
         };
-        let mut decoded=call("decode",json!({"latent":state}),b)?;
-        let raw=decoded["outputs"]["media"].take();
+        let raw=if let Some(media)=packed_raster{media}else{
+            let mut decoded=call("decode",json!({"latent":state}),b)?;
+            decoded["outputs"]["media"].take()
+        };
         if raw["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual decoded region".into())}
         let planned=crate::visual_transfer::apply_in_frame(raw,&q["knowledge"],overview,b)?;
         let v=planned["values"].as_array().filter(|v|v.len()==channels*n).ok_or("E_SHAPE: decoded region samples")?;
@@ -793,7 +816,7 @@ impl NativeSession{
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true});}
-        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
+        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
         if lattice_decode{
             answer["artworkSteps"]=json!(0);

@@ -9,6 +9,50 @@ use crate::{native_kernels::tensor_for,native_program::value_bytes,owned_graph::
     owned_training::{CheckpointStorage,SampleBatch}};
 use std::{collections::BTreeMap,sync::Arc};
 
+/// Rebind only the compact acquisition's free realization conditioning
+/// coordinates to actual preceding source samples. Current articulation and
+/// signed current performance supervision remain separate and unchanged.
+fn causal_identity_projection(request:&Value,row:&Value,media:&Tensor,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    use crate::native_session::voice_phrase::causal_moments::VoiceMoments;
+    let source=&request["proposal"]["architecture"]["source"];
+    let rate=u32::try_from(source["ownedArchitecture"]["sample_rate"].as_u64().ok_or("E_CLOCK: causal Voice source rate")?)?;
+    let width=source["ownedArchitecture"]["context_width"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v>=8)
+        .ok_or("E_MODEL: causal Voice conditioning width")?;
+    let phones=source["voiceProfile"]["phone_capacity"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_MODEL: causal Voice phone capacity")?;
+    let hop=source["ownedAssets"]["acoustic_hop_samples"].as_f64().filter(|v|*v>0.).ok_or("E_CLOCK: causal Voice acoustic hop")?;
+    let [1,channels,frames]=media.shape.as_slice()else{return Err("E_SHAPE: causal Voice observed audio".into());};
+    if *channels==0||*frames==0{return Err("E_SHAPE: causal Voice observed source clock".into());}
+    let fields=&row["fields"];
+    let identity=tensor_for(&fields["identity"],&Value::Null)?;
+    if identity.shape!=vec![1,phones,width]{return Err("E_MODEL: causal Voice identity conditioning shape".into());}
+    let mut values=identity.values;
+    let mut observed=VoiceMoments::new(rate)?;
+    let mut position=0usize;let mut clocks=vec![None;phones];let mut fitted=0usize;
+    let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+    let charge=|w|{
+        b.check()?;let next=work.get().checked_add(w).ok_or("E_LIMIT: causal Voice projection work")?;
+        if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal Voice projection".into());}work.set(next);Ok(())
+    };
+    for phone in 0..phones{
+        let id=fields["phones"]["values"][phone].as_f64().ok_or("E_EVIDENCE: causal phone identity")?;
+        if id==0.{continue;}
+        let start=fields["start"]["values"][phone].as_f64().filter(|v|*v>=0.).ok_or("E_CLOCK: causal phone start")?*hop;
+        if !start.is_finite()||start.round() > *frames as f64{return Err("E_CLOCK: causal phone source interval".into());}
+        let at=start.round() as usize;
+        if at<position{return Err("E_CLOCK: causal source phone order".into());}
+        // No current or future articulated sample contributes to this row.
+        for t in position..at{observed.append(media.values[t] as f64,&charge)?;}
+        position=at;
+        if let Some(feature)=observed.features(){
+            for(j,v)in feature.into_iter().enumerate(){values[phone*width+j]=v as f32;}
+            clocks[phone]=Some(position);fitted+=1;
+        }
+    }
+    b.charge(work.get(),0)?;
+    Ok((json!({"shape":[1,phones,width],"dtype":"f32le","values":values}),
+        json!({"schema":"asterion.voice-causal-continuity/1","prefixFrames":clocks,"observedRows":fitted,
+            "originalIdentityEvidenceRetained":true,"claimsCanonicalIdentity":false,"usesFutureTarget":false})))
+}
 pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,store:&dyn CheckpointStorage,
     samples:&mut SampleBatch,b:&mut Budget<'_>)->Result<()> {
     if request["profile"]!="E06" {return Ok(())}
@@ -34,6 +78,14 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         let numeric=b.limits.memory_bytes.checked_sub(scratch+held).ok_or("E_RESOURCE_EXHAUSTED: Voice codec workspace")?;
         let program=voice_encoder(codec,shape)?;
         let input=tensor_for(&row["fields"]["media"],&program["inputs"]["media"])?;
+        let voice_source=&request["proposal"]["architecture"]["source"];
+        let measured=voice_source["ownedAssets"]["initialVoice"]["observations"].as_object().is_some_and(|observations|observations.values().any(|v|
+            v.as_str().is_some_and(|text|text.contains("\"component\":\"performance\"")&&text.contains("\"schema\":\"asterion.voice-performance-source/1\""))));
+        let continuity=if measured&&voice_source["voiceProfile"]["id"]=="nexus.voice.library48k.v2"&&
+            voice_source["ownedArchitecture"]["context_width"].as_u64().is_some_and(|n|n>=8){
+            let (projection,receipt)=causal_identity_projection(request,row,&input,b)?;
+            row["voiceCausalContinuity"]=receipt;Some(projection)
+        }else{None};
         let cancel=b.cancellation();let mut budget=Numeric::new(numeric,b.limits.work.saturating_sub(b.work));
         let encoder=VoiceAcquired{saved,store};
         let mut encoded=owned_inference::execute(&program,&BTreeMap::from([("media".to_owned(),input)]),&encoder,&mut budget,cancel)?;
@@ -49,6 +101,7 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         b.limits.memory_bytes-=held;
         let fields=row["fields"].as_object_mut().ok_or("E_MODEL: Voice fields")?;
         fields.remove("media");
+        if let Some(continuity)=continuity{fields.insert("identity".into(),continuity);}
         for (name,t) in [("state",state),("source",source),("target_velocity",velocity)]{
             fields.insert(name.into(),json!({"shape":t.shape,"dtype":"f32le","values":t.values}));
         }
@@ -56,4 +109,23 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         check_fields(row,maximum,b)?;
     }
     Ok(())
+}
+
+#[cfg(test)]mod continuity_projection_tests{
+    use super::*;
+    #[test]fn future_wave_changes_cannot_change_prior_phone_continuity()->Result<()>{
+        use std::sync::atomic::AtomicBool;
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let request=json!({"proposal":{"architecture":{"source":{"ownedArchitecture":{"sample_rate":1000,"context_width":8},
+            "voiceProfile":{"phone_capacity":3},"ownedAssets":{"acoustic_hop_samples":1}}}}});
+        let row=json!({"fields":{"phones":{"shape":[1,3],"values":[1,2,3]},"start":{"shape":[1,3],"values":[0,20,40]},
+            "identity":{"shape":[1,3,8],"dtype":"f32le","values":vec![0.125;24]}}});
+        let original=(0..60).map(|i|if i%3==0{0.6}else{-0.2}).collect::<Vec<f32>>();
+        let mut future=original.clone();future[40..].fill(-0.9);
+        let (a,receipt)=causal_identity_projection(&request,&row,&Tensor::new(vec![1,1,60],original)?,&mut b)?;
+        let (z,_)=causal_identity_projection(&request,&row,&Tensor::new(vec![1,1,60],future)?,&mut b)?;
+        assert_eq!(a,z);assert_eq!(receipt["prefixFrames"],json!([null,20,40]));
+        assert_eq!(receipt["usesFutureTarget"],false);assert_eq!(&a["values"].as_array().unwrap()[..8],&row["fields"]["identity"]["values"].as_array().unwrap()[..8]);
+        Ok(())
+    }
 }

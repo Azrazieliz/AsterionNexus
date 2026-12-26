@@ -199,10 +199,22 @@ fn heads(
 /// legacy performance labels use identical numeric class IDs; note names
 /// come only from the same signed articulation/score alignment. Do not invent
 /// names for the remaining classifier output slots.
-fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<(Value,bool)>{
-    let mut docs=BTreeMap::new();
+#[path="voice_causal_program.rs"]mod causal_program;
+fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<(Value,bool,bool)>{
+    let mut docs=BTreeMap::new();let mut causal=false;
     for raw in object(&src["ownedAssets"]["initialVoice"],"observations")?.values(){
         let text=raw.as_str().ok_or("E_TYPE: exact Voice observation")?;
+        // A compact flow-source schema is the actual enrolled acquisition
+        // route that derives causal conditioning. Do not mark legacy raw
+        // numeric flow samples or unacquired profile aliases.
+        if text.contains("\"component\":\"waveform-flow\"")&&text.contains("\"schema\":\"asterion.voice-flow-source/1\""){
+            let doc=parse(text.as_bytes(),b)?;
+            let fields=&doc["observations"];
+            if doc["schema"]=="asterion.voice-flow-source/1"&&doc["component"]=="waveform-flow"{
+                causal=fields["phones"].as_array().zip(fields["start"].as_array()).is_some_and(|(phones,starts)|
+                    phones.iter().zip(starts).any(|(id,start)|id.as_u64().is_some_and(|n|n>0)&&start.as_f64().is_some_and(|n|n>0.)));
+            }
+        }
         // Avoid parsing the large unrelated flow-coordinate record again.
         if !["phonology","singing-score","singing-alignment","performance"].iter().any(|role|text.contains(&format!("\"component\":\"{role}\""))){continue}
         let row=parse(text.as_bytes(),b)?;
@@ -228,7 +240,7 @@ fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<(Value,bool)>{
     }
     let measured=read("performance")?["schema"]=="asterion.voice-performance-source/1"
         &&src["voiceProfile"]["id"]=="nexus.voice.library48k.v2"&&src["ownedArchitecture"]["context_width"].as_u64().is_some_and(|n|n>=8);
-    Ok((json!(mapped.into_iter().filter_map(|(id,labels)|if labels.len()==1{Some(json!([id,labels.into_iter().next().unwrap()]))}else{None}).collect::<Vec<_>>()),measured))
+    Ok((json!(mapped.into_iter().filter_map(|(id,labels)|if labels.len()==1{Some(json!([id,labels.into_iter().next().unwrap()]))}else{None}).collect::<Vec<_>>()),measured,causal&&measured))
 }
 
 fn window(
@@ -266,7 +278,7 @@ fn window(
     refs["rate"] = json!(rate);
     refs["hop"] = json!(dimension(&assets["acoustic_hop_samples"])?);
     refs["latent"] = arch["programs"]["waveform-flow"]["inputs"]["state"]["shape"].clone();
-    let (register_map,measured_performance)=b.with_memory_cap(b.limits.memory_bytes,|b|identity_registers(src,b))?;
+    let (register_map,measured_performance,causal_continuity)=b.with_memory_cap(b.limits.memory_bytes,|b|identity_registers(src,b))?;
     let mut cooperation=Value::Null;
     if register_map.as_array().is_some_and(|rows|!rows.is_empty()){
         // Reuse the original Files Character/Artist native callback renderer.
@@ -304,6 +316,11 @@ fn window(
     let planning_roots=em.exports["plan/voice"]["closureRoots"].as_array_mut().ok_or("E_MODEL: Voice planning dependencies")?;
     for k in ["context","phonology","performance","singing-performance"]{
         planning_roots.push(json!({"table":"mechanisms","id":refs[k]}));
+    }
+    if causal_continuity{
+        let width=dimension(&spec["context_width"])?;
+        causal_program::bind(&mut program,usize::try_from(cap)?,usize::try_from(width)?)?;
+        templates["productionContract"]["inputs"]["voiceContinuity"]=super::finish::contract("e06","produce/voice",&["voiceContinuity"],&[])["inputs"]["voiceContinuity"].clone();
     }
     crate::knowledge_media::bind(&mut program,&mut templates["productionContract"],
         super::finish::contract("e06","produce/voice",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
@@ -353,6 +370,9 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    if causal_continuity{
+        production_card["causalContinuityPolicy"]=json!("asterion.voice-causal-continuity/1");
+    }
     if measured_performance{
         // Signed proof that the learned acoustic columns correspond to the
         // actual compact observation feature law, not arbitrary latent rows.

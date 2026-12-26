@@ -168,7 +168,8 @@ fn texture_correspondence(g:&Value,b:&mut Budget<'_>)->Result<()>{
         }
         mapped.insert(text(a,"id")?,text(z,"id")?);
     }
-    let residual=rows.last().filter(|row|row["id"]==g["outputs"]["texture_residual"]).ok_or("E_MODEL: Artwork residual output")?;
+    let residual=rows.get(texture_end+1).filter(|row|row["id"]==g["outputs"]["texture_residual"]).ok_or("E_MODEL: Artwork residual output")?;
+    if g["outputs"].get("packed_texture_reconstruction").is_none()&&texture_end+2!=rows.len(){return Err("E_MODEL: detached trailing Artwork codec branch".into());}
     if residual["op"]!="sub"||residual["inputs"]!=json!([g["outputs"]["texture_reconstruction"],"texture_source"])||
         residual["shape"]!=g["inputs"]["texture_source"]["shape"]{
         return Err("E_MODEL: Artwork texture residual must compare actual reconstruction and its low source".into());
@@ -180,7 +181,10 @@ fn texture_correspondence(g:&Value,b:&mut Budget<'_>)->Result<()>{
 /// the historical private full-frame fixture. Its optional texture branch
 /// must nevertheless be exactly the same acquired shared encoder/decoder.
 pub(crate) fn verify_artwork_corpus_texture(profile:&Value,graph:&Value,stage:&Value,b:&mut Budget<'_>)->Result<()>{
-    let Some(texture)=texture_curriculum(profile)?else{return Ok(())};
+    let Some(texture)=texture_curriculum(profile)?else{
+        if profile.get("artworkDetailPacking").is_some(){return Err("E_MODEL: packed Artwork detail needs its exact same-original texture curriculum".into());}
+        return Ok(())
+    };
     texture_correspondence(graph,b)?;
     let losses=stage["objectives"].as_array().ok_or("E_MODEL: actual Artwork texture objectives")?;
     for (out,target,weight) in [("texture_reconstruction","/media","reconstructionWeight"),("texture_residual","/texture_residual","residualWeight")]{
@@ -194,6 +198,32 @@ pub(crate) fn verify_artwork_corpus_texture(profile:&Value,graph:&Value,stage:&V
             o["validity"]=="/texture_valid"&&o["distance"]==row["distance"]&&o["weight"].as_f64()==row["weight"].as_f64()).count()!=1{
             return Err("E_MODEL: actual acquired shared Artwork texture gradient".into());
         }
+    }
+    if let Some(packing)=profile.get("artworkDetailPacking"){
+        let extent=profile["extent"].as_array().filter(|v|v.len()==2).ok_or("E_MODEL: packed Artwork native extent")?;
+        let min=extent.iter().map(|x|x.as_u64().unwrap_or(0)).min().unwrap_or(0);
+        if packing["schema"]!="asterion.artwork-packed-detail/1"||packing.as_object().is_none_or(|m|m.len()!=4){
+            return Err("E_MODEL: explicitly selected packed Artwork detail profile".into());
+        }
+        let mut previous=min.checked_add(1).ok_or("E_LIMIT: packed Artwork levels")?;
+        for level in packing["levels"].as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: packed Artwork detail level roster")?{
+            let factor=level["factor"].as_u64().filter(|v|*v>=2&&*v<previous).ok_or("E_MODEL: progressively finer packed Artwork level")?;
+            if level.as_object().is_none_or(|v|v.len()!=3)||level["width"].as_u64().is_none_or(|v|v==0)||level["depth"].as_u64().is_none_or(|v|v==0){return Err("E_MODEL: actual packed Artwork learned capacity".into());}
+            previous=factor;b.branch()?;
+        }
+        let rows=graph["nodes"].as_array().ok_or("E_MODEL: packed Artwork detail graph")?;
+        let ending=rows.last().filter(|v|v["id"]==graph["outputs"]["packed_texture_residual"]).ok_or("E_MODEL: actual packed Artwork residual")?;
+        if ending["op"]!="sub"||ending["inputs"]!=json!([graph["outputs"]["packed_texture_reconstruction"],"texture_source"])||ending["shape"]!=graph["inputs"]["texture_source"]["shape"]{
+            return Err("E_MODEL: packed Artwork residual must compare learned reconstruction and the exact degraded original".into());
+        }
+        for(out,target,weight)in [("packed_texture_reconstruction","/media","reconstructionWeight"),("packed_texture_residual","/texture_residual","residualWeight")]{
+            let expected=packing[weight].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or("E_MODEL: actual packed Artwork objective weight")?;
+            if losses.iter().filter(|o|o["kind"]=="l1"&&o["output"]==out&&o["target"]==target&&o["validity"]=="/texture_valid"&&o["weight"].as_f64()==Some(expected)).count()!=1{
+                return Err("E_EVIDENCE: packed Artwork output requires its actual same-original residual and visible support".into());
+            }
+        }
+    }else if graph["outputs"].get("packed_texture_reconstruction").is_some()||graph["outputs"].get("packed_texture_residual").is_some(){
+        return Err("E_MODEL: undeclared packed Artwork detail learning branch".into());
     }
     Ok(())
 }

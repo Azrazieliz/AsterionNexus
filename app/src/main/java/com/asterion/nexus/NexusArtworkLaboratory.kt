@@ -135,6 +135,8 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                 }
                 val enhancement=native.optJSONObject("artworkEnhancement")
                 val texture=native.optJSONObject("artworkTextureCodec")
+                val packedTexture=native.optJSONObject("artworkPackedTextureDetail")
+                if(packedTexture?.optBoolean("selected")==true)Text("Acquired multilevel fine-detail reconstruction selected",style=MaterialTheme.typography.bodySmall)
                 if(texture?.optBoolean("selected")==true)Text("Acquired texture reconstruction selected")
                 else if(enhancement!=null)Text(if(enhancement.optBoolean("selected"))"Enhanced version selected" else "Raw version retained after comparison")
                 if(texture!=null&&!texture.optBoolean("selected"))Text(if(texture.optString("status")=="temporarily-unavailable")"Acquired texture alternative was temporarily unavailable" else "Acquired texture alternative compared and not selected",style=MaterialTheme.typography.bodySmall)

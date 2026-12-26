@@ -305,6 +305,10 @@ internal object NexusVoiceRetake {
         val digest=p.hex(fileHash.digest())
         val record=p.copy(a.data)
         record.remove("listeningReference")
+        if(record.has("voiceContinuityPolicy")||record.has("finalVoiceContinuity")){
+            record.remove("voiceContinuityPolicy");record.remove("finalVoiceContinuity")
+            record.put("voiceContinuityOrigin","historical-source-phrases")
+        }
         record.remove("wavePadBytes")
         record.remove("phrases");record.remove("phraseTimeline")
         if(pad!=0)record.put("wavePadBytes",pad)

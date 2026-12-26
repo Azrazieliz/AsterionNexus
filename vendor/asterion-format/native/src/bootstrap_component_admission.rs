@@ -642,7 +642,7 @@ impl<'a> Graph<'a, '_> {
                 let main = self.sequence("program", b)?;
                 for (port, slot, columns) in [
                     ("family", "family.weight", 16),
-                    ("obligations", "obligation.weight", m.n("context_width")),
+                    ("obligations", "obligation.weight", m.creator_obligations),
                     ("parameters", "parameter.weight", 8),
                     ("resource_prediction", "cost.weight", 3),
                 ] {
@@ -1213,10 +1213,19 @@ pub(super) fn admit_checked(
         };
         graph.role(c, plan, triple, b)?;
         graph.collect(b)?;
-        if (recipe["refinementFocus"]==c||recipe["refinementGroup"].as_array().is_some_and(|v|v.iter().any(|role|role==c)))&&actual.as_ref().is_some_and(|delta|graph.heads.is_disjoint(delta)){
-            return Err("E_EVIDENCE: selected prediction head did not change from its actual parent".into())
+        // The acquired shared prediction projection can remain byte-for-byte
+        // unchanged while a neutral specialist on its actual supervised
+        // dependency path learns. Check reachable, signed evolution weights,
+        // not an unrelated parameter counter or an unconnected extra tensor.
+        let neutral=source["nativeEvolution"]["schema"]==super::architecture_growth::RECORD&&
+            source["nativeEvolution"]["behaviorAtInitialization"]=="residual-identity-over-finite-operands";
+        let on_specialist_path=|changes:&BTreeSet<&str>|neutral&&changes.iter().any(|key|
+            key.starts_with("parameter/evolution.")&&graph.reached.contains(key));
+        if (recipe["refinementFocus"]==c||recipe["refinementGroup"].as_array().is_some_and(|v|v.iter().any(|role|role==c)))&&
+            actual.as_ref().is_some_and(|delta|graph.heads.is_disjoint(delta)&&!on_specialist_path(delta)){
+            return Err("E_EVIDENCE: selected prediction head or its actual specialist path did not change from its parent".into())
         }
-        if graph.heads.is_disjoint(&moved) {
+        if graph.heads.is_disjoint(&moved)&&!on_specialist_path(&moved) {
             return Err(format!("E_EVIDENCE: {c} has no measured prediction-head movement").into());
         }
         for k in graph.reached {

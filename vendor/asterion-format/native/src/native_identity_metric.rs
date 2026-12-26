@@ -1,0 +1,242 @@
+//! Learned CH retrieval geometry, separate from canonical graph/open-set
+//! calibration. Within-identity variation across reviewed original views
+//! reduces the importance of unstable feature axes. Actual source-disjoint
+//! ranking on held-out reviewed originals decides whether the alternative
+//! geometry improves retrieval. Neither rankings nor empirical frontiers
+//! are calibrated identity probabilities or exclusion authority.
+use super::{Budget,Result,Value,json,normalize,adapt,retain_mode,Mode,vector};
+use std::collections::{BTreeMap,BTreeSet};
+use std::sync::atomic::AtomicBool;
+
+const SCHEMA:&str="asterion.e08-identity-metric/1";
+
+pub(super) fn identity(term:&str)->bool{
+    term.strip_prefix("CH").is_some_and(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit()))
+}
+pub(super) struct Sample<'a>{
+    pub identity:&'a str,
+    pub source:&'a str,
+    pub embedding:&'a [f64],
+}
+impl Sample<'_>{
+    fn held(&self)->bool{
+        // Fixed source-based partition, never picked for favorable results.
+        // Every subject of the exact same original remains on one side.
+        self.source.as_bytes().first().is_some_and(|b|matches!(*b,b'0'|b'4'|b'8'|b'c'))
+    }
+}
+fn bits(values:&[f64])->Vec<u64>{values.iter().map(|v|if *v==0.{0}else{v.to_bits()}).collect()}
+pub(super) fn weighted(x:&mut [f64],weights:&[f64])->Result<bool>{
+    if x.len()!=weights.len()||weights.iter().any(|v|!v.is_finite()||*v<=0.){
+        return Err("E_SHAPE: learned identity feature weighting".into());
+    }
+    for (x,w) in x.iter_mut().zip(weights){*x*=w;}
+    Ok(normalize(x))
+}
+pub(super) struct Active<'a>{
+    pub weights:Vec<f64>,
+    pub frontier:usize,
+    bank:&'a serde_json::Map<String,Value>,
+}
+impl Active<'_>{
+    pub(super) fn contains(&self,identity:&str)->bool{self.bank.contains_key(identity)}
+    pub(super) fn positive(&self,x:&[f64],identity:&str,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        let rows=self.bank.get(identity).and_then(Value::as_array).filter(|v|!v.is_empty())
+            .ok_or("E_EVIDENCE: exact assessed identity prototype roster")?;
+        let mut best=-2_f64;
+        for row in rows{
+            b.charge(x.len()as u64*4,c)?;
+            let mut direction=vector(row)?;
+            if direction.len()!=x.len()||!weighted(&mut direction,&self.weights)?{return Err("E_SHAPE: assessed identity prototype".into());}
+            best=best.max(x.iter().zip(direction).map(|(x,y)|x*y).sum::<f64>().clamp(-1.,1.));
+        }
+        Ok(best)
+    }
+}
+pub(super) fn activated(model:&Value,dimension:usize)->Result<Option<Active<'_>>>{
+    let metric=&model["identityMetric"];
+    if metric.is_null()||metric["state"]!="qualified-retrieval-priority"{return Ok(None);}
+    if metric["schema"]!=SCHEMA||metric["canonicalWrite"]!=false||metric["confidenceCalibrated"]!=false||
+        metric["exclusionAuthority"]!=false||metric["sourceDisjoint"]!=true{
+        return Err("E_SCOPE: exact learned identity retrieval geometry".into());
+    }
+    let weights=vector(&metric["weights"])?;
+    if weights.len()!=dimension||weights.iter().any(|v|*v<=0.){return Err("E_SHAPE: learned identity metric extent".into());}
+    let bank=metric["fitModes"].as_object().filter(|v|!v.is_empty()&&v.keys().all(|id|identity(id)))
+        .ok_or("E_EVIDENCE: frozen assessed identity prototype roster")?;
+    let frontier=usize::try_from(metric["heldOutRecallFrontier"].as_u64().filter(|n|*n>0&&*n<=bank.len()as u64)
+        .ok_or("E_EVIDENCE: measured retrieval rank frontier")?)?;
+    Ok(Some(Active{weights,frontier,bank}))
+}
+
+fn basis(samples:&[&Sample<'_>],b:&mut Budget,c:&AtomicBool)->Result<Vec<Mode>>{
+    let mut modes=Vec::new();
+    for row in samples{retain_mode(&mut modes,row.embedding,b,c)?;}
+    Ok(modes)
+}
+fn rank(query:&Sample<'_>,bank:&BTreeMap<&str,Vec<Mode>>,weights:Option<&[f64]>,population:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let transform=|x:&mut [f64]|if let Some(weights)=weights{weighted(x,weights)}else{adapt(x,population)};
+    let mut x=query.embedding.to_vec();if !transform(&mut x)?{return Err("E_NUMERIC: held-out identity query".into());}
+    let mut scores=BTreeMap::<&str,f64>::new();
+    for (&identity,modes) in bank{
+        let mut best=-2.;
+        for mode in modes{
+            b.charge(x.len()as u64*4,c)?;
+            let mut v=mode.direction.clone();
+            if !transform(&mut v)?{continue;}
+            let score=x.iter().zip(v).map(|(x,y)|x*y).sum::<f64>();
+            if !score.is_finite(){return Err("E_NUMERIC: held-out identity similarity".into());}
+            best=f64::max(best,score);
+        }
+        scores.insert(identity,best);
+    }
+    let own=*scores.get(query.identity).ok_or("E_EVIDENCE: held-out identity has no fit roster")?;
+    // A tied different identity can be ranked ahead; do not inflate recall
+    // using a deterministic alphabetic tie break.
+    Ok(1+scores.iter().filter(|(id,score)|**id!=query.identity&&**score>=own).count())
+}
+
+pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let Some(first)=samples.first()else{return Ok(Value::Null)};
+        let d=first.embedding.len();
+        if samples.iter().any(|row|row.embedding.len()!=d){return Err("E_SHAPE: compatible CH feature space".into());}
+        let mut train=BTreeMap::<&str,Vec<&Sample<'_>>>::new();
+        let mut distinct=BTreeSet::<(&str,Vec<u64>)>::new();
+        let mut training_vectors=BTreeSet::<Vec<u64>>::new();
+        let mut training_sources=BTreeSet::new();
+        let mut held=Vec::new();
+        for row in samples{
+            b.charge(d as u64,c)?;
+            if row.held(){held.push(row);continue;}
+            let key=bits(row.embedding);
+            if distinct.insert((row.identity,key.clone())){
+                b.reserve((d as u64).checked_mul(16).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: independent identity fitting evidence")?)?;
+                training_vectors.insert(key);training_sources.insert(row.source);
+                train.entry(row.identity).or_default().push(row);
+            }
+        }
+        let multi=train.values().filter(|v|v.len()>=2).count();
+        if multi<2{return Ok(json!({"schema":SCHEMA,"state":"insufficient-multiview-fit","fitIdentities":train.len(),
+            "multiViewIdentities":multi,"confidenceCalibrated":false,"canonicalWrite":false,"exclusionAuthority":false}));}
+        // Learn variance from identity-balanced actual fit classes. A
+        // direction that changes extensively across same-identity views but
+        // does not distinguish their population centers loses influence.
+        let bytes=(d as u64).checked_mul(8*7).ok_or("E_LIMIT: identity metric moments")?;
+        b.reserve(bytes)?;
+        let mut means=Vec::<Vec<f64>>::new();
+        let mut within=vec![0.;d];
+        for group in train.values().filter(|v|v.len()>=2){
+            b.reserve((d as u64).checked_mul(8).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: identity class means")?)?;
+            let mut mean=vec![0.;d];
+            for row in group{
+                b.charge(d as u64,c)?;
+                for (m,x) in mean.iter_mut().zip(row.embedding){*m+=x/group.len()as f64;}
+            }
+            for row in group{
+                b.charge(d as u64,c)?;
+                for ((w,x),m) in within.iter_mut().zip(row.embedding).zip(&mean){*w+=(x-m).powi(2)/group.len()as f64/multi as f64;}
+            }
+            means.push(mean);
+        }
+        let mut center=vec![0.;d];let mut between=vec![0.;d];
+        for mean in &means{b.charge(d as u64,c)?;for (m,x) in center.iter_mut().zip(mean){*m+=x/multi as f64;}}
+        for mean in &means{b.charge(d as u64,c)?;for ((v,x),m) in between.iter_mut().zip(mean).zip(&center){*v+=(x-m).powi(2)/multi as f64;}}
+        let peak=within.iter().zip(&between).map(|(w,z)|w+z).fold(0.,f64::max);
+        if !peak.is_finite()||peak==0.{return Ok(Value::Null);}
+        // Positive regularization uses observed variance scale. Shrink
+        // estimates toward neutral weights with scarce source information.
+        // Neither the representation nor priority frontier has a size cap.
+        let ridge=(peak*0.01).max(f64::MIN_POSITIVE);
+        let n=training_sources.len()as f64;
+        let retained=n/(n+d as f64);
+        let mut weights=within.iter().zip(&between).map(|(w,z)|((1.-retained)+retained*(z+ridge)/(w+ridge)).sqrt()).collect::<Vec<_>>();
+        let mean=weights.iter().sum::<f64>()/d as f64;
+        for w in &mut weights{*w/=mean;}
+        if weights.iter().any(|w|!w.is_finite()||*w<=0.){return Err("E_NUMERIC: learned identity metric".into());}
+        let mut bank=BTreeMap::new();
+        for (&identity,group) in &train{bank.insert(identity,basis(group,b,c)?);}
+        let mut tested=BTreeMap::<&str,Vec<(usize,usize,usize)>>::new();
+        let mut evaluated_identities=BTreeSet::new();
+        let mut duplicates=0usize;let mut unseen=0usize;
+        let mut held_vectors=BTreeSet::<(&str,Vec<u64>)>::new();
+        let mut max_rank=0usize;let mut improved=0usize;let mut regressed=0usize;
+        for row in held{
+            b.charge(d as u64,c)?;
+            // Exact feature duplicates cannot certify new retrieval even if
+            // an image was renamed or re-encoded. Other related artworks
+            // require lineage not present in the ordinary review ledger.
+            let key=bits(row.embedding);
+            if training_vectors.contains(&key)||!held_vectors.insert((row.identity,key)){
+                duplicates+=1;continue;
+            }
+            b.reserve((d as u64).checked_mul(8).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: held-out identity evidence")?)?;
+            if !bank.contains_key(row.identity){unseen+=1;continue;}
+            let raw=rank(row,&bank,None,&Value::Null,b,c)?;
+            let baseline=rank(row,&bank,None,population,b,c)?;
+            let proposed=rank(row,&bank,Some(&weights),&Value::Null,b,c)?;
+            max_rank=max_rank.max(proposed);
+            tested.entry(row.source).or_default().push((raw,baseline,proposed));
+            evaluated_identities.insert(row.identity);
+        }
+        // Every source counts once even if multiple subjects were reviewed.
+        // A regression on any held-out subject of that source blocks metric
+        // promotion; a favorable average cannot hide a new lost identity.
+        for group in tested.values(){
+            if group.iter().any(|&(raw,old,new)|new>raw||new>old){regressed+=1;}
+            else if group.iter().any(|&(_,old,new)|new<old){improved+=1;}
+        }
+        let receipt=json!({"schema":SCHEMA,"state":if evaluated_identities.len()>=2&&improved>0&&regressed==0{
+            "qualified-retrieval-priority"}else{"unresolved-retrieval-gain"},
+            "fitIdentities":train.len(),"multiViewIdentities":multi,"fitOriginals":training_sources.len(),
+            "heldOutOriginals":tested.len(),"heldOutIdentities":evaluated_identities.len(),"improvedOriginals":improved,
+            "regressedOriginals":regressed,"exactFeatureDuplicatesExcluded":duplicates,"unseenFitIdentityExcluded":unseen,
+            "heldOutRecallFrontier":max_rank,"sourceDisjoint":true,"partition":"source-first-hex-nibble-mod4/1",
+            "assessment":"local-reviewed-original-rank-not-independent-work-or-open-set-calibration",
+            "confidenceCalibrated":false,"qualityAccepted":false,"canonicalWrite":false,"exclusionAuthority":false});
+        if receipt["state"]=="qualified-retrieval-priority"{
+            let mut promoted=receipt;promoted["weights"]=json!(weights);
+            // The runtime uses this exact evaluated fit-only CH bank for
+            // the rank frontier. Held-out views are not silently folded
+            // into this particular calibrated-priority representation.
+            promoted["fitModes"]=json!(bank.into_iter().map(|(id,modes)|(id,
+                modes.into_iter().map(|mode|mode.direction).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>());
+            Ok(promoted)
+        }else{Ok(receipt)}
+    })
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    struct Fixture{identity:String,source:String,embedding:Vec<f64>}
+    fn sample(id:&str,source:&str,mut x:Vec<f64>)->Fixture{
+        assert!(normalize(&mut x));Fixture{identity:id.into(),source:source.repeat(64),embedding:x}
+    }
+    fn references(rows:&[Fixture])->Vec<Sample<'_>>{rows.iter().map(|r|Sample{
+        identity:&r.identity,source:&r.source,embedding:&r.embedding}).collect()}
+    #[test]fn changes_in_style_axes_learn_from_same_identity_views_and_improve_held_out_retrieval(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let rows=vec![
+            sample("CH1","1",vec![1.,0.25,0.]),sample("CH1","2",vec![-1.,0.25,0.]),
+            sample("CH2","3",vec![0.,-0.25,1.]),sample("CH2","5",vec![0.,-0.25,-1.]),
+            sample("CH1","4",vec![0.,0.25,1.]),sample("CH2","8",vec![1.,-0.25,0.]),
+            // A re-encoded exact feature duplicate cannot contribute to the
+            // held-out rank assessment.
+            sample("CH1","c",vec![1.,0.25,0.]),
+        ];
+        let model=fit(&references(&rows),&Value::Null,&mut b,&c).unwrap();
+        assert_eq!(model["state"],"qualified-retrieval-priority");
+        assert_eq!(model["heldOutOriginals"],2);assert_eq!(model["improvedOriginals"],2);
+        assert_eq!(model["exactFeatureDuplicatesExcluded"],1);assert_eq!(model["regressedOriginals"],0);
+        let weights=vector(&model["weights"]).unwrap();
+        assert!(weights[1]>weights[0]&&weights[1]>weights[2]);
+        assert_eq!(model["heldOutRecallFrontier"],1);assert_eq!(model["confidenceCalibrated"],false);
+    }
+    #[test]fn same_original_or_single_view_cannot_qualify_identity_metric(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let rows=vec![sample("CH1","1",vec![1.,0.]),sample("CH2","2",vec![0.,1.]),sample("CH1","4",vec![0.9,0.1])];
+        let model=fit(&references(&rows),&Value::Null,&mut b,&c).unwrap();
+        assert_eq!(model["state"],"insufficient-multiview-fit");assert!(model["weights"].is_null());
+    }
+}
