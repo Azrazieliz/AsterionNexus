@@ -200,7 +200,7 @@ class NexusCorpusProvider:ContentProvider(){
                 val registry=NexusRegistry(app())
                 local=registry.corpusLocalContent(sha,extent)?.let{
                     ParcelFileDescriptor.open(it,ParcelFileDescriptor.MODE_READ_ONLY)
-                }?:NexusVerifiedOriginalCache.open(app(),sha,extent)?.also{cacheHandle=it}?.descriptor
+                }?:NexusVerifiedOriginalCache.open(app(),sha,extent){signal?.throwIfCanceled()}?.also{cacheHandle=it}?.descriptor
             }else{
                 checkDevice(grant)
                 local=NexusCorpusDevice.open(app(),grant.source.account,grant.source.path,extent,
@@ -389,7 +389,7 @@ class NexusCorpusProvider:ContentProvider(){
                 try{
                     retained=NexusRegistry(c).corpusLocalContent(sha,source.bytes)?.let{
                         ParcelFileDescriptor.open(it,ParcelFileDescriptor.MODE_READ_ONLY)
-                    }?:NexusVerifiedOriginalCache.open(c,sha,source.bytes)?.also{cache=it}?.descriptor
+                    }?:NexusVerifiedOriginalCache.open(c,sha,source.bytes){signal?.throwIfCanceled()}?.also{cache=it}?.descriptor
                 }catch(_:java.io.IOException){closeRetained()}
             }
             val fd=retained

@@ -40,8 +40,14 @@ const EMBEDDINGS:&str="embeddings-";
 /// The host may grant a private disposable directory. An in-process digest
 /// attestation is installed only after exact derivation. A process restart,
 /// missing file, or changed bytes is a miss, never an exclusion.
+type Attestations=Arc<Mutex<BTreeMap<String,String>>>;
+fn process_attestations(root:&Path)->Result<Attestations>{
+    static ROOTS:std::sync::OnceLock<Mutex<BTreeMap<PathBuf,Attestations>>>=std::sync::OnceLock::new();
+    let mut roots=ROOTS.get_or_init(||Mutex::new(BTreeMap::new())).lock().map_err(|_|"E_INTERNAL: projection cache roots")?;
+    Ok(roots.entry(root.to_owned()).or_default().clone())
+}
 pub(super) struct ProjectionCache{
-    root:PathBuf,maximum:u64,attested:Mutex<BTreeMap<String,String>>,
+    root:PathBuf,maximum:u64,attested:Attestations,
 }
 impl ProjectionCache{
     pub(super) fn new(q:&Value)->Result<Self>{
@@ -52,7 +58,8 @@ impl ProjectionCache{
             !std::fs::symlink_metadata(&root)?.file_type().is_dir()||root.canonicalize()?!=root{
             return Err("E_PERMISSION: dedicated canonical host projection cache directory".into());}
         let maximum=q["maximumBytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: projection cache storage grant")?;
-        Ok(Self{root,maximum,attested:Mutex::new(BTreeMap::new())})
+        let attested=process_attestations(&root)?;
+        Ok(Self{root,maximum,attested})
     }
     pub(super) fn resident_bytes(&self)->Result<u64>{
         let count=self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.len()as u64;
@@ -109,8 +116,23 @@ impl ProjectionCache{
             "deletedBitmapFiles":if remove{files}else{0},"deletedBitmapBytes":if remove{bytes}else{0},
             "derivedOnly":true,"canonicalBytesDeleted":0}))
     }
+    // Current-process attestations survive individual Core image sessions.
+    // They never survive process restart or grant a canonical fact.
+    fn known_page(&self,pin:&str)->Result<bool>{
+        Ok(self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.contains_key(&format!("page-{pin}")))
+    }
+    fn remember(&self,label:String,digest:String,b:&mut Budget<'_>)->Result<()>{
+        let mut attested=self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?;
+        let capacity=self.maximum.min(b.limits.memory_bytes/32)/512;
+        if capacity==0{return Ok(())}
+        while !attested.contains_key(&label)&&attested.len()as u64>=capacity{
+            b.charge(1,0)?;
+            let Some(old)=attested.keys().next().cloned()else{break};attested.remove(&old);
+        }
+        attested.insert(label,digest);Ok(())
+    }
     fn clear_class(&self,class:&str)->Result<()>{
-        self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.retain(|key,_|!key.starts_with(class));Ok(())
+        self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.retain(|key,_|!key.starts_with(class)&&!(class==POSTINGS&&key.starts_with("page-")));Ok(())
     }
     pub(super) fn embedding_state(&self,remove:bool,b:&mut Budget<'_>)->Result<Value>{
         let _lock=self.lock()?;let (bytes,files)=self.files(b,Some(EMBEDDINGS),remove)?;
@@ -138,25 +160,52 @@ impl ProjectionCache{
     }
     fn retain<T:Serialize>(&self,class:&str,key:&str,posting:&T,cap:u64,b:&mut Budget<'_>)->Result<()>{
         let _lock=match self.lock(){Ok(v)=>v,Err(_)=>return Ok(())};
-        let (used,_)=match self.files(b,None,false){Ok(v)=>v,Err(_)=>{b.check()?;return Ok(())}};
+        let (mut used,_)=match self.files(b,None,false){Ok(v)=>v,Err(_)=>{b.check()?;return Ok(())}};
         let value=serde_json::to_value(posting)?;
         let size=match crate::native_program::value_bytes(&value,cap,0){Ok(v)=>v,Err(_)=>return Ok(())};
         if size>cap/2{return Ok(());}
         drop(value);
         let bytes=serde_json::to_vec(posting)?;let size=bytes.len()as u64;
-        if size>self.maximum||used.checked_add(size).is_none_or(|v|v>self.maximum)||
-            size>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(());}
+        if size>self.maximum||size>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(());}
         let path=self.path(class,key)?;
         if path.exists(){
-            if !std::fs::symlink_metadata(&path)?.file_type().is_file(){return Ok(());}
-            std::fs::remove_file(&path)?;
+            let meta=std::fs::symlink_metadata(&path)?;
+            if !meta.file_type().is_file(){return Ok(());}
+            used=used.checked_sub(meta.len()).ok_or("E_INTEGRITY: projection occupied extent")?;
         }
+        if used.checked_add(size).is_none_or(|v|v>self.maximum){
+            // A living K07 should not exhaust a disposable cache forever
+            // as its revisions evolve. Retire only old derived artifacts;
+            // current canonical records and any learned model remain intact.
+            let mut candidates=Vec::new();let mut held=0u64;
+            for entry in std::fs::read_dir(&self.root)?{
+                b.charge(1,0)?;let entry=entry?;let candidate=entry.path();
+                if candidate==path{continue;}
+                let name=entry.file_name();let Some(name)=name.to_str()else{continue};
+                if ![POSTINGS,EMBEDDINGS].iter().any(|prefix|name.strip_prefix(*prefix).and_then(|s|s.strip_suffix(".json")).is_some_and(hex_id)){
+                    continue;
+                }
+                let meta=entry.metadata()?;
+                if !meta.file_type().is_file(){return Ok(())}
+                if add_bytes(&mut held,name.len()as u64+candidate.as_os_str().len()as u64+192,cap/4).is_err(){return Ok(())}
+                candidates.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH),candidate,meta.len(),name.trim_end_matches(".json").to_owned()));
+            }
+            candidates.sort_by(|a,z|a.0.cmp(&z.0).then_with(||a.1.cmp(&z.1)));
+            for (_,candidate,length,label) in candidates{
+                if used.checked_add(size).is_some_and(|v|v<=self.maximum){break;}
+                b.check()?;
+                if std::fs::remove_file(candidate).is_err(){return Ok(())}
+                used=used.checked_sub(length).ok_or("E_INTEGRITY: evicted projection extent")?;
+                self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.remove(&label);
+            }
+            if used.checked_add(size).is_none_or(|v|v>self.maximum){return Ok(())}
+        }
+        if path.exists(){std::fs::remove_file(&path)?;}
         b.charge(size.div_ceil(16)+1,0)?;
         let mut file=match std::fs::OpenOptions::new().create_new(true).write(true).open(&path){Ok(v)=>v,Err(_)=>return Ok(())};
         b.output_bytes=b.output_bytes.checked_add(size).ok_or("E_LIMIT: projection write accounting")?;
         if file.write_all(&bytes).and_then(|_|file.sync_all()).is_err(){drop(file);let _=std::fs::remove_file(&path);return Ok(());}
-        let mut attested=self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?;
-        if (attested.len()as u64+1).saturating_mul(512)<=self.maximum.min(b.limits.memory_bytes/32){attested.insert(format!("{class}{key}"),hash(&bytes));}
+        self.remember(format!("{class}{key}"),hash(&bytes),b)?;
         Ok(())
     }
 }
@@ -371,15 +420,30 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
     let retained=crate::native_program::value_bytes(&profile,cap,0)?;
     let mut held=input.checked_add(retained).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: posting projection input")?;
     if held>cap/2{return Err("E_RESOURCE_EXHAUSTED: signed posting input and profile".into());}
+    // A verified immutable K07 revision and exact canonical page may be
+    // consumed repeatedly by new images. Still enforce each current
+    // signed object selector and lease. Only identical process-attested
+    // candidate fields avoid rereading their canonical rows.
+    let page_pin=if cache.is_some(){
+        let roster=operative::digest_metered("native-k07-attested-candidate-page",&q["candidates"],&mut |n|b.charge(n,0))?;
+        Some(operative::digest("native-k07-attested-candidate-scope",&json!({
+            "namespace":snapshot.namespace(),"revision":snapshot.revision(),"profile":profile_id,"roster":roster
+        }))?)
+    }else{None};
+    let attested=match (cache,page_pin.as_deref()){(Some(cache),Some(pin))=>cache.known_page(pin)?,_=>false};
     let mut actual=Vec::new();actual.try_reserve_exact(candidates.len())?;
     let mut seen=BTreeSet::new();
     for candidate in candidates{
         b.branch()?;let object=operative::field(candidate,"object")?;lease.select(object,"")?;
-        let row=snapshot.record("objects",object,b)?.ok_or("E_UNAVAILABLE: actual candidate page object")?;
-        let p=&row["payload"];
-        if row["type"]!="taxonomy:candidate"||p["lifecycle"]=="retired"||
-            ["identity","revision","character","associationStatus","attributes"].into_iter().any(|key|p[key]!=candidate[key]){
-            return Err("E_INTEGRITY: posting input differs from signed canonical candidate".into());}
+        let row=if attested{None}else{Some(snapshot.record("objects",object,b)?.ok_or("E_UNAVAILABLE: actual candidate page object")?)};
+        let p=if let Some(row)=&row{
+            let p=&row["payload"];
+            if row["type"]!="taxonomy:candidate"||p["lifecycle"]=="retired"||
+                ["identity","revision","character","associationStatus","attributes"].into_iter().any(|key|p[key]!=candidate[key]){
+                return Err("E_INTEGRITY: posting input differs from signed canonical candidate".into());
+            }
+            p
+        }else{candidate};
         let id=operative::field(p,"identity")?.to_owned();
         if !seen.insert(id.clone()){return Err("E_IDENTITY: duplicate candidate in page".into());}
         let size=crate::native_program::value_bytes(&p["attributes"],cap,0)?;
@@ -389,6 +453,9 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         actual.push((id,if p["associationStatus"]!="conflicted"{
             p["attributes"].clone()
         }else{Value::Null}));
+    }
+    if !attested{
+        if let (Some(cache),Some(pin))=(cache,page_pin){cache.remember(format!("page-{pin}"),pin,b)?;}
     }
     let count=actual.len();let words=count.div_ceil(64);
     let mut live=vec![true;count];let mut excluded=Vec::new();let mut audit=Vec::new();let mut output_held=held;

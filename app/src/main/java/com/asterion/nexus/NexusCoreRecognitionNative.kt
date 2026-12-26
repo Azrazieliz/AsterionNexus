@@ -95,14 +95,28 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
 
     private fun <T> open(expected:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal,current:()->Unit,
                          block:(NativePackage,NexusPrivateReviewSource.Binding,Card,String,List<NexusPrivateReviewSource.Binding>)->T):T {
-        val edition=checkNotNull(store.reopenSavedGeneralEdition(c,"E08",signal))
+        val selected=checkNotNull(store.coreRecognitionPin(c))
+        val edition=try{store.retained(c,selected)}catch(failure:Exception){
+            signal.throwIfCanceled()
+            // A first signed pack may not have been installed in the
+            // ordinary identity slot yet. Preserve its existing recovery.
+            checkNotNull(store.reopenSavedGeneralEdition(c,"E08",signal))
+        }
         val pin=edition.binding
         require(!edition.candidate&&ref(pin)==expected)
         fun checkLive(){signal.throwIfCanceled();current();store.ordinaryOpening(c,pin,signal)}
         checkLive()
         val admission=edition.admission
         val source=store.file(c,pin)
-        require(hash(source,signal,::checkLive)==pin.sha)
+        if(!NexusCoreProducerProof.matches(source,pin.bytes,pin.sha,signal,::checkLive){
+            hash(source,signal,::checkLive)==pin.sha
+        }){
+            // A changed file is not recognition evidence. Reuse the
+            // authenticated recovery path and let the next pass select
+            // the actual recovered producer, never silently relabel a job.
+            store.reopenSavedGeneralEdition(c,"E08",signal)
+            error("The retained E08 producer changed; reopen recognition")
+        }
         val options=p.copy(admission.trust).put("compute",true).put("edit",false).put("revision",pin.revision)
         // Do not add a trust root just because a file was found in the library.
         // The native runtime verifies each actual owner-signed context policy.
@@ -131,6 +145,20 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         val roster=JSONArray(rows.map{listOf(it.profile,it.namespace,it.revision,it.sha)})
         val rosterDigest=p.digest(roster.toString())
         options.put("dependencies",deps)
+        // The native K07 postings cache was previously unavailable on this
+        // ordinary Core path. Grant only the app-owned disposable directory;
+        // every source lease and recognition decision remains native.
+        val projection=File(c.cacheDir.canonicalFile,"asterion-disposable-projections")
+        if(projection.isDirectory||projection.mkdirs()){
+            val quota=runCatching{
+                val manager=checkNotNull(c.getSystemService(android.os.storage.StorageManager::class.java))
+                checkNotNull(c.getSystemService(android.app.usage.StorageStatsManager::class.java))
+                    .getCacheQuotaBytes(manager.getUuidForPath(projection))
+            }.getOrElse{NexusPhoneBudget.spendable(projection)}
+            val available=minOf(quota,NexusPhoneBudget.spendable(projection)).coerceAtLeast(0L)
+            if(available>0&&projection.canonicalFile==projection)options.put("projectionCache",
+                JSONObject().put("directory",projection.path).put("maximumBytes",available))
+        }
         val project=UUID.nameUUIDFromBytes("nexus-core-native-recognition".toByteArray()).toString()
         options.put("taskRuntime",NexusNativeTaskOptions.durable(c,pin.revision,admission,project)
             .put("recoverableSubmissions",true))
