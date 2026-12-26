@@ -113,6 +113,19 @@ impl<'a> Pages<'a>{
         }
         self.attention_end=Some(end);Ok(end)
     }
+    /// Reuse contiguous authenticated numerical pages for a weight lane.
+    /// No new page, scalar precision or reduction order is invented.
+    fn copy_range(&mut self,operand:usize,mut index:usize,mut target:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()> {
+        while !target.is_empty(){
+            let page=self.window(operand,index,b,c)?;
+            let n=target.len().min(page.len());
+            if n==0{return Err("E_INTEGRITY: empty paged numerical lane".into());}
+            target[..n].copy_from_slice(&page[..n]);
+            index=index.checked_add(n).ok_or("E_LIMIT: paged numerical lane")?;
+            target=&mut target[n..];
+        }
+        Ok(())
+    }
     pub(super) fn get(&mut self,operand:usize,index:usize,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         Ok(self.window(operand,index,b,c)?[0])
     }
@@ -145,11 +158,6 @@ impl Stats{
         if let Some(v)=self.entries.get(&key){return Ok(*v);}
         let v=make()?;if self.entries.len()>=64{if let Some(first)=self.entries.keys().next().copied(){self.entries.remove(&first);}}self.entries.insert(key,v);Ok(v)
     }
-}
-fn conv_source(coord:&[usize],kernel:&[usize],stride:&[usize],pad:&[usize],bound:&[usize])->Option<Vec<usize>>{
-    let mut result=Vec::with_capacity(coord.len());
-    for axis in 0..coord.len(){let p=coord[axis].checked_mul(stride[axis])?.checked_add(kernel[axis])?;
-        if p<pad[axis]||p-pad[axis]>=bound[axis]{return None;}result.push(p-pad[axis]);}Some(result)
 }
 // A full image visits millions of scalar outputs. Decode the signed
 // convolution geometry once, not once per output pixel, and keep the
@@ -254,10 +262,16 @@ fn forward_scalar(op:&str,index:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Valu
                 // kernel is traversed directly without any imposed extent.
                 let mut offsets=[usize::MAX;64];
                 if ks<=offsets.len(){for ki in 0..ks{offsets[ki]=convolution_offset(coord,ki,kernel,stride,pad,input,in_stride).unwrap_or(usize::MAX);}}
-                for i in 0..ic{for ki in 0..ks{
-                    let src=if ks<=offsets.len(){(offsets[ki]!=usize::MAX).then_some(offsets[ki])}
-                        else{convolution_offset(coord,ki,kernel,stride,pad,input,in_stride)};
-                    if let Some(src)=src{sum+=v!(0,(batch*ic+i)*ins+src)*v!(1,(channel*ic+i)*ks+ki);}
+                let mut weights=[0.0f64;64];
+                for i in 0..ic{for first in (0..ks).step_by(weights.len()){
+                    let take=(ks-first).min(weights.len());
+                    p.copy_range(1,(channel*ic+i)*ks+first,&mut weights[..take],b,c)?;
+                    for j in 0..take{
+                        let ki=first+j;
+                        let src=if ks<=offsets.len(){(offsets[ki]!=usize::MAX).then_some(offsets[ki])}
+                            else{convolution_offset(coord,ki,kernel,stride,pad,input,in_stride)};
+                        if let Some(src)=src{sum+=v!(0,(batch*ic+i)*ins+src)*weights[j];}
+                    }
                 }}sum
             }else{
                 // Ascending source ordinals, exactly the prior scatter

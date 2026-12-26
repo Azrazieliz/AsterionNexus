@@ -251,18 +251,29 @@ fn convolution(x:&Tensor,w:&Tensor,bias:Option<&Tensor>,attrs:&Value,transpose:b
     if transpose{
         for batch in 0..x.shape[0]{for ic in 0..input_channels{for input_index in 0..in_spatial{
             budget.charge(u64::try_from(output_channels*kernel_size)?,c)?;let coordinate=coordinates(input_index,&x.shape[2..]);
+            let mut offsets=[usize::MAX;64];
+            if kernel_size<=offsets.len(){for ki in 0..kernel_size{offsets[ki]=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&spatial,&out_stride).unwrap_or(usize::MAX);}}
             for oc in 0..output_channels{for ki in 0..kernel_size{
-                if let Some(target)=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&spatial,&out_stride){let oi=(batch*output_channels+oc)*out_spatial+target;
+                let target=if kernel_size<=offsets.len(){(offsets[ki]!=usize::MAX).then_some(offsets[ki])}
+                    else{convolution_offset(&coordinate,ki,kernel,&stride,&padding,&spatial,&out_stride)};
+                if let Some(target)=target{let oi=(batch*output_channels+oc)*out_spatial+target;
                     output[oi]+=x.values[(batch*input_channels+ic)*in_spatial+input_index]*w.values[(ic*output_channels+oc)*kernel_size+ki];}
             }}
         }}}
     }else{
-        for batch in 0..x.shape[0]{for oc in 0..output_channels{for output_index in 0..out_spatial{
-            budget.charge(u64::try_from(input_channels*kernel_size)?,c)?;let coordinate=coordinates(output_index,&spatial);let mut sum=bias.map_or(0.0,|b|b.values[oc]as f64);
-            for ic in 0..input_channels{for ki in 0..kernel_size{
-                if let Some(source)=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&x.shape[2..],&in_stride){sum+=x.values[(batch*input_channels+ic)*in_spatial+source]as f64*w.values[(oc*input_channels+ic)*kernel_size+ki]as f64;}
-            }}output[(batch*output_channels+oc)*out_spatial+output_index]=sum as f32;
-        }}}
+        for batch in 0..x.shape[0]{for output_index in 0..out_spatial{
+            let coordinate=coordinates(output_index,&spatial);let mut offsets=[usize::MAX;64];
+            if kernel_size<=offsets.len(){for ki in 0..kernel_size{offsets[ki]=convolution_offset(&coordinate,ki,kernel,&stride,&padding,&x.shape[2..],&in_stride).unwrap_or(usize::MAX);}}
+            for oc in 0..output_channels{
+                budget.charge(u64::try_from(input_channels*kernel_size)?,c)?;
+                let mut sum=bias.map_or(0.0,|b|b.values[oc]as f64);
+                for ic in 0..input_channels{for ki in 0..kernel_size{
+                    let source=if kernel_size<=offsets.len(){(offsets[ki]!=usize::MAX).then_some(offsets[ki])}
+                        else{convolution_offset(&coordinate,ki,kernel,&stride,&padding,&x.shape[2..],&in_stride)};
+                    if let Some(source)=source{sum+=x.values[(batch*input_channels+ic)*in_spatial+source]as f64*w.values[(oc*input_channels+ic)*kernel_size+ki]as f64;}
+                }}output[(batch*output_channels+oc)*out_spatial+output_index]=sum as f32;
+            }
+        }}
     }Tensor::new(shape,output)
 }
 
@@ -675,6 +686,55 @@ pub fn integrate(mut state:Tensor,steps:usize,budget:&mut Budget,cancelled:&Atom
 #[cfg(test)]
 mod convolution_offset_fixtures{
     use super::*;
+    #[test]
+    fn cached_dense_convolution_matches_independent_scalar_order(){
+        let cancel=AtomicBool::new(false);
+        for (input,kernel,stride,pad) in [
+            (vec![72],vec![65],vec![2],vec![2]),
+            (vec![13,14],vec![9,9],vec![1,2],vec![2,3]),
+            (vec![6,7,5],vec![3,3,3],vec![2,1,1],vec![1,1,1]),
+            (vec![17,15],vec![3,3],vec![1,1],vec![1,1])
+        ]{
+            let (ic,oc)=(3usize,5usize);
+            for transpose in [false,true]{
+                let mut xs=vec![2,ic];xs.extend(&input);
+                let mut ws=if transpose{vec![ic,oc]}else{vec![oc,ic]};ws.extend(&kernel);
+                let data=|shape:&[usize],seed:usize| (0..extent(shape).unwrap()).map(|i|
+                    (((i*17+seed*11)%101)as f32-50.0)/53.0).collect();
+                let x=Tensor::new(xs.clone(),data(&xs,1)).unwrap();
+                let w=Tensor::new(ws.clone(),data(&ws,2)).unwrap();
+                let bias=Tensor::new(vec![oc],data(&[oc],3)).unwrap();
+                let mut budget=Budget::new(1<<30,1_000_000_000);
+                let actual=convolution(&x,&w,Some(&bias),&serde_json::json!({"stride":stride,"padding":pad}),transpose,&mut budget,&cancel).unwrap();
+                let output=&actual.shape[2..];let ins=extent(&input).unwrap();
+                let outs=extent(output).unwrap();let ks=extent(&kernel).unwrap();
+                let mut expected=vec![0.0f32;actual.values.len()];
+                let source=|coord:&[usize],ki:usize,bound:&[usize]|->Option<Vec<usize>>{
+                    let k=coordinates(ki,&kernel);
+                    coord.iter().enumerate().map(|(i,v)|(v*stride[i]+k[i]).checked_sub(pad[i]).filter(|p|*p<bound[i])).collect()
+                };
+                if transpose{
+                    for b in 0..2{for o in 0..oc{for j in 0..outs{expected[(b*oc+o)*outs+j]=bias.values[o];}}}
+                    for b in 0..2{for i in 0..ic{for q in 0..ins{
+                        let coord=coordinates(q,&input);
+                        for o in 0..oc{for k in 0..ks{if let Some(dst)=source(&coord,k,output){
+                            expected[(b*oc+o)*outs+offset(&dst,&strides(output))]+=x.values[(b*ic+i)*ins+q]*w.values[(i*oc+o)*ks+k];
+                        }}}
+                    }}}
+                }else{
+                    for b in 0..2{for o in 0..oc{for q in 0..outs{
+                        let coord=coordinates(q,output);let mut sum=bias.values[o]as f64;
+                        for i in 0..ic{for k in 0..ks{if let Some(src)=source(&coord,k,&input){
+                            sum+=x.values[(b*ic+i)*ins+offset(&src,&strides(&input))]as f64*w.values[(o*ic+i)*ks+k]as f64;
+                        }}}
+                        expected[(b*oc+o)*outs+q]=sum as f32;
+                    }}}
+                }
+                assert!(expected.iter().zip(&actual.values).all(|(a,b)|a.to_bits()==b.to_bits()));
+            }
+        }
+    }
+
     #[test]
     fn exact_flat_offsets_for_padded_strided_full_kernels(){
         for(bound,kernel,stride,pad)in [

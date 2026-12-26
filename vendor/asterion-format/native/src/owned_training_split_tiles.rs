@@ -144,9 +144,11 @@ fn attention_tile(start:usize,count:usize,s:&[Vec<usize>],attrs:&Value,p:&mut Pa
 }
 fn convolution_tile(op:&str,start:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Value,p:&mut Pages<'_>,gi:Option<usize>,mapping:&[Option<usize>],b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Vec<f32>)>>{
     let transposed=op=="conv_transpose";let input=&s[0][2..];let output=&shape[2..];let kernel=&s[1][2..];
-    let stride=integers(&attrs["stride"])?;let pad=integers(&attrs["padding"])?;
-    let ins=extent(input)?;let outs=extent(output)?;let ks=extent(kernel)?;let(ic,oc)=(s[0][1],shape[1]);
-    let batch=start/(oc*outs);let channel=start/outs%oc;let coord=coordinates(start%outs,output);let is=strides(input);let kstr=strides(kernel);
+    let axes=ConvolutionAxes::new(s,shape,attrs)?;
+    let stride=&axes.stride;let pad=&axes.pad;
+    let (ins,outs,ks)=(axes.input_size,axes.output_size,axes.kernel_size);let(ic,oc)=(s[0][1],shape[1]);
+    let batch=start/(oc*outs);let channel=start/outs%oc;let position=spatial_coordinate(start%outs,output);
+    let coord=&position[..input.len()];
     let mut lower=Vec::new();let mut sizes=Vec::new();let mut empty=false;
     if transposed{for axis in 0..input.len(){let target=coord[axis].checked_add(pad[axis]).ok_or("E_LIMIT: split transpose coordinate")?;
         let lo=target.saturating_sub(kernel[axis]-1).div_ceil(stride[axis]);let hi=(target/stride[axis]).min(input[axis]-1);
@@ -166,12 +168,11 @@ fn convolution_tile(op:&str,start:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
                 if total==0{valid.push(false);x.push(0.0);w.push(p.get(1,channel*ks,b,c)?as f32);continue;}
                 let ch=term/inner;let k=term%inner;
                 if !transposed{
-                    let src=conv_source(&coord,&coordinates(k,kernel),&stride,&pad,input);valid.push(src.is_some());
-                    x.push(if let Some(src)=src{p.get(0,(batch*ic+ch)*ins+offset(&src,&is),b,c)?as f32}else{0.0});
+                    let src=convolution_offset(coord,k,kernel,stride,pad,input,&axes.input_stride);valid.push(src.is_some());
+                    x.push(if let Some(src)=src{p.get(0,(batch*ic+ch)*ins+src,b,c)?as f32}else{0.0});
                     w.push(p.get(1,(channel*ic+ch)*ks+k,b,c)?as f32);
-                }else{valid.push(true);let mut src=coordinates(k,&sizes);for axis in 0..src.len(){src[axis]+=lower[axis];}
-                    let kc=src.iter().enumerate().map(|(a,v)|coord[a]+pad[a]-v*stride[a]).collect::<Vec<_>>();
-                    x.push(p.get(0,(batch*ic+ch)*ins+offset(&src,&is),b,c)?as f32);w.push(p.get(1,(ch*oc+channel)*ks+offset(&kc,&kstr),b,c)?as f32);}
+                }else{valid.push(true);let(src,kc)=gather_transpose_offsets(k,&lower,&sizes,coord,&axes);
+                    x.push(p.get(0,(batch*ic+ch)*ins+src,b,c)?as f32);w.push(p.get(1,(ch*oc+channel)*ks+kc,b,c)?as f32);}
             }
             let a=Tensor::new(vec![1,take,1],x)?;let weight=Tensor::new(if transposed{vec![take,1,1]}else{vec![1,take,1]},w)?;
             let bt=if s.len()==3{Some(Tensor::new(vec![1],vec![if base==0{bias as f32}else{0.0}])?)}else{None};
