@@ -25,7 +25,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,exact_view_observation:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,qnn_nonlinear_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
+pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,exact_view_observation:bool,consume_complete_paged_adjoint:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,qnn_nonlinear_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -152,6 +152,7 @@ impl State {
     }
     pub(crate) fn selective_training(&self)->bool{self.ordinary_training}
     pub(crate) fn exact_view_observation(&self)->bool{self.exact_view_observation}
+    pub(crate) fn consume_complete_paged_adjoint(&self)->bool{self.consume_complete_paged_adjoint}
     pub(crate) fn record_selective_forward(&mut self,nodes:usize){
         self.pruned_forward_nodes=self.pruned_forward_nodes.saturating_add(nodes as u64);
     }
@@ -168,7 +169,7 @@ impl State {
         let matrix_trial=trial::private(program)?;
         let policy=program.get("accelerationPolicy").or_else(||program.get("policy").and_then(|v|v.get("acceleration")));
         let Some(policy)=policy else{
-            self.rules.clear(); self.matrix_trial=false; self.ordinary_training=false;self.exact_view_observation=false;
+            self.rules.clear(); self.matrix_trial=false; self.ordinary_training=false;self.exact_view_observation=false;self.consume_complete_paged_adjoint=false;
             return Ok(())
         };
         if policy.as_object().is_none_or(|fields|fields.len()!=2||fields.keys().any(|key|!matches!(key.as_str(),"schema"|"operations"))){return Err("E_NUMERIC: exact versioned numerical policy fields".into());}
@@ -204,7 +205,8 @@ impl State {
             }
         }
         self.ordinary_training=program["policy"].get("trainingAcceleration").is_some();
-        self.exact_view_observation=program["policy"]["trainingAcceleration"]==TRAINING_MODE;
+        self.exact_view_observation=teaching_observation(&program["policy"]["trainingAcceleration"]);
+        self.consume_complete_paged_adjoint=program["policy"]["trainingAcceleration"]==TRAINING_MODE;
         if let Some(mode)=program["policy"].get("trainingAcceleration"){
             if matrix_trial||!training_mode(mode){return Err("E_PERMISSION: invalid ordinary training mode".into())}
             // A non-Android host has no Qualcomm or Adreno driver. Keep the
@@ -248,11 +250,13 @@ impl State {
 }
 fn backend(x:u32)->&'static str{match x{1=>"vulkan",2=>"qnn-htp",3=>"cpu-neon",_=>"cpu-reference"}}
 fn precision(x:u32)->&'static str{match x{2=>"float16",3=>"int8",_=>"float32"}}
-pub(crate) const TRAINING_MODE:&str="asterion.heterogeneous-training/4";
+pub(crate) const TRAINING_MODE:&str="asterion.heterogeneous-training/5";
+const TRAINING_MODE_V4:&str="asterion.heterogeneous-training/4";
 const TRAINING_MODE_V3:&str="asterion.heterogeneous-training/3";
 const TRAINING_MODE_V2:&str="asterion.heterogeneous-training/2";
 const TRAINING_MODE_V1:&str="asterion.heterogeneous-training/1";
-pub(crate) fn training_mode(mode:&Value)->bool{mode==TRAINING_MODE||mode==TRAINING_MODE_V3||mode==TRAINING_MODE_V2||mode==TRAINING_MODE_V1}
+pub(crate) fn training_mode(mode:&Value)->bool{mode==TRAINING_MODE||mode==TRAINING_MODE_V4||mode==TRAINING_MODE_V3||mode==TRAINING_MODE_V2||mode==TRAINING_MODE_V1}
+pub(crate) fn teaching_observation(mode:&Value)->bool{mode==TRAINING_MODE||mode==TRAINING_MODE_V4}
 /// Ordinary acquisition, distinct from strict one-matrix diagnostics. FP16
 /// is admitted only after comparison to the independently computed reference;
 /// unsupported kernels fall back without changing the model or optimizer.
@@ -285,7 +289,7 @@ pub(crate) fn training_policy(mode:&Value)->Result<Value>{
             "forward":rule(json!([gpu]),0.00001,0.0001),
             "backward":rule(json!([gpu]),0.00001,0.0001)}));
     }
-    if mode==TRAINING_MODE||mode==TRAINING_MODE_V3{
+    if teaching_observation(mode)||mode==TRAINING_MODE_V3{
         // The driver already has actual explicit FP16 forward lowerings.
         // SiLU now fuses its nonlinear gate and product within one HTP graph.
         // Use the ordinary measured cost/reference controller rather than
@@ -293,7 +297,7 @@ pub(crate) fn training_policy(mode:&Value)->Result<Value>{
         for op in ["add","sub","div","relu","sigmoid","silu","tanh","exp","log","sqrt"]{
             operations.insert(op.into(),json!({
                 "forward":rule(json!([npu,gpu]),0.0001,0.001),
-                "backward":rule(if mode==TRAINING_MODE&&matches!(op,"silu"|"sigmoid"|"tanh"){json!([npu,gpu])}else{json!([gpu])},0.00001,0.001)}));
+                "backward":rule(if teaching_observation(mode)&&matches!(op,"silu"|"sigmoid"|"tanh"){json!([npu,gpu])}else{json!([gpu])},0.00001,0.001)}));
         }
         operations.insert("mul".into(),json!({
             "forward":rule(json!([npu,gpu]),0.0001,0.001),
@@ -1067,7 +1071,8 @@ mod source_authored_tests {
         let one=training_policy(&json!(TRAINING_MODE_V1)).unwrap();
         let two=training_policy(&json!(TRAINING_MODE_V2)).unwrap();
         let three=training_policy(&json!(TRAINING_MODE_V3)).unwrap();
-        let four=training_policy(&json!(TRAINING_MODE)).unwrap();
+        let four=training_policy(&json!(TRAINING_MODE_V4)).unwrap();
+        let five=training_policy(&json!(TRAINING_MODE)).unwrap();assert_eq!(four,five);
         assert!(one["operations"].get("mul").is_none());
         assert!(two["operations"].get("mul").is_none());
         assert_eq!(two["operations"]["linear"],three["operations"]["linear"]);

@@ -126,6 +126,27 @@ impl<'a> Pages<'a>{
         }
         Ok(())
     }
+    /// Materialize native device tensor lanes directly from authenticated
+    /// page windows. Preserve the exact old f64-to-f32 casts and traversal
+    /// order, but avoid the cache/index lookup for every transferred scalar.
+    fn append_f32(&mut self,operand:usize,mut index:usize,mut count:usize,target:&mut Vec<f32>,b:&mut Budget,c:&AtomicBool)->Result<()> {
+        index.checked_add(count).ok_or("E_LIMIT: packed device input extent")?;
+        target.try_reserve(count)?;
+        while count!=0{
+            b.charge(0,c)?;
+            let page=self.window(operand,index,b,c)?;
+            let n=count.min(page.len()).min(4096);
+            if n==0{return Err("E_INTEGRITY: empty packed device page".into());}
+            target.extend(page[..n].iter().map(|&v|v as f32));
+            index+=n;count-=n;
+        }Ok(())
+    }
+    fn append_f64(&mut self,operand:usize,index:usize,count:usize,target:&mut Vec<f64>,b:&mut Budget,c:&AtomicBool)->Result<()> {
+        let old=target.len();let end=old.checked_add(count).ok_or("E_LIMIT: packed native upstream extent")?;
+        target.try_reserve(count)?;target.resize(end,0.0);
+        let mut copied=0;while copied<count{b.charge(0,c)?;let n=(count-copied).min(4096);
+            self.copy_range(operand,index.checked_add(copied).ok_or("E_LIMIT: packed upstream offset")?,&mut target[old+copied..old+copied+n],b,c)?;copied+=n;}Ok(())
+    }
     pub(super) fn get(&mut self,operand:usize,index:usize,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         Ok(self.window(operand,index,b,c)?[0])
     }
@@ -341,13 +362,13 @@ fn matrix_tile(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,
         let elements=rows.checked_add(cols).and_then(|v|v.checked_mul(k)).and_then(|v|v.checked_add(take+cols)).ok_or("E_LIMIT: matrix tile residency")?;
         b.reserve((elements as u64).checked_mul(4).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: matrix tile buffers")?)?;
         let mut a=Vec::new();a.try_reserve_exact(rows*k)?;
-        for rr in 0..rows{for kk in 0..k{a.push(p.get(0,((batch*m+row+rr)*k)+kk,b,c)?as f32);}}
+        p.append_f32(0,(batch*m+row)*k,rows*k,&mut a,b,c)?;
         let mut w=Vec::new();w.try_reserve_exact(cols*k)?;
-        if batch_mat{for kk in 0..k{for cc in 0..cols{w.push(p.get(1,(batch*k+kk)*n+col+cc,b,c)?as f32);}}}
-        else{for cc in 0..cols{for kk in 0..k{w.push(p.get(1,(col+cc)*k+kk,b,c)?as f32);}}}
+        if batch_mat{for kk in 0..k{p.append_f32(1,(batch*k+kk)*n+col,cols,&mut w,b,c)?;}}
+        else{p.append_f32(1,col*k,cols*k,&mut w,b,c)?;}
         let x=Tensor::new(if batch_mat{vec![1,rows,k]}else{vec![rows,k]},a)?;
         let weight=Tensor::new(if batch_mat{vec![1,k,cols]}else{vec![cols,k]},w)?;
-        let bias=if s.len()==3{Some(Tensor::new(vec![cols],(0..cols).map(|cc|Ok(p.get(2,col+cc,b,c)?as f32)).collect::<Result<Vec<_>>>()?)?)}else{None};
+        let bias=if s.len()==3{let mut bias=Vec::with_capacity(cols);p.append_f32(2,col,cols,&mut bias,b,c)?;Some(Tensor::new(vec![cols],bias)?)}else{None};
         let mut args=vec![&x,&weight];if let Some(bias)=&bias{args.push(bias);}
         let result=forward::primitive(op,&args,attrs,b,c)?;
         if result.values.len()!=take{return Err("E_INVARIANT: complete-reduction tile result".into());}Ok(result.values)
@@ -359,6 +380,10 @@ fn matrix_tile(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,
 /// Device subproducts are actual proposals, never rounded partial sums.
 fn split_matrix_forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Vec<f32>)>>{
     if b.acceleration.private_matrix_trial()||!b.acceleration.has_device_route(op,"forward"){return Ok(None);}
+    // Fresh ordinary learning never pays for a device partial reduction whose
+    // rounded output cannot be used. The existing ordered CPU route still
+    // computes the exact result; retained v1–v4 signed routes are unchanged.
+    if b.acceleration.consume_complete_paged_adjoint()&&!b.acceleration.requires_device(op,"forward"){return Ok(None);}
     let batch_mat=op=="batch_matmul";let(k,n,m)=if batch_mat{(s[0][2],s[1][2],s[0][1])}else{(s[1][1],s[1][0],extent(&s[0])?/s[1][1])};
     let batch=start/(m*n);let row=start/n%m;let col=start%n;
     let cols=(n-col).min(count).min(128);
@@ -372,10 +397,10 @@ fn split_matrix_forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut P
             let take=(k-base).min(inner);
             b.with_live_scope(|b|{
                 b.reserve(((take as u64)*(cols as u64+1)*16).checked_add((cols as u64)*48+4096).ok_or("E_LIMIT: split forward tile buffers")?)?;
-                let x=(0..take).map(|kk|Ok(p.get(0,(batch*m+row)*k+base+kk,b,c)?as f32)).collect::<Result<Vec<_>>>()?;
+                let mut x=Vec::with_capacity(take);p.append_f32(0,(batch*m+row)*k+base,take,&mut x,b,c)?;
                 let mut weights=Vec::with_capacity(take*cols);
-                if batch_mat{for kk in 0..take{for cc in 0..cols{weights.push(p.get(1,(batch*k+base+kk)*n+col+cc,b,c)?as f32);}}}
-                else{for cc in 0..cols{for kk in 0..take{weights.push(p.get(1,(col+cc)*k+base+kk,b,c)?as f32);}}}
+                if batch_mat{for kk in 0..take{p.append_f32(1,(batch*k+base+kk)*n+col,cols,&mut weights,b,c)?;}}
+                else{for cc in 0..cols{p.append_f32(1,(col+cc)*k+base,take,&mut weights,b,c)?;}}
                 let x=Tensor::new(if batch_mat{vec![1,1,take]}else{vec![1,take]},x)?;
                 let w=Tensor::new(if batch_mat{vec![1,take,cols]}else{vec![cols,take]},weights)?;
                 let bias=if s.len()==3{Some(Tensor::new(vec![cols],(0..cols).map(|cc|if base==0{Ok(p.get(2,col+cc,b,c)?as f32)}else{Ok(0.0)}).collect::<Result<Vec<_>>>()?)?)}else{None};
@@ -571,7 +596,8 @@ fn matrix_adjoint_run(op:&str,arg:usize,start:usize,count:usize,s:&[Vec<usize>],
     if lanes==0{return Err("E_INVARIANT: tiled adjoint progress".into());}
     let remaining=b.max_bytes.saturating_sub(b.live_bytes);
     let tile=((remaining.saturating_sub(3<<20)/64)/(lanes as u64+1)).min(1024).min(reduction as u64)as usize;
-    let accelerated=b.acceleration.has_device_route(op,"backward")&&tile>0;
+    let consume=b.acceleration.consume_complete_paged_adjoint();
+    let accelerated=b.acceleration.has_device_route(op,"backward")&&tile>0&&(!consume||tile>=reduction||b.acceleration.requires_device(op,"backward"));
     if !accelerated&&b.acceleration.requires_device(op,"backward"){return Err("E_RESOURCE_EXHAUSTED: mandatory matrix adjoint tile memory".into());}
     if !accelerated{
         let geometry=matrix_cpu::Adjoint{batch,row,col,inner,available,reduction,m,k,n};
@@ -581,6 +607,7 @@ fn matrix_adjoint_run(op:&str,arg:usize,start:usize,count:usize,s:&[Vec<usize>],
     b.with_live_scope(|b|{
         b.reserve((lanes as u64).checked_mul(32).ok_or("E_LIMIT: matrix adjoint lanes")?)?;
         let mut sums=Vec::with_capacity(lanes);for lane in 0..lanes{sums.push(if let Some(i)=pi{p.get(i,start+lane,b,c)?}else{0.0});}
+        let initial=(consume&&accelerated&&tile>=reduction).then(||sums.clone());
         for base in (0..reduction).step_by(tile){
             let take=(reduction-base).min(tile);
             b.with_live_scope(|b|{
@@ -592,21 +619,11 @@ fn matrix_adjoint_run(op:&str,arg:usize,start:usize,count:usize,s:&[Vec<usize>],
                 if accelerated{
                     let elements=(rows as u64).checked_mul(width as u64).and_then(|v|v.checked_add(width as u64*cols as u64)).and_then(|v|v.checked_add(rows as u64*cols as u64)).ok_or("E_LIMIT: adjoint tile buffers")?;
                     b.reserve(elements.checked_mul(16).and_then(|v|v.checked_add((cols as u64)*8+4096)).ok_or("E_LIMIT: adjoint tile workspace")?)?;
-                    for rr in 0..rows{for kk in 0..width{
-                        let source_row=if arg==0{row}else{base+rr};
-                        av.push(p.get(0,(batch*m+source_row)*k+inner+kk,b,c)?as f32);
-                    }}
-                    if batched{for kk in 0..width{for cc in 0..cols{
-                        let source_col=if arg==0{base+cc}else{col+cc};wv.push(p.get(1,(batch*k+inner+kk)*n+source_col,b,c)?as f32);
-                    }}}
-                    else{for cc in 0..cols{for kk in 0..width{
-                        let source_col=if arg==0{base+cc}else{col+cc};wv.push(p.get(1,source_col*k+inner+kk,b,c)?as f32);
-                    }}}
-                    for rr in 0..rows{for cc in 0..cols{
-                        let source_row=if arg==0{row}else{base+rr};let source_col=if arg==0{base+cc}else{col+cc};
-                        gv.push(p.get(gi,(batch*m+source_row)*n+source_col,b,c)?);
-                    }}
-                    if s.len()==3{for cc in 0..cols{bv.push(p.get(2,if arg==0{base+cc}else{col+cc},b,c)?as f32);}}
+                    for rr in 0..rows{let source_row=if arg==0{row}else{base+rr};p.append_f32(0,(batch*m+source_row)*k+inner,width,&mut av,b,c)?;}
+                    if batched{for kk in 0..width{let source_col=if arg==0{base}else{col};p.append_f32(1,(batch*k+inner+kk)*n+source_col,cols,&mut wv,b,c)?;}}
+                    else{for cc in 0..cols{let source_col=if arg==0{base+cc}else{col+cc};p.append_f32(1,source_col*k+inner,width,&mut wv,b,c)?;}}
+                    for rr in 0..rows{let source_row=if arg==0{row}else{base+rr};let source_col=if arg==0{base}else{col};p.append_f64(gi,(batch*m+source_row)*n+source_col,cols,&mut gv,b,c)?;}
+                    if s.len()==3{p.append_f32(2,if arg==0{base}else{col},cols,&mut bv,b,c)?;}
                 }
                 let clock=std::time::Instant::now();let mut expected=vec![0.0;lanes];count_work(take.checked_mul(lanes).ok_or("E_LIMIT: matrix adjoint terms")?,3,b,c)?;
                 for lane in 0..lanes{for t in 0..take{
@@ -629,7 +646,16 @@ fn matrix_adjoint_run(op:&str,arg:usize,start:usize,count:usize,s:&[Vec<usize>],
                     let w=Tensor::new(if batched{vec![1,width,cols]}else{vec![cols,width]},wv)?;
                     let bias=if s.len()==3{Some(Tensor::new(vec![cols],bv)?)}else{None};
                     let mut args=vec![&x,&w];if let Some(bias)=&bias{args.push(bias);}
-                    let _proposal=crate::native_acceleration::matrix_tile_proposal(op,&args,attrs,Some(arg),Some(&gv),&expected,b,c)?;
+                    let proposal=crate::native_acceleration::matrix_tile_proposal(op,&args,attrs,Some(arg),Some(&gv),&expected,b,c)?;
+                    // A complete output-lane reduction has the same numerical
+                    // boundary as the native in-memory accepted adjoint. The
+                    // existing signed comparison authorizes actual device
+                    // values; retain the independently exact CPU fallback.
+                    if let (Some(initial),Some(values))=(&initial,proposal){
+                        if base!=0||take!=reduction||values.len()!=lanes{return Err("E_INVARIANT: incomplete device adjoint promotion".into());}
+                        for lane in 0..lanes{sums[lane]=initial[lane]+f64::from(values[lane]);}
+                        b.acceleration.record_paged(op,"consumed-complete-device-adjoint");
+                    }
                 }Ok(())
             })?;
         }

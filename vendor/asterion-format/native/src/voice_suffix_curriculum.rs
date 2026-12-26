@@ -81,7 +81,10 @@ pub(super) fn project(source:&Value,fields:&Value,media:&[f32],channels:usize,fr
     // Match the exact ordinary production controller's captured-context shape.
     // No original transcript text before the selected suffix or original
     // waveform-derived target descriptors are inserted into this input.
-    let brief=serde_json::to_string(&json!({"instruction":"","sourceScore":null,"transcript":transcript}))?;
+    let prior_text=if source["voiceLexicalContinuation"]==crate::native_session::voice_phrase::lexical::POLICY{
+        crate::native_session::voice_phrase::lexical::instruction(&chars[..char_at].iter().collect::<String>(),&transcript,&Value::Null,context)?
+    }else{String::new()};
+    let brief=serde_json::to_string(&json!({"instruction":prior_text,"sourceScore":null,"transcript":transcript}))?;
     if brief.len()+2>context{return Ok(None)}
     let mut tokens=Vec::with_capacity(context);tokens.push(1u64);tokens.extend(brief.bytes().map(|b|u64::from(b)+8));tokens.push(2);tokens.resize(context,0);
     let mut prior=VoiceMoments::new(rate)?;
@@ -103,6 +106,7 @@ pub(super) fn project(source:&Value,fields:&Value,media:&[f32],channels:usize,fr
         "sourceEndFrame":frames,"precedingObservedFrames":start,"originalPhoneStart":cut,"observedSuffixPhones":active-cut,
         "targetPaddingFrames":start,"paddingClaimedObserved":false,"broadcastActualPrior":true,"usesFutureTarget":false,"claimsCanonicalIdentity":false});
     if tail_enabled{receipt["tailPolicy"]=json!(TAIL_POLICY);}
+    if !prior_text.is_empty(){receipt["lexicalPolicy"]=json!(crate::native_session::voice_phrase::lexical::POLICY);}
     Ok(Some(Projection{media:cropped,fields:out,receipt}))
 }
 

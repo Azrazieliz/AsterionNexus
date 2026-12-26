@@ -333,9 +333,10 @@ internal object NexusDirectReferenceCreator {
                     specialistRoute?.let{inputs.put("textSpecialistRoute",it)}
                     NexusDirectCreatorPerception.open(c,pin,signal,reader,specialistRoute)?.let{perception->
                         // Reference observations take priority over the brief in a reference construction.
+                        val characterObservations=if(profile=="K01")perception.characterImages(uniqueRefs)else null
                         for((i,ref) in uniqueRefs.withIndex()){
                             signal.throwIfCanceled()
-                            val acquired=if(profile=="K05")perception.audio(ref)else perception.image(ref)
+                            val acquired=characterObservations?.get(i)?:if(profile=="K05")perception.audio(ref)else perception.image(ref)
                             evidence.getJSONObject(i+1).getJSONObject("native").put("learnedInterpretation",acquired)
                         }
                         evidence.getJSONObject(0).getJSONObject("native").put("learnedInterpretation",

@@ -369,6 +369,62 @@ pub(crate) fn ground_multimodal(decoded:&Value,context:&Value,b:&mut Budget,c:&A
 pub(crate) fn ground_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     ground_policy(decoded,context,true,true,true,false,b,c)
 }
+/// Re-read the original acquired source observations, then compare exactly
+/// addressable learned Character fields. The normal complete decoder sees
+/// all selected references; this is projection consistency evaluation, not
+/// independent heldout model training or identity validation.
+fn character_reference_evaluation(candidate:&Value,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if candidate["derivative"]!="K01"||source["state"]!="conditional-acquired-role-holdout"{return Ok(Value::Null)}
+    let character=&candidate["data"]["character"];
+    let mut matched=Vec::new();let(mut fit_matches,mut holdout_matches,mut both_matches,mut unresolved)=(0,0,0,0);
+    for role in source["roles"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;let Some(pointer)=role["role"].as_str().filter(|v|v.starts_with('/'))else{continue};
+        let paths=[format!("/data/character{pointer}"),format!("/data/character/identity{pointer}"),
+            format!("/data/character/attributes{pointer}"),format!("/data/character/features{pointer}")];
+        let found=paths.iter().filter_map(|path|candidate.pointer(path).map(|v|(path,v))).collect::<Vec<_>>();
+        let Some((path,value))=found.first().filter(|_|found.len()==1)else{unresolved+=1;continue};
+        if value.is_null()||!matches!(value,Value::String(_)|Value::Bool(_)|Value::Number(_)){unresolved+=1;continue}
+        let fit=*value==&role["fitPrediction"];let held=if role["state"]=="unobserved"{None}else{Some(*value==&role["holdoutValue"])};
+        fit_matches+=usize::from(fit);holdout_matches+=usize::from(held==Some(true));both_matches+=usize::from(fit&&held==Some(true));
+        let row=json!({"candidatePath":path,"acquiredRole":pointer,"actualCandidateValue":value,"fitPredictionMatches":fit,
+            "withheldProjectionMatches":held,"fitSupportCount":role["fitSupportCount"],"identityVerified":false});
+        let extent=crate::native_program::value_bytes(&row,b.max_bytes,0)?;
+        b.reserve(extent.checked_add(256).ok_or("E_LIMIT: Character candidate evidence receipt")?)?;
+        matched.push(row);
+    }
+    Ok(json!({"schema":"asterion.creator-character-candidate-reference-evaluation/1","state":"measured-conditional-source-consistency",
+        "ownerSelectedIdentity":source["ownerSelectedIdentity"],"withheldOriginal":source["withheldOriginal"],
+        "fitOriginals":source["fitOriginals"],"sourceHoldoutAgreementCount":source["agreementCount"],"sourceHoldoutDifferenceCount":source["differenceCount"],
+        "candidateRoleComparisons":matched,"fitPredictionMatches":fit_matches,"withheldProjectionMatches":holdout_matches,
+        "bothMatches":both_matches,"unresolvedRoleMappings":unresolved,
+        "fullDecoderHadAllOriginals":true,"independentLearnedConstructionVerified":false,"sameIdentityEstablished":false,"canonicalTruth":false}))
+}
+pub(crate) fn ground_character(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=ground_methodology(decoded,context,b,c)?;
+    if context["task"]["characterReferenceSynthesis"].is_null(){return Ok(result)}
+    let source=match b.with_live_scope(|b|crate::native_program::creator_semantics::character_reference_synthesis(context,b,c)){
+        Ok(Some(source))=>source,Ok(None)=>return Ok(result),
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>return Ok(result),
+        Err(error)=>return Err(error)
+    };
+    let extent=crate::native_program::value_bytes(&source,b.max_bytes,0)?;
+    if b.reserve(extent).is_err(){return Ok(result)}
+    let Some(rows)=result["values"].as_array_mut()else{return Ok(result)};
+    for row in rows{
+        if let Ok(candidate)=creator_tree::materialize_proposal(&row["value"]){
+            let receipt=match b.with_live_scope(|b|character_reference_evaluation(&candidate,&source,b,c)){
+                Ok(receipt)=>receipt,
+                Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>continue,
+                Err(error)=>return Err(error)
+            };
+            if receipt.is_object(){
+                let size=crate::native_program::value_bytes(&receipt,b.max_bytes,0)?;
+                if b.reserve(size.checked_add(256).ok_or("E_LIMIT: retained Character eval")?).is_ok(){row["sourceGrounding"]["characterReferenceEvaluation"]=receipt;}
+            }
+        }
+    }
+    Ok(result)
+}
 pub(crate) fn ground_physical(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     ground_policy(decoded,context,true,true,true,true,b,c)
 }
@@ -633,6 +689,20 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         Ok(())
     }
 
+    #[test]fn character_candidate_readback_measures_exact_field_match_not_identity_or_truth()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(32*1024*1024,10_000_000);
+        let source=json!({"state":"conditional-acquired-role-holdout","withheldOriginal":"new","fitOriginals":["a","b"],
+            "roles":[{"role":"/equipment","fitPrediction":"pendant","holdoutValue":"pendant","fitSupportCount":2,"state":"agrees"},
+                {"role":"/brooch","fitPrediction":"silver","holdoutValue":"gold","fitSupportCount":2,"state":"differs"},
+                {"role":"/costume","fitPrediction":"coat","holdoutValue":"cape","fitSupportCount":1,"state":"differs"}]});
+        let candidate=json!({"derivative":"K01","data":{"character":{"features":{"equipment":"pendant","brooch":"silver"},
+            "identity":{"costume":"cloak"},"attributes":{"costume":"cape"}}}});
+        let receipt=character_reference_evaluation(&candidate,&source,&mut b,&cancel)?;
+        assert_eq!(receipt["fitPredictionMatches"],2);assert_eq!(receipt["withheldProjectionMatches"],1);
+        assert_eq!(receipt["bothMatches"],1);assert_eq!(receipt["unresolvedRoleMappings"],1);
+        assert_eq!(receipt["sameIdentityEstablished"],false);assert_eq!(receipt["fullDecoderHadAllOriginals"],true);
+        Ok(())
+    }
     #[test]fn correcting_a_duplicate_theme_cannot_replace_the_other_supported_interpretation()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(32*1024*1024,10_000_000);
         let claim=|id:&str,state:&str,digest:&str|json!({"path":format!("/versions/{id}/composition"),"sourceRoot":"source",

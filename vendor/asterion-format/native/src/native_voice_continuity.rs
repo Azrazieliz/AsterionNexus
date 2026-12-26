@@ -23,7 +23,12 @@ impl State{
         let root=operative::field(stream,"root")?;
         if !sha(root)||!sha(revision){return Err("E_TYPE: Voice continuity work binding".into());}
         let ordinal=stream["phrase"].as_u64().ok_or("E_CLOCK: Voice phrase continuity ordinal")?;
+        let lexical=q.get("lexicalContinuation");
+        if let Some(row)=lexical{
+            if row["policy"]!=super::lexical::POLICY||row.as_object().is_none_or(|v|v.len()!=2)||!row["previousText"].is_string(){return Err("E_SCOPE: exact prior-only lexical Voice context".into())}
+        }
         let Some(previous)=stream.get("previous")else{
+            if lexical.is_some_and(|v|v["previousText"]!=""){return Err("E_EVIDENCE: first phrase has no previous text".into())}
             if ordinal!=0{return Err("E_CLOCK: missing actual preceding Voice state".into());}
             return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,tail:None,tail_enabled,root:root.into(),revision:revision.into(),ordinal,digest:None}));
         };
@@ -33,6 +38,11 @@ impl State{
             body["lastWavSha256"].as_str().is_none_or(|v|!sha(v))||body["measuredChannel"]!=0{
             return Err("E_INTEGRITY: exact preceding Voice state".into());
         }
+        if let Some(row)=lexical{
+            if body["lexicalContinuationPolicy"]!=super::lexical::POLICY||body["lastTextDigest"]!=operative::digest("voice-lexical-text",&row["previousText"])?{
+                return Err("E_INTEGRITY: previous exact delivered lexical context changed".into())
+            }
+        }else if body.get("lexicalContinuationPolicy").is_some(){return Err("E_SCOPE: retained lexical Voice route changed".into())}
         let frames=body["observedFrames"].as_u64().filter(|n|*n>0).ok_or("E_CLOCK: actual preceding Voice samples")?;
         let values=body["moments"].as_array().filter(|a|a.len()==10).ok_or("E_TYPE: Voice moment extent")?;
         let mut moments=[0.;10];for(i,v)in values.iter().enumerate(){moments[i]=number(v)?;}
@@ -120,6 +130,10 @@ impl State{
             "moments":self.moments.values().map(bits),"lastWavSha256":wav,"lastPcmSha256":last_hash,
             "recentPhrase":{"frames":recent.frames,"moments":recent.values().map(bits),"pcmSha256":last_hash},
             "claimsCanonicalIdentity":false});
+        if let Some(lexical)=result.get("lexicalContinuation"){
+            if lexical["policy"]!=super::lexical::POLICY||lexical["currentTextDigest"].as_str().is_none_or(|v|!sha(v))||lexical["usesFutureTarget"]!=false{return Err("E_INTEGRITY: selected delivered lexical receipt".into())}
+            body["lexicalContinuationPolicy"]=json!(super::lexical::POLICY);body["lastTextDigest"]=lexical["currentTextDigest"].clone();
+        }
         if let Some(state)=tail{body["recentTail"]=json!({"policy":TAIL_POLICY,"frames":state.frames,"values":state.values().map(bits),"pcmSha256":last_hash});}
         Ok(json!({"digest":operative::digest(DOMAIN,&body)?,"body":body}))
     }

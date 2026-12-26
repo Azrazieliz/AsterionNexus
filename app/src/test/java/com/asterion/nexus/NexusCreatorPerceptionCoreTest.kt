@@ -86,6 +86,24 @@ class NexusCreatorPerceptionCoreTest {
         val short=NexusCreatorPerceptionCore.regionCondition(child,parent,18)
         assertFalse(short.contains("hyp?"));assertTrue(short.toByteArray(Charsets.UTF_8).size<=18)
     }
+    @Test fun measuredWorkReservesCoarseCoverageBeforeFairDetail(){
+        val effort=NexusCreatorPerceptionCore.Effort(1800)
+        // Three independent whole originals are observed first.
+        repeat(3){assertTrue(effort.next());effort.record(90)}
+        assertEquals(330L,effort.remaining())
+        val first=effort.spent();val firstShare=effort.fairShare(3)
+        assertEquals(110L,firstShare)
+        assertTrue(effort.nextWithin(first,firstShare));effort.record(90)
+        assertFalse(effort.nextWithin(first,firstShare))
+        val next=effort.spent();val share=effort.fairShare(2)
+        assertEquals(120L,share)
+        assertTrue(effort.nextWithin(next,share));effort.record(90)
+        val final=effort.spent();val lastShare=effort.fairShare(1)
+        assertEquals(150L,lastShare)
+        assertTrue(effort.nextWithin(final,lastShare));effort.record(90)
+        assertFalse(effort.next())
+        assertEquals(540L,effort.spent())
+    }
     @Test fun effortUsesActualMeasuredWork(){
         val budget=NexusCreatorPerceptionCore.Effort(900)
         assertTrue(budget.next());budget.record(120);assertTrue(budget.next());budget.record(120);assertFalse(budget.next())

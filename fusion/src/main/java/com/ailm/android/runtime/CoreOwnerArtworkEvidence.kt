@@ -52,6 +52,19 @@ internal object CoreOwnerArtworkEvidence {
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,location_key TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,location_key)
         )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_feature_projection_state (
+            image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            source_revision TEXT NOT NULL,edition TEXT NOT NULL,authority INTEGER NOT NULL,
+            prior_proof TEXT NOT NULL,source_sha TEXT NOT NULL,learning_allowed INTEGER NOT NULL,
+            image_required INTEGER NOT NULL,subject_required INTEGER NOT NULL,
+            PRIMARY KEY(image_id,source_revision,edition,authority)
+        )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_feature_recovery (
+            image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            source_revision TEXT NOT NULL,edition TEXT NOT NULL,authority INTEGER NOT NULL,
+            prior_proof TEXT NOT NULL,source_sha TEXT NOT NULL,features TEXT NOT NULL,
+            PRIMARY KEY(image_id,source_revision,edition,authority)
+        )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_originals (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,scope TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,scope)
@@ -131,18 +144,13 @@ internal object CoreOwnerArtworkEvidence {
     /** One unlabeled feature contribution per byte-identical original and
      * scope. This is population adaptation, not pseudo-labeling. Each new
      * original updates the sufficient statistics in the same transaction. */
-    private fun observePopulation(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,evidence:JSONObject){
-        val learned=evidence.optJSONObject("learnedFeatures")?.takeIf{it.optBoolean("learningAllowed")}?:return
+    private fun observePopulation(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,evidence:JSONObject):Boolean{
+        val learned=evidence.optJSONObject("learnedFeatures")?.takeIf{it.optBoolean("learningAllowed")}?:return false
+        var changed=false
         val source=evidence.getJSONObject("original").getString("sha256")
         fun retain(scope:String,vectors:List<JSONArray>){
-            if(vectors.isEmpty())return
-            val d=vectors.first().length();if(d==0||vectors.any{it.length()!=d})return
-            val mean=DoubleArray(d)
-            for(vector in vectors) for(i in 0 until d){
-                val x=vector.getDouble(i);if(!x.isFinite())return;mean[i]+=x/vectors.size
-            }
-            val norm=kotlin.math.sqrt(mean.sumOf{it*it});if(!norm.isFinite()||norm==0.0)return
-            for(i in mean.indices)mean[i]/=norm
+            val mean=CoreE08LearningRecovery.normalizedMean(vectors)?:return
+            val d=mean.size
             val previous=db.rawQuery("""SELECT count,sums,squares FROM fusion_e08_population_moments
                 WHERE edition=? AND authority=? AND scope=?""",arrayOf(ref.edition,ref.authority.toString(),scope)).use{
                 if(it.moveToFirst())Triple(it.getLong(0),JSONArray(it.getString(1)),JSONArray(it.getString(2)))else null
@@ -159,11 +167,12 @@ internal object CoreOwnerArtworkEvidence {
                 put("edition",ref.edition);put("authority",ref.authority);put("scope",scope)
                 put("count",(previous?.first?:0L)+1L);put("sums",sums.toString());put("squares",squares.toString())
             })
-            db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1 WHERE slot=1");bank=null
+            db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1 WHERE slot=1");bank=null;changed=true
         }
         learned.optJSONArray("image")?.let{retain("image",listOf(it))}
         val subjects=learned.getJSONArray("subjects")
         retain("subject",(0 until subjects.length()).mapNotNull{subjects.getJSONObject(it).optJSONArray("embedding")})
+        return changed
     }
 
     private fun retainReviewSource(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:String,location:String){
@@ -220,7 +229,8 @@ internal object CoreOwnerArtworkEvidence {
             if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1)) else null
         }?:return
         val evidence=row.second
-        val features=evidence.optJSONObject("learnedFeatures")?.takeIf{it.optBoolean("learningAllowed")}?:return
+        val features=(recoveredFeatures(db,ref,imageId,sourceRevision,row.first)?:evidence.optJSONObject("learnedFeatures"))
+            ?.takeIf{it.optBoolean("learningAllowed")}?:return
         val source=evidence.optJSONObject("original")?.optString("sha256")?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}?:return
         val (kind,embedding)=if(scope in setOf("illustration","content_rating")&&subjectIndex==null){
             "image" to features.optJSONArray("image")
@@ -302,13 +312,77 @@ internal object CoreOwnerArtworkEvidence {
             throw SQLiteException("Could not save an exact Core Analysis observation.")
     }
 
+    fun retainedLearning(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String?):CoreOwnerArtworkAnalysis.RetainedLearning?{
+        if(revision==null)return null
+        return db.rawQuery("""SELECT proof,evidence FROM fusion_native_recognition_evidence
+            WHERE image_id=? AND source_revision=? AND edition=? AND authority=?""",
+            arrayOf(imageId.toString(),revision,ref.edition,ref.authority.toString())).use{
+            if(it.moveToFirst())CoreOwnerArtworkAnalysis.RetainedLearning(it.getString(0),it.getString(1))else null
+        }
+    }
+    private fun recoveredFeatures(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String,proof:String):JSONObject?=
+        db.rawQuery("""SELECT features FROM fusion_e08_feature_recovery
+            WHERE image_id=? AND source_revision=? AND edition=? AND authority=? AND prior_proof=?""",
+            arrayOf(imageId.toString(),revision,ref.edition,ref.authority.toString(),proof)).use{
+            if(it.moveToFirst())JSONObject(it.getString(0))else null
+        }
+
+    private fun markProjection(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String,
+                               proof:String,source:String,features:JSONObject){
+        val required=CoreE08LearningRecovery.requirements(features)?:return
+        upsert(db,"fusion_e08_feature_projection_state",ContentValues().apply{
+            put("image_id",imageId);put("source_revision",revision);put("edition",ref.edition);put("authority",ref.authority)
+            put("prior_proof",proof);put("source_sha",source);put("learning_allowed",if(required.allowed)1 else 0)
+            put("image_required",if(required.image)1 else 0);put("subject_required",if(required.subject)1 else 0)
+        })
+    }
+
     fun alreadyObserved(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String?,sha:String?):Boolean{
-        if(revision!=null&&db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence
-            WHERE image_id=? AND source_revision=? AND edition=? AND authority=? LIMIT 1""",
-            arrayOf(imageId.toString(),revision,ref.edition,ref.authority.toString())).use{it.moveToFirst()})return true
-        return sha!=null&&db.rawQuery("""SELECT 1 FROM fusion_e08_population_originals
-            WHERE edition=? AND authority=? AND source_sha=? AND scope='image' LIMIT 1""",
-            arrayOf(ref.edition,ref.authority.toString(),sha)).use{it.moveToFirst()}
+        fun acquired(source:String?,scope:String)=source!=null&&db.rawQuery("""SELECT 1 FROM fusion_e08_population_originals
+            WHERE edition=? AND authority=? AND source_sha=? AND scope=? LIMIT 1""",
+            arrayOf(ref.edition,ref.authority.toString(),source,scope)).use{it.moveToFirst()}
+        val imageKnown=acquired(sha,"image")
+        if(imageKnown&&acquired(sha,"subject"))return true
+        // New work has an exact proof-bound compact state. Avoid parsing
+        // the potentially large recognition receipt during every scan.
+        val state=if(revision==null)null else db.rawQuery("""SELECT s.source_sha,s.learning_allowed,s.image_required,s.subject_required
+            FROM fusion_e08_feature_projection_state s JOIN fusion_native_recognition_evidence n
+              ON n.image_id=s.image_id AND n.source_revision=s.source_revision AND n.edition=s.edition AND n.authority=s.authority AND n.proof=s.prior_proof
+            WHERE s.image_id=? AND s.source_revision=? AND s.edition=? AND s.authority=?""",
+            arrayOf(imageId.toString(),revision,ref.edition,ref.authority.toString())).use{
+            if(it.moveToFirst())it.getString(0) to CoreE08LearningRecovery.Requirements(it.getInt(1)==1,it.getInt(2)==1,it.getInt(3)==1)else null
+        }
+        if(state!=null){
+            if(sha!=null&&sha!=state.first)return false
+            return state.second.complete(acquired(state.first,"image"),acquired(state.first,"subject"))
+        }
+        // Historical receipts have no compact projection state yet. Reopen
+        // only that exact retained record, not Library bytes.
+        val retained=retainedLearning(db,ref,imageId,revision)
+        if(retained==null)return imageKnown
+        val evidence=JSONObject(retained.evidence)
+        val source=evidence.optJSONObject("original")?.optString("sha256")
+        if(sha!=null&&source!=sha)return false
+        val projected=if(revision!=null)recoveredFeatures(db,ref,imageId,revision,retained.proof)
+            ?:evidence.optJSONObject("learnedFeatures") else null
+        return CoreE08LearningRecovery.complete(projected,acquired(source,"image"),acquired(source,"subject"),true)
+    }
+
+    /** Persist a projection separately from the original signed recognition
+     * receipt. No new filing, tag, or Review state; the earlier proof is
+     * immutable and corrections can consume exact recovered features. */
+    fun retainRecoveredLearning(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String,
+                                 retained:CoreOwnerArtworkAnalysis.RetainedLearning,raw:String):Boolean{
+        check(db.inTransaction())
+        require(retainedLearning(db,ref,imageId,revision)==retained){"Retained recognition changed before feature recovery"}
+        val old=JSONObject(retained.evidence);val source=old.getJSONObject("original").getString("sha256")
+        val features=CoreE08LearningRecovery.verify(old,retained.proof,JSONObject(raw))
+        upsert(db,"fusion_e08_feature_recovery",ContentValues().apply{
+            put("image_id",imageId);put("source_revision",revision);put("edition",ref.edition);put("authority",ref.authority)
+            put("prior_proof",retained.proof);put("source_sha",source);put("features",features.toString())
+        })
+        markProjection(db,ref,imageId,revision,retained.proof,source,features)
+        return observePopulation(db,ref,JSONObject().put("original",old.getJSONObject("original")).put("learnedFeatures",features))
     }
 
     /** Materialize the native observations into the existing searchable
@@ -396,6 +470,7 @@ internal object CoreOwnerArtworkEvidence {
                 put("authority",ref.authority);put("proof",result.receiptSha);put("evidence",raw)
             })
             projectNative(db,imageId,evidence)
+            evidence.optJSONObject("learnedFeatures")?.let{markProjection(db,ref,imageId,sourceRevision,result.receiptSha,result.sourceSha,it)}
             observePopulation(db,ref,evidence)
         }
         if (passOwner == null || step == null) return

@@ -1443,11 +1443,55 @@ object StandaloneRuntime {
             try{
                 if(port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref))
                     return E08LearningSlice(order,id,false,false,false,"Identification edition changed.")
+                // Existing completed native source evidence can repair a
+                // missing feature projection without restaging the artwork
+                // or rerunning the whole identity/catalogue traversal.
+                val retained=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,item.imageId,revision)
+                if(retained!=null&&revision!=null){
+                    val signal=android.os.CancellationSignal()
+                    fun current(){
+                        signal.throwIfCanceled()
+                        if(Thread.currentThread().isInterrupted||port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref)||
+                            ReviewProcessing.revision(item.imageId,nexusRatingSource(item.imageId))!=revision||
+                            nexusArtworkCatalogStore().hasSourceConflict(item.imageId))throw android.os.OperationCanceledException()
+                    }
+                    val recovered=try{current();port.recoverNativeLearning(ref,retained,signal,::current)}
+                    catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(failure:Exception){
+                        current()
+                        return E08LearningSlice(order,id,false,true,false,"Retained native feature recovery is pending; original was not downloaded again.")
+                    }
+                    if(recovered!=null){
+                        current()
+                        val changed=database.writableDatabase.transaction(exclusive=false){
+                            current()
+                            CoreOwnerArtworkEvidence.retainRecoveredLearning(this,ref,item.imageId,revision,retained,recovered)
+                        }
+                        val allowed=JSONObject(recovered).getJSONObject("features").optBoolean("learningAllowed")
+                        if(allowed&&!CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,revision,item.original.sha256)){
+                            return E08LearningSlice(order,id,false,true,false,"Retained feature projection exists but population acquisition remains pending.")
+                        }
+                        return E08LearningSlice(item.importedOrder,item.imageId,false,false,changed,
+                            if(changed)"Acquired visual learning from the exact retained observation; no original transfer."
+                            else "Retained observation checked; no new eligible visual features.")
+                    }
+                }
                 val outcome=runOwnerArtworkAnalysis(item.imageId,item.original,null,null,ref)
                 if(outcome["ok"]!=true)return E08LearningSlice(order,id,false,
                     outcome["status"]!=CoreArtworkFallbackPolicy.HOLD,false,
                     outcome["message"]?.toString()?.take(240)?:"Original unavailable; retry retained.")
-                return E08LearningSlice(item.importedOrder,item.imageId,false,false,true,"Analyzed an exact Library original for native visual learning.")
+                val updated=nexusRatingSource(item.imageId)
+                val updatedRevision=ReviewProcessing.revision(item.imageId,updated)
+                val learned=CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,updatedRevision,updated?.sha256)
+                if(!learned){
+                    val pending=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,item.imageId,updatedRevision)
+                    if(pending!=null&&JSONObject(pending.evidence).optJSONObject("learnedFeatures")?.optBoolean("learningAllowed")!=false){
+                        return E08LearningSlice(order,id,false,true,false,"Native observation retained; actual visual acquisition is pending.")
+                    }
+                }
+                return E08LearningSlice(item.importedOrder,item.imageId,false,false,learned,
+                    if(learned)"Verified an exact Library original's native visual acquisition."
+                    else "Original retained without new eligible visual acquisition.")
             }finally{autonomousImageGate.unlock()}
         }
         return E08LearningSlice(order,id,false,false,false,"Reused previously verified Library observations.")

@@ -641,6 +641,122 @@ pub(crate) fn structure_multimodal(context:Value,b:&mut Budget,c:&AtomicBool)->R
     }
     Ok(context)
 }
+/// A Character reference group is an exact acquired whole-original
+/// observation, not an identity assertion. Choose the held-out original
+/// deterministically by source identity before inspecting its semantics. The
+/// fit side and withheld side have no shared custody/evidence groups.
+pub(crate) fn character_reference_synthesis(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let goals=&context["task"]["objective"]["goals"];
+    if goals["referenceConstruction"]!=true||!goals["selectedIdentity"].is_string()||
+        context["task"]["objective"]["identity"]!=goals["selectedIdentity"]{return Ok(None)}
+    let Some(roots)=goals["referenceRoots"].as_array()else{return Ok(None)};
+    let Some(rows)=context["task"]["evidence"].as_array()else{return Ok(None)};
+    let mut allowed=BTreeSet::new();
+    for root in roots{
+        b.charge(1,c)?;let Some(root)=root.as_str().filter(|s|s.len()==64&&s.bytes().all(|n|n.is_ascii_digit()||matches!(n,b'a'..=b'f')))else{return Ok(None)};
+        if !allowed.insert(root){return Ok(None)}
+    }
+    let mut reference=BTreeMap::new();
+    for(row_i,row)in rows.iter().enumerate(){
+        b.charge(1,c)?;
+        let Some(root)=row["root"].as_str().filter(|r|allowed.contains(r))else{continue};
+        if row["sha256"]!=root||!row["mime"].as_str().is_some_and(|s|s.starts_with("image/")){continue}
+        let native=&row["native"];let custody=&native["referenceCustody"];
+        if custody["schema"]!="asterion.creator-reference-custody/1"||custody["sha256"]!=root||
+            custody["size"]!=row["bytes"]||custody["mime"]!=row["mime"]||row["bytes"].as_u64().unwrap_or(0)==0{continue}
+        let Some(groups)=row["groups"].as_array()else{continue};
+        let groups=groups.iter().map(Value::as_str).collect::<Option<BTreeSet<_>>>();
+        let Some(groups)=groups.filter(|g|!g.is_empty()&&g.contains(root))else{continue};
+        let Some(report)=accepted_report(native,root,"image")else{continue};
+        if report["producerRevision"]!=row["provenance"]["receipt"]["revision"]||
+            report["producerRevision"].as_str().is_none_or(str::is_empty){continue}
+        if reference.insert(root,(row_i,groups,report,native)).is_some(){return Ok(None)}
+    }
+    let Some((&heldout,(_,heldout_groups,heldout_report,heldout_native)))=reference.last_key_value()else{return Ok(None)};
+    if reference.len()<2{return Ok(None)}
+    // Select a deterministic set of disjoint originals. Sharing sources or
+    // acquisition-group aliases does not multiply the effective fit support.
+    let mut used=heldout_groups.clone();let mut fit=Vec::new();
+    for (&root,(i,groups,report,native)) in &reference{
+        b.charge(groups.len()as u64+1,c)?;
+        if root==heldout||!used.is_disjoint(groups){continue}
+        used.extend(groups.iter().copied());fit.push((root,*i,*report,*native));
+    }
+    if fit.is_empty(){return Ok(None)}
+    let whole=|report:&Value,native:&Value,b:&mut Budget,c:&AtomicBool|->Result<Option<(usize,BTreeMap<String,Value>)>>{
+        let mut selected=None;
+        for(i,row)in report["windows"].as_array().into_iter().flatten().enumerate(){
+            b.charge(1,c)?;let scope=&row["scope"];
+            let Some(rect)=rect(&scope["encodedRasterRect"])else{continue};
+            if !scope["parentRegionId"].is_null()||rect[0]!=0||rect[1]!=0||scope["sourceWidth"]!=rect[2]||scope["sourceHeight"]!=rect[3]||
+                rect[2]==0||rect[3]==0||native["observations"].as_array().is_none_or(|a|!a.iter().any(|o|o["width"]==rect[2]&&o["height"]==rect[3]))||row["operation"]!="interpret/image"||
+                row["inputSha256"].as_str().is_none_or(|s|s.len()!=64)||row["outputSha256"].as_str().is_none_or(|s|s.len()!=64){continue}
+            if selected.is_some(){return Ok(None)}
+            let values=agreement(row,b,c)?;if values.is_empty(){return Ok(None)}selected=Some((i,values));
+        }Ok(selected)
+    };
+    let mut observed_fit=Vec::new();
+    for (root,index,report,native) in fit{
+        if let Some((window,fields))=whole(report,native,b,c)?{observed_fit.push((root,index,window,fields));}
+    }
+    let Some((heldout_window,heldout_fields))=whole(heldout_report,heldout_native,b,c)?else{return Ok(Some(json!({
+        "schema":"asterion.creator-character-reference-synthesis/1","state":"heldout-observation-unavailable","withheldOriginal":heldout,
+        "sameIdentityEstablished":false,"independentLearnedConstructionVerified":false})))};
+    if observed_fit.is_empty(){return Ok(None)}
+    let mut role_index=BTreeMap::<String,BTreeMap<String,(Value,Vec<Value>)>>::new();
+    for (root,index,window,fields) in &observed_fit{
+        for (role,value) in fields{
+            b.charge(1,c)?;
+            let digest=crate::operative::digest_metered("creator-character-observed-role/1",value,&mut|n|b.charge(n,c))?;
+            let proof=json!({"sourceRoot":root,"evidencePointer":format!("/task/evidence/{index}/native/learnedInterpretation/windows/{window}/alternatives"),"role":role});
+            let extent=crate::native_program::value_bytes(&proof,b.max_bytes,0)?;
+            b.reserve(extent.checked_add(role.len()as u64+512).ok_or("E_LIMIT: character role support")?)?;
+            let entry=role_index.entry(role.clone()).or_default().entry(digest).or_insert_with(||(value.clone(),Vec::new()));entry.1.push(proof);
+        }
+    }
+    let mut roles=Vec::new();let mut fit_variations=Vec::new();let(mut comparable,mut consistent,mut differing)=(0,0,0);
+    for(role,alternatives)in role_index{
+        b.charge(1,c)?;
+        // The fit side is selected before viewing the held-out values.
+        // Disagreement is informative variation, never an identity failure.
+        if alternatives.len()!=1{
+            let row=json!({"role":role,"fitAlternatives":alternatives.into_values().map(|(value,support)|json!({"value":value,"sourceSupport":support})).collect::<Vec<_>>(),
+                "holdoutValue":heldout_fields.get(&role),"identityInvariantEstablished":false});
+            let extent=crate::native_program::value_bytes(&row,b.max_bytes,0)?;
+            b.reserve(extent.checked_add(256).ok_or("E_LIMIT: Character fit variation")?)?;fit_variations.push(row);continue
+        }
+        let (_, (prediction,support))=alternatives.into_iter().next().unwrap();
+        let held=heldout_fields.get(&role);
+        let state=if let Some(value)=held{comparable+=1;if value==&prediction{consistent+=1;"agrees"}else{differing+=1;"differs"}}else{"unobserved"};
+        let row=json!({"role":role,"fitPrediction":prediction,"fitSupport":support,"fitSupportCount":support.len(),
+            "holdoutValue":held,"holdoutWindow":heldout_window,"state":state,"identityInvariantEstablished":false});
+        let extent=crate::native_program::value_bytes(&row,b.max_bytes,0)?;b.reserve(extent.checked_add(256).ok_or("E_LIMIT: Character heldout evidence")?)?;
+        roles.push(row);
+    }
+    Ok(Some(json!({"schema":"asterion.creator-character-reference-synthesis/1","state":"conditional-acquired-role-holdout",
+        "ownerSelectedIdentity":goals["selectedIdentity"],"withheldOriginal":heldout,
+        "fitOriginals":observed_fit.iter().map(|(root,_,_,_)|*root).collect::<Vec<_>>(),
+        "roles":roles,"fitVariations":fit_variations,"comparableRoles":comparable,"agreementCount":consistent,"differenceCount":differing,
+        "holdoutSelection":"lexicographically-last-original-root-before-role-inspection",
+        "fitPredictionsExcludeHoldout":true,"sameIdentityEstablished":false,"canonicalTruth":false,
+        "independentLearnedConstructionVerified":false})))
+}
+pub(crate) fn structure_character(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=structure_multimodal(context,b,c)?;
+    if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("characterReferenceSynthesis");}
+    let actual=b.with_live_scope(|b|character_reference_synthesis(&result,b,c));
+    let report=match actual{
+        Ok(report)=>report,
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>
+            Some(json!({"schema":"asterion.creator-character-reference-synthesis/1","state":"resource-pending","sameIdentityEstablished":false,"independentLearnedConstructionVerified":false})),
+        Err(error)=>return Err(error),
+    };
+    if let Some(report)=report{
+        let size=crate::native_program::value_bytes(&report,b.max_bytes,0)?;
+        if b.reserve(size.checked_add(256).ok_or("E_LIMIT: retained Character synthesis")?).is_ok(){result["task"]["characterReferenceSynthesis"]=report;}
+    }
+    Ok(result)
+}
 pub(crate) fn structure_physical(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut context=structure_multimodal(context,b,c)?;
     if let Some(task)=context.get_mut("task").and_then(Value::as_object_mut){task.remove("physicalSceneAcquisition");}
@@ -690,6 +806,38 @@ fn structure_policy(mut context:Value,cross_original:bool,b:&mut Budget,c:&Atomi
 #[cfg(test)]mod tests{
     use super::*;
     fn budget()->Budget{Budget::new(64*1024*1024,10_000_000)}
+    #[test] fn character_reference_synthesis_keeps_distinct_originals_and_blind_fit_roles()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=budget();
+        let source=|key:&str,costume:&str,held:bool|{
+            let root=key.repeat(64);let value=json!({"equipment":"pendant","costume":costume,"brooch":if held{"gold"}else{"silver"}});
+            json!({"root":root,"sha256":root,"mime":"image/png","bytes":42,"groups":[root],
+                "provenance":{"receipt":{"revision":"signed-producer"}},
+                "native":{"referenceCustody":{"schema":"asterion.creator-reference-custody/1","sha256":root,"mime":"image/png","size":42},
+                    "observations":[{"width":120,"height":80}],
+                    "learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"producerRevision":"signed-producer",
+                        "modality":"image","independentlyAccepted":false,"windows":[{"complete":true,"operation":"interpret/image",
+                            "inputSha256":"a".repeat(64),"outputSha256":"b".repeat(64),"scope":{"parentRegionId":null,"regionId":"whole","encodedRasterRect":[0,0,120,80],"sourceWidth":120,"sourceHeight":80},
+                            "alternatives":[{"value":value,"searchComplete":true,"independentlyAccepted":false}]}]}}})
+        };
+        let(a,z,h)=(source("1","coat",false),source("2","jacket",false),source("3","cape",true));
+        let context=json!({"task":{"objective":{"identity":"owner-ref","goals":{"referenceConstruction":true,"selectedIdentity":"owner-ref","referenceRoots":[a["root"],z["root"],h["root"]]}},
+            "evidence":[a,z,h]}});
+        let structured=structure_character(context.clone(),&mut b,&cancel)?;
+        let witness=&structured["task"]["characterReferenceSynthesis"];
+        assert_eq!(witness["fitOriginals"],json!(["1".repeat(64),"2".repeat(64)]));
+        assert_eq!(witness["withheldOriginal"],"3".repeat(64));
+        assert_eq!(witness["agreementCount"],1);assert_eq!(witness["differenceCount"],1);
+        assert_eq!(witness["fitVariations"][0]["role"],"/costume");
+        assert_eq!(witness["fitVariations"][0]["fitAlternatives"].as_array().unwrap().len(),2);
+        assert_eq!(witness["sameIdentityEstablished"],false);
+        assert_eq!(structured["task"]["evidence"][0]["native"]["learnedInterpretation"],context["task"]["evidence"][0]["native"]["learnedInterpretation"]);
+        let mut alias=context.clone();alias["task"]["evidence"][1]["groups"]=json!(["2".repeat(64),"3".repeat(64)]);
+        let witness=character_reference_synthesis(&alias,&mut b,&cancel)?.unwrap();
+        assert_eq!(witness["fitOriginals"],json!(["1".repeat(64)]));
+        let mut failed=context.clone();failed["task"]["evidence"][2]["native"]["observations"][0]["width"]=json!(121);
+        assert_eq!(character_reference_synthesis(&failed,&mut b,&cancel)?.unwrap()["state"],"heldout-observation-unavailable");
+        Ok(())
+    }
     #[test] fn unfamiliar_regions_contribute_typed_provisional_relations()->Result<()>{
         let cancel=AtomicBool::new(false);let root="new-source";
         let window=|id:&str,parent:Value,r:[u64;4],name:&str|json!({

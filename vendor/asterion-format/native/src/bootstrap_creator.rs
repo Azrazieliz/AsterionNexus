@@ -436,7 +436,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K03"{"creator.ground-proposals-v5"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v6"}else if profile=="K03"{"creator.ground-proposals-v5"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
             let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
             let correction=creator_grounding_context(input.clone(),report.clone());
             let corrected=grounded(call("decode-one",vec![correction]),input.clone());
@@ -461,7 +461,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             let binding=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator context binding")?
                 .iter_mut().find(|row|row["name"]=="captured_context").ok_or("E_MODEL: Creator captured context")?;
             let context=binding["value"].take();
-            binding["value"]=json!({"op":if profile=="K03"{"creator.structure-evidence-v4"}else{"creator.structure-evidence-v3"},"context":context});
+            binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v5"}else if profile=="K03"{"creator.structure-evidence-v4"}else{"creator.structure-evidence-v3"},"context":context});
             // Store measured composition provenance beside, not inside, the
             // exact signed training-pair wire. Reopened downstream review can
             // distinguish composed teaching from a single learned decode.

@@ -195,6 +195,70 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,examples,retryPendingIdentityMetric=true)
         }
 
+    /** The source inference and all exact original measurements already
+     * exist in the completed task. Recover the very same learned features
+     * without opening, downloading, decoding or rerunning the image. */
+    private fun retainedFeatures(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,state:String,
+                                 sha:String,signal:CancellationSignal,current:()->Unit):JSONObject {
+        val features=query(native,pin,id,"/payload/observations/features") as JSONObject
+        val groups=if(state=="grounded-interpretation")query(native,pin,id,"/payload/subjects") as JSONArray else JSONArray()
+        val measurements=JSONArray()
+        for(region in 0 until features.getJSONArray("shape").getInt(1)){
+            val root="/payload/measurements/measurements/$region"
+            val local=JSONObject()
+            for(field in listOf("color","shape","texture")){
+                try{query(native,pin,id,"$root/$field")?.let{local.put(field,it)}}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();current()}
+            }
+            measurements.put(local)
+        }
+        val learned=NexusE08ConceptEvidence.project(native,pin.revision,features,groups,signal,measurements)
+        val allowed=try{
+            NexusVisualLessonVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
+            NexusCreatorPersonalVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
+            true
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();current();false}
+        return learned.put("learningAllowed",allowed)
+    }
+    fun recoverLearning(ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,
+                        signal:CancellationSignal,current:()->Unit):String? =
+        open(ref,signal,current){native,pin,_,_,_->
+            val evidence=JSONObject(retained.evidence)
+            require(p.digest(evidence)==retained.proof&&evidence.getString("schema")=="nexus.core-native-recognition/1")
+            val original=evidence.getJSONObject("original");val sha=original.getString("sha256")
+            require(p.sha.matches(sha)&&original.getLong("size")>0)
+            val task=evidence.getString("task");val id=evidence.getString("object")
+            signal.throwIfCanceled();current()
+            val result=try{JSONObject(native.request(JSONObject().put("method","derivativeTask").put("operation","result")
+                .put("task",task).toString()))}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(failure:Exception){
+                signal.throwIfCanceled();current()
+                if(failure.message?.contains("E_UNAVAILABLE")==true)return@open null
+                throw failure
+            }
+            val witness=NexusNativeRecognitionReview.witness(result,task,pin.namespace,pin.revision)
+            require(p.same(witness,evidence.getJSONObject("checkpoint")))
+            val outputs=result.getJSONArray("outputs")
+            require((0 until outputs.length()).map{outputs.getJSONObject(it)}.count{
+                it.optString("namespace")==pin.namespace&&it.optString("revision")==pin.revision&&
+                    it.opt("outputView")==false&&it.optString("object")==id
+            }==1)
+            require(query(native,pin,id,"/payload/role")=="executable.results"&&query(native,pin,id,"/payload/canonical_write")==false&&
+                query(native,pin,id,"/payload/traversalComplete")==true)
+            val observed=query(native,pin,id,"/payload/source") as JSONObject
+            require(p.same(observed,original))
+            val state=query(native,pin,id,"/payload/interpretationState") as String
+            require(state==evidence.getString("interpretation"))
+            val learned=retainedFeatures(native,pin,id,state,sha,signal,current)
+            current()
+            JSONObject().put("schema","nexus.e08-retained-feature-recovery/1").put("priorProof",retained.proof)
+                .put("sourceSha256",sha).put("task",task).put("object",id).put("checkpoint",witness)
+                .put("features",learned).put("canonicalWrite",false).toString()
+        }
+
     fun analyze(ref:CoreOwnerArtworkAnalysis.Ref,original:CoreOwnerArtworkAnalysis.Original,
                 signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.Result =
         open(ref,signal,current){native,pin,card,roster,rows->
@@ -254,31 +318,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             // embeddings. Retain them only for the exact original/producer.
             run {
                 try {
-                    val features=query(native,pin,id,"/payload/observations/features") as JSONObject
-                    // Unlabeled image population learning does not require
-                    // a unique semantic reading. Subject features do.
-                    val groups=if(state=="grounded-interpretation")query(native,pin,id,"/payload/subjects") as JSONArray else JSONArray()
-                    val measurements=JSONArray()
-                    // Narrow reads return only the actual retained statistics,
-                    // not the potentially large full-resolution pixel-run list.
-                    for(region in 0 until features.getJSONArray("shape").getInt(1)){
-                        val root="/payload/measurements/measurements/$region"
-                        val local=JSONObject()
-                        for(field in listOf("color","shape","texture")){
-                            try{query(native,pin,id,"$root/$field")?.let{local.put(field,it)}}
-                            catch(cancel:android.os.OperationCanceledException){throw cancel}
-                            catch(_:Exception){signal.throwIfCanceled();current()}
-                        }
-                        measurements.put(local)
-                    }
-                    val learned=NexusE08ConceptEvidence.project(native,pin.revision,features,groups,signal,measurements)
-                    val allowed=try{
-                        NexusVisualLessonVault.enforceBoundaries(c,setOf(original.sha),emptySet(),signal)
-                        NexusCreatorPersonalVault.enforceBoundaries(c,setOf(original.sha),emptySet(),signal)
-                        true
-                    }catch(cancel:android.os.OperationCanceledException){throw cancel}
-                    catch(_:Exception){signal.throwIfCanceled();current();false}
-                    evidence.put("learnedFeatures",learned.put("learningAllowed",allowed))
+                    val learned=retainedFeatures(native,pin,id,state,original.sha,signal,current)
+                    evidence.put("learnedFeatures",learned)
                     original.reviewedConceptExamples?.let{examples->
                         val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,examples,learned,signal)
                         evidence.put("learnedConceptProposals",activeConceptProposals(rows,proposals,signal,current))

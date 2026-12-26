@@ -136,10 +136,25 @@ internal class NexusDirectCreatorPerception private constructor(
         }finally{if(b!==full)b.recycle()}
     }
     @Suppress("DEPRECATION")
-    fun image(ref:NexusDirectReferenceCreator.Source):JSONObject{
-        val result=report(ref.sha,"image")
+    fun image(ref:NexusDirectReferenceCreator.Source):JSONObject=imagePass(ref,report(ref.sha,"image"),false,null)
+
+    /** Give every distinct actual Character original a whole-image acquired
+     * observation before any source consumes the expensive native-detail
+     * budget. Reuse those exact completed/failed windows, then partition
+     * remaining real measured work across sources without rescanning roots. */
+    fun characterImages(refs:List<NexusDirectReferenceCreator.Source>):List<JSONObject>{
+        val reports=refs.map{ref->imagePass(ref,report(ref.sha,"image"),true,null)}
+        for((i,ref) in refs.withIndex()){
+            signal.throwIfCanceled()
+            imagePass(ref,reports[i],false,effort.fairShare(refs.size-i))
+        }
+        return reports
+    }
+    private fun imagePass(ref:NexusDirectReferenceCreator.Source,result:JSONObject,coarseOnly:Boolean,share:Long?):JSONObject{
+        val start=effort.spent()
+        fun admitted()=if(share==null)effort.next()else effort.nextWithin(start,share)
         val dims=card.windows["image"]
-        if(dims==null||dims.size!=3||dims[0]!=4||!effort.next()||!card.operations.containsKey("image"))return result
+        if(dims==null||dims.size!=3||dims[0]!=4||!admitted()||!card.operations.containsKey("image"))return result
         val h=dims[1];val w=dims[2]
         var nativeAttempted=0L
         var nativeCompleted=0L
@@ -153,9 +168,22 @@ internal class NexusDirectCreatorPerception private constructor(
             result.put("originalPixels",plan.root.area)
             val prior=hashMapOf<String,JSONObject>()
             val rows=result.getJSONArray("windows")
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i);val scope=row.getJSONObject("scope")
+                val id=scope.getString("regionId");require(prior.put(id,row)==null)
+                regionsAttempted++;val complete=row.optBoolean("complete")&&(row.optJSONArray("alternatives")?.length()?:0)>0
+                if(complete)regionsCompleted++
+                if(scope.optBoolean("nativeResolutionWindow")){
+                    val r=scope.getJSONArray("encodedRasterRect")
+                    val area=Math.multiplyExact((r.getInt(2)-r.getInt(0)).toLong(),(r.getInt(3)-r.getInt(1)).toLong())
+                    nativeAttempted+=area;if(complete)nativeCompleted+=area
+                }
+            }
             for(region in plan.regions()){
                 signal.throwIfCanceled()
-                if(!effort.next())break
+                if(coarseOnly&&region.parent!=null)break
+                if(prior.containsKey(region.id))continue
+                if(!admitted())break
                 val scope=JSONObject().put("regionId",region.id).put("parentRegionId",region.parent?:JSONObject.NULL)
                     .put("encodedRasterRect",region.coordinates()).put("sourceWidth",originalW).put("sourceHeight",originalH)
                     .put("headWidth",w).put("headHeight",h).put("depth",region.depth)
@@ -192,6 +220,7 @@ internal class NexusDirectCreatorPerception private constructor(
                     nativeAttempted+=region.area
                     if(completed)nativeCompleted+=region.area
                 }
+                if(coarseOnly)break
                 // Failed/ambiguous semantics do not establish that later
                 // diverse regions are useless. Continue within measured work.
             }

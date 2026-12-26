@@ -176,6 +176,16 @@ internal object NexusCreatorPerceptionCore {
         fun next()=allowance>used&&(expected==0L||expected<=allowance-used)
         fun record(work:Long){if(work<=0){used=allowance;return};used=(used+work.coerceAtMost(Long.MAX_VALUE-used));expected=maxOf(expected,work)}
         fun spent()=used
+        fun remaining()=(allowance-used).coerceAtLeast(0)
+        fun fairShare(remainingSources:Int):Long {
+            require(remainingSources>0)
+            return remaining()/remainingSources
+        }
+        fun nextWithin(start:Long,share:Long):Boolean{
+            if(!next()||start>used||share<0)return false
+            val left=share-(used-start)
+            return left>0&&(expected==0L||expected<=left)
+        }
     }
     fun alternatives(output:JSONObject,text:String?):JSONArray {
         val result=JSONArray()

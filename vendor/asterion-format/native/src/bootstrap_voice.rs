@@ -336,6 +336,10 @@ fn window(
             "signal.program",wave,true,b)?);
     }
     let score_conditioned=crate::native_session::voice_phrase::score_condition::admitted(src)?;
+    if src["voiceLexicalContinuation"]==crate::native_session::voice_phrase::lexical::POLICY{
+        let bytes=value_bytes(&src["ownedAssets"]["initialVoice"]["observations"],b.limits.memory_bytes,0)?;b.charge(bytes.saturating_mul(4),0)?;
+    }
+    let lexical_continuity=causal_continuity&&crate::native_session::voice_phrase::lexical::admitted(src)?;
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
     // The exact acquired production prefix also owns a deterministic
@@ -366,6 +370,15 @@ fn window(
         *port=source_score.clone();
         program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields").and_then(Value::as_object_mut).ok_or("E_MODEL: scored performance receipt")?.insert("voiceSourceScore".into(),source_score);
         templates["productionContract"]["inputs"]["voiceSourceScore"]=contract("e06","produce/voice",&["voiceSourceScore"],&[])["inputs"]["voiceSourceScore"].clone();
+    }
+    if lexical_continuity{
+        let prior=json!({"op":"get","value":{"op":"input","path":""},"path":"/voicePriorText","default":{"op":"const","value":""}});
+        let brief=program["body"]["value"]["bindings"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["name"]=="brief")).ok_or("E_MODEL: lexical continuity acquired brief")?;
+        let port=brief.pointer_mut("/value/value/request/fields/inputs/fields/captured_context/fields/instruction").ok_or("E_MODEL: exact lexical continuation input")?;
+        if *port!=json!({"op":"const","value":""}){return Err("E_MODEL: original empty lexical capture changed".into())}
+        *port=prior.clone();
+        program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields").and_then(Value::as_object_mut).ok_or("E_MODEL: lexical Voice receipt")?.insert("voicePriorText".into(),prior);
+        templates["productionContract"]["inputs"]["voicePriorText"]=contract("e06","produce/voice",&["voicePriorText"],&[])["inputs"]["voicePriorText"].clone();
     }
     if causal_continuity{
         let width=dimension(&spec["context_width"])?;
@@ -428,6 +441,7 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    if lexical_continuity{production_card["lexicalContinuationPolicy"]=json!(crate::native_session::voice_phrase::lexical::POLICY);}
     if score_conditioned{production_card["scoreConditioningPolicy"]=json!(crate::native_session::voice_phrase::score_condition::POLICY);}
     if src["voiceSingingPlanner"]=="asterion.voice-acquired-original-singing-plan/1"{
         let id=nonempty(profile,"id")?;

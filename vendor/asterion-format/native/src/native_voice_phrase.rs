@@ -11,6 +11,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_intra_phrase.rs"]mod intra;
 #[path="voice_singing_plan.rs"]mod singing;
 #[path="voice_score_condition.rs"]pub(crate) mod score_condition;
+#[path="voice_lexical_continuity.rs"]pub(crate) mod lexical;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -512,6 +513,7 @@ impl NativeSession{
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);}
+            if config["lexicalContinuationPolicy"]==lexical::POLICY&&condition.is_none(){result["lexicalContinuationPolicy"]=json!(lexical::POLICY);}
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
             if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none(){result["continuityPolicy"]=json!(continuity::POLICY);
                 if config["causalTailProjection"]==causal_moments::TAIL_POLICY{result["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}}
@@ -636,6 +638,13 @@ impl NativeSession{
             let score=score_condition::run_score(source,text,phones,notes,&languages,rate,capacity,samples)?;
             input["voiceSourceScore"]=score.clone();Some(score)
         }else{None};
+        let prior_text=if let Some(row)=q.get("lexicalContinuation"){
+            if config["lexicalContinuationPolicy"]!=lexical::POLICY||causal.is_none()||q["reviewTransition"]==true{return Err("E_SCOPE: acquired prior-only lexical Voice continuation unavailable".into())}
+            let prior=operative::field(row,"previousText")?;
+            let context_capacity=positive("contextCapacity")?;
+            let instruction=lexical::instruction(prior,text,actual_score.as_ref().unwrap_or(&Value::Null),context_capacity)?;
+            input["voicePriorText"]=json!(instruction);Some(instruction)
+        }else{None};
         if let Some(features)=&features{input["voiceContinuity"]=features.clone();}
         let intra_available=config["intraPhraseCausalPolicy"]==intra::POLICY&&condition.is_none()&&q["reviewTransition"]!=true;
         if let Some(rows)=refinement{
@@ -649,6 +658,7 @@ impl NativeSession{
         let result=&response["result"];
         let payload=&result["objects"][1]["payload"];
         if let Some(score)=&actual_score{if payload["voiceSourceScore"]!=*score{return Err("E_INTEGRITY: acquired controller omitted score conditioning".into())}}
+        if let Some(prior)=&prior_text{if payload["voicePriorText"]!=*prior{return Err("E_INTEGRITY: acquired controller omitted exact lexical continuity".into())}}
 
         if let Some(route)=learned_route{if payload["audioSpecialistSelection"]!=*route{return Err("E_INTEGRITY: acquired Voice producer did not retain the selected route".into())}}
         if intra_available&&payload["causalVoiceRows"]!=refinement.map(|v|v["rows"].clone()).unwrap_or(Value::Null){return Err("E_INTEGRITY: acquired Voice controller omitted actual per-phone continuity".into());}
@@ -753,6 +763,9 @@ impl NativeSession{
             output["intraPhraseCausalPolicy"]=json!(intra::POLICY);output["intraPhraseCausalCapacity"]=json!(capacity);
             if let Some(rows)=refinement{output["intraPhraseConditioningDigest"]=json!(operative::digest("voice-intra-phrase-rows",&rows["rows"])?) }
         }
+        if let Some(prior)=prior_text{output["lexicalContinuation"]=json!({"policy":lexical::POLICY,"currentTextDigest":operative::digest("voice-lexical-text",&json!(text))?,
+            "previousTextDigest":operative::digest("voice-lexical-text",&q["lexicalContinuation"]["previousText"])?,
+            "instructionDigest":operative::digest("voice-lexical-instruction",&json!(prior))?,"instructionBytes":prior.len(),"usesFutureTarget":false,"claimsIdentity":false});}
         if let Some(score)=actual_score{output["scoreConditioningPolicy"]=json!(score_condition::POLICY);output["scoreConditioningDigest"]=json!(operative::digest("voice-source-score",&score)?);}
         if let Some(state)=causal{
             output["continuityPolicy"]=json!(continuity::POLICY);

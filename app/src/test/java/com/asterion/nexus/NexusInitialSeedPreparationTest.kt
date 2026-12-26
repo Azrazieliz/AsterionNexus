@@ -19,6 +19,7 @@ class NexusInitialSeedPreparationTest{
             assertFalse(NexusInitialSeedPreparation.selected(domain,profile,JSONObject(row.toString()).put("purpose","private-component-study")))
             assertFalse(NexusInitialSeedPreparation.selected(domain,"E01",row))
         }
+        assertTrue(NexusInitialSeedPreparation.selected(domain,"E06",source().put("voiceCapacityEdition","nexus.voice.orchestral48k.v2")))
         assertFalse(NexusInitialSeedPreparation.selected(domain,"E06",source().put("voiceCapacityEdition","nexus.voice.symphonic48k.v8")))
         assertFalse(NexusInitialSeedPreparation.selected(domain,"E08",source().put("recognitionCapacityTier","frontier")))
     }

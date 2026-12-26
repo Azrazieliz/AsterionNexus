@@ -62,6 +62,16 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
     samples:&mut SampleBatch,b:&mut Budget<'_>)->Result<()> {
     if request["profile"]!="E06" {return Ok(())}
     for ((stage,ordinal),page) in &mut samples.rows {
+        if matches!(page["corpus"].as_str(),Some("phonology"|"performance")){
+            let source=&request["proposal"]["architecture"]["source"];
+            if source["voiceLexicalContinuation"]==crate::native_session::voice_phrase::lexical::POLICY{
+                let visit=saved["cursors"][stage.as_str()].as_u64().unwrap_or(0).wrapping_add(*ordinal);
+                if visit%2==0{let bytes=value_bytes(&source["ownedAssets"]["initialVoice"]["observations"],b.limits.memory_bytes,0)?;b.charge(bytes.saturating_mul(4),0)?;}
+                let row=Arc::get_mut(page).ok_or("E_INVARIANT: aliased Voice context lesson")?;
+                let role=row["corpus"].as_str().ok_or("E_MODEL: contextual Voice role")?.to_owned();
+                crate::native_session::voice_phrase::lexical::project(source,&mut row["fields"],&role,visit)?;
+            }
+        }
         if page["corpus"]!="waveform-flow"||page["fields"].get("media").is_none(){continue}
         // The extra media field can only have been introduced by storage's
         // verified compact-source path. The earlier codec stage must be

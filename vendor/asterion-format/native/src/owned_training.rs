@@ -923,7 +923,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
         let mut optimizer_element_steps=0u64;let mut optimizer_tensor_steps=0u64;let mut optimizer_steps_executed=0u64;
         let mut teaching=cadence::SliceCadence::default();
-        let observe_teaching=program["policy"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE;
+        let observe_teaching=crate::native_acceleration::teaching_observation(&program["policy"]["trainingAcceleration"]);
         for step in start..end{
             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;

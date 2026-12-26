@@ -47,6 +47,12 @@ interface CoreOwnerArtworkAnalysis {
      * verified original-byte grant for this revision, without opening art. */
     fun verify(ref: Ref, signal: CancellationSignal, current: () -> Unit): Long
 
+    /** Recover only actual retained visual features from a prior exact
+     * source-bound native result. Null means the retained native observation
+     * no longer exists; transient/resource failures must remain retryable. */
+    data class RetainedLearning(val proof:String,val evidence:String)
+    fun recoverNativeLearning(ref:Ref,retained:RetainedLearning,signal:CancellationSignal,current:()->Unit):String? = null
+
     /** Runs the exact real native analysis against the Core-owned staged original. */
     fun analyze(ref: Ref, original: Original, signal: CancellationSignal, current: () -> Unit): Result
 }

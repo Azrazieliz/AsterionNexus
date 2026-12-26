@@ -104,6 +104,11 @@ internal object NexusCoreAnalysisSelection {
                 NexusCoreAnalysisNative.verify(c,live.file,live.grant,signal,current)
                 return live.grant.maximumOriginalBytes
             }
+            override fun recoverNativeLearning(ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,
+                                               signal:CancellationSignal,current:()->Unit):String? {
+                if(state(c)!=State.Unselected)return null
+                return nativeRecognition.recoverLearning(ref,retained,signal,current)
+            }
             override fun analyze(ref:CoreOwnerArtworkAnalysis.Ref, original:CoreOwnerArtworkAnalysis.Original,
                                  signal:CancellationSignal, current:()->Unit):CoreOwnerArtworkAnalysis.Result {
                 if(state(c)==State.Unselected)return nativeRecognition.analyze(ref,original,signal,current)

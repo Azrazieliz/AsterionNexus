@@ -129,6 +129,14 @@ internal object NexusVoicePhrases {
         if(!project.isNullOrBlank())identity.put("productionProject",project)
         val learnedRoute=if(route==null&&requiredVoice==null&&approvedTask==null)voiceRoute(c,pin,signal)else null
         learnedRoute?.let{identity.put("audioSpecialistSelection",it)}
+        val lexicalPolicy="asterion.voice-acquired-lexical-continuation/1"
+        val lexicalEnabled=lines.size>1&&route==null&&requiredVoice==null&&approvedTask==null&&originalSinging==null&&
+            NexusVisualKnowledge.read(c,pin,signal){native->
+                val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString()))
+                require(info.getString("revision")==pin.revision)
+                info.optString("lexicalContinuationPolicy")==lexicalPolicy&&info.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"
+            }
+        if(lexicalEnabled)identity.put("voiceLexicalContinuationPolicy",lexicalPolicy)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -264,6 +272,7 @@ internal object NexusVoicePhrases {
             // Do not change request identity halfway through an older
             // already-retained work produced without causal state.
             val continuityEnabled=continuityAvailable&&(existingFirst==null||existingFirst.has("voiceContinuity"))
+            require(!lexicalEnabled||continuityEnabled&&limits.optString("lexicalContinuationPolicy")==lexicalPolicy)
             val tailEnabled=continuityEnabled&&limits.optString("causalTailProjection")=="asterion.voice-acoustic-short-tail/1"
             var continuityState:JSONObject?=null
             var observedVoiceFrames=0L
@@ -295,6 +304,8 @@ internal object NexusVoicePhrases {
                         if(index>0)continuity.put("previous",checkNotNull(continuityState){"The verified prior Voice continuity state is missing."})
                         request.put("continuity",continuity)
                     }
+                    if(lexicalEnabled)request.put("lexicalContinuation",JSONObject().put("policy",lexicalPolicy)
+                        .put("previousText",if(index==0)"" else lines[index-1].getString("text")))
                     val requestId=p.digest(request)
                     val prior=try{
                         checkpoint.openRead().use{
@@ -402,6 +413,14 @@ internal object NexusVoicePhrases {
                                 tail.getLong("frames")==n.toLong()&&tail.getString("pcmSha256")==body.getString("lastPcmSha256")&&tail.getJSONArray("values").length()==8)
                             for(j in 0 until 8)require(tail.getJSONArray("values").getString(j).matches(Regex("[0-9a-f]{16}")))
                         }else require(!body.has("recentTail"))
+                        if(lexicalEnabled){
+                            val lexical=record.getJSONObject("lexicalContinuation")
+                            require(lexical.getString("policy")==lexicalPolicy&&body.getString("lexicalContinuationPolicy")==lexicalPolicy&&
+                                body.getString("lastTextDigest")==lexical.getString("currentTextDigest")&&p.sha.matches(lexical.getString("currentTextDigest"))&&
+                                p.sha.matches(lexical.getString("instructionDigest"))&&!lexical.getBoolean("usesFutureTarget")&&!lexical.getBoolean("claimsIdentity"))
+                            if(index==0)require(lexical.getInt("instructionBytes")==0)
+                            else require(lexical.getString("previousTextDigest")==checkNotNull(continuityState).getJSONObject("body").getString("lastTextDigest"))
+                        }
                         if(index==0)require(!record.has("continuityConditioning"))
                         else{
                             val binding=record.getJSONObject("continuityConditioning")
