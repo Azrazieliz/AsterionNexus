@@ -133,7 +133,7 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                             RadioButton(selected=text=="false",onClick={text="false"});Text("No")}
                     }else if(editable)OutlinedTextField(text,{text=it},label={Text(if(strings)"New values, one per line" else "New value")},singleLine=!strings)
                     else Text("This structured field is developed through its file-owned native observation or construction operation.")
-                    if(editable)Button(enabled=!busy&&signerAvailable,onClick={execute{signal->
+                    fun pendingChange():JSONObject{
                         val replacement:Any=when{
                             values!=null->(0 until values.length()).map{values.get(it)}.first{it.toString()==text}
                             type=="integer"->text.trim().toLong()
@@ -142,7 +142,28 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                             strings->JSONArray(text.lines().map(String::trim).filter(String::isNotEmpty))
                             else->text
                         }
-                        val change=JSONObject().put("field",chosen).put("expected",field.get("value")).put("replacement",replacement)
+                        return JSONObject().put("field",chosen).put("expected",field.get("value")).put("replacement",replacement)
+                    }
+                    fun impactMessage(result:JSONObject):String{
+                        val impact=result.optJSONObject("themeImpact")?:return ""
+                        if(impact.optString("state")!="computed")return " Inheritance impact was not evaluated: "+impact.optString("reason")
+                        val rows=impact.optJSONArray("versions")?:JSONArray()
+                        if(rows.length()==0)return " No effective Theme version changed."
+                        val titles=(0 until rows.length()).map{index->rows.getJSONObject(index).run{
+                            val title=optString("title").takeIf{it.isNotBlank()&&it!="null"}?:getString("version")
+                            title+if(optInt("unresolvedConflicts")>0)" (unresolved relationships)" else ""
+                        }}
+                        return " Affected Theme versions: "+titles.joinToString(", ")+"."
+                    }
+                    if(editable&&pin.profile=="K03")TextButton(enabled=!busy&&signerAvailable,onClick={execute{signal->
+                        val change=pendingChange()
+                        val result=withContext(Dispatchers.IO){NexusKnowledgeEvolution.apply(app,checkNotNull(row),
+                            JSONObject().put("operation","preview").put("changes",JSONArray().put(change)),signal)}
+                        require(result.optString("state")=="reconciled-preview"&&!result.optBoolean("published"))
+                        status="Preview only. No revision saved."+impactMessage(result)
+                    }}){Text("Preview inherited changes")}
+                    if(editable)Button(enabled=!busy&&signerAvailable,onClick={execute{signal->
+                        val change=pendingChange()
                         val result=withContext(Dispatchers.IO){
                             val current=checkNotNull(row)
                             if(fields?.optJSONObject("evolutionOperations")?.has("confirmed-corrections")==true){
@@ -154,7 +175,7 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                                 JSONObject().put("operation","apply").put("changes",JSONArray().put(change)),signal)
                         }
                         require(result.optString("state")=="evolved")
-                        chosen="";text="";refresh(signal);status="New reconciled Knowledge revision saved."
+                        chosen="";text="";refresh(signal);status="New reconciled Knowledge revision saved."+impactMessage(result)
                     }}){Text("Apply and evolve")}
                 }
             }

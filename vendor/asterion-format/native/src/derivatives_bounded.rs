@@ -596,6 +596,9 @@ fn theme_components(shared: &Value, local: &Value, kind: &str, conflicts: &mut V
 }
 
 fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Result<Value> {
+    resolve_theme_data(snapshot, domain(snapshot,"theme"), id, p)
+}
+fn resolve_theme_data(snapshot: &Value, theme: &Value, id: &str, p: &mut Projection<'_, '_>) -> Result<Value> {
     let base = p.live;
     if let Some(projection) = snapshot.get("projection") {
         if projection["schema"] != "asterion.snapshot-projection/1" { return Err("E_TYPE: unsupported snapshot projection".into()); }
@@ -606,7 +609,6 @@ fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Resu
         }
     }
     let out = {
-        let theme = domain(snapshot, "theme");
         if !theme.is_object() { return Err("E_UNAVAILABLE: Theme native authority".into()); }
         let legacy_versions;
         let version = if let Some(versions)=theme["versions"].as_object(){
@@ -763,6 +765,14 @@ pub fn resolve_theme_bounded(snapshot: &Value, version: &str, budget: &mut Budge
     if version.is_empty() || version.len() > 4096 { return Err("E_SCOPE: native Theme version identity".into()); }
     let mut projection = Projection::new(budget)?;
     resolve_theme(snapshot, version, &mut projection)
+}
+
+/// Resolve an exact staged canonical Theme payload without constructing
+/// a second complete document or copying its object table.
+pub(crate) fn resolve_theme_data_bounded(pin:&Value,theme:&Value,version:&str,budget:&mut Budget<'_>)->Result<Value>{
+    if version.is_empty()||version.len()>4096{return Err("E_SCOPE: native Theme version identity".into());}
+    let mut projection=Projection::new(budget)?;
+    resolve_theme_data(pin,theme,version,&mut projection)
 }
 
 fn scoped_field(id: &str, path: Value, value: &Value, authority: &Value, p: &mut Projection<'_, '_>) -> Result<Value> {

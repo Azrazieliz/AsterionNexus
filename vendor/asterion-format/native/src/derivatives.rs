@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 #[path = "derivatives_bounded.rs"]
 mod bounded;
 pub use bounded::{describe_bounded, select_bounded, resolve_theme_bounded, validate_bounded};
+pub(crate) use bounded::resolve_theme_data_bounded;
 
 #[derive(Clone, Copy)]
 struct Slot {

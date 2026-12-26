@@ -48,6 +48,46 @@ fn signed_edit_catalog(session:&NativeSession,b:&mut Budget<'_>)->Result<Option<
     }
     Ok(found)
 }
+/// Compare effective version views from the actual before/after owner
+/// records. A shared change propagates through the existing independent
+/// inheritance engine, respecting local refinements, overrides and
+/// relationships. This is informational evidence, not an extra edit rule.
+fn theme_version_impact(pin:&Value,before:&Value,after:&Value,b:&mut Budget<'_>)->Result<Value>{
+    fn versions(value:&Value)->Result<BTreeSet<String>>{
+        if let Some(rows)=value["versions"].as_object(){return Ok(rows.keys().cloned().collect());}
+        value["versions"].as_array().ok_or("E_TYPE: Theme version roster")?.iter()
+            .map(|r|Ok(operative::field(r,"id")?.to_owned())).collect()
+    }
+    let old=versions(before)?;let new=versions(after)?;
+    let mut affected=Vec::new();let mut unchanged=Vec::new();let mut rows=Vec::new();
+    for id in old.union(&new){
+        b.branch()?;
+        if !old.contains(id)||!new.contains(id){affected.push(id.clone());rows.push(json!({"version":id,"change":if new.contains(id){"added"}else{"removed"}}));continue;}
+        let resolved=crate::derivatives::resolve_theme_data_bounded(pin,before,id,b)?;
+        let held=crate::native_program::value_bytes(&resolved,b.limits.memory_bytes,0)?;
+        let remaining=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: before/after Theme impact")?;
+        let candidate=b.with_memory_cap(remaining,|b|crate::derivatives::resolve_theme_data_bounded(pin,after,id,b))?;
+        let size=crate::native_program::value_bytes(&candidate,b.limits.memory_bytes,0)?;
+        b.charge(held.checked_add(size).ok_or("E_LIMIT: Theme impact comparison")?.div_ceil(16),0)?;
+        if resolved==candidate{unchanged.push(id.clone());continue;}
+        affected.push(id.clone());
+        let sections=["identity","rules","origins","order","content","objects","systems","relations","composition","nativeRepresentations","conflicts","requiredVerification","completeVersion"]
+            .into_iter().filter(|section|resolved[*section]!=candidate[*section]).collect::<Vec<_>>();
+        rows.push(json!({"version":id,"title":candidate["identity"]["title"],"changedSections":sections,
+            "previousState":resolved["state"],"currentState":candidate["state"],
+            "unresolvedConflicts":candidate["conflicts"].as_array().map(Vec::len).unwrap_or(0)}));
+    }
+    Ok(json!({"state":"computed","affectedVersions":affected,"unaffectedVersions":unchanged,"versions":rows,"qualityAccepted":false}))
+}
+fn theme_impact_optional(pin:&Value,old:&Value,new:&Value,snapshot:&Value,staged:&Value,b:&mut Budget<'_>)->Value{
+    let result=(||->Result<Value>{
+        let held=crate::native_program::value_bytes(snapshot,b.limits.memory_bytes,0)?.checked_add(
+            crate::native_program::value_bytes(staged,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: retained Theme reconciliation")?;
+        let available=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: retained Theme reconciliation and impact")?;
+        b.with_memory_cap(available,|b|theme_version_impact(pin,old,new,b))
+    })();
+    result.unwrap_or_else(|e|json!({"state":"not-evaluated","reason":e.to_string(),"qualityAccepted":false}))
+}
 impl NativeSession{
     pub(super) fn evolve_knowledge_direct(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let expected=self.source.revision().to_owned();
@@ -164,13 +204,22 @@ impl NativeSession{
         let snapshot=self.patch_snapshot(&patch,b)?;
         let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},b)?;
         let id=operative::field(&staged,"patchId")?.to_owned();
+        let impact_pin=json!({"namespace":namespace,"revision":expected});
+        let staged_objects=&staged["snapshot"]["objects"];
+        let staged_row=staged_objects.get(&profile).or_else(||staged_objects.as_array().and_then(|rows|rows.iter().find(|row|row["id"]==profile)));
+        let next_theme=staged_row.map(|row|&row["payload"]["data"]["theme"]).unwrap_or(&Value::Null);
         if request["operation"]=="preview"{
-            return Ok(json!({"namespace":namespace,"revision":expected,"state":"reconciled-preview","patchId":id,"changes":changes,
-                "published":false,"qualityAccepted":false}));
+            let mut result=json!({"namespace":namespace,"revision":expected,"state":"reconciled-preview","patchId":id,"changes":changes,
+                "published":false,"qualityAccepted":false});
+            if domain=="theme"{result["themeImpact"]=theme_impact_optional(&impact_pin,knowledge,next_theme,&snapshot,&staged,b);}
+            return Ok(result);
         }
         let mut result=self.publish(&staged["snapshot"],&expected,b)?;
         result["patchId"]=json!(id);result["independentKnowledgeEvolution"]=json!(true);
         result["qualityAccepted"]=json!(false);result["learnedFromOwnedObservation"]=json!(!observed.is_null());
+        // Never fail a committed edit merely because the optional comparison
+        // exceeds the remaining phone workspace or time grant.
+        if domain=="theme"{result["themeImpact"]=theme_impact_optional(&impact_pin,knowledge,next_theme,&snapshot,&staged,b);}
         Ok(result)
     }
 }
@@ -178,6 +227,25 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn inherited_rule_edit_affects_only_versions_with_changed_effective_rule()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Default::default(),&cancel);
+        let content=|id:&str|json!({"theme.identity":[format!("identity-{id}")],"theme.representations":[format!("work-{id}")],
+            "theme.systems":["contact"],"theme.relations":[],"theme.versions":[id]});
+        let before=json!({"shared":{"rules":{"light":{"obligation":"preferred","scope":"lighting","authority":"owner",
+            "roles":["host"],"value":"light","dependencies":[],"verification":"measure-light",
+            "parameters":{"minimum":1.0,"maximum":5.0},"variation":{"mode":"range","allowOverridePreference":true}}}},
+            "systems":{"contact":{"interaction":"scene"}},"relations":{},"versions":{
+                "inherited":{"identity":{"title":"Inherited"},"content":content("inherited")},
+                "override":{"identity":{"title":"Local"},"content":content("override"),"delta":{"overrides":{"light":{
+                        "parameters":{"minimum":3.0},"authority":"version-owner","rationale":"local treatment"}}}}}});
+        let mut after=before.clone();after["shared"]["rules"]["light"]["parameters"]["minimum"]=json!(2.0);
+        let result=theme_version_impact(&json!({"namespace":"theme","revision":"old"}),&before,&after,&mut b)?;
+        assert_eq!(result["affectedVersions"],json!(["inherited"]));
+        assert_eq!(result["unaffectedVersions"],json!(["override"]));
+        assert_eq!(before["shared"]["rules"]["light"]["parameters"]["minimum"],1.0);
+        Ok(())
+    }
+
     #[test]fn every_human_knowledge_profile_has_a_distinct_owned_update_domain()->Result<()>{
         let all=(1..=6).map(|p|domain(Profile::Knowledge(p))).collect::<Result<BTreeSet<_>>>()?;
         assert_eq!(all,BTreeSet::from(["character","methodology","theme","style","artist","motion"]));

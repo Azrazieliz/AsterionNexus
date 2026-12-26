@@ -308,7 +308,7 @@ internal object NexusKnowledgeFiles {
         require(pin.profile in setOf("K01","K02","K03","K04","K05","K06"))
         val dir=folder(c,pin.namespace)
         val operation=request.getString("operation")
-        require(operation in setOf("describe","apply","learn"))
+        require(operation in setOf("describe","preview","apply","learn"))
         val writeOperation=operation!="describe"
         RandomAccessFile(File(dir,"write.lock"),"rw").use{handle->
             (handle.channel.tryLock()?:error("Knowledge is being revised")).use{
@@ -364,6 +364,10 @@ internal object NexusKnowledgeFiles {
                         output.fd.sync()
                     }}
                     val response=withOwnerSigner(c,actual,key,signal){keyFile->invoke(stage,keyFile)}
+                    if(operation=="preview"){
+                        require(response.getString("state")=="reconciled-preview"&&!response.getBoolean("published"))
+                        return response
+                    }
                     if(response.optString("state")=="no-change"&&!response.optBoolean("published"))return response
                     require(response.optBoolean("published")&&response.optBoolean("independentKnowledgeEvolution"))
                     val revision=response.getString("revision");require(p.sha.matches(revision)&&revision!=pin.revision)
@@ -412,7 +416,8 @@ internal object NexusKnowledgeFiles {
                         .put("created",System.currentTimeMillis()).put("directEvolution",JSONObject().put("parent",pin.revision)
                             .put("patchId",response.getString("patchId")).put("learnedFromOwnedObservation",response.optBoolean("learnedFromOwnedObservation"))
                             .apply{if(operation=="learn"){put("law",request.getString("law"));put("evidence",request.getJSONArray("evidence"))
-                                request.optString("intakeBatch").takeIf{p.sha.matches(it)}?.let{put("intakeBatch",it)}}})
+                                request.optString("intakeBatch").takeIf{p.sha.matches(it)}?.let{put("intakeBatch",it)}}
+                                response.optJSONObject("themeImpact")?.let{put("themeImpact",it)}})
                     // The newly signed edition must not inherit the previous
                     // edition's empirical acceptance as if the edit were an
                     // independent production-quality witness.
@@ -442,7 +447,9 @@ internal object NexusKnowledgeFiles {
                     save(File(dir,"head.json"),row)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                     if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
-                    return JSONObject().put("state","evolved").put("row",row).put("qualityAccepted",false)
+                    return JSONObject().put("state","evolved").put("row",row).put("qualityAccepted",false).apply{
+                        response.optJSONObject("themeImpact")?.let{put("themeImpact",it)}
+                    }
                 }finally{if(stage.exists())stage.delete()}
             }
         }
