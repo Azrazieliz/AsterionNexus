@@ -134,7 +134,7 @@ private fun inspect(c:Context,f:Artifact,compact:Boolean,signal:CancellationSign
                     (meta.optJSONObject("barDecisions")?.let{row->
                         " · bar memory used in ${row.getInt("selected")}/${row.getInt("compared")} comparisons"
                     }.orEmpty())
-                "nexus.vocal-phrases/1"->"${meta.getJSONArray("phrases").length()} vocal phrases"
+                "nexus.vocal-phrases/1"->"${NexusVoiceTimeline.count(meta)} vocal phrases"
                 else->if(f.profile=="E06")"Voice" else "Sound"
             }
             Sample("$structure · "+String.format("%.2f s",wave.seconds)+" · ${wave.rate} Hz · ${wave.channels} ch · ${wave.bits}-bit",

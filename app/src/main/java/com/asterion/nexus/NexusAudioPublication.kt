@@ -59,6 +59,7 @@ internal object NexusAudioPublication {
         require(wave.parentFile==dir&&wave==stage(c,pin,record,project)&&wave.isFile&&wave.length()>0&&record.getString("audioWork")==work&&
             p.sha.matches(record.getString("waveSha256")))
         signal.throwIfCanceled()
+        if(pin.profile=="E06")NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
         NexusPhoneReview.save(receipt(dir,work),JSONObject().put("schema",SCHEMA).put("work",work)
             .put("bytes",wave.length()).put("result",record),NexusJournalWire.residentLimit(8))
     }
@@ -66,6 +67,7 @@ internal object NexusAudioPublication {
     fun saved(c:Context,pin:NexusPrivateReviewSource.Binding,dir:File,work:String,project:String?):NexusIntegratedResults.Saved{
         val row=checkNotNull(NexusPhoneReview.load(receipt(dir,work),Int.MAX_VALUE.toLong(),true))
         val record=row.getJSONObject("result")
+        if(pin.profile=="E06")NexusVoiceTimeline.open(c,record)
         require(row.getString("schema")==SCHEMA&&row.getString("work")==work&&record.getString("audioWork")==work&&
             record.optString("productionProject")==project.orEmpty())
         require(stage(c,pin,record,project).parentFile==dir)
@@ -85,6 +87,7 @@ internal object NexusAudioPublication {
         require(sealed.getString("schema")==SCHEMA&&sealed.getString("work")==work&&record.getString("audioWork")==work)
         require(wave==stage(c,pin,record,project)&&wave.parentFile==dir)
         recheck();signal.throwIfCanceled()
+        if(pin.profile=="E06")NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
         checkRequest(record,length)
         val workComplete=wave.canonicalFile==wave&&wave.isFile&&wave.parentFile==dir&&wave.length()==length
         if(!NexusIntegratedResults.recoverAudioCapture(c,pin,record,length,workComplete,signal,project,recheck)){

@@ -71,7 +71,7 @@ internal object NexusCreativeMedia {
         .put("profile",item.profile).put("namespace",item.namespace)
         .put("revision",item.revision).put("sha256",item.producer)
 
-    private fun wave(native:JSONObject,sound:E04Sound):JSONObject{
+    private fun wave(c:Context,native:JSONObject,sound:E04Sound,signal:CancellationSignal):JSONObject{
         val detail=JSONObject().put("samples",sound.samples).put("sourceTick","1/sampleRate")
         if(sound.profile=="E05"){
             val sections=native.getJSONArray("plan").length()
@@ -87,18 +87,22 @@ internal object NexusCreativeMedia {
             require(times.last()==sound.samples.toLong())
             detail.put("sectionBoundaries",JSONArray(times.toList())).put("knowledge",dependencies(native.getJSONArray("rules")))
         }else{
-            val phrases=native.getJSONArray("phrases")
-            val regions=JSONArray();var stop=0
-            for(i in 0 until phrases.length()){
-                val phrase=phrases.getJSONObject(i)
+            val phrases=NexusVoiceTimeline.open(c,native,signal::throwIfCanceled)
+            val paged=native.optJSONObject("phraseTimeline")
+            val regions=if(paged==null)JSONArray() else null
+            var stop=0
+            for(i in 0 until phrases.size){
+                signal.throwIfCanceled();val phrase=phrases.row(i)
                 val first=phrase.getInt("startFrame")
                 val length=phrase.getJSONObject("timeline").getInt("end")
                 require(first>=stop&&length>0)
                 stop=Math.addExact(first,length)
-                regions.put(JSONObject().put("first",first).put("end",stop))
+                regions?.put(JSONObject().put("first",first).put("end",stop))
             }
             require(stop==sound.samples)
-            detail.put("phraseSamples",regions).put("knowledge",dependencies(native.getJSONArray("knowledge")))
+            if(regions!=null)detail.put("phraseSamples",regions)
+            else detail.put("phraseTimeline",paged).put("phraseCount",phrases.size)
+            detail.put("knowledge",dependencies(native.getJSONArray("knowledge")))
         }
         return detail
     }
@@ -149,7 +153,7 @@ internal object NexusCreativeMedia {
             "E05","E06"->{
                 val sound=E04Sound.approve(c,saved,signal)
                 measured.put("sampleRate",sound.rate).put("channels",sound.channels)
-                detail.put("timing",wave(native,sound))
+                detail.put("timing",wave(c,native,sound,signal))
             }
             "E07"->{
                 val utf8=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)

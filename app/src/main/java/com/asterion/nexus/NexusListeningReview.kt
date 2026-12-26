@@ -51,7 +51,7 @@ internal object NexusListeningReview {
         require(item==f&&f.profile=="E06"&&f.mime=="audio/wav")
         results.verify(file,f,signal)
         val receipt=File(file.parentFile,"receipt.json")
-        require(receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+        require(receipt.canonicalFile==receipt&&NexusJournalWire.admitLocal(receipt.length()))
         val raw=receipt.readBytes()
         val r=JSONObject(raw.toString(Charsets.UTF_8))
         val data=r.getJSONObject("nativeResult")
@@ -59,11 +59,11 @@ internal object NexusListeningReview {
             data.getString("executable")==r.getString("executableSha256")&&r.getString("id")==f.id&&
             r.getJSONArray("files").getJSONObject(0).getString("sha256")==f.sha)
         val words=if(data.has("listeningReference"))data.getString("listeningReference").also(::requireReference)else null
-        val phrases=data.getJSONArray("phrases")
+        val phrases=NexusVoiceTimeline.open(c,data,signal::throwIfCanceled)
         var notes=0;var heard=0;var absolute=0.0;var worst=0.0
-        for(i in 0 until phrases.length()){
+        for(i in 0 until phrases.size){
             signal.throwIfCanceled()
-            val a=phrases.getJSONObject(i).optJSONArray("noteObservations")?:continue
+            val a=phrases.row(i).optJSONArray("noteObservations")?:continue
             for(j in 0 until a.length()){
                 notes++
                 val note=a.getJSONObject(j)

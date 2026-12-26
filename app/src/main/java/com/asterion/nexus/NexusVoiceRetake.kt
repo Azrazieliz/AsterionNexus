@@ -13,7 +13,6 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import kotlinx.coroutines.*
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** A local operation over explicitly selected native performances. It
@@ -34,7 +33,7 @@ internal object NexusVoiceRetake {
             !record.has("listeningReference")&&record.getString("revision")==revision&&record.getString("executable")==edition&&
             origin.keys().asSequence().toSet()==setOf("base","basePhrase","replacement","replacementPhrase","deltaFrames"))
         require(p.sha.matches(origin.getString("base"))&&p.sha.matches(origin.getString("replacement")))
-        p.integer(origin,"basePhrase",1,record.getJSONArray("phrases").length().toLong())
+        p.integer(origin,"basePhrase",1,NexusVoiceTimeline.count(record).toLong())
         p.integer(origin,"replacementPhrase",1,Int.MAX_VALUE.toLong())
         val delta=p.integer(origin,"deltaFrames",-Int.MAX_VALUE.toLong(),Int.MAX_VALUE.toLong())
         val edited=p.integer(record,"frames",1,Int.MAX_VALUE.toLong())
@@ -72,18 +71,29 @@ internal object NexusVoiceRetake {
         NexusSoundWaveContainer.requireSavedExtent(total.toLong(),channels,f.bytes,record.opt("wavePadBytes"))
         var end=0
         var chain=record.getString("audioWork").also{require(p.sha.matches(it))}
-        val rows=record.getJSONArray("phrases");require(rows.length()>0)
-        val phrases=List(rows.length()){i->
+        val rows=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
+        // Validate the chain and offsets once, without retaining record JSON.
+        for(i in 0 until rows.size){
             signal.throwIfCanceled()
-            val row=rows.getJSONObject(i)
+            val row=rows.row(i)
             val start=row.getInt("startFrame");val frames=row.getJSONObject("timeline").getInt("end")
             require(start>=end&&frames>0&&start<=total-frames&&row.getString("previous")==chain&&
                 row.getLong("offset")==44L+stride*end&&p.sha.matches(row.getString("request"))&&
                 p.sha.matches(row.getString("pcmDigest"))&&row.getInt("channels")==channels&&
                 row.getInt("sampleRate")==rate&&row.getString("revision")==f.revision)
-            Phrase(44L+stride*end,start-end,frames,row).also{end=start+frames;chain=p.digest(row)}
+            end=start+frames;chain=p.digest(row)
         }
         require(end==total&&record.getString("chain")==chain)
+        val phrases=object:AbstractList<Phrase>(){
+            override val size:Int get()=rows.size
+            override fun get(index:Int):Phrase{
+                val row=rows.row(index)
+                val offset=row.getLong("offset")
+                val start=row.getInt("startFrame")
+                val previous=Math.toIntExact((offset-44L)/stride)
+                return Phrase(offset,start-previous,row.getJSONObject("timeline").getInt("end"),row)
+            }
+        }
         RandomAccessFile(path,"r").use{
             NexusSoundWaveContainer.verify(it,total.toLong(),channels,record.opt("wavePadBytes"),
                 NexusArrangement.header(total,rate,channels))
@@ -192,13 +202,14 @@ internal object NexusVoiceRetake {
         NexusAudioPublication.beforeWriting(wave)
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
         NexusPortableStage.sweep(dir.toPath(),signal::throwIfCanceled)
-        val receiptBytes=p.utf8(a.data.toString()).size.toLong()+p.utf8(added.row.toString()).size+
-            65536L+NexusIntegratedResults.PUBLICATION_RESERVE
-        val cap=NexusPhoneBudget.privateAudioPeak(length,receiptBytes,oneCopy)
+        val evidenceBudget=Math.addExact(NexusVoiceTimeline.retainedBytes(a.data),
+            p.utf8(added.row.toString()).size.toLong()+256L*a.phrases.size+65536L+NexusIntegratedResults.PUBLICATION_RESERVE)
+        var remainingEvidence=maxOf(0L,evidenceBudget-NexusVoiceTimeline.existingPageBytes(dir,a.phrases.size,signal::throwIfCanceled))
+        val cap=NexusPhoneBudget.privateAudioPeak(length,remainingEvidence,oneCopy)
         val retainedPrefix=NexusPhoneReview.load(prefix)
         val legacyPrefix=pad!=0&&retainedPrefix?.optLong("extent")==pcmEnd
         val verified=committedPrefix(retainedPrefix,binding,if(legacyPrefix)pcmEnd else length,wave.length())
-        val rows=JSONArray();var chain=work
+        var chain=work
         val fileHash=MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(65536)
         var outFrame=0
@@ -229,7 +240,6 @@ internal object NexusVoiceRetake {
             fileHash.update(header)
             RandomAccessFile(a.wave,"r").use{first->
                 RandomAccessFile(b.wave,"r").use{second->
-                    val reserveTail=if(oneCopy)receiptBytes else Math.addExact(length,receiptBytes)
                     var nextThermal=0L
                     var writeWindow=0L
                     fun copy(input:RandomAccessFile,offset:Long,bytes:Long,hash:MessageDigest){
@@ -249,6 +259,7 @@ internal object NexusVoiceRetake {
                                 }
                             }else{
                                 if(writeWindow<n){
+                                    val reserveTail=if(oneCopy)remainingEvidence else Math.addExact(length,remainingEvidence)
                                     writeWindow=minOf(1L shl 20,NexusPhoneBudget.spendable(dir)-reserveTail)
                                     require(writeWindow>=n){"Private storage reserve reached during the phrase edit."}
                                 }
@@ -277,7 +288,7 @@ internal object NexusVoiceRetake {
                         val row=p.copy(root.row).put("offset",offset).put("startFrame",start)
                             .put("previous",chain).put("pcmDigest",digest)
                         outFrame=Math.addExact(start,root.frames)
-                        chain=p.digest(row);rows.put(row)
+                        remainingEvidence=maxOf(0L,remainingEvidence-NexusVoiceTimeline.write(dir,i,row,::current));writeWindow=0L;chain=p.digest(row)
                     }
                 }
             }
@@ -295,9 +306,11 @@ internal object NexusVoiceRetake {
         val record=p.copy(a.data)
         record.remove("listeningReference")
         record.remove("wavePadBytes")
+        record.remove("phrases");record.remove("phraseTimeline")
         if(pad!=0)record.put("wavePadBytes",pad)
         record.put("audioWork",work).put("scriptDigest",p.digest(origin)).put("waveSha256",digest).put("editBinding",binding)
-            .put("phrases",rows).put("frames",frames).put("chain",chain).put("nativeRetakeSources",origin)
+            .put("frames",frames).put("chain",chain).put("nativeRetakeSources",origin)
+            .put("phraseTimeline",NexusVoiceTimeline.seal(dir,work,a.phrases.size,chain,::current))
             .put("maximumWaveBytes",maxOf(1L shl 20,length)).put("intelligibility","unverified")
             .put("canonicalIdentity",JSONObject.NULL)
         current()

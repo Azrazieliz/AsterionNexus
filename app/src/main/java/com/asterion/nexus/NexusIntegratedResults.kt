@@ -638,7 +638,7 @@ internal object NexusIntegratedResults {
         return saved
     }
     private fun audioTitle(profile:String,record:JSONObject)=when{
-        profile!="E05"->"Voice · ${record.getJSONArray("phrases").length()} phrases"
+        profile!="E05"->"Voice · ${NexusVoiceTimeline.count(record)} phrases"
         record.optString("clock")=="elapsed-sample/1"->"Sound · ${record.getLong("frames").toDouble()/record.getInt("sampleRate")} s"
         else->"Arrangement · ${record.getInt("bars")} bars"
     }

@@ -113,19 +113,21 @@ internal object NexusVoicePhrases {
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
         val wave=File(dir,"phrases.wav")
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
+        var pagedRecovery=false
         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,::current){record,length->
+                pagedRecovery=record.has("phraseTimeline")
                 checkPublication(record,length,maximumWave,reference)
                 if(approvedTask!=null)require(p.same(approvedTask.witness(),record.getJSONObject("signedTask")))
                 if(requiredVoice!=null){
                     require(p.canonical(knowledge)==p.canonical(record.getJSONArray("knowledge")))
                     NexusVoiceConditionReadback.requirePolicy(record)
-                    val phrases=record.getJSONArray("phrases")
-                    require(phrases.length()==lines.size)
-                    for(i in 0 until phrases.length())NexusVoiceConditionReadback.requirePhrase(
-                        phrases.getJSONObject(i),requiredVoice,knowledge)
+                    val phrases=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
+                    require(phrases.size==lines.size)
+                    for(i in 0 until phrases.size)NexusVoiceConditionReadback.requirePhrase(
+                        phrases.row(i),requiredVoice,knowledge)
                 }
             }){
-            for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
+            if(!pagedRecovery)for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
             progress("Recovered the exact retained Voice performance")
             return@learningLease NexusAudioPublication.saved(c,pin,dir,key,project)
         }
@@ -157,8 +159,6 @@ internal object NexusVoicePhrases {
                 "Not enough private space for the verified WAV and the recovery reserve."
             }
             val block=ByteArray(48*1024)
-            val records=JSONArray()
-            var recordBytes=0L
             var channels=0
             var frames=0
             var chain=key
@@ -243,36 +243,27 @@ internal object NexusVoicePhrases {
                         val pcm=separate(record)
                         record.put("pcmDigest",NexusVoicePhraseAudio.write(out,offset,next,silence,pcm,block,check))
                     }
-                    val bytes=p.utf8(record.toString())
-                    recordBytes=Math.addExact(recordBytes,bytes.size.toLong())
-                    require(NexusJournalWire.admitLocal(recordBytes)){
-                        "The retained timeline exceeds this device's addressable memory."
-                    }
-                    require(NexusPhoneBudget.spendable(dir)>=bytes.size.toLong()&&
-                        NexusPhoneBudget.spendable(dir)>=Math.multiplyExact(recordBytes,2L)){
-                        "Free space for the retained phrase journal and final receipt; completed audio is kept."
-                    }
                     if(prior==null){
                         signal.throwIfCanceled()
                         out.fd.sync()
-                        val handle=checkpoint.startWrite()
-                        try{handle.write(bytes);checkpoint.finishWrite(handle)}catch(e:Throwable){checkpoint.failWrite(handle);throw e}
+                        NexusVoiceTimeline.write(dir,index,record,check)
                     }
-                    chain=p.digest(record);records.put(record)
+                    chain=p.digest(record)
                     offset=next;frames=lastFrame
                 }
                 val pad=NexusSoundWaveContainer.finalizePcm(out,frames.toLong(),channels,
                     NexusArrangement.header(frames,rate,channels),signal::throwIfCanceled)
                 if(pad!=0)identity.put("wavePadBytes",pad)
                 NexusVoicePhraseAudio.finalizedDigest(out,frames,rate,channels,gap,pin.revision,key,chain,
-                    records,pad,block,signal::throwIfCanceled)
+                    lines.size,{i->NexusVoiceTimeline.read(dir,i)},pad,block,signal::throwIfCanceled)
             }
             signal.throwIfCanceled()
             // The grant is for this explicit render, not part of the seeded
             // synthesis. A larger approved retry can reuse the exact prefix.
             identity.put("maximumWaveBytes",maximumWave)
             identity.put("audioWork",key).put("waveSha256",finalWaveDigest)
-            identity.put("chain",chain).put("phrases",records).put("frames",frames).put("sampleRate",rate)
+            identity.put("chain",chain).put("phraseTimeline",NexusVoiceTimeline.seal(dir,key,lines.size,chain,signal::throwIfCanceled))
+                .put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
             if(reference!=null)identity.put("listeningReference",reference)
             current()
@@ -280,10 +271,8 @@ internal object NexusVoicePhrases {
             NexusAudioPublication.seal(c,pin,dir,wave,key,identity,project,signal)
             NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal,project,::current)
             NexusAudioPublication.releaseWorkAlias(wave)
-            // Cleanup follows durable retention. Only this run's private
-            // windows are disposable. A stopped run reopens the same prefix.
-            for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
-            // Keep the compact signed exact-publication address for recovery.
+            // Keep immutable per-phrase evidence and its compact signed
+            // index; only the redundant working WAV alias is disposable.
             NexusAudioPublication.saved(c,pin,dir,key,project)
         }
     }
