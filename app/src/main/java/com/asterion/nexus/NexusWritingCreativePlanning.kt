@@ -36,8 +36,13 @@ internal object NexusWritingCreativePlanning {
         retained?.let{row->
             require(p.same(row.getJSONObject("owner"),owner))
             val values=row.getJSONArray("outline");require(values.length()<=request.sections)
-            for(i in 0 until values.length())outline.add(NexusWritingCreative.Outline.read(values.getJSONObject(i)))
+            for(i in 0 until values.length()){
+                val row=NexusWritingCreative.Outline.read(values.getJSONObject(i));row.verifyEarlier(outline);outline.add(row)
+            }
         }
+        val vm=Runtime.getRuntime()
+        fun free()=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+        val profiles=NexusWritingMemory.Cache(::free)
         NexusVisualKnowledge.read(c,pin,signal){native->
             while(outline.size<request.sections){
                 current();NexusPhoneBudget.ready(c,signal)
@@ -45,11 +50,34 @@ internal object NexusWritingCreativePlanning {
                 progress("Planning section $number of ${request.sections}")
                 val input=JSONObject().put("method","nativeWritingSection").put("expected",pin.revision)
                     .put("mode",if(number==1)"open" else "continue").put("brief",request.outlineBrief()).put("knowledge",knowledge)
-                if(number>1)input.put("direction",request.outlineDirection(number)).put("opening",outline.first().literal).put("previous",outline.last().literal)
+                var requested=emptyList<Int>()
+                if(number>1){
+                    val direction=request.outlineDirection(number)
+                    input.put("direction",direction).put("opening",outline.first().literal).put("previous",outline.last().literal)
+                    if(number>=4){
+                        val query=NexusWritingMemory.profile(request.idea+"\n"+direction+"\n"+outline.last().literal)
+                        val allowance=(free()/24).coerceAtLeast(0L)
+                        val candidates=(2 until number-1).mapNotNull{section->
+                            signal.throwIfCanceled();val earlier=outline[section-1]
+                            val bytes=p.utf8(earlier.literal).size.toLong()
+                            if(bytes !in 1..allowance)null else NexusWritingMemory.Passage(section,earlier.digest,bytes,
+                                NexusWritingMemory.matching(profiles.acquire(earlier.digest){earlier.literal},query))
+                        }
+                        requested=NexusWritingMemory.select(query,candidates,allowance).map{it.section}
+                        if(requested.isNotEmpty()){
+                            input.put("earlierContinuity",JSONArray(requested.map{section->val earlier=outline[section-1]
+                                JSONObject().put("section",section).put("sha256",earlier.digest).put("text",earlier.literal)}))
+                                .put("sectionOrdinal",number).put("retrievalContinuity",true)
+                        }
+                    }
+                }
                 val result=JSONObject(native.request(input.toString()))
                 require(result.getString("schema")=="asterion.writing-section/1"&&result.getString("revision")==pin.revision&&result.getString("namespace")==pin.namespace&&
                     !result.getBoolean("canonicalWrite")&&!result.getBoolean("qualityAccepted"))
-                val entry=NexusWritingCreative.Outline(result.getString("text"),result.getString("operationDigest"),result.getString("capturedSha256"),result.getString("literalSha256"),result.getBoolean("complete"))
+                val entry=NexusWritingCreative.Outline(result.getString("text"),result.getString("operationDigest"),result.getString("capturedSha256"),result.getString("literalSha256"),result.getBoolean("complete"),
+                    NexusWritingCreative.Outline.excerpts(result.optJSONArray("earlierContinuity")))
+                require(entry.earlier.isEmpty()||entry.earlier.map{it.section}==requested){"Native outline recalled different earlier passages."}
+                entry.verifyEarlier(outline)
                 current();outline.add(entry)
                 NexusPhoneReview.save(journal,JSONObject().put("owner",owner).put("outline",JSONArray(outline.map{it.wire()})))
             }

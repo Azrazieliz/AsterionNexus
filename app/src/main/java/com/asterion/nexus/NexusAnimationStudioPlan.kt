@@ -75,7 +75,7 @@ internal object NexusAnimationStudioPlan {
         var first=0;return chunks.mapIndexed{i,chunk->val start=first;first=Math.addExact(first,counts[i]);Direction(chunk,start,first)}
     }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null):E04Take{
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false):E04Take{
         require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
@@ -110,7 +110,9 @@ internal object NexusAnimationStudioPlan {
             val items=assigned[i]
             val keys=if(lastExtra&&i==sections.lastIndex&&items.size==1){listOf(E04OriginalKey(0,items[0]),E04OriginalKey(frames[i]-1,items[0]))}
                 else referenceKeys(items,frames[i],sections.size==1&&loop)
-            E04Shot(instruction=section+direction,frames=frames[i],originalKeys=keys,surface=surface)
+            val guide=if(automaticTransport&&mode!=Mode.RIG&&keys.size>=2&&keys.last().frame==frames[i]-1&&frames[i]>keys.size)
+                E04Transport(70) else null
+            E04Shot(instruction=section+direction,frames=frames[i],originalKeys=keys,surface=surface,transport=guide)
         }
         // Retained sound is explicitly selected. Place each cue on an actual
         // cut, preserving its samples; an overlong input is a visible timing

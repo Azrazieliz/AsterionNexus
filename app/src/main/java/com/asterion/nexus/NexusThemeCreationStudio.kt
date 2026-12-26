@@ -30,6 +30,7 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
     var scoreD by rememberSaveable{mutableStateOf("")}
     var atomCount by rememberSaveable{mutableStateOf("3")}
     var population by rememberSaveable{mutableStateOf("5")}
+    var interpretations by rememberSaveable{mutableStateOf("1")}
     var keywords by rememberSaveable{mutableStateOf("")}
     var state by remember{mutableStateOf<JSONObject?>(null)}
     var status by remember{mutableStateOf("")}
@@ -72,18 +73,25 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                 try{
                     val next=withContext(Dispatchers.IO){NexusThemeCreation.draft(app,JSONObject(existing.toString()),index,signal)}
                     existing.put("drafts",next.getJSONObject("drafts")).put("failures",next.getJSONObject("failures"))
+                    next.optJSONObject("requests")?.let{existing.put("requests",it)}
                     state=JSONObject(existing.toString())
                 }catch(stop:CancellationException){throw stop}
                 catch(_:OperationCanceledException){signal.throwIfCanceled();throw OperationCanceledException()}
                 catch(e:Exception){
                     signal.throwIfCanceled()
                     if(NexusResidentBudget.retryablePressure(e))throw e
+                    withContext(Dispatchers.IO){NexusThemeCreation.load(app,project,existing.getString("id"))}
+                        ?.optJSONObject("requests")?.let{existing.put("requests",it)}
                     existing.getJSONObject("failures").put(index.toString(),e.message?.take(220)?:"The construction was incomplete.")
                     withContext(Dispatchers.IO){NexusThemeCreation.retain(app,existing)}
                     state=JSONObject(existing.toString())
                 }
             }
-            status="${existing.getJSONObject("drafts").length()} of $count complete native text drafts. Select a Theme to save; incomplete proposals are not published."
+            val drafts=existing.getJSONObject("drafts")
+            val distinct=drafts.keys().asSequence().count{drafts.getJSONObject(it).optString("interpretationState")=="distinct-relationship-interpretation"}
+            status="${drafts.length()} of $count complete native text drafts."+
+                (if(existing.getJSONObject("plan").optInt("interpretationsPerSelection",1)>1)" $distinct distinct relationship interpretations measured." else "")+
+                " Select a Theme to save."
         }
     }
     if(choosing)AlertDialog(onDismissRequest={choosing=false},title={Text("Theme Creation Methodology")},text={
@@ -113,9 +121,11 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                     OutlinedTextField(atomCount,{atomCount=it},label={Text("Atoms per Theme")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
                     OutlinedTextField(population,{population=it},label={Text("Themes")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
                 }
+                OutlinedTextField(interpretations,{interpretations=it},label={Text("Interpretations per atom set")},
+                    modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=running==null)
                 val numeric=mapOf("B" to scoreB,"E" to scoreE,"D" to scoreD)
                 val valid=numeric.values.all{it.isBlank()||it.toDoubleOrNull()?.isFinite()==true}&&
-                    atomCount.toIntOrNull()?.let{it>0}==true&&population.toIntOrNull()?.let{it>0}==true
+                    atomCount.toIntOrNull()?.let{it>0}==true&&population.toIntOrNull()?.let{it>0}==true&&interpretations.toIntOrNull()?.let{it>0}==true
                 Button(enabled=method!=null&&valid&&running==null,onClick={
                     val selected=checkNotNull(method);val scores=JSONObject()
                     numeric.filterValues{it.isNotBlank()}.forEach{(id,value)->scores.put(id,value.toDouble())}
@@ -123,7 +133,7 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                     launchWork{signal->
                         status="Drawing independently from the Methodology…"
                         state=withContext(Dispatchers.IO){NexusThemeCreation.plan(app,selected,producer,project,seed,
-                            atomCount.toInt(),population.toInt(),scores,keywords.split(',').map(String::trim).filter(String::isNotEmpty),signal)}
+                            atomCount.toInt(),population.toInt(),scores,keywords.split(',').map(String::trim).filter(String::isNotEmpty),signal,interpretations.toInt())}
                         history=withContext(Dispatchers.IO){NexusThemeCreation.stored(app,project)}
                         status="Atomic selections frozen. Develop the textual themes without changing the source atoms."
                     }
@@ -138,12 +148,16 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             }else{
                 val plan=actual.getJSONObject("plan")
                 val candidates=plan.getJSONArray("candidates")
-                Text("Frozen themes · "+candidates.length())
+                Text("Frozen atom sets · "+plan.optInt("atomicPopulation",candidates.length())+" · interpretations "+candidates.length())
+                plan.optJSONArray("interpretationDiagnostics")?.let{diagnostics->
+                    if(diagnostics.length()>0)Text("Some atom sets have fewer authored relation constructions than requested. Additional learned interpretations are attempted only where the Methodology permits.")
+                }
                 Button(enabled=running==null&&actual.getJSONObject("drafts").length()<candidates.length(),onClick={generate(JSONObject(actual.toString()))}){
                     Text(if(actual.getJSONObject("drafts").length()==0)"Develop themes" else "Continue development")
                 }
                 for(index in 0 until candidates.length()){
-                    val selection=candidates.getJSONObject(index).getJSONObject("selection")
+                    val candidate=candidates.getJSONObject(index)
+                    val selection=candidate.getJSONObject("selection")
                     val atoms=selection.getJSONObject("atoms")
                     val draft=actual.getJSONObject("drafts").optJSONObject(index.toString())
                     val failure=actual.getJSONObject("failures").optString(index.toString())
@@ -151,7 +165,14 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                     HorizontalDivider()
                     Text(draft?.optString("title")?.ifBlank{"Theme "+(index+1)}?:"Theme "+(index+1),style=MaterialTheme.typography.titleMedium)
                     Text(atoms.keys().asSequence().map{atoms.getJSONObject(it).getString("name")}.joinToString(" · "))
+                    if(plan.optInt("interpretationsPerSelection",1)>1)Text("Atom set "+(candidate.optInt("selectionIndex",index)+1)+
+                        " · interpretation "+(candidate.optInt("interpretationIndex",0)+1))
                     if(draft!=null){
+                        when(draft.optString("interpretationState")){
+                            "distinct-relationship-interpretation"->Text("Structurally distinct connected relationship interpretation")
+                            "repeated-interpretation"->Text("Repeats an earlier relationship interpretation")
+                            "structural-distinction-unverified"->Text("Distinct relationship interpretation not verified")
+                        }
                         draft.optString("description").takeIf{it.isNotBlank()}?.let{Text(it)}
                         val composition=draft.getJSONObject("composition")
                         val heavy=composition.optJSONObject("heavyAtoms")

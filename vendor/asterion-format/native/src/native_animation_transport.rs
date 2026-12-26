@@ -121,12 +121,48 @@ fn correspond(a:&Grid,z:&Grid,b:&mut Budget<'_>)->Result<(Vec<Match>,Vec<Match>)
 }
 
 #[derive(Default,Clone,Copy)]
-struct Vote { mass:f64, dx:f64, dy:f64, spread:f64, moving:f64 }
+struct Vote { total:f64, champion:f64, anchor:[f64;2], mass:f64, dx:f64, dy:f64, spread:f64, moving:f64 }
 impl Vote{
+    fn candidate(&mut self,dx:f64,dy:f64,weight:f64){
+        self.total+=weight;
+        if weight>self.champion{self.champion=weight;self.anchor=[dx,dy];}
+    }
+    fn accepts(self,dx:f64,dy:f64)->bool{
+        (dx-self.anchor[0]).powi(2)+(dy-self.anchor[1]).powi(2)<=1.
+    }
+    fn include(&mut self,dx:f64,dy:f64,weight:f64){
+        if !self.accepts(dx,dy){return;}
+        self.mass+=weight;self.dx+=dx*weight;self.dy+=dy*weight;self.spread+=weight*(dx*dx+dy*dy);
+        if dx!=0.||dy!=0.{self.moving+=weight;}
+    }
     fn confidence(self)->f64{
-        if self.mass<=0.||self.moving<=0.{return 0.}
+        if self.total<=0.||self.mass<=0.||self.moving<=0.{return 0.}
+        // If independent tracks collide, averaging differently moving
+        // latent material creates doubles. Only a visibly dominant coherent
+        // displacement cohort contributes. Equal collisions stay unresolved.
+        let dominance=(2.*self.mass/self.total-1.).max(0.);
         let variance=(self.spread/self.mass-(self.dx/self.mass).powi(2)-(self.dy/self.mass).powi(2)).max(0.);
-        self.moving.min(1.)/(1.+variance)
+        dominance*self.moving.min(1.)/(1.+variance)
+    }
+}
+/// Fraction of the moving cell's bilinear footprint remaining at one
+/// endpoint. The exact endpoint rasters are available; only the interval's
+/// inferred displacement is uncertain.
+fn endpoint_coverage(from:usize,to:usize,at:usize,w:usize,t:f64)->f64{
+    let x=from as i64%w as i64;let y=from/w;
+    let dx=to as i64%w as i64-x;
+    let dy=to as i64/w as i64-y as i64;
+    let u=x as f64+dx as f64*t-(at%w)as f64;
+    let v=y as f64+dy as f64*t-(at/w)as f64;
+    (1.-u.abs()).max(0.)*(1.-v.abs()).max(0.)
+}
+fn revealed_endpoint(outgoing:Option<Match>,incoming:Option<Match>,cell:usize,w:usize,t:f64)->Option<(bool,f64)>{
+    match(outgoing,incoming){
+        (Some(m),None)=>Some((true,m.margin*(1.-endpoint_coverage(cell,m.other,cell,w,t)))),
+        (None,Some(m))=>Some((false,m.margin*(1.-endpoint_coverage(m.other,cell,cell,w,t)))),
+        // Two moving owners share this source/destination coordinate.
+        // Without depth order do not invent a hidden background.
+        _=>None,
     }
 }
 
@@ -141,19 +177,6 @@ fn splat(i:usize,j:usize,w:usize,t:f64,weight:f64,mut visit:impl FnMut(usize,f64
         let mass=p*q*weight;
         if mass>0.{visit(row*w+col,mass);}
     }}
-}
-
-fn phase(keys:&KeyFrames,frames:usize,plane:usize,time:usize)->f64{
-    // Each temporal latent represents a band, not just its first frame.
-    // Normalize remaining ease against the last real sample so long
-    // intervals don't accelerate toward the goal at each resumption.
-    let at=(keys.offset as f64+(plane as f64+0.5)*frames as f64/time as f64-0.5).max(0.);
-    let last=(keys.duration-1)as f64;
-    let remaining=|f:f64|{
-        let r=((last-f)/last).clamp(0.,1.);
-        r*r*(3.-2.*r)
-    };
-    (1.-remaining(at)/remaining(keys.offset.saturating_sub(1)as f64)).clamp(0.,1.)
 }
 
 fn visible(image:&[u8],w:usize,h:usize,gw:usize,gh:usize,b:&mut Budget<'_>)->Result<Vec<bool>>{
@@ -221,11 +244,18 @@ pub(super) fn guide(
     }
     keys.guide(projected,target,frames,axes,count,b)?;
     if moving==0{return Ok(report)}
+    let mut outgoing=vec![None;n];let mut incoming=vec![None;n];
+    for (i,pair) in forward.iter().enumerate(){
+        if pair.margin>0.&&pair.other!=i{
+            outgoing[i]=Some(*pair);
+            incoming[pair.other]=Some(Match{other:i,margin:pair.margin});
+        }
+    }
     let mut votes=vec![Vote::default();n];
     let mut output=vec![0.;n];
     let mut changed=0usize;
     for k in 0..time{
-        let t=phase(keys,frames,k,time);
+        let t=keys.blend_phase(frames,k,time);
         if t<=0.||t>=1.{continue}
         b.charge((n as u64).saturating_mul(384),0)?;b.check()?;
         votes.fill(Vote::default());
@@ -234,11 +264,24 @@ pub(super) fn guide(
             let j=pair.other;
             let (dx,dy)=((j%gw)as f64-(i%gw)as f64,(j/gw)as f64-(i/gw)as f64);
             splat(i,j,gw,t,pair.margin,|d,m|{
-                let v=&mut votes[d];
-                v.mass+=m;v.dx+=dx*m;v.dy+=dy*m;v.spread+=m*(dx*dx+dy*dy);
-                if i!=j{v.moving+=m;}
+                votes[d].candidate(dx,dy,m);
             });
         }
+        // A second narrow scatter admits only motion compatible with the
+        // strongest actual local splat. No all-pairs collision matrix.
+        for (i,pair) in forward.iter().enumerate(){
+            if pair.margin<=0.{continue;}
+            let j=pair.other;let (dx,dy)=((j%gw)as f64-(i%gw)as f64,(j/gw)as f64-(i/gw)as f64);
+            splat(i,j,gw,t,pair.margin,|d,m|votes[d].include(dx,dy,m));
+        }
+        let reveal=(0..n).map(|i|{
+            // Where a known moving feature vacates an endpoint, the other
+            // actual endpoint is the only observed paint for the newly
+            // exposed location. Use it proportionally instead of keeping a
+            // second ghost from ordinary same-position interpolation.
+            if votes[i].total>0.&&votes[i].mass*2.<=votes[i].total{None}
+            else{revealed_endpoint(outgoing[i],incoming[i],i,gw,t)}
+        }).collect::<Vec<_>>();
         for c in 0..channels{
             b.charge((n as u64).saturating_mul(256),0)?;b.check()?;
             output.fill(0.);
@@ -247,13 +290,18 @@ pub(super) fn guide(
                 if pair.margin<=0.{continue}
                 let j=pair.other;
                 let value=(1.-t)*source[base+i]+t*finite(&target["values"][base+j])?;
-                splat(i,j,gw,t,pair.margin,|d,m|output[d]+=value*m);
+                let (dx,dy)=((j%gw)as f64-(i%gw)as f64,(j/gw)as f64-(i/gw)as f64);
+                splat(i,j,gw,t,pair.margin,|d,m|if votes[d].accepts(dx,dy){output[d]+=value*m;});
             }
             for i in 0..n{
                 let gain=votes[i].confidence()*strength as f64/100.;
-                if gain<=0.{continue}
                 let previous=finite(&projected["values"][base+i])?;
-                let adjusted=((1.-gain)*previous+gain*output[i]/votes[i].mass)as f32;
+                let revealed=if let Some((closing,confidence))=reveal[i]{
+                    let blend=confidence*strength as f64/100.;
+                    let observed=if closing{finite(&target["values"][base+i])?}else{source[base+i]};
+                    (1.-blend)*previous+blend*observed
+                }else{previous};
+                let adjusted=if gain>0.{((1.-gain)*revealed+gain*output[i]/votes[i].mass)as f32}else{revealed as f32};
                 if !adjusted.is_finite(){return Err("E_NUMERIC: E04 transported feature".into())}
                 if adjusted!=previous as f32{
                     projected["values"][base+i]=json!(adjusted);
@@ -302,6 +350,34 @@ mod tests{
                 assert_ne!(ordinary,projected);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn known_revealed_endpoints_do_not_keep_double_images_and_conflicting_motion_stays_unknown()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let a=[255,255,255,255,0,0,0,255,0,0,0,255,0,0,0,255,0,0,0,255].to_vec();
+        let z=[0,0,0,255,0,0,0,255,0,0,0,255,0,0,0,255,255,255,255,255].to_vec();
+        let keys=KeyFrames{opening:a.clone(),closing:Some(z.clone()),duration:5,offset:0};
+        let shape=json!([1,1,1,1,5]);let axes=shape.as_array().unwrap();
+        let initial=json!({"shape":shape,"values":[1,0,0,0,0]});
+        let target=json!({"shape":shape,"values":[0,0,0,0,1]});
+        let read=|_:&str,input:Value,_:&mut Budget<'_>|->Result<Value>{
+            let v=if input["media"]["values"][0].as_f64().unwrap()>0.{[1,0,0,0,0]}else{[0,0,0,0,1]};
+            Ok(json!({"outputs":{"context":{"shape":[1,5,1],"values":v}}}))
+        };
+        let mut ordinary=initial.clone();keys.guide(&mut ordinary,&target,5,axes,5,&mut b)?;
+        assert_eq!(ordinary["values"],json!([0.5,0.,0.,0.,0.5]));
+        let mut projected=initial;
+        let result=guide(&json!({"schema":SCHEMA,"strength":100}),&keys,&mut projected,&target,&a,&z,[5,1,5],axes,1,&read,&mut b)?;
+        assert_eq!(result["moving"],1);
+        // An independently known four-cell translation: at its middle
+        // only the central cell carries the material, not either endpoint.
+        assert_eq!(projected["values"],json!([0.,0.,1.,0.,0.]));
+        let mut vote=Vote::default();for(dx,m)in [(4.,0.5),(-4.,0.5)]{vote.candidate(dx,0.,m);}
+        for(dx,m)in [(4.,0.5),(-4.,0.5)]{vote.include(dx,0.,m);}
+        assert_eq!(vote.confidence(),0.);
         Ok(())
     }
 

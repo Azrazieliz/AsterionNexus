@@ -2,7 +2,7 @@
 //! No optimizer, candidate publication or writes to acquired tensor spans.
 use super::*;
 use crate::{native_session::{acquisition_storage::span_path,learning_cycle::Work},owned_inference};
-use std::{collections::BTreeMap,io::Read,fs::File};
+use std::{cell::RefCell,collections::{BTreeMap,BTreeSet},io::Read,fs::File};
 
 struct Parameters<'a>{work:&'a Work, saved:Option<&'a Value>, seed:&'a Value, declarations:&'a Value}
 impl ParameterSource for Parameters<'_>{
@@ -45,8 +45,72 @@ fn objective_target(data:&Value,objective:&Value)->Result<Tensor>{
     }else{Value::Null};
     tensor_for(data,&conversion)
 }
+/// Reuse immutable authenticated weights across the same sealed evaluation,
+/// never across checkpoints, owners or an optimizer. Reserve cache capacity
+/// separately from the graph arena using the actual shape and reuse roster.
+struct HeldParameters<'a>{
+    source:&'a dyn ParameterSource,keys:BTreeSet<String>,values:RefCell<BTreeMap<String,Tensor>>
+}
+impl ParameterSource for HeldParameters<'_>{
+    fn load(&self,name:&str,descriptor:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Tensor>{
+        let key=descriptor["acquisitionKey"].as_str().unwrap_or(name);
+        if !self.keys.contains(key){return self.source.load(name,descriptor,b,c);}
+        if let Some(tensor)=self.values.borrow().get(key){
+            if tensor.shape!=owned_inference::integers(&descriptor["shape"])?{return Err("E_INTEGRITY: held parameter cache shape".into());}
+            b.charge(tensor.values.len()as u64+1,c)?;
+            return Ok(tensor.clone());
+        }
+        let tensor=self.source.load(name,descriptor,b,c)?;
+        b.charge(tensor.values.len()as u64+1,c)?;
+        self.values.borrow_mut().insert(key.to_owned(),tensor.clone());
+        Ok(tensor)
+    }
+}
+fn held_cache(checked:&owned_graph::Checked,rows:&[Value],memory:u64)->Result<(BTreeSet<String>,u64)>{
+    let mut usage=BTreeMap::<String,(u64,u64)>::new();
+    let mut max_graph=0u64;let mut measured=BTreeMap::<String,u64>::new();
+    let shape_bytes=|descriptor:&Value|->Result<u64>{
+        (owned_inference::extent(&owned_inference::integers(&descriptor["shape"])?)?as u64)
+            .checked_mul(4).ok_or("E_LIMIT: held tensor bytes".into())
+    };
+    for row in rows{
+        let stage=checked.recipe["stages"].as_array().and_then(|v|v.iter().find(|s|s["name"]==row["stage"])).ok_or("E_MODEL: held-out stage")?;
+        let name=operative::field(stage,"graph")?;
+        let graph=checked.graphs.get(name).ok_or("E_MODEL: held-out graph")?;
+        if !measured.contains_key(name){
+            let mut extent=0u64;
+            for descriptor in graph["inputs"].as_object().ok_or("E_MODEL: held graph inputs")?.values()
+                .chain(graph["parameters"].as_object().ok_or("E_MODEL: held graph parameters")?.values())
+                .chain(graph["nodes"].as_array().ok_or("E_MODEL: held graph nodes")?.iter()){
+                extent=extent.checked_add(shape_bytes(descriptor)?).ok_or("E_LIMIT: held graph shape extent")?;
+            }
+            measured.insert(name.to_owned(),extent);
+            max_graph=max_graph.max(extent);
+        }
+        let mut seen=BTreeSet::new();
+        for (local,d) in graph["parameters"].as_object().ok_or("E_MODEL: held graph parameters")?{
+            let key=d["acquisitionKey"].as_str().unwrap_or(local);
+            if seen.insert(key){
+                let bytes=shape_bytes(d)?.checked_add(key.len()as u64+256).ok_or("E_LIMIT: held cached weight")?;
+                let row=usage.entry(key.to_owned()).or_insert((0,bytes));
+                if row.1!=bytes{return Err("E_INTEGRITY: held shared parameter extent".into());}
+                row.0+=1;
+            }
+        }
+    }
+    // Leave the entire conservative graph sum and additional transient
+    // kernel allowance available; if that does not fit, do not cache.
+    let budget=memory.saturating_sub(max_graph.saturating_mul(2)).min(memory/8);
+    let mut ranked=usage.into_iter().filter(|(_,r)|r.0>1).collect::<Vec<_>>();
+    ranked.sort_by(|a,b|b.1.0.cmp(&a.1.0).then_with(||b.1.1.cmp(&a.1.1)).then_with(||a.0.cmp(&b.0)));
+    let mut used=0u64;let mut keys=BTreeSet::new();
+    for (key,(_,size)) in ranked{if let Some(next)=used.checked_add(size).filter(|n|*n<=budget){used=next;keys.insert(key);}}
+    Ok((keys,used))
+}
 fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],memory:u64,work:u64,c:&AtomicBool)->Result<Vec<f64>>{
-    let mut numeric=Numeric::new(memory,work);let mut losses=Vec::new();
+    let (keys,cache_bytes)=held_cache(checked,rows,memory)?;
+    let retained=HeldParameters{source,keys,values:RefCell::new(BTreeMap::new())};
+    let mut numeric=Numeric::new(memory.checked_sub(cache_bytes).ok_or("E_RESOURCE: held parameter cache")?,work);let mut losses=Vec::new();
     for row in rows{
         numeric.charge(1,c)?;
         let stage=checked.recipe["stages"].as_array().and_then(|v|v.iter().find(|s|s["name"]==row["stage"])).ok_or("E_MODEL: held-out stage")?;
@@ -61,7 +125,7 @@ fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],
                 let data=row["fields"].pointer(pointer).ok_or("E_EVIDENCE: held-out input absent")?;
                 input.insert(name.clone(),tensor_for(data,&graph["inputs"][name])?);
             }
-            let outputs=owned_inference::execute(graph,&input,source,&mut numeric,c)?;
+            let outputs=owned_inference::execute(graph,&input,&retained,&mut numeric,c)?;
             let mut total=0.;
             for objective in stage["objectives"].as_array().ok_or("E_MODEL: held-out objectives")?{
                 let prediction=outputs.get(operative::field(objective,"output")?).ok_or("E_MODEL: held-out output")?;
@@ -78,6 +142,33 @@ fn loss(checked:&owned_graph::Checked,source:&dyn ParameterSource,rows:&[Value],
         losses.push(result?);
     }
     Ok(losses)
+}
+/// A sealed exercise observes the same input/output contract, not the
+/// internal hidden width. Authenticated neutral residual expansions may be
+/// compared against their predecessor on precisely the same original teacher.
+fn same_creator_observation_contract(actual:&Value,held:&Value)->bool{
+    if actual["programs"]==held["programs"]&&actual["parameters"]==held["parameters"]{return true;}
+    if actual["source"]["nativeEvolution"]["schema"]!=super::architecture_growth::RECORD||
+        actual["source"]["nativeEvolution"]["behaviorAtInitialization"]!="residual-identity-over-finite-operands"||
+        actual["boundaries"]!=held["boundaries"]||
+        actual["source"]["ownedAssets"]["tokenizer"]!=held["source"]["ownedAssets"]["tokenizer"]{return false;}
+    let (Some(a),Some(z))=(actual["programs"].as_object(),held["programs"].as_object()) else{return false;};
+    if a.len()!=z.len(){return false;}
+    fn output_shapes(graph:&Value)->Option<BTreeMap<String,Value>>{
+        let mut result=BTreeMap::new();
+        for (port,node) in graph["outputs"].as_object()?{
+            let key=node.as_str()?;
+            let descriptor=graph["nodes"].as_array()?.iter().find(|r|r["id"]==key)
+                .or_else(||graph["inputs"].get(key)).or_else(||graph["parameters"].get(key))?;
+            let shape=descriptor.get("shape")?;
+            if !shape.is_array(){return None;}
+            result.insert(port.clone(),shape.clone());
+        }
+        Some(result)
+    }
+    a.iter().all(|(name,graph)|z.get(name).is_some_and(|other|{
+        graph["inputs"]==other["inputs"]&&output_shapes(graph).is_some_and(|shape|Some(shape)==output_shapes(other))
+    }))
 }
 fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std::path::PathBuf,maximum:u64,memory:u64,journal:JournalBudget,c:&AtomicBool)->Result<Vec<u8>>{
     let available=journal.available(learning_memory(memory),&[request_raw.len(),previous.len(),holdout_raw.len()],16<<20)?;
@@ -133,7 +224,7 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
         if independent["profile"]!="E09"||independent["authority"]["partition"]!="sealed"||
             independent["authority"]["learningAllowed"]!=false||independent["authority"]["sealedTruth"]!=true||
             roots(&independent["authority"]["originals"])?!=held||
-            held_arch["programs"]!=arch["programs"]||held_arch["parameters"]!=arch["parameters"]||
+            !same_creator_observation_contract(arch,held_arch)||
             held_arch["source"]["creatorProfile"]!=arch["source"]["creatorProfile"]||
             stage_semantics(independent)!=stage_semantics(&request)||
             held_arch["source"]["ownedAssets"].get("initialCreator").is_none(){
@@ -178,8 +269,16 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     let limit=b.limits.memory_bytes.checked_sub(value_bytes(&holdout,b.limits.memory_bytes,0)?).ok_or("E_RESOURCE: laboratory holdout residency")?;
     let source=Parameters{work:&work,saved:Some(&saved),seed:&checked.recipe["seed"],declarations:&checked.parameters};
     let initial=Parameters{saved:None,..source};
-    let observation_work=b.limits.work.saturating_sub(b.work)/2;
-    let before=loss(&checked,&initial,rows,limit,observation_work,c)?;
+    // When the caller compares two actual retained editions on this exact
+    // disjoint signed exercise, recomputing two random initializations
+    // contributes no evidence. First acquisition still performs that control.
+    let retained_only=match holdout.get("comparisonMode"){
+        None=>false,
+        Some(v) if full_creator&&v=="retained-model-only/1"=>true,
+        _=>return Err("E_TYPE: unsupported laboratory comparison mode".into())
+    };
+    let observation_work=b.limits.work.saturating_sub(b.work)/if retained_only{1}else{2};
+    let before=if retained_only{Vec::new()}else{loss(&checked,&initial,rows,limit,observation_work,c)?};
     let after=loss(&checked,&source,rows,limit,observation_work,c)?;
     Ok(serde_json::to_vec(&json!({"schema":"asterion.local-laboratory-comparison/1","profile":request["profile"],
         "requestSha256":rev,"checkpointSha256":format!("{:x}",Sha256::digest(previous)),
@@ -222,5 +321,28 @@ mod target_tests{
         assert_eq!(a.values,b.values);
         assert_eq!(a.values,vec![8.,2.,-100.]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod creator_observation_contract_tests{
+    use super::*;
+    #[test]
+    fn neutral_specialist_can_be_compared_on_exact_original_ports(){
+        let base=json!({"programs":{"construction":{"inputs":{"x":{"shape":[1,4,8],"dtype":"f32le"}},
+            "nodes":[{"id":"out","shape":[1,4,16]}],"outputs":{"logits":"out"}}},
+            "parameters":{"old":{}}, "boundaries":{"construction":{"input":"x"}},
+            "source":{"ownedAssets":{"tokenizer":{"vocabulary":"same"}}}});
+        let mut expanded=base.clone();
+        expanded["source"]["nativeEvolution"]=json!({"schema":super::super::architecture_growth::RECORD,
+            "behaviorAtInitialization":"residual-identity-over-finite-operands"});
+        expanded["parameters"]["new"]=json!({});
+        expanded["programs"]["construction"]["nodes"]=json!([{"id":"residual","shape":[1,4,8]},{"id":"out","shape":[1,4,16]}]);
+        assert!(same_creator_observation_contract(&expanded,&base));
+        expanded["programs"]["construction"]["nodes"][1]["shape"]=json!([1,4,17]);
+        assert!(!same_creator_observation_contract(&expanded,&base));
+        expanded["programs"]["construction"]["nodes"][1]["shape"]=json!([1,4,16]);
+        expanded["source"]["ownedAssets"]["tokenizer"]["vocabulary"]=json!("changed");
+        assert!(!same_creator_observation_contract(&expanded,&base));
     }
 }

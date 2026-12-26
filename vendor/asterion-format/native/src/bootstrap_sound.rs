@@ -633,6 +633,14 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
     acoustic["operation"]=json!(name);
     acoustic["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
     out.insert("acoustic-form-hierarchy-likelihood".into(),acoustic);
+    // The continuation stage receives causal H: form prefixes from actual
+    // preceding source samples. Publish the exact score-context graph under
+    // a distinct operation so old editions cannot be misidentified as trained.
+    let mut history=out.get("score-context").ok_or("E_MODEL: acquired causal Sound context")?.clone();
+    let name=format!("owned/{label}/causal-history-score-context");
+    history["operation"]=json!(name);
+    history["contract"]=contract(&name,&["tokens","native","native_mask"],&["context","mask"]);
+    out.insert("causal-history-score-context".into(),history);
     Ok(Value::Object(out))
 }
 pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{

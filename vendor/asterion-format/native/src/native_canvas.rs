@@ -362,13 +362,15 @@ impl NativeSession{
             return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
         }
         let texture_requested=q["artworkTextureCodec"]==true;
-        let texture_available=if studio&&(q["mode"]=="inspect"||texture_requested){
+        let texture_scale=if studio&&(q["mode"]=="inspect"||texture_requested){
             let encode=self.canvas_program(&op("source-encode"),b)?;
             let decode=self.canvas_program(&op("decode"),b)?;
             let curriculum=&encode["artworkTextureCurriculum"];
-            curriculum.is_object()&&curriculum==&decode["artworkTextureCurriculum"]&&
-                curriculum["scale"].as_u64().is_some_and(|v|v>=2&&v<=h.min(w)as u64)
-        }else{false};
+            if curriculum.is_object()&&curriculum==&decode["artworkTextureCurriculum"]{
+                curriculum["scale"].as_u64().filter(|v|*v>=2&&*v<=h.min(w)as u64)
+            }else{None}
+        }else{None};
+        let texture_available=texture_scale.is_some();
         if texture_requested&&(!texture_available||!creative_coverage||correction||artwork!=Some(ArtworkPhase::Enhancement)||q["mode"]!="refine"||q.get("artworkOverview").is_some()){
             return Err("E_SCOPE: acquired same-original Artwork texture codec requires a creative enhancement window".into());
         }
@@ -381,7 +383,7 @@ impl NativeSession{
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
         if studio{
             config["artworkHead"]=json!(label);
-            if texture_available{config["artworkTextureCodec"]=json!(true);}
+            if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
             if manifest.exports.contains_key(&format!("produce/drawing/{label}")){
                 config["artworkAnalyticFoundation"]=json!(true);
             }

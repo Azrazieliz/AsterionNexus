@@ -19,25 +19,98 @@ fn token_count(value:&Value,tokenizer:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     })
 }
 
+// Source row offsets in exactly the serialization read by the acquired
+// tokenizer. Counting output rather than constructing each serialized row
+// again keeps this phase linear in original context bytes. The exact full
+// BPE token spans can then be reused for every source instead of rebuilding
+// and revalidating the whole tokenizer/merge table for each observation.
+#[derive(Default)]struct CountBytes(usize);
+impl std::io::Write for CountBytes{
+    fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+        self.0=self.0.checked_add(bytes.len()).ok_or_else(||std::io::Error::other("Creator serialized extent overflow"))?;Ok(bytes.len())
+    }
+    fn flush(&mut self)->std::io::Result<()>{Ok(())}
+}
+fn serialized_len(value:&Value)->Result<usize>{let mut count=CountBytes::default();serde_json::to_writer(&mut count,value)?;Ok(count.0)}
+fn field_offset(value:&Value,target:&str)->Result<usize>{
+    let mut at=1usize;let fields=value.as_object().ok_or("E_TYPE: Creator context object")?;
+    for (i,(key,value)) in fields.iter().enumerate(){
+        let mut count=CountBytes::default();serde_json::to_writer(&mut count,key)?;
+        at=at.checked_add(usize::from(i>0)).and_then(|v|v.checked_add(count.0)).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: Creator serialized field offset")?;
+        if key==target{return Ok(at);}
+        at=at.checked_add(serialized_len(value)?).ok_or("E_LIMIT: Creator serialized context length")?;
+    }Err("E_EVIDENCE: missing exact Creator context field".into())
+}
+fn full_measure(context:&Value,evidence:&[Value],tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<usize>)>{
+    b.with_live_scope(|b|{
+        let extent=crate::native_program::value_bytes(context,b.max_bytes,0)?;
+        b.reserve(extent.checked_mul(8).ok_or("E_LIMIT: Creator full tokenization workspace")?)?;
+        b.charge(extent.div_ceil(4)+1,c)?;
+        let raw=serde_json::to_vec(context)?;
+        let tokens=owned_decode::literal_observed_tokens(&raw,tokenizer,b,c)?;
+        if tokens.len()<=trained{return Ok((tokens.len(),Vec::new()));}
+        b.reserve((tokens.len()as u64).checked_mul(16).ok_or("E_LIMIT: Creator token-span index")?)?;
+        let start=field_offset(context,"task")?.checked_add(field_offset(&context["task"],"evidence")?).ok_or("E_LIMIT: Creator evidence byte offset")?;
+        if raw.get(start)!=Some(&b'['){return Err("E_INTEGRITY: Creator evidence serialization".into());}
+        let mut ranges=Vec::with_capacity(evidence.len());let mut at=start+1;
+        for (i,row) in evidence.iter().enumerate(){
+            at=at.checked_add(usize::from(i>0)).ok_or("E_LIMIT: Creator observation offset")?;
+            let end=at.checked_add(serialized_len(row)?).ok_or("E_LIMIT: Creator observation extent")?;
+            ranges.push((at,end));at=end;
+        }
+        if raw.get(at)!=Some(&b']'){return Err("E_INTEGRITY: complete Creator source byte ranges".into());}
+        b.charge(raw.len()as u64+tokens.len()as u64,c)?;
+        let bos=tokenizer["bos"].as_u64().ok_or("E_MODEL: Creator tokenizer BOS")?;
+        let eos=tokenizer["eos"].as_u64().ok_or("E_MODEL: Creator tokenizer EOS")?;
+        if tokens.len()<2||tokens.first().copied()!=Some(usize::try_from(bos)?)||tokens.last().copied()!=Some(usize::try_from(eos)?){
+            return Err("E_MODEL: exact Creator tokenizer boundary".into());}
+        let pieces=tokenizer["pieces"].as_object().ok_or("E_MODEL: Creator tokenizer pieces")?;
+        let mut lengths=BTreeMap::new();let mut counts=vec![0usize;ranges.len()];let mut cursor=0usize;let mut row=0usize;
+        for token in &tokens[1..tokens.len()-1]{
+            b.charge(1,c)?;
+            let length=match lengths.entry(*token){std::collections::btree_map::Entry::Occupied(entry)=>*entry.get(),
+                std::collections::btree_map::Entry::Vacant(entry)=>*entry.insert(pieces.get(&token.to_string()).and_then(Value::as_array)
+                    .filter(|bytes|!bytes.is_empty()).ok_or("E_MODEL: exact Creator token bytes")?.len())};
+            let end=cursor.checked_add(length).filter(|n|*n<=raw.len()).ok_or("E_INTEGRITY: Creator tokenizer byte extent")?;
+            while row<ranges.len()&&ranges[row].1<=cursor{row+=1;}
+            let mut k=row;
+            // A merge may cross punctuation between rows. Charge the exact
+            // token to every source it intersects (conservative for packing).
+            while k<ranges.len()&&ranges[k].0<end{b.charge(1,c)?;counts[k]+=1;k+=1;}
+            cursor=end;
+        }
+        if cursor!=raw.len()||counts.iter().any(|count|*count==0){return Err("E_INTEGRITY: complete Creator token-to-source coverage".into());}
+        Ok((tokens.len(),counts))
+    })
+}
+
 /// Use the actual acquired tokenizer and context extent for routing, never
 /// truncate an observation. A single oversized source still takes the existing
 /// adaptive decoder window. Shared owner context is retained in every group.
 /// No partitioning of same-root evidence, and no new external acquisition.
 pub(crate) fn partition(context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if trained==0{return Err("E_MODEL: actual acquired Creator context extent".into());}
-    let evidence=rows(&context["task"]["evidence"])?;
+    let ordinary=||json!({"groups":[],"sourceRoots":[],"partitioned":false});
+    // The exported decoder has historically accepted arbitrary captured
+    // context. Only an actual source roster triggers the optional routing;
+    // non-structured input keeps the existing whole-context behavior.
+    let Some(evidence)=context["task"]["evidence"].as_array()else{return Ok(ordinary());};
     let mut roots=BTreeSet::new();let mut ordered=Vec::new();let mut distinct=true;
-    for row in evidence{let pin=root(&row["root"])?;b.charge(pin.len()as u64+1,c)?;
-        distinct&=roots.insert(pin);ordered.push(pin);}
+    for row in evidence{let Some(pin)=row["root"].as_str().filter(|s|!s.is_empty())else{return Ok(ordinary());};
+        b.charge(pin.len()as u64+1,c)?;distinct&=roots.insert(pin);ordered.push(pin);}
     // Repeated occurrences or single-source construction retain the original
     // exact whole-context path instead of interpreting them as distinct facts.
     let whole=||json!({"groups":[],"sourceRoots":ordered,"partitioned":false});
     if evidence.len()<2||!distinct{return Ok(whole());}
-    let full=token_count(context,tokenizer,b,c)?;
+    let (full,source_tokens)=full_measure(context,evidence,tokenizer,trained,b,c)?;
     if full<=trained{return Ok(whole());}
     let extent=crate::native_program::value_bytes(context,b.max_bytes,0)?;
     b.reserve(extent.checked_mul(3).ok_or("E_LIMIT: retained Creator source partition")?)?;
-    let mut base=context.clone();base["task"]["evidence"]=json!([]);
+    let mut base=context.as_object().ok_or("E_TYPE: captured Creator context")?.iter()
+        .filter(|(key,_)|key.as_str()!="task").map(|(key,value)|(key.clone(),value.clone())).collect::<serde_json::Map<_,_>>();
+    let mut task=context["task"].as_object().ok_or("E_TYPE: captured Creator task")?.iter()
+        .filter(|(key,_)|key.as_str()!="evidence").map(|(key,value)|(key.clone(),value.clone())).collect::<serde_json::Map<_,_>>();
+    task.insert("evidence".into(),json!([]));base.insert("task".into(),Value::Object(task));let base=Value::Object(base);
     let common=token_count(&base,tokenizer,b,c)?;
     // If shared objective/catalog alone exceeds training extent, splitting
     // sources would duplicate almost all the work without solving the cause.
@@ -47,8 +120,11 @@ pub(crate) fn partition(context:&Value,tokenizer:&Value,trained:usize,b:&mut Bud
     let flush=|group:&mut Vec<&Value>,output:&mut Vec<Value>|{
         if !group.is_empty(){output.push(json!({"roots":group.iter().map(|v|v["root"].clone()).collect::<Vec<_>>(),"evidence":group}));group.clear();}
     };
-    for row in evidence{
-        let need=token_count(row,tokenizer,b,c)?;
+    for (row,measured) in evidence.iter().zip(source_tokens){
+        // Separators and BOS/EOS can differ when a source moves to a new
+        // group. Reserve small framing slack; actual learned encoding still
+        // admits every byte and may expand an individual oversized group.
+        let need=measured.saturating_add(2);
         if !current.is_empty()&&used.saturating_add(need)>available{flush(&mut current,&mut groups);used=0;}
         current.push(row);used=used.saturating_add(need);
     }
@@ -150,12 +226,13 @@ pub(crate) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBo
         let tree=&values[0]["value"];
         let extent=crate::native_program::value_bytes(tree,merger.b.max_bytes,0)?;
         merger.b.reserve(extent.checked_mul(3).ok_or("E_LIMIT: Creator fragment projection")?)?;
-        let value=creator_tree::materialize_proposal(tree)?;
+        let value=match creator_tree::materialize_proposal(tree){Ok(value)=>value,
+            Err(_)=>return Ok(miss("invalid-fragment-native-structure",json!({"roots":origins[i]})))};
         let target=root(&value["derivative"])?;
         let domain=match target{"K01"=>"character","K02"=>"methodology","K03"=>"theme","K04"=>"style","K05"=>"artist","K06"=>"motion",
-            _=>return Err("E_SCOPE: composition cannot target a canonical or unrelated derivative".into())};
+            _=>return Ok(miss("unsupported-fragment-derivative",json!({"roots":origins[i]})))};
         if derivative.as_deref().is_some_and(|expected|expected!=target)||!value["data"][domain].is_object(){
-            return Err("E_SCOPE: composition cannot combine distinct derivative structures".into());}
+            return Ok(miss("incompatible-fragment-derivative-structure",json!({"roots":origins[i]})));}
         receipts.push(json!({"roots":origins[i],"typedProposalDigest":crate::operative::digest("creator-source-fragment/1",tree)?,
             "decodePolicy":decoded["decode_policy"]}));
         derivative=Some(target.to_owned());merger.current=i;
@@ -243,7 +320,10 @@ pub(crate) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBo
         assert_eq!(combined,*rows(&context["task"]["evidence"])?);
         assert!(rows(&split["groups"])?.iter().any(|g|g["roots"]==json!(["one"]))); // one original may itself exceed capacity
         let enough=partition(&context,&tokenizer,10000,&mut b,&cancel)?;
-        assert_eq!(enough["partitioned"],false);Ok(())
+        assert_eq!(enough["partitioned"],false);
+        assert_eq!(partition(&json!({"plain":"historical callable input"}),&tokenizer,400,&mut b,&cancel)?["partitioned"],false);
+        assert_eq!(partition(&json!({"task":{"evidence":[{"root":"same"},{"root":"same"}]}}),&tokenizer,400,&mut b,&cancel)?["partitioned"],false);
+        Ok(())
     }
 
     #[test]fn composed_methodology_improves_independent_native_lab_utility()->Result<()>{
@@ -278,6 +358,21 @@ pub(crate) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBo
         let mut changed=z;changed["source"]=json!("At least four speakers.");
         let conflict=compose(&json!([fragment("one",tree(&a)?),fragment("two",tree(&changed)?)]),&json!(["one","two"]),&mut b,&cancel)?;
         assert_eq!(conflict["complete"],false);Ok(())
+    }
+
+    #[test]fn token_spans_cover_merges_across_source_boundaries_and_escaped_content()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let mut pieces=(0..=255u16).map(|byte|((8+byte).to_string(),json!([byte]))).collect::<serde_json::Map<_,_>>();
+        pieces.insert("264".into(),json!([b'}',b',']));pieces.insert("265".into(),json!([b'}',b',',b'{']));
+        let tokenizer=json!({"bos":1,"eos":2,"pad":0,"byte_offset":8,"pieces":pieces,
+            "merges":[[8+b'}' as usize,8+b',' as usize],[264,8+b'{' as usize]]});
+        let context=json!({"available":{"evidence":"not the task roster"},"task":{"evidence":[
+            {"root":"one","observation":"the string \"evidence\": [{}] is not a JSON boundary"},
+            {"root":"two","observation":"other path \\ and 星"}],"objective":{"identity":"test"}}});
+        let source=rows(&context["task"]["evidence"])?;
+        let (count,per_source)=full_measure(&context,source,&tokenizer,1,&mut b,&cancel)?;
+        assert_eq!(per_source,source.iter().map(serialized_len).collect::<Result<Vec<_>>>()?);
+        assert!(count<serialized_len(&context)?+2);Ok(())
     }
 
 }

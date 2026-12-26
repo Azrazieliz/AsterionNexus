@@ -194,6 +194,19 @@ internal object NexusDirectWrittenCreator {
                 val goals=if(profile=="K02")JSONObject().put("writtenMethodology",true).put("authoredDocumentSha256",source.sha)
                     else JSONObject().put("authoredConceptSha256",source.sha)
                         .put(if(profile=="K03")"textualTheme" else "motionDescription",true)
+                // A written Theme Creation Methodology can enroll its
+                // actual typed relation affordances when the authored source
+                // contains them. This is optional; ordinary writing and
+                // lexical-only atom pools remain usable without those data.
+                if(profile=="K02")goals.put("optionalThemeInterpretationAuthority",JSONObject()
+                    .put("location","data.methodology.themeInterpretation")
+                    .put("schema","asterion.theme-interpretation-authority/1")
+                    .put("relations","owner-authored relation IDs, each with type, semantic, port role predicates against native atom fragment pointers, and optional orders")
+                    .put("portPredicates","ports[role].requires maps exact native-atom JSON pointers to authored values")
+                    .put("orderAxes",JSONArray(listOf("time","horizontal","vertical","depth")))
+                    .put("orderedRoles","orders entries name axis, before and after role; causal/spatial orders are authored")
+                    .put("requiredRelations","only explicitly required authored relation IDs")
+                    .put("acquireOnlyFromSource",true))
                 themePlan?.let{goals.put("themeCreation",p.copy(it))}
                 val objective=JSONObject().put("namespace",namespace).put("identity",source.name).put("profile_contract",contract(profile))
                     .put("export_policy",JSONObject().put("scope","private").put("publication",false))
@@ -216,12 +229,20 @@ internal object NexusDirectWrittenCreator {
                     val raw=reader.request(JSONObject().put("method","nativeInvoke").put("operation","construct/file/$profile/main")
                         .put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())
                     if(themePlan!=null){
-                        val versions=themeVersions(validate(raw),themePlan).getJSONObject("versions")
+                        val theme=themeVersions(validate(raw),themePlan)
+                        val versions=theme.getJSONObject("versions")
+                        val chosen=theme.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().next()
                         for(id in versions.keys()){
                             signal.throwIfCanceled()
                             val checked=JSONObject(reader.request(JSONObject().put("method","themeCompositionValidate")
                                 .put("composition",versions.getJSONObject(id).getJSONObject("composition"))
-                                .put("selection",themePlan.getJSONObject("selection")).put("scores",themePlan.getJSONObject("scores")).toString()))
+                                .put("selection",themePlan.getJSONObject("selection")).put("scores",themePlan.getJSONObject("scores")).apply{
+                                    // Only the selected interpretation must
+                                    // realize its planned relation graph. Other
+                                    // legitimate versions still preserve the
+                                    // frozen atoms and may refine relationships.
+                                    if(id==chosen)themePlan.optJSONObject("interpretation")?.let{put("interpretation",it)}
+                                }.toString()))
                             require(checked.getBoolean("validated")&&checked.getBoolean("frozenAtomsPreserved")&&checked.getBoolean("scoresPreserved"))
                         }
                     }
@@ -229,7 +250,21 @@ internal object NexusDirectWrittenCreator {
                 }},{validate(it)})
                 val actual=validate(result)
                 if(expectedResult!=null)require(p.digest(result)==expectedResult){"The approved Theme draft changed."}
-                if(preview)return themeSummary(actual,checkNotNull(themePlan),p.digest(result))
+                if(preview){
+                    val plan=checkNotNull(themePlan)
+                    val summary=themeSummary(actual,plan,p.digest(result))
+                    plan.optJSONObject("interpretation")?.let{interpretation->
+                        val witness=NexusVisualKnowledge.read(c,pin,signal){reader->
+                            JSONObject(reader.request(JSONObject().put("method","themeCompositionValidate")
+                                .put("composition",summary.getJSONObject("composition")).put("selection",plan.getJSONObject("selection"))
+                                .put("scores",plan.getJSONObject("scores")).put("interpretation",interpretation).toString()))
+                                .getJSONObject("interpretationWitness")
+                        }
+                        require(!witness.getBoolean("artisticQualityVerified"))
+                        summary.put("interpretationWitness",witness)
+                    }
+                    return summary
+                }
                 val assembled=assemble(actual,source,profile)
                 return NexusKnowledgeFiles.materialize(c,pin,assembled,result,signal,
                     delivery=NexusIntegratedResults.Delivery(pin,project),

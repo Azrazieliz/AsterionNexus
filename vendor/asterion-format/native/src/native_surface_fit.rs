@@ -331,6 +331,129 @@ fn triangulated_seed(original:&[V3],fit:&[Observation],cameras:&[Camera],edges:&
     })
 }
 
+// A fitted surface's tangent frame must follow its real deformation.
+// Merely averaging new normals discards authored shading and leaves an old
+// tangent pointing across a rotated UV surface. Recover a local rigid frame
+// from the actual original/fitted face normals and all incident edge rays,
+// including tangential twist which normal-only alignment cannot observe.
+#[derive(Clone,Copy)]
+struct SurfaceFrame{u:V3,v:V3,n:V3}
+fn normalized(a:V3)->Option<V3>{
+    let scale=a.iter().map(|n|n.abs()).fold(0.,f64::max);
+    if scale==0.||!scale.is_finite(){return None;}
+    let v=a.map(|n|n/scale);let n=length(v);
+    Some(mul(v,1./n))
+}
+fn shading_frame(n:V3)->Result<SurfaceFrame>{
+    let n=normalized(n).ok_or("E_TOPOLOGY: unresolved fitted vertex normal")?;
+    let axis=(0..3).min_by(|a,z|n[*a].abs().total_cmp(&n[*z].abs())).unwrap();
+    let mut helper=[0.;3];helper[axis]=1.;
+    let u=normalized(cross(helper,n)).ok_or("E_GEOMETRY: actual surface tangent frame")?;
+    Ok(SurfaceFrame{u,v:cross(n,u),n})
+}
+impl SurfaceFrame{
+    fn twist(self,angle:f64)->Self{
+        let (sin,cos)=angle.sin_cos();
+        Self{u:add(mul(self.u,cos),mul(self.v,sin)),v:add(mul(self.u,-sin),mul(self.v,cos)),n:self.n}
+    }
+    fn direction(self,a:V3)->[f64;2]{[dot(self.u,a),dot(self.v,a)]}
+    fn rotate(self,to:Self,a:V3)->V3{
+        add(add(mul(to.u,dot(self.u,a)),mul(to.v,dot(self.v,a))),mul(to.n,dot(self.n,a)))
+    }
+}
+struct Shading{source:Vec<SurfaceFrame>,target:Vec<SurfaceFrame>,supported:usize}
+fn shading_frames(original:&[V3],p:&[V3],faces:&[Face],edges:&[[usize;2]],area:f64,b:&mut Budget,c:&AtomicBool)->Result<Shading>{
+    let mut before=vec![[0.;3];p.len()];let mut after=before.clone();
+    for f in faces{
+        b.charge(48,c)?;
+        let nv=normal(p,f.vertices);
+        for i in f.vertices{before[i]=add(before[i],f.normal);after[i]=add(after[i],nv);}
+    }
+    let mut source=Vec::with_capacity(p.len());let mut target=Vec::with_capacity(p.len());
+    for (a,z) in before.into_iter().zip(after){
+        b.charge(64,c)?;
+        if length(a)<=area||length(z)<=area{return Err("E_TOPOLOGY: unresolved fitted vertex normal".into());}
+        source.push(shading_frame(a)?);target.push(shading_frame(z)?);
+    }
+    let mut cross_covariance=vec![[0.;2];p.len()];
+    for &[a,z] in edges{
+        b.charge(96,c)?;
+        let Some(old)=normalized(sub(original[z],original[a]))else{continue;};
+        let Some(new)=normalized(sub(p[z],p[a]))else{continue;};
+        for i in [a,z]{
+            let u=source[i].direction(old);let v=target[i].direction(new);
+            let scale=u[0].hypot(u[1])*v[0].hypot(v[1]);
+            if !scale.is_finite()||scale<=64.*f64::EPSILON{continue;}
+            // The product of tangential supports is a natural geometric
+            // confidence: a near-normal edge cannot decide tangent twist.
+            cross_covariance[i][0]+=u[0]*v[0]+u[1]*v[1];
+            cross_covariance[i][1]+=u[0]*v[1]-u[1]*v[0];
+        }
+    }
+    let mut supported=0usize;
+    for (i,[a,z]) in cross_covariance.into_iter().enumerate(){
+        b.charge(24,c)?;
+        let mass=a.hypot(z);
+        if mass.is_finite()&&mass>64.*f64::EPSILON{
+            target[i]=target[i].twist(z.atan2(a));supported+=1;
+        }else{
+            // Vanishing/contradictory tangent evidence has no twist. The
+            // orthogonal projection of the source frame specifies the
+            // minimum available tangent change instead of a world-axis
+            // discontinuity in a nearly normal local fan.
+            let projected=sub(source[i].u,mul(target[i].n,dot(source[i].u,target[i].n)));
+            if let Some(u)=normalized(projected){target[i].u=u;target[i].v=cross(target[i].n,u);}
+        }
+    }
+    Ok(Shading{source,target,supported})
+}
+impl Shading{
+    fn transport(&self,component:&mut Value,offset:usize,n:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,usize,usize)>{
+        let normals=component["normals"].as_array().filter(|v|v.len()==n);
+        let tangents=component["tangents"].as_array().filter(|v|v.len()==n);
+        let mut next_normals=Vec::with_capacity(n);let mut next_tangents=Vec::new();
+        let mut authored=0usize;let mut carried=0usize;let mut unresolved=0usize;
+        for i in 0..n{
+            b.charge(96,c)?;
+            let index=offset+i;let a=self.source[index];let z=self.target[index];
+            let normal=if let Some(original)=normals.and_then(|rows|fixed::<3>(&rows[i]).ok()).and_then(normalized){
+                authored+=1;normalized(a.rotate(z,original)).unwrap_or(z.n)
+            }else{z.n};
+            next_normals.push(normal);
+            if let Some(tangents)=tangents{
+                if let Some(original)=fixed::<4>(&tangents[i]).ok().filter(|v|v[3]==1.||v[3]==-1.){
+                    let rotated=a.rotate(z,[original[0],original[1],original[2]]);
+                    let along_normal=dot(rotated,normal);
+                    if let Some(t)=normalized(sub(rotated,mul(normal,along_normal))){
+                        next_tangents.push([t[0],t[1],t[2],original[3]]);carried+=1;continue;
+                    }
+                }
+                // A tangent accessor must be whole and valid. If its
+                // authored vector is unresolved, use the actual fitted
+                // surface tangent orthogonal to the transported normal,
+                // preserving known handedness rather than stale vectors.
+                let sign=fixed::<4>(&tangents[i]).ok().filter(|v|v[3]==1.||v[3]==-1.).map(|v|v[3]);
+                if let Some(sign)=sign{
+                    let t=normalized(sub(z.u,mul(normal,dot(z.u,normal))))
+                        .or_else(||normalized(sub(z.v,mul(normal,dot(z.v,normal))))).ok_or("E_GEOMETRY: fitted tangent frame unresolved")?;
+                    next_tangents.push([t[0],t[1],t[2],sign]);unresolved+=1;
+                }else{unresolved+=1;}
+            }
+        }
+        let has_tangents=tangents.is_some();
+        component["normals"]=json!(next_normals);
+        if has_tangents&&next_tangents.len()==n{component["tangents"]=json!(next_tangents);}
+        else if has_tangents{
+            // No invented UV handedness. Conventional GLB can derive
+            // tangents from its verified UV layout when this prior lane
+            // was incomplete; don't publish a malformed tangent accessor.
+            component["tangents"]=Value::Null;
+            carried=0;
+        }
+        Ok((authored,carried,unresolved))
+    }
+}
+
 fn witness(reason:&str,fit:f64,held:f64,steps:usize)->Value{json!({"state":"unresolved","reason":reason,
     "fitRmsSigma":fit,"heldoutRmsSigma":held,"acceptedIterations":steps,"canonicalWrite":false})}
 
@@ -477,13 +600,14 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
         component_support.push(json!({"component":id,"supportedVertices":supported,"vertexCount":count,
             "unresolvedVertices":count-supported,"vertices":rows}));
     }
-    let mut normals=vec![[0.;3];n];
-    for f in &faces{budget.charge(24,cancel)?;let nv=normal(&p,f.vertices);for i in f.vertices{normals[i]=add(normals[i],nv);}}
-    for v in &mut normals{budget.charge(6,cancel)?;let l=length(*v);if !l.is_finite()||l<=policy.area{return Err("E_TOPOLOGY: unresolved fitted vertex normal".into());}*v=mul(*v,1./l);}
+    let shading=shading_frames(&original,&p,&faces,&edges,policy.area,budget,cancel)?;
     let mut result=asset.clone();
+    let mut authored_normals=0usize;let mut carried_tangents=0usize;let mut unresolved_tangents=0usize;
     for c in result["components"].as_array_mut().ok_or("E_TYPE: mutable components")?{
         let (offset,n)=offsets[c["id"].as_str().ok_or("E_TYPE: component identity")?];
-        c["vertices"]=json!(&p[offset..offset+n]);c["normals"]=json!(&normals[offset..offset+n]);
+        c["vertices"]=json!(&p[offset..offset+n]);
+        let (authored,carried,unresolved)=shading.transport(c,offset,n,budget,cancel)?;
+        authored_normals+=authored;carried_tangents+=carried;unresolved_tangents+=unresolved;
     }
     let effective=if changed_cameras.is_empty(){Value::Null}else{
         let source_size=crate::native_program::value_bytes(camera_values,budget.max_bytes.saturating_sub(budget.live_bytes),0)?;
@@ -503,6 +627,10 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
             json!({"state":"not-enrolled-or-insufficient-fixed-camera-gauge","heldoutDatapointsUsedForRefinement":false}));
     Ok(json!({"state":"fitted","asset":result,"pointSupport":component_support,
         "effectiveCameras":effective,"bundleAdjustment":bundle_replay,"multiviewInitialization":seed,
+        "shadingTransport":{"method":"actual fitted local surface normal and incident-edge tangent twist",
+            "tangentTwistSupportedVertices":shading.supported,"transportedAuthoredNormals":authored_normals,
+            "transportedAuthoredTangents":carried_tangents,"unresolvedPreviousTangents":unresolved_tangents,
+            "materialAssignmentsAndUvUnchanged":true,"independentAppearanceVerified":false},
         "pointSupportScope":"calibrated fitting and heldout ray geometry; unobserved topology is not established","fitRmsSigma":fit_rms,"heldoutRmsSigma":held_rms,"fitMaximumSigma":fit_max,"heldoutMaximumSigma":held_max,
         "acceptedIterations":steps,"termination":stop,"fitViews":fit_views,"heldoutViews":held_views,"fitObservations":fit.len(),"heldoutObservations":heldout.len(),
         "coupledFit":{"method":"matrix-free robust Gauss-Newton on constrained displacement groups","actualNormalIterations":normal_iterations,
@@ -579,6 +707,33 @@ mod future_joint_camera_fixture{
 #[cfg(test)]
 mod coupled_fit_regression{
     use super::*;
+    #[test]
+    fn actual_fitted_edge_rotation_transports_authored_normal_and_tangent_frames(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let original=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[1.,1.,0.]];
+        // Independent expected 3D rotation: 60 degrees around Z, followed
+        // by 30 degrees around X. A normal-only method loses the first
+        // twist, while stale tangents fail the transported material basis.
+        let rotate=|[x,y,z]:V3|{let a=0.5*x-3f64.sqrt()/2.*y;let d=3f64.sqrt()/2.*x+0.5*y;
+            [a,3f64.sqrt()/2.*d-0.5*z,0.5*d+3f64.sqrt()/2.*z]};
+        let p=original.map(rotate);
+        let faces=[[0,1,2],[2,1,3]].map(|vertices|Face{vertices,normal:normal(&original,vertices)});
+        let edges=[[0,1],[0,2],[1,2],[1,3],[2,3]];
+        let shading=shading_frames(&original,&p,&faces,&edges,1e-10,&mut b,&cancel).unwrap();
+        let authored=normalized([0.2,0.3,1.]).unwrap();
+        let tangent=normalized([authored[2],0.,-authored[0]]).unwrap();
+        let mut part=json!({"normals":vec![authored;4],"tangents":vec![[tangent[0],tangent[1],tangent[2],-1.];4],
+            "uv":[[0,0],[1,0],[0,1],[1,1]],"joint_indices":[[0],[0],[0],[0]],"weights":[[1],[1],[1],[1]]});
+        let original_attributes=part.clone();
+        let receipt=shading.transport(&mut part,0,4,&mut b,&cancel).unwrap();
+        assert_eq!(receipt,(4,4,0));assert_eq!(shading.supported,4);
+        for i in 0..4{
+            let n=fixed::<3>(&part["normals"][i]).unwrap();let [x,y,z,w]=fixed::<4>(&part["tangents"][i]).unwrap();
+            let t=[x,y,z];assert!(length(sub(n,rotate(authored)))<1e-10);
+            assert!(length(sub(t,rotate(tangent)))<1e-10);assert!(dot(n,t).abs()<1e-10);assert_eq!(w,-1.);
+        }
+        for field in ["uv","joint_indices","weights"]{assert_eq!(part[field],original_attributes[field]);}
+    }
     #[test]
     fn fitting_only_metric_seed_reconstructs_actual_vertices_and_preserves_a_split_chart(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);

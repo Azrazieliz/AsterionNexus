@@ -42,6 +42,7 @@ internal object NexusWritingSequence {
             creative?.let{request->
                 require(request.sections==directions.size+1&&brief==NexusWritingCreative.productionBrief(request,outline)&&
                     directions==outline.drop(1).map{it.literal})
+                outline.forEachIndexed{index,row->row.verifyEarlier(outline.subList(0,index))}
             }?:require(outline.isEmpty())
             return JSONObject().put("brief",brief).put("directions",JSONArray(directions))
                 .put("section",section).put("correction",correction)
@@ -376,21 +377,22 @@ internal object NexusWritingSequence {
             }
             return text
         }
-        val memoryProfiles=mutableMapOf<String,NexusWritingMemory.Profile>()
-        fun earlier(index:Int,direction:String,resolved:(Int)->JSONObject):JSONArray=JSONArray().apply{
+        val memoryProfiles=NexusWritingMemory.Cache{vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())}
+        fun earlier(index:Int,direction:String,preceding:String,resolved:(Int)->JSONObject):JSONArray=JSONArray().apply{
             val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
             var remaining=minOf(max,free/24)
             val automatic=signed==null&&plan.creative!=null&&plan.earlier.isEmpty()
             val numbers=if(automatic&&index>=3){
+                val query=NexusWritingMemory.profile(direction+"\n"+preceding)
                 val passages=(2 until index).mapNotNull{number->
                     signal.throwIfCanceled()
                     val row=resolved(number)
                     val sha=row.getString("literalSha256")
                     val bytes=row.getLong("bytes")
                     if(bytes !in 1..remaining)null else NexusWritingMemory.Passage(number,sha,bytes,
-                        memoryProfiles.getOrPut(sha){NexusWritingMemory.profile(literal(row))})
+                        NexusWritingMemory.matching(memoryProfiles.acquire(sha){literal(row)},query))
                 }
-                NexusWritingMemory.select(NexusWritingMemory.profile(direction),passages,remaining).map{it.section}
+                NexusWritingMemory.select(query,passages,remaining).map{it.section}
             }else plan.earlier
             for(number in numbers){
                 if(number>=index)break
@@ -491,8 +493,11 @@ internal object NexusWritingSequence {
             else for(i in 0..plan.directions.size){
                 progress("Writing section "+(i+1)+" of "+(plan.directions.size+1))
                 val row=if(i==0)render("open",0,null,null,null,null)
-                else render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),literal(original.getJSONObject(i-1)),null,
-                    earlier=earlier(i,plan.directions[i-1]){original.getJSONObject(it-1)})
+                else {
+                    val preceding=literal(original.getJSONObject(i-1))
+                    render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),preceding,null,
+                        earlier=earlier(i,plan.directions[i-1],preceding){original.getJSONObject(it-1)})
+                }
                 original.put(row)
             }
             plan.section?.let{section->
@@ -525,9 +530,12 @@ internal object NexusWritingSequence {
                             }
                             NexusWritingImpact.evidence(predict(literal(draft),literal(original.getJSONObject(number-2))),predict(literal(revision),literal(previous)))
                         }
-                        val changed=if(impact!=null&&impact.getString("decision")!="affected")before else render("revise-context",number-1,direction,literal(opening),literal(previous),
-                            literal(before),literal(revision),
-                            earlier(number-1,direction){effective[it]?:original.getJSONObject(it-1)})
+                        val changed=if(impact!=null&&impact.getString("decision")!="affected")before else{
+                            val preceding=literal(previous)
+                            render("revise-context",number-1,direction,literal(opening),preceding,
+                                literal(before),literal(revision),
+                                earlier(number-1,direction,preceding){effective[it]?:original.getJSONObject(it-1)})
+                        }
                         effective[number]=changed
                         changes.put(JSONObject().put("section",number).put("result",changed)
                             .put("originalSha256",before.getString("literalSha256"))

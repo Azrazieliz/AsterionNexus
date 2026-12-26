@@ -1349,20 +1349,22 @@ internal object NexusCreatorTraining {
                         NexusE08VisualTraining.head(c)?.let{e08Source.put("visualInitialization",it)}
                 }
             }
-            val architectureParent=if(signedRequest==null&&recovered==null&&NexusIntegratedExecutables.operationalJournal(c,route.profile)!=null)
-                architectureSource(c,route.profile)else null
-            NexusArchitectureEvolution.adapt(c,route.profile,reviewed,signedRequest?.json(),architectureParent,signal)
-            recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
             val corrective=(intake as? NexusLocalCreatorGenesis)?.correctiveFocus()
-            val auto=corrective?.getString("role")
-            if(corrective!=null&&selection==null){
+            val localGrowth=corrective?.takeIf{it.has("plan")}
+            val auto=corrective?.takeUnless{it.has("plan")}?.getString("role")
+            val localParent=if(corrective!=null&&selection==null&&recovered==null){
                 val predecessor=checkNotNull(NexusIntegratedExecutables.acquisition(c,route.profile))
                 require(predecessor.getString("requestSha256")==corrective.getString("parentRequest")&&
-                    NexusIntegratedExecutables.focus(c,route.profile)==null&&
-                    !reviewed.getJSONObject("authority").has("adapterFocus")){
+                    NexusIntegratedExecutables.focus(c,route.profile)==null&&NexusIntegratedExecutables.expansion(c,route.profile)==null){
                     "The automatic corrective experiment must retain its exact previously tested predecessor."
                 }
-            }
+                creatorRequest(c,predecessor.getString("job"),predecessor.getString("requestSha256"),signal)
+            }else null
+            val architectureParent=localParent?:if(signedRequest==null&&recovered==null&&NexusIntegratedExecutables.operationalJournal(c,route.profile)!=null)
+                architectureSource(c,route.profile)else null
+            NexusArchitectureEvolution.adapt(c,route.profile,reviewed,signedRequest?.json(),architectureParent,signal,localGrowth)
+            recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
+            if(localGrowth!=null)require(reviewed.getJSONObject("authority").optString("adapterFocus")=="new-components-only/1")
             val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)?:auto
                 else selection.optString("refinementFocus").takeIf{it.isNotBlank()}
             if(focus!=null){
@@ -1847,6 +1849,26 @@ internal object NexusCreatorTraining {
     /** Same learned acoustic component only. Topology excludes the owner
      * recording roster, but includes every graph, parameter and objective.
      * This is not a full Voice genesis/refinement certificate. */
+    internal fun inspectCreatorGrowth(parent:JSONObject,plan:JSONObject,role:String,signal:CancellationSignal):JSONObject{
+        signal.throwIfCanceled()
+        val previous=parent.getJSONObject("proposal").getJSONObject("architecture")
+        val expanded=JSONObject(org.asterion.runtime.InitialAcquisition.expandArchitecture(
+            NexusSymbolicRequest.value(parent.getJSONObject("proposal")),NexusSymbolicRequest.value(plan)).toString(Charsets.UTF_8))
+        signal.throwIfCanceled()
+        val next=expanded.getJSONObject("architecture")
+        val oldBank=previous.getJSONObject("parameters");val newBank=next.getJSONObject("parameters")
+        require(oldBank.keys().asSequence().all{p.same(oldBank.getJSONObject(it),newBank.getJSONObject(it))})
+        val oldGraphs=previous.getJSONObject("programs");val newGraphs=next.getJSONObject("programs")
+        require(oldGraphs.keys().asSequence().filter{it!=role}.all{p.same(oldGraphs.getJSONObject(it),newGraphs.getJSONObject(it))}&&
+            p.same(previous.getJSONObject("boundaries"),next.getJSONObject("boundaries")))
+        val growth=next.getJSONObject("source").getJSONObject("nativeEvolution")
+        val count=growth.getLong("newLearnedParameters")
+        require(count>0&&NexusCreatorLearningPriority.independent(JSONObject().put("proposal",expanded),
+            checkNotNull(NexusFullAcquisition.route("E09")).roles,role))
+        return JSONObject().put("parametersAdded",count).put("parameterBytes",Math.multiplyExact(count,4L))
+            .put("minimumMasterAndMomentBytes",Math.multiplyExact(count,20L))
+            .put("initialization",growth.getString("behaviorAtInitialization"))
+    }
     internal fun creatorRequest(c:Context,id:String,expected:String,signal:CancellationSignal):JSONObject{
         val journal=Journal(c,id,full=checkNotNull(NexusFullAcquisition.route("E09")),signal=signal)
         val signed=journal.read(0)
@@ -1866,6 +1888,9 @@ internal object NexusCreatorTraining {
             require(it.getString("schema")=="asterion.local-laboratory-comparison/1"&&it.getString("requestSha256")==sha(head.approved.raw)&&
                 it.getString("checkpointSha256")==sha(last.raw)&&it.getString("holdoutSha256")==sha(raw)&&
                 !it.getBoolean("heldoutConsumedByOptimizer")&&!it.getBoolean("canonicalWrite"))
+            val count=holdout.getJSONArray("samples").length()
+            require(it.getJSONArray("after").length()==count&&
+                it.getJSONArray("before").length()==if(holdout.optString("comparisonMode")=="retained-model-only/1")0 else count)
         }
     }
 

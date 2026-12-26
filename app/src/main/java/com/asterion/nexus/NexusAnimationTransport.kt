@@ -87,8 +87,9 @@ internal data class E04Transport(val strength:Int){
 
 @Composable internal fun AnimationTransportEditor(shot:E04Shot,enabled:Boolean,update:(E04Shot)->Unit){
     val current=shot.transport
-    if(shot.keyOut==null&&current==null)return
-    val space=shot.keyIn!=null&&shot.keyOut!=null&&shot.frames>shot.drawings.size+2
+    val original=shot.originalKeys.size>=2&&shot.originalKeys.last().frame==shot.frames-1&&shot.frames>shot.originalKeys.size
+    if(shot.keyOut==null&&current==null&&!original)return
+    val space=original||shot.keyIn!=null&&shot.keyOut!=null&&shot.frames>shot.drawings.size+2
     Row(verticalAlignment=Alignment.CenterVertically){
         Checkbox(checked=current!=null,enabled=enabled&&(space||current!=null),
             onCheckedChange={on->update(shot.copy(transport=if(on)E04Transport(70)else null))})

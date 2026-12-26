@@ -26,6 +26,10 @@ class NexusCreatorLearningPriorityTest {
             .put("acquisition",JSONObject().put("stages",stage))).put("authority",JSONObject().put("learningAllowed",true).put("sealedTruth",false))
         assertTrue(NexusCreatorLearningPriority.independent(request,actual,"source-image"))
         assertFalse(NexusCreatorLearningPriority.independent(request,actual,"native-construction"))
+        val plan=checkNotNull(NexusCreatorLearningPriority.neutralPlan(request,"native-construction","e".repeat(64)))
+        val branch=plan.getJSONArray("components").getJSONObject(0)
+        assertEquals("native-construction",branch.getString("graph"));assertEquals(64,branch.getInt("width"))
+        assertEquals("value/00000151",branch.getString("edge"))
         NexusCreatorLearningPriority.apply(request,"source-image",actual,16)
         assertEquals("source-image",request.getJSONObject("authority").getString("refinementFocus"))
         val weights=(0 until stage.length()).map{stage.getJSONObject(it).getInt("weight")}

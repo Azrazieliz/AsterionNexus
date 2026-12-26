@@ -25,7 +25,7 @@ impl Cell {
         Self{frames,samples,power,derivative_pairs,derivative_power,stereo_side,stereo_joint,stereo_known,
             first_energy:energy,last_energy:energy,lowest_energy:energy,highest_energy:energy}
     }
-    fn merged(a:Self,z:Self)->Self{
+    pub(crate) fn merged(a:Self,z:Self)->Self{
         Self{frames:a.frames+z.frames,samples:a.samples+z.samples,power:a.power+z.power,
             derivative_pairs:a.derivative_pairs+z.derivative_pairs,derivative_power:a.derivative_power+z.derivative_power,
             stereo_side:a.stereo_side+z.stereo_side,stereo_joint:a.stereo_joint+z.stereo_joint,
@@ -59,6 +59,10 @@ fn signed_transition(a:f64,z:f64)->f64{if a+z>1e-20{(z-a)/(z+a)}else{0.}}
 /// Return a normalized lag and its centered correlation, not an asserted tempo.
 fn recurrence(cells:&[Cell],charge:&dyn Fn(u64)->Result<()>)->Result<Option<(f64,f64)>>{
     if cells.len()<7{return Ok(None);}
+    // Accent autocorrelation assumes a regular observed clock. Compacted
+    // long history has nonuniform cell durations and cannot claim cadence.
+    let shortest=cells.iter().map(|c|c.frames).min().unwrap_or(0);
+    if cells.iter().any(|c|c.frames.abs_diff(shortest)>1){return Ok(None);}
     let peak=cells.iter().map(|c|c.energy()).fold(0.,f64::max);
     if peak<=1e-20{return Ok(None);}
     let accents=cells.windows(2).map(|pair|((pair[1].energy()/peak).sqrt()-(pair[0].energy()/peak).sqrt()).max(0.)).collect::<Vec<_>>();
@@ -144,6 +148,88 @@ pub(crate) fn contour_distance(base:&[f64],candidate:&[f64],charge:&dyn Fn(u64)-
     Ok(total/count.max(1)as f64)
 }
 
+/// A bounded causal history of exclusively observed PCM. Recent fixed-clock
+/// cells retain articulation. Older adjacent cells merge progressively
+/// without forgetting their duration, direction, or occupied source time.
+/// Storage depends on admitted history token capacity, not work duration.
+#[derive(Clone,Debug)]
+pub(crate) struct CausalHistory {
+    pub frames:u64,
+    pub channels:usize,
+    pub cell_frames:u64,
+    pub maximum_cells:usize,
+    pub cells:Vec<Cell>,
+    pub partial:Cell,
+    pub last:[f64;2],
+}
+pub(crate) fn history_cells(capacity:usize)->Option<usize>{
+    capacity.checked_sub(12).map(|v|v/16).filter(|v|*v>0)
+}
+impl CausalHistory {
+    pub(crate) fn new(rate:u64,channels:usize,capacity:usize)->Result<Self>{
+        if rate==0||!(1..=2).contains(&channels){return Err("E_CLOCK: causal Sound history".into());}
+        let maximum_cells=history_cells(capacity).ok_or("E_MODEL: admitted causal Sound history capacity")?;
+        Ok(Self{frames:0,channels,cell_frames:(rate/50).max(1),maximum_cells,cells:Vec::new(),partial:Cell::default(),last:[0.;2]})
+    }
+    fn finish(cell:Cell)->Cell{
+        Cell::leaf(cell.frames,cell.samples,cell.power,cell.derivative_pairs,cell.derivative_power,
+            cell.stereo_side,cell.stereo_joint,cell.stereo_known)
+    }
+    fn compact(cells:&mut Vec<Cell>,maximum:usize,charge:&dyn Fn(u64)->Result<()>)->Result<()>{
+        while cells.len()>maximum{
+            charge((cells.len()as u64).checked_mul(4).ok_or("E_LIMIT: causal history compaction")?)?;
+            // Prefer equal-resolution oldest neighbours. A late small bin
+            // never displaces older observed time; the coarsest oldest
+            // pair is merged if no equal pair exists.
+            let i=cells.windows(2).position(|p|p[0].frames==p[1].frames).unwrap_or(0);
+            let z=cells.remove(i+1);cells[i]=Cell::merged(cells[i],z);
+        }
+        Ok(())
+    }
+    pub(crate) fn append(&mut self,frame:&[f64],charge:&dyn Fn(u64)->Result<()>)->Result<()>{
+        if frame.len()!=self.channels||frame.iter().any(|v|!v.is_finite()||v.abs()>1.){
+            return Err("E_EVIDENCE: actual causal Sound samples".into());
+        }
+        charge(24*self.channels as u64)?;
+        let p=&mut self.partial;
+        p.stereo_known=self.channels==2;
+        for(ch,&v)in frame.iter().enumerate(){
+            p.power+=v*v;p.samples+=1;
+            if self.frames>0{let delta=v-self.last[ch];p.derivative_power+=delta*delta;p.derivative_pairs+=1;}
+            self.last[ch]=v;
+        }
+        if self.channels==2{let l=frame[0];let r=frame[1];p.stereo_side+=(l-r)*(l-r);p.stereo_joint+=l*l+r*r;}
+        p.frames+=1;
+        self.frames=self.frames.checked_add(1).ok_or("E_LIMIT: causal Sound frame clock")?;
+        if p.frames==self.cell_frames{
+            self.cells.push(Self::finish(*p));*p=Cell::default();
+            Self::compact(&mut self.cells,self.maximum_cells,charge)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn descriptor(&self,capacity:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
+        let Some(maximum)=history_cells(capacity)else{return Ok(None);};
+        let mut cells=self.cells.clone();
+        if self.partial.frames>0{cells.push(Self::finish(self.partial));}
+        if cells.is_empty(){return Ok(None);}
+        Self::compact(&mut cells,maximum,charge)?;
+        // Each compact cell carries its observed duration scale relative
+        // to the largest. Older long aggregates cannot masquerade as
+        // equally spaced current accent bins.
+        let longest=cells.iter().map(|c|c.frames).max().unwrap_or(1) as f64;
+        let mut scales=String::from("@");
+        let log=longest.max(1.).log2();
+        for c in &cells{
+            charge(8)?;
+            scales.push(digit(if log>0.{(c.frames.max(1) as f64).log2()/log}else{1.}));
+        }
+        let inner=capacity.checked_sub(scales.len()).ok_or("E_LIMIT: causal history duration scales")?;
+        let mut text=encode(&hierarchy_levels(cells),inner,charge)?;
+        text.push_str(&scales);
+        Ok(Some(text))
+    }
+}
+
 #[cfg(test)]mod tests{
     use super::*;
     fn cells(values:&[f64])->Vec<Cell>{
@@ -158,6 +244,32 @@ pub(crate) fn contour_distance(base:&[f64],candidate:&[f64],charge:&dyn Fn(u64)-
             assert!(text.len()+2<=capacity);
             assert_eq!(levels.last().unwrap()[0].frames,count as u64*3);
         }
+        Ok(())
+    }
+    #[test]fn causal_history_fits_each_admitted_budget_without_losing_elapsed_time()->Result<()>{
+        let charge=|_|Ok(());
+        for capacity in 28..513{
+            let mut state=CausalHistory::new(1000,1,capacity)?;
+            for i in 0..1234{state.append(&[if i%80<10{0.8}else{0.1}],&charge)?;}
+            let text=state.descriptor(capacity,&charge)?.unwrap();
+            assert!(text.len()+2<=capacity);
+            assert_eq!(state.cells.iter().map(|c|c.frames).sum::<u64>()+state.partial.frames,1234);
+        }
+        Ok(())
+    }
+    #[test]fn causal_history_is_chunk_invariant_and_keeps_all_elapsed_time_with_bounded_cells()->Result<()>{
+        let charge=|_|Ok(());
+        let mut a=CausalHistory::new(1000,2,128)?;
+        let mut z=CausalHistory::new(1000,2,128)?;
+        let frames=(0..12345).map(|i|if i%200<20{[0.8,-0.8]}else{[0.1,0.2]}).collect::<Vec<_>>();
+        for frame in &frames{a.append(frame,&charge)?;}
+        for block in frames.chunks(137){for frame in block{z.append(frame,&charge)?;}}
+        assert_eq!(a.descriptor(128,&charge)?,z.descriptor(128,&charge)?);
+        assert!(a.cells.len()<=a.maximum_cells);
+        assert_eq!(a.cells.iter().map(|c|c.frames).sum::<u64>()+a.partial.frames,a.frames);
+        let mut changed=CausalHistory::new(1000,2,128)?;
+        for frame in frames.iter().rev(){changed.append(frame,&charge)?;}
+        assert_ne!(a.descriptor(128,&charge)?,changed.descriptor(128,&charge)?);
         Ok(())
     }
     #[test]fn hierarchy_recovers_odd_tail_and_distinguishes_accent_and_contour()->Result<()>{

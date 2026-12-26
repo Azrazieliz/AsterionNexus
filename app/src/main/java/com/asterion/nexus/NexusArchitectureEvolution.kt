@@ -147,25 +147,32 @@ internal object NexusArchitectureEvolution {
         NexusIntegratedExecutables.selectExpansion(c,profile,selected)
     }
 
-    fun adapt(c:Context,profile:String,reviewed:JSONObject,signed:JSONObject?,parent:JSONObject?,signal:CancellationSignal){
+    fun adapt(c:Context,profile:String,reviewed:JSONObject,signed:JSONObject?,parent:JSONObject?,signal:CancellationSignal,
+              localGrowth:JSONObject?=null){
         signal.throwIfCanceled()
         if(signed==null)NexusLearningDiagnosis.requireSelection(c,profile,signal)
         val prior=signed?:parent?:return
         val source=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         val old=prior.getJSONObject("proposal").getJSONObject("architecture")
-        val selected=if(signed==null)NexusIntegratedExecutables.expansion(c,profile)else null
+        val selected=if(signed==null)localGrowth?:NexusIntegratedExecutables.expansion(c,profile)else null
         val hasGrowth=old.getJSONObject("source").has("nativeEvolution")
         if(selected==null&&!hasGrowth){
             if(signed==null)NexusLearningDiagnosis.requirePrepared(c,profile,reviewed,prior)
             return
         }
-        if(selected!=null)require(selected.getString("parentRequest")==NexusCreatorTraining.architectureSourceDigest(c,profile)){
+        if(selected!=null)require(selected.getString("parentRequest")==if(localGrowth!=null)
+            NexusIntegratedExecutables.acquisition(c,profile)?.getString("requestSha256")
+            else NexusCreatorTraining.architectureSourceDigest(c,profile)){
             "The selected expansion belongs to a different learned predecessor"
         }
         val proposal=if(selected==null)copy(prior.getJSONObject("proposal"))else
             JSONObject(InitialAcquisition.expandArchitecture(NexusSymbolicRequest.value(prior.getJSONObject("proposal")),
                 NexusSymbolicRequest.value(selected.getJSONObject("plan"))).toString(Charsets.UTF_8))
         val architecture=proposal.getJSONObject("architecture")
+        if(localGrowth!=null&&signed==null){
+            require(architecture.getJSONObject("source").getJSONObject("nativeEvolution").getLong("newLearnedParameters")==
+                localGrowth.getLong("parametersAdded"))
+        }
         if(profile=="E07"){
             val requested=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs")
             for(name in listOf("request-encoder","request-decoder")){

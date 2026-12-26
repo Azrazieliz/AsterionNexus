@@ -57,7 +57,7 @@ internal object NexusCanvasCapacity {
             val journal=Math.multiplyExact(count,grid.w*grid.h*4L+NexusCanvasWindowJournal.OVERHEAD)
             // Two alternating rasters, possible repair, base, temporary PNG
             // and retained copy, plus metadata and the initial layout tiles.
-            val rasters=Math.multiplyExact(if(artwork==null)16L else if(artwork.textureCodecAlternative)28L else 24L,area)
+            val rasters=Math.multiplyExact(if(artwork==null)16L else if(artwork.textureCodecAlternative)32L else 24L,area)
             val encodedCopies=Math.multiplyExact(if(artwork==null)2L else 3L,output)
             peak=Math.addExact(journal,Math.addExact(Math.addExact(rasters,encodedCopies),12L shl 20))
         }

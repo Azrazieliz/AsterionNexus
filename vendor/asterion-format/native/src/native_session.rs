@@ -2055,7 +2055,10 @@ impl NativeSession {
                     return Err("E_AUTHORITY: exact Theme construction validation".into())
                 }
                 crate::knowledge_native::theme_creation::validate_frozen(&q["composition"],&q["selection"],&q["scores"],&mut b)?;
-                let result=json!({"validated":true,"frozenAtomsPreserved":true,"scoresPreserved":true,"artisticQualityVerified":false});
+                let mut result=json!({"validated":true,"frozenAtomsPreserved":true,"scoresPreserved":true,"artisticQualityVerified":false});
+                if let Some(interpretation)=q.get("interpretation"){
+                    result["interpretationWitness"]=crate::knowledge_native::theme_creation::interpretation_witness(&q["composition"],interpretation,&mut b)?;
+                }
                 b.output(&result)?;Ok(result)
             }
             // Actual K02 constructions go through the same file-owned gate

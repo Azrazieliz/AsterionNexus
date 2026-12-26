@@ -132,7 +132,12 @@ internal object NexusFullAcquisition {
         } else null
         val blueprint=creator?.let{it.getString("native-construction")}
             ?.let{NexusCreatorApproval.document(it).getString("schema") in setOf("asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE)}==true
-        val focus=auth.optString("refinementFocus").takeIf{route.profile=="E09"&&it in route.roles}
+        val growthFocus=if(route.profile=="E09"&&auth.optString("adapterFocus") in setOf("adapter-only/1","new-components-only/1")){
+            source.optJSONObject("nativeEvolution")?.optJSONObject("plan")?.optJSONArray("components")?.let{rows->
+                (0 until rows.length()).map{rows.getJSONObject(it).getString("graph")}.distinct().singleOrNull()
+            }?.takeIf{it in route.roles}
+        }else null
+        val focus=auth.optString("refinementFocus").takeIf{route.profile=="E09"&&it in route.roles}?:growthFocus
         val standard=route.roles.mapIndexed{i,_->if(blueprint&&i==0)route.steps-(route.roles.size-1) else 1}
         val exactWeights=(0 until stages.length()).map{stages.getJSONObject(it).getInt("weight")}
         require(exactWeights==standard||focus!=null&&exactWeights==NexusCreatorLearningPriority.weights(route.roles,route.steps,focus))

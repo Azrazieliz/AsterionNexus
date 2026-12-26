@@ -1,0 +1,173 @@
+//! Native causal state for actual streamed E05 outputs. No raw history crosses
+//! the normal host boundary: each delivered PCM window updates bounded,
+//! progressively coarsened measured cells. The host can replay exact retained
+//! bytes after interruption. Digests bind the stream/clock, not creative authority.
+use super::*;
+use crate::owned_sound_corpus::{CausalHistory,SoundHistoryCell as Cell};
+use sha2::{Sha256,Digest as _};
+
+pub(super) const POLICY:&str="asterion.causal-sound-history/1";
+const DOMAIN:&str="native-causal-sound-history";
+// Host journals transport exact moment bits, not decimal JSON floats.
+// Android/JS/V8 number formatting must never perturb a resumed native sum
+// or its digest by one ULP.
+fn bits(v:f64)->String{format!("{:016x}",v.to_bits())}
+fn number(v:&Value)->Result<f64>{
+    let s=v.as_str().filter(|s|s.len()==16&&s.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))
+        .ok_or("E_TYPE: exact causal history moment bits")?;
+    let value=f64::from_bits(u64::from_str_radix(s,16)?);
+    if !value.is_finite(){return Err("E_NUMERIC: causal Sound history moment".into());}Ok(value)
+}
+fn cell(c:&Cell)->Value{json!([c.frames,c.samples,bits(c.power),c.derivative_pairs,bits(c.derivative_power),bits(c.stereo_side),bits(c.stereo_joint),c.stereo_known,
+    bits(c.first_energy),bits(c.last_energy),bits(c.lowest_energy),bits(c.highest_energy)])}
+fn read_cell(v:&Value,channels:usize)->Result<Cell>{
+    if v.as_array().is_none_or(|a|a.len()!=12){return Err("E_TYPE: causal Sound history cell".into());}
+    let u=|i:usize|v[i].as_u64().ok_or("E_TYPE: causal history sample count");
+    let f=|i:usize|->Result<f64>{let n=number(&v[i])?;if n<0.{return Err("E_NUMERIC: negative causal moment".into());}Ok(n)};
+    let c=Cell{frames:u(0)?,samples:u(1)?,power:f(2)?,derivative_pairs:u(3)?,derivative_power:f(4)?,stereo_side:f(5)?,stereo_joint:f(6)?,
+        stereo_known:v[7].as_bool().ok_or("E_TYPE: causal history channel state")?,first_energy:f(8)?,last_energy:f(9)?,lowest_energy:f(10)?,highest_energy:f(11)?};
+    if c.samples!=c.frames.checked_mul(channels as u64).ok_or("E_LIMIT: causal history sample count")?||
+        c.derivative_pairs>c.samples||c.power>c.samples as f64+1e-6||c.derivative_power>4.*c.samples as f64+1e-6||
+        c.stereo_side>4.*c.frames as f64+1e-6||c.stereo_joint>2.*c.frames as f64+1e-6||
+        [c.first_energy,c.last_energy,c.lowest_energy,c.highest_energy].iter().any(|e|*e>1.+1e-6)||
+        c.lowest_energy>c.highest_energy||c.stereo_known!=(channels==2&&c.frames>0) {
+        return Err("E_EVIDENCE: inconsistent causal Sound history moments".into());
+    }
+    Ok(c)
+}
+fn stream(q:&Value)->Result<(&str,u64)>{
+    let s=&q["stream"];
+    if s["policy"]!=controls::POLICY{return Err("E_SCOPE: causal Sound stream policy".into());}
+    let root=operative::field(s,"root")?;
+    let _=super::super::canvas::bytes(root,32)?;
+    let position=s["position"].as_u64().ok_or("E_CLOCK: causal Sound stream position")?;
+    Ok((root,position))
+}
+pub(super) fn capacity(layout:&Layout)->usize{layout.score/3}
+pub(super) fn supported(session:&NativeSession,layout:&Layout)->bool{
+    layout.channels==2&&capacity(layout)>=28&&session.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/causal-history-score-context",layout.label))
+}
+#[derive(Clone)]
+pub(super) struct State{
+    history:CausalHistory,
+    root:String,
+    revision:String,
+    digest:String,
+}
+impl State{
+    pub(super) fn open(q:&Value,layout:&Layout,revision:&str,b:&mut Budget<'_>)->Result<Option<Self>>{
+        if q.get("stream").is_none(){return Ok(None);}
+        let(root,position)=stream(q)?;
+        let mut history=CausalHistory::new(layout.rate as u64,layout.channels,capacity(layout))?;
+        let Some(raw)=q.get("history")else{
+            // Older host clients remain functional. Only a genuinely new
+            // stream can start a complete history; never invent past frames.
+            if position!=0{return Ok(None);}
+            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new()}));
+        };
+        let body=&raw["body"];
+        let _=super::super::canvas::bytes(operative::field(body,"lastPcmSha256")?,32)?;
+        if body["last"].as_array().is_none_or(|a|a.len()!=2){return Err("E_TYPE: causal last sample state".into());}
+        if body["schema"]!=POLICY||body["root"]!=root||body["revision"]!=revision||body["position"]!=position||
+            body["channels"]!=history.channels||body["cellFrames"]!=history.cell_frames||body["maximumCells"]!=history.maximum_cells||
+            position==0||raw["digest"]!=operative::digest(DOMAIN,body)?{
+            return Err("E_INTEGRITY: causal Sound stream history binding".into());
+        }
+        let cells=body["cells"].as_array().filter(|a|a.len()<=history.maximum_cells).ok_or("E_EVIDENCE: causal history extent")?;
+        for c in cells{b.charge(32,0)?;let c=read_cell(c,history.channels)?;if c.frames==0||c.frames%history.cell_frames!=0{return Err("E_CLOCK: completed causal cell".into());}history.cells.push(c);}
+        history.partial=read_cell(&body["partial"],history.channels)?;
+        if history.partial.frames>=history.cell_frames{return Err("E_CLOCK: partial causal cell".into());}
+        history.frames=history.cells.iter().try_fold(history.partial.frames,|n,c|n.checked_add(c.frames).ok_or("E_LIMIT: causal history clock"))?;
+        if history.frames!=position{return Err("E_CLOCK: causal history omitted retained time".into());}
+        for ch in 0..history.channels{
+            let last=number(&body["last"][ch])?;
+            if last.abs()>1.{return Err("E_EVIDENCE: causal last sample".into());}
+            history.last[ch]=last;
+        }
+        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into()}))
+    }
+    /// Preserve the user's complete score. Reduce history resolution before
+    /// sacrificing score tokens. The acquired byte-complete tokenizer cannot
+    /// expand the conservative UTF-8 byte budget.
+    pub(super) fn condition(&self,phrase:&str,layout:&Layout,b:&mut Budget<'_>)->Result<(String,Option<Value>)>{
+        if self.history.frames==0{return Ok((phrase.to_owned(),None));}
+        let available=layout.score.saturating_sub(phrase.len()).saturating_sub(3);
+        let capacity=capacity(layout).min(available);
+        if capacity<28{return Ok((phrase.to_owned(),None));}
+        let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+        let text=self.history.descriptor(capacity,&|w|{
+            b.check()?;let next=work.get().checked_add(w).ok_or("E_LIMIT: causal history condition")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal history condition".into());}work.set(next);Ok(())
+        })?;
+        b.charge(work.get(),0)?;
+        let Some(form)=text else{return Ok((phrase.to_owned(),None));};
+        let conditioned=format!("H:{form}\n{phrase}");
+        if conditioned.len()+2>layout.score{return Err("E_INVARIANT: causal history condition token budget".into());}
+        Ok((conditioned,Some(json!({"policy":POLICY,"observedFrames":self.history.frames,
+            "stateDigest":self.digest,"descriptorDigest":operative::digest("causal-sound-form",&json!(form))?,"usesFutureTarget":false}))))
+    }
+    fn append_samples(&mut self,values:impl Iterator<Item=Result<i32>>,frames:usize,b:&mut Budget<'_>)->Result<String>{
+        let mut iter=values;let mut digest=Sha256::new();
+        let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+        let charge=|w|{
+            b.check()?;let next=work.get().checked_add(w).ok_or("E_LIMIT: causal history append")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal history append".into());}work.set(next);Ok(())
+        };
+        for _ in 0..frames{
+            let mut frame=[0f64;2];
+            for v in frame.iter_mut().take(self.history.channels){
+                let code=iter.next().ok_or("E_SHAPE: causal actual PCM extent")??;
+                if !(-8388608..8388608).contains(&code){return Err("E_RANGE: signed causal PCM24".into());}
+                controls::append(&mut digest,code);*v=code as f64/8388608.;
+            }
+            self.history.append(&frame[..self.history.channels],&charge)?;
+        }
+        b.charge(work.get(),0)?;
+        Ok(format!("{:x}",digest.finalize()))
+    }
+    fn sealed(&self,last_sha:&str)->Result<Value>{
+        let h=&self.history;
+        let body=json!({"schema":POLICY,"root":self.root,"revision":self.revision,"position":h.frames,"channels":h.channels,
+            "cellFrames":h.cell_frames,"maximumCells":h.maximum_cells,"cells":h.cells.iter().map(cell).collect::<Vec<_>>(),
+            "partial":cell(&h.partial),"last":h.last.map(bits),"lastPcmSha256":last_sha});
+        Ok(json!({"digest":operative::digest(DOMAIN,&body)?,"body":body}))
+    }
+    pub(super) fn from_delivery(mut self,result:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let delivery=&result["delivery"];
+        let frames=dimension(&delivery["frames"])?;
+        let extent=frames.checked_mul(self.history.channels).ok_or("E_LIMIT: causal delivered PCM")?;
+        let values=result["pcm24"].as_array().and_then(|v|v.get(..extent)).ok_or("E_EVIDENCE: causal exact delivered PCM")?;
+        let hash=self.append_samples(values.iter().map(|v|Ok(v.as_i64().filter(|n|(-8388608..8388608).contains(n)).ok_or("E_TYPE: causal PCM24")? as i32)),frames,b)?;
+        if delivery["sha256"]!=hash{return Err("E_INTEGRITY: causal history disagrees with delivered bytes".into());}
+        self.sealed(&hash)
+    }
+    pub(super) fn replay(mut self,q:&Value,layout:&Layout,b:&mut Budget<'_>)->Result<Value>{
+        let frames=dimension(&q["stream"]["remaining"])?;
+        if frames>layout.frames{return Err("E_CLOCK: causal history replay window".into());}
+        let bytes=frames.checked_mul(self.history.channels).and_then(|v|v.checked_mul(3)).ok_or("E_LIMIT: causal replay bytes")?;
+        b.charge(bytes as u64*4,0)?;
+        let raw=super::super::canvas::bytes(operative::field(q,"pcm24Hex")?,bytes)?;
+        let hash=self.append_samples(raw.chunks_exact(3).map(|p|{
+            let code=i32::from_le_bytes([p[0],p[1],p[2],if p[2]&0x80!=0{255}else{0}]);Ok(code)
+        }),frames,b)?;
+        if q["sha256"]!=hash{return Err("E_INTEGRITY: causal replay byte digest".into());}
+        self.sealed(&hash)
+    }
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn exact_wire_preserves_moment_bits_and_rejects_bad_clock()->Result<()>{
+        let mut history=CausalHistory::new(1000,2,128)?;
+        for i in 0..127{let a=(i as f64/128.)*(if i%3==0{-1.}else{1.});history.append(&[a,0.2],&|_|Ok(()))?;}
+        for c in history.cells.iter().chain(std::iter::once(&history.partial)){
+            let wire=serde_json::to_string(&cell(c))?;
+            let round=read_cell(&serde_json::from_str(&wire)?,2)?;
+            assert_eq!(round.power.to_bits(),c.power.to_bits());assert_eq!(round.derivative_power.to_bits(),c.derivative_power.to_bits());
+        }
+        let mut wrong=cell(&history.partial);
+        wrong[0]=json!(100000);
+        assert!(read_cell(&wrong,2).is_err());
+        Ok(())
+    }
+}

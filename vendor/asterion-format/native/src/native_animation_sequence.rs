@@ -156,15 +156,27 @@ impl KeyFrames{
         }
         Ok(Self{opening,closing,offset,duration})
     }
+    /// Progress of a temporal latent band's center relative to the most
+    /// recently retained physical sample. On resumption the source encoding
+    /// is the actual latest scene, not the original opening frame. Applying
+    /// absolute opening-to-goal ease again accelerates the shot toward the
+    /// endpoint every window; normalize the remaining ease instead.
+    fn blend_phase(&self,frames:usize,band:usize,time:usize)->f64{
+        if self.duration<=1{return 1.;}
+        let at=(self.offset as f64+(band as f64+0.5)*frames as f64/time as f64-0.5).max(0.);
+        let last=(self.duration-1)as f64;
+        let remaining=|f:f64|{let r=((last-f)/last).clamp(0.,1.);r*r*(3.-2.*r)};
+        let before=remaining(self.offset.saturating_sub(1)as f64);
+        if before<=0.{return 1.;}
+        (1.-remaining(at)/before).clamp(0.,1.)
+    }
     fn guide(&self,projected:&mut Value,target:&Value,frames:usize,axes:&[Value],n:usize,b:&mut Budget<'_>)->Result<()>{
         let time=positive(&axes[2])?;
         let plane=product(&[positive(&axes[3])?,positive(&axes[4])?])?;
         b.charge(n as u64*40,0)?;
         for i in 0..n{
             let t=(i/plane)%time;
-            let position=if time==1{0.5}else{t as f64/(time-1)as f64};
-            let u=((self.offset as f64+position*(frames-1)as f64)/(self.duration-1).max(1)as f64).min(1.);
-            let weight=u*u*(3.-2.*u);
+            let weight=self.blend_phase(frames,t,time);
             let first=finite(&projected["values"][i])?;
             let last=finite(&target["values"][i])?;
             projected["values"][i]=json!((first+(last-first)*weight)as f32);
@@ -335,6 +347,15 @@ impl NativeSession{
         if reserve>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Animation tensor scratch".into())}
         let _held=self.reserve_external(reserve)?;
         if q["mode"]=="inspect"{if q["studioControls"]==true{result["flowSteps"]=json!(default_steps);result["maximumFlowSteps"]=json!(maximum_steps);
+            if let Some(extra)=m.exports.contains_key(&op("artwork-source")).then(||transport::workspace(axes,width,latents).ok()).flatten(){
+                if reserve.checked_add(extra).is_some_and(|n|n<=b.limits.memory_bytes)&&extra<=self.available_memory()?{
+                    // Ordinary reference animation can use the trained
+                    // correspondence head when it actually fits. Old
+                    // acquired editions without this head retain their
+                    // existing source-conditioned motion route.
+                    result["automaticDrawingTransport"]=json!(true);
+                }
+            }
             if m.exports.contains_key(&op("clip-encoder")){
                 let head=self.animation_head(&op("clip-encoder"),b)?;
                 if head["inputs"]["media"]["shape"]!=json!([1,4,frames,h,w]){return Err("E_SHAPE: acquired temporal refinement encoder".into());}
@@ -654,6 +675,15 @@ impl NativeSession{
 #[cfg(test)]
 mod movie_budget_tests {
     use super::*;
+    #[test]
+    fn resumed_key_window_only_consumes_the_remaining_ease(){
+        let keys=KeyFrames{opening:vec![],closing:Some(vec![]),duration:101,offset:80};
+        let first=keys.blend_phase(8,0,8);let last=keys.blend_phase(8,7,8);
+        assert!(first>0.&&first<0.15);assert!(last>first&&last<1.);
+        assert!((first-(1.-(0.2f64*0.2*(3.-0.4))/(0.21f64*0.21*(3.-0.42)))).abs()<1e-12);
+        let final_key=KeyFrames{offset:100,..keys};
+        assert_eq!(final_key.blend_phase(8,0,8),1.);
+    }
     #[test]
     fn native_splice_continues_actual_increment_and_preserves_learned_tail()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);

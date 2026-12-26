@@ -1163,11 +1163,46 @@ internal object NexusProgressiveCanvas {
                                         !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,measured,observation)&&
                                         NexusArtworkAudit.textureNonRegression(selectedAudit,measuredAudit)&&
                                         (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured)||NexusArtworkAudit.preferableTexture(selectedAudit,measuredAudit))
-                                    record.put("artworkTextureCodec",JSONObject().put("rawSha256",rawSha).put("observation",measured)
-                                        .put("fullRaster",measuredAudit).put("selected",choose).put("acquired",true))
+                                    val textureReceipt=JSONObject().put("rawSha256",rawSha).put("observation",measured)
+                                        .put("fullRaster",measuredAudit).put("selected",choose).put("unanchoredSelected",choose).put("acquired",true)
+                                    record.put("artworkTextureCodec",textureReceipt)
                                     if(choose){if(layer.file==enhanced.file)enhanced.file.delete();layer=texture;observation=measured;selectedAudit=measuredAudit
                                         record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy","acquired-texture-codec")}
-                                    else texture.file.delete()
+                                    // The independently acquired fine band can be useful even if
+                                    // its whole-raster decode drifted. Preserve the actual raw
+                                    // parent and evaluate a separate anchored candidate.
+                                    val scale=spec.optInt("artworkTextureScale",0)
+                                    if(scale>=2){
+                                        val anchored=coverLayer(File(dir,"artwork-texture-anchored.rgba"),width,height)
+                                        try{
+                                            progress("Comparing acquired fine detail with the preserved raw composition")
+                                            val evidence=NexusArtworkTextureResidual.compose(raw.file,texture.file,anchored.file,width,height,scale){signal.throwIfCanceled()}
+                                            val anchoredObservation=observe(anchored,rawObservation)
+                                            val anchoredAudit=auditArtwork(anchored,false)
+                                            val selectAnchor=artwork.defects(anchoredObservation).isEmpty()&&
+                                                NexusSceneGoals.changes(rawObservation,anchoredObservation).getJSONArray("losses").length()==0&&
+                                                NexusSceneGoals.changes(observation,anchoredObservation).getJSONArray("losses").length()==0&&
+                                                !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,anchoredObservation,observation)&&
+                                                NexusArtworkAudit.textureNonRegression(selectedAudit,anchoredAudit)&&
+                                                (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,anchoredObservation)||
+                                                    NexusArtworkAudit.preferableTexture(selectedAudit,anchoredAudit))
+                                            textureReceipt.put("anchored",JSONObject().put("composition",evidence).put("observation",anchoredObservation)
+                                                .put("fullRaster",anchoredAudit).put("selected",selectAnchor))
+                                            if(selectAnchor){
+                                                if(layer.file==enhanced.file)enhanced.file.delete()
+                                                layer=anchored;observation=anchoredObservation;selectedAudit=anchoredAudit
+                                                textureReceipt.put("selected",true).put("unanchoredSelected",false)
+                                                record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy","acquired-anchored-texture")
+                                            }else anchored.file.delete()
+                                        }catch(e:Exception){
+                                            signal.throwIfCanceled()
+                                            val message=e.message.orEmpty()
+                                            if(!(message.contains("Not enough actual memory")||message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
+                                            anchored.file.delete()
+                                            textureReceipt.put("anchored",JSONObject().put("selected",false).put("status","temporarily-unavailable"))
+                                        }
+                                    }
+                                    if(layer.file!=texture.file)texture.file.delete()
                                 }catch(e:Exception){
                                     signal.throwIfCanceled()
                                     val message=e.message.orEmpty()

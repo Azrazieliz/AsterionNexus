@@ -36,20 +36,22 @@ internal object NexusThemeCreation {
         NexusPhoneReview.save(stateFile(c,project,id),state,NexusJournalWire.residentLimit(8))
     }
     fun plan(c:Context,selected:JSONObject,producer:NexusPrivateReviewSource.Binding?,project:String,seed:Long,atoms:Int,
-             count:Int,scores:JSONObject,keywords:List<String>,signal:CancellationSignal):JSONObject{
+             count:Int,scores:JSONObject,keywords:List<String>,signal:CancellationSignal,interpretations:Int=1):JSONObject{
         val method=NexusKnowledgeFiles.binding(selected)
-        require(method.profile=="K02"&&method.kind=="knowledge"&&atoms>0&&count>0&&seed>=0)
+        require(method.profile=="K02"&&method.kind=="knowledge"&&atoms>0&&count>0&&interpretations>0&&seed>=0)
         NexusKnowledgeFiles.requireStudySelection(c,selected)
         val native=NexusVisualKnowledge.read(c,method,signal){reader->
             val result=JSONObject(reader.request(JSONObject().put("method","themeCreationPlan").put("expected",method.revision)
-                .put("seed",seed).put("atomCount",atoms).put("count",count).put("scores",scores)
+                .put("seed",seed).put("atomCount",atoms).put("count",count).put("interpretationCount",interpretations).put("scores",scores)
                 .put("keywords",JSONArray(keywords)).put("constraints",JSONObject()).toString()))
             require(result.getString("schema")=="asterion.theme-creation-plan/1"&&
                 result.getJSONObject("methodology").getString("namespace")==method.namespace&&
                 result.getJSONObject("methodology").getString("revision")==method.revision&&
-                result.getLong("seed")==seed&&result.getInt("atomCount")==atoms&&result.getInt("population")==count&&
+                result.getLong("seed")==seed&&result.getInt("atomCount")==atoms&&result.optInt("atomicPopulation",result.getInt("population"))==count&&
+                result.optInt("interpretationsPerSelection",1)==interpretations&&
                 !result.getBoolean("keywordsInfluencedRoulette")&&p.same(result.getJSONObject("scores"),scores)&&
-                result.getJSONArray("candidates").length()==count)
+                result.getJSONArray("candidates").length()==result.getInt("population")&&
+                result.getInt("population").toLong()<=count.toLong()*interpretations)
             result
         }
         // Pin the exact creator on the draft campaign as well as the owner
@@ -57,7 +59,7 @@ internal object NexusThemeCreation {
         val exact=NexusApprovedCreateEdition.open(c,"E09",producer,signal)
         native.put("methodologySha256",method.sha).put("creator",NexusPrivateReviewSource.uri(c,exact).toString())
         val state=JSONObject().put("schema","nexus.theme-creation-studio/1").put("project",project)
-            .put("id",p.digest(native)).put("plan",native).put("drafts",JSONObject()).put("failures",JSONObject()).put("published",JSONObject())
+            .put("id",p.digest(native)).put("plan",native).put("drafts",JSONObject()).put("requests",JSONObject()).put("failures",JSONObject()).put("published",JSONObject())
         retain(c,state)
         return state
     }
@@ -70,17 +72,56 @@ internal object NexusThemeCreation {
         require(creator.profile=="E09"&&creator.kind=="integrated")
         val selected=plan.getJSONArray("candidates").getJSONObject(index)
         require(selected.getInt("index")==index&&selected.getBoolean("frozen")&&p.sha.matches(selected.getString("selectionDigest")))
+        val saved=state.optJSONObject("requests")?.optJSONObject(index.toString())
+        if(saved!=null){
+            require(saved.getString("planSha256")==state.getString("id")&&saved.getString("selectionDigest")==selected.getString("selectionDigest")&&
+                p.same(saved.getJSONObject("selection"),selected.getJSONObject("selection"))&&
+                p.same(saved.getJSONObject("scores"),plan.getJSONObject("scores"))&&
+                p.same(saved.getJSONObject("interpretation"),selected.getJSONObject("interpretation")))
+            return creator to p.copy(saved)
+        }
         val exact=JSONObject().put("schema","asterion.theme-creation-draft/1").put("index",index)
             .put("planSha256",state.getString("id")).put("selection",selected.getJSONObject("selection"))
             .put("selectionDigest",selected.getString("selectionDigest")).put("methodologySha256",plan.getString("methodologySha256"))
             .put("scores",plan.getJSONObject("scores")).put("keywords",plan.getJSONArray("keywords"))
             .put("constraints",plan.getJSONObject("constraints"))
+        selected.optJSONObject("interpretation")?.let{exact.put("interpretation",it)}
+        if(plan.optInt("interpretationsPerSelection",1)>1){
+            val prior=JSONArray()
+            val drafts=state.getJSONObject("drafts")
+            for(j in 0 until index){
+                if(plan.getJSONArray("candidates").getJSONObject(j).getString("selectionDigest")!=selected.getString("selectionDigest"))continue
+                drafts.optJSONObject(j.toString())?.optJSONObject("interpretationWitness")?.let{prior.put(it)}
+            }
+            exact.put("previousRealizedInterpretations",prior)
+            exact.put("interpretationTask",JSONObject().put("objective","distinct-coherent-inter-atom-relationships")
+                .put("preserveFrozenAtoms",true).put("preserveOwnerScores",true).put("previousGraphsAreAlternativesNotTemplates",true))
+            // Freeze the actual interpretation context before native
+            // construction; resuming or publishing never changes its seed
+            // or incorporates a subsequently completed alternative.
+            val requests=state.optJSONObject("requests")?:JSONObject().also{state.put("requests",it)}
+            requests.put(index.toString(),p.copy(exact));retain(c,state)
+        }
         return creator to exact
     }
     fun draft(c:Context,state:JSONObject,index:Int,signal:CancellationSignal):JSONObject{
         val(creator,exact)=input(c,state,index)
         val value=NexusDirectWrittenCreator.theme(c,exact,creator,state.getString("project"),signal)
         require(value.optInt("index",-1)==index&&p.sha.matches(value.getString("receipt"))){"The native Theme draft is incomplete."}
+        if(state.getJSONObject("plan").optInt("interpretationsPerSelection",1)>1){
+            val witness=value.optJSONObject("interpretationWitness")
+            fun signature(w:JSONObject)=w.optString("authoredRelationshipDigest").takeIf{p.sha.matches(it)}
+                ?:w.optString("structuralDigest")
+            val prior=exact.optJSONArray("previousRealizedInterpretations")?:JSONArray()
+            val supported=witness!=null&&witness.optBoolean("connected")&&witness.optInt("distinctInterAtomRelations")>0&&p.sha.matches(signature(witness))
+            val repeated=supported&&(0 until prior.length()).any{
+                val earlier=prior.getJSONObject(it);val current=checkNotNull(witness)
+                if(earlier.optBoolean("authoredInterpretationPreserved")&&current.optBoolean("authoredInterpretationPreserved"))
+                    signature(earlier)==signature(current)
+                else earlier.optString("structuralDigest")==current.optString("structuralDigest")
+            }
+            value.put("interpretationState",if(!supported)"structural-distinction-unverified" else if(repeated)"repeated-interpretation" else "distinct-relationship-interpretation")
+        }
         state.getJSONObject("drafts").put(index.toString(),value)
         state.getJSONObject("failures").remove(index.toString());retain(c,state)
         return state

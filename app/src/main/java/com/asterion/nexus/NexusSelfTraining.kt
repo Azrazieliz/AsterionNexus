@@ -242,6 +242,7 @@ internal object NexusSelfTraining {
             record(c,row,"testing","Testing all eight Creator roles against separate measured exercises.",s)
             val actualGraph=NexusCreatorTraining.creatorGraphForIntake(c,intake.job,s)
             val observation=NexusLocalCreatorGenesis.restore(held,s).heldout(c,s,actualGraph)
+            if(previous!=null&&previous.optString("job")!=intake.job)observation.put("comparisonMode","retained-model-only/1")
             val tested=NexusPhoneBudget.exclusive(c,s){NexusCreatorDrafts(c,intake.job).exclusive{
                 NexusCreatorTraining.evaluateFullCreatorLaboratory(c,intake.job,observation,s)
             }}
@@ -252,7 +253,14 @@ internal object NexusSelfTraining {
             }?:tested.getJSONArray("before")
             val improved=beneficial(before,tested.getJSONArray("after"))
             val actualRequest=NexusCreatorTraining.creatorRequest(c,intake.job,tested.getString("requestSha256"),s)
-            val activeFocus=actualRequest.getJSONObject("authority").optString("refinementFocus").takeIf{it.isNotBlank()}
+            val actualAuthority=actualRequest.getJSONObject("authority")
+            val activeFocus=actualAuthority.optString("refinementFocus").takeIf{it.isNotBlank()}?:
+                actualAuthority.optString("adapterFocus").takeIf{it.isNotBlank()}?.let{
+                    actualRequest.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                        .getJSONObject("nativeEvolution").getJSONObject("plan").getJSONArray("components").let{rows->
+                            (0 until rows.length()).map{rows.getJSONObject(it).getString("graph")}.distinct().singleOrNull()
+                        }
+                }
             val constructorObserved=activeFocus==null||activeFocus=="native-construction"
             val automaticCorrection=frozen.optJSONObject("correctiveFocus")!=null
             // The held-out scalar comparisons suggest an isolated experiment,
@@ -262,17 +270,24 @@ internal object NexusSelfTraining {
                 val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
                 val role=NexusCreatorLearningPriority.choose(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))
                 val heldPair=held.optJSONObject("fullPair")
-                val isolated=role!=null&&runCatching{
-                    NexusCreatorLearningPriority.independent(NexusCreatorTraining.creatorRequest(c,previous.getString("job"),previous.getString("requestSha256"),s),roles,role)
-                }.getOrDefault(false)
-                if(role!=null&&!isolated)row.put("sharedRoleWeakness",JSONObject().put("role",role)
-                    .put("comparisonSha256",p.digest(tested)).put("reason","no independently trainable parameter incidence"))
-                if(role!=null&&heldPair!=null&&isolated){
-                    row.put("nextCorrectiveFocus",JSONObject().put("role",role)
-                        .put("parentRequest",previous.getString("requestSha256"))
-                        .put("comparisonSha256",p.digest(tested))
-                        .put("sealedSources",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("sourceSha256")}))
-                        .put("sealedWorks",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("workSha256")})))
+                if(role!=null&&heldPair!=null){
+                    val parent=NexusCreatorTraining.creatorRequest(c,previous.getString("job"),previous.getString("requestSha256"),s)
+                    val isolated=NexusCreatorLearningPriority.independent(parent,roles,role)
+                    val comparison=p.digest(tested)
+                    val growth=if(isolated)null else NexusCreatorLearningPriority.neutralPlan(parent,role,comparison)
+                    val admission=growth?.let{plan->runCatching{NexusCreatorTraining.inspectCreatorGrowth(parent,plan,role,s)}
+                        .onFailure{s.throwIfCanceled()}.getOrNull()}
+                    if(!isolated)row.put("sharedRoleWeakness",JSONObject().put("role",role)
+                        .put("comparisonSha256",comparison).put("reason","no independently trainable parameter incidence"))
+                    if(isolated||growth!=null&&admission!=null){
+                        val next=JSONObject().put("role",role).put("parentRequest",previous.getString("requestSha256"))
+                            .put("comparisonSha256",comparison)
+                            .put("sealedSources",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("sourceSha256")}))
+                            .put("sealedWorks",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("workSha256")}))
+                        if(growth!=null&&admission!=null)next.put("plan",growth).put("growthAdmission",admission)
+                            .put("parametersAdded",admission.getLong("parametersAdded"))
+                        row.put("nextCorrectiveFocus",next)
+                    }
                 }
             }
             row.put("fullCreatorComparison",tested).put("fullCreatorImproved",improved)

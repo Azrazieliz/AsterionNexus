@@ -57,7 +57,8 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
                 val role=focus.getString("role")
                 require(focus.getString("comparisonSha256").let(p.sha::matches))
                 val route=checkNotNull(NexusFullAcquisition.route("E09"))
-                NexusCreatorLearningPriority.apply(request,role,route.roles,route.steps)
+                if(focus.has("plan"))NexusCreatorLearningPriority.schedule(request,role,route.roles,route.steps)
+                else NexusCreatorLearningPriority.apply(request,role,route.roles,route.steps)
             }
         }
     }

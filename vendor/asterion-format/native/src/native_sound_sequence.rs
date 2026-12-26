@@ -4,6 +4,7 @@
 use super::*;
 #[path="native_sound_controls.rs"]pub(super) mod controls;
 #[path="native_sound_pulse.rs"]mod pulse;
+#[path="native_sound_history.rs"]mod history;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -216,6 +217,12 @@ impl NativeSession{
         }
         let layout=self.sound_sequence_layout(b)?;
         match q["mode"].as_str(){
+            Some("history-observe")=>{
+                if !history::supported(self,&layout){return Err("E_UNSUPPORTED: causal Sound history head".into());}
+                let state=history::State::open(q,&layout,self.source.revision(),b)?.ok_or("E_INCOMPLETE: causal replay must start at actual stream origin")?;
+                let result=json!({"revision":self.source.revision(),"history":state.replay(q,&layout,b)?});
+                b.output(&result)?;return Ok(result)
+            },
             Some("pulse")=>return pulse::render(self,q,&layout,b,cancel),
             Some("form-search")=>return controls::search(self,q,&layout,b,cancel),
             Some("section")=>return controls::choose(self,q,&layout,b,cancel),
@@ -244,6 +251,7 @@ impl NativeSession{
         if q["mode"]=="inspect"{
             let mut result=json!({"revision":self.source.revision(),"frames":frames,"prefix":prefix,"sampleRate":rate,"channels":channels,
                 "scoreCapacity":layout.score,"formCapacity":layout.form,"contextCapacity":layout.context,"workspaceBytes":reserve});
+            if history::supported(self,layout){result["causalHistoryPolicy"]=json!(history::POLICY);}
             // The default inspection response participates in existing journal
             // identities. Only the prospective UI asks for these extra fields.
             if q["describePrompt"]==true {
@@ -289,8 +297,11 @@ impl NativeSession{
             b.output(&result)?;return Ok(result)
         }
         if q["mode"]!="continue"&&q["mode"]!="pulse"{return Err("E_TYPE: Sound operation".into())}
-        ctx["tokens"]=self.sound_sequence_tokens(&layout,phrase,layout.score,true,b)?.input;
-        let mut condition=call("score-context",ctx,b)?;
+        let state=if history::supported(self,layout){history::State::open(q,layout,self.source.revision(),b)?}else{None};
+        let (conditioned,history_receipt)=if let Some(state)=&state{state.condition(phrase,layout,b)?}else{(phrase.to_owned(),None)};
+        ctx["tokens"]=self.sound_sequence_tokens(&layout,&conditioned,layout.score,true,b)?.input;
+        let head=if history_receipt.is_some(){"causal-history-score-context"}else{"score-context"};
+        let mut condition=call(head,ctx,b)?;
         let mut args=json!({"native":condition["outputs"]["context"].take(),"native_mask":condition["outputs"]["mask"].take(),
             "time":{"shape":[1],"values":[0]}});
         let mut seed=Sha256::new();seed.update(b"asterion.sound-continuation/1");
@@ -361,6 +372,8 @@ impl NativeSession{
         let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         controls::receipt(q,&mut result,channels,b)?;
+        if let Some(state)=state{let updated=state.from_delivery(&result,b)?;result["history"]=updated;}
+        if let Some(receipt)=history_receipt{result["historyConditioning"]=receipt;}
         b.output(&result)?;Ok(result)
     }
 }

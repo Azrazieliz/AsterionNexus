@@ -29,4 +29,17 @@ class NexusWritingCreativeTest {
         assertEquals(request.opening(),NexusWritingCreative.productionBrief(request,emptyList()))
         assertTrue(request.brief().contains("output words only"))
     }
+    @Test fun nonlocalOutlineRecallReopensOnlyAgainstTheExactEarlierLiteral(){
+        fun row(text:String)=NexusWritingCreative.Outline(text,"a".repeat(64),"b".repeat(64),p.digest(text),true)
+        val opening=row("An old city.");val middle=row("A hidden 星の鍵 connects the two houses.");val prior=row("The investigation continues.")
+        val literal="星の鍵";val start=p.utf8(middle.literal.substringBefore(literal)).size
+        val pin=NexusWritingMemory.Excerpt(2,middle.digest,start,p.utf8(literal).size,p.digest(literal))
+        val latest=row("The key opens the final passage.").copy(earlier=listOf(pin))
+        val restored=NexusWritingCreative.Outline.read(latest.wire());assertEquals(latest,restored)
+        restored.verifyEarlier(listOf(opening,middle,prior))
+        assertFalse(opening.wire().has("earlierContinuity")) // existing journal wire unchanged
+        check(runCatching{restored.verifyEarlier(listOf(opening,row("A changed middle."),prior))}.isFailure)
+        check(runCatching{restored.verifyEarlier(listOf(opening,middle))}.isFailure) // previous window cannot masquerade as nonlocal
+    }
+
 }

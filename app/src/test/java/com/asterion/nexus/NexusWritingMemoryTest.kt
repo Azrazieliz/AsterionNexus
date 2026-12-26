@@ -18,4 +18,23 @@ class NexusWritingMemoryTest {
         val candidates=listOf(passage(2,"彼女は赤い宝石を隠した"),passage(3,"昨日の会議は終わった"))
         assertEquals(listOf(2),NexusWritingMemory.select(query,candidates,1000).map{it.section})
     }
+    @Test fun exactExcerptMustMatchFullVerifiedSourceAndUnicodeBoundaries(){
+        fun digest(bytes:ByteArray)=java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+        val text="before 星海 after";val original=text.toByteArray(Charsets.UTF_8);val sha=digest(original)
+        val pin=NexusWritingMemory.Excerpt(2,sha,7,6,digest("星海".toByteArray(Charsets.UTF_8)))
+        pin.verify(text,sha)
+        check(runCatching{pin.verify("before 星原 after",sha)}.isFailure)
+        val cut=original.copyOfRange(8,10)
+        check(runCatching{pin.copy(startByte=8,bytes=2,excerptSha256=digest(cut)).verify(text,sha)}.isFailure)
+    }
+    @Test fun memoryProfileCacheReusesExactSourceAndReleasesWhenHeapShrinks(){
+        var free=1_000_000L;val cache=NexusWritingMemory.Cache{free};var reads=0
+        val source={reads++;"an amber compass"}
+        val one=cache.acquire("sha",source)
+        assertEquals(one,cache.acquire("sha",source));assertEquals(1,reads)
+        val query=NexusWritingMemory.profile("compass")
+        assertEquals(setOf("compass"),NexusWritingMemory.matching(one,query).frequencies.keys)
+        free=0;assertEquals(one,cache.acquire("sha",source));assertEquals(2,reads)
+    }
+
 }

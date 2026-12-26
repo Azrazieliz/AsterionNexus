@@ -42,10 +42,27 @@ internal object NexusWritingCreative {
             return Request(Kind.read(row.getString("kind")),List(genres.length()){genres.getString(it)},row.getString("idea"),row.getInt("sections"),List(sources.length()){Source.read(sources.getJSONObject(it))})
         }}
     }
-    data class Outline(val literal:String,val operation:String,val captured:String,val digest:String,val complete:Boolean){
-        init{require(literal.isNotBlank()&&NexusCorpusProtocol.digest(literal)==digest&&listOf(operation,captured,digest).all{NexusCorpusProtocol.sha.matches(it)})}
-        fun wire()=JSONObject().put("literal",literal).put("operationDigest",operation).put("capturedSha256",captured).put("literalSha256",digest).put("complete",complete)
-        companion object{fun read(row:JSONObject)=Outline(row.getString("literal"),row.getString("operationDigest"),row.getString("capturedSha256"),row.getString("literalSha256"),row.getBoolean("complete"))}
+    data class Outline(val literal:String,val operation:String,val captured:String,val digest:String,val complete:Boolean,
+                       val earlier:List<NexusWritingMemory.Excerpt> = emptyList()){
+        init{require(literal.isNotBlank()&&NexusCorpusProtocol.digest(literal)==digest&&listOf(operation,captured,digest).all{NexusCorpusProtocol.sha.matches(it)}&&
+            earlier.map{it.section}==earlier.map{it.section}.distinct().sorted())}
+        fun wire()=JSONObject().put("literal",literal).put("operationDigest",operation).put("capturedSha256",captured).put("literalSha256",digest).put("complete",complete).apply{
+            if(earlier.isNotEmpty())put("earlierContinuity",JSONArray(earlier.map{pin->JSONObject().put("section",pin.section).put("sourceSha256",pin.sourceSha256)
+                .put("startByte",pin.startByte).put("bytes",pin.bytes).put("excerptSha256",pin.excerptSha256)}))
+        }
+        fun verifyEarlier(previous:List<Outline>){
+            earlier.forEach{pin->
+                require(pin.section in 2 until previous.size)
+                val source=previous[pin.section-1];pin.verify(source.literal,source.digest)
+            }
+        }
+        companion object{
+            fun excerpts(rows:JSONArray?):List<NexusWritingMemory.Excerpt> = if(rows==null)emptyList()else List(rows.length()){i->
+                val pin=rows.getJSONObject(i);NexusWritingMemory.Excerpt(pin.getInt("section"),pin.getString("sourceSha256"),
+                    pin.getInt("startByte"),pin.getInt("bytes"),pin.getString("excerptSha256"))
+            }
+            fun read(row:JSONObject)=Outline(row.getString("literal"),row.getString("operationDigest"),row.getString("capturedSha256"),row.getString("literalSha256"),row.getBoolean("complete"),excerpts(row.optJSONArray("earlierContinuity")))
+        }
     }
     fun genres(raw:String)=raw.split(',','\n').map(String::trim).filter(String::isNotEmpty).distinctBy{it.lowercase(java.util.Locale.ROOT)}
     fun productionBrief(request:Request,outline:List<Outline>):String {

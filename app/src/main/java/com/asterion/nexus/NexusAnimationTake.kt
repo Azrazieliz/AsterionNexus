@@ -80,7 +80,8 @@ internal data class E04Shot(
         layers.forEach{it.check(frames,distance)}
         E04Joint.check(layers)
         E04Hold.check(layers,focus)
-        require(transport==null||keyIn!=null&&keyOut!=null&&frames>drawings.size+2){
+        require(transport==null||keyIn!=null&&keyOut!=null&&frames>drawings.size+2||
+                originalKeys.size>=2&&originalKeys.last().frame==frames-1&&frames>originalKeys.size){
             "Feature matching needs two endpoint drawings and at least one free frame."
         }
         require(keyOut==null||keyIn!=null&&frames>1){"Closing artwork requires opening artwork and at least two frames"}
@@ -88,7 +89,7 @@ internal data class E04Shot(
             drawings.zipWithNext().all{it.first.frame<it.second.frame}){
             "Interior drawings need an opening and unique ordered frames strictly inside the shot"
         }
-        if(originalKeys.isNotEmpty())require(keyIn==null&&keyOut==null&&drawings.isEmpty()&&transport==null&&
+        if(originalKeys.isNotEmpty())require(keyIn==null&&keyOut==null&&drawings.isEmpty()&&
             originalKeys.first().frame==0&&originalKeys.all{it.frame in 0 until frames}&&
             originalKeys.zipWithNext().all{it.first.frame<it.second.frame}){"Original illustration keys must occupy distinct ordered positions on this shot clock"}
         require(frames!=1||from==to){"A one-frame shot needs one camera position"}

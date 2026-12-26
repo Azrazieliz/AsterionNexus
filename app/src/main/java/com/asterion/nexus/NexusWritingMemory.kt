@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import java.text.Normalizer
+import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.ln
 
@@ -9,11 +10,55 @@ import kotlin.math.ln
  * new canonical Knowledge. Frequencies are acquired once per exact source.
  * Selection uses term rarity across the manuscript, not a fixed vocabulary. */
 internal object NexusWritingMemory {
+    private val words=Regex("[\\p{L}\\p{N}\\p{M}]+")
+    private val unsegmentedScripts=setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA)
     data class Profile(val frequencies:Map<String,Int>,val length:Int)
     data class Passage(val section:Int,val sha:String,val bytes:Long,val profile:Profile)
+    data class Excerpt(val section:Int,val sourceSha256:String,val startByte:Int,val bytes:Int,val excerptSha256:String){
+        init{require(section>=2&&startByte>=0&&bytes>0&&listOf(sourceSha256,excerptSha256).all{it.matches(Regex("[0-9a-f]{64}"))})}
+        fun verify(text:String,sourceDigest:String){
+            val original=text.toByteArray(Charsets.UTF_8)
+            require(sourceDigest==sourceSha256&&hash(original,0,original.size)==sourceSha256&&bytes<=original.size&&startByte<=original.size-bytes)
+            require(hash(original,startByte,bytes)==excerptSha256){"Earlier Writing excerpt changed."}
+            // Validate independently that the selected bytes are complete
+            // Unicode, not a cut codepoint which happens to hash correctly.
+            val part=original.copyOfRange(startByte,startByte+bytes)
+            require(String(part,Charsets.UTF_8).toByteArray(Charsets.UTF_8).contentEquals(part))
+        }
+        private fun hash(bytes:ByteArray,start:Int,size:Int):String=MessageDigest.getInstance("SHA-256").run{
+            update(bytes,start,size);digest().joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+        }
+    }
+
+    /** Keep only current query terms for candidate ranking; the full acquired
+     * manuscript profile may remain cached but does not need to be retained
+     * again across thousands of earlier passages. */
+    fun matching(profile:Profile,query:Profile)=Profile(profile.frequencies.filterKeys{it in query.frequencies},profile.length)
+
+    /** Cache is bounded by the actual remaining runtime heap, not fixed
+     * section counts or text lengths. Eviction only discards a reconstructible
+     * lexical profile: the exact source passage is retained elsewhere. */
+    class Cache(private val available:()->Long){
+        private data class Entry(val profile:Profile,val bytes:Long)
+        private val entries=LinkedHashMap<String,Entry>(16,0.75f,true)
+        private var used=0L
+        fun acquire(sha:String,text:()->String):Profile{
+            val grant=(available()/16).coerceAtLeast(0L)
+            resize(grant)
+            entries[sha]?.let{return it.profile}
+            val profile=profile(text())
+            val bytes=profile.frequencies.keys.sumOf{it.length.toLong()*2+128L}+128L
+            if(bytes<=grant){resize(grant-bytes);entries[sha]=Entry(profile,bytes);used+=bytes}
+            return profile
+        }
+        private fun resize(grant:Long){
+            val iterator=entries.entries.iterator()
+            while(used>grant&&iterator.hasNext()){used-=iterator.next().value.bytes;iterator.remove()}
+        }
+    }
+
 
     fun profile(text:String):Profile {
-        val words=Regex("[\\p{L}\\p{N}\\p{M}]+")
         val counts=mutableMapOf<String,Int>()
         var length=0
         val body=Normalizer.normalize(text,Normalizer.Form.NFC).lowercase(Locale.ROOT)
@@ -23,7 +68,7 @@ internal object NexusWritingMemory {
             // keep the word too, with no external tokenizer or dictionary.
             fun add(key:String){counts[key]=(counts[key]?:0)+1;length++}
             add(word)
-            if(word.codePoints().anyMatch{Character.UnicodeScript.of(it) in setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA)}){
+            if(word.codePoints().anyMatch{Character.UnicodeScript.of(it) in unsegmentedScripts}){
                 val chars=word.codePoints().toArray()
                 for(i in 0 until chars.lastIndex)add(String(chars,i,2))
             }

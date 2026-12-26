@@ -67,7 +67,8 @@ internal object NexusAnimationStudioJobs {
                 .put("sounds",JSONArray(sounds.map{it.json()})).put("steps",steps).put("resolution",detail?.let{JSONArray(listOf(it.first,it.second))})
             q.put("pendingRig",pending)
         }else{
-            val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail)
+            val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail,
+                automaticTransport=layout.optBoolean("automaticDrawingTransport"))
             q.put("take",NexusAnimationTakes.save(NexusAnimationTakes.base(c,producer),take))
         }
         val row=JSONObject().put("schema","nexus.animation-studio-job/1").put("id",id).put("request",q).put("requestDigest",p.digest(q))

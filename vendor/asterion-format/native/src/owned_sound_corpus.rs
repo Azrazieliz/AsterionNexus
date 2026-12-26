@@ -5,7 +5,7 @@ use crate::{Result,operative::{self,Budget},owned_graph::Checked,owned_artwork_f
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_form_hierarchy.rs"]mod hierarchy;
-pub(crate) use hierarchy::contour_distance as acoustic_contour_distance;
+pub(crate) use hierarchy::{contour_distance as acoustic_contour_distance,CausalHistory,Cell as SoundHistoryCell};
 const ROLES:[&str;6]=["sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"];
 pub(crate) fn enabled(a:&Value)->bool{a["profile"]=="E05"&&a["source"]["purpose"]=="owned-sound-corpus-acquisition"}
 fn rec(shape:&[usize],values:Vec<f32>)->Value{json!({"shape":shape,"dtype":"f32le","values":values})}
@@ -292,6 +292,42 @@ pub(crate) fn observed_form_hierarchy(raw:&Tensor,valid:&Tensor,source:&Value,ca
         "wholeDecodedWindow":true,"wholeOriginal":first==0&&count as u64==original,"semanticScoreObserved":false,
         "relationships":["relativeEnergy","roughness","signedTransition","stereoSide","withinParentContrast","withinParentContour","accentRecurrence"]})))
 }
+/// Causal context for the continuation stage. Only original raw samples
+/// strictly before the first novel target sample are admitted. The closure
+/// is trained on the same streaming representation used in production.
+fn causal_training_history(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,target_rate:usize,prefix:usize,
+    capacity:usize,b:&mut Budget<'_>)->Result<(Option<String>,Value)>{
+    let(_,extent)=dimensions(raw)?;
+    let rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: causal source rate")?;
+    let count=source["window"]["validExtent"][1].as_u64().filter(|v|*v>0&&*v<=extent as u64).ok_or("E_CLOCK: causal source extent")? as usize;
+    let channels=source["window"]["validExtent"][0].as_u64().filter(|v|*v>0&&*v<=2).ok_or("E_CLOCK: causal source channels")? as usize;
+    let start=projection["sourceStart"].as_u64().ok_or("E_CLOCK: causal projection start")? as usize;
+    let before=usize::try_from((prefix as u128*rate as u128)/target_rate as u128)?;
+    let end=start.checked_add(before).ok_or("E_LIMIT: causal Sound boundary")?.min(count);
+    let absolute=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: causal original offset")?;
+    let receipt=json!({"schema":"asterion.causal-sound-history/1","originalStart":absolute,
+        "observedFrames":end,"novelTargetStart":absolute.checked_add(end as u64).ok_or("E_LIMIT: causal original boundary")?,
+        "usesFutureTarget":false,"sourceRate":rate});
+    if capacity<28||end==0{return Ok((None,receipt));}
+    let mut history=CausalHistory::new(rate,channels,capacity)?;
+    let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+    let charge=|w|{
+        b.check()?;let next=work.get().checked_add(w).ok_or("E_LIMIT: causal Sound history work")?;
+        if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal Sound history".into());}
+        work.set(next);Ok(())
+    };
+    for t in 0..end{
+        let mut frame=[0.;2];
+        for ch in 0..channels{
+            if valid.values[ch*extent+t]!=1.{return Err("E_EVIDENCE: causal Sound history unobserved sample".into());}
+            frame[ch]=raw.values[ch*extent+t] as f64;
+        }
+        history.append(&frame[..channels],&charge)?;
+    }
+    let text=history.descriptor(capacity,&charge)?;
+    b.charge(work.get(),0)?;
+    Ok((text,receipt))
+}
 fn encoded(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
     let mut text=raw;let out=loop{let ids=crate::owned_decode::literal_observed_tokens(text.as_bytes(),lex,&mut n,c)?;if ids.len()<=cap{break ids;}let Some((i,_))=text.char_indices().last()else{return Err("E_CAPACITY: Sound observation tokens".into());};text=&text[..i];};
@@ -318,6 +354,13 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             observation["formWindow"]=receipt;
             Some(text)
         }else{None};
+        let score_text=if role=="audio-continuation"{
+            let cap=graph["inputs"]["score_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound history score extent")? as usize;
+            let prefix=a["source"]["soundProfile"]["long_form"]["prefixSamples"].as_u64().ok_or("E_MODEL: Sound prefix")? as usize;
+            let (history,receipt)=causal_training_history(&raw,&raw_valid,&source,&projection,rate,prefix,cap/3,b)?;
+            observation["causalHistory"]=receipt;
+            history.map(|form|format!("H:{form}\n{structure}")).unwrap_or_else(||structure.clone())
+        }else{structure.clone()};
         let fields=row["fields"].as_object_mut().ok_or("E_MODEL: actual Sound fields")?;fields.clear();
         if role=="audio-codec" {put(fields,"media",rec(&media.shape,media.values.clone()))?;put(fields,"media_valid",rec(&valid.shape,valid.values.clone()))?;}
         else{
@@ -331,7 +374,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                     ids.into_iter().map(|id|id as i64).collect()
                 }else{encoded(&structure,cap+1,&lex,b)?};if seq.len()<2{return Err("E_EVIDENCE: actual Sound observation sequence".into());}let mut x=seq[..seq.len()-1].to_vec();let mut y=seq[1..].to_vec();x.resize(cap,0);y.resize(cap,-100);put(fields,key,json!({"shape":[1,cap],"dtype":"int32","values":x}))?;put(fields,"targets",json!({"shape":[1,cap],"dtype":"int32","values":y}))?;
             }else{
-                let token_count=graph["inputs"]["score_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound acoustic description extent")? as usize;let mut tokens=encoded(&structure,token_count,&lex,b)?;tokens.resize(token_count,0);put(fields,"score_tokens",json!({"shape":[1,token_count],"dtype":"int32","values":tokens}))?;
+                let token_count=graph["inputs"]["score_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound acoustic description extent")? as usize;let mut tokens=encoded(&score_text,token_count,&lex,b)?;tokens.resize(token_count,0);put(fields,"score_tokens",json!({"shape":[1,token_count],"dtype":"int32","values":tokens}))?;
                 if cp["cursors"]["stage-2"].as_u64().unwrap_or(0)==0{return Err("E_INCOMPLETE: actual acquired audio codec required".into());}
                 let shape=owned_inference::integers(&graph["inputs"]["state"]["shape"])?;let program=sound_encoder(codec,&graph["inputs"]["state"]["shape"])?;
                 let mut numeric=Numeric::new(b.limits.memory_bytes.saturating_sub(held),b.limits.work.saturating_sub(b.work));let c=b.cancellation();let acquired=SoundAcquired{saved:cp,store};
@@ -350,6 +393,22 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn causal_continuation_does_not_observe_novel_future_samples()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let n=2000;
+        let source=json!({"clock":{"sampleRate":1000},"window":{"start":[0,300],"sourceShape":[1,1,4000],"validExtent":[1,n]}});
+        let projection=json!({"sourceStart":700});
+        let mut raw=vec![0f32;n*2];let mut changed=raw.clone();
+        let mut mask=vec![1.;n];mask.resize(n*2,0.);
+        for t in 0..n{raw[t]=if t%200<20{0.7}else{0.15};changed[t]=if t<900{raw[t]}else{-0.9};}
+        let valid=Tensor::new(vec![1,2,n],mask)?;
+        let (a,receipt)=causal_training_history(&Tensor::new(vec![1,2,n],raw)?,&valid,&source,&projection,1000,200,128,&mut b)?;
+        let (z,_)=causal_training_history(&Tensor::new(vec![1,2,n],changed)?,&valid,&source,&projection,1000,200,128,&mut b)?;
+        assert_eq!(a,z);assert!(a.is_some());assert_eq!(receipt["observedFrames"],900);
+        assert_eq!(receipt["novelTargetStart"],1200);assert_eq!(receipt["usesFutureTarget"],false);
+        Ok(())
+    }
     #[test]
     fn long_form_retains_temporal_order_and_complete_observed_tail()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);

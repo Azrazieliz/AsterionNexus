@@ -3,6 +3,7 @@
 //! key, semantic judgement or observation. It cannot write a document.
 use super::*;
 use sha2::{Digest as _,Sha256};
+use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
     operative::field(q,key).and_then(|s|if s.trim().is_empty(){Err("E_TYPE: nonempty writing instruction".into())}else{Ok(s)})
@@ -35,18 +36,19 @@ fn continuity_excerpt(s:&str,n:usize,opening:bool)->&str{
 // remain independently checkable against the retained original section.
 fn lexical_terms(text:&str,mut visit:impl FnMut(usize,usize,String)){
     let cjk=|ch:char|matches!(ch as u32,0x3040..=0x30ff|0x3400..=0x9fff|0x20000..=0x3134f);
+    let normalized=|word:&str|word.to_lowercase().nfc().collect::<String>();
     let mut start=None;
     for (offset,ch) in text.char_indices().chain(std::iter::once((text.len(),' '))){
-        if ch.is_alphanumeric(){start.get_or_insert(offset);}
+        if ch.is_alphanumeric()||is_combining_mark(ch){start.get_or_insert(offset);}
         else if let Some(from)=start.take(){
             let word=&text[from..offset];
             if word.chars().any(cjk){
                 let mut chars=word.char_indices().peekable();
                 while let Some((a,_))=chars.next(){
-                    if let Some(&(b,ch))=chars.peek(){let z=b+ch.len_utf8();visit(from+a,from+z,word[a..z].to_lowercase());}
-                    else if a==0{visit(from,offset,word.to_lowercase());}
+                    if let Some(&(b,ch))=chars.peek(){let z=b+ch.len_utf8();visit(from+a,from+z,normalized(&word[a..z]));}
+                    else if a==0{visit(from,offset,normalized(word));}
                 }
-            }else{visit(from,offset,word.to_lowercase());}
+            }else{visit(from,offset,normalized(word));}
         }
     }
 }
@@ -160,6 +162,10 @@ impl NativeSession{
         let opening=text(q,"opening")?;
         let previous=text(q,"previous")?;
         let revised=if mode=="revise-context"{Some((text(q,"change")?,text(q,"draft")?))}else{None};
+        // Retrieval should recall entities and circumstances from the
+        // previous plan/passage as well as today's direction. An outline's
+        // direction can be generic even when its actual world state is not.
+        let retrieval_query=retrieval.then(||format!("{brief}\n{direction}\n{previous}"));
         // Only continuity excerpts may shrink. The actual section being
         // revised, its directive and the owner's brief are never truncated.
         let base_keep=opening.len().max(previous.len()).max(revised.map_or(0,|(change,_)|change.len()));
@@ -176,7 +182,7 @@ impl NativeSession{
             let start=continuity_excerpt(opening,keep,true);
             let end=continuity_excerpt(previous,keep,false);
             let keep_each=if try_all{keep}else{keep.checked_div(memory.len()).unwrap_or(keep)};
-            let (prefix,observed)=earlier_context(brief,&memory,keep_each,retrieval.then_some(direction),b)?;
+            let (prefix,observed)=earlier_context(brief,&memory,keep_each,retrieval_query.as_deref(),b)?;
             let (capture,change_len)=if let Some((change,draft))=revised{
                 let carry=continuity_excerpt(change,keep,false);
                 (format!("{prefix}\nOpening:\n{start}\nPrevious:\n{end}\nRevised source section:\n{carry}\nRevise: {direction}\nSection:\n{draft}"),carry.len())
@@ -294,4 +300,13 @@ mod tests{
         let (_,part)=relevant_excerpt(source,"赤い宝石",24,&mut b)?;
         assert!(part.contains("赤い宝石"));Ok(())
     }
+    #[test]
+    fn automatic_memory_matches_canonically_equivalent_words_without_rewriting_source()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source="Unrelated introduction. He\u{301}loi\u{308}se hid the map. Irrelevant ending.";
+        let (offset,literal)=relevant_excerpt(source,"Héloïse",20,&mut b)?;
+        assert!(literal.contains("He\u{301}loi\u{308}se"));assert_eq!(&source[offset..offset+literal.len()],literal);Ok(())
+    }
+
 }

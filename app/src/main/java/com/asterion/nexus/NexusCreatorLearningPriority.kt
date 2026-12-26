@@ -51,11 +51,26 @@ internal object NexusCreatorLearningPriority {
         require(focus in roles&&steps>=roles.size)
         return roles.map{if(it==focus)steps-roles.size+1 else 1}
     }
-    /** The new request itself carries signed refinementFocus, enforced by
-     * native graph-incidence exclusion of shared/frozen parameters. */
-    fun apply(request:JSONObject,focus:String,roles:List<String>,steps:Int){
-        val authority=request.getJSONObject("authority")
-        require(authority.optBoolean("learningAllowed")&&!authority.optBoolean("sealedTruth")&&!authority.has("adapterFocus"))
+    fun neutralPlan(parent:JSONObject,role:String,identity:String):JSONObject?{
+        // Add an actual nonlinear residual specialist immediately before the
+        // final prediction transform. Its last projection starts at zero;
+        // every old shared parameter and optimizer slot stays untouched.
+        val program=parent.getJSONObject("proposal").getJSONObject("architecture")
+            .getJSONObject("programs").optJSONObject(role)?:return null
+        val nodes=program.getJSONArray("nodes")
+        val edge=(0 until nodes.length()).asSequence().map(nodes::getJSONObject).filter{node->
+            node.optString("op") in setOf("silu","relu","softplus","sigmoid","tanh","add")&&
+                node.getJSONArray("shape").length() in 2..3
+        }.lastOrNull()?:return null
+        val shape=edge.getJSONArray("shape");val width=shape.getInt(shape.length()-1)
+        if(width<=0)return null
+        val component=JSONObject().put("id","corrective-"+identity.take(24))
+            .put("graph",role).put("edge",edge.getString("id")).put("width",width)
+            .put("depth",1).put("attentionHeads",0).put("causal",true)
+        return JSONObject().put("schema","asterion.native-component-expansion-plan/1")
+            .put("components",JSONArray().put(component))
+    }
+    fun schedule(request:JSONObject,focus:String,roles:List<String>,steps:Int){
         val stages=request.getJSONObject("proposal").getJSONObject("acquisition").getJSONArray("stages")
         require(stages.length()==roles.size)
         val weights=weights(roles,steps,focus)
@@ -63,6 +78,13 @@ internal object NexusCreatorLearningPriority {
             require(stages.getJSONObject(i).getString("entry")==roles[i])
             stages.getJSONObject(i).put("weight",weights[i])
         }
+    }
+    /** The new request itself carries signed refinementFocus, enforced by
+     * native graph-incidence exclusion of shared/frozen parameters. */
+    fun apply(request:JSONObject,focus:String,roles:List<String>,steps:Int){
+        val authority=request.getJSONObject("authority")
+        require(authority.optBoolean("learningAllowed")&&!authority.optBoolean("sealedTruth")&&!authority.has("adapterFocus"))
+        schedule(request,focus,roles,steps)
         authority.put("refinementFocus",focus)
     }
 }

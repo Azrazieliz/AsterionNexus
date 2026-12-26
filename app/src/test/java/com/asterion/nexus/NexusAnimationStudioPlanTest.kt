@@ -21,6 +21,16 @@ class NexusAnimationStudioPlanTest {
         assertEquals(images.first(),take.shots.single().originalKeys.last().original);assertEquals(95,take.shots.single().originalKeys.last().frame)
         assertEquals(2,take.knowledge.size);assertEquals(take,E04Take.read(take.json()))
     }
+    @Test fun ordinaryMultiReferenceUsesLearnedTransportWhenAvailableWithoutManualDirector(){
+        val refs=listOf(original('a'),original('b'),original('c'))
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",emptyList(),refs,4,24,false,automaticTransport=true)
+        assertEquals(70,take.shots.single().transport?.strength)
+        assertEquals(96,take.check());assertEquals(take,E04Take.read(take.json()))
+        val still=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",emptyList(),refs.take(1),4,24,false,automaticTransport=true)
+        assertNull(still.shots.single().transport)
+        val old=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",emptyList(),refs,4,24,false)
+        assertNull(old.shots.single().transport)
+    }
     @Test fun actualFrameRateIsPreservedByTheTakeAndReopening(){
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"A short scene",emptyList(),emptyList(),7,60,false,resolution=1280 to 720)
         assertEquals(1280 to 720,take.studioResolution);assertEquals(60,take.fps);assertEquals(420,take.check());assertEquals(take,E04Take.read(take.json()))

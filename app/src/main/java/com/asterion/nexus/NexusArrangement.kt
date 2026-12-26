@@ -121,6 +121,7 @@ internal object NexusArrangement {
                 return response
             }
             val layout=invoke(JSONObject().put("mode","inspect"))
+            val causalHistoryAvailable=layout.optString("causalHistoryPolicy")=="asterion.causal-sound-history/1"&&route==null&&approvedTask==null
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
             val rate=edition.rate;val channels=edition.channels
             val window=edition.window;val prefixFrames=edition.prefix
@@ -208,8 +209,9 @@ internal object NexusArrangement {
                 require(listOf(log,sealed,backup).all{it.canonicalFile==it&&(!it.exists()||it.isFile)})
                 return log.length()>0L||sealed.isFile||backup.isFile
             }
+            if(causalHistoryAvailable)record.put("causalHistoryPolicy","asterion.causal-sound-history/1")
             val candidates=NexusSoundWorkIdentity.candidates(record,maximumWave)
-            val allowLegacy=durationUs==null&&!barMemory&&route==null&&approvedTask==null
+            val allowLegacy=durationUs==null&&!barMemory&&route==null&&approvedTask==null&&!causalHistoryAvailable
             val currentSelection=NexusSoundWorkIdentity.select(candidates,allowLegacy,::retained)
             // The former 256 MiB example default remains a recognizable
             // historical identity, not a new output ceiling.
@@ -241,6 +243,17 @@ internal object NexusArrangement {
                         pcm.seek(0);pcm.write(waveHeader)
                         val completeWave=MessageDigest.getInstance("SHA-256").apply{update(waveHeader)}
                         var position=0;var section=0;var ordinal=0
+                        var history:JSONObject?=null
+                        val causalHistory=causalHistoryAvailable&&!legacy
+                        fun observedHistory(value:JSONObject,next:Int,sha:String):JSONObject{
+                            val body=value.getJSONObject("body")
+                            require(p.sha.matches(value.getString("digest"))&&body.getString("schema")=="asterion.causal-sound-history/1"&&
+                                body.getString("revision")==pin.revision&&body.getString("root")==record.getString("seed")&&
+                                body.getLong("position")==next.toLong()&&body.getString("lastPcmSha256")==sha&&body.getInt("channels")==channels)
+                            return value
+                        }
+                        fun historyStream(position:Int,count:Int)=JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
+                            .put("position",position).put("remaining",count)
                         var chain=MessageDigest.getInstance("SHA-256").digest(p.utf8(key))
                         fun hash(bytes:ByteArray,proof:ByteArray?):ByteArray{
                             val d=MessageDigest.getInstance("SHA-256");d.update(chain)
@@ -265,6 +278,16 @@ internal object NexusArrangement {
                                 chain=hash(data,proof)
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
                                 completeWave.update(data)
+                                if(causalHistory){
+                                    // Recovery reads each already-authenticated journal
+                                    // window once. Rebuild only compact measured history,
+                                    // never call the producer or decode originals again.
+                                    val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(data))
+                                    val observation=JSONObject().put("mode","history-observe").put("stream",historyStream(position,n))
+                                        .put("pcm24Hex",p.hex(data)).put("sha256",digest)
+                                    history?.let{observation.put("history",it)}
+                                    history=observedHistory(invoke(observation).getJSONObject("history"),position+n,digest)
+                                }
                                 position+=n
                                 pulseLog?.advance(checkNotNull(span),n,checkNotNull(proof),position,chain)
                             }else{
@@ -274,6 +297,11 @@ internal object NexusArrangement {
                                 if(legacy)q.put("seed",p.digest("$key/$position"))
                                 else q.put("stream",JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
                                     .put("position",position).put("remaining",remaining))
+                                if(causalHistory&&position>0){
+                                    val retained=checkNotNull(history){"The causal Sound history differs from the verified journal."}
+                                    require(retained.getJSONObject("body").getInt("position")==position)
+                                    q.put("history",retained)
+                                }
                                 if(position>0)q.put("prefix",prefix(pcm,position,prefixFrames,channels))
                                 val first=recurrence[section]
                                 val recall=first>=0&&end(first+1)-end(first)>=prefixFrames&&position>=prefixFrames
@@ -307,6 +335,16 @@ internal object NexusArrangement {
                                         "The collected samples differ from the native Sound window"
                                     }
                                 }
+                                if(causalHistory){
+                                    val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(data))
+                                    history=observedHistory(r.getJSONObject("history"),position+n,digest)
+                                    r.optJSONObject("historyConditioning")?.let{condition->
+                                        require(position>0&&condition.getString("policy")=="asterion.causal-sound-history/1"&&
+                                            condition.getLong("observedFrames")==position.toLong()&&!condition.getBoolean("usesFutureTarget")&&
+                                            condition.getString("stateDigest")==q.getJSONObject("history").getString("digest")&&
+                                            p.sha.matches(condition.getString("descriptorDigest")))
+                                    }
+                                }
                                 signal.throwIfCanceled()
                                 pcm.seek(start);pcm.write(data)
                                 completeWave.update(data)
@@ -334,6 +372,7 @@ internal object NexusArrangement {
                         pcm.setLength(waveBytes);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
                         if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
+                        if(causalHistory)record.put("causalHistory",checkNotNull(history))
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
                             .put("audioWork",key).put("waveSha256",p.hex(completeWave.digest()))
                         require(NexusPhoneBudget.spendable(dir)>=(if(oneCopy)0L else waveBytes)+NexusIntegratedResults.PUBLICATION_RESERVE){
