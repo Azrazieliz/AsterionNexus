@@ -132,30 +132,8 @@ internal object NexusGeometryProduction {
                 // The selected Character's canonical original can now enter
                 // the acquired reference graph directly. The signed decoder's
                 // actual view page count controls this, never a UI limit.
-                val referenceReceipt=JSONArray();val unresolved=JSONArray()
-                role.referenceShape?.let{shape->
-                    val references=JSONArray()
-                    val candidates=rows.filter{it.optString("profile")=="K01"&&it.optBoolean("visual")}
-                    for(row in candidates){
-                        signal.throwIfCanceled()
-                        if(references.length()>=shape.views){unresolved.put(row.getString("sha256"));continue}
-                        val canonical=NexusVisualKnowledge.animationAnchor(c,row,shape.width,shape.height,signal)
-                        val area=Math.multiplyExact(shape.width,shape.height)
-                        val rgba=NexusAnimationSequence.unpack(canonical.getString("rgba"),Math.multiplyExact(area,4))
-                        val values=JSONArray()
-                        for(channel in 0..3)for(i in 0 until area){
-                            if(i%4096==0)signal.throwIfCanceled()
-                            values.put((rgba[i*4+channel].toInt() and 255)/127.5-1.0)
-                        }
-                        val source=JSONObject().put("characterSha256",row.getString("sha256"))
-                            .put("canonicalResourceSha256",canonical.getString("canonicalResourceSha256"))
-                            .put("projectionSha256",NexusAnimationSequence.sha(rgba))
-                        referenceReceipt.put(source)
-                        references.put(JSONObject().put("source",source).put("media",JSONObject()
-                            .put("shape",JSONArray(listOf(1,4,shape.height,shape.width))).put("values",values)))
-                    }
-                    if(references.length()>0)inputs.put("canonicalReferences",references)
-                }
+                val references=role.referenceShape?.let{shape->NexusGeometryReferenceViews.prepare(c,rows,shape,signal)}
+                if(references!=null&&references.references.length()>0)inputs.put("canonicalReferences",references.references)
                 // Preserve the actual defaults and signed operation contract.
                 // The native derivative invocation binds and validates every
                 // named input, runs the model and retains native output handles.
@@ -179,8 +157,9 @@ internal object NexusGeometryProduction {
                     .put("operation",role.operation).put("seed",seed).put("knowledge",prepared.evidence)
                     .put("job",outputId).put("requestDigest",requestDigest)
                     .put("constructionDigest",p.digest(prepared.construction))
-                    .put("inputDigest",binding.getString("inputsDigest")).put("canonicalAppearanceReferences",referenceReceipt)
-                    .put("typedOnlyCharacterReferencesDueToViewCapacity",unresolved).put("independentQualityVerified",false))
+                    .put("inputDigest",binding.getString("inputsDigest")).put("canonicalAppearanceReferences",references?.selected?:JSONArray())
+                    .put("referenceCoverageDecisions",references?.decisions?:JSONArray())
+                    .put("typedOnlyCharacterReferencesDueToViewCapacity",references?.typedOnly?:JSONArray()).put("independentQualityVerified",false))
                 progress("Retaining the verified GLB")
                 NexusIntegratedResults.retain(c,pin,native,response.toString(),signal,delivery)
                 val uri=android.net.Uri.Builder().scheme("content").authority(c.packageName+".generated-content")

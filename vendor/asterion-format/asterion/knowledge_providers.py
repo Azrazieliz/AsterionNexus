@@ -4914,6 +4914,14 @@ class KnowledgeProvider:
                 "id": identity, "title": version["identity"]["title"], "identity": version["identity"],
                 "sharedInheritance": version.get("inherits", "shared"), "delta": version.get("delta", {}),
                 "actions": {"Open complete version": {"operation": "theme.resolve", "inputs": {"version": identity}}}}, role="theme.versions")
+            from .knowledge_theme_physical import enroll
+            if enroll(theme, identity, version, item.authority):
+                # Preserve the actual independently authored physical source in
+                # its version record. Existing signed versions without one are
+                # unchanged; this does not add a scene requirement.
+                assembly.records["objects"][version_ids[identity]]["payload"]["physicalScene"] = deepcopy(version["physicalScene"])
+                assembly.native_bindings.append({"table": "objects", "id": version_ids[identity],
+                    "source": "/versions/" + pointer_segment(identity) + "/physicalScene", "target": "/payload/physicalScene", "preserve": []})
             for field in ("identity", "delta"):
                 assembly.native_bindings.append({"table": "objects", "id": version_ids[identity],
                     "source": "/versions/" + pointer_segment(identity) + "/" + field, "target": "/payload/" + field, "preserve": []})

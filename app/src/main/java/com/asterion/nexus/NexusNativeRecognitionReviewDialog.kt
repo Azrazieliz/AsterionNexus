@@ -222,7 +222,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
                 heading(NexusNativeReviewPresentation.label(family))
                 if(row is JSONObject){
                     summary(row,listOf("values","status","visibility","applicability","probability","resolutionState","conflicts"))
-                    button("Evidence"){details(NexusNativeReviewPresentation.label(family),row)}
+                    button("Evidence"){attributeEvidence(d,family,row)}
                 }else scalar(family,row)
             }
             button("Subject provenance"){details("Subject provenance",d.subject.offer)}
@@ -235,6 +235,34 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             button("Back to observed subjects"){subjects(d.output,d.reading,0)}
         }
     }
+    private fun attributeEvidence(d:NexusNativeRecognitionReview.Decision,family:String,row:JSONObject){
+        val terms=review.observedAttributeTerms(family,row)
+        if(terms.isEmpty()){details(NexusNativeReviewPresentation.label(family),row);return}
+        clear();heading(NexusNativeReviewPresentation.label(family))
+        summary(row,listOf("values","status","visibility","applicability","probability","resolutionState","conflicts"))
+        button("Inspect full evidence"){details(NexusNativeReviewPresentation.label(family),row)}
+        val shown=NexusNativeRecognitionReview.digest(row)
+        for(term in terms){
+            button("Confirm $term"){saveAttribute(d,family,term,true,shown)}
+            button("Reject $term"){saveAttribute(d,family,term,false,shown)}
+        }
+        button("Return to decision"){renderDecision(d)}
+    }
+    private fun saveAttribute(d:NexusNativeRecognitionReview.Decision,family:String,term:String,positive:Boolean,shown:String){
+        val event=java.util.UUID.randomUUID().toString();val reviewedAt=System.currentTimeMillis()
+        job("Rechecking the selected observed attribute…",{
+            val now=capture();require(now==original){"Selected original or source location changed; reopen review"}
+            val receipt=review.reviewAttribute(now,d,family,term,positive,shown,event,reviewedAt)
+            val id=persist(now,event,receipt)
+            val taught=try{retainTeaching(now,review.attributeTeaching(now,d,receipt))}catch(_:Exception){false}
+            id to taught
+        }){saved->
+            clear();text("Selected attribute review saved · local receipt ${saved.first}\n"+
+                if(saved.second)"The selected term alone was retained for future recognition learning. No canonical write." else "No canonical write was made.")
+            button("Return to decision"){renderDecision(d)}
+        }
+    }
+
     private fun candidatePage(d:NexusNativeRecognitionReview.Decision,page:Int?):Unit=
         job("Reading actual retained candidate evidence…",{review.candidates(d,page)}){items->
             clear();text(if(page==null)"Inline candidate evidence" else "Native evidence page ${page+1}")

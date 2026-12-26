@@ -373,6 +373,51 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         if(!term.matches(Regex("CH[0-9]+")))return emptyList()
         return teachingRows(fresh,original,receipt,listOf(term to true))
     }
+    /** An explicit owner confirms a single currently visible native term.
+     * Do not interpret generic subject confirmation as accepting every
+     * proposed label, and never turn a missing observation into a negative. */
+    fun observedAttributeTerms(family:String,row:JSONObject):List<String>{
+        if(row.optString("family")!=family||row.optString("status")!="accepted"||
+            row.optString("visibility")!="visible"||row.optString("applicability")!="applicable")return emptyList()
+        val values=row.optJSONArray("values")?:return emptyList()
+        return (0 until values.length()).mapNotNull{values.opt(it) as? String}
+            .filter{it.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*"))&&!it.matches(Regex("CH[0-9]+"))}.distinct()
+    }
+    fun reviewAttribute(original:Original,decision:Decision,family:String,term:String,positive:Boolean,
+                        shownDigest:String,event:String,reviewedAt:Long):JSONObject{
+        val fresh=exactDecision(decision,original)
+        Scope("attribute",family).requireSubject(fresh.subject)
+        val row=observations(fresh).getJSONObject(family)
+        require(digest(row)==shownDigest&&term in observedAttributeTerms(family,row)){"Selected observed attribute changed"}
+        return review(original,fresh,if(positive)"confirm-observation" else "reject",null,event,reviewedAt)
+            .put("selectedAttribute",JSONObject().put("schema","nexus.native-reviewed-attribute-selection/1")
+                .put("family",family).put("term",term).put("positive",positive)
+                .put("observationDigest",shownDigest).put("subject",fresh.subject.offer.getString("subject"))
+                .put("region",fresh.subject.offer.getInt("region")).put("canonicalWrite",false))
+    }
+    fun attributeTeaching(original:Original,decision:Decision,receipt:JSONObject):List<JSONObject>{
+        val selection=receipt.getJSONObject("selectedAttribute")
+        val fresh=exactDecision(decision,original)
+        val family=selection.getString("family");val term=selection.getString("term");val positive=selection.getBoolean("positive")
+        Scope("attribute",family).requireSubject(fresh.subject)
+        val row=observations(fresh).getJSONObject(family)
+        require(selection.getString("schema")=="nexus.native-reviewed-attribute-selection/1"&&selection.get("canonicalWrite")==false&&
+            selection.getString("subject")==fresh.subject.offer.getString("subject")&&
+            selection.getInt("region")==fresh.subject.offer.getInt("region")&&
+            receipt.getString("sourceKey")==original.sourceKey&&receipt.getString("sha256")==original.sha256&&receipt.getLong("bytes")==original.bytes&&
+            receipt.getString("namespace")==namespace&&receipt.getString("revision")==revision&&
+            receipt.getString("schema")=="nexus.native-recognition-owner-review/1"&&receipt.get("canonicalWrite")==false&&
+            receipt.get("independentAcceptance")==false&&receipt.get("learningAuthorized")==false&&
+            receipt.getString("object")==fresh.output.id&&receipt.getInt("reading")==fresh.reading&&
+            digest(receipt.getJSONObject("taskCheckpoint"))==digest(fresh.output.witness)&&
+            receipt.getString("nativeSourceDigest")==digest(fresh.output.source)&&
+            receipt.getString("decisionDigest")==digest(fresh.value)&&
+            digest(receipt.getJSONObject("subject"))==digest(fresh.subject.offer)&&
+            receipt.getString("choice")== (if(positive)"confirm-observation" else "reject"))
+        require(selection.getString("observationDigest")==digest(row)&&term in observedAttributeTerms(family,row)){"Reviewed attribute evidence changed"}
+        return teachingRows(fresh,original,receipt,listOf(term to positive))
+    }
+
     fun correctionTeaching(original:Original,comparison:Comparison,receipt:JSONObject):List<JSONObject>{
         if(receipt.getString("choice")!="propose-protected-correction"||comparison.scope.kind!="attribute")return emptyList()
         val actual=compare(original,comparison.baseline,comparison.scope,comparison.alternative,comparison.reading)

@@ -369,12 +369,15 @@ internal object NexusWritingSequence {
         val adaptiveMethodology=if(signed==null&&route==null&&plan.creative!=null&&
             (0 until knowledge.length()).any{knowledge.getJSONObject(it).has("writtenPolicy")}){
             val file=AtomicFile(File(base,"$id.methodology-revision-policy"))
-            val expected=JSONObject().put("schema","nexus.writing-methodology-revision/1")
+            fun expected(version:String)=JSONObject().put("schema","nexus.writing-methodology-revision/$version")
                 .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
-            if(retained!=null){require(p.same(retained,expected));true}
-            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
-        }else false
+            if(retained!=null){
+                val version=if(retained.optString("schema")=="nexus.writing-methodology-revision/1")"1" else "2"
+                require(p.same(retained,expected(version)));"native-verified/$version"
+            }
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected("2"));"native-verified/2"}else null
+        }else null
         val narrativeTrajectories=if(signed==null&&route==null&&plan.creative!=null){
             val file=AtomicFile(File(base,"$id.narrative-trajectory-policy"))
             val expected=JSONObject().put("schema","nexus.writing-narrative-trajectory/1")
@@ -534,7 +537,7 @@ internal object NexusWritingSequence {
                         }
                     }
                 specialistRoute?.let{request.put("textSpecialistRoute",it)}
-                if(adaptiveMethodology)request.put("methodologyAdaptiveRevision","native-verified/1")
+                if(adaptiveMethodology!=null)request.put("methodologyAdaptiveRevision",adaptiveMethodology)
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
@@ -566,11 +569,11 @@ internal object NexusWritingSequence {
                     if(NexusWritingSectionScratch.retained(base,existing,signal::throwIfCanceled))return existing
                     progress("Recovering the exact native Writing section "+(index+1))
                 }
-                if(adaptiveMethodology&&existing!=null){
+                if(adaptiveMethodology!=null&&existing!=null){
                     val replay=checkNotNull(existing.optJSONObject("methodologyAdaptiveEvidence")){
                         "The retained native Methodology revision receipt is missing."
                     }
-                    require(replay.getString("schema")=="asterion.writing-methodology-revision/1"&&
+                    require(replay.getString("schema")=="asterion.writing-methodology-revision/"+adaptiveMethodology.substringAfterLast("/")&&
                         replay.getString("selectedCaptureSha256")==existing.getString("capturedSha256"))
                     request.put("methodologyAdaptiveReplay",replay)
                 }
@@ -585,9 +588,9 @@ internal object NexusWritingSequence {
                 }
                 checkEarlier(observed,earlier,request.optBoolean("retrievalContinuity"))
                 NexusTextSpecialistRouting.writingReceipt(specialistRoute,observed)
-                if(adaptiveMethodology){
+                if(adaptiveMethodology!=null){
                     val revision=observed.getJSONObject("methodologyAdaptiveEvidence")
-                    require(revision.getString("schema")=="asterion.writing-methodology-revision/1"&&
+                    require(revision.getString("schema")=="asterion.writing-methodology-revision/"+adaptiveMethodology.substringAfterLast("/")&&
                         revision.getString("selectedCaptureSha256")==observed.getString("capturedSha256")&&
                         !revision.getBoolean("qualityAccepted")&&!revision.getBoolean("canonicalWrite"))
                     existing?.optJSONObject("methodologyAdaptiveEvidence")?.let{prior->require(p.same(prior,revision)){

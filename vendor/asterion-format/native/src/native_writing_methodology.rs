@@ -236,7 +236,10 @@ pub(super) fn revision_feedback(q:&Value,literal:&str,evidence:&Value,b:&mut Bud
 /// No aggregate numerical quality score; no newly failed/unresolved
 /// previously satisfied binding or preference may buy an apparent repair.
 pub(super) fn compare_revision(before:&Value,after:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let mut repaired=Vec::new();let mut losses=Vec::new();
+    compare_revision_version(before,after,false,b)
+}
+pub(super) fn compare_revision_version(before:&Value,after:&Value,strict:bool,b:&mut Budget<'_>)->Result<Value>{
+    let mut repaired=Vec::new();let mut newly_exempt=Vec::new();let mut losses=Vec::new();
     let (Some(a),Some(z))=(before["policies"].as_array(),after["policies"].as_array())else{return Ok(json!({"improved":false,"state":"unobserved-policy"}))};
     if a.len()!=z.len(){return Ok(json!({"improved":false,"state":"policy-roster-changed"}))}
     for (old,new)in a.iter().zip(z){
@@ -251,14 +254,21 @@ pub(super) fn compare_revision(before:&Value,after:&Value,b:&mut Budget<'_>)->Re
             b.branch()?;
             if ["rule","kind","span"].iter().any(|key|x[*key]!=y[*key]){return Ok(json!({"improved":false,"state":"rule-scope-changed"}))}
             let pin=json!({"namespace":old["namespace"],"rule":x["rule"]});
-            if x["kind"]=="constraint"&&x["status"]=="not-satisfied"&&observed(y){repaired.push(pin.clone());}
+            if x["kind"]=="constraint"&&x["status"]=="not-satisfied"&&observed(y){
+                // An authored output-dependent exemption stays legitimate,
+                // but producing an exemption is not satisfying a failed rule.
+                if strict&&y["status"]=="exempt"{newly_exempt.push(pin.clone());}
+                else{repaired.push(pin.clone());}
+            }
             if (observed(x)&&!observed(y))||(x["kind"]=="constraint"&&x["status"]!="not-satisfied"&&y["status"]=="not-satisfied")||
                 (x["kind"]=="constraint"&&x["status"]=="not-satisfied"&&y["status"]=="insufficient-observation"){
                 losses.push(pin);
             }
         }
     }
-    Ok(json!({"improved":!repaired.is_empty()&&losses.is_empty(),"repairedExactConstraints":repaired,"lostOrObscuredRules":losses}))
+    let mut result=json!({"improved":!repaired.is_empty()&&losses.is_empty(),"repairedExactConstraints":repaired,"lostOrObscuredRules":losses});
+    if strict{result["newlyExemptExactConstraints"]=json!(newly_exempt);}
+    Ok(result)
 }
 #[cfg(test)]mod revision_tests{
     use super::*;
@@ -281,6 +291,28 @@ pub(super) fn compare_revision(before:&Value,after:&Value,b:&mut Budget<'_>)->Re
         let bad=evaluate_output(&q,"雪\ngate dawn",Value::Null,&mut b)?;
         assert_eq!(compare_revision(&before,&bad,&mut b)?["improved"],false);
         assert!(revision_feedback(&q,"雪\ngate",&good,&mut b)?.is_none());
+        Ok(())
+    }
+    #[test]fn authored_case_exemption_is_legal_but_not_a_repaired_constraint()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source="Two lines, except three.";
+        let policy=json!({"schema":"asterion.written-method-rules/6","source":source,"rules":[{
+            "id":"lines","kind":"constraint","span":{"startByte":0,"endByte":source.len()},
+            "condition":{"from":"native","path":"/writing/metrics/lineCount","op":"eq","value":2},
+            "exceptions":[{"from":"native","path":"/writing/metrics/lineCount","op":"ge","value":3}]
+        }]});
+        let q=json!({"mode":"open","writingContext":{"kind":"light-novel","phase":"production"},
+            "knowledge":[{"profile":"K02","namespace":"native-K02","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64),
+                "writtenSourceSha256":digest(source),"writtenPolicy":policy}]});
+        let original=evaluate_output(&q,"one two three",Value::Null,&mut b)?;
+        let repaired=evaluate_output(&q,"one two\nthree",Value::Null,&mut b)?;
+        let exempt=evaluate_output(&q,"one\ntwo\nthree",Value::Null,&mut b)?;
+        assert_eq!(compare_revision_version(&original,&repaired,true,&mut b)?["improved"],true);
+        let comparison=compare_revision_version(&original,&exempt,true,&mut b)?;
+        assert_eq!(comparison["improved"],false);
+        assert_eq!(comparison["repairedExactConstraints"],json!([]));
+        assert_eq!(comparison["newlyExemptExactConstraints"].as_array().unwrap().len(),1);
+        assert_eq!(compare_revision(&original,&exempt,&mut b)?["improved"],true);
         Ok(())
     }
 }

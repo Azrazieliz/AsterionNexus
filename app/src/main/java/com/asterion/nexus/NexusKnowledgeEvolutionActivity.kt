@@ -41,6 +41,7 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
         var fields by remember{mutableStateOf<JSONObject?>(null)}
         var chosen by remember{mutableStateOf("")}
         var text by remember{mutableStateOf("")}
+        var numericValues by remember{mutableStateOf<List<String>>(emptyList())}
         var status by remember{mutableStateOf("")}
         var busy by remember{mutableStateOf(false)}
         var signerAvailable by remember{mutableStateOf(false)}
@@ -108,6 +109,8 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                             DropdownMenuItem(text={Text(title(id))},onClick={
                                 chosen=id;menu=false
                                 val value=choices.getJSONObject(id).get("value")
+                                numericValues=if(value is JSONArray&&(0 until value.length()).all{value.opt(it) is Number})
+                                    (0 until value.length()).map{value.get(it).toString()} else emptyList()
                                 text=if(value is JSONArray&&(0 until value.length()).all{value.opt(it) is String})(0 until value.length()).joinToString("\n"){value.getString(it)}
                                     else if(value is JSONArray||value is JSONObject||value==JSONObject.NULL)"" else value.toString()
                             })
@@ -120,8 +123,12 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                     val type=schema.optString("type")
                     val values=schema.optJSONArray("enum")
                     val strings=type=="array"&&schema.optJSONObject("items")?.optString("type")=="string"
-                    val editable=type in setOf("string","number","integer","boolean")||strings||values!=null
-                    if(editable)Text("Current value: "+text.take(500))
+                    val numericVector=pin.profile=="K03"&&chosen.startsWith("physical/")&&type=="array"&&
+                        schema.optJSONObject("items")?.optString("type")=="number"&&numericValues.isNotEmpty()&&
+                        schema.optInt("minItems",-1)==numericValues.size&&schema.optInt("maxItems",-1)==numericValues.size
+                    val editable=type in setOf("string","number","integer","boolean")||strings||values!=null||numericVector
+                    if(numericVector)Text("Current authored values"+field.optString("unit").takeIf{it.isNotBlank()}?.let{" ($it)"}.orEmpty())
+                    else if(editable)Text("Current value: "+text.take(500))
                     else Text("Current retained structured knowledge")
                     if(values!=null){
                         for(i in 0 until values.length()){
@@ -131,11 +138,16 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                     }else if(type=="boolean"){
                         Row{RadioButton(selected=text=="true",onClick={text="true"});Text("Yes")
                             RadioButton(selected=text=="false",onClick={text="false"});Text("No")}
+                    }else if(numericVector){
+                        val position=field.optString("pointer").let{it.endsWith("/position")||it.endsWith("/target")||it.endsWith("/up")}
+                        for(i in numericValues.indices)OutlinedTextField(numericValues[i],{v->numericValues=numericValues.mapIndexed{j,old->if(j==i)v else old}},
+                            label={Text(if(position&&numericValues.size==3)listOf("X","Y","Z")[i] else "Spectral sample ${i+1}")},singleLine=true)
                     }else if(editable)OutlinedTextField(text,{text=it},label={Text(if(strings)"New values, one per line" else "New value")},singleLine=!strings)
                     else Text("This structured field is developed through its file-owned native observation or construction operation.")
                     fun pendingChange():JSONObject{
                         val replacement:Any=when{
                             values!=null->(0 until values.length()).map{values.get(it)}.first{it.toString()==text}
+                            numericVector->JSONArray(numericValues.map{it.trim().toDouble().also{n->require(n.isFinite())}})
                             type=="integer"->text.trim().toLong()
                             type=="number"->text.trim().toDouble().also{require(it.isFinite())}
                             type=="boolean"->text=="true"
@@ -166,7 +178,7 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                         val change=pendingChange()
                         val result=withContext(Dispatchers.IO){
                             val current=checkNotNull(row)
-                            if(fields?.optJSONObject("evolutionOperations")?.has("confirmed-corrections")==true){
+                            if(!chosen.startsWith("physical/")&&fields?.optJSONObject("evolutionOperations")?.has("confirmed-corrections")==true){
                                 val observation=JSONObject().put("schema","asterion.knowledge-owner-correction/1")
                                     .put("namespace",current.getString("namespace")).put("corrections",JSONArray().put(change))
                                 NexusKnowledgeEvolution.learn(app,current,"confirmed-corrections",observation,

@@ -72,6 +72,18 @@ internal object NexusNativeReviewEvidence{
         P.require(review.getString("choice") in (setOf("confirm-observation","reject","abstain","propose-candidate")+
             NexusNativeRecognitionReview.correctionChoices),
             "INTEGRITY","Unknown owner recognition disposition")
+        review.optJSONObject("selectedAttribute")?.let{chosen->
+            val positive=chosen.getBoolean("positive")
+            val subject=review.getJSONObject("subject")
+            P.require(chosen.getString("schema")=="nexus.native-reviewed-attribute-selection/1"&&
+                chosen.get("canonicalWrite")==false&&chosen.getString("subject")==subject.getString("subject")&&
+                chosen.getInt("region")==subject.getInt("region")&&P.sha.matches(chosen.getString("observationDigest"))&&
+                chosen.getString("term").matches(Regex("[A-Za-z][A-Za-z0-9._:-]*"))&&
+                !chosen.getString("term").matches(Regex("CH[0-9]+"))&&
+                review.getString("choice")== (if(positive)"confirm-observation" else "reject")&&
+                subject.getJSONArray("families").let{a->(0 until a.length()).any{a.getString(it)==chosen.getString("family")}},
+                "INTEGRITY","Stored selected observation does not bind the exact reviewed subject")
+        }
         if(review.getString("choice") in NexusNativeRecognitionReview.correctionChoices){
             val correction=review.getJSONObject("protectedCorrection")
             val proof=correction.getJSONObject("certificate")

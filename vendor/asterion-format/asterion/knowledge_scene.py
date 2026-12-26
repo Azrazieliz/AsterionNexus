@@ -687,8 +687,16 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
                 bindings=Merge(G(V("current"), "/bindings"), binding_key),
                 trace=Concat(G(V("current"), "/trace"), List(R(role=G(V("first"), "/role"), production=G(V("choice"), "/production"),
                     candidate=G(G(V("choice"), "/candidate"), "/id")))))))
+        # A signed version may own a distinct authored radiometric reference.
+        # Resolve its current version-local value only after the actual solver
+        # and authority predicates accept. It is not a geometry solution or an
+        # invented material bound and does not change the existing hard rules.
+        accepted_solution = V("solution")
+        from .knowledge_theme_physical import POLICY as physical_policy, solved_reference
+        if version.get("physicalSceneEditing") == physical_policy:
+            accepted_solution = solved_reference(V("solution"), At(G(V("theme"), "/versions"), I("/version")))
         accepted = Merge(V("next"), R(solutions={"op": "unique", "key": G(V("item"), "/native"),
-            "value": Concat(G(V("search"), "/solutions"), List(Merge(V("solution"), R(
+            "value": Concat(G(V("search"), "/solutions"), List(Merge(accepted_solution, R(
                 bindings=G(V("current"), "/bindings"), constructionTrace=G(V("current"), "/trace"),
                 lightTargets=G(V("current"), "/lightTargets", C({})),
                 **({"frameInsets": G(V("current"), "/frameInsets")} if live["frameInset"] else {}),

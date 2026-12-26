@@ -88,6 +88,46 @@ fn theme_impact_optional(pin:&Value,old:&Value,new:&Value,snapshot:&Value,staged
     })();
     result.unwrap_or_else(|e|json!({"state":"not-evaluated","reason":e.to_string(),"qualityAccepted":false}))
 }
+/// Qualify only changed, explicitly owner-enrolled physical references. Use
+/// the same native transport admission and real camera ray used in production,
+/// with a tiny independent validation observation, not a production render.
+/// No authored scene is copied into an un-enrolled edition and no result is
+/// treated as an artistic/physical calibration acceptance.
+fn validate_physical_edits(before:&Value,after:&Value,b:&mut Budget<'_>)->Result<()> {
+    let Some(versions)=before["versions"].as_object()else{return Ok(())};
+    for (id,old) in versions {
+        if old["physicalSceneEditing"]!="authored-physical-reference/1" {continue;}
+        let next=&after["versions"][id];
+        if old["physicalScene"]==next["physicalScene"] {continue;}
+        b.branch()?;
+        let physical=&next["physicalScene"];
+        if next["physicalSceneEditing"]!=old["physicalSceneEditing"]||physical["schema"]!="asterion.theme-radiometric-scene/1"||
+            physical["display"]["encoding"]!="sRGB"||!matches!(physical["display"]["toneMapping"].as_str(),Some("linear"|"reinhard"))||
+            !physical["display"]["exposure"].as_f64().is_some_and(|x|x.is_finite()&&x>0.)||
+            physical["transport"]!=old["physicalScene"]["transport"]||physical["scene"]["triangles"]!=old["physicalScene"]["scene"]["triangles"] {
+            return Err("E_INTEGRITY: exact authored physical reference and unchanged optical calibration/geometry".into());
+        }
+        let size=crate::native_program::value_bytes(physical,b.limits.memory_bytes,0)?;
+        let workspace=b.limits.memory_bytes.checked_sub(size.checked_mul(2).ok_or("E_LIMIT: physical reference edit")?).filter(|n|*n>0)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact physical source edit validation")?;
+        let mut policy=physical["transport"].clone();
+        let map=policy.as_object_mut().ok_or("E_TYPE: authored physical transport policy")?;
+        // The small validation observation is never published as source or
+        // changes the signed authored sampling/precision policy.
+        for field in ["checkpointInput","maximumSamplesPerStage","rasterWindowInput","adaptive"] {map.remove(field);}
+        map.insert("sceneInput".into(),json!("scene"));map.insert("cameraInput".into(),json!("camera"));map.insert("extentInput".into(),json!("extent"));
+        map.insert("samplesPerPixel".into(),json!(2));
+        let inputs=json!({"scene":physical["scene"],"camera":physical["camera"],"extent":[1,1],"seed":vec![0u8;32]});
+        let mut numeric=crate::owned_inference::Budget::new(workspace,b.limits.work.saturating_sub(b.work));
+        let observation=crate::owned_transport::execute(&policy,&inputs,&mut numeric,b.cancellation());
+        b.record_observed(numeric.work,0,false)?;
+        let observation=observation?;
+        if observation["transport"]["samplingComplete"]!=true||observation["sampleCounts"]["values"]!=json!([2]) {
+            return Err("E_INCOMPLETE: actual physical reference edit validation observation".into());
+        }
+    }
+    Ok(())
+}
 impl NativeSession{
     pub(super) fn evolve_knowledge_direct(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let expected=self.source.revision().to_owned();
@@ -208,6 +248,13 @@ impl NativeSession{
         let staged_objects=&staged["snapshot"]["objects"];
         let staged_row=staged_objects.get(&profile).or_else(||staged_objects.as_array().and_then(|rows|rows.iter().find(|row|row["id"]==profile)));
         let next_theme=staged_row.map(|row|&row["payload"]["data"]["theme"]).unwrap_or(&Value::Null);
+        if domain=="theme"&&knowledge["versions"].as_object().is_some_and(|rows|rows.iter().any(|(id,old)|
+            old["physicalSceneEditing"]=="authored-physical-reference/1"&&old["physicalScene"]!=next_theme["versions"][id]["physicalScene"])){
+            let retained=crate::native_program::value_bytes(&snapshot,b.limits.memory_bytes,0)?.checked_add(
+                crate::native_program::value_bytes(&staged,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: retained physical reference edit snapshots")?;
+            let available=b.limits.memory_bytes.checked_sub(retained).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: retained physical reference edit snapshots")?;
+            b.with_memory_cap(available,|b|validate_physical_edits(knowledge,next_theme,b))?;
+        }
         if request["operation"]=="preview"{
             let mut result=json!({"namespace":namespace,"revision":expected,"state":"reconciled-preview","patchId":id,"changes":changes,
                 "published":false,"qualityAccepted":false});
@@ -227,6 +274,25 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn altered_authored_optics_are_checked_without_production_render()->Result<()>{
+    let scene=json!({"lengthUnit":"m","spectralUnit":"per-nm","environmentRadiance":[0.05],"media":[],"pointLights":[],
+        "materials":[{"kind":"diffuse","roughness":0.0,"refractiveIndex":[1.0],"interiorMedium":null,"albedo":[0.0],"extinctionCoefficient":[0.0],"emissionRadiance":[0.5],"twoSidedEmission":true}],
+        "triangles":[{"vertices":[[-1.0,-1.0,-2.0],[1.0,-1.0,-2.0],[-1.0,1.0,-2.0]],"material":0,"object":0},{"vertices":[[1.0,-1.0,-2.0],[1.0,1.0,-2.0],[-1.0,1.0,-2.0]],"material":0,"object":0}]});
+    let camera=json!({"lengthUnit":"m","projection":"thin-lens","position":[0.,0.,0.],"target":[0.,0.,-1.],"up":[0.,1.,0.],"focalLength":1.0,"sensorWidth":1.0,"sensorHeight":1.0,"focusDistance":2.0,"apertureRadius":0.0,"principalPoint":[0.5,0.5],"radialDistortion":[0.,0.,0.],"tangentialDistortion":[0.,0.],"inverseDistortionTolerance":1e-10,"inverseDistortionIterations":2,"containingMedia":[]});
+    let transport=json!({"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1","wavelengthsNm":[550.0],"quadratureWeightsNm":[1.0],"sensorResponse":[[1.,1.,1.]],"maximumExtent":[16,16],"samplesPerPixel":2,"maximumBounces":3,"rouletteStart":2,"leafTriangles":2,"rayEpsilonMeters":1e-6,"maximumTriangles":2,"maximumMaterials":1,"maximumMedia":0,"maximumPointLights":0});
+    let source=json!({"schema":"asterion.theme-radiometric-scene/1","scene":scene,"camera":camera,"transport":transport,"display":{"encoding":"sRGB","toneMapping":"linear","exposure":1.0}});
+        let old=json!({"versions":{"v":{"physicalSceneEditing":"authored-physical-reference/1","physicalScene":source}}});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(Limits{memory_bytes:1<<28,work:1_000_000_000,..Limits::default()},&c);
+        let mut edited=old.clone();edited["versions"]["v"]["physicalScene"]["camera"]["focalLength"]=json!(0.8);
+        validate_physical_edits(&old,&edited,&mut b)?;
+        let mut invalid=edited.clone();invalid["versions"]["v"]["physicalScene"]["camera"]["target"]=json!([0.,0.,0.]);
+        assert!(validate_physical_edits(&old,&invalid,&mut b).is_err());
+        let mut tampered=edited.clone();tampered["versions"]["v"]["physicalScene"]["transport"]["maximumBounces"]=json!(12);
+        assert!(validate_physical_edits(&old,&tampered,&mut b).is_err());
+        assert_eq!(old["versions"]["v"]["physicalScene"]["camera"]["focalLength"],json!(1.0));
+        Ok(())
+    }
     #[test]fn inherited_rule_edit_affects_only_versions_with_changed_effective_rule()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Default::default(),&cancel);
         let content=|id:&str|json!({"theme.identity":[format!("identity-{id}")],"theme.representations":[format!("work-{id}")],

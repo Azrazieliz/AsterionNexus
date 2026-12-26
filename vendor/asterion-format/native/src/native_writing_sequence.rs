@@ -340,11 +340,13 @@ impl NativeSession{
     fn methodology_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,guidance:&Value,
         b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,String,Option<Value>,Option<Value>)>{
         let mut captured=sha_text(base_capture);
-        if q["methodologyAdaptiveRevision"]!="native-verified/1"||guidance.is_null(){return Ok((observed,captured,None,None))}
+        let strict=q["methodologyAdaptiveRevision"]=="native-verified/2";
+        if (!strict&&q["methodologyAdaptiveRevision"]!="native-verified/1")||guidance.is_null(){return Ok((observed,captured,None,None))}
+        let receipt_schema=if strict{"asterion.writing-methodology-revision/2"}else{"asterion.writing-methodology-revision/1"};
         let resource=|error:&str|["E_RESOURCE_EXHAUSTED:","E_BUDGET:","E_CAPACITY:","E_LIMIT:"].iter().any(|prefix|error.starts_with(*prefix));
         let replay=q.get("methodologyAdaptiveReplay");
         if let Some(replay)=replay{
-            if replay["schema"]!="asterion.writing-methodology-revision/1"||replay["baseCaptureSha256"]!=captured||replay["attempts"].as_array().is_none(){
+            if replay["schema"]!=receipt_schema||replay["baseCaptureSha256"]!=captured||replay["attempts"].as_array().is_none(){
                 return Err("E_INTEGRITY: exact retained methodology retake replay".into())
             }
         }
@@ -438,7 +440,7 @@ Complete draft to revise:
                 let first=result["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: no corrected Writing candidate")?;
                 let alternate_literal=text(&first["value"],"text")?;
                 let alternate_evidence=methodology::evaluate_output(q,alternate_literal,guidance.clone(),b)?;
-                let comparison=methodology::compare_revision(evidence,&alternate_evidence,b)?;
+                let comparison=methodology::compare_revision_version(evidence,&alternate_evidence,strict,b)?;
                 let old_observation=compact_narrative_observation(literal,&current["semanticReadback"],b)?;
                 let new_observation=compact_narrative_observation(alternate_literal,&first["semanticReadback"],b)?;
                 let preservation=revision::preserve(literal,alternate_literal,old_observation.as_ref(),new_observation.as_ref(),b)?;
@@ -472,7 +474,7 @@ Complete draft to revise:
             if !accepted{stop="no-verified-improvement";break}
             observed=alternate;selected_evidence=Some(alternate_evidence);captured=correction_digest;
         }
-        let receipt=json!({"schema":"asterion.writing-methodology-revision/1","baseCaptureSha256":sha_text(base_capture),"baseOperationDigest":base_operation,
+        let receipt=json!({"schema":receipt_schema,"baseCaptureSha256":sha_text(base_capture),"baseOperationDigest":base_operation,
             "baseLiteralSha256":base_literal,"attempts":attempts,"stop":stop,"selectedCaptureSha256":captured,"qualityAccepted":false,"canonicalWrite":false});
         if replay.is_some_and(|r|r!=&receipt){return Err("E_INTEGRITY: exact retained methodology retake receipt changed".into())}
         // An exact replay with no extra attempts still needs its ordinary
