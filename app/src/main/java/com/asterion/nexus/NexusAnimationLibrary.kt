@@ -33,12 +33,16 @@ internal object NexusAnimationLibrary {
     }
     /** Export the exact skinned model and evaluated local joint clock of each
      * finished 3D shot, not a reconstruction from the rendered video. */
-    @Synchronized fun publishRig(c:Context,pin:NexusPrivateReviewSource.Binding,result:NexusAnimationResult,signal:CancellationSignal):List<NexusRegistry.Item>{
+    @Synchronized fun publishRig(c:Context,pin:NexusPrivateReviewSource.Binding,result:NexusAnimationResult,signal:CancellationSignal,report:(String)->Unit={}):List<NexusRegistry.Item>{
         val saved=result.saved;require(saved.profile=="E04"&&saved.producer==pin.sha)
         val registry=NexusRegistry(c);val plan=result.record.getString("plan")
         return result.take.shots.filter{it.surface?.skin!=null&&it.surface.motionMap==null}.map{shot->
             signal.throwIfCanceled()
-            val clip=NexusAnimationRigClip.open(c,pin,plan,shot.id,signal)
+            // The ordinary Create workflow has not visited the manual
+            // Director export UI. Prepare the real signed local rig clip
+            // here (resuming its durable cursor if interrupted) before
+            // opening/publishing it to the Library.
+            val clip=NexusAnimationRigClip.prepare(c,pin,plan,shot.id,signal,report)
             val key="animation-rig/1/"+saved.locator+"/"+shot.id+"/"+clip.sha
             val item=registry.findSourceIdentity("nexus-animation","device",key)?.also{
                 require(it.mime==NexusAnimationRigClip.MIME&&it.sha256==clip.sha&&registry.verifyOriginal(it))

@@ -168,6 +168,43 @@ impl NativeSession{
         }
         Ok(layout)
     }
+    /// Score actual rendered PCM using the same ordered acoustic-form
+    /// representation used during source acquisition. This does not claim
+    /// that text describes a score or that the output is artistically good.
+    fn acoustic_form_context(&self,q:&Value,layout:&Layout,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let prompt=operative::field(q,"instruction")?;
+        let native_context=self.invoke_metered(&json!({"operation":format!("owned/{}/context",layout.label),"inputs":{"text":prompt}}),b,cancel.clone())?;
+        if native_context["revision"]!=self.source.revision()||native_context["namespace"]!=self.source.namespace(){return Err("E_STALE: acoustic form context".into());}
+        self.check_output_retention(&native_context["dependencies"],"export",&cancel)?;
+        context(native_context["result"].clone(),layout)
+    }
+    fn acoustically_score_form(&self,mut ctx:Value,layout:&Layout,pcm:&[i32],b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<f64>{
+        use crate::owned_inference::Tensor;
+        if layout.channels!=2||pcm.is_empty()||pcm.len()%2!=0{return Err("E_SHAPE: stereo acoustic form readback".into());}
+        let n=pcm.len()/2;
+        let scratch=(pcm.len() as u64).checked_mul(8).ok_or("E_LIMIT: acoustic form PCM scratch")?;
+        let _held=self.reserve_external(scratch)?;
+        if scratch>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: acoustic form PCM scratch".into());}
+        b.charge(pcm.len() as u64*4,0)?;
+        let mut planar=Vec::with_capacity(pcm.len());
+        for ch in 0..2{
+            for sample in pcm.iter().skip(ch).step_by(2){
+                planar.push(*sample as f32/8388608.);
+            }
+        }
+        let raw=Tensor::new(vec![1,2,n],planar)?;
+        let valid=Tensor::new(vec![1,2,n],vec![1.;pcm.len()])?;
+        // These are actual candidate samples, not source acquisition records.
+        // The helper measures local structure only and reads no stored music.
+        let source=json!({"clock":{"sampleRate":layout.rate},"window":{"start":[0,0],"sourceShape":[1,2,n],"validExtent":[2,n]}});
+        let (form,_)=crate::owned_sound_corpus::observed_form(&raw,&valid,&source,layout.form.checked_add(1).ok_or("E_LIMIT: Sound form readback extent")?,b)?;
+        let encoded=self.sound_sequence_tokens(layout,&form,layout.form,false,b)?;
+        ctx["tokens"]=encoded.input;
+        let result=self.invoke_metered(&json!({"operation":format!("owned/{}/acoustic-form-likelihood",layout.label),"inputs":ctx}),b,cancel.clone())?;
+        if result["revision"]!=self.source.revision()||result["namespace"]!=self.source.namespace(){return Err("E_STALE: acoustic form readback".into());}
+        self.check_output_retention(&result["dependencies"],"export",&cancel)?;
+        evidence(&result["result"]["outputs"]["logits"],&encoded.targets,layout.form,0,b)
+    }
     pub(super) fn sound_sequence(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||

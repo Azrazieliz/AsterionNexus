@@ -128,18 +128,32 @@ fn evidence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Val
 // A coarse search proposes displacement only; the final match and reverse
 // match both use consecutive pixels. The compact 4x4 regional *language*
 // remains unchanged so existing acquired token graphs remain compatible.
-struct MotionRaster<'a>{media:&'a Tensor,valid:&'a Tensor,frames:usize,h:usize,w:usize}
+enum MotionPixels<'a>{Training{media:&'a Tensor,valid:&'a Tensor},Generated(&'a [u8])}
+struct MotionRaster<'a>{pixels:MotionPixels<'a>,frames:usize,h:usize,w:usize}
 impl MotionRaster<'_>{
+    fn pixel(&self,t:usize,pixel:usize)->Option<[f32;4]>{
+        let plane=self.h*self.w;
+        let at=t*plane+pixel;
+        match &self.pixels{
+            MotionPixels::Training{media,valid}=>{
+                if valid.values[at]!=1.||media.values[3*self.frames*plane+at]<0.{return None;}
+                Some(std::array::from_fn(|c|media.values[c*self.frames*plane+at]))
+            }
+            MotionPixels::Generated(rgba)=>{
+                let pixel=&rgba[at*4..at*4+4];
+                if pixel[3]<128{return None;}
+                Some(std::array::from_fn(|c|pixel[c]as f32/127.5-1.))
+            }
+        }
+    }
     fn patch(&self,t:usize,xy:[i64;2],stride:i64)->Option<[[f32;4];25]>{
         let [x,y]=xy;
         if x<2*stride||y<2*stride||x+2*stride>=self.w as i64||y+2*stride>=self.h as i64{return None;}
-        let plane=self.h*self.w;
         let mut sample=[[0.;4];25];
         let mut n=0;
         for dy in -2..=2{for dx in -2..=2{
-            let at=t*plane+(y+dy*stride)as usize*self.w+(x+dx*stride)as usize;
-            if self.valid.values[at]!=1.||self.media.values[3*self.frames*plane+at]<0.{return None;}
-            for c in 0..4{sample[n][c]=self.media.values[c*self.frames*plane+at];}
+            let at=(y+dy*stride)as usize*self.w+(x+dx*stride)as usize;
+            sample[n]=self.pixel(t,at)?;
             n+=1;
         }}
         let spread=sample.iter().map(|p|(0..3).map(|c|(p[c]-sample[12][c]).abs()).sum::<f32>()).sum::<f32>();
@@ -186,17 +200,44 @@ impl MotionRaster<'_>{
         let extent=[self.w as f64,self.h as f64];
         Ok(Some((std::array::from_fn(|axis|(f[axis]-r[axis])as f64*0.5/extent[axis]),margin.min(back_margin))))
     }
+    fn region(&self,from:usize,to:usize,k:usize,b:&mut Budget<'_>)->Result<Option<([f64;2],f64,[i64;2])>>{
+        let centre=[((2*(k%4)+1)*self.w/8)as i64,((2*(k/4)+1)*self.h/8)as i64];
+        if let Some((v,m))=self.reciprocal(from,to,centre,b)?{return Ok(Some((v,m,centre)));}
+        // An illustration's eyes, edges or fabric may not coincide with a
+        // fixed regional centre. Rank nearby actual textured anchors, and
+        // retry at the strongest one rather than inventing a zero vector.
+        let dx=(self.w/16).max(1)as i64;let dy=(self.h/16).max(1)as i64;
+        let mut best=None::<(f32,[i64;2])>;
+        for y in -1..=1{for x in -1..=1{
+            if x==0&&y==0{continue;}
+            b.charge(250,0)?;
+            let anchor=[centre[0]+x*dx,centre[1]+y*dy];
+            let Some(patch)=self.patch(from,anchor,1)else{continue;};
+            let spread=patch.iter().map(|p|(0..3).map(|c|(p[c]-patch[12][c]).abs()).sum::<f32>()).sum::<f32>();
+            if best.is_none_or(|(old,_)|spread>old){best=Some((spread,anchor));}
+        }}
+        let Some((_,anchor))=best else{return Ok(None);};
+        Ok(self.reciprocal(from,to,anchor,b)?.map(|(v,m)|(v,m,anchor)))
+    }
+    fn visible_region(&self,t:usize,k:usize,b:&mut Budget<'_>)->Result<bool>{
+        for y in (k/4)*self.h/4..(k/4+1)*self.h/4{
+            b.charge(self.w.div_ceil(4)as u64*4+1,0)?;
+            for x in (k%4)*self.w/4..(k%4+1)*self.w/4{
+                if self.pixel(t,y*self.w+x).is_some(){return Ok(true);}
+            }
+        }Ok(false)
+    }
+
 }
 fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Value,Value,Value)>{
     let(f,h,w)=axes(media)?;let p=h*w;
-    let raster=MotionRaster{media,valid:v,frames:f,h,w};
+    let raster=MotionRaster{pixels:MotionPixels::Training{media,valid:v},frames:f,h,w};
     let mut sums=[[0f64;2];16];let mut counts=[0usize;16];let mut rows=Vec::new();
     for t in 1..times.len(){b.check()?;let mut regions=Vec::new();
         for k in 0..16{
-            let point=[((2*(k%4)+1)*w/8)as i64,((2*(k/4)+1)*h/8)as i64];
-            let observation=raster.reciprocal(t-1,t,point,b)?.map(|(vector,margin)|{
+            let observation=raster.region(t-1,t,k,b)?.map(|(vector,margin,anchor)|{
                 counts[k]+=1;sums[k][0]+=vector[0];sums[k][1]+=vector[1];
-                json!({"displacement":vector,"distinctMatchMargin":margin})
+                json!({"displacement":vector,"distinctMatchMargin":margin,"sourceAnchorPixels":anchor})
             });
             regions.push(observation);
         }
@@ -223,6 +264,38 @@ fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Resul
         "measuredCanvas":[w,h],"finalSample":"consecutive-prepared-canvas-pixels","previewUsedAsEvidence":false}),
         json!({"kind":"motion","displacementMilliAndSupport":direction}),json!({"kind":"opening-spatial-raster","rgbAndSupport":appearance})))
 }
+/// The actual learned E04 rig guide is interpreted with the same pixel
+/// evidence as E04 corpus training. Borrow the generated RGBA directly;
+/// no resizing, second full tensor or invented independent capture.
+pub(crate) fn generated_motion_guide(raw:&[u8],w:usize,h:usize,f:usize,fps:u32,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    let stride=w.checked_mul(h).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: generated motion raster")?;
+    if w<2||h<2||f<4||!(1..=240).contains(&fps)||stride.checked_mul(f)!=Some(raw.len()){
+        return Err("E_SHAPE: generated motion guide observations".into());
+    }
+    let raster=MotionRaster{pixels:MotionPixels::Generated(raw),frames:f,h,w};
+    let mut tracks=Vec::new();let mut intervals=Vec::new();let mut phase=vec![0.];let mut total=0.;
+    for t in 1..f{
+        b.charge(stride as u64,0)?;
+        let identical=raw[(t-1)*stride..t*stride]==raw[t*stride..(t+1)*stride];
+        let mut vectors=Vec::new();let mut margins=Vec::new();let mut anchors=Vec::new();let mut energy=0.;let mut support=0usize;
+        for k in 0..16{
+            let measured=if identical{None}else{raster.region(t-1,t,k,b)?};
+            let displacement=if identical{
+                if raster.visible_region(t-1,k,b)?{Some([0.,0.])}else{None}
+            }else{measured.map(|(step,_,_)|step)};
+            if let Some([dx,dy])=displacement{energy+=dx*dx+dy*dy;support+=1;}
+            margins.push(measured.map(|(_,margin,_)|margin));anchors.push(measured.map(|(_,_,anchor)|anchor));vectors.push(displacement);
+        }
+        if support>0{total+=libm::sqrt(energy/support as f64);}
+        phase.push(total);intervals.push(json!({"knownRegions":support,"unknownRegions":16-support,"exactRasterHold":identical,
+            "reciprocalMargins":margins,"sourceAnchorPixels":anchors}));tracks.push(vectors);
+    }
+    let end=phase.len()-1;for(i,v)in phase.iter_mut().enumerate(){*v=if total>0.{*v/total}else{i as f64/end as f64};}
+    Ok((json!({"kind":"Motion","fps":fps,"tracks":tracks,"phase":phase,"cycle":false}),
+        json!({"schema":"asterion.generated-screen-motion-observation/2","intervals":intervals,"measuredCanvas":[w,h],
+            "finalSample":"consecutive-generated-canvas-pixels","previewUsedAsEvidence":false,"independentMotionCapture":false,"metricMotionEstablished":false})))
+}
+
 // Signed metadata enriches the actual moving-image direction without
 // replacing a video with text or inventing an action from its filename.
 fn animation_direction(row:&Value,original:&str,b:&mut Budget<'_>)->Result<(Vec<String>,Value)>{
@@ -401,6 +474,27 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 mod tests{
     use super::*;
     #[test]
+    fn generated_guide_reuses_native_pixel_motion_and_distinguishes_transparent_holds()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let(w,h,f)=(96usize,80usize,4usize);let mut raw=Vec::new();
+        for shift in [0usize,4,4,8]{for y in 0..h{for x in 0..w{
+            let sx=x.wrapping_sub(shift);let sy=y.wrapping_sub(shift);
+            let visible=x>=shift&&y>=shift&&sx>=w/4;
+            let value=|c:usize|((sx.wrapping_mul(13).wrapping_add(sy.wrapping_mul(7)).wrapping_add(c*17).wrapping_add(sx.wrapping_mul(sy)))%137*255/136)as u8;
+            raw.extend([value(0),value(1),value(2),if visible{255}else{0}]);
+        }}}
+        let (law,proof)=generated_motion_guide(&raw,w,h,f,24,&mut b)?;
+        let v=&law["tracks"][0][6];
+        assert!((v[0].as_f64().unwrap()-4./w as f64).abs()<1e-12);
+        assert!((v[1].as_f64().unwrap()-4./h as f64).abs()<1e-12);
+        assert_eq!(law["tracks"][1][0],Value::Null);
+        assert_eq!(law["tracks"][1][6],json!([0.,0.]));
+        assert_eq!(proof["measuredCanvas"],json!([96,80]));
+        assert_eq!(proof["independentMotionCapture"],false);
+        Ok(())
+    }
+    #[test]
     fn actual_canvas_motion_uses_reciprocal_pixels_and_respects_unknown_support()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
@@ -414,12 +508,12 @@ mod tests{
         let shape=vec![1,4,f,h,w];
         let media=Tensor::new(shape.clone(),values)?;
         let valid=Tensor::new(shape.clone(),support.clone())?;
-        let raster=MotionRaster{media:&media,valid:&valid,frames:f,h,w};
+        let raster=MotionRaster{pixels:MotionPixels::Training{media:&media,valid:&valid},frames:f,h,w};
         let(motion,_)=raster.reciprocal(0,1,[48,40],&mut b)?.expect("visible reciprocal witness");
         assert_eq!(motion,[4./w as f64,4./h as f64]);
         for c in 0..4{support[c*f*p+p+44*w+52]=0.;}
         let valid=Tensor::new(shape,support)?;
-        let raster=MotionRaster{media:&media,valid:&valid,frames:f,h,w};
+        let raster=MotionRaster{pixels:MotionPixels::Training{media:&media,valid:&valid},frames:f,h,w};
         assert!(raster.reciprocal(0,1,[48,40],&mut b)?.is_none());
         Ok(())
     }

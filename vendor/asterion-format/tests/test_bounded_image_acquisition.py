@@ -77,6 +77,11 @@ def test_same_original_texture_preparation_binds_actual_window_and_validity():
     assert "/selection/validExtent" in list(walk(nodes[0]["validExtent"]))
     assert "/sourceSha256" in list(walk(nodes[0]["sourceSha256"]))
     assert "/textureScale" in list(walk(nodes[0]["scale"]))
+    # The costly actual texture kernel and all derived fields are in the
+    # true branch only. Role-masked media-only preparation is lazy.
+    guarded = [v for v in walk(texture["body"]) if isinstance(v,dict) and v.get("op")=="if" and
+        "/artworkTextureRequired" in list(walk(v.get("condition",v.get("test"))))]
+    assert guarded and any(any(isinstance(n,dict) and n.get("op")=="image.textureCondition" for n in walk(v)) for v in guarded)
     assert not any(isinstance(v,dict) and v.get("op")=="image.textureCondition" for v in walk(original["body"]))
 
 

@@ -203,6 +203,9 @@ fn matched(result: &Value, extent: usize, b: &mut Budget<'_>) -> Result<Vec<i32>
     Ok(data)
 }
 
+fn non_regressive(base:[f64;3],candidate:[f64;3],join:f64,next_join:f64,clipped:usize,next_clipped:usize)->bool{
+    candidate.iter().zip(base).all(|(&x,y)|x<=y+1e-6)&&next_join<=join+1e-6&&next_clipped<=clipped
+}
 pub(super) fn render(
     session: &NativeSession, q: &Value, layout: &Layout, b: &mut Budget<'_>, cancel: Arc<AtomicBool>,
 ) -> Result<Value> {
@@ -215,7 +218,7 @@ pub(super) fn render(
     let reference = Reference::open(q, start, extent, b)?;
     let base = session.sound_window(q, layout, None, b, cancel.clone())?;
     b.branch()?;
-    let guided = session.sound_window(q, layout, Some(&reference), b, cancel)?;
+    let guided = session.sound_window(q, layout, Some(&reference), b, cancel.clone())?;
     let a = matched(&base, extent, b)?;
     let z = matched(&guided, extent, b)?;
     let observe = |pcm: &[i32], b: &mut Budget<'_>| Shape::read(pcm, layout.rate as usize, layout.channels, b);
@@ -228,10 +231,41 @@ pub(super) fn render(
     let right = seam(&z, q, layout)?;
     let active = |s: &Shape| s.energy > extent as f64 * 1e-9;
     let distinct = z != a && z != reference.codes;
-    let selected = active(&goal) && active(&first) && active(&second) && distinct &&
-        y[0] + 1e-6 < x[0] && y[1] <= x[1] + 1e-6 && y[2] <= x[2] + 1e-6 &&
-        right <= left + 1e-6 && second.full_scale <= first.full_scale;
-    let decision = json!({
+    // Existing independently measured alignment, continuity and clipping
+    // criteria remain the first decision. A learned form prior can resolve
+    // only a physically non-regressive near tie, never override poor audio.
+    let admissible=active(&goal)&&active(&first)&&active(&second)&&distinct&&
+        non_regressive(x,y,left,right,first.full_scale,second.full_scale);
+    let mut selected=admissible&&y[0]+1e-6<x[0];
+    let operation=format!("owned/{}/acoustic-form-likelihood",layout.label);
+    let mut learned=None;
+    if admissible&&!selected&&layout.channels==2&&session.source.reader.manifest().manifest.exports.contains_key(&operation){
+        let limits=b.limits.clone();
+        // Keep ordinary rendering viable on actual hardware. Optional
+        // tie-break uses only a portion of the remaining operation grant;
+        // every attempted inference is still charged by its real ledger.
+        b.limits.work=b.work+limits.work.saturating_sub(b.work)/3;
+        b.limits.read_bytes=b.read_bytes+limits.read_bytes.saturating_sub(b.read_bytes)/3;
+        b.limits.output_bytes=b.output_bytes+limits.output_bytes.saturating_sub(b.output_bytes)/3;
+        let result=(||->Result<(f64,f64)>{
+            let context=session.acoustic_form_context(q,layout,b,cancel.clone())?;
+            let baseline=session.acoustically_score_form(context.clone(),layout,&a,b,cancel.clone())?;
+            let guided=session.acoustically_score_form(context,layout,&z,b,cancel.clone())?;
+            Ok((baseline,guided))
+        })();
+        b.limits=limits;
+        match result{
+            Ok((baseline,guided))=>{
+                selected=guided+1e-6<baseline;
+                learned=Some(json!({"policy":"asterion.observed-sound-form/1","baselineNll":baseline,"guidedNll":guided,"selected":selected,"claimsIndependentAcceptance":false}));
+            },
+            Err(error) if error.to_string().contains("E_RESOURCE_EXHAUSTED")||error.to_string().contains("E_BUDGET")=>{
+                learned=Some(json!({"policy":"asterion.observed-sound-form/1","state":"insufficient-operation-resources","selected":false,"claimsIndependentAcceptance":false}));
+            },
+            Err(error)=>return Err(error),
+        }
+    }
+    let mut decision = json!({
         "policy":POLICY, "start":reference.start, "frames":n, "reference":reference.digest,
         "baseline":base["delivery"]["sha256"], "guided":guided["delivery"]["sha256"],
         "offsets":["accent","colour","lag"], "baselineErrors":x, "guidedErrors":y,
@@ -239,6 +273,7 @@ pub(super) fn render(
         "baselineFullScale":first.full_scale, "guidedFullScale":second.full_scale,
         "independentQualification":false
     });
+    if let Some(value)=learned{decision["learnedForm"]=value;}
     b.output(&decision)?;
     let mut result = if selected { guided } else { base };
     result["pulse"] = decision;
@@ -251,6 +286,13 @@ mod tests {
     fn layout() -> Layout {
         Layout { label:String::new(), frames:2048, prefix:512, rate:16_000, channels:2,
             latent_channels:2,latent_frames:256,context:100,width:8,score:128,form:96 }
+    }
+    #[test]
+    fn learned_form_can_only_resolve_an_independently_non_regressive_tie(){
+        assert!(non_regressive([1.,2.,3.],[1.,2.,2.8],0.1,0.1,0,0));
+        assert!(!non_regressive([1.,2.,3.],[0.8,2.1,2.8],0.1,0.1,0,0));
+        assert!(!non_regressive([1.,2.,3.],[1.,2.,2.8],0.1,0.2,0,0));
+        assert!(!non_regressive([1.,2.,3.],[1.,2.,2.8],0.1,0.1,0,1));
     }
     #[test]
     fn memory_must_stay_on_the_absolute_bar_grid_and_out_of_reprises() {

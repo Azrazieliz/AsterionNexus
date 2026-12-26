@@ -44,17 +44,48 @@ fn median(mut values:Vec<f64>)->Result<f64>{
     let value=if values.len()%2==0{values[mid-1]/2.+values[mid]/2.}else{values[mid]};
     if !value.is_finite(){return Err("E_NUMERIC: measured median".into())}Ok(value)
 }
-fn work_groups<'a>(rows:&'a [Value])->Result<BTreeMap<&'a str,Vec<&'a Value>>>{
+// A batch identifier is not independent evidence. Overlapping *teaching*
+// originals across batches share one statistical work, while reused held
+// controls never merge teaching groups. Older rows without this explicit
+// provenance retain their original grouping; do not guess their role.
+fn work_groups<'a>(rows:&'a [Value],overlap:bool,budget:&mut Budget<'_>)->Result<BTreeMap<&'a str,Vec<&'a Value>>>{
     let mut groups=BTreeMap::new();
     for row in rows{
+        budget.branch()?;
         let work=operative::field(row,"work")?;
         if work.trim().is_empty(){return Err("E_EVIDENCE: source work identity".into());}
         groups.entry(work).or_insert_with(Vec::new).push(row);
     }
-    Ok(groups)
+    if !overlap{return Ok(groups);}
+    let works=groups.into_iter().collect::<Vec<_>>();
+    let mut parents=(0..works.len()).collect::<Vec<_>>();
+    fn root(parents:&mut [usize],mut i:usize)->usize{
+        while parents[i]!=i{parents[i]=parents[parents[i]];i=parents[i];}i
+    }
+    let mut owner=BTreeMap::<&str,usize>::new();
+    for (i,(_,group)) in works.iter().enumerate(){
+        for row in group{
+            if let Some(roots)=row["teachingRoots"].as_array(){
+                for value in roots{
+                    budget.branch()?;
+                    let digest=hash(value)?;
+                    if let Some(&j)=owner.get(digest){
+                        let a=root(&mut parents,i);let z=root(&mut parents,j);
+                        parents[a.max(z)]=a.min(z);
+                    }else{owner.insert(digest,i);}
+                }
+            }
+        }
+    }
+    let mut merged=BTreeMap::<&str,Vec<&Value>>::new();
+    for (i,(_,group)) in works.iter().enumerate(){
+        budget.charge(group.len()as u64,0)?;
+        merged.entry(works[root(&mut parents,i)].0).or_default().extend(group.iter().copied());
+    }
+    Ok(merged)
 }
 fn fit(kind:&str,rows:&[Value],budget:&mut Budget<'_>)->Result<Value>{
-    let groups=work_groups(rows)?;
+    let groups=work_groups(rows,estimator(kind)!="outcome",budget)?;
     if groups.is_empty(){return Err("E_EVIDENCE: new measured source required".into())}
     budget.charge(rows.len()as u64*16+groups.len()as u64*8,0)?;
     match estimator(kind){
@@ -102,25 +133,60 @@ fn fit(kind:&str,rows:&[Value],budget:&mut Budget<'_>)->Result<Value>{
                 let (_,works)=candidates.entry(key).or_insert_with(||(parameter.clone(),BTreeMap::new()));
                 works.entry(operative::field(row,"work")?.to_owned()).or_default().push(loss);
             }
-            let mut comparable:Option<BTreeSet<String>>=None;
-            for (_,works) in candidates.values(){
-                let set=works.keys().cloned().collect::<BTreeSet<_>>();
-                comparable=Some(match comparable{None=>set,Some(old)=>old.intersection(&set).cloned().collect()});
+            // Match on the exact same independent source work within each
+            // pair. An unrelated new trial must not erase the evidence for
+            // previous matched comparisons. Only a directly observed
+            // winner over every tested alternative can replace the prior
+            // setting; ties, cycles and missing comparisons are retained.
+            let trials=candidates.into_values().map(|(parameter,works)|{
+                let losses=works.into_iter().map(|(work,values)|Ok((work,median(values)?)))
+                    .collect::<Result<BTreeMap<_,_>>>()?;
+                Ok((parameter,losses))
+            }).collect::<Result<Vec<_>>>()?;
+            let mut wins=vec![0usize;trials.len()];
+            let mut pairwise=Vec::new();
+            let mut matched=vec![BTreeSet::<String>::new();trials.len()];
+            let mut free=budget.limits.memory_bytes;
+            for a in 0..trials.len(){
+                for z in a+1..trials.len(){
+                    budget.branch()?;
+                    let mut differences=Vec::new();let mut compared=Vec::new();
+                    for (work,&left) in &trials[a].1{
+                        budget.charge(1,0)?;
+                        if let Some(&right)=trials[z].1.get(work){
+                            let delta=left-right;
+                            if !delta.is_finite(){return Err("E_NUMERIC: matched methodology difference".into())}
+                            differences.push(delta);compared.push(work.clone());
+                        }
+                    }
+                    let row=if compared.is_empty(){
+                        json!({"left":a,"right":z,"state":"unmatched","sourceWorks":[]})
+                    }else{
+                        matched[a].extend(compared.iter().cloned());matched[z].extend(compared.iter().cloned());
+                        let delta=median(differences)?;
+                        // Avoid awarding a winner based on floating-point
+                        // ordering of numerically equal measured outcomes.
+                        if delta<0.{wins[a]+=1;}
+                        if delta>0.{wins[z]+=1;}
+                        json!({"left":a,"right":z,"state":"paired","difference":delta,"sourceWorks":compared})
+                    };
+                    let held=crate::native_program::value_bytes(&row,free,0)?;
+                    free=free.checked_sub(held+64).ok_or("E_RESOURCE_EXHAUSTED: methodology paired comparisons")?;
+                    pairwise.push(row);
+                }
             }
-            let comparable=comparable.unwrap_or_default();
-            if comparable.is_empty(){return Ok(json!({"state":"no-comparable-outcomes"}))}
-            let mut trials=Vec::new();
-            for (key,(parameter,works)) in candidates{
-                let errors=comparable.iter().map(|work|median(works[work].clone())).collect::<Result<Vec<_>>>()?;
-                let loss=median(errors)?;
-                trials.push((key,parameter,loss,comparable.len()));
-            }
-            // Compare only parameterizations evaluated on the same
-            // source works; unmatched evidence remains in the field.
-            trials.sort_by(|a,z|a.2.total_cmp(&z.2).then_with(||a.0.cmp(&z.0)));
-            let best=&trials[0];
-            Ok(json!({"parameter":best.1,"measuredLoss":best.2,"sourceWorks":best.3,
-                "alternatives":trials.iter().map(|(_,x,loss,n)|json!({"parameter":x,"loss":loss,"sourceWorks":n})).collect::<Vec<_>>() }))
+            let winner=(0..trials.len()).find(|&i|trials.len()==1||wins[i]==trials.len()-1);
+            let alternatives=trials.iter().enumerate().map(|(i,(parameter,losses))|{
+                let works=if trials.len()==1{losses.values().copied().collect::<Vec<_>>()}
+                    else{matched[i].iter().map(|work|losses[work]).collect()};
+                let loss=if works.is_empty(){Value::Null}else{json!(median(works)?)};
+                Ok(json!({"parameter":parameter,"loss":loss,"sourceWorks":if trials.len()==1{losses.len()}else{matched[i].len()},
+                    "directWins":wins[i]}))
+            }).collect::<Result<Vec<_>>>()?;
+            let Some(i)=winner else{return Ok(json!({"state":"no-comparable-outcomes","alternatives":alternatives,
+                "pairedComparisons":pairwise,"comparisonPolicy":"direct-matched-work-dominance/1"}))};
+            Ok(json!({"parameter":trials[i].0,"measuredLoss":alternatives[i]["loss"],"sourceWorks":alternatives[i]["sourceWorks"],
+                "alternatives":alternatives,"pairedComparisons":pairwise,"comparisonPolicy":"direct-matched-work-dominance/1"}))
         },
         _=>{
             // Per-work medians, then a population median per coordinate;
@@ -178,7 +244,7 @@ pub(crate) fn report_measurements(profile:&str,namespace:&str,revision:&str,
         }
         let mut measured=json!({"namespace":namespace,"revision":revision,"field":field,
             "kind":kind,"units":units,"state":"independently-measured","sourceSha256":digest,
-            "work":work,"sourceRoots":roots,"sample":pointer,"value":value});
+            "work":work,"sourceRoots":roots,"teachingRoots":teaching,"sample":pointer,"value":value});
         if kind=="methodology-outcome"{
             let Some(loss)=rule["lossPointer"].as_str().and_then(|p|report.pointer(p)).and_then(Value::as_f64).filter(|v|v.is_finite())else{continue};
             measured["loss"]=json!(loss);
@@ -246,9 +312,25 @@ pub(crate) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
             }else{vec![digest.to_owned()]};
             let mut sample=json!({"id":id,"work":operative::field(row,"work")?,"sourceSha256":digest,
                 "sourceRoots":original_roots,"value":row["value"]});
+            if let Some(roots)=row["teachingRoots"].as_array(){
+                let teaching=roots.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
+                let full=original_roots.iter().map(String::as_str).collect::<BTreeSet<_>>();
+                if teaching.is_empty()||!teaching.is_subset(&full){continue;}
+                let canonical=operative::digest("knowledge-study-source-work/1",&json!(teaching))?;
+                if row["work"]!=canonical{continue;}
+                if production&&!input["receipt"]["files"].as_array().is_some_and(|files|
+                    teaching.iter().all(|sha|files.iter().any(|file|file["sha256"]==*sha))){continue;}
+                sample["teachingRoots"]=json!(teaching);
+            }
             if kind=="methodology-outcome"{sample["loss"]=json!(number(&row["loss"])?);}
             if let Some(old)=observed.get(&id){
-                if old!=&sample{return Err("E_CONFLICT: duplicate measurement identity contains different observations".into())}
+                if old!=&sample{
+                    // Legacy exact observations remain immutable. A replay
+                    // with newly explicit provenance is not a second source.
+                    let mut legacy=sample.clone();
+                    legacy.as_object_mut().ok_or("E_TYPE: measured source")?.remove("teachingRoots");
+                    if old.get("teachingRoots").is_some()||old!=&legacy{return Err("E_CONFLICT: duplicate measurement identity contains different observations".into())}
+                }
                 continue
             }
             observed.insert(id,sample.clone());combined.push(sample);any=true;
@@ -298,6 +380,39 @@ mod tests{
         assert_eq!(delta[0]["replacement"]["measurements"].as_array().unwrap().len(),2);
         let fake=changes("K04",&knowledge,&next,&json!(["f".repeat(64)]),&mut b).unwrap();
         assert_eq!(fake,json!([]));
+    }
+    #[test]fn reused_teaching_sources_do_not_gain_independent_weight_and_controls_do_not_merge(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let a="a".repeat(64);let extra="b".repeat(64);let z="c".repeat(64);let control="d".repeat(64);
+        let rows=vec![
+            json!({"work":"first","value":2.,"teachingRoots":[a],"sourceRoots":[a,control]}),
+            json!({"work":"increment","value":2.,"teachingRoots":[a,extra],"sourceRoots":[a,extra,control]}),
+            json!({"work":"distinct","value":8.,"teachingRoots":[z],"sourceRoots":[z,control]})
+        ];
+        assert_eq!(fit("style-contour",&rows,&mut b).unwrap(),5.);
+        let rows=vec![
+            json!({"work":"first","value":"near","teachingRoots":[a],"sourceRoots":[a,control]}),
+            json!({"work":"increment","value":"near","teachingRoots":[a,extra],"sourceRoots":[a,extra,control]}),
+            json!({"work":"distinct","value":"far","teachingRoots":[z],"sourceRoots":[z,control]})
+        ];
+        assert_eq!(fit("theme-relation",&rows,&mut b).unwrap(),json!({"near":0.5,"far":0.5}));
+    }
+    #[test]fn methodology_pairs_survive_absence_of_global_common_work_and_cycles_defer(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let mut rows=vec![
+            json!({"work":"AB","value":"A","loss":0.2}),json!({"work":"AB","value":"B","loss":0.7}),
+            json!({"work":"BC","value":"B","loss":0.3}),json!({"work":"BC","value":"C","loss":0.6}),
+            json!({"work":"AC","value":"A","loss":0.1}),json!({"work":"AC","value":"C","loss":0.4})
+        ];
+        let result=fit("methodology-outcome",&rows,&mut b).unwrap();
+        assert_eq!(result["parameter"],"A");assert_eq!(result["sourceWorks"],2);
+        assert_eq!(result["pairedComparisons"].as_array().unwrap().len(),3);
+        // No common work across all settings: both matched comparisons are
+        // meaningful, but a cycle cannot promote any setting.
+        rows[5]["loss"]=json!(0.01);
+        let result=fit("methodology-outcome",&rows,&mut b).unwrap();
+        assert_eq!(result["state"],"no-comparable-outcomes");
+        assert_eq!(result["pairedComparisons"].as_array().unwrap().len(),3);
     }
     #[test]fn relation_support_and_measured_procedure_outcomes(){
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);

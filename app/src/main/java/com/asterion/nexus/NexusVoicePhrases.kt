@@ -141,6 +141,22 @@ internal object NexusVoicePhrases {
                 val raw=native.request(q.put("method","nativeVoicePhrase").put("expected",pin.revision).toString())
                 return JSONObject(raw).also{
                     require(it.getString("revision")==pin.revision)
+                    it.optJSONObject("performanceFit")?.let{fit->
+                        require(fit.getString("policy")=="asterion.voice-measured-performance/1"&&
+                            p.sha.matches(fit.getString("targetDigest"))&&fit.getDouble("error").isFinite()&&
+                            !fit.getBoolean("claimsIntelligibility")&&!fit.getBoolean("claimsIdentity"))
+                    }
+                    it.optJSONObject("performanceRetake")?.let{proof->
+                        require(proof.getString("policy")=="asterion.voice-measured-performance/1"&&
+                            !proof.getBoolean("claimsIndependentAcceptance"))
+                        val selected=proof.getBoolean("selected")
+                        if(proof.has("state"))require(!selected&&proof.getString("state") in setOf("insufficient-operation-resources","alternative-unresolved"))
+                        else{
+                            val baseline=proof.getString("baseline");val candidate=proof.getString("candidate")
+                            require(p.sha.matches(baseline)&&p.sha.matches(candidate)&&it.getString("wavSha256")== (if(selected)candidate else baseline))
+                            if(selected)require(candidate!=baseline&&proof.getDouble("candidateError")+1e-6<proof.getDouble("baselineError"))
+                        }
+                    }
                     if(requiredVoice!=null){
                         if(q.get("mode")=="inspect")NexusVoiceConditionReadback.requirePolicy(it)
                         else NexusVoiceConditionReadback.requirePhrase(it,requiredVoice,knowledge)

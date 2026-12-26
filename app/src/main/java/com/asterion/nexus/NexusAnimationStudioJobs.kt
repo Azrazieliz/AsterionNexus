@@ -163,7 +163,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
             progress("Saving the completed animation to Library")
             NexusAnimationLibrary.publish(c,pin,result,NexusAnimationStudioPlan.Format.valueOf(q.getString("format")),signal)
             val rigs=if(take.shots.any{it.surface?.skin!=null}){
-                progress("Saving the reusable animated model to Library");NexusAnimationLibrary.publishRig(c,pin,result,signal)
+                progress("Saving the reusable animated model to Library");NexusAnimationLibrary.publishRig(c,pin,result,signal,::progress)
             }else emptyList()
             NexusAnimationStudioJobs.update(c,id,generation,"complete",if(rigs.isEmpty())"Animation saved to Library" else "Video and animated model saved to Library");Result.success()
         }}catch(e:NexusAnimationStudioJobs.Busy){Result.retry()}catch(e:Exception){

@@ -1071,6 +1071,17 @@ impl NativeSession{
                         .ok_or("E_EVIDENCE: exact declared Artwork teaching scale")?.to_owned();
                     preparation["selection"]["artworkScale"]=json!(scale);
                     preparation["selection"]["artworkVisitEpoch"]=json!(if scale=="overview"{0}else{epoch});
+                    // The newly signed role roster permits media-only acquisition.
+                    // Keep legacy jobs untouched, including their texture receipt.
+                    if let Some(texture_roles)=preparation["selection"]["artworkTextureRoles"].as_array(){
+                        let required=texture_roles.iter().any(|v|v.as_str()==Some(role));
+                        if role=="codec"&&!required{return Err("E_EVIDENCE: codec requires actual texture supervision".into());}
+                        preparation["selection"]["artworkTextureRequired"]=json!(required);
+                        if !required{
+                            let fields=preparation["fields"].as_object_mut().ok_or("E_TYPE: Artwork media field bindings")?;
+                            for field in ["texture_source","texture_residual","texture_valid"]{fields.remove(field);}
+                        }
+                    }
                 }
                 if preparation["selection"]["artworkVisitSchedule"]=="per-corpus-epoch"&&preparation["selection"]["artworkScale"]=="mixed"&&
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/image/")&&(s.ends_with("/artwork-multiscale")||s.ends_with("/artwork-texture"))){
@@ -2183,7 +2194,17 @@ impl NativeSession{
                         let selection=&p["selection"];
                         if selection["artworkVisitSchedule"]=="role-scale-rotation/1"{selection["artworkRoleScales"][role].as_str()}else{None}
                     }));
-                    let alias_role=role.map(|role|scale.unwrap_or(role).to_owned());
+                    let texture_role=role.and_then(|role|declaration["preparations"].as_array()?.iter().find_map(|p|{
+                        let selection=&p["selection"];
+                        if selection["artworkVisitSchedule"]=="role-scale-rotation/1"{
+                            selection["artworkTextureRoles"].as_array().map(|roles|roles.iter().any(|v|v.as_str()==Some(role)))
+                        }else{None}
+                    }));
+                    let alias_role=role.map(|role|match texture_role{
+                        Some(true)=>format!("{}+texture",scale.unwrap_or(role)),
+                        Some(false)=>format!("{}+media",scale.unwrap_or(role)),
+                        None=>scale.unwrap_or(role).to_owned()
+                    });
                     let alias_epoch=if scale==Some("overview"){Some(0)}else{visit};
                     let alias_key=(corpus,ordinal,alias_epoch,alias_role);
                     let actual=if let Some(row)=prepared.get(&alias_key){

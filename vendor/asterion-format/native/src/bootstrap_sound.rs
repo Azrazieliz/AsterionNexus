@@ -624,7 +624,16 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
             "flow"|"flow-continuation"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","owned_architecture":graph["owned_architecture"],"integration":{"state":"state","time":"time","timeShape":[1],"velocity":"velocity","output":"state","steps":steps,"maximumSteps":maximum,"method":"heun"},"field":graph}),"tensor.flow",contract(&name,&ports("inputs")?,&["state"])),
             _=>(graph.clone(),"tensor.program",contract(&name,&ports("inputs")?,&ports("outputs")?))};
         out.insert(role.into(),json!({"operation":name,"program":program,"graph":graph,"kernel":kernel,"contract":c}));
-    }Ok(Value::Object(out))
+    }
+    // A distinct native operation exposes the same acquired form parameters
+    // to acoustic readback. No duplicate learned weights or external model.
+    // Earlier editions without this acquired entry retain their exact path.
+    let mut acoustic=out.get("long-form").ok_or("E_MODEL: acquired Sound form head")?.clone();
+    let name=format!("owned/{label}/acoustic-form-likelihood");
+    acoustic["operation"]=json!(name);
+    acoustic["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
+    out.insert("acoustic-form-likelihood".into(),acoustic);
+    Ok(Value::Object(out))
 }
 pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
     let source=&arch["source"];let profile=&source["soundProfile"];let spec=&source["ownedArchitecture"];let label=nonempty(profile,"id")?;let namespace=nonempty(source,"namespace")?;

@@ -47,6 +47,31 @@ class NexusAnimationRigMotionTest {
         assertTrue(abs(solved.at(0,11)[2])>abs(solved.at(0,1)[2]))
         assertEquals(rig.palette,solved.palette)
     }
+    @Test fun selectedMotionStrengthAndRootTravelCooperateWithTheActualRig(){
+        val b=ByteBuffer.allocate(3*38).order(ByteOrder.LITTLE_ENDIAN)
+        fun node(parent:Int,x:Double){b.putShort((parent+1).toShort());b.putDouble(x);b.putDouble(0.0);b.putDouble(0.0)
+            b.putFloat(-x.toFloat());b.putFloat(0f);b.putFloat(0f)}
+        node(-1,0.0);node(0,1.0);node(0,-1.0)
+        val tree=E04PivotTree.read(b.array(),3)
+        val frames=JSONArray()
+        repeat(4){val row=JSONArray();repeat(16){k->row.put(JSONArray(listOf(0.02,when(k%4){0->0.06;3->-0.06;else->0.0})))};frames.put(row)}
+        fun rule(strength:Double)=JSONObject().put("strength",strength).put("model",JSONObject().put("kind","Motion").put("fps",12).put("tracks",frames))
+        val rig=E04Rig(3,"a".repeat(64))
+        val full=NexusAnimationRigMotion.solveMotion(tree,rig,listOf(rule(1.0)),12,12,false)
+        val quarter=NexusAnimationRigMotion.solveMotion(tree,rig,listOf(rule(0.25)),12,12,false)
+        assertEquals(0.08,full.rootScreen.last()[0],1e-8)
+        assertEquals(0.02,quarter.rootScreen.last()[0],1e-8)
+        assertTrue(abs(quarter.rig.at(0,11)[2])<abs(full.rig.at(0,11)[2]))
+        val surface=E04Surface("00000000-0000-0000-0000-000000000001","output-0.glb",64,"a".repeat(64),
+            "00000000-0000-0000-0000-000000000002","b".repeat(64),"c".repeat(64),
+            id="00000000-0000-0000-0000-000000000003")
+        val solved=NexusAnimationRigMotion.placed(surface,quarter,2.0)
+        assertEquals(surface.from[0]+0.02*surface.from[3]/0.8,solved.to[0],1e-8)
+        assertEquals(surface.from[2],solved.to[2],0.0)
+        assertEquals(quarter.rig,solved.skin)
+        assertTrue(solved.keys.isEmpty())
+        assertFalse(solved.ease)
+    }
     @Test fun nonPlanarRestLengthsResolveObservedForeshorteningIntoSpatialRotation(){
         val b=ByteBuffer.allocate(2*38).order(ByteOrder.LITTLE_ENDIAN)
         fun node(parent:Int,x:Double,y:Double,z:Double){b.putShort((parent+1).toShort());b.putDouble(x);b.putDouble(y);b.putDouble(z);b.putFloat(-x.toFloat());b.putFloat(-y.toFloat());b.putFloat(-z.toFloat())}

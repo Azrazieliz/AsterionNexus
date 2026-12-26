@@ -109,6 +109,7 @@ class NexusArtworkTrainingSetupTest {
         assertEquals(1234L*5,actual.configuration.getJSONObject("graphAcquisition").getLong("maximumScheduleWeight"))
         val selected=declaration.getJSONArray("preparations").getJSONObject(0).getJSONObject("selection")
         assertEquals("role-scale-rotation/1",selected.getString("artworkVisitSchedule"))
+        assertEquals("[\"codec\"]",selected.getJSONArray("artworkTextureRoles").toString())
         assertEquals("overview",selected.getJSONObject("artworkRoleScales").getString("image-flow"))
         assertEquals("detail",selected.getJSONObject("artworkRoleScales").getString("codec"))
         assertEquals(8,actual.request.getJSONArray("evidence").length())

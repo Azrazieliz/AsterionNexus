@@ -72,6 +72,23 @@ class StandaloneOriginalPreparation(unittest.TestCase):
                 self.assertTrue(result["source"]["nativeWindowPreserved"])
                 self.assertEqual(fields["textureResidual"]["shape"][-2:], [512,512])
 
+    def test_noncodec_artwork_preparation_omits_unused_texture_supervision(self):
+        from PIL import Image, ImageDraw
+        source = self.root / "noncodec-original.png"
+        image = Image.new("RGBA", (768, 544), (29, 68, 109, 255))
+        ImageDraw.Draw(image).rectangle((31,82,445,398),fill=(234,166,45,255))
+        image.save(source)
+        result = self.prepare("E01", "standaloneImageTrainingSeed", source, "image/png",
+            {"window":0,"artworkScale":"overview","artworkTextureRequired":False})
+        fields = result["fields"]
+        self.assertEqual(fields["media"]["shape"][-3:], [4,512,512])
+        self.assertEqual(fields["valid"]["shape"], fields["media"]["shape"])
+        self.assertNotIn("textureSource", fields)
+        self.assertNotIn("textureResidual", fields)
+        self.assertNotIn("textureValid", fields)
+        self.assertNotIn("textureConditioning", result["source"])
+        self.assertEqual(result["source"]["artworkScale"],"overview")
+
     def test_animation_retains_real_source_clock_and_full_native_sample(self):
         from PIL import Image, ImageDraw
         source=self.root / "analytic-motion.gif"

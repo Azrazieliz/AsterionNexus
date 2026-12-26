@@ -11,8 +11,153 @@ pub(super) fn pcm24(sample:i32,bits:u16)->Result<i32>{
     match bits{16=>Ok(sample<<8),24=>Ok(sample),32=>Ok(sample>>8),_=>Err("E_SHAPE: unsupported vocal sample format".into())}
 }
 
+const PERFORMANCE_POLICY:&str="asterion.voice-measured-performance/1";
+/// Quantized output readback against the acquired performance head's actual
+/// training columns (RMS, peak, centered sign changes, lag-one correlation,
+/// early/late RMS difference). No phonetic or speaker identity is asserted.
+fn observed_acoustics(pcm:&[i32],channels:usize,first:usize,end:usize,b:&mut Budget<'_>)->Result<[f64;5]>{
+    if first>=end||channels==0||end.checked_mul(channels).is_none_or(|n|n>pcm.len()){
+        return Err("E_SHAPE: measured Voice segment extent".into());
+    }
+    let frames=end-first;
+    let mut energies=vec![0f64;channels];
+    let mut sums=vec![0f64;channels];
+    let mut peaks=vec![0f64;channels];
+    let mut early=vec![0f64;channels];let mut late=vec![0f64;channels];
+    let split=frames/2;
+    for (i,frame) in pcm[first*channels..end*channels].chunks_exact(channels).enumerate(){
+        if i%1024==0{b.check()?;}
+        b.charge(channels as u64*12,0)?;
+        for (c,&sample) in frame.iter().enumerate(){
+            let v=sample as f64/8388608.;
+            let sq=v*v;energies[c]+=sq;sums[c]+=v;peaks[c]=peaks[c].max(v.abs());
+            if i<split{early[c]+=sq;}else{late[c]+=sq;}
+        }
+    }
+    // A real stereo realization may carry different channel levels. Observe
+    // the dominant actual channel instead of folding anti-phase energy away.
+    let channel=(0..channels).max_by(|&a,&z|energies[a].total_cmp(&energies[z])).ok_or("E_SHAPE: Voice channel")?;
+    let mean=sums[channel]/frames as f64;
+    let mut crosses=0usize;let(mut aa,mut zz,mut az)=(0f64,0f64,0f64);
+    for f in first+1..end{
+        b.charge(12,0)?;
+        let a=pcm[(f-1)*channels+channel] as f64/8388608.-mean;
+        let z=pcm[f*channels+channel] as f64/8388608.-mean;
+        if (a>=0.)!=(z>=0.){crosses+=1;}
+        aa+=a*a;zz+=z*z;az+=a*z;
+    }
+    let rms=(energies[channel]/frames as f64).sqrt();
+    let zcr=crosses as f64/frames.saturating_sub(1).max(1) as f64;
+    let lag=if aa>0.&&zz>0.{(az/(aa*zz).sqrt()).clamp(-1.,1.)}else{0.};
+    let trajectory=if split>0{(late[channel]/(frames-split) as f64).sqrt()-(early[channel]/split as f64).sqrt()}else{0.};
+    Ok([rms,peaks[channel],zcr,lag,trajectory])
+}
+fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value],saturated:usize,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let acoustic=&performance["acoustic"];
+    let rows=acoustic["shape"][1].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(0);
+    let width=acoustic["shape"][2].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(0);
+    if rows<segments.len()||width<8||acoustic["shape"]!=json!([1,rows,width]){return Ok(None);}
+    let Some(count)=rows.checked_mul(width)else{return Ok(None);};
+    let Some(values)=acoustic["values"].as_array().filter(|v|v.len()==count)else{return Ok(None);};
+    let(mut sums,mut counts)=([0f64;5],[0usize;5]);let mut target=Vec::new();
+    for(i,segment)in segments.iter().enumerate(){
+        let first=usize::try_from(segment["start"].as_u64().ok_or("E_CLOCK: learned Voice segment")?)?;
+        let end=usize::try_from(segment["end"].as_u64().ok_or("E_CLOCK: learned Voice segment")?)?;
+        let observed=observed_acoustics(pcm,channels,first,end,b)?;
+        let mut row=[None;5];
+        for(j,k)in [0,1,3,4,6].into_iter().enumerate(){
+            // The learner is not an oracle. Reject numerically impossible
+            // target dimensions, not audio content or the production itself.
+            let lo=if j<3{0.}else{-1.};
+            if let Some(v)=values[i*width+k].as_f64().filter(|x|x.is_finite()&&*x>=lo&&*x<=1.){
+                row[j]=Some(v);sums[j]+=(v-observed[j]).abs()/(1.-lo);counts[j]+=1;
+            }
+        }
+        target.push(row);
+    }
+    if counts.iter().sum::<usize>()==0{return Ok(None);}
+    let errors=(0..5).map(|i|if counts[i]>0{Some(sums[i]/counts[i] as f64)}else{None}).collect::<Vec<_>>();
+    let total=sums.iter().sum::<f64>()/counts.iter().sum::<usize>() as f64;
+    Ok(Some(json!({"policy":PERFORMANCE_POLICY,"targetDigest":operative::digest("measured-voice-performance-target",&json!(target))?,
+        "dimensions":["rms","peak","zeroCrossing","lagOne","envelopeChange"],"errors":errors,"counts":counts,
+        "error":total,"saturated":saturated,"claimsIntelligibility":false,"claimsIdentity":false})))
+}
+fn comparable_retake(a:&Value,z:&Value)->bool{
+    let x=&a["performanceFit"];let y=&z["performanceFit"];
+    if x["policy"]!=PERFORMANCE_POLICY||y["policy"]!=PERFORMANCE_POLICY||x["targetDigest"]!=y["targetDigest"]||
+        a["timeline"]!=z["timeline"]||a["language"]!=z["language"]||a["channels"]!=z["channels"]||a["sampleRate"]!=z["sampleRate"]||
+        a["wavSha256"]==z["wavSha256"]||x["saturated"].as_u64().is_none_or(|n|y["saturated"].as_u64().is_none_or(|m|m>n)){
+        return false;
+    }
+    let note_ok=match(a["noteObservations"].as_array(),z["noteObservations"].as_array()){
+        (Some(a),Some(z)) if a.len()==z.len()=>a.iter().zip(z).all(|(x,y)|{
+            match(x["errorCents"].as_f64(),y["errorCents"].as_f64()){
+                (Some(a),Some(z))=>z.abs()<=a.abs()+1e-6,
+                (None,None)|(None,Some(_))=>true,
+                (Some(_),None)=>false
+            }
+        }),_=>false
+    };
+    note_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|z+1e-6<a)&&
+        // No measured acoustic axis can get worse to lower an aggregate.
+        x["errors"].as_array().zip(y["errors"].as_array()).is_some_and(|(a,z)|a.len()==z.len()&&a.iter().zip(z).all(|(x,y)|{
+            match(x.as_f64(),y.as_f64()){(Some(x),Some(y))=>y<=x+1e-6,(None,None)=>true,_=>false}
+        }))
+}
+
 impl NativeSession{
     pub(super) fn voice_phrase(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let mut baseline=self.voice_phrase_attempt(q,b,cancel.clone())?;
+        if q["mode"]!="produce"{return Ok(baseline);}
+        // Deliberate fixed-seed review and actual selected identity routes
+        // retain their exact prior meaning. A free vocal phrase may attempt
+        // one independently compared retake, not an exhaustive search.
+        let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04)
+            &&q["reviewTransition"]!=true&&q.get("requiredVocalSource").is_none();
+        if retry{
+            let held=crate::native_program::value_bytes(&baseline,b.limits.memory_bytes,0)?;
+            // Retake is an optional optimization, never a new generation
+            // prerequisite. If the first execution consumed the operation
+            // grant, publish its intact output instead of starting another.
+            let (_,wire)=crate::native_program::canonical_extent(&baseline,b.limits.memory_bytes,0)?;
+            let reserve=wire.saturating_add(4096);
+            let work_reserve=reserve.div_ceil(64);
+            if held<=b.limits.memory_bytes/3&&b.limits.output_bytes.saturating_sub(b.output_bytes)>reserve
+                &&b.limits.work.saturating_sub(b.work)>work_reserve{
+                if let Ok(_hold)=self.reserve_external(held){
+                let limits=b.limits.clone();
+                b.limits.memory_bytes=limits.memory_bytes.saturating_sub(held);
+                b.limits.work=limits.work-work_reserve;
+                b.limits.output_bytes=limits.output_bytes-reserve;
+                let mut next=q.clone();let mut hash=Sha256::new();
+                hash.update(b"asterion.voice-acoustic-retake/1");
+                hash.update(baseline["wavSha256"].as_str().unwrap_or("").as_bytes());
+                next["seed"]=json!(hash.finalize().to_vec());
+                let alternative=self.voice_phrase_attempt(&next,b,cancel);
+                b.limits=limits;
+                match alternative{
+                    Ok(candidate)=>{
+                        let selected=comparable_retake(&baseline,&candidate);
+                        let proof=json!({"policy":PERFORMANCE_POLICY,"baseline":baseline["wavSha256"],"candidate":candidate["wavSha256"],
+                            "baselineError":baseline["performanceFit"]["error"],"candidateError":candidate["performanceFit"]["error"],
+                            "selected":selected,"claimsIndependentAcceptance":false});
+                        if selected{baseline=candidate;}
+                        baseline["performanceRetake"]=proof;
+                    },
+                    Err(error) if error.to_string().contains("E_RESOURCE_EXHAUSTED")||error.to_string().contains("E_BUDGET")=>{
+                        baseline["performanceRetake"]=json!({"policy":PERFORMANCE_POLICY,"state":"insufficient-operation-resources","selected":false,"claimsIndependentAcceptance":false});
+                    },
+                    Err(error) if ["E_INCONCLUSIVE","E_CAPACITY","E_INCOMPLETE"].iter().any(|e|error.to_string().contains(e))=>{
+                        baseline["performanceRetake"]=json!({"policy":PERFORMANCE_POLICY,"state":"alternative-unresolved","selected":false,"claimsIndependentAcceptance":false});
+                    },
+                    Err(error)=>return Err(error),
+                }
+                }else{baseline["performanceRetake"]=json!({"policy":PERFORMANCE_POLICY,"state":"insufficient-operation-resources","selected":false,"claimsIndependentAcceptance":false});}
+            }
+        }
+        b.output(&baseline)?;Ok(baseline)
+    }
+    fn voice_phrase_attempt(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
         if self.output_only||!self.compute||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||manifest.profile!=Some(Profile::Executable(6))||!manifest.dependencies.is_empty(){
@@ -158,12 +303,13 @@ impl NativeSession{
         let mut pcm=Vec::new();let mut power=vec![0.;segments.len()];let mut k=0;
         let mut saturated=0usize;
         let review=q["reviewTransition"]==true;
+        let measured=config["performanceReadbackPolicy"]==PERFORMANCE_POLICY&&!review;
         if review&&payload["notes"]!=q["notes"]{return Err("E_INTEGRITY: changed Voice notes".into())}
         for (i,item) in reader.samples::<i32>().enumerate(){
             if i%1024==0{b.check()?;}
             let sample=item?;
             let code=pcm24(sample,spec.bits_per_sample)?;
-            if review&&(i64::from(sample).abs()>=(1i64<<(spec.bits_per_sample-1))-1||code.abs()>=8388607){saturated+=1;}
+            if (review||measured)&&(i64::from(sample).abs()>=(1i64<<(spec.bits_per_sample-1))-1||code.abs()>=8388607){saturated+=1;}
             if i/channels>=end{return Err("E_SHAPE: extra phrase data".into())}
             if segments[k]["end"]==i/channels{k+=1;}
             power[k]+=(code as f64/8388608.).powi(2);pcm.push(code);
@@ -174,13 +320,15 @@ impl NativeSession{
             libm::sqrt(x/(frames as f64*channels as f64))
         }).collect::<Vec<_>>();
         let pitches=observe_notes(&pcm,rate,channels,segments,notes,b)?;
+        let fit=if measured{performance_fit(&payload["performance"],&pcm,channels,segments,saturated,b)?}else{None};
         let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,
             "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if review{output["saturated"]=json!(saturated);}
-        b.output(&output)?;Ok(output)
+        if let Some(fit)=fit{output["performanceFit"]=fit;}
+        Ok(output)
     }
 }
 
@@ -225,4 +373,33 @@ fn observe_notes(pcm:&[i32],rate:usize,channels:usize,segments:&[Value],notes:&[
         report.push(row);
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod performance_fit_tests{
+    use super::*;
+    #[test]
+    fn acquired_acoustic_columns_survive_wider_specialists_and_compare_real_pcm()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let n=96;
+        let ideal=(0..n).map(|i|if i%2==0{2097152}else{-2097152}).collect::<Vec<i32>>();
+        let distant=ideal.iter().map(|x|x/2).collect::<Vec<_>>();
+        let features=observed_acoustics(&ideal,1,0,n,&mut b)?;
+        let mut row=vec![99.;16]; // unrelated latent specialist coordinates
+        for(i,k)in [0,1,3,4,6].into_iter().enumerate(){row[k]=features[i];}
+        let performance=json!({"acoustic":{"shape":[1,1,16],"values":row}});
+        let segments=vec![json!({"start":0,"end":n,"phone":7})];
+        let good=performance_fit(&performance,&ideal,1,&segments,0,&mut b)?.unwrap();
+        let bad=performance_fit(&performance,&distant,1,&segments,0,&mut b)?.unwrap();
+        assert_eq!(good["error"],0.);assert!(bad["error"].as_f64().unwrap()>0.);
+        let take=|fit:Value,hash:&str|json!({"performanceFit":fit,"wavSha256":hash,"timeline":{"segments":segments},"language":"test","channels":1,"sampleRate":48000,"noteObservations":[]});
+        let a=take(bad,"a");let mut z=take(good,"z");
+        assert!(comparable_retake(&a,&z));
+        z["performanceFit"]["saturated"]=json!(1);
+        assert!(!comparable_retake(&a,&z));
+        z["performanceFit"]["saturated"]=json!(0);z["timeline"]["segments"][0]["phone"]=json!(8);
+        assert!(!comparable_retake(&a,&z));
+        Ok(())
+    }
 }

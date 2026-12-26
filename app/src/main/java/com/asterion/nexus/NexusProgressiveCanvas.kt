@@ -670,7 +670,7 @@ internal object NexusProgressiveCanvas {
                         return audit
                     }
                     fun auditArtwork(layer:Layer,forRanking:Boolean):JSONObject{
-                        val result=NexusArtworkAudit.inspect(layer.file,layer.w,layer.h,tw,th,signal)
+                        val result=NexusArtworkAudit.inspect(layer.file,layer.w,layer.h,tw,th,signal,includeTexture=!forRanking)
                         return if(forRanking&&NexusArtworkPreference.wantsLatent(artwork?.preference,pin.revision,spec.optString("artworkHead")))preferenceObservation(layer,result) else result
                     }
                     var layoutSeed=record.getString("seed")
@@ -1140,7 +1140,8 @@ internal object NexusProgressiveCanvas {
                             val accepted=artwork.defects(refined).isEmpty()&&
                                 NexusSceneGoals.changes(rawObservation,refined).getJSONArray("losses").length()==0&&
                                 !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,refined,rawObservation)&&
-                                (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,rawObservation,refined)||NexusArtworkAudit.preferable(rawAudit,enhancedAudit))
+                                NexusArtworkAudit.textureNonRegression(rawAudit,enhancedAudit)&&
+                                (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,rawObservation,refined)||NexusArtworkAudit.preferableTexture(rawAudit,enhancedAudit))
                             record.put("artworkEnhancement",JSONObject().put("rawSha256",rawSha).put("observation",refined)
                                 .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted))
                             if(accepted){layer=enhanced;observation=refined}else enhanced.file.delete()
@@ -1160,7 +1161,8 @@ internal object NexusProgressiveCanvas {
                                         NexusSceneGoals.changes(rawObservation,measured).getJSONArray("losses").length()==0&&
                                         NexusSceneGoals.changes(observation,measured).getJSONArray("losses").length()==0&&
                                         !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,measured,observation)&&
-                                        (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured)||NexusArtworkAudit.preferable(selectedAudit,measuredAudit))
+                                        NexusArtworkAudit.textureNonRegression(selectedAudit,measuredAudit)&&
+                                        (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured)||NexusArtworkAudit.preferableTexture(selectedAudit,measuredAudit))
                                     record.put("artworkTextureCodec",JSONObject().put("rawSha256",rawSha).put("observation",measured)
                                         .put("fullRaster",measuredAudit).put("selected",choose).put("acquired",true))
                                     if(choose){if(layer.file==enhanced.file)enhanced.file.delete();layer=texture;observation=measured;selectedAudit=measuredAudit

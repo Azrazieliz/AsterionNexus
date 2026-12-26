@@ -589,14 +589,20 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                         globalValid={"op":"image.extentMask","viewExtent":const(extent),"validExtent":get(var("global"),"/selection/validExtent")}))
                 if plan.get("artwork_texture") is True:
                     texture_scale=get(selection,"/textureScale",None)
-                    prefix.append(("texture",require(and_(or_(is_detail,is_overview),compare("ne",texture_scale,const(None))),
+                    # Only the codec's signed objectives consume these
+                    # three full-size auxiliary tensors. Other roles still
+                    # observe the actual original and validity but do not
+                    # manufacture unused inverse texture supervision. Older
+                    # explicit texture requests retain the exact default.
+                    texture_required=compare("ne",get(selection,"/artworkTextureRequired",True),const(False))
+                    prefix.append(("texture",branch(texture_required,require(and_(or_(is_detail,is_overview),compare("ne",texture_scale,const(None))),
                         {"op":"image.textureCondition","tensor":get(var("window"),"/tensor"),
                             "validExtent":get(var("window"),"/selection/validExtent"),"scale":texture_scale,
                             "sourceSha256":get(var("window"),"/sourceSha256")},
-                        "actual-same-original-texture-conditioning")))
-                    fields=merge(fields,record(textureSource=get(var("texture"),"/textureSource"),
+                        "actual-same-original-texture-conditioning"),const(None))))
+                    fields=merge(fields,branch(texture_required,record(textureSource=get(var("texture"),"/textureSource"),
                         textureResidual=get(var("texture"),"/textureResidual"),textureValid=get(var("texture"),"/textureValid"),
-                        textureScale=get(var("texture"),"/scale"),textureLowShape=get(var("texture"),"/textureLowShape")))
+                        textureScale=get(var("texture"),"/scale"),textureLowShape=get(var("texture"),"/textureLowShape")),const({})))
         if modality == "audio":
             fields = merge(fields, record(sampleLengths=record(shape=const([1]), dtype=const("int64"), values=array(at(get(var("window"), "/selection/validExtent"), const(1)))),
                 sampleRate=record(shape=const([1]), dtype=const("int64"), values=array(get(var("decoded"), "/sampleRate")))))
@@ -615,9 +621,9 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 if not plan.get("artwork_selected_only"):
                     source=merge(source,record(globalObservation=get(var("global"),"/native"),globalSourceSha256=get(var("global"),"/sourceSha256")))
                 if plan.get("artwork_texture") is True:
-                    source=merge(source,record(textureConditioning=record(schema=get(var("texture"),"/schema"),
+                    source=merge(source,branch(texture_required,record(textureConditioning=record(schema=get(var("texture"),"/schema"),
                         sourceSha256=get(var("texture"),"/sourceSha256"),scale=get(var("texture"),"/scale"),
-                        lowShape=get(var("texture"),"/textureLowShape"),derivedInput=const(True),targetIsOriginal=is_detail,targetIsObservedProjection=is_overview)))
+                        lowShape=get(var("texture"),"/textureLowShape"),derivedInput=const(True),targetIsOriginal=is_detail,targetIsObservedProjection=is_overview)),const({})))
     elif modality == "text":
         if tokenizer_operation is None or token_capacity is None or tokenizer is None:
             raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")

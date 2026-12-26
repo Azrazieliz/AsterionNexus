@@ -30,7 +30,7 @@ internal object NexusAnimationRigGuide {
         // duration when sampling at a lower rate than the final rig render.
         val(actualFps,guideFrames)=guideClock(targetFrames,fps,loop)
         val directions=NexusAnimationStudioPlan.timedDirections(text,cap-2,guideFrames)
-        val identity=JSONObject().put("schema","nexus.e04-rig-guidance/2").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
+        val identity=JSONObject().put("schema","nexus.e04-rig-guidance/3").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
             .put("project",project).put("plan",text).put("knowledge",JSONArray(exact)).put("references",JSONArray(refs.map{it.json()})).put("fps",fps).put("loop",loop).put("steps",steps)
             .put("targetFrames",targetFrames).put("guideFrames",guideFrames).put("guideFps",actualFps)
         val id=p.digest(identity);val folder=store.directory(store.base(c,pin),"rig-guidance");val file=File(folder,id);require(file.canonicalFile==file)

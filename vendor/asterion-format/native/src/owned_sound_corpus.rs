@@ -167,7 +167,7 @@ fn observed_terms(row:&Value,source:&Value,projection:&Value,media:&Tensor,valid
 /// manufactures a complete form from a truncated serialization. Features are
 /// intentionally non-invertible: energy, lag-one roughness, transient energy
 /// change and stereo side balance, not melody or instrument labels.
-fn observed_form(raw:&Tensor,valid:&Tensor,source:&Value,capacity:usize,b:&mut Budget<'_>)->Result<(String,Value)>{
+pub(crate) fn observed_form(raw:&Tensor,valid:&Tensor,source:&Value,capacity:usize,b:&mut Budget<'_>)->Result<(String,Value)>{
     let(channels,extent)=dimensions(raw)?;
     if channels!=2||raw.shape!=valid.shape{return Err("E_SHAPE: Sound form source clock".into());}
     let count=source["window"]["validExtent"][1].as_u64().filter(|v|*v>0&&*v<=extent as u64).ok_or("E_CLOCK: Sound form source extent")? as usize;

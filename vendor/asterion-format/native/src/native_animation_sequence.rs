@@ -373,13 +373,7 @@ impl NativeSession{
             if count<4||count>frames||fps>240{return Err("E_SHAPE: actual temporal motion guide clock".into());}
             let raw=super::canvas::bytes(operative::field(q,"rgba")?,product(&[stride,count])?)?;
             let hash=format!("{:x}",Sha256::digest(&raw));if q["sha256"]!=hash{return Err("E_INTEGRITY: Animation guide bytes".into());}
-            let mut observed=Vec::with_capacity(count);
-            for i in 0..count{let mut plane=Vec::with_capacity(4096);
-                for y in 0..32{b.charge(32*32,0)?;for x in 0..32{let sx=((2*x+1)*w/64).min(w-1);let sy=((2*y+1)*h/64).min(h-1);
-                    let at=i*stride+(sy*w+sx)*4;plane.extend_from_slice(&raw[at..at+4]);}}
-                observed.push(plane);
-            }
-            let (law,evidence)=crate::knowledge_media::observe_generated_guide(&observed,fps,b)?;
+            let (law,evidence)=crate::owned_animation_corpus::generated_motion_guide(&raw,w,h,count,fps,b)?;
             result["motionGuide"]=json!({"schema":"asterion.e04-generated-motion-guide/1","sourceSha256":hash,"frames":count,
                 "fps":fps,"law":law,"evidence":evidence,"independentMotionCapture":false});
             b.output(&result)?;return Ok(result);

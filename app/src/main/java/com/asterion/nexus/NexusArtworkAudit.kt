@@ -23,12 +23,13 @@ internal object NexusArtworkAudit {
         }
         return result
     }
-    fun inspect(file:File,w:Int,h:Int,tw:Int,th:Int,signal:CancellationSignal):JSONObject{
+    fun inspect(file:File,w:Int,h:Int,tw:Int,th:Int,signal:CancellationSignal,includeTexture:Boolean=false):JSONObject{
         val n=NexusCanvasCapacity.pixels(w,h)
         check(file.isFile&&file.canonicalFile==file.absoluteFile&&file.length()==n*4)
         val hash=MessageDigest.getInstance("SHA-256")
         val row=ByteArray(w*4);val previous=ByteArray(w*4)
         val vertical=boundaries(w,tw);val horizontal=boundaries(h,th)
+        val texture=if(includeTexture)NexusArtworkTextureEvidence(w,h,vertical,horizontal)else null
         var visible=0L;var translucent=0L;var opaque=0L
         var clipped=0L;var anyRgb=0L;var edge=0L;var seams=0L;var seamEdges=0L;var interior=0L;var interiorEdges=0L
         var left=0
@@ -38,6 +39,7 @@ internal object NexusArtworkAudit {
         java.io.DataInputStream(file.inputStream().buffered(131072)).use{input->
             for(y in 0 until h){
                 signal.throwIfCanceled();input.readFully(row);hash.update(row)
+                texture?.append(row)
                 for(x in 0 until w){
                     val at=x*4;val alpha=row[at+3].toInt() and 255
                     if(alpha>0){
@@ -62,7 +64,34 @@ internal object NexusArtworkAudit {
             .put("clippedVisibleFraction",if(visible==0L)0.0 else clipped.toDouble()/visible)
             .put("boundaryEdges",seamEdges).put("boundaryMean",seamMean).put("interiorEdges",interiorEdges)
             .put("interiorMean",interiorMean).put("boundaryExcess",if(seamEdges>0&&interiorEdges>0)max(0.0,seamMean-interiorMean) else JSONObject.NULL)
-            .put("artisticAcceptance","unreviewed")
+            .put("artisticAcceptance","unreviewed").also{result->texture?.let{result.put("textureEvidence",it.receipt())}}
+    }
+    /** Compare coherent fine detail only in the enhancement stage. Ordinary
+     * foundation/material ranking must not favor sharper edges for their own
+     * sake. Existing alpha, seam, clipping and overlap evidence remains an
+     * independent constraint on this technical preference. */
+    fun textureNonRegression(before:JSONObject,after:JSONObject):Boolean{
+        require(before.getLong("pixels")==after.getLong("pixels"))
+        if(after.getLong("visible")==0L||after.getLong("observedEdges")==0L)return false
+        val a=before.optDouble("boundaryExcess",Double.NaN);val b=after.optDouble("boundaryExcess",Double.NaN)
+        if(a.isFinite()&&b.isFinite()&&b>a+1.0/255)return false
+        if(after.getDouble("clippedVisibleFraction")>before.getDouble("clippedVisibleFraction")+1.0/255)return false
+        if(NexusArtworkOverlapEvidence.lessDisagreement(before.optJSONObject("nativeWindowOverlap"),after.optJSONObject("nativeWindowOverlap"))==false)return false
+        return NexusArtworkTextureEvidence.compare(before.optJSONObject("textureEvidence"),after.optJSONObject("textureEvidence"))!=false
+    }
+    fun preferableTexture(before:JSONObject,after:JSONObject):Boolean{
+        require(before.getLong("pixels")==after.getLong("pixels"))
+        if(after.getLong("visible")==0L||after.getLong("observedEdges")==0L)return false
+        val a=before.optDouble("boundaryExcess",Double.NaN);val b=after.optDouble("boundaryExcess",Double.NaN)
+        if(a.isFinite()&&b.isFinite()&&b>a+1.0/255)return false
+        if(after.getDouble("clippedVisibleFraction")>before.getDouble("clippedVisibleFraction")+1.0/255)return false
+        val agreement=NexusArtworkOverlapEvidence.lessDisagreement(before.optJSONObject("nativeWindowOverlap"),after.optJSONObject("nativeWindowOverlap"))
+        if(agreement==false)return false
+        return when(NexusArtworkTextureEvidence.compare(before.optJSONObject("textureEvidence"),after.optJSONObject("textureEvidence"))){
+            true->true
+            false->false
+            null->preferable(before,after)
+        }
     }
     fun preferable(before:JSONObject,after:JSONObject):Boolean{
         require(before.getLong("pixels")==after.getLong("pixels"))

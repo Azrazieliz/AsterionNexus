@@ -199,7 +199,7 @@ fn heads(
 /// legacy performance labels use identical numeric class IDs; note names
 /// come only from the same signed articulation/score alignment. Do not invent
 /// names for the remaining classifier output slots.
-fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<Value>{
+fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<(Value,bool)>{
     let mut docs=BTreeMap::new();
     for raw in object(&src["ownedAssets"]["initialVoice"],"observations")?.values(){
         let text=raw.as_str().ok_or("E_TYPE: exact Voice observation")?;
@@ -226,7 +226,9 @@ fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<Value>{
         let Some(label)=note["register"].as_str().filter(|s|!s.trim().is_empty())else{continue};
         mapped.entry(class).or_default().insert(label.to_owned());
     }
-    Ok(json!(mapped.into_iter().filter_map(|(id,labels)|if labels.len()==1{Some(json!([id,labels.into_iter().next().unwrap()]))}else{None}).collect::<Vec<_>>()))
+    let measured=read("performance")?["schema"]=="asterion.voice-performance-source/1"
+        &&src["voiceProfile"]["id"]=="nexus.voice.library48k.v2"&&src["ownedArchitecture"]["context_width"].as_u64().is_some_and(|n|n>=8);
+    Ok((json!(mapped.into_iter().filter_map(|(id,labels)|if labels.len()==1{Some(json!([id,labels.into_iter().next().unwrap()]))}else{None}).collect::<Vec<_>>()),measured))
 }
 
 fn window(
@@ -264,7 +266,7 @@ fn window(
     refs["rate"] = json!(rate);
     refs["hop"] = json!(dimension(&assets["acoustic_hop_samples"])?);
     refs["latent"] = arch["programs"]["waveform-flow"]["inputs"]["state"]["shape"].clone();
-    let register_map=b.with_memory_cap(b.limits.memory_bytes,|b|identity_registers(src,b))?;
+    let (register_map,measured_performance)=b.with_memory_cap(b.limits.memory_bytes,|b|identity_registers(src,b))?;
     let mut cooperation=Value::Null;
     if register_map.as_array().is_some_and(|rows|!rows.is_empty()){
         // Reuse the original Files Character/Artist native callback renderer.
@@ -351,6 +353,11 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    if measured_performance{
+        // Signed proof that the learned acoustic columns correspond to the
+        // actual compact observation feature law, not arbitrary latent rows.
+        production_card["performanceReadbackPolicy"]=json!("asterion.voice-measured-performance/1");
+    }
     if !cooperation.is_null(){
         production_card["cooperationSlots"]=json!([cooperation]);production_card["defaults"]["voiceIdentity"]=Value::Null;
         production_card["inputDefaults"]=json!({"phones":[],"notes":[],"voiceIdentity":null,"visualKnowledge":[]});

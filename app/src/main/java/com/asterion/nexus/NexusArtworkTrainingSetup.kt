@@ -297,7 +297,8 @@ internal object NexusArtworkTrainingSetup {
         }}
         val original=JSONObject().put("operation",s.preparation).put("source","original")
             .put("selection",JSONObject().put("window",0).put("artworkScale","mixed").put("artworkVisitSeed",visitSeed)
-                .put("artworkVisitSchedule","role-scale-rotation/1").put("artworkRoleScales",roleScales).put("textureScale",2))
+                .put("artworkVisitSchedule","role-scale-rotation/1").put("artworkRoleScales",roleScales)
+                .put("artworkTextureRoles",JSONArray().put("codec")).put("textureScale",2))
             .put("fields",JSONObject().put("media","/media").put("media_extent_valid","/valid").put("texture_source","/textureSource").put("texture_residual","/textureResidual").put("texture_valid","/textureValid"))
         val meta=JSONObject().put("operation",s.metadata).put("source","metadata").put("selection",JSONObject()).put("fields",JSONObject().put("artwork_metadata","/native"))
         val declaration=JSONObject().put("kind","nexus-snapshot").put("rightsReceipt",receipt).put("purposes",JSONArray().put("train_owned_candidate"))
