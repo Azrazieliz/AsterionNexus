@@ -1,0 +1,64 @@
+# Cross-executable foundation and shared training audit — December 26
+
+The following counts are measured from the exact bundled **untrained**
+topology descriptors. They are numerical parameters, not learned weights or
+demonstrated domain competence. Existing acquired package revisions may
+contain a different, independently retained architecture.
+
+| Executable | Current bundled graph(s) | Parameter elements |
+|---|---|---:|
+| E01 Artwork | image v1 | 41,589 |
+| E02 Realistic/Cosplay | radiometric v1 | 72,125 |
+| E03 Geometry | geometry v1 | 53,016 |
+| E04 Animation | animation v1 | 63,069 |
+| E05 Sound | sound v1 | 41,558 |
+| E06 Voice | legacy / library 48 kHz | 24,638 / 105,318 |
+| E07 Writing | main / Library component | 38,811 / 15,616 |
+| E08 Analysis | legacy / visual v2 / Library component | 32,981 / 101,287 / 19,901 |
+| E09 Creator | legacy / historical wide / corrected wide | 18,819 / 379,299 / 378,375 |
+
+These sizes are a material concern for the owner's requested production
+quality. A compiled graph or a signed numerical learning receipt does not
+demonstrate the intended generative competence. Existing working contracts
+and retained learned parameters must not be discarded during any upgrade.
+
+## Shared defects versus profile-specific defects
+
+* The held-out evaluator's exact float32 cross-entropy target conversion
+  error was in the common native laboratory evaluator. The corrected
+  conversion serves every executable using that objective, not E09 alone.
+* The flat typed-preorder connectedness and root-type defect was directly
+  demonstrated in the E09 complete-file decoder. The generic sequence
+  search, resource accounting and independent evidence boundaries are
+  shared with other executable production paths. E01/E02 physical scene
+  proposals, E03 proposal decoding, and other learned structured outputs
+  remain separate qualification obligations; a passing E09 tree fixture
+  does not establish their quality.
+* The E09 wider topology initially tied the learned hidden context width to
+  the actual four independently authored induction labels. The actual
+  native admission test caught it. The corrected profile explicitly
+  declares the four-label interface independently of numerical hidden
+  width, and preserves both earlier graph bytes. Other future width
+  upgrades must verify semantic label ports and actual raw source shapes,
+  not just parameter totals or valid tensor dimensions.
+* The optional K04 source-grant compiler failure was fixed and all 31
+  broader native Knowledge reconstruction tests passed. It did not weaken
+  source authority or make missing image evidence equivalent to measured
+  paint.
+
+## Verified cross-checks
+
+58 existing source topology/operator/decoder-contract tests passed across
+E01/E02 image, E03 geometry, E04 animation, E05 sound, E06 voice, E07
+writing, E09 creator and shared decoder contracts. Two additional E08
+acquisition source tests passed. The existing deterministic visual, spatial,
+sound, writing, Voice legacy/48 kHz and recognition exporters reproduced
+their tracked graph bytes. These checks are not independent acceptance of
+any trained production image, animation, 3D model, audio, voice, manuscript
+or character recognition result.
+
+Next acceptance for each executable is actual appropriate source
+acquisition, device resource and lineage checks, generated output reopened
+from Nexus Library, and domain-specific independent performance/quality
+tests on distinct source work. Do not silently substitute E09 learning,
+another executable's model, or a numerical demonstration for that proof.

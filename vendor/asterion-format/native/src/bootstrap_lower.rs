@@ -171,6 +171,8 @@ pub(super) fn check_creator_page(
 ) -> Result<()> {
     creator::validate(request, role, page, b)
 }
+pub(super) fn creator_bundle_count(request:&Value,b:&mut Budget<'_>)->Result<usize>{creator::bundle_count(request,b)}
+pub(super) fn creator_bundle_identities(request:&Value,b:&mut Budget<'_>)->Result<std::collections::BTreeSet<String>>{creator::bundle_identities(request,b)}
 pub(super) fn project_creator_full_pair(request:&Value,role:&str,page:&mut Value,b:&mut Budget<'_>)->Result<()> {
     creator::project_full_pair(request,role,page,b)
 }

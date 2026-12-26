@@ -297,6 +297,7 @@ struct Model<'a> {
     recognition_2d: bool,
     spec: &'a Value,
     image_profile: &'a Value,
+    creator_obligations: u64,
     spec_digest: String,
     names: BTreeMap<&'a str, &'a str>, // actual canonical slot -> native wire key
     shapes: &'a Value,
@@ -382,6 +383,11 @@ impl<'a> Model<'a> {
             recognition_2d,
             spec,
             image_profile:&src["imageProfile"],
+            creator_obligations:if profile=="E09"{
+                if src["creatorProfile"].get("induction_obligation_width").is_some(){
+                    positive(&src["creatorProfile"],"induction_obligation_width")?
+                }else{positive(spec,"context_width")?}
+            }else{0},
             spec_digest,
             names,
             shapes,
@@ -1355,6 +1361,7 @@ mod tests {
             recognition_2d: false,
             spec: &Value::Null,
             image_profile: &Value::Null,
+            creator_obligations:0,
             spec_digest: String::new(),
             names: BTreeMap::new(),
             shapes: &Value::Null,

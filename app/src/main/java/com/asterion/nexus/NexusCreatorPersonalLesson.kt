@@ -160,7 +160,7 @@ internal object NexusCreatorPersonalLesson {
     }
 
     internal fun prepare(r:Recipe, frames:List<IntArray>, audio:ByteArray, owner:String, analyticLaboratory:Boolean=false,
-                         fullPair:JSONObject?=null):Prepared {
+                         fullPair:JSONObject?=null,graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.LEGACY):Prepared {
         require(fullPair==null||analyticLaboratory)
         require(frames.size==4 && audio.size==NexusCreatorIntake.bytes(1))
         require(p.sha.matches(owner))
@@ -187,6 +187,18 @@ internal object NexusCreatorPersonalLesson {
             JSONObject().put("reference",r.basis.name).put("operator","sub").put("frames",r.points.size)
                 .put("fps",r.fps).put("space","screen-pixels").put("mark",r.marker))
         for((i,role) in NexusCreatorIntake.roles.withIndex()){
+            if(i==0&&fullPair?.has("pairs")==true){
+                val pairs=JSONArray()
+                NexusCreatorFullPair.rows(fullPair).forEach{row->
+                    val pair=Json.parseToJsonElement(row.getString("pair")) as kotlinx.serialization.json.JsonObject
+                    require((pair.getValue("schema") as kotlinx.serialization.json.JsonPrimitive).content=="asterion.creator-construction-pair/1")
+                    pairs.put(JSONObject().put("brief",pair.getValue("context").toString())
+                        .put("answer",pair.getValue("tree").toString()).put("sourceSha256",row.getString("sourceSha256"))
+                        .put("workSha256",row.getString("workSha256")).put("receiptSha256",row.getString("receiptSha256")))
+                }
+                literals[role]=literal(JSONObject().put("schema",NexusCreatorFullPair.BUNDLE).put("role",role).put("pairs",pairs))
+                continue
+            }
             if(i==0&&fullPair!=null){
                 val pair=Json.parseToJsonElement(fullPair.getString("pair")).let{it as kotlinx.serialization.json.JsonObject}
                 require((pair.getValue("schema") as kotlinx.serialization.json.JsonPrimitive).content=="asterion.creator-construction-pair/1")
@@ -233,8 +245,10 @@ internal object NexusCreatorPersonalLesson {
                 require(p.sha.matches(pairRoot)&&p.sha.matches(pairWork))
                 val digest=p.digest(literals.getValue(role))
                 selection.put(JSONObject().put("role",role).put("sha256",digest).put("source",pairRoot)
-                    .put("identity",pairRoot).put("work",pairWork).put("lineage",JSONArray().put(pairRoot))
-                    .put("rightsReceipt",fullPair.getString("receiptSha256")))
+                    .put("identity",pairRoot).put("work",pairWork)
+                    .put("lineage",if(fullPair.has("pairs"))JSONArray((listOf(pairRoot)+NexusCreatorFullPair.rows(fullPair).flatMap{
+                        listOf(it.getString("sourceSha256"),it.getString("workSha256"))
+                    }).distinct()) else JSONArray().put(pairRoot)).put("rightsReceipt",fullPair.getString("receiptSha256")))
             }else observe(role,p.digest(literals.getValue(role)),lineage)
         }
         observe("image",sourceHashes[0],listOf(roots.first()))
@@ -246,7 +260,7 @@ internal object NexusCreatorPersonalLesson {
             .put("identity",r.reserved).put("work",r.reserved).put("lineage",JSONArray()).put("rightsReceipt",receipt)
         val request=JSONObject().put("schema","nexus.initial-creator-selection/1").put("profile","E09")
             .put("ownerSpkiPin",owner).put("scope","unsealed-private-creator-construction-and-study-retention")
-            .put("template",NexusCreatorIntake.TEMPLATE).put("selection",selection).put("lessons",JSONObject(literals))
+            .put("template",graph.sha).put("selection",selection).put("lessons",JSONObject(literals))
             .put("heldOut",JSONArray().put(held)).put("notBeforeUtcMs",r.start).put("expiresAtUtcMs",r.end)
             .put("boundaries",if(analyticLaboratory)"Independently authored analytic motion warm-up; exact generated raster, signal and coordinate observations. No general Creator quality established." else LIMITS).put("steps",16).put("checkpoint",4).put("maximumStorageBytes",r.maximum)
         return Prepared(literal(request),media)

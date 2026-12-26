@@ -19,6 +19,8 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     let n = dimension(&profile["context_capacity"])?;
     let t = dimension(&profile["token_capacity"])?;
     let w = dimension(&spec["context_width"])?;
+    let obligation_width=profile.get("induction_obligation_width").map(dimension).transpose()?.unwrap_or(w);
+    if obligation_width==0{return Err("E_MODEL: Creator induction label width".into());}
     let v = dimension(&spec["vocabulary"])?;
     let levels = spec["codec_widths"]
         .as_array()
@@ -202,7 +204,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
         if induction {
             ports.extend([
                 ("family", 16),
-                ("obligations", w),
+                ("obligations", obligation_width),
                 ("parameters", 8),
                 ("resource_prediction", 3),
             ])

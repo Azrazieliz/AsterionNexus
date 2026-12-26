@@ -94,18 +94,26 @@ class NexusCreatorPersonalLessonTest {
         assertEquals(listOf(9,1,1,1,0,0,0,0),NexusFullAcquisition.schedule(listOf(9,1,1,1,1,1,1,1),12).counts)
         assertEquals(listOf(9,1,1,1,1,1,1,1),NexusFullAcquisition.schedule(listOf(9,1,1,1,1,1,1,1),16).counts)
         NexusFullAcquisition.admit(request,checkNotNull(NexusFullAcquisition.route("E09")),pin.job,false,pin.binding)
-        val larger=NexusCreatorIntake.request(java.io.File(assets,"creator-graphs-v2.json").readBytes(),lesson.media,approval,pin)
-        NexusFullAcquisition.admit(larger,checkNotNull(NexusFullAcquisition.route("E09")),pin.job,false,pin.binding)
+        val largerAsset=java.io.File(assets,"creator-graphs-v3.json").readBytes()
+        assertTrue(runCatching{NexusCreatorIntake.request(largerAsset,lesson.media,approval,pin)}.isFailure)
+        // A new local laboratory authorization signs the actual graph hash.
+        val wideLesson=personal.prepare(r,frames,audio,owner,true,pair,NexusCreatorIntake.Graph.SEMANTIC)
+        val wideProof=Signature.getInstance("SHA256withECDSA").run{initSign(keys.private);update(p.utf8(wideLesson.signed));sign()}
+        val wideApproval=NexusCreatorApproval.read(wideLesson.envelope(keys.public.encoded,wideProof),owner,r.start)
+        val widePin=NexusCreatorIntake.inspect(wideLesson.media,wideApproval)
+        val larger=NexusCreatorIntake.request(largerAsset,wideLesson.media,wideApproval,widePin)
+        NexusFullAcquisition.admit(larger,checkNotNull(NexusFullAcquisition.route("E09")),widePin.job,false,widePin.binding)
         val source=larger.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         assertEquals(32,source.getJSONObject("ownedArchitecture").getInt("width"))
         assertEquals(3,source.getJSONObject("ownedArchitecture").getInt("depth"))
         assertEquals(4,source.getJSONObject("ownedArchitecture").getInt("heads"))
+        assertEquals(4,source.getJSONObject("creatorProfile").getInt("induction_obligation_width"))
         assertEquals(NexusCreatorIntake.Graph.SEMANTIC.id,source.getJSONObject("creatorProfile").getString("id"))
         val largerAuthority=larger.getJSONObject("authority")
         val allowed=16_000_000_000L+64L*largerAuthority.getLong("maximumStorageBytes")
         NexusLearningExperiment.bind(larger,null)
         assertEquals(allowed,largerAuthority.getLong("maximumSliceWork"))
-        NexusFullAcquisition.admit(larger,checkNotNull(NexusFullAcquisition.route("E09")),pin.job,false,pin.binding)
+        NexusFullAcquisition.admit(larger,checkNotNull(NexusFullAcquisition.route("E09")),widePin.job,false,widePin.binding)
         assertEquals(request.getJSONArray("samples").toString(),larger.getJSONArray("samples").toString())
         assertEquals(NexusCreatorIntake.Graph.LEGACY,NexusCreatorIntake.Graph.frozen(JSONObject()))
         assertEquals(NexusCreatorIntake.Graph.SEMANTIC,NexusCreatorIntake.Graph.frozen(JSONObject().put("graphProfile",NexusCreatorIntake.Graph.SEMANTIC.id)))
@@ -144,5 +152,39 @@ class NexusCreatorPersonalLessonTest {
         assertNotEquals(held.getString("sourceSha256"),second.getString("sourceSha256"))
         assertNotEquals(held.getString("workSha256"),first.getString("workSha256"))
         assertNotEquals(held.getString("workSha256"),second.getString("workSha256"))
+    }
+    @Test fun allSixDomainConstructionPairsShareOneSignedAcquisitionWithoutHostTokens(){
+        val assets=listOf(java.io.File("src/main/assets/asterion"),java.io.File("app/src/main/assets/asterion")).first{it.isDirectory}
+        val bank=kotlinx.serialization.json.Json.parseToJsonElement(java.io.File(assets,"creator-construction-pairs-v1.json").readText()) as kotlinx.serialization.json.JsonObject
+        val train=NexusCreatorFullPair.curriculum(bank,"six-domain-lab",false)
+        val held=NexusCreatorFullPair.curriculum(bank,"six-domain-lab",true)
+        val training=NexusCreatorFullPair.rows(train);val evaluation=NexusCreatorFullPair.rows(held)
+        assertEquals(6,training.size);assertEquals(6,evaluation.size)
+        assertTrue(NexusCreatorFullPair.learnedSources(train).intersect(NexusCreatorFullPair.learnedSources(held)).isEmpty())
+        fun domains(rows:List<JSONObject>)=rows.map{row->
+            val pair=kotlinx.serialization.json.Json.parseToJsonElement(row.getString("pair")) as kotlinx.serialization.json.JsonObject
+            ((pair.getValue("tree") as kotlinx.serialization.json.JsonObject).getValue("derivative") as kotlinx.serialization.json.JsonPrimitive).content
+        }
+        assertEquals(NexusCreatorFullPair.profiles.toSet(),domains(training).toSet())
+        assertEquals(domains(training),domains(evaluation))
+        val keys=KeyPairGenerator.getInstance("EC").apply{initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
+        val owner=NexusCreatorIntake.hash(keys.public.encoded)
+        val lesson=personal.prepare(r,frames,audio,owner,true,train,NexusCreatorIntake.Graph.SEMANTIC)
+        val proof=Signature.getInstance("SHA256withECDSA").run{initSign(keys.private);update(p.utf8(lesson.signed));sign()}
+        val approval=NexusCreatorApproval.read(lesson.envelope(keys.public.encoded,proof),owner,r.start)
+        assertTrue(NexusCreatorFullPair.learnedSources(train).all{it in approval.teachingLineage})
+        val pin=NexusCreatorIntake.inspect(lesson.media,approval);assertEquals("K01-K06",pin.derivative)
+        val request=NexusCreatorIntake.request(java.io.File(assets,"creator-graphs-v3.json").readBytes(),lesson.media,approval,pin)
+        val route=checkNotNull(NexusFullAcquisition.route("E09"))
+        assertEquals(listOf(6,1,1,1,1,1,1,1),NexusFullAcquisition.sampleCounts(request,route))
+        assertEquals(13,request.getJSONArray("samples").length())
+        val samples=request.getJSONArray("samples")
+        for(i in 0 until 6){
+            val row=samples.getJSONObject(i)
+            assertEquals("stage-0",row.getString("stage"))
+            assertEquals(1,row.getJSONObject("fields").length())
+            assertEquals(i,row.getJSONObject("fields").getInt("constructorOrdinal"))
+        }
+        NexusFullAcquisition.admit(request,route,pin.job,false,pin.binding)
     }
 }

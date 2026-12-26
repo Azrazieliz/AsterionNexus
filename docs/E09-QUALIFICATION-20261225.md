@@ -622,3 +622,64 @@ requests are preserved. Heldout source bytes remain in a separate
 sealed work. Six focused actual Android-source JVM tests passed after
 this change. Actual wider-topology numerical learning and quality remain
 to be verified.
+
+### Six-domain construction curriculum and induction interface (Dec 26, 00:13 UTC)
+
+The first wide-topology native admission correctly rejected its old
+obligation tensor because the graph had expanded a hidden context
+dimension from four to thirty-two while the independently authored
+observation still contained exactly four meaningful induction labels.
+The corrected versioned profile explicitly names its actual four-label
+interface, independently of hidden numerical width. Its 378,375-element
+graph preserves width 32/depth 3/four heads. Both earlier graph assets
+remain available solely for exact historical identity and recovery. The
+signed teaching selection now binds the actual graph digest, instead of
+implicitly accepting any newer graph with an older selection. Existing
+signed jobs are not reinterpreted.
+
+A synthetic **short** native graph smoke test using the corrected v3
+topology committed four actual signed optimizer updates (construction,
+operator induction, image and audio), moving 175 parameter sets, with
+2,973,711,565 measured work units and 182,274,188 peak native bytes.
+This verifies initial native admission and numerical movement on its
+enrolled four roles; it does not demonstrate trained broad creation or
+full-context wider-model speed.
+
+The bundled construction course now covers K01 Character, K02 Methodology,
+K03 Theme, K04 Art Style, K05 Artist and K06 Motion, without changing
+K07's independent index evolution. Actual independently tested retained
+construction pairs take priority **per domain**; the fallback consists
+of distinct authored neutral analytic examples, with separate sealed
+work for each domain. They are numerical exercises, not pre-accepted
+Knowledge, and no user Library entries are generated or modified.
+
+One signed construction lesson can contain six distinct domain pairs.
+Each stage-0 page names an exact authenticated lesson ordinal, never
+a host token tensor. Native source verification binds the immutable
+bundle, verifies every ordinal and the six distinct profiles and
+source/work identities, and projects actual complete context and typed
+targets independently. The 16-step curriculum has nine construction
+updates cycling six pairs plus one update for each other role. Independent
+evaluation uses six distinct sealed constructor cases and seven other
+roles, checks pair-level identity separation as well as enclosing sources,
+and compares the actual objective semantics, not unrelated sampling weights.
+Existing single-pair signed lessons, schedules and graphs remain exact.
+
+Seven focused actual Kotlin source tests passed, including thirteen
+ordered pages, all six profiles, exact graph authority and the independent
+sealed roster, and ten non-K02 analytic predicate cases independently
+executed their positive and opposing observations through the native VM.
+The full multi-domain native cdylib compiled successfully; the actual
+broader signed numerical replay is underway. No valid independently
+created Knowledge file has yet been obtained.
+
+The shared legacy typed-tree decoder schema now exposes the already
+required connected-object transport for all sixteen derivative
+constructors (including ordinary observation/architecture proposals),
+not only complete Knowledge file proposals. All six compact provider
+bundles remained byte-identical. The common heldout evaluator follows
+the already authorized native work grant, sharing its remaining work
+between initial and retained numerical evaluations, rather than silently
+imposing the historical small-exercise budget on broader studies.
+See the separate cross-executable evidence audit for remaining shared
+and domain-specific qualification.

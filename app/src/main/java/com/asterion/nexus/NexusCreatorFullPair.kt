@@ -25,7 +25,7 @@ internal object NexusCreatorFullPair {
             .put("receiptSha256",receipt)
     }
 
-    internal fun exercise(bank:JsonObject,id:String,heldOut:Boolean,learned:Set<String> = emptySet()):JSONObject{
+    internal fun exercise(bank:JsonObject,id:String,heldOut:Boolean,learned:Set<String> = emptySet(),profile:String?=null):JSONObject{
         require(bank.getValue("schema").jsonPrimitive.content=="nexus.creator-construction-pair-exercises/1")
         val train=bank.getValue("construction").jsonArray
         val evaluation=bank.getValue("sealed").jsonArray
@@ -34,7 +34,11 @@ internal object NexusCreatorFullPair {
         fun work(row:JsonElement)=p.digest(row.jsonObject.getValue("work").jsonPrimitive.content)
         require(train.map(::source).toSet().intersect(evaluation.map(::source).toSet()).isEmpty()&&
             train.map(::work).toSet().intersect(evaluation.map(::work).toSet()).isEmpty())
-        val roster=if(heldOut)evaluation else train.filterNot{source(it) in learned}.ifEmpty{train}
+        fun matches(row:JsonElement)=profile==null||row.jsonObject.getValue("pair").jsonObject.getValue("tree").jsonObject
+            .getValue("derivative").jsonPrimitive.content==profile
+        val available=(if(heldOut)evaluation else train).filter(::matches)
+        require(available.isNotEmpty())
+        val roster=if(heldOut)available else available.filterNot{source(it) in learned}.ifEmpty{available}
         // Spend a new acquisition on an unconsumed independent source
         // whenever available, rather than repeatedly selecting by job ID.
         val index=p.digest(id).take(7).toInt(16)%roster.size
@@ -42,6 +46,55 @@ internal object NexusCreatorFullPair {
         val raw=row.getValue("pair").toString();val source=source(row);val work=work(row)
         val receipt=p.digest("independent-native-construction-exercise/1:$source:$work")
         return wrap(raw,source,work,receipt)
+    }
+
+    val profiles=(1..6).map{"K0$it"}
+    const val BUNDLE="asterion.creator-full-construction-bundle/3"
+    internal fun rows(bundle:JSONObject):List<JSONObject> = bundle.optJSONArray("pairs")?.let{a->
+        (0 until a.length()).map(a::getJSONObject)
+    }?:listOf(bundle)
+    internal fun learnedSources(bundle:JSONObject)=rows(bundle).map{it.getString("sourceSha256")}.toSet()
+    private fun profile(row:JSONObject)=Json.parseToJsonElement(row.getString("pair")).jsonObject
+        .getValue("tree").jsonObject.getValue("derivative").jsonPrimitive.content
+    internal fun bundle(rows:List<JSONObject>):JSONObject{
+        require(rows.size==profiles.size&&rows.map(::profile).toSet()==profiles.toSet())
+        val sources=rows.map{it.getString("sourceSha256")}
+        val works=rows.map{it.getString("workSha256")}
+        require(sources.distinct()==sources&&works.distinct()==works)
+        val receipts=rows.map{it.getString("receiptSha256")}
+        return JSONObject().put("pairs",org.json.JSONArray(rows)).put("sourceSha256",p.digest(sources.joinToString(":")))
+            .put("workSha256",p.digest(works.joinToString(":"))).put("receiptSha256",p.digest(receipts.joinToString(":")))
+    }
+    internal fun curriculum(bank:JsonObject,id:String,heldOut:Boolean,learned:Set<String> = emptySet(),
+                            retained:List<JSONObject> = emptyList()):JSONObject{
+        val offset=p.digest(id).take(7).toInt(16)%profiles.size
+        val ordered=profiles.drop(offset)+profiles.take(offset)
+        val selection=ordered.map{kind->
+            if(heldOut)exercise(bank,id,true,profile=kind)
+            else retained.firstOrNull{profile(it)==kind}?:exercise(bank,id,false,learned,kind)
+        }
+        return bundle(selection)
+    }
+    fun selectSingleHeldout(c:Context,id:String,training:JSONObject,s:CancellationSignal):JSONObject{
+        s.throwIfCanceled()
+        val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
+        return exercise(bank,id,true,profile=profile(training))
+    }
+    fun selectCurriculum(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet()):JSONObject{
+        s.throwIfCanceled()
+        val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
+        val tested=mutableListOf<JSONObject>()
+        if(!heldOut)for(row in NexusCreatorLabFeedback.testedConstructions(c,s,24,learned)){
+            val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:continue
+            require(p.digest(raw)==row.getString("trainingPairSha256"))
+            // Six exact examples must fit the existing signed lesson envelope.
+            // Overlarge retained candidates stay intact for a separate larger
+            // authorized course; never truncate or rewrite them.
+            if(p.utf8(raw).size>NexusCreatorApproval.MAX_BYTES/18)continue
+            val wrapped=wrap(raw,row.getString("fileSha256"),p.digest(row.getString("namespace")),row.getString("observationSha256"))
+            if(profile(wrapped) in profiles&&tested.none{profile(it)==profile(wrapped)})tested+=wrapped
+        }
+        return curriculum(bank,id,heldOut,learned,tested)
     }
 
     fun select(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet()):JSONObject{

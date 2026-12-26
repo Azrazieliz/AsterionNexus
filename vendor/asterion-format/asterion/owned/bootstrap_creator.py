@@ -70,8 +70,14 @@ def _selection(spec, profile):
         _require((context + counts[modality]) * spec.context_width <= cap,
                  'Source positions exceed native conditioning capacity')
         routes[modality] = dict(source_extent=list(extent))
-    return dict(id=profile['id'], context_capacity=context, token_capacity=tokens,
-                observation_profiles=routes), counts
+    result = dict(id=profile['id'], context_capacity=context, token_capacity=tokens,
+                  observation_profiles=routes)
+    if 'induction_obligation_width' in profile:
+        width = profile['induction_obligation_width']
+        _require(type(width) is int and 0 < width <= cap and tokens * width <= cap,
+                 'Actual semantic induction-label width is outside native extent')
+        result['induction_obligation_width'] = width
+    return result, counts
 
 
 def _product(spec, profile):
@@ -82,7 +88,7 @@ def _product(spec, profile):
         slots[name + '.weight'] = dict(shape=[size, *tail], dtype='f32le')
         slots[name + '.bias'] = dict(shape=[size], dtype='f32le')
 
-    for head, output in (('obligation', spec.context_width), ('family', 16), ('cost', 3), ('parameter', 8)):
+    for head, output in (('obligation', selected.get('induction_obligation_width',spec.context_width)), ('family', 16), ('cost', 3), ('parameter', 8)):
         layer(head, output, spec.width)
     routes = selected['observation_profiles']
     for modality, rank in _MEDIA.items():
@@ -378,7 +384,7 @@ def creator_samples(proposal, media, *, approval_binding):
             evidence.append(sha(raw_scene.encode()))
         if induction:
             aux = lesson['induction']
-            dims = dict(family=0, obligations=source['ownedArchitecture']['context_width'],
+            dims = dict(family=0, obligations=profile.get('induction_obligation_width',source['ownedArchitecture']['context_width']),
                         parameters=8, resource_prediction=3)
             _require(type(aux) is dict and set(aux) == set(dims), 'Full induction annotations required')
             for k, width in dims.items():

@@ -33,6 +33,24 @@ internal object NexusFullAcquisition {
     private fun digest(raw: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
     private fun integer(obj: JSONObject, field: String, n: Int) = p.integer(obj, field, n.toLong(), n.toLong())
 
+    internal fun sampleCounts(request:JSONObject,route:Route):List<Int>{
+        if(route.profile=="E08")return List(route.roles.size){
+            request.getJSONObject("authority").getJSONArray("originals").length().also{require(it in 1..4)}}
+        if(route.profile=="E09"){
+            val raw=request.getJSONObject("proposal").getJSONObject("architecture").optJSONObject("source")
+                ?.optJSONObject("ownedAssets")?.optJSONObject("initialCreator")?.optJSONObject("lessons")?.optString("native-construction")
+            if(!raw.isNullOrBlank()){
+                val lesson=NexusCreatorApproval.document(raw)
+                if(lesson.getString("schema")==NexusCreatorFullPair.BUNDLE){
+                    val count=lesson.getJSONArray("pairs").length()
+                    require(count==NexusCreatorFullPair.profiles.size)
+                    return listOf(count)+List(route.roles.size-1){1}
+                }
+            }
+        }
+        return List(route.roles.size){1}
+    }
+
     fun admit(request: JSONObject, route: Route, job: String, stored: Boolean, binding: String? = null) {
         require(routes[route.profile] == route && request.get("job") == job && request.get("profile") == route.profile)
         val uuid = UUID.fromString(job)
@@ -83,8 +101,8 @@ internal object NexusFullAcquisition {
         val stages = plan.getJSONArray("stages")
         val components = source.getJSONArray("acquisitionComponents")
         val samples = request.getJSONArray("samples")
-        val perRole=if(route.profile=="E08")originals.size.also{require(it in 1..4)}else 1
-        require(stages.length()==route.roles.size&&components.length()==stages.length()&&samples.length()==stages.length()*perRole)
+        val counts=sampleCounts(request,route)
+        require(stages.length()==route.roles.size&&components.length()==stages.length()&&samples.length()==counts.sum())
         val creator = if (route.profile == "E09") {
             val owned = source.getJSONObject("ownedAssets")
             require(originals.size == 13 && owned.getJSONObject("tokenizer").getJSONArray("merges").length() == 0)
@@ -93,14 +111,14 @@ internal object NexusFullAcquisition {
             }
         } else null
         val blueprint=creator?.let{it.getString("native-construction")}
-            ?.let{NexusCreatorApproval.document(it).getString("schema")=="asterion.creator-full-construction-lesson/2"}==true
+            ?.let{NexusCreatorApproval.document(it).getString("schema") in setOf("asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE)}==true
         val observed = mutableSetOf<String>()
         for ((i, role) in route.roles.withIndex()) {
             val stage = stages.getJSONObject(i)
             require(stage.get("entry")==role&&stage.get("corpus")==role&&components.getJSONObject(i).get("component")==role)
             integer(stage,"weight",if(blueprint&&i==0)route.steps-(route.roles.size-1) else 1)
-            for(j in 0 until perRole){
-            val row=samples.getJSONObject(i*perRole+j)
+            for(j in 0 until counts[i]){
+            val row=samples.getJSONObject(counts.take(i).sum()+j)
             require(row.get("stage")=="stage-$i")
             val evidence=row.getJSONArray("evidence").texts()
             if(route.profile=="E08")require(evidence==listOf(originals[j]))
@@ -110,9 +128,14 @@ internal object NexusFullAcquisition {
                 require(evidence.size == (if (i in 2..6) 2 else 1) &&
                     evidence[if (i == 6) 1 else 0] == p.digest(lesson))
                 val original = NexusCreatorApproval.document(lesson)
-                val fullPair=role=="native-construction"&&(original.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2"))
+                val fullPair=role=="native-construction"&&(original.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE))
                 require(original.get("role") == role && (fullPair||original.get("schema") == "asterion.creator-lesson/1"))
-                if(fullPair&&!stored)require(row.getJSONObject("fields").length()==0)
+                if(fullPair&&!stored){
+                    val fields=row.getJSONObject("fields")
+                    if(original.getString("schema")==NexusCreatorFullPair.BUNDLE)
+                        require(keys(fields)==setOf("constructorOrdinal")&&fields.getInt("constructorOrdinal")==j)
+                    else require(fields.length()==0)
+                }
                 when (i) {
                     in 2..4 -> require(original.getJSONObject("source").get("sha256") == evidence.last())
                     5 -> require(p.digest(original.get("source") as String) == evidence.last())
@@ -244,11 +267,11 @@ internal object NexusFullAcquisition {
             else List(route.roles.size){declared.getJSONObject(it).getInt("weight")}
         val schedule=schedule(weights,step)
         val index=schedule.index
-        val perRole=if(route.profile=="E08")request.getJSONObject("authority").getJSONArray("originals").length()else 1
+        val counts=sampleCounts(request,route)
         val consumed=schedule.counts[index]
-        val ordinal=(consumed-1)%perRole
+        val ordinal=(consumed-1)%counts[index]
         integer(last,"sample",ordinal)
-        val expected=request.getJSONArray("samples").getJSONObject(index*perRole+ordinal)
+        val expected=request.getJSONArray("samples").getJSONObject(counts.take(index).sum()+ordinal)
         require(checked.get("sourceRevision") == requestSha && last.get("stage") == expected.get("stage") &&
             last.getJSONArray("evidence").texts() == expected.getJSONArray("evidence").texts() &&
             (last.get("loss") as Number).toDouble().isFinite() && (last.get("gradientNorm") as Number).toDouble().isFinite())

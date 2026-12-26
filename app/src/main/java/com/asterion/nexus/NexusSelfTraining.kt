@@ -149,7 +149,7 @@ internal object NexusSelfTraining {
                     else row.getLong("maximum")
                 NexusCreatorSpans.range(fullMaximum)
                 NexusLocalCreatorGenesis.freeze(id,System.currentTimeMillis(),fullMaximum,s,
-                    fullPair=NexusCreatorFullPair.select(c,id,false,s,fullSeen),graph=graph).also{
+                    fullPair=NexusCreatorFullPair.selectCurriculum(c,id,false,s,fullSeen),graph=graph).also{
                     row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing eight Creator roles, including the complete captured-context constructor pair.",s)
                 }
             }
@@ -157,7 +157,8 @@ internal object NexusSelfTraining {
             // construction exercises. Holdout bytes never enter prepare().
             val held=row.optJSONObject("fullCreatorHoldout")?:NexusLocalCreatorGenesis.freeze(
                 UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString(),
-                System.currentTimeMillis(),frozen.getJSONObject("recipe").getLong("maximum"),s,heldOut=true,fullPair=NexusCreatorFullPair.select(c,id,true,s),
+                System.currentTimeMillis(),frozen.getJSONObject("recipe").getLong("maximum"),s,heldOut=true,fullPair=if(frozen.optJSONObject("fullPair")?.has("pairs")==true)NexusCreatorFullPair.selectCurriculum(c,id,true,s) else frozen.optJSONObject("fullPair")?.let{NexusCreatorFullPair.selectSingleHeldout(c,id,it,s)}
+                    ?:NexusCreatorFullPair.select(c,id,true,s),
                 graph=NexusCreatorIntake.Graph.frozen(frozen)).also{
                     row.put("fullCreatorHoldout",it)
                     NexusIntegratedExecutables.acquisition(c,profile)?.let{prior->row.put("fullCreatorParent",prior)}
@@ -197,7 +198,7 @@ internal object NexusSelfTraining {
                 if(pair!=null){
                     val state=NexusPhoneReview.load(accepted(c,profile))?:JSONObject().put("lab",id)
                     val old=state.optJSONArray("fullPairLearned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
-                    state.put("fullPairLearned",JSONArray((old+fullSeen+pair.getString("sourceSha256")).sorted()))
+                    state.put("fullPairLearned",JSONArray((old+fullSeen+NexusCreatorFullPair.learnedSources(pair)).sorted()))
                         .put("fullPairComparison",p.digest(tested)).put("fullPairJob",intake.job)
                     NexusPhoneReview.save(accepted(c,profile),state)
                 }

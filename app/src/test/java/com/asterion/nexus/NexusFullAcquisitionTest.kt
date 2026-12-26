@@ -66,10 +66,15 @@ class NexusFullAcquisitionTest {
         for (profile in listOf("E01","E02","E03","E04","E05","E06","E08","E09")) {
             val route = checkNotNull(host.route(profile))
             val roots = route.roles.indices.map { NexusCorpusProtocol.digest("original-$it") }
-            val selection = JSONObject().put("job","synthetic")
-                .put("samples",JSONArray(route.roles.indices.map { JSONObject().put("stage","stage-$it")
-                    .put("evidence",JSONArray(listOf(roots[it]))) }))
-                .put("proposal",JSONObject().put("architecture",JSONObject().put("parameters",JSONObject().put("a",1))))
+            val perRole=if(profile=="E08")roots.size else 1
+            val selection = JSONObject().put("job","synthetic").put("schema",NexusCreatorSpans.SCHEMA)
+                .put("authority",JSONObject().put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES).put("originals",JSONArray(roots)))
+                .put("samples",JSONArray(route.roles.indices.flatMap { stage->
+                    (0 until perRole).map { ordinal->JSONObject().put("stage","stage-$stage")
+                        .put("evidence",JSONArray(listOf(roots[if(profile=="E08")ordinal else stage]))) }
+                }))
+                .put("proposal",JSONObject().put("acquisition",JSONObject().put("stages",JSONArray(route.roles.map{JSONObject().put("weight",1)})))
+                    .put("architecture",JSONObject().put("parameters",JSONObject().put("a",1)).put("source",JSONObject())))
             for (step in route.slice..route.steps step route.slice) {
                 val index = (step - 1) % route.roles.size
                 val cursors = JSONObject()
@@ -79,8 +84,9 @@ class NexusFullAcquisitionTest {
                 }
                 for (i in route.roles.indices) if (!cursors.has("stage-$i")) cursors.put("stage-$i",0)
                 val prior = if (step == route.slice) null else "prior"
-                val last = JSONObject().put("stage","stage-$index").put("step",step).put("sample",0)
-                    .put("loss",0.125).put("gradientNorm",0.25).put("evidence",JSONArray(listOf(roots[index])))
+                val ordinal=(cursors.getInt("stage-$index")-1)%perRole
+                val last = JSONObject().put("stage","stage-$index").put("step",step).put("sample",ordinal)
+                    .put("loss",0.125).put("gradientNorm",0.25).put("evidence",JSONArray(listOf(roots[if(profile=="E08")ordinal else index])))
                 val record = JSONObject().put("job","synthetic").put("profile",profile).put("complete",step==route.steps)
                     .put("schema","asterion.initial-native-progress/2").put("storage","native-spans")
                     .put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES).put("phase","private-component-acquisition")
@@ -96,7 +102,7 @@ class NexusFullAcquisitionTest {
                 verify()
                 last.put("sample",step)
                 refuses { verify() }
-                last.put("sample",0)
+                last.put("sample",ordinal)
                 record.put("previousSha256","changed")
                 refuses { verify() }
                 record.put("previousSha256",prior ?: JSONObject.NULL)

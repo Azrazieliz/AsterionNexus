@@ -19,8 +19,12 @@ internal object NexusCreatorIntake {
      * only when there is no incompatible retained learned predecessor. */
     enum class Graph(val id:String,val asset:String,val sha:String,val bytes:Int){
         LEGACY("nexus.creator.raw.v1",ASSET,TEMPLATE,GRAPH_BYTES),
-        SEMANTIC("nexus.creator.native-32.v2","asterion/creator-graphs-v2.json",
-            "40f3bd1404daa20df8d9bb7d042db74860ae99b23c88449152cc6455a417b34e",352438);
+        // Preserve the exact earlier topology for signed journal recovery.
+        // Its wider hidden state was incorrectly tied to the four labels.
+        HISTORICAL_WIDE("nexus.creator.native-32.v2","asterion/creator-graphs-v2.json",
+            "40f3bd1404daa20df8d9bb7d042db74860ae99b23c88449152cc6455a417b34e",352438),
+        SEMANTIC("nexus.creator.native-32.v3","asterion/creator-graphs-v3.json",
+            "72abb632fe6ae0ae2956ab834234b562faf12c46aa8ff05c253735285771989c",352464);
         companion object{
             fun profile(id:String)=entries.singleOrNull{it.id==id}
                 ?:error("Unknown acquired Creator graph profile: $id")
@@ -128,6 +132,29 @@ internal object NexusCreatorIntake {
         var derivative = ""
         for ((i, role) in roles.withIndex()) {
             val lesson = NexusCreatorApproval.document(approval.lessons.getValue(role))
+            if(i==0&&lesson.getString("schema")==NexusCreatorFullPair.BUNDLE){
+                lesson.exact("schema","role","pairs")
+                val pairs=lesson.getJSONArray("pairs")
+                require(pairs.length()==NexusCreatorFullPair.profiles.size)
+                val kinds=mutableSetOf<String>();val sources=mutableSetOf<String>();val works=mutableSetOf<String>()
+                for(ordinal in 0 until pairs.length()){
+                    val row=pairs.getJSONObject(ordinal)
+                    row.exact("brief","answer","sourceSha256","workSha256","receiptSha256")
+                    val context=NexusCreatorApproval.document(row.getString("brief"))
+                    val tree=NexusCreatorApproval.document(row.getString("answer"))
+                    val kind=tree.getString("derivative")
+                    require(kind in NexusCreatorFullPair.profiles&&kinds.add(kind)&&tree.getInt("root")==0&&tree.getJSONArray("nodes").length()>=12)
+                    require(context.has("task")&&p.sha.matches(row.getString("receiptSha256")))
+                    val source=row.getString("sourceSha256");val work=row.getString("workSha256")
+                    require(p.sha.matches(source)&&p.sha.matches(work)&&sources.add(source)&&works.add(work)&&
+                        source in approval.teachingLineage&&work in approval.teachingLineage)
+                    pages.put(JSONObject().put("stage","stage-0").put("fields",JSONObject().put("constructorOrdinal",ordinal))
+                        .put("evidence",JSONArray().put(approval.roots.getValue(role))))
+                }
+                require(kinds==NexusCreatorFullPair.profiles.toSet())
+                derivative="K01-K06"
+                continue
+            }
             val keys = listOf("schema", "role", "brief", "answer") + when (i) {
                 1 -> listOf("induction")
                 in 2..5 -> listOf("source")
@@ -193,7 +220,7 @@ internal object NexusCreatorIntake {
         val assets = JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray())).put("initialCreator", retained)
         val roots = JSONArray(approval.roots.values.sorted())
         val binding = p.digest(JSONObject().put("schema","nexus.creator.local-evidence/1").put("profile","E09")
-            .put("scope",approval.scopeSha).put("template",TEMPLATE)
+            .put("scope",approval.scopeSha).put("template",approval.graph.sha)
             .put("references",JSONArray(inputs.map { p.digest(it.reference) })).put("originals",roots))
         val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
@@ -204,6 +231,7 @@ internal object NexusCreatorIntake {
     fun request(asset: ByteArray, inputs: List<Source>, approval: NexusCreatorApproval, approved: Pin): JSONObject {
         val selectedGraph=Graph.entries.singleOrNull{asset.size==it.bytes&&hash(asset)==it.sha}
             ?:error("Creator graph is not an exact owned source template")
+        require(selectedGraph==approval.graph){"Creator graph differs from its exact signed lesson template"}
         val bank = open(inputs, approval)
         require(approved == bank.pin)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
@@ -212,7 +240,7 @@ internal object NexusCreatorIntake {
         architecture.getJSONObject("source").put("ownedAssets", bank.assets).put("approvalBinding", approved.binding)
         val stages=template.getJSONArray("stages")
         val blueprint=NexusCreatorApproval.document(approval.lessons.getValue("native-construction"))
-            .getString("schema")=="asterion.creator-full-construction-lesson/2"
+            .getString("schema") in setOf("asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE)
         // A full semantic Blueprint job spends the available study updates
         // on its construction head after reserving one actual update for
         // each of the seven other independently owned roles. Earlier signed

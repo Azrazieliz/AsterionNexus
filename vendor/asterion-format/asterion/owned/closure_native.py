@@ -35,6 +35,12 @@ def file_candidate_schema(derivative, *, complete_file=False, **limits):
         raise OwnedFault("invalid_derivative", "Portable construction targets one of the sixteen established derivatives")
     result = native_candidate_schema("K01", **limits)
     result["properties"]["derivative"] = {"const": derivative}
+    # All callers of the portable native tree compiler consume a connected
+    # ordered object at root zero, including observation and derivative
+    # architecture proposals. Invalid trees must never occupy a completed
+    # decoder slot even when the caller uses a non-complete-file proposal.
+    result["nativeTree"] = True
+    result["properties"]["root"] = {"const": 0}
     # The complete-file compiler already consumes a root at index zero and
     # eleven named top-level values (derivative, three record lists,
     # mechanisms, content, operations, exports, data, uncertainty, discovery).

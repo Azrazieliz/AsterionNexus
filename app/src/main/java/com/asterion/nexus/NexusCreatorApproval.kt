@@ -8,7 +8,7 @@ import org.json.JSONObject
 internal class NexusCreatorApproval private constructor(
     val scopeSha: String, val sheetSha: String, val limits: String, val start: Long, val end: Long,
     val roots: Map<String, String>, val lessons: Map<String, String>, val heldCount: Int,
-    val maximumStorageBytes: Long,
+    val maximumStorageBytes: Long, val graph:NexusCreatorIntake.Graph,
     // Keep the signed parent, work and identity pins as exclusions. They
     // are not additional training roots or a grant to open held examples.
     val teachingLineage: Set<String>, val heldLineage: Set<String>
@@ -58,7 +58,9 @@ internal class NexusCreatorApproval private constructor(
                 "heldOut", "notBeforeUtcMs", "expiresAtUtcMs", "boundaries", "steps", "checkpoint", "maximumStorageBytes"))
             require(q.get("schema") == "nexus.initial-creator-selection/1" && q.get("profile") == "E09" &&
                 q.get("scope") == "unsealed-private-creator-construction-and-study-retention" &&
-                q.digest("ownerSpkiPin") == independentOwnerPin && q.digest("template") == NexusCreatorIntake.TEMPLATE)
+                q.digest("ownerSpkiPin") == independentOwnerPin)
+            val graph=NexusCreatorIntake.Graph.entries.singleOrNull{it.sha==q.digest("template")}
+                ?:error("Unknown exact signed Creator graph template")
             p.integer(q, "steps", 16, 16)
             p.integer(q, "checkpoint", 4, 4)
             val maximum = NexusCreatorSpans.scopeMaximum(q)
@@ -98,7 +100,7 @@ internal class NexusCreatorApproval private constructor(
             val observations = roles.associateWith { role ->
                 val raw = lessons.get(role) as String
                 val lesson = document(raw)
-                val full=role=="native-construction"&&(lesson.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2"))
+                val full=role=="native-construction"&&(lesson.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE))
                 require(p.utf8(raw).size in 1..(if(full)MAX_BYTES else 65536) && p.digest(raw) == hashes.getValue(role))
                 require((full||lesson.get("schema") == "asterion.creator-lesson/1") && lesson.get("role") == role)
                 if (role == "source-text") require(p.digest(lesson.get("brief") as String) == hashes.getValue("text"))
@@ -114,7 +116,7 @@ internal class NexusCreatorApproval private constructor(
             }
             require(protected.distinct() == protected && train.none { it in excluded })
             return NexusCreatorApproval(p.digest(signed), p.digest(text), limits, start, end,
-                hashes.toMap(), observations, protected.size, maximum, train.toSet(), excluded.toSet())
+                hashes.toMap(), observations, protected.size, maximum, graph, train.toSet(), excluded.toSet())
         }
     }
 }

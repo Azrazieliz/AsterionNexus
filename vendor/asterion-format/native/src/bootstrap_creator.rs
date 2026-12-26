@@ -72,12 +72,17 @@ pub(super) fn project_full_pair(request:&Value,role:&str,page:&mut Value,b:&mut 
     if role!="native-construction" {return Ok(());}
     let Some(raw)=request["proposal"]["architecture"]["source"]["ownedAssets"]["initialCreator"]["lessons"][role].as_str() else{return Ok(());};
     let lesson=parse(raw.as_bytes(),b)?;
-    if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2")) {
+    if evidence::is_bundle(&lesson){
+        page["fields"]=evidence::bundle_fields(request,&lesson,page,b)?;
+    }else if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2")) {
         page["fields"]=evidence::full_pair_fields(request,&lesson,b)?;
     }
     Ok(())
 }
 
+
+pub(super) fn bundle_count(request:&Value,b:&mut Budget<'_>)->Result<usize>{evidence::bundle_count(request,b)}
+pub(super) fn bundle_identities(request:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{evidence::bundle_identities(request,b)}
 
 pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
     if request["proposal"]["architecture"]["source"]["ownedAssets"]
@@ -307,7 +312,7 @@ fn semantic_blueprint_training(request:&Value,b:&mut Budget<'_>)->Result<bool>{
     let Some(raw)=request["proposal"]["architecture"]["source"]["ownedAssets"]["initialCreator"]["lessons"]["native-construction"].as_str()
         else{return Ok(false);};
     let lesson=parse(raw.as_bytes(),b)?;
-    Ok(lesson["schema"]=="asterion.creator-full-construction-lesson/2")
+    Ok(lesson["schema"]=="asterion.creator-full-construction-lesson/2"||evidence::is_bundle(&lesson))
 }
 fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, b: &mut Budget<'_>) -> Result<()> {
     use std::io::Read;

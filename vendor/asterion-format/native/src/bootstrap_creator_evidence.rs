@@ -164,6 +164,67 @@ fn construction(brief: &str, tree: &Value, complete: bool, b: &mut Budget<'_>) -
     Ok(())
 }
 
+const BUNDLE:&str="asterion.creator-full-construction-bundle/3";
+const PROFILES:[&str;6]=["K01","K02","K03","K04","K05","K06"];
+pub(super) fn is_bundle(lesson:&Value)->bool {lesson["schema"]==BUNDLE}
+pub(super) fn construction_lesson<'a>(request:&'a Value)->Result<&'a str>{
+    nonempty(&request["proposal"]["architecture"]["source"]["ownedAssets"]["initialCreator"]["lessons"],"native-construction")
+}
+/// Validate the actual roster and its disjoint source/work identities. The
+/// containing lesson is the immutable authorized original; each page names
+/// its one ordinal in that lesson, never a caller-provided token target.
+fn bundle_rows<'a>(lesson:&'a Value,b:&mut Budget<'_>)->Result<&'a Vec<Value>>{
+    exact(lesson,&["schema","role","pairs"])?;
+    if !is_bundle(lesson)||lesson["role"]!="native-construction"{return Err("E_EVIDENCE: exact Creator construction bundle".into());}
+    let rows=lesson["pairs"].as_array().filter(|a|a.len()==PROFILES.len()).ok_or("E_EVIDENCE: six distinct Creator domain studies")?;
+    let(mut profiles,mut sources,mut works,mut contents)=(BTreeSet::new(),BTreeSet::new(),BTreeSet::new(),BTreeSet::new());
+    for row in rows{
+        exact(row,&["brief","answer","sourceSha256","workSha256","receiptSha256"])?;
+        for key in ["sourceSha256","workSha256","receiptSha256"]{
+            let d:Digest=nonempty(row,key)?.parse()?;
+            if d==Digest::default(){return Err("E_EVIDENCE: actual pair digest".into());}
+        }
+        let brief=nonempty(row,"brief")?;let answer=nonempty(row,"answer")?;
+        let limit=b.limits.memory_bytes;
+        let kind=b.with_memory_cap(limit,|b|{
+            let value=parse(answer.as_bytes(),b)?;
+            Ok(nonempty(&value,"derivative")?.to_owned())
+        })?;
+        let content=hash(&serde_json::to_vec(&json!([brief,answer]))?);
+        if !PROFILES.contains(&kind.as_str())||!profiles.insert(kind)||!sources.insert(nonempty(row,"sourceSha256")?)||
+            !works.insert(nonempty(row,"workSha256")?)||!contents.insert(content){
+            return Err("E_EVIDENCE: distinct domain, source, work and construction pair required".into());
+        }
+    }
+    Ok(rows)
+}
+pub(super) fn bundle_count(request:&Value,b:&mut Budget<'_>)->Result<usize>{
+    let lesson=parse(construction_lesson(request)?.as_bytes(),b)?;
+    if is_bundle(&lesson){Ok(bundle_rows(&lesson,b)?.len())}else{Ok(1)}
+}
+pub(super) fn bundle_identities(request:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let lesson=parse(construction_lesson(request)?.as_bytes(),b)?;
+    let mut ids=BTreeSet::new();
+    if is_bundle(&lesson){
+        for row in bundle_rows(&lesson,b)?{
+            for key in ["sourceSha256","workSha256"]{ids.insert(nonempty(row,key)?.to_owned());}
+            ids.insert(hash(&serde_json::to_vec(&json!([row["brief"],row["answer"]]))?));
+        }
+    }else if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2")){
+        ids.insert(hash(&serde_json::to_vec(&json!([lesson["brief"],lesson["answer"]]))?));
+    }
+    Ok(ids)
+}
+pub(super) fn bundle_fields(request:&Value,lesson:&Value,page:&Value,b:&mut Budget<'_>)->Result<Value>{
+    exact(&page["fields"],&["constructorOrdinal"])?;
+    let ordinal=page["fields"]["constructorOrdinal"].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("E_EVIDENCE: constructor ordinal")?;
+    let rows=bundle_rows(lesson,b)?;
+    let row=rows.get(ordinal).ok_or("E_EVIDENCE: unknown signed constructor ordinal")?;
+    let projected=json!({"schema":"asterion.creator-full-construction-lesson/2","role":"native-construction",
+        "brief":row["brief"],"answer":row["answer"]});
+    full_pair_fields(request,&projected,b)
+}
+
 /// The full constructor uses exactly the JSON representation encoded in
 /// creator/context-record, not the legacy short-text motion lesson. A
 /// signed source pair is projected here; the host never supplies tokens,
@@ -291,7 +352,8 @@ fn projected(
             ("family", 0),
             (
                 "obligations",
-                dimension(&source["ownedArchitecture"]["context_width"])?,
+                profile.get("induction_obligation_width").map(dimension).transpose()?
+                    .unwrap_or(dimension(&source["ownedArchitecture"]["context_width"])?),
             ),
             ("parameters", 8),
             ("resource_prediction", 3),
@@ -348,6 +410,12 @@ pub(super) fn page(
         shape: Value::Null,
     }];
     let lesson = parse(lesson.as_bytes(), b)?;
+    if role=="native-construction"&&is_bundle(&lesson){
+        exact(page,&["stage","fields","evidence"])?;
+        bundle_fields(request,&lesson,page,b)?;
+        if page["evidence"]!=json!([hash(&originals[0].bytes)]){return Err("E_EVIDENCE: exact bundle digest required".into());}
+        return Ok(originals);
+    }
     let mut expected = vec!["schema", "role", "brief", "answer"];
     let fields = &page["fields"];
     let mut keys = vec!["targets"];
@@ -483,39 +551,36 @@ pub(super) fn read(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<V
     if stages.as_array().is_none_or(|s| s.len() != 8) {
         return Err("E_MODEL: eight Creator stages required".into());
     }
-    let samples = request["samples"]
-        .as_array()
-        .filter(|s| s.len() == 8)
-        .ok_or("E_EVIDENCE: complete eight observed Creator studies required")?;
-    let mut out = Vec::new();
-    for (i, (role, _, _, _)) in ROLES.iter().copied().enumerate() {
-        let row = &samples[i];
-        if row["stage"] != format!("stage-{i}")
-            || stages[i]["entry"] != role
-            || stages[i]["corpus"] != role
-        {
-            return Err("E_EVIDENCE: wrong Creator study, stage or ordering".into());
-        }
-        let raw = storage::read(work, row, b)?;
-        let limit = b
-            .limits
-            .memory_bytes
-            .checked_sub(raw.len() as u64 * 2 + 4096)
-            .ok_or("E_RESOURCE_EXHAUSTED: Creator study page")?;
-        let items = b.with_memory_cap(limit, |b| {
-            let value = parse(&raw, b)?;
-            if row["stage"] != value["stage"] || row["evidence"] != value["evidence"] {
-                return Err("E_INTEGRITY: Creator study mismatch".into());
+    let count=bundle_count(request,b)?;
+    let samples = request["samples"].as_array().filter(|s|s.len()==7+count)
+        .ok_or("E_EVIDENCE: complete Creator study roster required")?;
+    let mut out=Vec::new();let mut offset=0;
+    for (i,(role,_,_,_)) in ROLES.iter().copied().enumerate(){
+        let observations=if i==0{count}else{1};
+        if stages[i]["entry"]!=role||stages[i]["corpus"]!=role{return Err("E_EVIDENCE: wrong Creator study role".into());}
+        for ordinal in 0..observations{
+            let row=&samples[offset];offset+=1;
+            if row["stage"]!=format!("stage-{i}"){return Err("E_EVIDENCE: wrong Creator study stage or ordering".into());}
+            let raw=storage::read(work,row,b)?;
+            let limit=b.limits.memory_bytes.checked_sub(raw.len()as u64*2+4096).ok_or("E_RESOURCE_EXHAUSTED: Creator study page")?;
+            let items=b.with_memory_cap(limit,|b|{
+                let value=parse(&raw,b)?;
+                if row["stage"]!=value["stage"]||row["evidence"]!=value["evidence"]{
+                    return Err("E_INTEGRITY: Creator study mismatch".into());
+                }
+                if i==0&&count>1&&value["fields"]["constructorOrdinal"].as_u64()!=Some(ordinal as u64){
+                    return Err("E_EVIDENCE: exact signed constructor page ordering".into());
+                }
+                page(request,role,&value,b)
+            })?;
+            // One immutable bundle original, independently observed at each
+            // of its distinct indexed teaching pages.
+            if i==0&&ordinal>0{continue;}
+            for original in items{
+                b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(original.bytes.len()as u64+4096)
+                    .ok_or("E_RESOURCE_EXHAUSTED: Creator originals")?;
+                out.push(original);
             }
-            page(request, role, &value, b)
-        })?;
-        for original in items {
-            b.limits.memory_bytes = b
-                .limits
-                .memory_bytes
-                .checked_sub(original.bytes.len() as u64 + 4096)
-                .ok_or("E_RESOURCE_EXHAUSTED: Creator originals")?;
-            out.push(original);
         }
     }
     let allowed = roots(&request["authority"]["originals"])?;

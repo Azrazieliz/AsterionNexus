@@ -20,7 +20,7 @@ class NativeFullPairExerciseTests(unittest.TestCase):
         bank=build_bank()
         training=bank["construction"];sealed=bank["sealed"]
         self.assertTrue({row["work"] for row in training}.isdisjoint(row["work"] for row in sealed))
-        for row in training+sealed:
+        for row in [row for row in training+sealed if row["pair"]["tree"]["derivative"]=="K02"]:
             with self.subTest(work=row["work"]):
                 pair=row["pair"]
                 proposal=decode_native_candidate(pair["tree"],Budget(1<<28,1_000_000_000,1<<28))
@@ -63,10 +63,28 @@ class NativeFullPairExerciseTests(unittest.TestCase):
                     checked=self.invoke(bound["creator-native-methodology-validator"],inputs,roles["creator-native-methodology-validator"]["contract"])
                     self.assertIs(checked["valid"],expected)
 
+    def test_all_other_domain_exercises_run_actual_native_analytic_rules(self):
+        from asterion.knowledge_providers import DOMAIN,Program,ordinary_contract
+        from scripts.generate_creator_construction_pairs import domain_exercises
+        seen=set()
+        for row,positive,negative in domain_exercises(False)+domain_exercises(True):
+            tree=row["pair"]["tree"]
+            profile=tree["derivative"];seen.add(profile)
+            proposal=decode_native_candidate(tree,Budget(1<<28,1_000_000_000,1<<28))
+            law=proposal["data"][DOMAIN[profile]]["studyCase"]["predicate"]
+            # The predicate is part of the actual taught typed semantic data,
+            # and each independently authored contrary input must fail it.
+            from asterion.knowledge_providers import R
+            program=Program(R(satisfied=law))
+            contract=ordinary_contract("fixture","domain-construction-exercise",["native"],["satisfied"])
+            self.assertIs(self.invoke(program,{"native":positive},contract)["satisfied"],True)
+            self.assertIs(self.invoke(program,{"native":negative},contract)["satisfied"],False)
+        self.assertEqual(seen,{"K01","K03","K04","K05","K06"})
+
     def test_bundled_android_bank_is_the_exact_authored_source(self):
         root=Path(__file__).resolve().parents[3]
         asset=root/"app/src/main/assets/asterion/creator-construction-pairs-v1.json"
         if asset.is_file():
             self.assertEqual(json.loads(asset.read_text()),build_bank())
         # Standalone Files checkout still validates its own independent bank.
-        self.assertEqual(len(build_bank()["sealed"]),1)
+        self.assertEqual({row["pair"]["tree"]["derivative"] for row in build_bank()["sealed"]},{f"K{i:02}" for i in range(1,7)})

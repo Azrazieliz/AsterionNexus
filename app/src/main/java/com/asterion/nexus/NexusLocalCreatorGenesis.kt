@@ -32,7 +32,20 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
                         graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.frozen(population)):JSONObject{
         recheck(c,signal)
         val raw=c.assets.open(graph.asset).use{it.readBytes()}
-        return NexusCreatorIntake.request(raw,prepared.media,approval,pin)
+        if(graph==approval.graph)return NexusCreatorIntake.request(raw,prepared.media,approval,pin)
+        // Recovering an older trained topology may require a different
+        // graph for the exact same separately frozen held-out work. Do
+        // not modify its teaching permission or feed it to acquisition.
+        require(population.getBoolean("heldOut"))
+        val recipe=NexusCreatorPersonalLesson.Recipe.read(population.getJSONObject("recipe"))
+        val evidence=fixture(population.getString("id"),true)
+        val owner=population.getString("owner")
+        val operator=NexusExecutableKeys.retainedOperator().encoded
+        require(hash(operator)==owner)
+        val resealed=lesson.prepare(recipe,evidence.frames,evidence.audio,owner,true,population.optJSONObject("fullPair"),graph)
+        val envelope=resealed.envelope(operator,NexusExecutableKeys.sign(p.utf8(resealed.signed)))
+        val exact=NexusCreatorApproval.read(envelope,owner,System.currentTimeMillis())
+        return NexusCreatorIntake.request(raw,resealed.media,exact,NexusCreatorIntake.inspect(resealed.media,exact))
     }
     override fun prepare(c:Context,signal:CancellationSignal):JSONObject{
         require(!population.getBoolean("heldOut")){"Sealed Creator exercises are never optimizer inputs."}
@@ -87,7 +100,7 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
                 "Stereo tone, ${actual.cycles} cycles in 256 samples, amplitude ${actual.amplitude}",
                 "$mark moves one pixel $direction per frame on row ${first.y}",at,maximum,p.digest("local-creator-genesis:$id"))
             val operator=NexusExecutableKeys.operator().encoded;val owner=hash(operator)
-            val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=fullPair)
+            val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=fullPair,graph=graph)
             val envelope=prepared.envelope(operator,NexusExecutableKeys.sign(p.utf8(prepared.signed)))
             val frozen=JSONObject().put("schema","nexus.local-creator-laboratory/1").put("id",id)
                 .put("recipe",recipe.wire()).put("owner",owner).put("heldOut",heldOut).put("envelope",envelope.toString(Charsets.UTF_8))
@@ -99,7 +112,7 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
         fun restore(population:JSONObject,signal:CancellationSignal):NexusLocalCreatorGenesis{
             signal.throwIfCanceled()
             require(population.getString("schema")=="nexus.local-creator-laboratory/1")
-            NexusCreatorIntake.Graph.frozen(population)
+            val graph=NexusCreatorIntake.Graph.frozen(population)
             val id=population.getString("id");require(p.uuid.matches(id))
             val recipe=NexusCreatorPersonalLesson.Recipe.read(population.getJSONObject("recipe"))
             val heldOut=population.getBoolean("heldOut");val actual=fixture(id,heldOut);val held=fixture(id,!heldOut)
@@ -108,8 +121,8 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
             val owner=population.getString("owner")
             require(hash(NexusExecutableKeys.retainedOperator().encoded)==owner){"Local Creator approval key changed."}
             val approval=NexusCreatorApproval.read(p.utf8(population.getString("envelope")),owner,System.currentTimeMillis())
-            val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=population.optJSONObject("fullPair"))
-            require(p.digest(prepared.signed)==approval.scopeSha)
+            val prepared=lesson.prepare(recipe,actual.frames,actual.audio,owner,analyticLaboratory=true,fullPair=population.optJSONObject("fullPair"),graph=graph)
+            require(p.digest(prepared.signed)==approval.scopeSha&&approval.graph==graph)
             val pin=NexusCreatorIntake.inspect(prepared.media,approval)
             return NexusLocalCreatorGenesis(population,prepared,approval,pin)
         }

@@ -274,7 +274,7 @@ impl Graph<'_, '_> {
         if role == "operator-induction" {
             for (output, slot, columns) in [
                 ("family", "family", 16),
-                ("obligations", "obligation", m.n("context_width")),
+                ("obligations", "obligation", m.creator_obligations),
                 ("parameters", "parameter", 8),
                 ("resource_prediction", "cost", 3),
             ] {

@@ -85,6 +85,10 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     let request=parse(request_raw,&mut b)?;
     let grant=Grant{root,maximum,verify:true};
     authorize(&request,Some(&grant),&mut b)?;
+    // The independently signed acquisition may already authorize a larger
+    // resident computation window. Evaluation is bounded by the very same
+    // native storage-derived grant, not the historical exercise default.
+    b.limits.work=private_work(&request,&grant)?;
     let full_creator=request["profile"]=="E09"&&request["proposal"]["architecture"]["source"]["purpose"]=="initial-owned-acquisition";
     if !full_creator&&(!matches!(request["profile"].as_str(),Some("E03"|"E06"|"E09"))||
         request["proposal"]["architecture"]["source"]["purpose"]!="private-component-study"){
@@ -116,23 +120,47 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
         let independent=&holdout["sourceRequest"];
         let arch=&request["proposal"]["architecture"];
         let held_arch=&independent["proposal"]["architecture"];
+        // Sampling weights decide optimizer exposure, not the mathematical
+        // definition of the separately evaluated objective. Older trained
+        // schedules can be compared on the same independent new examples.
+        let stage_semantics=|q:&Value|->Option<Vec<Value>>{
+            q["proposal"]["acquisition"]["stages"].as_array().map(|rows|rows.iter().map(|row|{
+                let mut copy=row.clone();
+                if let Some(fields)=copy.as_object_mut(){fields.remove("weight");}
+                copy
+            }).collect())
+        };
         if independent["profile"]!="E09"||independent["authority"]["partition"]!="sealed"||
             independent["authority"]["learningAllowed"]!=false||independent["authority"]["sealedTruth"]!=true||
             roots(&independent["authority"]["originals"])?!=held||
             held_arch["programs"]!=arch["programs"]||held_arch["parameters"]!=arch["parameters"]||
             held_arch["source"]["creatorProfile"]!=arch["source"]["creatorProfile"]||
-            independent["proposal"]["acquisition"]["stages"]!=request["proposal"]["acquisition"]["stages"]||
+            stage_semantics(independent)!=stage_semantics(&request)||
             held_arch["source"]["ownedAssets"].get("initialCreator").is_none(){
             return Err("E_EVIDENCE: independent full Creator exercise profile and originals".into());
         }
         let stages=independent["proposal"]["acquisition"]["stages"].as_array().ok_or("E_MODEL: held Creator roles")?;
-        if raw_rows.len()!=stages.len(){return Err("E_EVIDENCE: every held-out Creator role required".into());}
+        let count=bootstrap_lower::creator_bundle_count(independent,&mut b)?;
+        let trained=bootstrap_lower::creator_bundle_count(&request,&mut b)?;
+        // A previous single-pair model can still be evaluated against the
+        // new separate broader holdout. For bundles, verify source/work
+        // independence as well as the enclosing lesson digests.
+        if raw_rows.len()!=stages.len()+count-1{return Err("E_EVIDENCE: every held-out Creator study required".into());}
+        if trained>1||count>1{
+            let acquired=bootstrap_lower::creator_bundle_identities(&request,&mut b)?;
+            let sealed=bootstrap_lower::creator_bundle_identities(independent,&mut b)?;
+            if !acquired.is_disjoint(&sealed){return Err("E_EVIDENCE: held-out Creator pair source or work overlaps learning".into());}
+        }
         let mut projected=raw_rows.clone();
         let size=value_bytes(&holdout["samples"],b.limits.memory_bytes,0)?;
         b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(size).ok_or("E_RESOURCE: held Creator sample residency")?;
         for (i,row) in projected.iter_mut().enumerate(){
-            if row["stage"]!=format!("stage-{i}"){return Err("E_EVIDENCE: independent Creator role order".into());}
-            let role=operative::field(&stages[i],"entry")?;
+            let stage=if i<count{0}else{i-count+1};
+            if row["stage"]!=format!("stage-{stage}"){return Err("E_EVIDENCE: independent Creator role order".into());}
+            if stage==0&&count>1&&row["fields"]["constructorOrdinal"].as_u64()!=Some(i as u64){
+                return Err("E_EVIDENCE: independent constructor ordinal".into());
+            }
+            let role=operative::field(&stages[stage],"entry")?;
             storage::project_held_creator(independent,role,row,&mut b)?;
         }
         Some(projected)
@@ -150,8 +178,9 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     let limit=b.limits.memory_bytes.checked_sub(value_bytes(&holdout,b.limits.memory_bytes,0)?).ok_or("E_RESOURCE: laboratory holdout residency")?;
     let source=Parameters{work:&work,saved:Some(&saved),seed:&checked.recipe["seed"],declarations:&checked.parameters};
     let initial=Parameters{saved:None,..source};
-    let before=loss(&checked,&initial,rows,limit,b.limits.work/2,c)?;
-    let after=loss(&checked,&source,rows,limit,b.limits.work/2,c)?;
+    let observation_work=b.limits.work.saturating_sub(b.work)/2;
+    let before=loss(&checked,&initial,rows,limit,observation_work,c)?;
+    let after=loss(&checked,&source,rows,limit,observation_work,c)?;
     Ok(serde_json::to_vec(&json!({"schema":"asterion.local-laboratory-comparison/1","profile":request["profile"],
         "requestSha256":rev,"checkpointSha256":format!("{:x}",Sha256::digest(previous)),
         "holdoutSha256":format!("{:x}",Sha256::digest(holdout_raw)),"before":before,"after":after,
