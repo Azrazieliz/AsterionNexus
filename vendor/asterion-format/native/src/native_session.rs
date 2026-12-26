@@ -316,11 +316,19 @@ impl NativeSession{
 /// Input, decoded native tree and host projection share this one live-memory
 /// grant. In particular a byte string cannot expand to millions of JSON number
 /// slots before the host notices its decoded size.
+/// Transient typed calls share the real admitted memory grant, not the
+/// neutral persisted-record decoder's fixed item count. Each CBOR item
+/// occupies at least one byte; actual heap allocations are bounded separately.
+pub(crate) fn literal_call_codec(maximum:u64)->Result<cbor::Limits>{
+    let bytes=usize::try_from(maximum)?;
+    Ok(cbor::Limits{bytes:bytes/4,items:bytes/4,depth:128})
+}
 pub(crate) fn decode_projection(bytes:&[u8],maximum:u64)->Result<Value>{decode_projection_mode(bytes,maximum,false)}
 pub(crate) fn decode_literal_call_projection(bytes:&[u8],maximum:u64)->Result<Value>{decode_projection_mode(bytes,maximum,true)}
 fn decode_projection_mode(bytes:&[u8],maximum:u64,literal_call:bool)->Result<Value>{
     let available=maximum.checked_sub(bytes.len()as u64).ok_or("E_RESOURCE_EXHAUSTED: native decode input memory")?;
-    let native=cbor::decode_bounded(bytes,cbor::Limits::default(),usize::try_from(available)?)?;
+    let codec=if literal_call{literal_call_codec(maximum)?}else{cbor::Limits::default()};
+    let native=cbor::decode_bounded(bytes,codec,usize::try_from(available)?)?;
     let remaining=available.checked_sub(cbor::value_bytes(&native,available)?).ok_or("E_RESOURCE_EXHAUSTED: native decode/projection memory")?;
     projected_bytes_mode(&native,remaining,0,literal_call)?;projection_mode(&native,literal_call)
 }
@@ -3255,7 +3263,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
             .ok_or("E_RESOURCE_EXHAUSTED: native call decode work")?;
         let size=usize::try_from(maximum_memory)?;
         if input.len()>size/8{return Err("E_RESOURCE_EXHAUSTED: nested request decoding reservation".into());}
-        let codec=cbor::Limits{bytes:(32<<20).min(size/8),items:1_000_000.min(size/1024),depth:128};
+        let codec=literal_call_codec(maximum_memory)?;
         b.charge(decoding_work,0)?;
         let mut q=decode_literal_call_projection(input,maximum_memory)?;
         let decoded=crate::native_program::value_bytes(&q,maximum_memory,0)?.checked_add(input.len() as u64).ok_or("E_RESOURCE_EXHAUSTED: nested projection extent")?;
@@ -3652,6 +3660,16 @@ mod authored_recognition_character_profile_scope{
 #[cfg(test)]
 mod literal_call_tests{
     use super::*;
+    #[test]fn full_image_wire_is_limited_by_actual_memory_not_the_file_decoder_item_count()->Result<()>{
+        let count=4*512*512;
+        let image=cbor::Value::Array((0..count).map(|i|cbor::Value::float((i%255)as f64/256.)).collect());
+        assert!(cbor::encode(&image,Default::default()).is_err());
+        let raw=cbor::encode(&image,literal_call_codec(256<<20)?)?;
+        assert_eq!(decode_literal_call_projection(&raw,256<<20)?.as_array().unwrap().len(),count);
+        assert!(decode_literal_call_projection(&raw,8<<20).is_err());
+        assert!(decode_projection(&raw,256<<20).is_err());Ok(())
+    }
+
     #[test]fn exact_literal_utf8_is_wire_only_and_keeps_canonical_records_unchanged()->Result<()>{
         let literal=json!({"text":"Áda 雪","nested":["é",{"nativeBytes":[0,1,255]}]});
         assert!(native_value(&literal).is_err());

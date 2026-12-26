@@ -11,6 +11,47 @@ use std::cell::{RefCell,Cell};
 fn shape(value:&Value)->Result<Vec<usize>>{
     value.as_array().ok_or("E_TYPE: tensor shape")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: tensor axis")?)?)).collect()
 }
+// Private acquisition transport: keep actual f32 bits without one JSON
+// allocation per scalar. Public observation operations keep their schema.
+const NATIVE_F32_HEX:&str="f32leHex";
+const COMPACT_THRESHOLD:usize=4096;
+fn encode_f32_hex(values:impl Iterator<Item=Result<f32>>,extent:usize)->Result<String>{
+    let mut raw=Vec::new();raw.try_reserve_exact(extent.checked_mul(8).ok_or("E_LIMIT: compact f32 extent")?)?;
+    const HEX:&[u8;16]=b"0123456789abcdef";let mut count=0usize;
+    for value in values{let value=value?;if !value.is_finite()||count>=extent{return Err("E_TYPE: finite exact compact f32 scalar extent".into());}
+        for byte in value.to_le_bytes(){raw.push(HEX[(byte>>4)as usize]);raw.push(HEX[(byte&15)as usize]);}count+=1;}
+    if count!=extent{return Err("E_TYPE: exact compact f32 array extent".into());}Ok(String::from_utf8(raw)?)
+}
+pub(crate) fn compact_f32_record(dimensions:&[usize],values:Vec<f32>)->Result<Value>{
+    let extent=owned_inference::extent(dimensions)?;if extent!=values.len(){return Err("E_SHAPE: actual compact f32 array extent".into());}
+    if extent<COMPACT_THRESHOLD{return Ok(json!({"shape":dimensions,"dtype":"f32le","values":values}));}
+    let packed=encode_f32_hex(values.into_iter().map(Ok),extent)?;
+    let mut result=json!({"shape":dimensions,"dtype":"f32le"});result[NATIVE_F32_HEX]=Value::String(packed);Ok(result)
+}
+pub(crate) fn compact_f32_source_extent(value:&Value)->Result<Option<u64>>{
+    if !matches!(value["dtype"].as_str(),Some("float32"|"f32"|"<f4"|"f32le")){return Ok(None);}
+    let Some(raw)=value["values"].as_array().filter(|v|v.len()>=COMPACT_THRESHOLD)else{return Ok(None)};
+    if value.as_object().is_none_or(|fields|fields.len()!=3){return Ok(None);}
+    if value.get("bytes").is_some()||value.get(NATIVE_F32_HEX).is_some(){return Err("E_TYPE: competing actual f32 input representations".into());}
+    let extent=owned_inference::extent(&shape(&value["shape"])?)?;
+    if raw.len()!=extent{return Err("E_SHAPE: native source f32 tensor extent".into());}
+    Ok(Some(u64::try_from(extent)?.checked_mul(8).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: compact source f32 allocation")?))
+}
+pub(crate) fn compact_f32_source(value:&Value)->Result<Value>{
+    let raw=value["values"].as_array().ok_or("E_TYPE: compact source real scalars")?;
+    let dimensions=shape(&value["shape"])?;let extent=owned_inference::extent(&dimensions)?;
+    let packed=encode_f32_hex(raw.iter().map(|value|value.as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).map(|n|n as f32)
+        .ok_or_else(||"E_TYPE: actual finite f32 source observation".into())),extent)?;
+    let mut result=json!({"shape":dimensions,"dtype":value["dtype"]});result[NATIVE_F32_HEX]=Value::String(packed);Ok(result)
+}
+pub(crate) fn compact_f32_count(value:&Value)->Result<Option<u64>>{
+    let Some(packed)=value.get(NATIVE_F32_HEX)else{return Ok(None)};
+    if !matches!(value["dtype"].as_str(),Some("float32"|"f32"|"<f4"|"f32le"))||value.get("values").is_some()||value.get("bytes").is_some(){return Err("E_TYPE: competing or incompatible compact f32 representations".into());}
+    let extent=owned_inference::extent(&shape(&value["shape"])?)?;
+    let raw=packed.as_str().ok_or("E_TYPE: compact f32 byte string")?;
+    if raw.len()!=extent.checked_mul(8).ok_or("E_LIMIT: compact f32 byte extent")?||!raw.bytes().all(|n|n.is_ascii_digit()||matches!(n,b'a'..=b'f')){return Err("E_TYPE: actual compact f32 byte extent or encoding".into());}
+    Ok(Some(u64::try_from(extent)?))
+}
 fn tensor(value:&Value)->Result<Tensor>{tensor_for(value,&Value::Null)}
 pub(crate) fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
     let dtype=value["dtype"].as_str().unwrap_or("float32");
@@ -44,7 +85,13 @@ pub(crate) fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
     };
     let dimensions=shape(&value["shape"])?;
     let extent=dimensions.iter().try_fold(1usize,|size,axis|size.checked_mul(*axis).ok_or("E_LIMIT: input tensor extent"))?;
-    let values=if let Some(raw)=value.get("bytes"){
+    let values=if let Some(actual)=compact_f32_count(value)?{
+        if !direct||actual!=extent as u64{return Err("E_TYPE: exact compact f32 shape and dtype".into());}
+        let raw=value[NATIVE_F32_HEX].as_str().ok_or("E_TYPE: compact f32 bytes")?.as_bytes();
+        fn nibble(v:u8)->u8{if v.is_ascii_digit(){v-b'0'}else{v-b'a'+10}}
+        let mut values=Vec::new();values.try_reserve_exact(extent)?;
+        for word in raw.chunks_exact(8){let mut bytes=[0u8;4];for(i,pair)in word.chunks_exact(2).enumerate(){bytes[i]=(nibble(pair[0])<<4)|nibble(pair[1]);}values.push(f32::from_le_bytes(bytes));}values
+    }else if let Some(raw)=value.get("bytes"){
         if !direct{return Err("E_INCOMPATIBLE: packed source conversion needs the owned source's declared byte decoder before this numerical input".into());}
         if value.get("values").is_some(){return Err("E_TYPE: tensor has competing scalar and byte representations".into());}
         let raw=raw.get("nativeBytes").unwrap_or(raw).as_array().ok_or("E_TYPE: actual f32le native bytes")?;
@@ -689,6 +736,16 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
 #[cfg(test)]
 mod boundary_tests{
     use super::*;
+    #[test]fn compact_full_image_retains_every_native_f32_bit()->Result<()>{
+        let values=(0..4*512*512).map(|i|if i==0{-0.0f32}else{(i%2049)as f32/1024.-1.}).collect::<Vec<_>>();
+        let scalar=json!({"shape":[1,4,512,512],"dtype":"f32le","values":values});
+        let packed=compact_f32_source(&scalar)?;
+        assert!(crate::native_program::value_bytes(&packed,1<<30,0)?<crate::native_program::value_bytes(&scalar,1<<30,0)?/2);
+        let old=tensor_for(&scalar,&Value::Null)?;let new=tensor_for(&packed,&Value::Null)?;
+        assert_eq!(old.shape,new.shape);assert!(old.values.iter().zip(new.values).all(|(a,b)|a.to_bits()==b.to_bits()));
+        let mut bad=packed;bad["values"]=json!([0]);assert!(tensor_for(&bad,&Value::Null).is_err());Ok(())
+    }
+
     #[test]
     fn declared_native_types_cannot_silently_enter_f32_kernel()->Result<()>{
         assert!(tensor(&json!({"shape":[1],"values":[9_007_199_254_740_993u64],"dtype":"uint64"})).is_err());

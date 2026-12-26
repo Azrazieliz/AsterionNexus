@@ -405,7 +405,17 @@ def compile_solver(prefix, construction, functions, *, live_ratios=None, live_fr
     step = L([("values", G(V("iterate"), "/values")), ("previous", G(V("iterate"), "/evaluation")),
         ("softPhase", G(V("previous"), "/hardValid")), ("residual", Call(prefix + "/residual", V("values"), V("state"), V("context"), V("softPhase"))),
         ("differences", Map(Range(C(0), C(len(names))), column, "column")), ("jacobian", Map(V("differences"), G(V("item"), "/values"))),
-        ("delta", {"op": "linear.solve", "matrix": hessian, "right": right}),
+        # Diagonal equilibration of the same damped system: normalized
+        # contacts and inactive coordinates otherwise differ by many orders
+        # of magnitude. Restore the original-space delta, without changing
+        # any residual, constraint, damping, or solver tolerance.
+        ("hessian", hessian), ("right", right),
+        ("scale", Map(Range(C(0), C(len(names))), A("sqrt", At(At(V("hessian"), V("diag")), V("diag"))), "diag")),
+        ("scaledMatrix", Map(Range(C(0), C(len(names))), Map(Range(C(0), C(len(names))),
+            A("div", At(At(V("hessian"), V("row")), V("column")), A("mul", At(V("scale"), V("row")), At(V("scale"), V("column")))), "column"), "row")),
+        ("scaledRight", Map(Range(C(0), C(len(names))), A("div", At(V("right"), V("row")), At(V("scale"), V("row"))), "row")),
+        ("scaledDelta", {"op": "linear.solve", "matrix": V("scaledMatrix"), "right": V("scaledRight")}),
+        ("delta", Map(Range(C(0), C(len(names))), A("div", At(V("scaledDelta"), V("row")), At(V("scale"), V("row"))), "row")),
         ("lineSearch", line_search), ("chosen", G(V("lineSearch"), "/choice")),
         ("trace", Concat(G(V("iterate"), "/trace"), List(R(iteration=G(V("iterate"), "/iterations"), differenceWitnesses=V("differences"),
             rejectedCandidates=G(V("lineSearch"), "/rejected"), proposedDelta=V("delta"), accepted=Q("ne", V("chosen"), C(None))))))],

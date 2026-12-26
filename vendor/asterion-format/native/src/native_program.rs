@@ -1302,7 +1302,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
         Ok(match op{
             "linear.solve"=>{
                 let matrix=self.eval(&e["matrix"],scope,depth+1)?;let right=self.eval(&e["right"],scope,depth+1)?;
-                let tolerance=match e.get("pivotTolerance"){None=>1e-12,Some(v)=>numeric(v)?};
+                let tolerance=match e.get("pivotTolerance"){None=>1e-12,Some(v) if v.is_number()=>numeric(v)?,Some(v)=>numeric(&self.eval(v,scope,depth+1)?)?};
                 self.solve(&matrix,&right,tolerance)?
             }
             "linear.rowProjection"=>{

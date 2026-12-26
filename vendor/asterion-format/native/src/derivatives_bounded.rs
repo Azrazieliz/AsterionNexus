@@ -942,6 +942,7 @@ fn native_content(view: &View<'_>, value: &Value, medium: &str, p: &mut Projecti
             }
         }
     }
+    if medium=="animation"{if let Some(frames)=value["frames"].as_array(){p.budget.charge(u64::try_from(frames.len())?,0)?;}}
     Ok(super::has_native_content(view.snapshot, value, medium))
 }
 

@@ -454,10 +454,13 @@ fn artwork_proposal_observations(sample:&Value,b:&mut Budget<'_>)->Result<Value>
     for(name,value)in fields{
         b.branch()?;
         let shape=value.get("shape").and_then(Value::as_array);
-        if let Some(shape)=shape.filter(|_|value.get("values").is_some()){
+        if let Some(shape)=shape.filter(|_|value.get("values").is_some()||value.get("f32leHex").is_some()){
             let count=shape.iter().try_fold(1u64,|n,v|n.checked_mul(v.as_u64().filter(|v|*v>0)?))
                 .ok_or("E_SHAPE: actual prepared Artwork observation extent")?;
-            if value["values"].as_array().is_none_or(|v|v.len()as u64!=count){return Err("E_SHAPE: actual prepared Artwork observation array".into());}
+            if let Some(packed)=crate::native_kernels::compact_f32_count(value)?{
+                b.charge(packed.checked_mul(8).ok_or("E_LIMIT: actual compact prepared observation")?,0)?;
+                if packed!=count{return Err("E_SHAPE: actual prepared Artwork compact extent".into());}
+            }else if value["values"].as_array().is_none_or(|v|v.len()as u64!=count){return Err("E_SHAPE: actual prepared Artwork observation array".into());}
             summaries.insert(name.clone(),json!({"shape":shape,"dtype":value["dtype"],"elements":count,
                 "valuesRetainedInProposal":false,"sourcePreparation":media[0]["execution"]}));
         }else{
@@ -466,6 +469,40 @@ fn artwork_proposal_observations(sample:&Value,b:&mut Budget<'_>)->Result<Value>
         }
     }
     Ok(json!({"schema":"asterion.e01-retained-source-observation-descriptors/1","originalSha256":media[0]["sourceObservation"]["sha256"],
+        "actualPreparedFields":summaries,"numericalTrainingReopensOriginal":true,"claimsCanonicalTruth":false}))
+}
+
+fn specialty_corpus_proposal_observations(sample:&Value,modality:&str,b:&mut Budget<'_>)->Result<Value>{
+    // Deterministic standalone architecture providers consume root/rights
+    // identities. The actual optimizer reopens every exact original.
+    let fields=sample["fields"].as_object().ok_or("E_EVIDENCE: actual specialist prepared observations")?;
+    let receipts=sample["preparation"].as_array().ok_or("E_EVIDENCE: actual specialist preparation receipts")?;
+    let media=receipts.iter().filter(|row|row["sourceObservation"]["modality"]==modality&&
+        row["sourceObservation"]["interpretation"]=="actual-decoded-source"&&row["sourceObservation"]["claimsCanonicalTruth"]==false).collect::<Vec<_>>();
+    if media.is_empty(){return Err("E_EVIDENCE: exact original specialist preparation absent".into());}
+    let mut originals=BTreeSet::new();
+    for row in &media{b.branch()?;let root=operative::field(&row["sourceObservation"],"sha256")?;Digest::from_str(root)?;
+        if !sample["evidence"].as_array().is_some_and(|roots|roots.iter().any(|v|v==root)){return Err("E_INTEGRITY: specialist proposal original is outside actual corpus evidence".into());}
+        originals.insert(root.to_owned());}
+    let mut summaries=serde_json::Map::new();
+    for(name,value)in fields{
+        b.branch()?;let shape=value.get("shape").and_then(Value::as_array);
+        if let Some(shape)=shape.filter(|_|value.get("values").is_some()||value.get("f32leHex").is_some()){
+            let count=shape.iter().try_fold(1u64,|n,v|n.checked_mul(v.as_u64().filter(|v|*v>0)?)).ok_or("E_SHAPE: actual specialist observation extent")?;
+            if let Some(packed)=crate::native_kernels::compact_f32_count(value)?{
+                b.charge(packed.checked_mul(8).ok_or("E_LIMIT: compact specialist observation")?,0)?;
+                if packed!=count{return Err("E_SHAPE: exact compact specialist observation extent".into());}
+            }else if value["values"].as_array().is_none_or(|v|v.len()as u64!=count){return Err("E_SHAPE: actual specialist observation array extent".into());}
+            let matches=media.iter().filter(|r|r["fields"].get(name).is_some()).collect::<Vec<_>>();
+            if matches.len()!=1{return Err("E_INTEGRITY: exact specialist tensor preparation incidence".into());}
+            summaries.insert(name.clone(),json!({"shape":shape,"dtype":value["dtype"],"elements":count,
+                "valuesRetainedInProposal":false,"sourcePreparation":matches[0]["execution"],"originalSha256":matches[0]["sourceObservation"]["sha256"]}));
+        }else{
+            let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;b.charge(extent.div_ceil(16)+1,0)?;
+            summaries.insert(name.clone(),value.clone());
+        }
+    }
+    Ok(json!({"schema":"asterion.retained-specialist-corpus-observation-descriptors/1","modality":modality,"originalSha256":originals,
         "actualPreparedFields":summaries,"numericalTrainingReopensOriginal":true,"claimsCanonicalTruth":false}))
 }
 
@@ -772,6 +809,36 @@ impl NativeSession{
         let id=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual E09 profile")?.object.to_string();
         self.source.record("objects",&id,b)?.ok_or_else(||"E_INCOMPLETE: independently owned E09 state".into())
     }
+    fn corpus_preparation_roster(&self,profile:&Value,b:&mut Budget<'_>)->Result<serde_json::Map<String,Value>>{
+        let data=&profile["payload"]["data"];
+        if let Some(value)=data.get("nativePreparationOperations"){
+            let records=value.as_object().ok_or("E_TYPE: actual owned raw-source preparation mechanisms")?;
+            b.charge(records.len()as u64,0)?;return Ok(records.clone());
+        }
+        // Recover the redundant enrollment linkage from the exact earlier
+        // standalone image source; do not rewrite or replace its signed bytes.
+        let code=self.standalone_image_training_source().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
+        let profiles=data["artworkCorpusTrainingProfiles"].as_object().filter(|rows|rows.len()==1)
+            .ok_or("E_INTEGRITY: exact standalone image source acquisition roster")?;
+        let (architecture,descriptor)=profiles.iter().next().unwrap();
+        if !architecture.starts_with(&format!("construct/architecture/{code}/"))||!architecture.ends_with("/artwork-corpus")||
+            !data["architectureProviderOperations"][&code].as_array().is_some_and(|rows|rows.iter().any(|name|name==architecture)){
+            return Err("E_INTEGRITY: exact independently owned image architecture".into());
+        }
+        let preparation=operative::field(&descriptor["preparations"],"artwork-texture")?;
+        let metadata=operative::field(descriptor,"metadataPreparation")?;
+        let prefix=format!("acquire/prepare/observe/image/standalone/{code}/");
+        if !preparation.starts_with(&prefix)||!preparation.ends_with("/artwork-texture")||metadata!="acquire/prepare/native-record"{
+            return Err("E_INTEGRITY: independent image original and metadata preparation roles".into());
+        }
+        let exports=&self.source.reader.manifest().manifest.exports;let mut records=serde_json::Map::new();
+        for (operation,modality) in [(preparation,"image"),(metadata,"native-record")]{
+            b.charge(1,0)?;let export=exports.get(operation).ok_or("E_INCOMPLETE: signed standalone image preparation export")?;
+            let mechanism=export.object.to_string();
+            if profile["payload"]["operations"][operation]!=mechanism{return Err("E_INTEGRITY: signed standalone image preparation differs from its manifest".into());}
+            records.insert(operation.to_owned(),json!({"mechanism":mechanism,"modality":modality,"canonicalWrite":false}));
+        }Ok(records)
+    }
     fn corpus_info(&self,configuration:&Value,name:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         self.corpus_info_for(configuration,name,false,b,cancel)
     }
@@ -935,7 +1002,8 @@ impl NativeSession{
             }
             return Ok(result);
         }
-        let prepared=profile["payload"]["data"]["nativePreparationOperations"].as_object().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
+        let prepared=self.corpus_preparation_roster(profile,b)?;
+        let compact_numerical=configuration["derivatives"].as_array().is_some_and(|rows|!rows.is_empty()&&rows.iter().all(|v|matches!(v.as_str(),Some("E01"|"E02"|"E03"|"E04"|"E05"))));
         let _sources=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: actual source preparation ownership")?)?;
         let original_preparations=row["preparations"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual paired source transformations required")?;
         // Only an explicitly signed repeat-visit recipe changes its
@@ -975,10 +1043,12 @@ impl NativeSession{
         }else{original_preparations};
         let cache_key=if let Some(cache)=cache.as_deref().filter(|cache|cache.maximum_entry()>=1024&&
             row["memoryRights"]["remember"]!=false&&sources.values().all(|source|source["memoryRights"]["remember"]!=false)){
-            Some(cache.key(&json!({"producer":self.source.namespace(),"revision":self.source.revision(),"corpus":corpus,
+            let mut signature=json!({"producer":self.source.namespace(),"revision":self.source.revision(),"corpus":corpus,
                 "ordinal":ordinal,"index":result["indexDigest"],"sample":result["sampleDigest"],"purpose":purpose,
                 "rights":row["rightsReceipt"],"sources":handles.iter().map(|(name,handle)|(name,prepared_cache::resource_pin(handle))).collect::<BTreeMap<_,_>>(),
-                "preparations":preparations}),b)?)
+                "preparations":preparations});
+            if compact_numerical{signature["preparedRepresentation"]=json!("f32le-hex/1");}
+            Some(cache.key(&signature,b)?)
         }else{None};
         let cached=match (cache_key.as_deref(),cache.as_deref()){
             (Some(key),Some(bank))=>bank.load(key,self,b)?,
@@ -1064,10 +1134,15 @@ impl NativeSession{
                 for(name,pointer)in preparation["fields"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual prepared field bindings")?{
                     let pointer=pointer.as_str().filter(|value|value.starts_with('/')).ok_or("E_TYPE: exact observed preparation field pointer")?;
                     let value=output["result"]["fields"].pointer(pointer).ok_or("E_EVIDENCE: requested actual training field is absent")?;
-                    let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;bytes=bytes.checked_add(extent).ok_or("E_LIMIT: actual paired training fields")?;
-                    if bytes>maximum||bytes>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: actual complete prepared sample grant".into());}
+                    let compact=if compact_numerical&&matches!(enrolled["modality"].as_str(),Some("image"|"geometry"|"video"|"audio")){crate::native_kernels::compact_f32_source_extent(value)?}else{None};
+                    let extent=match compact{Some(n)=>n,None=>crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?};
                     field_retention.push(self.reserve_external(extent.checked_add(1024).ok_or("E_LIMIT: retained preparation field")?)?);
-                    if fields.insert(name.clone(),value.clone()).is_some(){return Err("E_CONFLICT: actual paired field would be overwritten by another source".into());}
+                    let retained=if compact.is_some(){b.charge(extent,0)?;crate::native_kernels::compact_f32_source(value)?}else{value.clone()};
+                    let actual=crate::native_program::value_bytes(&retained,b.limits.memory_bytes,0)?;
+                    if actual>extent{return Err("E_INVARIANT: actual retained preparation exceeds reserved value extent".into());}
+                    bytes=bytes.checked_add(actual).ok_or("E_LIMIT: actual paired training fields")?;
+                    if bytes>maximum{return Err("E_RESOURCE_EXHAUSTED: actual complete prepared sample grant".into());}
+                    if fields.insert(name.clone(),retained).is_some(){return Err("E_CONFLICT: actual paired field would be overwritten by another source".into());}
                 }
                 receipts.push(json!({"operation":operation,"source":source,"sourceObservation":output["result"]["source"],
                     "execution":operative::digest("native-acquisition-preparation-execution",&output["receipt"])?,"fields":preparation["fields"]}));
@@ -1677,6 +1752,12 @@ impl NativeSession{
                 }
                 let compact_artwork=matches!(derivative,"E01"|"E02")&&operation.ends_with("/artwork-corpus")&&
                     request["architectureObjective"]["goals"]["schema"]==if derivative=="E02"{"asterion.e02-native-corpus-objective/1"}else{"asterion.e01-native-corpus-objective/1"};
+                let compact_specialty=match derivative{
+                    "E03" if self.standalone_geometry_training_source().is_some()&&operation.ends_with("/geometry-corpus")&&request["architectureObjective"]["goals"]["schema"]=="asterion.e03-native-corpus-objective/1"=>Some("geometry"),
+                    "E04" if self.standalone_animation_training_source().is_some()&&operation.ends_with("/animation-corpus")&&request["architectureObjective"]["goals"]["schema"]=="asterion.e04-native-corpus-objective/1"=>Some("video"),
+                    "E05" if self.standalone_sound_training_source().is_some()&&operation.ends_with("/sound-corpus")&&request["architectureObjective"]["goals"]["schema"]=="asterion.e05-native-corpus-objective/1"=>Some("audio"),
+                    _=>None,
+                };
                 let mut evidence=Vec::new();let mut observed=serde_json::Map::new();let mut retained=0u64;let mut evidence_memory=Vec::new();let mut media=serde_json::Map::new();
                 let mut initial_bindings=BTreeMap::new();
                 let mut metric_ports=BTreeMap::new();let mut metric_provenance=Vec::new();
@@ -1745,7 +1826,7 @@ impl NativeSession{
                             }
                         }
                     }
-                    let mut row=json!({"root":sample["sampleDigest"],"sha256":sample["sampleDigest"],"native":if metric{json!({"calibratedOccurrenceOnly":true,"claimsCanonicalTruth":false})}else if compact_artwork{artwork_proposal_observations(&sample,b)?}else{sample["fields"].clone()},"rightsReceipt":sample["rightsReceipt"],"groups":sample["groups"],
+                    let mut row=json!({"root":sample["sampleDigest"],"sha256":sample["sampleDigest"],"native":if metric{json!({"calibratedOccurrenceOnly":true,"claimsCanonicalTruth":false})}else if compact_artwork{artwork_proposal_observations(&sample,b)?}else if let Some(modality)=compact_specialty{specialty_corpus_proposal_observations(&sample,modality,b)?}else{sample["fields"].clone()},"rightsReceipt":sample["rightsReceipt"],"groups":sample["groups"],
                         "provenance":provenance,
                         "uncertainty":["construction evidence; independent acceptance is separate"]});
                     if let Some(rights)=sample.get("memoryRights"){row["memoryRights"]=rights.clone();}
@@ -1762,7 +1843,7 @@ impl NativeSession{
                 }
                 let _evidence=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: source context and actual owned input")?)?;
                 let inputs=json!({"evidence":evidence,"objective":request["architectureObjective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true});
-                let outcome=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel)?;
+                let outcome=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":super::direct_experience::authored_seed(&request["seed"])?}),b,cancel)?;
                 self.check_output_retention(&outcome["dependencies"],"export",b.cancellation())?;
                 if outcome["result"]["state"]!="unaccepted-owned-architecture"||outcome["result"]["sourceRevision"]!=self.source.revision()||outcome["result"]["derivative"]!=derivative||
                     outcome["result"]["canonicalWrite"]!=false||outcome["result"]["acquisitionPerformed"]!=false{
@@ -1897,7 +1978,7 @@ impl NativeSession{
                 let context=Arc::new(AcquisitionContext{enrollment:operative::digest("native-acquisition-enrollment",&enrollment)?,program:checked.program,graphs:checked.graphs,
                     recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows},slice,warm});
                 let inputs=json!({"recipe":checked.recipe,"samples":[],"checkpoint":checkpoint,"revision":self.source.revision()});
-                let outcome=self.invoke_architecture_wire(&json!({"operation":request["acquisitionOperation"],"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),
+                let outcome=self.invoke_architecture_wire(&json!({"operation":request["acquisitionOperation"],"revision":self.source.revision(),"inputs":inputs,"seed":super::direct_experience::authored_seed(&request["seed"])?}),
                     &operation,storage.clone(),Arc::clone(&context),b,cancel.clone())?;
                 // A long numerical slice cannot publish a checkpoint under
                 // a construction lease that expired after preparation.

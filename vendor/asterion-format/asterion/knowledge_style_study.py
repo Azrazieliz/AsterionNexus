@@ -256,7 +256,7 @@ def compile_study(namespace,operation,encoder,*,experiment=None):
         ("scope",{"op":"digest","domain":"owned-style-controlled-comparison/v1","value":R(source=V("sourceHandle"),seed=I("/seed"),protectedFeatures=protected,
             variants=C(variants),experiment=C(experiment),sourceNative=V("sourceNative"))}),
         ("sourceRendered",call("render",V("sourceNative"),C("source"),C("source"),C("Actual retained subject"),V("scope"),V("sourceHandle"))),
-        ("attempts",Map(C(variants),R(variant=V("variant"),outcome={"op":"attempt","value":attempt}),"variant")),
+        ("attempts",Map(C(variants),R(variant=V("variant"),outcome=R(accepted=C(True),value=attempt)),"variant")),
         ("accepted",Map(Filter(V("attempts"),G(V("item"),"/outcome/accepted")),G(V("item"),"/outcome/value"))),
         ("baseline",At(Require(Q("eq",Len(Filter(V("accepted"),G(V("item"),"/baseline"))),C(1)),
             Filter(V("accepted"),G(V("item"),"/baseline")),"actual-baseline-style-construction-required"),C(0))),

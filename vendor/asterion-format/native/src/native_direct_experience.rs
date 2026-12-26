@@ -21,6 +21,13 @@ pub(super) fn decode_seed(value:Option<&Value>)->Result<[u8;32]>{
     }
 }
 
+/// Creator requests retain the user's numerical seed. Derive a stable
+/// sandbox stream without altering the file-visible authored value.
+pub(super) fn authored_seed(value:&Value)->Result<Value>{
+    if let Some(number)=value.as_u64(){return Ok(json!(operative::digest("native-authored-request-seed/1",&json!(number))?));}
+    decode_seed(Some(value))?;Ok(value.clone())
+}
+
 pub(super) fn operation_seed(call:&StageCall)->Result<Option<[u8;32]>>{
     if !is_direct(&call.spec){return Ok(None);}
     let context=&call.spec.context;
@@ -267,6 +274,14 @@ mod tests{
         assert_eq!(decode_seed(Some(&json!(seed))).unwrap(),seed);assert_eq!(decode_seed(None).unwrap(),[0;32]);
         assert!(decode_seed(Some(&json!("9200"))).is_err());assert!(decode_seed(Some(&json!(vec![257;32]))).is_err());
         assert!(decode_seed(Some(&json!("zz".repeat(32)))).is_err());
+    }
+    #[test]
+    fn numerical_creator_seed_preserves_explicit_streams_and_is_recoverable(){
+        let original=json!(42u64);let first=authored_seed(&original).unwrap();
+        assert_eq!(original,json!(42));assert_eq!(first,authored_seed(&original).unwrap());
+        assert_ne!(first,authored_seed(&json!(43u64)).unwrap());assert!(decode_seed(Some(&first)).is_ok());
+        let explicit=json!([9u8;32]);assert_eq!(authored_seed(&explicit).unwrap(),explicit);
+        assert_eq!(authored_seed(&first).unwrap(),first);assert!(authored_seed(&json!(-1)).is_err());
     }
     #[test]
     fn recovery_preserves_the_original_stream_without_adding_input_roles(){

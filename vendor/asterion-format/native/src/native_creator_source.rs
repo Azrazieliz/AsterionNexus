@@ -923,7 +923,7 @@ impl NativeSession{
                         companion=json!({"root":digest,"groups":clock_groups,"source":clock_source["resource"],"rightsReceipt":clock_source["rightsReceipt"]});
                         schedule=row.pointer(operative::field(clock,"pointer")?).ok_or("E_EVIDENCE: actual source frame clock selection")?.clone();roots.push(json!(digest));
                     }
-                    let request=json!({"operation":operation,"revision":self.source.revision(),"seed":request["seed"],"inputs":{
+                    let request=json!({"operation":operation,"revision":self.source.revision(),"seed":super::direct_experience::authored_seed(&request["seed"])? ,"inputs":{
                         "resource":handle,"objective":{"derivative":request["derivative"],"identity":request["identity"],"mode":request["mode"],"obligations":request["obligations"],"goals":request["objective"]["goals"]},
                         "evidence":roots,"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"track":source["track"],"schedule":schedule,"embeddedImage":source["embeddedImage"]}});
                     let output=self.invoke_metered(&request,b,cancel.clone())?;self.check_output_retention(&output["dependencies"],"export",cancel)?;
@@ -1078,7 +1078,7 @@ impl NativeSession{
                 "retainedVocalKnowledge":state["retainedVocalKnowledge"]});
             if !induction_checkpoints.is_null(){inputs["inductionCheckpoints"]=induction_checkpoints;}
             let retained=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual full-file constructor input retention")?;
-            let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel.clone())?;
+            let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":super::direct_experience::authored_seed(&request["seed"])?}),b,cancel.clone())?;
             self.check_output_retention(&output["dependencies"],"export",cancel)?;
             if output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["state"]!="unaccepted-native-closure"||output["result"]["canonicalWrite"]!=false{
                 return Err("E_INTEGRITY: actual E09 full-file generation changed its native producer or publication state".into());
@@ -1192,7 +1192,7 @@ impl NativeSession{
         // continuation; a retained checkpoint cannot extend expired rights.
         self.creator_calibration_enrollment(configuration,&request,state["sourceEvidence"].as_array_mut().ok_or("E_EVIDENCE: actual reconstruction sources")?,b,cancel)?;
         state["fittingOperation"]=json!(operation);
-        let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"seed":request["seed"],"inputs":{
+        let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"seed":super::direct_experience::authored_seed(&request["seed"])? ,"inputs":{
             "evidence":state["sourceEvidence"],"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision()}}),b,cancel.clone())?;
         self.check_output_retention(&output["dependencies"],"export",cancel)?;let result=&output["result"];
         let expected_roots=state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: actual reconstruction input scope")?.iter().map(|row|row["root"].clone()).collect::<Vec<_>>();

@@ -3,7 +3,7 @@
 //! Targets are derived by the live acquired codec, never supplied by a
 //! caller or described as observed semantic labels.
 use crate::{Result,operative::{self,Budget},owned_graph::Checked,owned_artwork_flow::{Acquired,encoder,coordinates},
-    owned_inference::{self,Budget as Numeric,Tensor},owned_training::CheckpointStorage,native_kernels::tensor_for};
+    owned_inference::{self,Budget as Numeric,Tensor},owned_training::CheckpointStorage,native_kernels::{tensor_for,compact_f32_record}};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::Arc};
 
@@ -138,7 +138,7 @@ fn actual_image(row:&Value,field:&str,valid:Option<&str>)->Result<String>{
     }
     matched.ok_or_else(||"E_EVIDENCE: actual original image field was not prepared from the Library".into())
 }
-fn record(shape:&[usize],values:Vec<f32>)->Value{json!({"shape":shape,"dtype":"f32le","values":values})}
+fn record(shape:&[usize],values:Vec<f32>)->Result<Value>{compact_f32_record(shape,values)}
 fn raster(t:&Tensor)->Result<(usize,usize,usize)>{
     match t.shape.as_slice(){[1,c,h,w] if matches!(c,3|4)&&*h>=2&&*w>=2=>Ok((*c,*h,*w)),_=>Err("E_SHAPE: actual Artwork source image grid".into())}
 }
@@ -162,7 +162,7 @@ fn adjacent(media:&Tensor,mask:&[f32],axis:usize,b:&mut Budget<'_>)->Result<(Val
     for channel in 0..c{for y in 0..gh{b.check()?;for x in 0..gw{
         let at=(channel*h+y)*w+x;values.push(media.values[at+stride]-media.values[at]);valid.push(mask[at].min(mask[at+stride]));
     }}}
-    Ok((record(&shape,values),record(&shape,valid)))
+    Ok((record(&shape,values)?,record(&shape,valid)?))
 }
 fn latent_mask(media:&Tensor,valid:&Tensor,shape:&[usize],b:&mut Budget<'_>)->Result<Value>{
     let(_,h,w)=raster(media)?;
@@ -175,7 +175,7 @@ fn latent_mask(media:&Tensor,valid:&Tensor,shape:&[usize],b:&mut Budget<'_>)->Re
         plane.push(sum/((y1-y0)*(x1-x0))as f32);
     }}
     let mut values=Vec::with_capacity(n);for _ in 0..*c{values.extend_from_slice(&plane);}
-    Ok(record(shape,values))
+    record(shape,values)
 }
 fn exact_texture(row:&Value,hash:&str,architecture:&Value)->Result<()>{
     let Some(config)=architecture["source"]["imageProfile"].get("artworkTextureCurriculum")else{return Ok(())};
@@ -313,7 +313,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     let codec=checked.graphs.get("codec").ok_or("E_MODEL: actual Artwork codec")?;
     let shape=owned_inference::integers(&codec["inputs"]["media"]["shape"])?;
     let n=owned_inference::extent(&shape)?as u64;
-    let scratch=n.checked_mul(if role=="codec"{320}else{40}).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual Artwork original and validity work")?;
+    let scratch=n.checked_mul(if role=="codec"{96}else{40}).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual Artwork original and validity work")?;
     if scratch>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: actual Artwork source observations".into());}
     let media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
     let valid=tensor_for(&row["fields"][extent_field],&Value::Null)?;
@@ -321,7 +321,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     let mask=actual_valid(&media,&valid)?;
     let mut additions=BTreeMap::new();
     if role=="codec"{
-        additions.insert("media_valid",record(&media.shape,mask.clone()));
+        additions.insert("media_valid",record(&media.shape,mask.clone())?);
         for (axis,port,vport) in [(2,"row_delta","row_delta_valid"),(3,"column_delta","column_delta_valid")]{
             let (delta,mask)=adjacent(&media,&mask,axis,b)?;
             additions.insert(port,delta);additions.insert(vport,mask);
@@ -332,9 +332,9 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
         let literal;
         if role=="edit-localization"{
             let intervention=crate::owned_artwork_intervention::region(&media,&valid,&seed,b)?;
-            additions.insert("image",record(&intervention.source.shape,intervention.source.values));
-            additions.insert("editable",record(&intervention.editable.shape,intervention.editable.values));
-            additions.insert("editable_valid",record(&intervention.editable_valid.shape,intervention.editable_valid.values));
+            additions.insert("image",record(&intervention.source.shape,intervention.source.values)?);
+            additions.insert("editable",record(&intervention.editable.shape,intervention.editable.values)?);
+            additions.insert("editable_valid",record(&intervention.editable_valid.shape,intervention.editable_valid.values)?);
             literal=Some(format!("reconstruct observed region {} {}",intervention.observation["normalizedCenter"],intervention.observation["normalizedExtent"]));
             row["artworkIntervention"]=intervention.observation;
         }else{
@@ -392,9 +392,9 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
         })();
         b.record_observed(numeric.work,0,false)?;
         let(state,t,velocity)=outcome?;
-        additions.insert("state",record(&shape,state.values));
-        additions.insert("target_velocity",record(&shape,velocity.values));
-        additions.insert("time",record(&[1],vec![t]));
+        additions.insert("state",record(&shape,state.values)?);
+        additions.insert("target_velocity",record(&shape,velocity.values)?);
+        additions.insert("time",record(&[1],vec![t])?);
         additions.insert("latent_valid",latent_mask(&media,&valid,&shape,b)?);
         if role=="native-conditioning"{
             if row["fields"].get("source").is_none()&&row["fields"].get("protected").is_none()&&config["selfSupervision"]["regions"]==true{
@@ -409,8 +409,8 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                     let key=match key.as_str(){"labels"=>"labels","fields"=>"fields","adjacency"=>"adjacency","valid"=>"valid",_=>return Err("E_INVARIANT: actual Artwork typed field".into())};
                     additions.insert(key,value.take());
                 }
-                additions.insert("source",record(&intervention.source.shape,intervention.source.values));
-                additions.insert("protected",record(&intervention.protected.shape,intervention.protected.values));
+                additions.insert("source",record(&intervention.source.shape,intervention.source.values)?);
+                additions.insert("protected",record(&intervention.protected.shape,intervention.protected.values)?);
                 row["artworkIntervention"]=intervention.observation;
             }else{
                 actual_image(row,"source",None)?;

@@ -16,13 +16,13 @@ impl NativeRouter{
             if encode_memory>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: complete native wire encoder workspace".into());}
             let encode_work=input_memory.checked_mul(4).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: native wire encode work")?;
             let call_work=maximum_work.checked_sub(encode_work).filter(|work|*work>0).ok_or("E_RESOURCE_EXHAUSTED: native wire encode work")?;
-            let codec=cbor::Limits{bytes:usize::try_from(maximum_memory/4)?.min(32<<20),items:usize::try_from(maximum_memory/1024)?.min(1_000_000),depth:128};
+            let codec=literal_call_codec(maximum_memory)?;
             used=encode_work;
-            let encoded=cbor::encode(&native_value(input)?,codec)?;
+            let encoded=cbor::encode(&native_call_value(input)?,codec)?;
             if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native argument encoding".into());}
-            // The argument bytes remain live during the callback. Its decode and
-            // execution receive the remaining allocation, never the outer cap.
-            let call_memory=maximum_memory.checked_sub(encoded.capacity()as u64).filter(|bytes|*bytes>=65536)
+            // Inner decoding accounts for the live byte length; reserve spare capacity
+            // here so the same full-resolution wire buffer is charged once.
+            let call_memory=maximum_memory.checked_sub(encoded.capacity().saturating_sub(encoded.len())as u64).filter(|bytes|*bytes>=65536)
                 .ok_or("E_RESOURCE_EXHAUSTED: native wire argument and callee workspace")?;
             let response=self.call_bounded(kind,&encoded,call_work,call_memory,cancel);
             drop(encoded);
@@ -35,11 +35,11 @@ impl NativeRouter{
             let(bytes,_)=response?;
             if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native return projection".into());}
             let decode_work=(bytes.len()as u64).checked_mul(8).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: native wire decode work")?;
-            let projection_memory=maximum_memory.checked_sub(bytes.capacity()as u64).filter(|n|*n>=65536)
+            let projection_memory=maximum_memory.checked_sub(bytes.capacity().saturating_sub(bytes.len())as u64).filter(|n|*n>=65536)
                 .ok_or("E_RESOURCE_EXHAUSTED: live native wire return bytes and decode")?;
             used=used.checked_add(decode_work).filter(|work|*work<=maximum_work)
                 .ok_or("E_RESOURCE_EXHAUSTED: complete native wire return work")?;
-            let result=decode_projection(&bytes,projection_memory)?;
+            let result=decode_literal_call_projection(&bytes,projection_memory)?;
             drop(bytes);
             let result_memory=crate::native_program::value_bytes(&result,maximum_memory,0)?;
             used=used.checked_add(result_memory.div_ceil(32)+1).filter(|work|*work<=maximum_work)

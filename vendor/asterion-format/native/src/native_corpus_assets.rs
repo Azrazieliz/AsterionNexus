@@ -756,7 +756,7 @@ impl NativeSession{
             "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
         inputs["evidence"]=evidence;
         let retained=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual native full-file construction inputs")?;
-        let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel.clone())?;
+        let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":super::direct_experience::authored_seed(&request["seed"])?}),b,cancel.clone())?;
         self.check_output_retention(&output["dependencies"],"export",cancel)?;
         if output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["state"]!="unaccepted-native-closure"||output["result"]["canonicalWrite"]!=false||
             output["result"]["nativeCandidate"]["namespace"]!=request["namespace"]||output["result"]["nativeCandidate"]["derivative"]!=derivative||output["result"]["nativeCandidate"]["portableClosure"]!=true{

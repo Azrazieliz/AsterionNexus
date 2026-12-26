@@ -210,7 +210,14 @@ fn has_native_content(snapshot: &Value, value: &Value, medium: &str) -> bool {
         "mesh" => materialized || (value["vertices"].as_array().is_some_and(|a|a.len()>=3) &&
             value["faces"].as_array().is_some_and(|a|!a.is_empty())),
         "audio"|"animation" => materialized || value["media"].as_array().is_some_and(|a|a.iter().any(|v|
-            v["resource"].as_str().is_some_and(|r|snapshot["resources"][r]["size"].as_u64().is_some_and(|n|n>0)))),
+            v["resource"].as_str().is_some_and(|r|snapshot["resources"][r]["size"].as_u64().is_some_and(|n|n>0)))) ||
+            (medium=="animation" && value["frames"].as_array().filter(|frames|!frames.is_empty()).is_some_and(|frames|
+                frames.iter().try_fold(0u64,|clock,frame|{
+                    let duration=frame["durationMs"].as_u64().filter(|n|*n>0)?;
+                    let actual_illustration=frame["width"].as_u64().is_some_and(|n|n>0)&&frame["height"].as_u64().is_some_and(|n|n>0)&&
+                        ["paths","regions","layers"].iter().any(|key|frame[*key].as_array().is_some_and(|rows|!rows.is_empty()));
+                    if actual_illustration{clock.checked_add(duration)}else{None}
+                }).is_some())),
         "mechanism"|"mechanism-study" => value.get("body").is_some() || value.get("graph").is_some() ||
             value.get("mechanism").is_some() || value["operations"].as_array().is_some_and(|a|!a.is_empty()),
         _ => value.as_object().is_some_and(|m|!m.is_empty()),

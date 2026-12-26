@@ -1323,7 +1323,10 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
         "operations":em.ops,"data":{"domain":profile,"ownedModelState":"untrained-source","standaloneImageSeed":marker,
             "architectureProviderOperations":{(profile):[architecture]},"portableProviderOperations":{(profile):[construction]},
             "artworkCorpusTrainingProfiles":{(architecture):{"sourceExtent":definition["sourceExtent"],"preparations":{"artwork-texture":prep},"metadataPreparation":metadata,"imageProfile":definition["imageProfile"],"acquisitionPerformed":false}},
-            "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: image acquisition enrollment")?}}
+            "nativePreparationOperations":{(prep):{"mechanism":em.ops[prep],"modality":"image","canonicalWrite":false,"artworkVisitSchedule":"per-corpus-epoch"},
+                (metadata):{"mechanism":em.ops[metadata],"modality":"native-record","canonicalWrite":false}},
+            "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: image acquisition enrollment")?},
+            "fullProductionClosurePendingIndependentAcquisition":true}
     }),b)?;
     let mut closure=vec![json!({"table":"objects","id":root})];
     for id in em.ops.as_object().ok_or("E_INTEGRITY: image source operation table")?.values(){closure.push(json!({"table":"mechanisms","id":id}));}
