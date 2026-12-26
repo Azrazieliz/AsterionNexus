@@ -46,6 +46,7 @@ mod storage;
 mod seed_prefix;
 pub(crate) use storage::{visual_fields,visual_field_pages,visual_selected_page,typed_geometry};
 #[path = "voice_acoustic_correction.rs"]mod acoustic_correction;
+#[path = "voice_supervised_correction.rs"]mod voice_supervised_correction;
 #[path = "initial_refinement.rs"]
 mod refinement;
 #[path = "initial_text_foundation.rs"]
@@ -398,6 +399,13 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         "maximumScheduleWeight":1048576,"learningRateRange":[1e-10,1.0],
         "weightDecayRange":[0.0,1.0],"gradientClipRange":[1e-9,10000.0]});
     let mut checked=owned_graph::admit(&request["proposal"], &enrollment, &authority, &json!({}), b)?;
+    if voice_supervised_correction::selected(request){
+        let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+        voice_supervised_correction::configure(request,&mut checked.recipe,&checked.graphs,&|n|{
+            b.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: Voice corrective incidence")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Voice corrective incidence".into())}used.set(next);Ok(())})?;
+        b.charge(used.get(),0)?;
+    }
     if acoustic_correction::validate(request)?{
         let graph=checked.graphs.get("voice.waveform-continuation").ok_or("E_MODEL: exact acoustic corrective graph")?;
         let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
@@ -675,7 +683,7 @@ fn advance_with_recovery(
     let mut request = parse(bytes, &mut b)?;
     authorize(&request, grant, &mut b)?;
     if let Some(g)=grant{b.limits.work=private_work(&request,g)?;}
-    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some()||request["proposal"]["architecture"]["source"].get("voiceAcousticCorrection").is_some()||text_foundation::selected(&request)&&!grant.is_some_and(|g|g.verify))&&parent.is_none(){
+    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some()||request["proposal"]["architecture"]["source"].get("voiceAcousticCorrection").is_some()||voice_supervised_correction::selected(&request)||text_foundation::selected(&request)&&!grant.is_some_and(|g|g.verify))&&parent.is_none(){
         return Err("E_PERMISSION: targeted acquisition requires an authenticated predecessor".into())
     }
     let revision = format!("{:x}", Sha256::digest(bytes));

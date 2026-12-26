@@ -109,13 +109,15 @@ internal object NexusNativeAcquisition {
             config.getJSONArray("derivatives").length()==1&&config.getJSONArray("derivatives").getString(0)==sourceProfile))
         config.optJSONObject("artworkLocalizedReplay")?.let{plan->
             require(sourceProfile in setOf("E01","E02")&&plan.getString("schema")==NexusArtworkLocalizedReplay.POLICY&&
-                plan.getString("sourceRevision")==revision&&plan.keys().asSequence().toSet()==setOf("schema","sourceRevision","views","parent")&&
+                plan.getString("sourceRevision")==revision&&plan.keys().asSequence().toSet().let{it==setOf("schema","sourceRevision","views","parent")||
+                    it==setOf("schema","sourceRevision","views","parent","focus")&&plan.getString("focus")==NexusArtworkLocalizedReplay.FOCUS}&&
                 request.optJSONObject("incrementalParent")?.let{NexusCorpusProtocol.same(it,plan.getJSONObject("parent"))}==true&&
                 plan.toString().toByteArray(Charsets.UTF_8).size.toLong()<=trust.resources.getLong("memory_bytes")/32)
             val views=plan.getJSONObject("views");require(views.length()>0)
             for(sha in views.keys()){
                 val row=views.getJSONObject(sha)
-                require(row.getString("sourceRevision")==revision&&NexusArtworkLocalizedReplay.exact(row,listOf(sha),row.getString("preparedViewDigest")))
+                require(row.getString("sourceRevision")==revision&&NexusArtworkLocalizedReplay.exact(row,listOf(sha),row.getString("preparedViewDigest"))&&
+                    (!plan.has("focus")||row.optString("objectiveOutput")=="packed_texture_reconstruction"))
             }
         }
         require(!config.has("artworkLocalizedReplay")||config.optJSONObject("artworkLocalizedReplay")!=null)

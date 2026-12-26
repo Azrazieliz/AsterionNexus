@@ -262,8 +262,10 @@ internal object NexusE08VisualTraining {
             store.set(key,"source",JSONObject().put("sha",sha).put("bytes",bytes).put("sourceRevision",revision).toString())
         }else if(!legacy)identity.put("schema","nexus.e08-visual-library-batch/2").put("apertures","original-space/2")
         val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
+        val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,id,"E08",parent,signal)
         val maximum=old?.takeIf{it.optString("job")==id}?.getLong("maximum")
-            ?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{NexusCreatorSpans.range(it)}
+            ?:NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,id,
+                NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,signal)
         if(mode<3&&file==null&&old?.optString("job")!=id)return null
         val active=JSONObject().put("job",id).put("maximum",maximum).put("binding",binding)
             .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).put("apertures",mode)
@@ -326,7 +328,7 @@ internal object NexusE08VisualTraining {
                 }else null
                 NexusLessonCustody.enroll(c,signal){
                     boundary();NexusNativeHost.initialize(c)
-                    fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum)
+                    fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum,inherited)
                     if(stored==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),signal,::boundary,::reserve){}
                     else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,signal,::boundary,::reserve,::enrollment){}
                     val after=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)?.progress)

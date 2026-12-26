@@ -23,4 +23,17 @@ class NexusAnimationMatchedObservationTest {
         assertFalse(comparison.getBoolean("semanticQualityVerified"))
         assertFalse(NexusAnimationMatchedObservation.compare(new,old).getBoolean("allMeasuredErrorsNonIncreasing"))
     }
+    private fun observed(a:Double,m:Double)=org.json.JSONObject().put("appearanceMae",a).put("alphaMae",0.0)
+        .put("temporalDeltaMae",m).put("alphaTemporalDeltaMae",0.0).put("observedIntervals",2)
+    @Test fun onlyDistinctPairedDevelopmentWeaknessChoosesAGroup(){
+        val base=observed(0.3,0.2)
+        fun compare(a:Double,m:Double)=NexusAnimationMatchedObservation.compare(base,observed(a,m))
+        assertEquals("motion",NexusAnimationMatchedObservation.focusedRole(compare(0.2,0.4)))
+        assertEquals("appearance",NexusAnimationMatchedObservation.focusedRole(compare(0.4,0.1)))
+        assertNull(NexusAnimationMatchedObservation.focusedRole(compare(0.5,0.4)))
+        assertNull(NexusAnimationMatchedObservation.focusedRole(compare(0.3,0.2)))
+        assertTrue(NexusAnimationMatchedObservation.retainedFocusedImprovement(compare(0.3,0.1),"motion"))
+        assertFalse(NexusAnimationMatchedObservation.retainedFocusedImprovement(compare(0.4,0.1),"motion"))
+        assertFalse(NexusAnimationMatchedObservation.retainedFocusedImprovement(compare(0.2,0.2),"motion"))
+    }
 }

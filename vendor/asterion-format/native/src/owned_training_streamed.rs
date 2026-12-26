@@ -328,6 +328,8 @@ impl<'a> Parameters<'a>{
     pub(super) fn step(&mut self,graph:&Value,stage:&Value,sample:&Value,step:u64,ordinal:u64,trainable:&BTreeSet<String>,catalog:&Rows,source:&dyn ParameterSource,parse:&Parse<'_>,controls:[f64;6],attenuate:Option<&str>,changed:&mut BTreeSet<String>,lineage:&mut LineageBatch,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let base=b.live_bytes;let previous=self.held;let before=lineage.held;
         let result=(||->Result<Value>{
+            let corrected=crate::owned_artwork_corpus::replay::active_stage(stage)?;
+            let stage=corrected.as_ref().unwrap_or(stage);
             if graph["version"]!=1||graph["origin"]!="asterion-developed"{return Err("E_MODEL: owned typed graph required for streamed acquisition".into());}
             let signatures=graph["inputs"].as_object().ok_or("E_MODEL: acquisition graph inputs")?;
             let locals=graph["parameters"].as_object().ok_or("E_MODEL: acquisition graph parameters")?;
@@ -404,7 +406,7 @@ impl<'a> Parameters<'a>{
                 put(&mut values,id.to_owned(),record,b)?;ready.complete(idx)?;
             }
             ready.finish()?;
-            let mut loss=0.0;let mut artwork_reconstruction=None;
+            let mut loss=0.0;let mut artwork_reconstruction=None;let mut packed_reconstruction=None;
             for spec in stage["objectives"].as_array().ok_or("E_MODEL: stage objectives")?{
                 let edge=graph["outputs"][field(spec,"output")?].as_str().ok_or("E_MODEL: objective output edge")?;
                 let shape=self.edge_shape(edge,&values,locals)?;
@@ -449,7 +451,10 @@ impl<'a> Parameters<'a>{
                         for(a,z)in old.iter_mut().zip(g){*a+=z;}g=old;}
                     Ok((v,self.store.save_f64(&g,&prediction.shape,b,c)?))
                 })?};
-                if stage["graph"]=="codec"&&spec["output"]=="reconstruction"&&spec["target"]=="/media"&&spec["kind"]=="l1"{artwork_reconstruction=Some(v);}
+                if stage["graph"]=="codec"&&spec["target"]=="/media"&&spec["kind"]=="l1"{
+                    if spec["output"]=="reconstruction"{artwork_reconstruction=Some(v);}
+                    if spec["output"]=="packed_texture_reconstruction"{packed_reconstruction=Some(v);}
+                }
                 loss+=v;put(&mut gradients,edge.to_owned(),record,b)?;
             }
             let response=if let Some(spec)=self.transfer.filter(|v|v["graph"]==stage["graph"]){
@@ -458,6 +463,19 @@ impl<'a> Parameters<'a>{
             }else{None};
             if !loss.is_finite(){return Err("E_NUMERIC: combined acquisition loss".into());}
             let prepared_view_digest=view.as_ref().map(|value|hash_value("native-exact-prepared-learning-view",value,b,c)).transpose()?;
+            let packed_view=if packed_reconstruction.is_some(){if let Some(view)=&view{
+                let target=view["objectives"].as_array().and_then(|rows|rows.iter().find(|row|row["objective"]["output"]=="packed_texture_reconstruction"))
+                    .ok_or("E_INTEGRITY: exact packed prepared objective")?;
+                let only=json!({"objectives":[target["objective"]]});
+                let observed=objective_ancestors(graph,&only,b,c)?;
+                let mut inputs=serde_json::Map::new();
+                for name in graph["inputs"].as_object().ok_or("E_MODEL: packed input roster")?.keys(){
+                    if observed.contains(name.as_str()){
+                        inputs.insert(name.clone(),view["inputs"].get(name).ok_or("E_INTEGRITY: actual packed input descriptor")?.clone());
+                    }
+                }
+                Some(hash_value("native-exact-packed-original-objective",&json!({"inputs":inputs,"objective":target}),b,c)?)
+            }else{None}}else{None};
             if trainable.is_empty(){
                 // Retain a forward observation, discard all scratch adjoints.
                 let digest=hash_value("native-acquisition-objectives",&objective_identity(stage,self.transfer),b,c)?;
@@ -620,7 +638,8 @@ impl<'a> Parameters<'a>{
             }
             self.prune(&values,&gradients,&merged,b,c)?;
             let mut observed=json!({"step":step+1,"stage":field(stage,"name")?,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":digest});
-            if let Some(value)=artwork_reconstruction.and_then(|loss|crate::owned_artwork_corpus::replay::observation(sample,stage,loss,prepared_view_digest.as_deref())){observed["artworkLocalizedReconstruction"]=value;}
+            let packed=packed_reconstruction.zip(packed_view.as_deref()).and_then(|(loss,local)|crate::owned_artwork_corpus::replay::packed_observation(sample,stage,graph,loss,prepared_view_digest.as_deref(),local));
+            if let Some(value)=packed.or_else(||artwork_reconstruction.and_then(|loss|crate::owned_artwork_corpus::replay::observation(sample,stage,loss,prepared_view_digest.as_deref()))){observed["artworkLocalizedReconstruction"]=value;}
             if let Some(value)=prepared_view_digest{observed["preparedViewDigest"]=json!(value);}
             if let Some(value)=response{observed["responseLoss"]=json!(value);}
             Ok(observed)

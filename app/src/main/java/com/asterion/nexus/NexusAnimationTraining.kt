@@ -39,6 +39,17 @@ internal object NexusAnimationTraining {
         val available=NexusLibraryNativeTraining.available(c,account,signal,"E04")
         val review=NexusNativePreparation.review(c,actual)
         val capture=review.observation?.let{NexusLibraryPreparedTraining.capture(actual,it).capturePin}
+        // A same-population followup waits for development evidence from
+        // the latest candidate, rather than commencing another generic pass
+        // before the measured role weakness or incumbent is known.
+        if(capture!=null){
+            val latest=NexusNativeAcquisitionJobs.records(c).firstOrNull{r->r.optString("targetDerivative")=="E04"&&
+                r.optJSONObject("preparedLibrary")?.optString("account")==account&&r.optJSONObject("preparedLibrary")?.optString("capturePin")==capture&&
+                r.optString("state")=="boundary"&&r.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optBoolean("signedCandidateReopened")==true}
+            if(latest!=null){val job=latest.getString("id");val observation=NexusAnimationHeldoutTrial.status(c,job,"development")?.optString("state")
+                if(observation !in setOf("complete","blocked")){NexusAnimationHeldoutTrial.enqueue(c,job);return Status("Comparing the retained Animation on an independent development original",pending=true)}
+            }
+        }
         val parent=if(capture==null)null else NexusArtworkTrainingSetup.prior(c,account,capture,signal,"E04",includeCurrent=true)
         val canTarget=parent?.let{NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,Long.MAX_VALUE)!=null}==true
         val active=available.started.filter{run->

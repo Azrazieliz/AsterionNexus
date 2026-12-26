@@ -993,7 +993,11 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             }
             NexusNativeAcquisitionJobs.update(c,id,generation,"blocked",error=message)
             return Result.success()
-        }finally{learning?.close();timer.shutdownNow();NexusNativeAcquisitionJobs.detach(id,generation,signal)}
+        }finally{
+            val yielded=learning?.reason();learning?.close();timer.shutdownNow()
+            NexusNativeAcquisitionJobs.detach(id,generation,signal)
+            NexusBackgroundLearningDemand.afterDetached(c,yielded)
+        }
     }
     private fun complete(c:Context,id:String,generation:Long,outcome:NexusNativeContinuation.Outcome):Result =
         when(outcome.end){

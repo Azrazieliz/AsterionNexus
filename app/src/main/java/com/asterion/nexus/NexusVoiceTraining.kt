@@ -101,7 +101,7 @@ internal object NexusVoiceTraining {
         // A verified terminal lesson is not a new training request. This
         // matters when a previous run already staged its private candidate:
         // do not reopen the optimizer or overwrite that pending comparison.
-        if(NexusCreatorTraining.reviewedAudioStep(c,saved,signal)==NexusVoiceIntake.STEPS){
+        if(NexusCreatorTraining.reviewedAudioStep(c,saved,signal)==NexusCreatorTraining.reviewedAudioTerminal(c,saved,signal)){
             val checkpoint=NexusCreatorDrafts(c,saved.job).exclusive{
                 checkNotNull(NexusCreatorTraining.fullTerminal(c,saved.job,"E06",signal)).also{
                     require(it.profile=="E06"&&it.job==saved.job&&it.approval==saved.binding)

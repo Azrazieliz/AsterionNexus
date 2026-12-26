@@ -65,8 +65,10 @@ internal object NexusWritingCloudTraining {
                 val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
                 val prefs=c.getSharedPreferences("nexus-writing-exact-batches",Context.MODE_PRIVATE)
                 val existingMaximum=prefs.getLong(id,0).takeIf{it>0}
-                val maximum=existingMaximum?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{NexusCreatorSpans.range(it)}
                 val parent=NexusArtworkPartitions.writingHead(c,account)
+                val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,id,"E07",parent,signal)
+                val maximum=existingMaximum?:NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,id,
+                    NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,signal)
                 val graph=prefs.getString(id+"-graph",null)?.let(NexusWritingGraphProfiles::profile)
                     ?:if(existingMaximum!=null)NexusWritingGraphProfiles.LEGACY
                     else parent?.let{NexusWritingGraphRouting.libraryParent(c,it,signal)}?:NexusWritingGraphRouting.full(c,maximum,signal)
@@ -78,7 +80,7 @@ internal object NexusWritingCloudTraining {
                     if(stored?.progress?.getBoolean("complete")==true){retain();return@draft NexusWritingTraining.Status("Recovered exact native Writing checkpoint; continuing…",true,progressed=true)}
                     NexusLessonCustody.enroll(c,signal){
                         boundary();NexusNativeHost.initialize(c)
-                        fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum)
+                        fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum,inherited)
                         if(stored==null){
                             val asset=NexusWritingGraphRouting.libraryAsset(c,graph)
                             val request=NexusWritingLibrarySamples.request(asset,id,binding,sha,projection.sha,windows,maximum,parent,graph)

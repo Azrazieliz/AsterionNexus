@@ -218,12 +218,14 @@ internal object NexusTrainingEvidencePriority {
      * size follows the actual objective-specific observed source population
      * and prioritizes the above-average cases. No fixed corpus/image ceiling,
      * no automatic repeated exhaustive passes. */
-    fun targetedReplayCount(c:Context,job:String,available:Long,soundGroup:String?=null):Long?{
+    fun targetedReplayCount(c:Context,job:String,available:Long,soundGroup:String?=null,animationGroup:String?=null):Long?{
         if(available<=0)return null
         NexusArtworkLocalizedReplay.targetCount(c,job,available)?.let{return it}
         return runCatching{Database(c).use{h->
             val db=h.readableDatabase;val lineage=bank(db,job)?:return@use null
-            val roles=soundGroup?.let{NexusSoundReplayFocus.stages(it)}.orEmpty();require(soundGroup==null||roles.isNotEmpty())
+            require(soundGroup==null||animationGroup==null)
+            val roles=soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty()
+            require((soundGroup==null&&animationGroup==null)||roles.isNotEmpty())
             val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
             val args=(listOf(lineage)+roles).toTypedArray()
             val population="SELECT e.sha,MAX(e.priority) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=?$clause GROUP BY e.sha"
@@ -240,7 +242,7 @@ internal object NexusTrainingEvidencePriority {
             minOf(available,priority.coerceAtLeast(1L))
         }}.getOrNull()
     }
-    class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY,private val soundGroup:String?=null):java.io.Closeable {
+    class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY,private val soundGroup:String?=null,private val animationGroup:String?=null):java.io.Closeable {
         private val helper=Database(c)
         private val localized=NexusArtworkLocalizedReplay.Reader(c,job)
         private val adaptiveBank=if(policy==POLICY||policy==PREVIOUS_POLICY)bank(helper.readableDatabase,job)else null
@@ -253,7 +255,7 @@ internal object NexusTrainingEvidencePriority {
             val sha=asset.getString("originalSha256")
             adaptiveBank?.let{lineage->
                 val table=if(policy==POLICY)"exact_view_evidence" else "objective_evidence"
-                val roles=if(policy==POLICY)soundGroup?.let{NexusSoundReplayFocus.stages(it)}.orEmpty()else emptyList()
+                val roles=if(policy==POLICY)(soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty())else emptyList()
                 val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
                 val observed=helper.readableDatabase.rawQuery("SELECT MAX(e.priority) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective WHERE e.bank=? AND e.sha=?$clause",(listOf(lineage,sha)+roles).toTypedArray()).use{
                     if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else null

@@ -612,6 +612,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     let mut proof=parse(parent.progress,b)?;
     let saved=checkpoint(&mut proof,&source,&format!("{:x}",Sha256::digest(parent.request)),&key.to_string(),Some(&inherited))?;
     proof["checkpoint"]=saved;
+    super::voice_supervised_correction::verify_parent(request,&source,parent.request,parent.progress)?;
     let text_transfer=text_foundation::selected(request);
     // Only the distinct signed owner transfer grant may cross profiles;
     // ordinary cumulative refinement retains its same-intelligence boundary.

@@ -37,19 +37,24 @@ internal object NexusBackgroundLearningDemand {
     private val away=AtomicLong(0)
     private val creating=AtomicInteger(0)
     private val foregroundForms=AtomicInteger(0)
+    private val foregroundLearningForms=AtomicInteger(0)
     private val waking=AtomicBoolean(false)
+    private val wakePending=AtomicBoolean(false)
     private val watchers=ConcurrentHashMap.newKeySet<Watch>()
     private val timer=Executors.newSingleThreadScheduledExecutor{r->Thread(r,"nexus-learning-demand").apply{isDaemon=true}}
     fun install(app:Application){
         if(!installed.compareAndSet(false,true))return
         app.registerActivityLifecycleCallbacks(object:Application.ActivityLifecycleCallbacks{
             private fun isCreate(activity:Activity)=activity is NexusIdentificationEvidenceActivity||activity is NexusKnowledgeCreationActivity
+            private fun isLearning(activity:Activity)=activity is NexusExecutableLearningActivity
             override fun onActivityResumed(activity:Activity){
                 resumed.incrementAndGet()
                 if(isCreate(activity)){foregroundForms.incrementAndGet();preemptAsync()}
+                if(isLearning(activity)){foregroundLearningForms.incrementAndGet();nudge(app)}
             }
             override fun onActivityPaused(activity:Activity){
                 if(isCreate(activity))foregroundForms.updateAndGet{(it-1).coerceAtLeast(0)}
+                if(isLearning(activity)&&foregroundLearningForms.updateAndGet{(it-1).coerceAtLeast(0)}==0)away.set(SystemClock.elapsedRealtime())
                 if(resumed.updateAndGet{(it-1).coerceAtLeast(0)}==0)away.set(SystemClock.elapsedRealtime())
             }
             override fun onActivityCreated(activity:Activity,state:Bundle?)=Unit
@@ -67,15 +72,25 @@ internal object NexusBackgroundLearningDemand {
         }
     }
     private fun preemptAsync(){timer.execute{watchers.forEach{it.yieldFor(PRODUCTION)}}}
+    private fun canResume(c:Context):Boolean{
+        val interactive=c.getSystemService(PowerManager::class.java)?.isInteractive==true
+        if(creating.get()>0)return false
+        if(!interactive)return true
+        return resumed.get()>0&&foregroundLearningForms.get()>0&&foregroundForms.get()==0
+    }
     private fun nudge(c:Context){
-        val viewingCreate=c.getSystemService(PowerManager::class.java)?.isInteractive==true&&resumed.get()>0&&foregroundForms.get()>0
-        if(creating.get()>0||viewingCreate||!waking.compareAndSet(false,true))return
-        // The WorkManager enqueue transaction must not tie up the tiny
-        // process-wide pressure monitor while another job is computing.
+        if(!canResume(c))return
+        wakePending.set(true)
+        if(!waking.compareAndSet(false,true))return
+        // Coalesce a screen-off and an unwinding worker's detach into one
+        // exact wake scan, without blocking the pressure monitor or reviving
+        // an owner-paused operation. A new demand during the scan is retained.
         kotlin.concurrent.thread(name="nexus-learning-idle-wake",isDaemon=true){
-            try{runCatching{NexusNativeAcquisitionJobs.wakeYieldedLearning(c)}}finally{waking.set(false)}
+            try{while(wakePending.getAndSet(false)&&canResume(c))runCatching{NexusNativeAcquisitionJobs.wakeYieldedLearning(c)}}
+            finally{waking.set(false);if(wakePending.get()&&canResume(c))nudge(c)}
         }
     }
+    fun afterDetached(c:Context,reason:String?){if(reason==INTERACTIVE||reason==PRODUCTION)nudge(c.applicationContext)}
     class Watch internal constructor(private val context:Context,private val signal:CancellationSignal):Closeable{
         private val reason=AtomicReference<String?>(null)
         private val closed=AtomicBoolean(false)
@@ -93,7 +108,8 @@ internal object NexusBackgroundLearningDemand {
                 val interactive=power?.isInteractive==true
                 val visible=resumed.get()>0
                 val demand=creating.get()+if(interactive&&visible)foregroundForms.get() else 0
-                when(NexusBackgroundLearningPolicy.reason(interactive,visible,SystemClock.elapsedRealtime()-away.get(),demand)){
+                val deliberateLearning=visible&&foregroundLearningForms.get()>0
+                when(NexusBackgroundLearningPolicy.reason(interactive,deliberateLearning,SystemClock.elapsedRealtime()-away.get(),demand)){
                     NexusBackgroundLearningPolicy.Yield.INTERACTIVE->yieldFor(INTERACTIVE)
                     NexusBackgroundLearningPolicy.Yield.PRODUCTION->yieldFor(PRODUCTION)
                     null->Unit
@@ -122,6 +138,13 @@ internal object NexusBackgroundLearningDemand {
     fun observe(c:Context,signal:CancellationSignal):Watch=Watch(c.applicationContext,signal).also{it.start()}
     /** The user is actively setting up Create. A retained form on a sleeping
      * phone is not a running production task and cannot block overnight learning. */
+    /** Opening Train deliberately permits background numerical work while
+     * the user watches it. Merely browsing Nexus never arms that preference. */
+    fun trainingPreference(c:Context):Closeable{
+        foregroundLearningForms.incrementAndGet();nudge(c.applicationContext)
+        val closed=AtomicBoolean(false)
+        return Closeable{if(closed.compareAndSet(false,true)&&foregroundLearningForms.decrementAndGet()==0)away.set(SystemClock.elapsedRealtime())}
+    }
     fun productionPreference(c:Context):Closeable{
         foregroundForms.incrementAndGet();preemptAsync()
         val released=AtomicBoolean(false)

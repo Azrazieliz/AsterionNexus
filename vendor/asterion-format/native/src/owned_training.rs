@@ -851,7 +851,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let last_memory=actual.map(|sample|crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)).collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0);
         b.reserve(last_memory.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained actual acquisition observation")?)?;
         let mut experiment=Value::Null;let mut response_loss=0.0f64;let mut matched=0u64;
-        let investigate=paired.is_some()&&batch.is_some()&&storage.is_some();
+        let investigate=paired.is_some()&&batch.is_some()&&storage.is_some()&&recipe["refinementFocus"]!=crate::owned_artwork_corpus::replay::FOCUS;
         if investigate{b.reserve(8192)?;}
         // The schedule selects actual computational components, not every
         // tensor stored in the shared catalog. Compute the unique incidence

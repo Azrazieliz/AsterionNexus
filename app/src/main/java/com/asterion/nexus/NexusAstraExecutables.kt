@@ -204,6 +204,10 @@ internal fun NexusExecutableEntry(
         val demand=if(creating)NexusBackgroundLearningDemand.productionPreference(activity.applicationContext)else null
         onDispose{demand?.close()}
     }
+    DisposableEffect(training,activity){
+        val learning=if(training&&canTrain)NexusBackgroundLearningDemand.trainingPreference(activity.applicationContext)else null
+        onDispose{learning?.close()}
+    }
     if(training&&canTrain)NexusExecutableTrainingChoice(activity,profile,cloudAccount,project=project){training=false}
     androidx.activity.compose.BackHandler(enabled=creating||fromRoster){
         if(creating)creating=false else onBack()

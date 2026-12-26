@@ -424,8 +424,10 @@ internal object NexusSelfTraining {
         val train=roots(training,"sha256");val hold=roots(evaluation,"sha256")
         require(train.toSet().intersect(hold.toSet()).isEmpty()&&roots(training,"work").toSet().intersect(roots(evaluation,"work").toSet()).isEmpty())
         val binding=p.digest(population)
-        val maximum=row.optLong("maximum").takeIf{it>0}?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{
-            NexusCreatorSpans.range(it);row.put("maximum",it);record(c,row,"learning","Prepared exact structural study.",s)
+        val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,id,"E09",row.optJSONObject("parent")?.optJSONObject("parentPin"),s)
+        val maximum=row.optLong("maximum").takeIf{it>0}?:NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,id,
+            NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,s).also{
+            row.put("maximum",it);record(c,row,"learning","Prepared exact structural study.",s)
         }
         fun live(){current(c,row,s)}
         val completed=NexusIntegratedExecutables.learningLease(c,profile){
@@ -446,7 +448,7 @@ internal object NexusSelfTraining {
                     NexusVisualLessonVault.enforceBoundaries(c,train.toSet(),hold.toSet(),s)
                     NexusCreatorPersonalVault.enforceBoundaries(c,train.toSet(),hold.toSet(),s)
                     NexusNativeHost.initialize(c)
-                    fun reserve()=NexusPhoneBudget.beforeSlice(c,s,id,maximum)
+                    fun reserve()=NexusPhoneBudget.beforeSlice(c,s,id,maximum,inherited)
                     if(stored==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),s,::live,::reserve){}
                     else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,s,::live,::reserve,::enrollment){}
                 }
@@ -543,8 +545,10 @@ internal object NexusSelfTraining {
         fun workGroups(a:JSONArray)= (0 until a.length()).map{a.getJSONObject(it).getString("work")}.toSet()
         require(workGroups(training).intersect(workGroups(evaluation)).isEmpty())
         val binding=p.digest(population)
-        val maximum=row.optLong("maximum").takeIf{it>0}?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{
-            NexusCreatorSpans.range(it);row.put("maximum",it);record(c,row,"learning","Exact acoustic training scope retained",s)
+        val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,id,"E06",prior?.optJSONObject("parent"),s)
+        val maximum=row.optLong("maximum").takeIf{it>0}?:NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,id,
+            NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,s).also{
+            row.put("maximum",it);record(c,row,"learning","Exact acoustic training scope retained",s)
         }
         fun live(){current(c,row,s)}
         fun course(bank:JSONArray,bankId:String):JSONObject{
@@ -579,7 +583,7 @@ internal object NexusSelfTraining {
                     NexusVisualLessonVault.enforceBoundaries(c,roots.toSet(),holdout.toSet(),s)
                     NexusCreatorPersonalVault.enforceBoundaries(c,roots.toSet(),holdout.toSet(),s)
                     NexusNativeHost.initialize(c)
-                    fun reserve()=NexusPhoneBudget.beforeSlice(c,s,id,maximum)
+                    fun reserve()=NexusPhoneBudget.beforeSlice(c,s,id,maximum,inherited)
                     if(stored==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),s,::live,::reserve){}
                     else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,s,::live,::reserve,::enrollment){}
                 }

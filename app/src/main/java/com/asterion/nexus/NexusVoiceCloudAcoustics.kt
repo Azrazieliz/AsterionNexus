@@ -54,7 +54,10 @@ internal object NexusVoiceCloudAcoustics {
         val binding=p.digest(identity);val job=id(binding);val address="batch:$binding"
         val before=prefs(c).getString(address,null)?.let(::JSONObject)
         if(before!=null)require(p.same(before.getJSONObject("identity"),identity))
-        val maximum=before?.getLong("maximum")?:NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir).also{NexusCreatorSpans.range(it)}
+        val parent=NexusArtworkPartitions.latestVoiceAcousticParent(c,account)?.wire()
+        val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,job,"E06",parent,signal)
+        val maximum=before?.getLong("maximum")?:NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,job,
+            NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,signal)
         val state=JSONObject().put("identity",identity).put("job",job).put("maximum",maximum)
         if(before!=null)require(p.same(before,state))
         check(prefs(c).edit().putString(address,state.toString()).commit())
@@ -126,14 +129,14 @@ internal object NexusVoiceCloudAcoustics {
                         // A single cumulative lineage may move between local
                         // observation extents. Native reconstructs only that
                         // exact parameter-preserving shape migration.
-                        NexusArtworkPartitions.latestVoiceAcousticParent(c,account)?.let{parent->
-                            q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").put("componentAcousticParent",parent.wire())
+                        parent?.let{exactParent->
+                            q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").put("componentAcousticParent",exactParent)
                         }
                     }
                 }else null
                 NexusLessonCustody.enroll(c,signal){
                     boundary();NexusNativeHost.initialize(c)
-                    fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,job,maximum)
+                    fun reserve()=NexusPhoneBudget.beforeSlice(c,signal,job,maximum,inherited)
                     if(stored==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),signal,::boundary,::reserve){}
                     else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,signal,::boundary,::reserve,::enrollment){}
                     val latest=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,job,signal,::enrollment)?.progress)

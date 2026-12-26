@@ -37,4 +37,28 @@ internal object NexusAnimationMatchedObservation {
             .put("allMeasuredErrorsNonIncreasing",metrics.all{changes.getDouble(it)<=0}).put("temporalErrorReduced",changes.getDouble("temporalDeltaMae")<0)
             .put("sealedEvidenceUsedForTeaching",false).put("candidateAutomaticallyPromoted",false).put("semanticQualityVerified",false)
     }
+    private fun errors(row:JSONObject,keys:List<String>):Double=keys.sumOf{k->row.getDouble(k).also{require(it.isFinite()&&it>=0&&it<=if(k.contains("Temporal",true)||k.startsWith("temporal"))2.0 else 1.0)}}
+    fun focusedRole(comparison:JSONObject):String? {
+        require(comparison.getString("schema")=="nexus.e04-matched-temporal-observation/1"&&comparison.get("sealedEvidenceUsedForTeaching")==false&&comparison.get("candidateAutomaticallyPromoted")==false&&comparison.get("semanticQualityVerified")==false)
+        val old=comparison.getJSONObject("incumbent");val now=comparison.getJSONObject("candidate")
+        require(old.getInt("observedIntervals")>0&&old.getInt("observedIntervals")==now.getInt("observedIntervals"))
+        val appearance=listOf("appearanceMae","alphaMae");val motion=listOf("temporalDeltaMae","alphaTemporalDeltaMae")
+        val a=errors(now,appearance);val m=errors(now,motion);val oldA=errors(old,appearance);val oldM=errors(old,motion)
+        // If both deteriorate or both stagnate there is no evidence for a
+        // particular independently teachable role. Never guess a cause.
+        return when{
+            m>0&&m>=oldM&&a<=oldA&&(m>oldM||a<oldA)->"motion"
+            a>0&&a>=oldA&&m<=oldM&&(a>oldA||m<oldM)->"appearance"
+            else->null
+        }
+    }
+    fun retainedFocusedImprovement(comparison:JSONObject,group:String):Boolean {
+        val old=comparison.getJSONObject("incumbent");val now=comparison.getJSONObject("candidate")
+        val selected=when(group){"motion"->listOf("temporalDeltaMae","alphaTemporalDeltaMae");"appearance"->listOf("appearanceMae","alphaMae");else->error("Unknown Animation replay role")}
+        val all=listOf("temporalDeltaMae","alphaTemporalDeltaMae","appearanceMae","alphaMae")
+        require(old.getInt("observedIntervals")>0&&old.getInt("observedIntervals")==now.getInt("observedIntervals"))
+        // A retained numerical successor must improve its measured focus,
+        // without trading away any previously observed competence.
+        return all.all{key->errors(now,listOf(key))<=errors(old,listOf(key))}&&errors(now,selected)<errors(old,selected)
+    }
 }

@@ -4,9 +4,9 @@ package com.asterion.nexus
  * Short Activity handoffs are not mistaken for another app becoming active. */
 internal object NexusBackgroundLearningPolicy {
     enum class Yield{INTERACTIVE,PRODUCTION}
-    fun reason(interactive:Boolean,nexusVisible:Boolean,awayMillis:Long,production:Int):Yield?=when{
+    fun reason(interactive:Boolean,deliberateLearningVisible:Boolean,awayMillis:Long,production:Int):Yield?=when{
         production>0->Yield.PRODUCTION
-        interactive&&!nexusVisible&&awayMillis>=2_000L->Yield.INTERACTIVE
+        interactive&&!deliberateLearningVisible&&awayMillis>=2_000L->Yield.INTERACTIVE
         else->null
     }
 }

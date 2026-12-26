@@ -27,6 +27,7 @@ internal object NexusFullAcquisition {
         route("E09",16,4,*NexusCreatorIntake.roles.toTypedArray())
     ).associateBy { it.profile }
     fun route(profile: String): Route? = routes[profile]
+    fun terminal(request:JSONObject,route:Route):Int=if(route.profile=="E06")NexusVoiceSupervisedCorrection.selected(request)?.steps?:route.steps else route.steps
     /** Old signed four-step DETAIL journals remain readable. Fresh DETAIL
      * courses use one-step durable checkpoints; the total and stage weights
      * are unchanged. Only the exact owned graph admits the new cadence. */
@@ -117,7 +118,8 @@ internal object NexusFullAcquisition {
                 p.digest(source.getJSONObject("ownedAssets").get("initialImageSupervision") as String) in originals)
         }
         val plan = proposal.getJSONObject("acquisition")
-        integer(plan,"steps",route.steps)
+        val terminal=terminal(request,route)
+        integer(plan,"steps",terminal)
         cadence(request,route)
         val stages = plan.getJSONArray("stages")
         val components = source.getJSONArray("acquisitionComponents")
@@ -142,7 +144,9 @@ internal object NexusFullAcquisition {
         val sparse=NexusTextSpecialistSchedule.derive(request,route.roles,route.steps)
         val standard=route.roles.mapIndexed{i,_->if(blueprint&&i==0)route.steps-(route.roles.size-1) else 1}
         val exactWeights=(0 until stages.length()).map{stages.getJSONObject(it).getInt("weight")}
-        require(exactWeights==standard||focus!=null&&exactWeights==NexusCreatorLearningPriority.weights(route.roles,route.steps,focus)||sparse!=null&&exactWeights==sparse.weights)
+        val voiceCorrection=if(route.profile=="E06")NexusVoiceSupervisedCorrection.selected(request)else null
+        if(voiceCorrection!=null)require(exactWeights==voiceCorrection.weights)
+        else require(exactWeights==standard||focus!=null&&exactWeights==NexusCreatorLearningPriority.weights(route.roles,route.steps,focus)||sparse!=null&&exactWeights==sparse.weights)
         val observed = mutableSetOf<String>()
         for ((i, role) in route.roles.withIndex()) {
             val stage = stages.getJSONObject(i)
@@ -258,12 +262,13 @@ internal object NexusFullAcquisition {
                    requestSha: String, signer: String, previous: String?,
                    matrices: NexusMatrixDeviceCheck.Ledger = NexusMatrixDeviceCheck.Ledger()) {
         val slice=if(request.getJSONObject("proposal").has("acquisition"))cadence(request,route) else route.slice
-        require(step in slice..route.steps && step % slice == 0)
+        val terminal=terminal(request,route)
+        require(step in slice..terminal && step % slice == 0)
         require(row.get("schema") == "asterion.initial-native-progress/2" && row.get("storage") == "native-spans" &&
             row.get("phase") == "private-component-acquisition" && row.get("job") == request.get("job") &&
             row.get("profile") == route.profile && row.get("signerSha256") == signer &&
             row.get("requestSha256") == requestSha && row.get("sourceRevision") == requestSha &&
-            row.get("previousSha256") == (previous ?: JSONObject.NULL) && row.get("complete") == (step == route.steps) &&
+            row.get("previousSha256") == (previous ?: JSONObject.NULL) && row.get("complete") == (step == terminal) &&
             row.get("acquisitionPerformed") == true)
         val maximum = NexusCreatorSpans.maximum(request)
         p.integer(row,"maximumStorageBytes",maximum,maximum)
@@ -318,16 +323,29 @@ internal object NexusFullAcquisition {
         require(names.isNotEmpty() && keys(checked.getJSONObject("parameters")) == names && keys(tensor) == names &&
             names.all { p.sha.matches(tensor.getString(it)) } && moved.distinct() == moved && changed.distinct() == changed &&
             names.containsAll(moved) && names.containsAll(changed) && row.get("gradientMovement") == moved.isNotEmpty())
-        if (step == route.steps) require(moved.isNotEmpty() && changed.toSet() == names)
+        if (step == terminal) require(moved.isNotEmpty() && changed.toSet() == names)
         if(request.getJSONObject("authority").optString("adapterFocus") in setOf("adapter-only/1","new-components-only/1")){
             val growth=row.getJSONObject("refinementBase").getJSONObject("capacityMigration")
             val fresh=growth.getJSONArray("newParameters").texts().toSet()
             val actual=row.getJSONArray("refinementMovedParameters").texts().toSet()
             require(fresh.isNotEmpty()&&fresh.containsAll(actual))
-            if(step==route.steps)require(actual.isNotEmpty()){"The selected new component did not learn"}
+            if(step==terminal)require(actual.isNotEmpty()){"The selected new component did not learn"}
         }
         NexusTextSpecialistSchedule.derive(request,route.roles,route.steps)?.let{
-            NexusTextSpecialistSchedule.verifyReadback(it,row,index,step==route.steps)
+            NexusTextSpecialistSchedule.verifyReadback(it,row,index,step==terminal)
+        }
+        if(route.profile=="E06")NexusVoiceSupervisedCorrection.selected(request)?.let{course->
+            val marker=checkNotNull(NexusVoiceSupervisedCorrection.marker(request));val proof=row.getJSONObject("refinementBase")
+            require(proof.getString("requestSha256")==marker.getString("parentRequest")&&proof.getString("checkpointSha256")==marker.getString("parentCheckpoint"))
+            val graphs=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs")
+            fun bank(roles:List<Int>)=roles.flatMap{i->graphs.getJSONObject(route.roles[i]).getJSONObject("parameters").keys().asSequence().toList()}.toSet()
+            val selected=bank(course.active)-bank(route.roles.indices.filter{it !in course.active})
+            val base=proof.getJSONObject("parameters");val changedNames=row.getJSONArray("refinementMovedParameters").texts().toSet()
+            require(selected.isNotEmpty()&&selected.containsAll(changedNames)&&last.optBoolean("optimizerSkipped")== (index !in course.active))
+            for(name in names-selected){val old=base.getJSONObject(name);val now=checked.getJSONObject("parameters").getJSONObject(name)
+                require(old.getString("tensorSha256")==tensor.getString(name)&&old.getString("firstSha256")==now.getJSONObject("first").getString("sha256")&&
+                    old.getString("secondSha256")==now.getJSONObject("second").getString("sha256"))}
+            if(step==terminal)require(changedNames.isNotEmpty()){"The selected Voice role did not change"}
         }
         val focus=request.getJSONObject("authority").optString("refinementFocus")
         if(focus.isNotEmpty()){
@@ -335,7 +353,7 @@ internal object NexusFullAcquisition {
             require((route.roles[index]!=focus)==last.optBoolean("optimizerSkipped"))
             val selected=row.getJSONArray("refinementMovedParameters").texts().toSet()
             require(selected==names.filter{base.getJSONObject(it).getString("tensorSha256")!=tensor.getString(it)}.toSet())
-            if(step==route.steps)require(selected.isNotEmpty()){"The selected component did not change"}
+            if(step==terminal)require(selected.isNotEmpty()){"The selected component did not change"}
         }
     }
 }

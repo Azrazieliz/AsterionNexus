@@ -63,6 +63,15 @@ internal object NexusArtworkPartitions {
             priorTables(db)
         }
     }
+    /** Reuse the exact already audited construction census. Do not select
+     * historical hard views that were removed from the current Library. */
+    fun <T> withConstructionCensus(c:Context,digest:String,count:Long,body:((String)->Boolean)->T):T?{
+        require(p.sha.matches(digest)&&count>0L)
+        return Database(c).use{h->val db=h.readableDatabase
+            val complete=db.rawQuery("SELECT next_ordinal FROM prior_progress WHERE plan=?",arrayOf(digest)).use{it.moveToFirst()&&it.getLong(0)==count}
+            if(!complete)null else body{sha->db.rawQuery("SELECT 1 FROM prior_seen WHERE plan=? AND sha=? LIMIT 1",arrayOf(digest,sha)).use{it.moveToFirst()}}
+        }
+    }
     private fun transaction(db:SQLiteDatabase,body:()->Unit){db.beginTransactionNonExclusive();try{body();db.setTransactionSuccessful()}finally{db.endTransaction()}}
     private fun node(db:SQLiteDatabase,plan:String,kind:String,value:String):String{
         require(value.isNotBlank()&&(kind!="sha"||p.sha.matches(value)))
@@ -361,6 +370,9 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.animationSelection(),prior)
+        if(selection.optString(NexusTrainingEvidencePriority.FIELD)==NexusTrainingEvidencePriority.POLICY)prior?.let{
+            NexusAnimationReplayFocus.marker(c,it)?.let{focus->selection.put(NexusAnimationReplayFocus.FIELD,focus)}
+        }
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
@@ -441,7 +453,7 @@ internal object NexusArtworkPartitions {
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return AnimationProgress("Retaining independent animation populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
                 val priority=prior?.takeIf{NexusTrainingEvidencePriority.supports(roleSelection.optString(NexusTrainingEvidencePriority.FIELD))}
-                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job,roleSelection.optString(NexusTrainingEvidencePriority.FIELD))}
+                    ?.let{NexusTrainingEvidencePriority.Reader(c,it.job,roleSelection.optString(NexusTrainingEvidencePriority.FIELD),animationGroup=roleSelection.optJSONObject(NexusAnimationReplayFocus.FIELD)?.getString("group"))}
                 priority.use{reader->store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)

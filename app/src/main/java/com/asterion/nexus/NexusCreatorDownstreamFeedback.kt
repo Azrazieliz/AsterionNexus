@@ -55,6 +55,7 @@ internal object NexusCreatorDownstreamFeedback {
         val admitted=when(pin.profile){
             "K02"->value.getString("schema")==NexusCreatorDownstreamCore.SCHEMA&&value.getString("consumerProfile")=="E07"
             "K03"->value.getString("schema")==NexusCreatorArtworkUseCore.SCHEMA&&value.getString("consumerProfile") in setOf("E01","E02")
+            "K04"->value.getString("schema")==NexusCreatorStyleUseCore.SCHEMA&&value.getString("consumerProfile") in setOf("E01","E02")
             "K01"->value.getString("schema")=="nexus.creator-downstream-recognition-use/1"&&value.getString("consumerProfile")=="E08"
             else->false
         }
@@ -93,7 +94,7 @@ internal object NexusCreatorDownstreamFeedback {
      * never converted into a synthetic score. Only a source-qualified
      * positive example can increase the priority of an already tested pair. */
     fun summary(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
-        if(pin.profile !in setOf("K01","K02","K03"))return JSONObject()
+        if(pin.profile !in setOf("K01","K02","K03","K04"))return JSONObject()
         return Index(c).use{index->
             val positive=index.example(c,pin,true);val failure=index.example(c,pin,false)
             JSONObject().put("verifiedPositiveUse",positive!=null).put("diagnosticFailure",failure!=null)
@@ -114,6 +115,22 @@ internal object NexusCreatorDownstreamFeedback {
         s.throwIfCanceled()
         NexusPhoneReview.save(proof(c,pin.sha,output),value)
         Index(c).use{it.remember(pin,value)}
+    }
+    /** The ordinary K04 worker has already obtained independently surveyed
+     * output and held-control originals. Only retain the compact comparison;
+     * do not launch another raster survey for Creator curriculum ranking. */
+    fun retainStyle(c:Context,pin:NexusPrivateReviewSource.Binding,descriptor:JSONObject,receipt:JSONObject,
+                    receiptSha:String,witnesses:org.json.JSONArray,s:CancellationSignal){
+        require(pin.profile=="K04"&&descriptor.getString("namespace")==pin.namespace&&descriptor.getString("revision")==pin.revision)
+        for(value in NexusCreatorStyleUseCore.compare(descriptor,receipt,receiptSha,witnesses)){
+            val output=value.getString("outputSha256")
+            val admitted=checked(c,pin,output)
+            if(admitted!=null){Index(c).use{it.remember(pin,admitted)};continue}
+            value.put("consumerProfile",receipt.getString("profile")).put("consumerNamespace",receipt.getString("namespace"))
+                .put("consumerRevision",receipt.getString("revision")).put("consumerSha256",receipt.getString("executableSha256"))
+                .put("receiptSha256",receiptSha)
+            retain(c,pin,output,value,s)
+        }
     }
     fun retainRecognition(c:Context,pin:NexusPrivateReviewSource.Binding,originalSha:String,value:JSONObject,s:CancellationSignal){
         require(pin.profile=="K01"&&value.getString("schema")=="nexus.creator-downstream-recognition-use/1"&&value.getString("consumerProfile")=="E08")

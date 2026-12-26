@@ -123,6 +123,10 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                                     // completed or accepted study.
                                     if(witnesses.length()==0)continue
                                     observation.put("outputWitnesses",witnesses)
+                                    // Exact historical Knowledge only. A changed current field
+                                    // cannot serve as evidence for the older consumed revision.
+                                    if(ref.profile=="K04"&&NexusKnowledgeFiles.binding(current)==usedPin)
+                                        NexusCreatorDownstreamFeedback.retainStyle(c,usedPin,descriptor,receipt,sha,witnesses,signal)
                                 }
                             }
                             NexusKnowledgeEvolution.learn(c,current,law,observation,sha,signal)

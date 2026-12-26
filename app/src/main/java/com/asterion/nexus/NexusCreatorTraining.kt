@@ -133,7 +133,11 @@ internal object NexusCreatorTraining {
         val step=NexusGenesisInput.terminal(request.json(),parent,"E09")?:return null
         val checkpoint=journal.read(step);val digest=sha(checkpoint.raw)
         require(digest==expected)
-        val parameters=checkpoint.json().getJSONObject("checkpoint").getJSONObject("parameters")
+        return signedParentCapacity(c,parent,digest,checkpoint.json(),signal)
+    }
+    private fun signedParentCapacity(c:Context,parent:String,digest:String,checkpoint:JSONObject,signal:CancellationSignal):NexusCreatorSpans.ParentCapacity{
+        require(checkpoint.getBoolean("complete"))
+        val parameters=checkpoint.getJSONObject("checkpoint").getJSONObject("parameters")
         val spans=linkedMapOf<String,Long>()
         for(name in parameters.keys()){
             signal.throwIfCanceled();val row=parameters.getJSONObject(name)
@@ -149,6 +153,31 @@ internal object NexusCreatorTraining {
         return NexusCreatorSpans.ParentCapacity(parent,digest,spans).also{
             if(spans.size.toLong()*192L<=NexusResidentBudget.capacity(c)/64)retainedCapacityMemo.set(it)
         }
+    }
+    /** A cumulative library study pins its actual component predecessor in
+     * the child request. Recover that exact selection for the credit on
+     * resumed slices; use the current authorized head only before enrollment. */
+    internal fun componentParentCapacityForJob(c:Context,id:String,profile:String,fallback:JSONObject?,signal:CancellationSignal):NexusCreatorSpans.ParentCapacity?{
+        return try{
+            val row=if(libraryComponentPresent(c,id,signal)){
+                val child=Journal(c,id,signal=signal)
+                val staged=if(child.head()!=null)child.read(0)else child.staged(0)
+                if(staged==null)fallback else{
+                    val request=staged.json();require(request.getString("profile")==profile)
+                    val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                    listOf("componentWritingParent","componentAcousticParent","visualParent","componentCreatorParent").firstNotNullOfOrNull{source.optJSONObject(it)}
+                }
+            }else fallback
+            if(row==null||row.optString("job")==id)return null
+            val parent=row.getString("job");require(p.uuid.matches(parent))
+            val expected=NexusGenesisInput.hash(row.getString("checkpointSha256"))
+            retainedCapacityMemo.get()?.takeIf{it.job==parent&&it.checkpoint==expected}?.let{return it}
+            val journal=Journal(c,parent,signal=signal);val request=journal.read(0)
+            require(sha(request.raw)==row.getString("requestSha256")&&request.json().getString("profile")==profile)
+            require(journal.head()==STEPS)
+            val terminal=journal.read(STEPS);require(sha(terminal.raw)==expected)
+            signedParentCapacity(c,parent,expected,terminal.json(),signal)
+        }catch(error:Exception){signal.throwIfCanceled();null}
     }
     internal fun creatorParentCapacityForReview(c:Context,id:String,signal:CancellationSignal):NexusCreatorSpans.ParentCapacity?=
         try{creatorParentCapacity(c,id,signal)}catch(error:Exception){signal.throwIfCanceled();null}
@@ -204,7 +233,16 @@ internal object NexusCreatorTraining {
         val spans = File(dir, "spans")
         private val fullRoute=full
         private val defaultCadence=full?.slice ?: if (fullWriting) NexusGenesisWriting.SLICE else SLICE
-        private val terminal=full?.steps ?: if (fullWriting) NexusGenesisWriting.STEPS else STEPS
+        private val defaultTerminal=full?.steps ?: if (fullWriting) NexusGenesisWriting.STEPS else STEPS
+        private var authenticatedTerminal:Int?=null
+        private val terminal:Int get(){
+            val route=fullRoute?.takeIf{it.profile=="E06"}?:return defaultTerminal
+            authenticatedTerminal?.let{return it}
+            val file=AtomicFile(File(dir,"0.signed"))
+            if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return defaultTerminal
+            val row=readSigned(file,0).json();NexusFullAcquisition.admit(row,route,id,true)
+            return NexusFullAcquisition.terminal(row,route).also{authenticatedTerminal=it}
+        }
         private var authenticatedCadence:Int?=null
         private val cadence:Int get(){
             val route=fullRoute?.takeIf{it.profile=="E09"}?:return defaultCadence
@@ -563,6 +601,11 @@ internal object NexusCreatorTraining {
                 val parent=if((head()?:0)>0||recovered!=null||transition!=null)null else NexusIntegratedExecutables.acquisition(c,profile)
                     ?.takeIf{it.getString("job")!=id}
                 if(parent!=null)require(parent.getBoolean("complete")&&parent.getString("profile")==profile)
+                if(profile=="E06")NexusVoiceSupervisedCorrection.marker(selectedRequest.json())?.let{marker->
+                    require(parent!=null&&parent.getString("requestSha256")==marker.getString("parentRequest")&&
+                        parent.getString("checkpointSha256")==marker.getString("parentCheckpoint")){
+                        "The exact measured Voice correction predecessor is no longer available."}
+                }
                 require(parent!=null||recovered!=null||transition!=null||!NexusIntegratedExecutables.hasRetainedState(c,profile)){
                     "The retained edition has no recoverable parameter acquisition journal. Cumulative refinement cannot safely initialize replacement parameters."
                 }
@@ -891,7 +934,7 @@ internal object NexusCreatorTraining {
         val full = NexusFullAcquisition.route(profile)
         if (full != null) {
             val selected = Journal(c, id, full = full,signal=signal)
-            if (step != full.steps || selected.head() != step) return null
+            if (step != NexusFullAcquisition.terminal(request,full) || selected.head() != step) return null
             val state = fullHead(selected, full, id, signal, signed.raw)
             val latest = checkNotNull(state.previous)
             return NexusGenesisInput(signed.raw, signed.proof, latest.raw, latest.proof,
@@ -1537,6 +1580,8 @@ internal object NexusCreatorTraining {
                     }
             }
             recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
+            if(route.profile=="E06"&&intake is NexusVoiceForeground&&recovered==null)
+                NexusVoiceSupervisedCorrection.bind(c,reviewed,signedRequest?.json(),architectureParent,signal)
             if(localGrowth!=null)require(reviewed.getJSONObject("authority").optString("adapterFocus")=="new-components-only/1")
             val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)?:auto
                 else selection.optString("refinementFocus").takeIf{it.isNotBlank()}
@@ -1584,6 +1629,8 @@ internal object NexusCreatorTraining {
             }
             refinement(c,journal,route.profile,signal){parent->
             val head = fullHead(journal, route, id, signal, expected)
+            val terminal=NexusFullAcquisition.terminal(head.request,route)
+            NexusVoiceSupervisedCorrection.marker(head.request)?.let{marker->require(parent!=null&&parent.requestSha==marker.getString("parentRequest")&&parent.checkpointSha==marker.getString("parentCheckpoint"))}
             val acousticParent=head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("acousticInitialization")
             require(acousticParent==null||(route.profile=="E06"&&parent==null))
             val textParent=head.request.getJSONObject("authority").optJSONObject("textFoundationTransfer")
@@ -1604,7 +1651,7 @@ internal object NexusCreatorTraining {
                 authorize()
                 journal.rememberCreator(c, intake, requestSha)
             }
-            if(backgroundCampaign!=null)require(window!=null&&requestSha==backgroundRequest&&head.step<route.steps)
+            if(backgroundCampaign!=null)require(window!=null&&requestSha==backgroundRequest&&head.step<terminal)
             else if(window!=null){
                 authorize()
                 NexusImprovementCampaign.retainTrainingSource(c,intake,requestSha,signal)
@@ -1614,14 +1661,14 @@ internal object NexusCreatorTraining {
                 return@refinement JSONObject().put("requestSha256",requestSha).put("step",0)
             }
             val slice=NexusFullAcquisition.cadence(head.request,route)
-            val until=if(backgroundCampaign==null)route.steps else minOf(route.steps,step+slice)
+            val until=if(backgroundCampaign==null)terminal else minOf(terminal,step+slice)
             while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
                 val next = step + slice
                 authorize()
                 val pending = journal.staged(next)
-                progress(if(resumed!=null && pending!=null) "Confirming saved Creator checkpoint · step $next of ${route.steps}"
-                    else if (slice == 1) "Learning on this phone · step $next of ${route.steps}"
-                    else "Learning on this phone · steps ${step + 1}–$next of ${route.steps}")
+                progress(if(resumed!=null && pending!=null) "Confirming saved Creator checkpoint · step $next of ${terminal}"
+                    else if (slice == 1) "Learning on this phone · step $next of ${terminal}"
+                    else "Learning on this phone · steps ${step + 1}–$next of ${terminal}")
                 val deviceStart=if(pending==null)NexusTrainingTelemetry.sample(c)else null
                 val bytes = storedSlice(pending?.raw,
                     {resumed?.let{it.verifyRetained(base,id,maximum,signal);authorize()}},
@@ -1664,10 +1711,11 @@ internal object NexusCreatorTraining {
         val requestSha=sha(checked.approved.raw)
         val binding=checked.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getString("approvalBinding")
         val maximum=NexusCreatorSpans.maximum(checked.request)
+        val terminal=NexusFullAcquisition.terminal(checked.request,route)
         val focus=checked.request.getJSONObject("authority").optString("refinementFocus").takeIf{it.isNotBlank()}
         return JSONObject().put("job",id).put("profile",route.profile).put("approvalBinding",binding)
                 .put("maximumStorageBytes",maximum)
-                .put("step",step).put("steps",route.steps).put("complete",step == route.steps)
+                .put("step",step).put("steps",terminal).put("complete",step == terminal)
                 .put("requestSha256",requestSha).put("checkpointSha256",sha(checkNotNull(previous).raw))
                 .put("packageCreated",false).put("qualityVerified",false).put("accepted",false)
                 .put("cumulative",parentSha!=null)
@@ -1727,15 +1775,25 @@ internal object NexusCreatorTraining {
         }
     }
 
+    internal fun reviewedAudioTerminal(c:Context,saved:NexusAudioStudySelection.Saved,signal:CancellationSignal):Int{
+        val route=checkNotNull(NexusFullAcquisition.route(saved.profile));if(saved.profile!="E06")return route.steps
+        return NexusCreatorDrafts(c,saved.job).exclusive{
+            val journal=Journal(c,saved.job,full=route,signal=signal)
+            val request=journal.staged(0)?.json()?:return@exclusive route.steps
+            NexusFullAcquisition.admit(request,route,saved.job,true,saved.binding)
+            NexusFullAcquisition.terminal(request,route)
+        }
+    }
     internal fun campaignReceipt(c:Context,profile:String,id:String,parent:String,signal:CancellationSignal):JSONObject?{
         if(profile=="E07")return campaignWritingReceipt(c,id,parent,signal)
         val route=requireNotNull(NexusFullAcquisition.route(profile))
         return NexusCreatorDrafts(c,id).exclusive{
             val journal=Journal(c,id,full=route,signal=signal)
-            if(journal.head()!=route.steps)return@exclusive null
+            val terminal=if(profile=="E06")journal.staged(0)?.json()?.let{NexusFullAcquisition.terminal(it,route)}?:return@exclusive null else route.steps
+            if(journal.head()!=terminal)return@exclusive null
             NexusNativeHost.initialize(c)
             val checked=fullHead(journal,route,id,signal)
-            require(checked.step==route.steps&&checked.previous!=null)
+            require(checked.step==terminal&&checked.previous!=null)
             journal.requireBinding(profile,parent,journal.frozenComparison(),independent=true)
             val scope=if(profile in setOf("E01","E02")){
                 val source=checked.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")

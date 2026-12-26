@@ -9,6 +9,7 @@ import org.json.JSONObject
  * owner ratings. The immutable construction grant remains the sole teacher. */
 internal object NexusArtworkLocalizedReplay {
     const val POLICY="asterion.artwork-localized-reconstruction-replay/1"
+    const val FOCUS="asterion.independent-packed-artwork-correction/1"
     private val p=NexusCorpusProtocol
     private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-artwork-localized-replay-v1.sqlite",null,1) {
         override fun onCreate(db:SQLiteDatabase){
@@ -22,7 +23,9 @@ internal object NexusArtworkLocalizedReplay {
             p.sha.matches(row.optString("sourceRevision"))&&p.sha.matches(view)&&row.optString("preparedViewDigest")==view&&
             row.optString("operation").startsWith("acquire/prepare/observe/image/")&&row.optString("operation").endsWith("/artwork-texture")&&
             row.optLong("visitSeed",-1L)>=0&&row.optLong("detailEpoch",-1L) in 0..Long.MAX_VALUE/2&&row.optLong("selectedWindow",-1L)>=0&&
-            row.optDouble("reconstructionLoss",Double.NaN).let{it.isFinite()&&it>=0.0}
+            row.optDouble("reconstructionLoss",Double.NaN).let{it.isFinite()&&it>=0.0}&&
+            (!row.has("objectiveOutput")||row.optString("objectiveOutput")=="packed_texture_reconstruction"&&p.sha.matches(row.optString("localObjectiveDigest"))&&
+                row.optJSONArray("codecRoute")?.let{arr->(0 until arr.length()).map{arr.optString(it)}.let{ids->ids.distinct().size==ids.size&&ids.all{it.matches(Regex("[A-Za-z0-9._-]+"))}}}==true)
     }
     fun observe(c:Context,job:String,observations:List<JSONObject>){
         val valid=observations.mapNotNull{step->
@@ -64,19 +67,21 @@ internal object NexusArtworkLocalizedReplay {
     }}.getOrNull()
     /** Exact plan is frozen with the training job. Fit its actual serialized
      * source references in host metadata headroom, not a fixed image cap. */
-    fun plan(c:Context,job:String,revision:String,count:Long,maximumBytes:Long):JSONObject?=runCatching{Database(c).use{h->
+    fun plan(c:Context,job:String,revision:String,count:Long,maximumBytes:Long,current:(String)->Boolean):JSONObject?=runCatching{Database(c).use{h->
         if(count<=0||maximumBytes<=0)return@use null
         val views=JSONObject();var bytes=256L
         // This is a covering index by job/sha/loss; no pixels or tensors
         // are reopened until the construction sample is actually selected.
         h.readableDatabase.rawQuery("SELECT sha,wire FROM local_view WHERE job=? AND revision=? ORDER BY loss DESC,sha,epoch,window",arrayOf(job,revision)).use{cursor->
             while(views.length().toLong()<count&&cursor.moveToNext()){
-                val sha=cursor.getString(0);if(views.has(sha))continue
+                val sha=cursor.getString(0);if(views.has(sha)||!current(sha))continue
                 val wire=cursor.getString(1);val size=Math.addExact(wire.toByteArray(Charsets.UTF_8).size.toLong(),sha.length.toLong()+8L)
                 if(Math.addExact(bytes,size)>maximumBytes)break
                 views.put(sha,JSONObject(wire));bytes+=size
             }
         }
-        if(views.length()==0)null else JSONObject().put("schema",POLICY).put("sourceRevision",revision).put("views",views)
+        if(views.length()==0)null else JSONObject().put("schema",POLICY).put("sourceRevision",revision).put("views",views).apply{
+            if(views.keys().asSequence().all{views.getJSONObject(it).optString("objectiveOutput")=="packed_texture_reconstruction"})put("focus",FOCUS)
+        }
     }}.getOrNull()
 }

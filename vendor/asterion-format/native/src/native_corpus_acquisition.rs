@@ -13,6 +13,7 @@ use super::learning_cycle::Work;
 #[path="owned_corpus_domain_growth.rs"]mod domain_growth;
 #[path="sound_replay_focus.rs"]mod sound_replay_focus;
 #[path="owned_geometry_lab_focus.rs"]mod geometry_lab_focus;
+#[path="animation_replay_focus.rs"]mod animation_replay_focus;
 
 /// The original file-owned provider result stays intact. A separately
 /// verified host growth/retention proposal, when present, is the operative
@@ -1219,7 +1220,12 @@ impl NativeSession{
                     let resolved_epoch=if let Some((exact,replay))=crate::owned_artwork_corpus::replay::select(&configuration["artworkLocalizedReplay"],
                         &originals[operative::field(preparation,"source")?],self.source.revision(),operative::field(preparation,"operation")?,&preparation["selection"],role,ordinal)?{
                         localized_replay=Some(replay);exact
-                    }else{epoch};
+                    }else{
+                        if role=="codec"&&crate::owned_artwork_corpus::replay::focused(configuration){
+                            return Err("E_STALE: selected original is outside the exact localized Artwork correction population".into());
+                        }
+                        epoch
+                    };
                     crate::owned_artwork_corpus::resolve_role_visit(&mut preparation["selection"],role,ordinal,resolved_epoch)?;
                     // The newly signed role roster permits media-only acquisition.
                     // Keep legacy jobs untouched, including their texture receipt.
@@ -1778,6 +1784,11 @@ impl NativeSession{
         if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE&&state["matchedTeachingCadence"].is_null(){
             *matched_out=Some(crate::owned_training::cadence::inherit_matched(&prior_matched,b)?);
         }
+        if crate::owned_artwork_corpus::replay::focused(configuration){
+            if !earlier_fresh.is_empty(){return Err("E_INCOMPATIBLE: the packed correction must not create new parameter slots".into());}
+            let retained=if base!=*provider{Some(base)}else{None};
+            return Ok((retained,retention,None,None));
+        }
         let mut interior_applied=false;let mut interior_deferred=None;
         if image{
             let extension=match crate::owned_artwork_corpus::interior::construct(&base,b){
@@ -2132,6 +2143,17 @@ impl NativeSession{
             checked.recipe["exclusiveParameters"]=json!(selected);checked.recipe["refinementGraphs"]=json!(actual);
             checked.recipe["refinementGroup"]=json!(corpora);checked.recipe["refinementFocus"]=json!("source-bound-local-geometry-defect/1");
         }
+        crate::owned_artwork_corpus::replay::configure(configuration,&state["request"],&mut checked.recipe,&checked.graphs,b)?;
+        if animation_replay_focus::validate(&state["request"])?{
+            animation_replay_focus::bind_source(&state["request"],configuration)?;
+            if state.get("specialistGrowthLineage").is_some(){return Err("E_INTEGRITY: Animation replay must preserve its existing topology".into());}
+            let maximum=configuration["graphAcquisition"]["maximumScheduleWeight"].as_u64().ok_or("E_RESOURCE: authorized Animation replay schedule")?;
+            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+            animation_replay_focus::configure(&state["request"],&mut checked.recipe,&checked.graphs,maximum,&|n|{
+                b.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: Animation replay incidence")?;
+                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Animation replay incidence".into())}used.set(next);Ok(())})?;
+            b.charge(used.get(),0)?;
+        }
         if state["request"].get("incrementalParent").is_some(){
             if let Some(growth)=state.get("specialistGrowthLineage"){
                 let selected=growth["newParameters"].as_array().ok_or("E_MODEL: actual acquired specialist growth roster")?.iter()
@@ -2328,12 +2350,13 @@ impl NativeSession{
             let request=&q["request"];let derivative=operative::field(request,"derivative")?;crate::neutral::identity::Profile::parse(derivative)?;
             NamespaceId::from_str(operative::field(request,"namespace")?)?;
             if configuration["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==derivative))||
-                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"|"soundReplayFocus"|"geometryLabFocus"))){
+                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"|"soundReplayFocus"|"geometryLabFocus"|"animationReplayFocus"))){
                 return Err("E_PERMISSION: complete native acquisition request leaves its host-granted derivative scope".into());
             }
             incremental_parent(request,job)?;
             sound_replay_focus::bind_source(request,&configuration)?;
             geometry_lab_focus::validate(request)?;
+            animation_replay_focus::bind_source(request,&configuration)?;
             if let Some(growth)=request.get("specialistCapacityGrowth"){
                 let valid=match derivative{
                     "E01"|"E02"=>growth["schema"]=="asterion.progressive-image-specialist/1",
