@@ -1337,7 +1337,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         budget.output(&result)?;return Ok(result);
     }
     let catalog=Catalog::load(&store,&taxonomy["canonicalIndex"])?;
-    let mode=operative::field(q,"mode")?;let mut entries=Vec::new();let mut next=Value::Null;let mut count:u64;let mut state="available";
+    let mode=operative::field(q,"mode")?;let mut entries=Vec::new();let mut next=Value::Null;let mut count:u64;let mut state="available";let mut shortlist_evidence=None;
     if mode=="questionLookup"{
         // Batch point lookups against the existing signed alias indexes. A
         // human question must not scan the entire living Character roster.
@@ -1473,17 +1473,59 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                         return Err("E_TYPE: duplicate observation term".into());
                     }
                 }
-                let expanded=recognition_hierarchy::expand(taxonomy,&families,memory.saturating_sub(held.get())/8,
-                    |work|debit.borrow_mut().charge(work,0))?;
+                let mut tier_groups:Option<[BTreeMap<String,BTreeSet<String>>;3]>=None;
+                if let Some(groups)=q.get("priorityTermGroups").filter(|v|!v.is_null()){
+                    let object=groups.as_object().filter(|v|v.len()==3).ok_or("E_TYPE: separate shortlist evidence tiers")?;
+                    let mut parsed:[BTreeMap<String,BTreeSet<String>>;3]=Default::default();
+                    for (tier,name) in ["observed","qualifiedLearned","retrievalOnly"].iter().enumerate(){
+                        let values=object.get(*name).and_then(Value::as_array).ok_or("E_TYPE: exact subject evidence tier")?;
+                        for value in values{
+                            let term=value.as_str().ok_or("E_TYPE: canonical shortlist evidence term")?;
+                            let family=recognition_term(taxonomy,term)?;
+                            if !families.get(family).is_some_and(|terms|terms.contains(term))||
+                                !parsed[tier].entry(family.to_owned()).or_default().insert(term.to_owned()){
+                                return Err("E_EVIDENCE: inconsistent shortlist evidence group".into());
+                            }
+                        }
+                    }
+                    if families.iter().any(|(family,terms)|terms.iter().any(|term|
+                        !parsed.iter().any(|group|group.get(family).is_some_and(|values|values.contains(term))))){
+                        return Err("E_EVIDENCE: shortlist term lacks evidence tier".into());
+                    }
+                    tier_groups=Some(parsed);
+                }
+                // Expand each evidence tier against signed hierarchy independently,
+                // then visit each actual family/term posting just once.
+                let mut merged=BTreeMap::<String,BTreeMap<String,[u8;3]>>::new();
+                let expanded=if tier_groups.is_none(){recognition_hierarchy::expand(taxonomy,&families,memory.saturating_sub(held.get())/8,
+                    |work|debit.borrow_mut().charge(work,0))?}else{BTreeMap::new()};
                 let related=expanded.values().flat_map(|terms|terms.values()).any(|exact|!*exact);
-                let expansion_bytes=expanded.iter().try_fold(0u64,|sum,(family,terms)|{
-                    terms.keys().try_fold(sum.checked_add(family.len()as u64+256).ok_or("E_LIMIT: shortlist compatibility retention")?,|n,id|
-                        n.checked_add(id.len()as u64+128).ok_or("E_LIMIT: shortlist compatibility retention"))
-                })?;
-                held.set(held.get().checked_add(expansion_bytes).filter(|v|*v<memory/3).ok_or("E_RESOURCE_EXHAUSTED: exact shortlist compatibility expansion")?);
+                if let Some(groups)=&tier_groups{
+                    for (tier,group) in groups.iter().enumerate(){
+                        let values=recognition_hierarchy::expand(taxonomy,group,memory.saturating_sub(held.get())/8,
+                            |work|debit.borrow_mut().charge(work,0))?;
+                        for(family,terms)in values{
+                            for(term,exact)in terms{
+                                let group=merged.entry(family.clone()).or_default();
+                                if !group.contains_key(&term){
+                                    held.set(held.get().checked_add((family.len()+term.len()+256)as u64)
+                                        .filter(|v|*v<memory/3).ok_or("E_RESOURCE_EXHAUSTED: exact shortlist compatibility expansion")?);
+                                }
+                                group.entry(term).or_default()[tier]=if exact{2}else{1};
+                            }
+                        }
+                    }
+                }else{
+                    for(family,terms)in &expanded{for(term,exact)in terms{
+                        held.set(held.get().checked_add((family.len()+term.len()+256)as u64)
+                            .filter(|v|*v<memory/3).ok_or("E_RESOURCE_EXHAUSTED: exact shortlist compatibility expansion")?);
+                        merged.entry(family.clone()).or_default().insert(term.clone(),[if *exact{2}else{1},0,0]);
+                    }}
+                }
                 let mut counts=BTreeMap::<String,(BTreeSet<String>,BTreeSet<String>)>::new();
-                for(family,terms)in &expanded{
-                    for (term,exact) in terms{
+                let mut tier_counts=BTreeMap::<String,recognition_hierarchy::TierSupport>::new();
+                for(family,terms)in &merged{
+                    for (term,tiers) in terms{
                         let mut start=key(family,term);start.push(0);
                         let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL: recognition posting range")?=1;
                         let mut cursor=None;
@@ -1503,13 +1545,21 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                                     return Err("E_INTEGRITY: shortlist posting disagrees with signed attributes".into());
                                 }
                                 let id=reference.canonical_id;
-                                if !counts.contains_key(&id){
-                                    held.set(held.get().checked_add((id.len()+256) as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: shortlist identities")?);
+                                if !counts.contains_key(&id)&&!tier_counts.contains_key(&id){
+                                    held.set(held.get().checked_add((id.len()+if tier_groups.is_some(){512}else{256}) as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: shortlist identities")?);
                                 }
-                                let entry=counts.entry(id).or_default();
-                                let added=if *exact{entry.0.insert(family.clone())}else{entry.1.insert(family.clone())};
-                                if added{
-                                    held.set(held.get().checked_add((family.len()+128) as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: shortlist observation families")?);
+                                let mut added=0u64;
+                                if tier_groups.is_some(){
+                                    let entry=tier_counts.entry(id).or_default();
+                                    for (tier,kind) in tiers.iter().enumerate(){
+                                        if *kind>0&&entry.record(family,tier,*kind==2){added+=1;}
+                                    }
+                                }else{
+                                    let entry=counts.entry(id).or_default();
+                                    if if tiers[0]==2{entry.0.insert(family.clone())}else{entry.1.insert(family.clone())}{added=1;}
+                                }
+                                if added>0{
+                                    held.set(held.get().checked_add((family.len()+128)as u64*added).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: shortlist observation families")?);
                                 }
                             }
                             cursor=page.next;if cursor.is_none(){break;}
@@ -1529,25 +1579,37 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                             if reviewed_ids.insert(id.to_owned()){
                                 held.set(held.get().checked_add((id.len()+512)as u64).filter(|n|*n<memory/3).ok_or("E_RESOURCE_EXHAUSTED: reviewed shortlist identities")?);
                             }
-                            counts.entry(id.to_owned()).or_default();
+                            if tier_groups.is_some(){tier_counts.entry(id.to_owned()).or_default();}
+                            else{counts.entry(id.to_owned()).or_default();}
                         }
                     }
                 }
-                let ranked=recognition_hierarchy::rank(counts,&reviewed_ids);
-                let plan=if related{operative::digest("k07-recognition-shortlist/v3",&json!({"revision":revision,"families":families,
+                let ranked=if tier_groups.is_some(){recognition_hierarchy::rank_tiered(&tier_counts,&reviewed_ids)}
+                    else{recognition_hierarchy::rank(counts,&reviewed_ids).into_iter().map(|(_,_,_,id)|id).collect()};
+                let plan=if let Some(groups)=&tier_groups{
+                    operative::digest("k07-recognition-shortlist/v4",&json!({"revision":revision,"families":families,"tiers":groups,
+                        "compatible":merged,"reviewedCandidates":reviewed_ids,"lease":lease.fingerprint()?}))?
+                }else if related{operative::digest("k07-recognition-shortlist/v3",&json!({"revision":revision,"families":families,
                     "compatible":expanded,"reviewedCandidates":reviewed_ids,"lease":lease.fingerprint()?}))?}
                     else{operative::digest("k07-recognition-shortlist/v2",&json!({"revision":revision,"families":families,
                     "reviewedCandidates":reviewed_ids,"lease":lease.fingerprint()?}))?};
                 let offset=q.get("cursor").filter(|c|!c.is_null()).map(|c|->Result<usize>{
                     if c["revision"]!=revision||c["query"]!=plan{return Err("E_STALE: shortlist continuation".into());}
                     let after=operative::field(c,"after")?;
-                    ranked.iter().position(|(_,_,_,id)|id==after).map(|p|p+1).ok_or_else(||"E_SCOPE: shortlist continuation left ranked candidates".into())
+                    ranked.iter().position(|id|id==after).map(|p|p+1).ok_or_else(||"E_SCOPE: shortlist continuation left ranked candidates".into())
                 }).transpose()?.unwrap_or(0);
-                let mut last=None;
-                for(_,_,_,id)in ranked.iter().skip(offset).take(limit){
+                let mut last=None;let mut evidence=serde_json::Map::new();
+                for id in ranked.iter().skip(offset).take(limit){
                     let(hash,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id.clone()})?.ok_or("E_INTEGRITY: shortlist winner lost canonical identity")?;
+                    if tier_groups.is_some(){
+                        let proof=tier_counts.get(id).ok_or("E_INTEGRITY: tiered shortlist support")?.evidence(reviewed_ids.contains(id));
+                        let bytes=crate::native_program::value_bytes(&proof,memory,0)?;
+                        held.set(held.get().checked_add(bytes+256).filter(|v|*v<memory/2).ok_or("E_RESOURCE_EXHAUSTED: shortlist evidence page")?);
+                        evidence.insert(id.clone(),proof);
+                    }
                     push(hash,row)?;last=Some(id.clone());
                 }
+                if tier_groups.is_some(){shortlist_evidence=Some(Value::Object(evidence));}
                 count=ranked.len() as u64;
                 if offset.saturating_add(limit)<ranked.len(){next=json!({"revision":revision,"query":plan,"after":last.ok_or("E_INTEGRITY: shortlist cursor")?});}
             },
@@ -1628,6 +1690,10 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         result["scope"]=json!("positive-character-support-only");
         if mode=="recognition-postings"{result["count"]=json!(result["entries"].as_array().map_or(0,Vec::len));}
         else {result["ranking"]=json!("reviewed-identity-priority-then-exact-families-then-evidenced-ancestor-descendant-compatible-families-descending");result["posterior"]=json!(false);result["exclusionAuthority"]=json!(false);}
+        if let Some(evidence)=shortlist_evidence{
+            result["ranking"]=json!("reviewed-identity-then-distinct-observed-qualified-learned-exact-families-then-compatible-retrieval-only");
+            result["priorityEvidence"]=evidence;
+        }
         result["missingKnowledgeDoesNotEliminate"]=json!(true);result["requiresCharacterGraphComparison"]=json!(true);
     }
     debit.into_inner().output(&result)?;Ok(result)

@@ -364,6 +364,7 @@ internal object NexusAnimationSequence {
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
                 codec.write(animation,::pictureRoom){sink->
                 var done=0;var nextFrame=0
+                var sharedPlateTail:ByteArray?=null
                 for((i,shot) in take.shots.withIndex()){
                     val first=nextFrame
                     nextFrame=Math.addExact(first,shot.frames)
@@ -377,7 +378,7 @@ internal object NexusAnimationSequence {
                         construction
                     }else null
                     val limit=if(openingOnly)1 else draft?.frames?:shot.frames
-                    val promotion=if(openingOnly||prior!=null||approvedTask!=null)null else
+                    val promotion=if(openingOnly||prior!=null||approvedTask!=null||take.studioRigTimeline&&i>0)null else
                         NexusAnimationDraft.latest(base,key,shot,take.fps){signal.throwIfCanceled()}?.let{saved->
                             require(route==null){"This draft belongs to the general Director. Start a new reviewed take."}
                             report("Rechecking the retained draft for shot "+(i+1))
@@ -423,7 +424,7 @@ internal object NexusAnimationSequence {
                         val surface=checkNotNull(shot.surface)
                         require(take.studioBrief!=null&&shot.layers.isEmpty()&&shot.focus==null){"The current general rig stage uses the actual model and declared backdrop, not unknown foreground layer depths."}
                         if(!surface.generalRigStage)require(shot.cameraKeys.isEmpty()&&shot.from==E04Shot.neutral&&shot.to==E04Shot.neutral){"This retained general rig uses its original fixed model camera."}
-                        NexusAnimationGeneralRig.Reader(NexusAnimationGeneralRig.open(c,pin,clip,surface.sha,signal),signal,shot)
+                        NexusAnimationGeneralRig.Reader(NexusAnimationGeneralRig.open(c,pin,clip,surface.sha,signal).also{if(take.studioRigTimeline)require(it.receipt.getInt("frames")==total)},signal,shot,if(take.studioRigTimeline)first else 0,take.studioRigTimeline)
                     }
                     val mesh=if(openingOnly||general!=null)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
                         pulses.stem(shot,first))
@@ -440,7 +441,12 @@ internal object NexusAnimationSequence {
                     val directions=if(take.studioBrief!=null&&shot.writing==null)
                         NexusAnimationStudioPlan.timedDirections(shot.instruction,layout.getInt("contextCapacity")-2,shot.frames)
                         else listOf(NexusAnimationStudioPlan.Direction(shot.instruction,0,shot.frames))
-                    var previous:ByteArray?=null
+                    // Only carry actual source-plane frames across a shared rig cut.
+                    // A new authored reference supersedes that boundary; no
+                    // projected camera pixels feed back into the learned head.
+                    val boundary=if(take.studioRigTimeline&&prior==null&&draft==null&&shot.originalKeys.isEmpty()&&shot.keyIn==null)sharedPlateTail?.takeIf{it.size==2*stride}else null
+                    var previous:ByteArray?=boundary
+                    if(take.studioRigTimeline&&(shot.originalKeys.isNotEmpty()||shot.keyIn!=null||prior!=null||draft!=null))sharedPlateTail=null
                     var offset=0;var directionIndex=0
                     while(offset<limit){
                         while(offset>=directions[directionIndex].end)directionIndex++
@@ -473,6 +479,7 @@ internal object NexusAnimationSequence {
                         val count=minOf(limit-offset,emitted.size/stride)
                         val used=if(count*stride==emitted.size)emitted else emitted.copyOf(count*stride)
                         if(offset+count<limit)previous=keys.prior(previous,used)
+                        if(take.studioRigTimeline&&prior==null&&draft==null)sharedPlateTail=NexusAnimationRigTimeline.tail(sharedPlateTail,used,stride)
                         plates.update(used)
                         stage?.prepareWindow(offset,count)
                         val camera=shot.camera(offset,count,stage?.target)
@@ -529,7 +536,7 @@ internal object NexusAnimationSequence {
                         .put("writing",writing?.result())
                         .put("transport",transport?.finish())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal)).put("generalRig",general?.evidence(shot.frames))
-                        .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
+                        .apply{if(boundary!=null)put("precedingSourcePlaneSha256",sha(boundary))}.put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
                         .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))
                 }

@@ -2,6 +2,7 @@
 //! can provide partial retrieval support, but common ancestry never makes
 //! distinct sibling traits equivalent. No linguistic inference or posterior.
 use super::{recognition_term,Result,Value};
+use serde_json::json;
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
 pub(super) type Terms=BTreeMap<String,BTreeMap<String,bool>>;
@@ -153,7 +154,62 @@ pub(super) fn rank(counts:BTreeMap<String,(BTreeSet<String>,BTreeSet<String>)>,r
     ranked
 }
 
+/// Keep independent observed, empirically qualified learned and early
+/// retrieval-only support separate. They are scheduling evidence for the
+/// same subject, not a posterior or an exclusion policy. Distinct taxonomy
+/// families combine once even when several alternative terms support them.
+#[derive(Default)]
+pub(super) struct TierSupport{
+    exact:[BTreeSet<String>;3],
+    compatible:[BTreeSet<String>;3],
+}
+impl TierSupport{
+    pub(super) fn record(&mut self,family:&str,tier:usize,exact:bool)->bool{
+        if exact{self.exact[tier].insert(family.into())}else{self.compatible[tier].insert(family.into())}
+    }
+    fn score(&self,reviewed:bool)->[usize;7]{
+        let strong_exact=self.exact[0].union(&self.exact[1]).collect::<BTreeSet<_>>();
+        let mut strong_total=strong_exact.clone();
+        strong_total.extend(self.compatible[0].iter());strong_total.extend(self.compatible[1].iter());
+        let direct_total=self.exact[0].union(&self.compatible[0]).count();
+        let weak_exact=self.exact[2].iter().filter(|f|!strong_total.contains(f)).count();
+        let weak_total=self.exact[2].union(&self.compatible[2]).filter(|f|!strong_total.contains(f)).count();
+        [usize::from(reviewed),strong_exact.len(),self.exact[0].len(),strong_total.len(),direct_total,weak_exact,weak_total]
+    }
+    pub(super) fn evidence(&self,reviewed:bool)->Value{
+        let describe=|i:usize|json!({"exactFamilies":self.exact[i],"compatibleFamilies":self.compatible[i]});
+        json!({"reviewedIdentityPriority":reviewed,"observed":describe(0),"qualifiedLearned":describe(1),
+            "retrievalOnly":describe(2),"distinctStrongExactFamilies":self.score(reviewed)[1],
+            "posterior":false,"exclusionAuthority":false,"requiresCharacterGraphComparison":true})
+    }
+}
+pub(super) fn rank_tiered(counts:&BTreeMap<String,TierSupport>,reviewed:&BTreeSet<String>)->Vec<String>{
+    let mut ranked=counts.iter().map(|(id,support)|(support.score(reviewed.contains(id)),id)).collect::<Vec<_>>();
+    ranked.sort_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(b.1)));
+    ranked.into_iter().map(|(_,id)|id.clone()).collect()
+}
+
 #[cfg(test)]mod tests{
+    #[test]fn learned_compatibility_adds_distinct_families_without_becoming_an_observation(){
+        let mut counts=BTreeMap::<String,TierSupport>::new();
+        let mut add=|id:&str,rows:&[(&str,usize,bool)]|{
+            let support=counts.entry(id.into()).or_default();
+            for (family,tier,exact) in rows{support.record(family,*tier,*exact);}
+        };
+        add("observed-only",&[("HC",0,true)]);
+        add("complement",&[("HC",0,true),("SP",1,true)]);
+        add("same-family",&[("HC",0,true),("HC",1,true)]);
+        add("weak-noise",&[("HC",2,true),("SP",2,true),("EC",2,true),("OF",2,true)]);
+        add("altered-character",&[("SP",1,true),("EC",1,true)]);
+        add("reviewed-identity",&[]);
+        let reviewed=BTreeSet::from(["reviewed-identity".into()]);
+        let ranked=rank_tiered(&counts,&reviewed);
+        assert_eq!(&ranked[..3],["reviewed-identity","complement","altered-character"]);
+        assert_eq!(counts["same-family"].evidence(false)["distinctStrongExactFamilies"],1);
+        assert_eq!(counts["altered-character"].evidence(false)["observed"]["exactFamilies"],json!([]));
+        assert_eq!(ranked.last().unwrap(),"weak-noise");
+    }
+
     use super::*;
     use serde_json::json;
     #[test]fn exact_source_relations_support_only_ancestor_or_descendant_and_preserve_exact_priority(){

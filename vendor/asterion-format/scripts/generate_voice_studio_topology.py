@@ -22,10 +22,15 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
     }
     edition="nexus.voice.studio48k.v3"
     if tier is not None:
-        if tier not in ("concert","symphonic"):raise ValueError("Exact direct Voice tier")
-        width,depth=(768,20) if tier=="concert" else (1024,24)
+        if tier not in ("concert","symphonic","orchestral"):raise ValueError("Exact direct Voice tier")
+        width,depth={"concert":(768,20),"symphonic":(1024,24),"orchestral":(2048,24)}[tier]
         roots={r:dict(width=width,depth=depth,heads=8) for r in roots}
-        limits={**limits,"maximum_total_elements":4096<<20 if tier=="symphonic" else 2048<<20}
+        if tier=="orchestral":
+            roots["voice_score"]=dict(width=2048,depth=28,heads=16)
+            roots["singing_alignment"]=dict(width=1536,depth=24,heads=12)
+            roots["linguistic"]=dict(width=2048,depth=32,heads=16)
+            roots["transcription"]=dict(width=2048,depth=28,heads=16)
+        limits={**limits,"maximum_total_elements":{"concert":2048<<20,"symphonic":4096<<20,"orchestral":8192<<20}[tier]}
         profile={**profile,"graph_limits":limits}
         edition="nexus.voice."+tier+"48k.v1"
     singing_planner=singing_planner or score_conditioning
@@ -41,6 +46,9 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
     if causal_tail:edition="nexus.voice.studio48k.v8" if tier is None else "nexus.voice."+tier+"48k.v6"
     if singing_planner:edition="nexus.voice.studio48k.v9" if tier is None else "nexus.voice."+tier+"48k.v7"
     if score_conditioning:edition="nexus.voice.studio48k.v10" if tier is None else "nexus.voice."+tier+"48k.v8"
+    if tier=="orchestral":
+        if not score_conditioning:raise ValueError("Orchestral Voice uses the complete signed scored curriculum")
+        edition="nexus.voice.orchestral48k.v1"
     template=voice_template(spec,profile,limits=limits,specialist_dimensions=roots,capacity_edition=edition)
     if deployable_suffix:
         template["architecture"]["source"]["voiceDeployableContinuation"]="asterion.voice-observed-suffix-continuation/1"
@@ -58,7 +66,7 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
 if __name__=="__main__":
     import argparse
     parser=argparse.ArgumentParser()
-    parser.add_argument("--tier",choices=("concert","symphonic"))
+    parser.add_argument("--tier",choices=("concert","symphonic","orchestral"))
     parser.add_argument("--deployable-suffix",action="store_true")
     parser.add_argument("--expressive-pitch",action="store_true")
     parser.add_argument("--relative-pitch",action="store_true")
@@ -75,6 +83,7 @@ if __name__=="__main__":
     if args.causal_tail:file="voice-graphs-studio48k-v8.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v6.json.gz"
     if args.singing_planner:file="voice-graphs-studio48k-v9.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v7.json.gz"
     if args.score_conditioning:file="voice-graphs-studio48k-v10.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v8.json.gz"
+    if args.tier=="orchestral":file="voice-graphs-orchestral48k-v1.json.gz"
     out=Path(__file__).resolve().parents[3]/"app/src/main/assets/asterion"/file
     data=json.dumps(build(args.tier,args.deployable_suffix,args.expressive_pitch,args.relative_pitch,args.spectral_envelope,args.causal_tail,args.singing_planner,args.score_conditioning),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
     if args.deployable_suffix or args.expressive_pitch or args.relative_pitch or args.spectral_envelope or args.causal_tail or args.singing_planner or args.score_conditioning:

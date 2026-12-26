@@ -579,4 +579,25 @@ mod exact_nexus_voice_topology_tests{
         Ok(())
     }
 
+    #[test]
+    #[ignore="requires the Nexus application checkout and exact authored Voice asset"]
+    fn orchestral_source_recovers_fifteen_real_heads_without_changing_codec()->Result<()>{
+        use std::{io::Read,path::Path,sync::atomic::AtomicBool};
+        let load=|name:&str|->Result<Value>{
+            let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app/src/main/assets/asterion").join(name);
+            let mut bytes=Vec::new();flate2::read::GzDecoder::new(std::fs::File::open(path)?).read_to_end(&mut bytes)?;
+            Ok(serde_json::from_slice::<Value>(&bytes)?["architecture"].clone())
+        };
+        let a=load("voice-graphs-orchestral48k-v1.json.gz")?;
+        let prior=load("voice-graphs-symphonic48k-v8.json.gz")?;
+        assert_eq!(a["programs"]["waveform-codec"],prior["programs"]["waveform-codec"]);
+        let total=a["parameters"].as_object().unwrap().values().map(|p|p["shape"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).product::<u64>()).sum::<u64>();
+        assert_eq!(total,8_946_476_622);assert_eq!(a["source"]["specialistCapacityLedger"]["totalElements"],total);
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:10_000_000_000,memory_bytes:2<<30,..Default::default()},&stop);
+        let h=recover(&a,&mut b)?;assert_eq!(h.len(),15);
+        assert_eq!(h["singing-score"]["parameters"]["parameter/voice_score.tokens.weight"]["shape"],json!([264,2048]));
+        assert_eq!(h["singing-alignment"]["parameters"]["parameter/singing_alignment.tokens.weight"]["shape"],json!([264,1536]));
+        Ok(())
+    }
+
 }

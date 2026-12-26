@@ -116,7 +116,8 @@ internal data class E04Take(
     val studioLoop:Boolean=false,
     val studioSteps:Int?=null,
     val studioResolution:Pair<Int,Int>?=null,
-    val studioRigGuidance:String?=null
+    val studioRigGuidance:String?=null,
+    val studioRigTimeline:Boolean=false
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
@@ -125,7 +126,7 @@ internal data class E04Take(
         .put("repair",repair?.json())
         .apply{if(shotMotion)put("motionClock",MOTION_CLOCK)}
         .put("signedTask",signedTask)
-        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true);studioSteps?.let{put("studioSteps",it)};studioResolution?.let{put("studioResolution",JSONArray(listOf(it.first,it.second)))};studioRigGuidance?.let{put("studioRigGuidance",it)}}
+        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true);studioSteps?.let{put("studioSteps",it)};studioResolution?.let{put("studioResolution",JSONArray(listOf(it.first,it.second)))};studioRigGuidance?.let{put("studioRigGuidance",it)};if(studioRigTimeline)put("studioRigTimeline","shared-clip-clock/1")}
     val mixRate:Int get()=maxOf(48000,cues.maxOfOrNull{it.sound.rate}?:0)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
@@ -140,6 +141,7 @@ internal data class E04Take(
         if(studioSteps!=null)require(studioBrief!=null&&studioSteps>0)
         studioResolution?.let{require(studioBrief!=null&&it.first>0&&it.second>0);Math.multiplyExact(Math.multiplyExact(it.first,it.second),4)}
         studioRigGuidance?.let{require(studioBrief!=null&&NexusCorpusProtocol.sha.matches(it)&&shots.any{shot->shot.surface?.skin!=null||shot.surface?.generalRigClip!=null})}
+        if(studioRigTimeline){require(studioBrief!=null&&shots.size>1);val mesh=checkNotNull(shots.first().surface);require(mesh.generalRigClip!=null&&shots.all{it.surface?.let{subject->subject.generalRigClip==mesh.generalRigClip&&subject.sha==mesh.sha}==true})}
         if(studioLoop){require(studioBrief!=null);val opening=shots.first().originalKeys.firstOrNull()
             if(opening!=null)require(shots.last().originalKeys.lastOrNull()?.let{it.frame==shots.last().frames-1&&it.original==opening.original}==true){"A reference-derived loop must finish on its exact opening illustration"}}
         val total=shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
@@ -188,11 +190,12 @@ internal data class E04Take(
             val cues=if(doc.has("cues"))doc.getJSONArray("cues") else JSONArray()
             fun value(key:String)=if(doc.has(key))doc.getString(key) else null
             require(!doc.has("motionClock")||doc.get("motionClock")==MOTION_CLOCK)
+            require(!doc.has("studioRigTimeline")||doc.get("studioRigTimeline")=="shared-clip-clock/1")
             return E04Take(doc.getString("project"),doc.getString("sequence"),doc.getString("name"),
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
                 List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief"),
                 List(cues.length()){E04Cue.read(cues.getJSONObject(it))},doc.optJSONObject("repair")?.let{E04Repair.read(it)},
-                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false),if(doc.has("studioSteps"))doc.getInt("studioSteps")else null,doc.optJSONArray("studioResolution")?.let{require(it.length()==2);it.getInt(0) to it.getInt(1)},value("studioRigGuidance")).also{it.check()}
+                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false),if(doc.has("studioSteps"))doc.getInt("studioSteps")else null,doc.optJSONArray("studioResolution")?.let{require(it.length()==2);it.getInt(0) to it.getInt(1)},value("studioRigGuidance"),doc.has("studioRigTimeline")).also{it.check()}
         }
     }
 }

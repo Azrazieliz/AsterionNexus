@@ -36,7 +36,9 @@ internal object NexusAnimationLibrary {
     @Synchronized fun publishRig(c:Context,pin:NexusPrivateReviewSource.Binding,result:NexusAnimationResult,signal:CancellationSignal,report:(String)->Unit={}):List<NexusRegistry.Item>{
         val saved=result.saved;require(saved.profile=="E04"&&saved.producer==pin.sha)
         val registry=NexusRegistry(c);val plan=result.record.getString("plan")
-        return result.take.shots.filter{it.surface?.generalRigClip!=null||it.surface?.skin!=null&&it.surface.motionMap==null}.map{shot->
+        val publishedClips=HashSet<String>()
+        val shotStarts=HashMap<String,Int>();var at=0;for(shot in result.take.shots){shotStarts[shot.id]=at;at=Math.addExact(at,shot.frames)}
+        return result.take.shots.filter{it.surface?.generalRigClip!=null||it.surface?.skin!=null&&it.surface.motionMap==null}.mapNotNull{shot->
             signal.throwIfCanceled()
             // The ordinary Create workflow has not visited the manual
             // Director export UI. Prepare the real signed local rig clip
@@ -48,9 +50,14 @@ internal object NexusAnimationLibrary {
                 val evidence=result.record.getJSONArray("shotEvidence")
                 val proof=(0 until evidence.length()).map(evidence::getJSONObject).single{it.getString("id")==shot.id}.getJSONObject("generalRig")
                 require(proof.getString("clip")==general.key&&proof.getString("sha256")==general.sha&&NexusCorpusProtocol.digest(proof.getJSONObject("native"))==NexusCorpusProtocol.digest(general.receipt))
+                if(result.take.studioRigTimeline){
+                    val first=checkNotNull(shotStarts[shot.id]);val range=proof.getJSONArray("clipRange")
+                    require(range.length()==2&&range.getInt(0)==first&&range.getInt(1)==Math.addExact(first,shot.frames))
+                    if(!publishedClips.add(general.key))return@mapNotNull null
+                }
             }
             val clip=if(general==null)NexusAnimationRigClip.prepare(c,pin,plan,shot.id,signal,report)else NexusAnimationRigClip.Artifact(general.file,general.sha,general.bytes,general.receipt)
-            val key="animation-rig/1/"+saved.locator+"/"+shot.id+"/"+clip.sha
+            val key="animation-rig/1/"+saved.locator+"/"+(if(result.take.studioRigTimeline&&general!=null)general.key else shot.id)+"/"+clip.sha
             val item=registry.findSourceIdentity("nexus-animation","device",key)?.also{
                 require(it.mime==NexusAnimationRigClip.MIME&&it.sha256==clip.sha&&registry.verifyOriginal(it))
             }?:clip.file.inputStream().use{registry.ingest(it,"Animation-"+clip.sha.take(12)+".glb",NexusAnimationRigClip.MIME,

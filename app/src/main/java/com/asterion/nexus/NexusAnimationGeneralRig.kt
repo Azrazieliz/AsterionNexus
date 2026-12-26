@@ -83,7 +83,7 @@ internal object NexusAnimationGeneralRig {
         val file=File(dir,"animated.glb");val bytes=native.getLong("bytes");val sha=native.getString("sha256");verifyBytes(file,bytes,sha,signal)
         return Clip(key,file,sha,bytes,native)
     }
-    class Reader(private val clip:Clip,private val signal:CancellationSignal,private val shot:E04Shot){
+    class Reader(private val clip:Clip,private val signal:CancellationSignal,private val shot:E04Shot,private val clipStart:Int=0,private val sharedTimeline:Boolean=false){
         private val clock=MessageDigest.getInstance("SHA-256")
         private var position=0
         private var preparedWindows=0
@@ -97,12 +97,15 @@ internal object NexusAnimationGeneralRig {
          * general subject is an alpha layer over the learned plate, not a
          * fabricated shared metric depth map. */
         fun composite(offset:Int,count:Int,w:Int,h:Int,fps:Int,background:ByteArray,invoke:(JSONObject)->JSONObject):ByteArray{
-            require(position==offset&&clip.receipt.getInt("fps")==fps&&count>0&&offset+count<=clip.receipt.getInt("frames"))
+            val clipOffset=Math.addExact(clipStart,offset)
+            require(position==offset&&clip.receipt.getInt("fps")==fps&&count>0&&Math.addExact(clipOffset,count)<=clip.receipt.getInt("frames"))
             val q=JSONObject().put("mode","general-rig-render").put("sourceBytes",clip.bytes).put("sourceSha256",clip.sha)
                 .put("width",w).put("height",h).put("offset",offset).put("count",count).put("fps",fps)
+            if(sharedTimeline)q.put("clipOffset",clipOffset)
             if(staged){q.put("stageCamera",shot.camera(offset,count)).put("stagePlacements",JSONArray((offset until offset+count).map{JSONArray(checkNotNull(shot.surface).poseAt(it,shot.frames))}))}
             val rendered=ParcelFileDescriptor.open(clip.file,ParcelFileDescriptor.MODE_READ_ONLY).use{fd->invoke(q.put("sourceFd",fd.fd))}
             require(rendered.getBoolean("actualNativeMaterialAndSkinRenderer")&&rendered.getString("sourceSha256")==clip.sha&&rendered.getInt("offset")==offset&&rendered.getInt("count")==count)
+            if(sharedTimeline)require(rendered.getInt("clipOffset")==clipOffset)
             val subject=NexusAnimationSequence.unpack(rendered.getString("orderedRgba"),background.size);require(NexusAnimationSequence.sha(subject)==rendered.getString("sha256"))
             val fixedCamera=rendered.getString("cameraSha256");require(p.sha.matches(fixedCamera)&&rendered.getBoolean("stageProjection")==staged)
             if(staged){val cameras=rendered.getJSONArray("cameraFrames");require(cameras.length()==count)
@@ -118,6 +121,6 @@ internal object NexusAnimationGeneralRig {
             };return out
         }
         fun evidence(total:Int):JSONObject{require(position==total);verifyBytes(clip.file,clip.bytes,clip.sha,signal);return JSONObject().put("schema","nexus.e04-general-rig-layer/1")
-            .put("clip",clip.key).put("sha256",clip.sha).put("renderDigest",p.hex(clock.digest())).put("cameraSha256",if(staged)p.hex(cameraClock.digest())else checkNotNull(camera)).apply{if(staged)put("stageProjection",JSONObject().put("nativeModelFrontDepthBeforeDeclaredPlane",planeFront).put("nativeModelFrontDepthBeyondDeclaredPlane",planeBeyond).put("learnedPlateMetricDepthKnown",false))}.put("native",clip.receipt).put("preparedWindows",preparedWindows).put("reusedPreparationWindows",reusedWindows)}
+            .put("clip",clip.key).put("sha256",clip.sha).put("renderDigest",p.hex(clock.digest())).put("cameraSha256",if(staged)p.hex(cameraClock.digest())else checkNotNull(camera)).apply{if(staged)put("stageProjection",JSONObject().put("nativeModelFrontDepthBeforeDeclaredPlane",planeFront).put("nativeModelFrontDepthBeyondDeclaredPlane",planeBeyond).put("learnedPlateMetricDepthKnown",false))}.apply{if(sharedTimeline)put("clipRange",JSONArray(listOf(clipStart,Math.addExact(clipStart,total))))}.put("native",clip.receipt).put("preparedWindows",preparedWindows).put("reusedPreparationWindows",reusedWindows)}
     }
 }

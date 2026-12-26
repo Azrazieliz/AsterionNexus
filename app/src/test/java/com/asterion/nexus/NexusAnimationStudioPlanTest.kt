@@ -14,6 +14,17 @@ class NexusAnimationStudioPlanTest {
         assertEquals(2,take.shots.sumOf{it.originalKeys.size});assertEquals(take,E04Take.read(take.json()))
         assertTrue(take.shots[0].instruction.contains("arrive in the city"));assertTrue(take.shots[2].instruction.contains("depart"))
     }
+    @Test fun ordinaryGeneralRigRetainsDistinctAuthoredCutsOnOneEditableClip(){
+        val uuid=java.util.UUID.randomUUID().toString()
+        val mesh=E04Surface(uuid,"output-0.glb",4096,"a".repeat(64),uuid,"b".repeat(64),"c".repeat(64),
+            generalRigClip="d".repeat(64),generalRigStage=true)
+        val take=NexusAnimationStudioPlan.build("scene",NexusAnimationStudioPlan.Mode.RIG,
+            "Walk past an opening.\n\nTurn toward the camera.\n\nContinue walking.",emptyList(),emptyList(),12,24,false,surface=mesh)
+        assertTrue(take.studioRigTimeline);assertEquals(3,take.shots.size);assertEquals(288,take.check())
+        assertTrue(take.shots.all{it.surface==mesh});assertEquals(take,E04Take.read(take.json()))
+        val legacy=take.copy(shots=listOf(take.shots.first().copy(frames=288)),studioRigTimeline=false)
+        assertFalse(legacy.json().has("studioRigTimeline"));assertEquals(legacy,E04Take.read(legacy.json()))
+    }
     @Test fun directIllustrationAndMultipleMotionsDoNotNeedAPlan(){
         val images=listOf(original('b'),original('c'));val roles=listOf(knowledge('d',"K06","Walk"),knowledge('e',"K06","Wind"))
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",roles,images,4,24,true)

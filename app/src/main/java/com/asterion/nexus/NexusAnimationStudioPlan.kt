@@ -92,7 +92,7 @@ internal object NexusAnimationStudioPlan {
         val direction=if(cap==null||fullDirection.toByteArray(Charsets.UTF_8).size<cap/3)fullDirection else ""
         // Preserve the owner's physical cuts. Splitting a long paragraph
         // for the native token capacity must never reset temporal motion.
-        val sections=if(mode!=Mode.PLANNED)listOf(brief)else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
+        val sections=if(mode!=Mode.PLANNED&&!(mode==Mode.RIG&&surface?.generalRigClip!=null))listOf(brief)else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
         require(sections.isNotEmpty()&&sections.size<=total){"The authored sequence has more shots than available frames"}
         // Preserve the supplied order. For an explicit multi-shot plan, distribute
         // actual reference moments over the shots, and retain every source.
@@ -129,7 +129,7 @@ internal object NexusAnimationStudioPlan {
         val cues=rawCues.map{it.copy(gain=1.0/overlap)}
         val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
             fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any{it.optString("profile")=="K06"},
-            studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=resolution,studioRigGuidance=rigGuidance)
+            studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=resolution,studioRigGuidance=rigGuidance,studioRigTimeline=mode==Mode.RIG&&surface?.generalRigClip!=null&&sections.size>1)
         require(take.check()==total);return take
     }
 }

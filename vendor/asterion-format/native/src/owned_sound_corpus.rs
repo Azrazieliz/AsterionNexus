@@ -433,13 +433,13 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let score_cap=a["source"]["soundProfile"]["token_capacity"].as_u64().ok_or("E_MODEL: Sound score extent")? as usize;
         let causal_production=a["source"]["soundCausalProductionCurriculum"]==production_curriculum::POLICY;
         let arrangement=a["source"]["soundArrangementLanguage"]==arrangement_language::POLICY;
-        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"|"nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"));
+        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"|"nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"));
         if arrangement!=edition||a["source"].get("soundArrangementLanguage").is_some()&&!arrangement||arrangement&&(!causal_production||!macro_enabled||!future_enabled){return Err("E_MODEL: exact observed Sound arrangement-language edition".into());}
         let rhythm=a["source"]["soundRhythmicClock"]==rhythmic_clock::POLICY;
-        let rhythm_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"));
+        let rhythm_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"));
         if rhythm!=rhythm_edition||a["source"].get("soundRhythmicClock").is_some()&&!rhythm||rhythm&&!arrangement{return Err("E_MODEL: observed Sound accent clock edition".into())}
         let macro_language=a["source"]["soundObservedMacroLanguage"]==macro_language::POLICY;
-        let language_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"));
+        let language_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"));
         if macro_language!=language_edition||a["source"].get("soundObservedMacroLanguage").is_some()&&!macro_language||macro_language&&!rhythm{return Err("E_MODEL: observed Sound macro-language edition".into())}
         let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
         if causal_production{

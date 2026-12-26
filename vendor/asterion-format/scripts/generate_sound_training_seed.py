@@ -53,11 +53,13 @@ def build(studio=True,tier=None,forecast=False,macro=False,causal_production=Fal
         specialists=None
         limits={"maximum_nodes":20000,"maximum_parameters":12000,"maximum_tensor_elements":32<<20,"maximum_total_elements":256<<20}
     if tier is not None:
-        if not studio or tier not in ('concert','symphonic'):raise ValueError("Exact direct Sound tier")
-        width,depth=(1024,24) if tier=='concert' else (1536,32)
+        if not studio or tier not in ('concert','symphonic','orchestral'):raise ValueError("Exact direct Sound tier")
+        width,depth={"concert":(1024,24),"symphonic":(1536,32),"orchestral":(3072,32)}[tier]
         specialists={r:dict(width=width,depth=depth,heads=16) for r in ("structure","long_form")}
+        if tier=="orchestral":
+            specialists["long_form"]=dict(width=3072,depth=36,heads=24)
         limits={"maximum_nodes":50000,"maximum_parameters":50000,"maximum_tensor_elements":64<<20,
-                "maximum_total_elements":2048<<20 if tier=='concert' else 4096<<20}
+                "maximum_total_elements":{"concert":2048<<20,"symphonic":4096<<20,"orchestral":8192<<20}[tier]}
     profile={"id":"sound-corpus-stereo-48k","extent":[16384],"context_capacity":256,"token_capacity":384,
         "construction":{"nodes":32,"label_tokens":128},"long_form":{"formTokenCapacity":512,"prefixSamples":4096},"steps":24,"maximum_steps":64}
     template=sound_template(spec,profile,architecture_limits=limits,maximum_sample_bytes=32<<20,specialist_dimensions=specialists)
@@ -117,7 +119,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--legacy",action="store_true",help="Reproduce the older small, already-issued source exactly.")
     parser.add_argument("--output",type=Path)
-    parser.add_argument("--tier",choices=("concert","symphonic"))
+    parser.add_argument("--tier",choices=("concert","symphonic","orchestral"))
     parser.add_argument("--forecast",action="store_true")
     parser.add_argument("--macro",action="store_true")
     parser.add_argument("--causal-production",action="store_true")

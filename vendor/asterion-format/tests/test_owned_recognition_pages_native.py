@@ -112,6 +112,35 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         self.assertEqual(actual, {"term": "HL001", "imageOnly": None, "retiredOnly": None,
                                   "fallback": [legacy_unknown, unavailable]})
 
+    def test_multiple_subjects_keep_qualified_novel_attribute_and_weak_retrieval_separate(self):
+        taxonomy={"canonicalIndex":{"namespaces":{"CH":{"state":"active"}}},
+            "subjectOrder":["HC","SP","EC"],
+            "families":{"HC":{"scope":"subject"},"SP":{"scope":"subject"},"EC":{"scope":"subject"},"EX":{"scope":"image"}},
+            "terms":{"HCblue":{"family":"HC"},"HCwhite":{"family":"HC"},"SPelf":{"family":"SP"},
+                "ECred":{"family":"EC"},"EX001":{"family":"EX"},"SPretired":{"family":"SP","lifecycle":"retired"}}}
+        def proposal(term,subject,region,**extra):
+            return {"term":term,"subject":subject,"region":region,"scope":"subject",
+                "status":"learned-concept-proposal","calibrated":False,"exclusionAuthority":False,**extra}
+        direct={"family":"HC","subject":"first","status":"accepted","visibility":"visible","applicability":"applicable",
+            "calibration":"fixture","values":["HCblue"]}
+        first={"identity":"first","region":0,"observations":{"HC":direct},"reviewedConceptProposals":[
+            proposal("HCwhite","first",0,attributeProjectionMargin=.2,competingNegativeEvidence=True),
+            proposal("SPelf","first",0,attributeApertureEvidence={"margin":.3,"support":"two-independent-reviewed-source-groups","confidenceCalibrated":False}),
+            proposal("ECred","first",0,status="learned-positive-retrieval"),
+            proposal("SPretired","first",0,attributeProjectionMargin=.9),
+            proposal("EX001","first",0,attributeProjectionMargin=.9),
+            proposal("ECred","second",1,attributeProjectionMargin=.9),
+            proposal("CH000001","first",0),proposal("CH000002","second",1)]}
+        second={"identity":"second","region":1,"observations":{"HC":direct},"reviewedConceptProposals":first["reviewedConceptProposals"]}
+        actual=self.invoke(record(first=call("candidate.priority-groups",const(first),const(taxonomy)),
+            second=call("candidate.priority-groups",const(second),const(taxonomy)),
+            firstIds=call("candidate.priority-identities",const(first),const(taxonomy)),
+            secondIds=call("candidate.priority-identities",const(second),const(taxonomy))),
+            extra_functions=candidate_priority_functions())
+        self.assertEqual(actual["first"],{"observed":["HCblue"],"qualifiedLearned":["HCwhite","SPelf"],"retrievalOnly":["ECred"]})
+        self.assertEqual(actual["second"],{"observed":[],"qualifiedLearned":["ECred"],"retrievalOnly":[]})
+        self.assertEqual(actual["firstIds"],["CH000001"]);self.assertEqual(actual["secondIds"],["CH000002"])
+
     def test_missing_comparison_prevents_an_identity_even_with_a_high_leading_score(self):
         scan = empty_scan()
         scan.update(complete=True, pages=[{"resource": "actual-retained-page"}], summary={"count": 2, "scored": 1, "missing": 1,

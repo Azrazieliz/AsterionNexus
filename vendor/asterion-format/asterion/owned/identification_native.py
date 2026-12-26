@@ -168,20 +168,45 @@ def candidate_priority_functions():
         {"op":"and","items":[compare("in",get(learned,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
             compare("eq",get(learned,"/calibrated"),const(False)),
             compare("eq",get(learned,"/scope"),const("subject")),
+            compare("eq",get(learned,"/subject",None),get(subject,"/identity")),
+            compare("ne",get(subject,"/region",None),const(None)),
+            compare("eq",get(learned,"/region",None),get(subject,"/region",None)),
             compare("in",learned_term,keys(get(definition,"/terms")))]},
         bind([("learned_term",at(get(definition,"/terms"),learned_term))],
             {"op":"and","items":[compare("ne",get(var("learned_term"),"/lifecycle","active"),const("retired")),
                 compare("eq",get(at(get(definition,"/families"),get(var("learned_term"),"/family")),"/scope"),const("subject"))]}),
         const(False)))
-    functions["candidate.priority-terms"]=function(["subject","taxonomy_definition"],branch(
+    # The independently assessed projection and aperture metrics expose
+    # their *own* positive support, even when raw angular evidence conflicts.
+    # Early positive-only retrieval remains a separate, weaker scheduling
+    # tier. None of these become a new calibrated subject observation.
+    def positive_metric(path):
+        value=get(learned,path,0.0)
+        return branch(get({"op":"match","value":value,"pattern":{"$var":"typed","$type":"number"}},"/matched"),
+            compare("gt",value,const(0.0)),const(False))
+    qualified={"op":"and","items":[compare("eq",get(learned,"/exclusionAuthority",None),const(False)),
+        {"op":"or","items":[positive_metric("/attributeProjectionMargin"),{"op":"and","items":[
+            compare("eq",get(learned,"/attributeApertureEvidence/support",None),const("two-independent-reviewed-source-groups")),
+            compare("eq",get(learned,"/attributeApertureEvidence/confidenceCalibrated",None),const(False)),
+            positive_metric("/attributeApertureEvidence/margin")]}]}]}
+    unique=lambda value:{"op":"unique","value":value}
+    functions["candidate.priority-groups"]=function(["subject","taxonomy_definition"],branch(
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),
-        {"op":"unique","value":concat(filter_(map_(supported_family,"candidate_family",safe_term),"priority_term",
-            compare("ne",var("priority_term"),const(None))),map_(supported_learned,"learned",learned_term))},const([])))
+        record(observed=unique(filter_(map_(supported_family,"candidate_family",safe_term),"priority_term",compare("ne",var("priority_term"),const(None)))),
+            qualifiedLearned=unique(map_(filter_(supported_learned,"learned",qualified),"learned",learned_term)),
+            retrievalOnly=unique(map_(filter_(supported_learned,"learned",compare("eq",qualified,const(False))),"learned",learned_term))),
+        record(observed=const([]),qualifiedLearned=const([]),retrievalOnly=const([]))))
+    functions["candidate.priority-terms"]=function(["subject","taxonomy_definition"],bind([
+        ("groups",call("candidate.priority-groups",subject,definition)),
+    ],unique(concat(get(var("groups"),"/observed"),get(var("groups"),"/qualifiedLearned"),get(var("groups"),"/retrievalOnly")))))
     proposed=var("proposal");proposed_id=get(proposed,"/term")
     functions["candidate.priority-identities"]=function(["subject","taxonomy_definition"],branch(
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),
         {"op":"unique","value":map_(filter_(get(subject,"/reviewedConceptProposals",[]),"proposal",
             branch({"op":"and","items":[compare("eq",get(proposed,"/scope"),const("subject")),
+                compare("eq",get(proposed,"/subject",None),get(subject,"/identity")),
+                compare("ne",get(subject,"/region",None),const(None)),
+                compare("eq",get(proposed,"/region",None),get(subject,"/region",None)),
                 compare("in",get(proposed,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
                 compare("eq",get(proposed,"/calibrated"),const(False)),compare("gt",length(proposed_id),const(2))]},
                 compare("eq",{"op":"text.slice","value":proposed_id,"start":const(0),"end":const(2)},const("CH")),const(False))),
@@ -312,11 +337,12 @@ def comparison_functions(plan):
     indexed_page=bind([
         ("posting",{"op":"native.query","request":scoped_request(var("taxonomy"),operation=const("canonicalCatalog"),
             mode=const("recognition-shortlist"),canonicalNamespace=const("CH"),terms=var("priority_terms"),
-            reviewedCandidates=var("priority_identities"),limit=var("page_limit"))}),
+            priorityTermGroups=var("priority_groups"),reviewedCandidates=var("priority_identities"),limit=var("page_limit"))}),
         ("positive",require({"op":"and","items":[compare("eq",get(var("posting"),"/scope"),const("positive-character-support-only")),
             get(var("posting"),"/missingKnowledgeDoesNotEliminate"),get(var("posting"),"/requiresCharacterGraphComparison")]},
             get(var("posting"),"/entries"),"pinned-positive-Character-postings")),
-    ],record(revision=get(var("posting"),"/revision"),entries=var("positive"),next_cursor=get(var("state"),"/cursor")))
+    ],record(revision=get(var("posting"),"/revision"),entries=var("positive"),next_cursor=get(var("state"),"/cursor"),
+        priorityEvidence=get(var("posting"),"/priorityEvidence",None)))
     entry_identity=get(var("entry"),"/identity")
     canonical_candidates=get(var("compared"),"/candidates")
     from .pregraph_identity_fit_native import CARRIER_OPERATION, pregraph_carrier_contract
@@ -391,7 +417,9 @@ def comparison_functions(plan):
             branch(compare("gt",lower_bound,const(0.0)),arithmetic("sub",const(-2.0),lower_bound),old_priority),old_priority)}
     functions["candidate_page"]=function(["state","taxonomy","operations","subject","taxonomy_definition","characters","page_limit","work","carrier","producer"],
         branch(get(var("state"),"/complete"),var("state"),bind([
-            ("priority_terms",branch(get(var("state"),"/priorityChecked",False),const([]),call("candidate.priority-terms",subject,definition))),
+            ("priority_groups",branch(get(var("state"),"/priorityChecked",False),
+                record(observed=const([]),qualifiedLearned=const([]),retrievalOnly=const([])),call("candidate.priority-groups",subject,definition))),
+            ("priority_terms",{"op":"unique","value":concat(get(var("priority_groups"),"/observed"),get(var("priority_groups"),"/qualifiedLearned"),get(var("priority_groups"),"/retrievalOnly"))}),
             ("priority_term",branch(compare("gt",length(var("priority_terms")),const(0)),at(var("priority_terms"),const(0)),const(None))),
             ("priority_identities",branch(get(var("state"),"/priorityChecked",False),const([]),call("candidate.priority-identities",subject,definition))),
             ("priority",compare("gt",length(concat(var("priority_terms"),var("priority_identities"))),const(0))),
@@ -419,7 +447,8 @@ def comparison_functions(plan):
             candidates=concat(get(var("state"),"/candidates"),var("candidates")),
             trace=concat(get(var("state"),"/trace"),array(record(page=get(var("page"),"/entries"),comparison=var("compared"),
                 scanOrder=branch(var("priority"),const("positive-K01-postings"),const("complete-catalog-fallback")),
-                priorityTerm=var("priority_term"),priorityTerms=var("priority_terms"),reviewedPriorityIdentities=var("priority_identities"),previouslyCompared=branch(var("priority"),const([]),
+                subject=get(subject,"/identity"),priorityTerm=var("priority_term"),priorityTerms=var("priority_terms"),priorityTermGroups=var("priority_groups"),
+                priorityEvidence=get(var("page"),"/priorityEvidence",None),reviewedPriorityIdentities=var("priority_identities"),previouslyCompared=branch(var("priority"),const([]),
                     map_(filter_(get(var("page"),"/entries"),"entry",compare("in",entry_identity,var("prioritized"))),"entry",entry_identity)))))))))
     probability_=get(var("item"),"/probability")
     functions["identity_decision"]=function(["state","subject","taxonomy"],bind([
@@ -476,11 +505,13 @@ def identification_program(namespace, plan, operations):
     inputs={"op":"input","path":""}
     from .identification_default import acquired_default_taxonomy
     default_taxonomy=acquired_default_taxonomy(plan["default_taxonomy"])
-    learned_subject=merge(var("native_subject"),record(reviewedConceptProposals={"op":"statistics.reviewed-concept-proposals",
+    learned_proposals={"op":"statistics.reviewed-concept-proposals",
         "value":record(producer=record(namespace=const(namespace),revision=get(inputs,"/revision")),
             model=var("reviewed_model"),source=get(var("source"),"/sha256"),
             features=get(var("perception"),"/features"),regions=array(get(var("native_subject"),"/region")),
-            measurements=get(var("measurement"),"/measurements"))}))
+            measurements=get(var("measurement"),"/measurements"))}
+    learned_subject=merge(var("native_subject"),record(reviewedConceptProposals=map_(learned_proposals,"subject_proposal",
+        merge(var("subject_proposal"),record(subject=get(var("native_subject"),"/identity"),region=get(var("native_subject"),"/region"))))))
     enriched=merge(var("observed"),record(subjects=map_(get(var("observed"),"/subjects"),"native_subject",learned_subject)))
     learned_reading=bind([("checked",get(var("reviewed_reading"),"/checked")),
         ("observed",get(var("checked"),"/value"))],merge(var("reviewed_reading"),

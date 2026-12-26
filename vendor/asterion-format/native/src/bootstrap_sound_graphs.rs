@@ -543,4 +543,26 @@ mod corpus_tests {
         Ok(())
     }
 
+    #[test]
+    fn orchestral_source_recovers_nine_real_heads_without_changing_codec()->Result<()>{
+        fn actual(raw:&[u8])->Result<Value>{
+            let mut bytes=Vec::new();flate2::read::GzDecoder::new(raw).read_to_end(&mut bytes)?;
+            let seed:Value=serde_json::from_slice(&bytes)?;
+            let program=&seed["programs"].as_array().unwrap().iter().find(|row|row["operation"]==seed["architecture"]).unwrap()["program"];
+            let bindings=program["body"]["bindings"].as_array().unwrap();
+            let constant=|name:&str|bindings.iter().find(|row|row["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+            let mut a=constant("architecture");a["source"]=constant("source");Ok(a)
+        }
+        let a=actual(include_bytes!("sound_training_seed_orchestral_v7.json.gz"))?;
+        let prior=actual(include_bytes!("sound_training_seed_symphonic_v7.json.gz"))?;
+        assert_eq!(a["programs"]["audio-codec"],prior["programs"]["audio-codec"]);
+        let total=a["parameters"].as_object().unwrap().values().map(|p|p["shape"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).product::<u64>()).sum::<u64>();
+        assert_eq!(total,9_087_993_602);assert_eq!(a["source"]["specialistCapacityLedger"]["totalElements"],total);
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,memory_bytes:2<<30,..Default::default()},&stop);
+        let h=recover(&a,&mut b)?;assert_eq!(h.len(),9);
+        assert_eq!(h["structure"]["parameters"]["parameter/structure.tokens.weight"]["shape"],json!([264,3072]));
+        assert_eq!(h["long-form"]["parameters"]["parameter/long_form.tokens.weight"]["shape"],json!([264,3072]));
+        Ok(())
+    }
+
 }
