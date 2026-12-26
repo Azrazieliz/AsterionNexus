@@ -407,6 +407,10 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
         }
         visual_references::wire(&mut controller,heads.get("reference-fields").ok_or("E_MODEL: acquired E03 appearance context")?,&arch["programs"]["native-surface"],profile,&mut controller_contract)?;
         deps.push("geometry-acquired:geometry-production/reference-fields".into());
+        visual_references::wire_correspondence(&mut controller,heads.get("reference-fields").ok_or("E_MODEL: actual correspondence view fields")?,
+            heads.get("reference-correspondence").ok_or("E_MODEL: acquired reference geometry correspondence")?,
+            &arch["programs"]["native-surface"],&arch["programs"]["reference-correspondence"],profile)?;
+        deps.push("geometry-acquired:geometry-production/reference-correspondence".into());
     }
     specialist::route(&mut controller,&heads,&mut controller_contract,b)?;
     Ok(json!({

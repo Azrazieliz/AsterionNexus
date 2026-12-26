@@ -75,7 +75,13 @@ internal object NexusVoiceIntake {
         sha="55eb51e714c0ea3e0c23a7402f1c8f9351e0631ead27f0354abc25bc57875fb1",graphBytes=1626676)
     val symphonicSinging=symphonicTail.copy(asset="asterion/voice-graphs-symphonic48k-v7.json.gz",
         sha="deea5ded4bca2522883f782c54410034777eca8968342ce68eca3c7c10b14f4d",graphBytes=1865466)
-    val studioTiers=listOf(studio,concert,symphonic,studioSuffix,concertSuffix,symphonicSuffix,studioPitch,concertPitch,symphonicPitch,studioRelativePitch,concertRelativePitch,symphonicRelativePitch,studioSpectrum,concertSpectrum,symphonicSpectrum,studioTail,concertTail,symphonicTail,studioSinging,concertSinging,symphonicSinging)
+    val studioScored=studioSinging.copy(asset="asterion/voice-graphs-studio48k-v10.json.gz",
+        sha="74cb6e43c725c8d3ae11b0b7e1aa9a31cd3abb21322a6398ba3077fb69c4ef87",graphBytes=1236209)
+    val concertScored=concertSinging.copy(asset="asterion/voice-graphs-concert48k-v8.json.gz",
+        sha="1bd9eebc8be96909e1ba3af25efc838d1f2fff790ba6f860f7adc4ffea95cb2b",graphBytes=1626757)
+    val symphonicScored=symphonicSinging.copy(asset="asterion/voice-graphs-symphonic48k-v8.json.gz",
+        sha="41da3f67d30478a2a24129446eb2b9ce5742c1947c5bf46ec5909624ef6652d6",graphBytes=1865547)
+    val studioTiers=listOf(studio,concert,symphonic,studioSuffix,concertSuffix,symphonicSuffix,studioPitch,concertPitch,symphonicPitch,studioRelativePitch,concertRelativePitch,symphonicRelativePitch,studioSpectrum,concertSpectrum,symphonicSpectrum,studioTail,concertTail,symphonicTail,studioSinging,concertSinging,symphonicSinging,studioScored,concertScored,symphonicScored)
     val modernTiers=listOf(library)+studioTiers
     data class Capacity(val parameters:Long,val minimumWorkspace:Long){
         val checkpointBytes get()=Math.multiplyExact(parameters,20L)
@@ -83,11 +89,11 @@ internal object NexusVoiceIntake {
         fun fits(storage:Long,memory:Long)=storage>=Math.addExact(checkpointBytes,additionalRollbackBytes)&&memory>=minimumWorkspace
     }
     fun capacity(top:Topology):Capacity?=when(top){
-        concert,concertSuffix,concertPitch,concertRelativePitch,concertSpectrum,concertTail,concertSinging->Capacity(1_061_282_126L,512L shl 20)
-        symphonic,symphonicSuffix,symphonicPitch,symphonicRelativePitch,symphonicSpectrum,symphonicTail,symphonicSinging->Capacity(2_208_910_414L,768L shl 20)
+        concert,concertSuffix,concertPitch,concertRelativePitch,concertSpectrum,concertTail,concertSinging,concertScored->Capacity(1_061_282_126L,512L shl 20)
+        symphonic,symphonicSuffix,symphonicPitch,symphonicRelativePitch,symphonicSpectrum,symphonicTail,symphonicSinging,symphonicScored->Capacity(2_208_910_414L,768L shl 20)
         else->null
     }
-    fun directTier(storage:Long,memory:Long)=listOf(symphonicSinging,concertSinging).firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studioSinging
+    fun directTier(storage:Long,memory:Long)=listOf(symphonicScored,concertScored).firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studioScored
 
     fun topology(sha:String)=(listOf(legacy)+modernTiers).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
     const val STEPS = 16

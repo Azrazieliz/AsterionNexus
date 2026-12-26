@@ -9,6 +9,8 @@ import java.security.MessageDigest
  * crop. Learned feature extraction and reference intervention live in Files. */
 internal object NexusArtworkIdentityReference {
     const val SCHEMA="asterion.artwork-k01-latent-reference-plan/2"
+    const val FEEDBACK_PLAN="asterion.artwork-k01-latent-reference-plan/3"
+    const val FEEDBACK="asterion.artwork-k01-reference-observation/1"
     private val p=NexusCorpusProtocol
     private fun bytes(hex:String):ByteArray{
         require(hex.length%2==0&&hex.all{it in '0'..'9'||it in 'a'..'f'})
@@ -88,7 +90,7 @@ internal object NexusArtworkIdentityReference {
         return JSONObject().put("parentRasterSha256",rasterSha).put("projectionSha256",sha(rgba)).put("width",side).put("height",side).put("rgba",p.hex(rgba))
     }
     fun verifyPlan(plan:JSONObject,source:JSONObject,subject:Subject,parentSha:String,revision:String,head:String){
-        require(plan.getString("schema")==SCHEMA&&plan.getString("identity")==subject.id&&plan.getString("identity")==source.getString("identity")&&
+        require(plan.getString("schema") in setOf(SCHEMA,FEEDBACK_PLAN)&&plan.getString("identity")==subject.id&&plan.getString("identity")==source.getString("identity")&&
             plan.getString("parentRasterSha256")==parentSha&&plan.getString("producerRevision")==revision&&plan.getString("artworkHead")==head&&
             !plan.getBoolean("identityEstablished")&&p.sha.matches(plan.getString("digest"))&&p.same(plan.getJSONObject("knowledge"),source.getJSONObject("knowledgePin")))
         val bounds=plan.getJSONArray("bounds");require(bounds.length()==4&&(0..3).all{bounds.getDouble(it)==subject.box[it]})
@@ -98,6 +100,15 @@ internal object NexusArtworkIdentityReference {
             for(key in listOf("width","height"))require(observed.getJSONObject(i).getInt(key)==expected.getJSONObject(i).getInt(key))
         }
         val delta=plan.getJSONArray("delta");require(delta.length()>0&&(0 until delta.length()).all{delta.getDouble(it).isFinite()})
+        if(plan.getString("schema")==FEEDBACK_PLAN){
+            require(plan.getDouble("parentSupport").let{it.isFinite()&&it>0.0&&it<=1.0})
+            val rows=plan.getJSONArray("envelope");var previous=-1
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i);val channel=row.getInt("channel")
+                val low=row.getDouble("low");val high=row.getDouble("high");val scale=row.getDouble("scale");val confidence=row.getDouble("confidence")
+                require(channel>previous&&channel<delta.length()&&listOf(low,high,scale,confidence).all{it.isFinite()}&&low<=high&&scale>0&&high-low<scale&&confidence>0&&confidence<=1);previous=channel
+            }
+        }
         val local=plan.getJSONObject("local")
         require(local.getString("schema")=="asterion.artwork-k01-local-latent-consensus/1"&&!local.getBoolean("claimsNamedPart")&&!local.getBoolean("claimsIdentity"))
         fun grid(raw:JSONArray):Long{require(raw.length()==2&&raw.getLong(0)>0&&raw.getLong(1)>0);return Math.multiplyExact(raw.getLong(0),raw.getLong(1))}
@@ -110,6 +121,39 @@ internal object NexusArtworkIdentityReference {
             val witnesses=row.getJSONArray("witnesses");val distinct=mutableSetOf<Int>();require(witnesses.length()>=2)
             for(j in 0 until witnesses.length()){val pair=witnesses.getJSONArray(j);val v=pair.getInt(0);val cell=pair.getLong(1);require(pair.length()==2&&v in 0 until reference.length()&&distinct.add(v)&&cell>=0&&cell<grid(reference.getJSONArray(v)))}
         }
+    }
+    fun hasAssessment(plan:JSONObject)=plan.optString("schema")==FEEDBACK_PLAN&&plan.optJSONArray("envelope")?.length()?.let{it>0}==true
+    fun verifyAssessment(plan:JSONObject,crop:JSONObject,actual:JSONObject):JSONObject{
+        val raw=bytes(crop.getString("rgba"));require(raw.size%4==0)
+        val supportSha=sha(ByteArray(raw.size/4){raw[it*4+3]})
+        require(actual.getString("supportSha256")==supportSha&&actual.getString("schema")==FEEDBACK&&actual.getString("planDigest")==plan.getString("digest")&&
+            actual.getString("identity")==plan.getString("identity")&&p.same(actual.getJSONObject("knowledge"),plan.getJSONObject("knowledge"))&&
+            actual.getString("producerRevision")==plan.getString("producerRevision")&&actual.getString("artworkHead")==plan.getString("artworkHead")&&
+            actual.getString("rasterSha256")==crop.getString("parentRasterSha256")&&actual.getString("projectionSha256")==crop.getString("projectionSha256")&&
+            actual.getString("artisticAcceptance")=="unreviewed"&&!actual.getBoolean("identityEstablished")&&
+            actual.getInt("stableChannels")==plan.getJSONArray("envelope").length()&&actual.getDouble("support") in 0.0..1.0&&
+            actual.getDouble("normalizedObservedDistance").let{it.isFinite()&&it>=0.0})
+        return actual
+    }
+    /** Signed reference distance only adjudicates comparative observed
+     * appearance. Missing/changed visible support cannot buy an apparent
+     * improvement, and incompatible subjects or encoder editions do not
+     * generate scores. No absolute identity/quality predicate. */
+    fun compareFeedback(a:JSONArray?,b:JSONArray?):Int?{
+        if(a==null||b==null||a.length()==0||a.length()!=b.length())return null
+        val byPlan=(0 until b.length()).map(b::getJSONObject).associateBy{it.getString("planDigest")}
+        var gain=false;var loss=false
+        val seen=mutableSetOf<String>()
+        for(i in 0 until a.length()){
+            val row=a.getJSONObject(i);val digest=row.getString("planDigest")
+            if(!seen.add(digest))return null
+            val other=byPlan[digest]?:return null
+            if(row.getString("identity")!=other.getString("identity")||row.getInt("stableChannels")!=other.getInt("stableChannels")||
+                row.getString("supportSha256")!=other.getString("supportSha256"))return null
+            val x=row.getDouble("normalizedObservedDistance");val y=other.getDouble("normalizedObservedDistance")
+            if(x+1e-8<y)gain=true else if(y+1e-8<x)loss=true
+        }
+        return when{gain&&!loss->-1;loss&&!gain->1;!gain&&!loss->0;else->null}
     }
     fun hasDirection(plan:JSONObject)=plan.getJSONArray("delta").let{row->(0 until row.length()).any{row.getDouble(it)!=0.0}}||
         plan.getJSONObject("local").getJSONArray("cells").length()>0

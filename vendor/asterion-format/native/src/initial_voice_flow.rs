@@ -109,6 +109,11 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
                 row["voiceCausalContinuity"]=receipt;Some(projection)
             }
         }else{None};
+        // Whole observed score evidence matches the original phone clock.
+        // A cropped suffix has its own null-score context and must not be relabeled.
+        if row["voiceCausalContinuity"]["policy"]!=suffix::POLICY{
+            crate::native_session::voice_phrase::score_condition::apply(voice_source,row["fields"].as_object_mut().ok_or("E_MODEL: observed score conditioning fields")?)?;
+        }
         let actual_frames=input.shape[2];
         let cancel=b.cancellation();let mut budget=Numeric::new(numeric,b.limits.work.saturating_sub(b.work));
         let encoder=VoiceAcquired{saved,store};

@@ -641,6 +641,23 @@ pub(crate) fn structure_multimodal(context:Value,b:&mut Budget,c:&AtomicBool)->R
     }
     Ok(context)
 }
+pub(crate) fn structure_physical(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut context=structure_multimodal(context,b,c)?;
+    if let Some(task)=context.get_mut("task").and_then(Value::as_object_mut){task.remove("physicalSceneAcquisition");}
+    let acquired=b.with_live_scope(|b|crate::native_program::creator_physical::summarize(&context,b,c));
+    let report=match acquired{
+        Ok(report)=>report,
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>
+            Some(json!({"schema":"asterion.theme-source-spectral-acquisition/1","state":"resource-pending","independentlyAccepted":false,"canonicalTruth":false})),
+        Err(error)=>return Err(error)
+    };
+    if let Some(report)=report{
+        let n=crate::native_program::value_bytes(&report,b.max_bytes,0)?;
+        b.reserve(n.checked_add(256).ok_or("E_LIMIT: retained theme source spectral report")?)?;
+        context["task"]["physicalSceneAcquisition"]=report;
+    }
+    Ok(context)
+}
 fn structure_policy(mut context:Value,cross_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if cross_original{if let Some(task)=context.get_mut("task").and_then(Value::as_object_mut){task.remove("crossOriginalRelationHypotheses");}}
     // The evaluator hands ownership of its context value to this operation.

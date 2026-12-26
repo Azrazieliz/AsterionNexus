@@ -309,6 +309,9 @@ internal object NexusVoicePhrases {
                     val record=prior?:checkNotNull(fresh)
                     if(requiredVoice!=null)NexusVoiceConditionReadback.requirePhrase(record,requiredVoice,knowledge)
                     val n=record.getJSONObject("timeline").getInt("end")
+                    if(line.has("originalSingingSource")){
+                        require(record.getString("scoreConditioningPolicy")=="asterion.voice-source-score-conditioned-performance/1"&&p.sha.matches(record.getString("scoreConditioningDigest"))){"The acquired native voice did not consume the exact planned expressive score."}
+                    }
                     val count=record.getInt("channels")
                     if(originalSinging!=null){
                         val notes=line.getJSONArray("notes")

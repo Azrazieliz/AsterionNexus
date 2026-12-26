@@ -162,6 +162,7 @@ pub(in super::super) fn derive(request:&Value,sample:&mut Value,media:&Value,b:&
     // These are actual derived fit targets, not independent review or
     // inferred identities. Voicing/effort/register retain signed originals.
     if !pitch_valid.iter().any(|v|*v>0.0)||!notes.iter().any(|v|*v>0.0){return Err("E_EVIDENCE: selected sung source contains no resolved pitch aligned to an observed note".into())}
+    crate::native_session::voice_phrase::score_condition::apply(source,fields)?;
     fields.remove("start");fields.remove("end");fields.remove("note_hz");
     for (name,values) in [("log_duration",duration),("phone_valid",valid),("log_hz",hz),("pitch_valid",pitch_valid),("observed_log_note_ratio",note),("note_valid",notes)]{
         fields.insert(name.into(),json!({"shape":[1,phones],"dtype":"f32le","values":values}));

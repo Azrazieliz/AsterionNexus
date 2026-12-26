@@ -1,0 +1,226 @@
+//! Ordinary E03 reference refinement: learned geometry-indexed image anchors
+//! propose correspondences; actual signed projected pixels localize their
+//! evidence, disjoint camera-anchor partitions estimate cameras, and only
+//! separate heldout-view improvement can replace the learned surface. Camera
+//! scale/intrinsics and canonical 3D truth remain explicitly unknown.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual reference rows".into())}
+fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual reference ordinal")?)?)}
+fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite actual reference scalar".into())}
+fn vector<const N:usize>(v:&Value)->Result<[f64;N]>{let row=rows(v)?;if row.len()!=N{return Err("E_SHAPE: actual reference vector".into());}let mut out=[0.;N];for (i,v) in row.iter().enumerate(){out[i]=scalar(v)?;}Ok(out)}
+fn object(fields:Value)->Value{let required=fields.as_object().unwrap().keys().cloned().collect::<Vec<_>>();json!({"type":"object","properties":fields,"required":required,"additionalProperties":false})}
+/// Exact schema for the acquired sequence decoder, never an externally
+/// provided topology or camera. The available anchor count is bounded by
+/// actual decoded vertices and the acquired sequence's real token extent.
+pub(super) fn schema(asset:&Value,views:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let components=rows(&asset["components"])?;let mut total=0usize;let mut choices=Vec::new();let mut unique=BTreeSet::new();
+    let bounded=json!({"type":"number","minimum":0,"maximum":1,"maxDigits":20});
+    for component in components{b.charge(96,c)?;let id=component["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual decoded component identity")?;
+        let n=rows(&component["vertices"])?.len();if n==0||!unique.insert(id){return Err("E_SCOPE: actual decoded component roster".into());}
+        total=total.checked_add(n).ok_or("E_LIMIT: decoded geometry correspondence addresses")?;
+        b.reserve(4096+id.len()as u64)?;
+        choices.push(object(json!({"component":{"enum":[id]},"vertex":{"type":"integer","minimum":0,"maximum":n-1,"maxDigits":20},
+            "visibility":{"enum":["visible","occluded","outside","unsupported"]},"feature":{"enum":["edge","corner","alpha-boundary"]},
+            "image":{"type":"array","items":bounded,"minItems":2,"maxItems":2},
+            "sigma":{"type":"array","items":{"type":"number","minimum":1e-12,"maximum":1,"maxDigits":20},"minItems":2,"maxItems":2},
+            "confidence":bounded,"reason":{"type":"string","minLength":1,"maxLength":128}})));
+    }
+    if views==0||choices.is_empty(){return Err("E_SCOPE: actual source-view and mesh roster".into());}
+    let view=object(json!({"view":{"type":"integer","minimum":0,"maximum":views-1,"maxDigits":20},"model":{"enum":["perspective","affine"]},
+        "anchors":{"type":"array","minItems":0,"maxItems":total,"items":{"oneOf":choices}}}));
+    Ok(object(json!({"views":{"type":"array","minItems":views,"maxItems":views,"items":view}})))
+}
+struct Image<'a>{w:usize,h:usize,area:usize,value:&'a[Value],handle:Value,digest:String}
+impl<'a> Image<'a>{
+    fn open(reference:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let media=&reference["media"];let shape=rows(&media["shape"])?;
+        if shape.len()!=4||shape[0]!=1||shape[1]!=4{return Err("E_SHAPE: actual RGBA reference features".into());}
+        let (h,w)=(count(&shape[2])?,count(&shape[3])?);let area=w.checked_mul(h).filter(|n|*n>0).ok_or("E_LIMIT: actual reference raster")?;
+        let value=rows(&media["values"])?;if value.len()!=area.checked_mul(4).ok_or("E_LIMIT: complete source raster tensor")?{return Err("E_SHAPE: actual original projection values".into());}
+        let source=&reference["source"];let digest=source.get("sourceResourceSha256").or_else(||source.get("canonicalResourceSha256")).and_then(Value::as_str).filter(|v|v.len()==64&&v.bytes().all(|n|n.is_ascii_hexdigit())).ok_or("E_INTEGRITY: exact original reference digest")?.to_owned();
+        let expected=source["projectionSha256"].as_str().ok_or("E_INTEGRITY: exact native source projection digest")?;
+        b.reserve(4096)?;let mut hash=Sha256::new();let mut block=Vec::with_capacity(4096);
+        for i in 0..area{if i%1024==0{b.charge(16*1024,c)?;}for channel in 0..4{let n=scalar(&value[channel*area+i])?;if !(-1.0..=1.0).contains(&n){return Err("E_NUMERIC: exact native reference intensity".into());}block.push(((n+1.)*127.5).round()as u8);}
+            if block.len()==4096{hash.update(&block);block.clear();}}
+        hash.update(&block);b.release(4096);if format!("{:x}",hash.finalize())!=expected{return Err("E_INTEGRITY: learned reference tensor differs from verified projected pixels".into());}
+        Ok(Self{w,h,area,value,handle:source.clone(),digest})
+    }
+    fn sample(&self,x:usize,y:usize,alpha:bool)->f64{let i=y*self.w+x;let raw=|channel:usize|(self.value[channel*self.area+i].as_f64().unwrap()+1.)*0.5;
+        if alpha{raw(3)}else{raw(3)*(0.2126*raw(0)+0.7152*raw(1)+0.0722*raw(2))}}
+    /// Learnable semantic prediction supplies a search location, not a
+    /// calibrated probability. Actual local edge/corner evidence supplies
+    /// position and spatial uncertainty. Unobserved/flat patches remain so.
+    fn measure(&self,anchor:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],[f64;2])>>{
+        if anchor["visibility"]!="visible"||self.w<3||self.h<3{return Ok(None);}
+        let feature=anchor["feature"].as_str().ok_or("E_TYPE: actual visual anchor feature")?;
+        if !matches!(feature,"edge"|"corner"|"alpha-boundary"){return Ok(None);}
+        let alpha=feature=="alpha-boundary";let predicted=vector::<2>(&anchor["image"])?;let sigma=vector::<2>(&anchor["sigma"])?;
+        if predicted.iter().any(|v|!(0.0..=1.0).contains(v))||sigma.iter().any(|v|*v<=0.||*v>1.){return Ok(None);}
+        let size=[self.w as f64,self.h as f64];let center=std::array::from_fn::<_,2,_>(|i|predicted[i]*size[i]-0.5);
+        let radius=std::array::from_fn::<_,2,_>(|i|(sigma[i]*size[i]).ceil().max(1.));
+        let lo=std::array::from_fn::<_,2,_>(|i|(center[i]-radius[i]).floor().max(1.)as usize);
+        let hi=std::array::from_fn::<_,2,_>(|i|(center[i]+radius[i]).ceil().min(size[i]-2.).max(0.)as usize);
+        if lo[0]>hi[0]||lo[1]>hi[1]{return Ok(None);}
+        let mut total=0.;let mut first=[0.;2];let mut second=[0.;2];let(mut xx,mut yy,mut xy)=(0.,0.,0.);
+        for y in lo[1]..=hi[1]{for x in lo[0]..=hi[0]{b.charge(48,c)?;
+            let gx=(self.sample(x+1,y,alpha)-self.sample(x-1,y,alpha))*0.5;let gy=(self.sample(x,y+1,alpha)-self.sample(x,y-1,alpha))*0.5;
+            let weight=gx*gx+gy*gy;if weight==0.{continue;}xx+=gx*gx;yy+=gy*gy;xy+=gx*gy;total+=weight;
+            for (i,p) in [x as f64,y as f64].into_iter().enumerate(){first[i]+=weight*p;second[i]+=weight*p*p;}
+        }}
+        if !total.is_finite()||total<=0.{return Ok(None);}
+        let strength=0.5*(xx+yy-(xx-yy).hypot(2.*xy));
+        // Rank-two corner support is a physical measured fact, not a
+        // learned confidence threshold. One-pixel signal is the floor.
+        if feature=="corner"&&strength<=f64::EPSILON*total{return Ok(None);}
+        let mean=first.map(|v|v/total);let variance=std::array::from_fn::<_,2,_>(|i|(second[i]/total-mean[i]*mean[i]).max(0.));
+        let uncertainty=variance.map(|v|(v+0.25).sqrt());
+        if mean.iter().enumerate().any(|(i,v)|(v-center[i]).abs()>radius[i])||uncertainty.iter().enumerate().any(|(i,v)|*v>radius[i]+0.5){return Ok(None);}
+        Ok(Some((mean,uncertainty)))
+    }
+}
+fn unresolved(reason:&str,_asset:&Value,views:Value)->Value{json!({"state":"original-learned-proposal-retained","reason":reason,"asset":null,"views":views,
+    "worldCalibrationEstablished":false,"independentGeometryVerified":false,"canonicalWrite":false})}
+fn camera_policy(model:&str)->Value{let minimum=if model=="affine"{4}else{6};json!({
+    "minimumFitAnchors":minimum,"minimumHeldoutAnchors":2,"maximumFitRmsSigma":3.,"maximumHeldoutRmsSigma":3.,"minimumDepth":1e-8,
+    "iterations":8,"eigenSweeps":120,"eigenTolerance":1e-12,"rankTolerance":1e-10,"huberSigma":2.,
+    "affine":{"minimum_fit_anchors":4,"minimum_heldout_anchors":2,"minimum_covariance_determinant":1e-12,"maximum_fit_rms":3.,"minimum_axis_separation":1e-5}})}
+fn points(asset:&Value)->Result<BTreeMap<&str,&Vec<Value>>>{let mut out=BTreeMap::new();for component in rows(&asset["components"])?{let id=component["id"].as_str().ok_or("E_TYPE: actual decoded component identity")?;if out.insert(id,rows(&component["vertices"])?).is_some(){return Err("E_INTEGRITY: actual decoded component roster".into());}}Ok(out)}
+fn project_error(asset:&Value,cameras:&[Value],observations:&[Value],partition:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    let vertices=points(asset)?;let mut n=0usize;let mut error=0.;
+    for row in observations.iter().filter(|v|v["partition"]==partition){b.charge(96,c)?;let p=vector::<3>(&vertices[row["component"].as_str().ok_or("E_TYPE: actual component")?][count(&row["vertex"])?])?;
+        let matrix=&cameras[count(&row["view"])?]["matrix"];let m=[vector::<4>(&matrix[0])?,vector::<4>(&matrix[1])?,vector::<4>(&matrix[2])?];
+        let h=m.map(|r|r[3]+(0..3).map(|i|r[i]*p[i]).sum::<f64>());if !h[2].is_finite()||h[2]<=1e-8{return Ok(None);}
+        let measured=vector::<2>(&row["image"])?;let sigma=vector::<2>(&row["sigma"])?;
+        error+=(0..2).map(|i|((h[i]/h[2]-measured[i])/sigma[i]).powi(2)).sum::<f64>();n+=1;
+    }Ok((n>0&&error.is_finite()).then(||(error/(2.*n as f64)).sqrt()))
+}
+fn fit_policy(asset:&Value,observations:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut low=[f64::INFINITY;3];let mut high=[f64::NEG_INFINITY;3];let mut protected=Vec::new();let mut seams=Vec::new();
+    for component in rows(&asset["components"])?{let id=component["id"].as_str().ok_or("E_TYPE: actual proposed component")?;
+        let data=rows(&component["vertices"])?;let mut equal=BTreeMap::<[u64;3],Vec<Value>>::new();
+        b.reserve((data.len()as u64).checked_mul(192).ok_or("E_LIMIT: actual surface seam positions")?)?;
+        for (i,row) in data.iter().enumerate(){b.charge(48,c)?;let p=vector::<3>(row)?;for j in 0..3{low[j]=low[j].min(p[j]);high[j]=high[j].max(p[j]);}
+            equal.entry(p.map(|x|if x==0.{0}else{x.to_bits()})).or_default().push(json!({"component":id,"vertex":i}));}
+        seams.extend(equal.into_values().filter(|r|r.len()>1));
+        if let Some(req)=asset["surfaceConstruction"]["components"].as_array().and_then(|r|r.iter().find(|r|r["component"]==id)){
+            let mut fixed=BTreeSet::new();for v in rows(&req["protectedVertices"])?{fixed.insert(count(v)?);}
+            for feature in rows(&req["featureEdges"])?{for v in rows(&feature["vertices"])?{fixed.insert(count(v)?);}}
+            if fixed.iter().any(|&v|v>=data.len()){return Err("E_SCOPE: actual source protected surface vertex".into());}
+            protected.extend(fixed.into_iter().map(|i|json!({"component":id,"vertex":i})));
+        }
+    }
+    let span=(high[0]-low[0]).hypot(high[1]-low[1]).hypot(high[2]-low[2]);if !span.is_finite()||span<=0.||!(span*span).is_finite()||span*span==0.{return Err("E_NUMERIC: actual proposed surface extent".into());}
+    // Scale-relative numerical trust region, not a product resolution cap.
+    // No metric measurement exists to authorize large deformations.
+    Ok(json!({"iterations":32,"backtracking":12,"edgeWeight":0.01/(span*span),"priorWeight":0.001/(span*span),"huberSigma":2.,
+        "minimumDepth":1e-8,"minimumDoubleArea":1e-14*span*span,"maximumStep":0.04*span,"maximumDisplacement":0.15*span,
+        "gradientTolerance":1e-8/span,"maximumFitRmsSigma":3.,"maximumHeldoutRmsSigma":3.,"protected":protected,"seams":seams,"observations":observations}))
+}
+fn intersection_free(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for component in rows(&asset["components"])?{let vertices=rows(&component["vertices"])?;let triangles=rows(&component["triangles"])?;
+        if triangles.is_empty(){return Ok(false);}
+        let ids=triangles.iter().map(|row|{let a=rows(row)?;if a.len()!=3{return Err("E_TOPOLOGY: actual fit face".into());}Ok([count(&a[0])?,count(&a[1])?,count(&a[2])?])}).collect::<Result<Vec<_>>>()?;
+        if ids.iter().flatten().any(|v|*v>=vertices.len()){return Ok(false);}
+        let tree=crate::native_geometry::Bvh::build(ids.len(),8,|i|Ok([vector(&vertices[ids[i][0]])?,vector(&vertices[ids[i][1]])?,vector(&vertices[ids[i][2]])?]),b,c)?;
+        let max=ids.len().checked_mul(ids.len()).ok_or("E_LIMIT: complete actual fitted surface pair extent")?;
+        let checked=tree.surface_intersections(&ids,max,1,b,c);b.release(tree.resident_bytes());if !checked?.1.is_empty(){return Ok(false);}
+    }Ok(true)
+}
+/// Native fit consumes only acquired proposals over the actual proposed
+/// topology. No external camera/geometry measurements enter this route.
+pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let refs=rows(references)?;if refs.len()<3{return Ok(unresolved("fewer-than-three-distinct-fit-and-heldout-views",asset,json!([])));}
+        let group=refs[0]["source"]["characterSha256"].as_str().ok_or("E_INTEGRITY: actual selected Character reference group")?;
+        if refs.iter().any(|v|v["source"]["characterSha256"]!=group){return Ok(unresolved("mixed-character-reference-groups-not-one-camera-subject",asset,json!([])));}
+        let Some(proposal)=decoded["values"].as_array().and_then(|rows|rows.first()).map(|r|&r["value"])else{return Ok(unresolved("acquired-correspondence-did-not-decode",asset,json!([])));};
+        let views=rows(&proposal["views"])?;if views.len()!=refs.len(){return Ok(unresolved("incomplete-acquired-view-roster",asset,json!([])));}
+        let vertices=points(asset)?;let mut unique_views=BTreeSet::new();let mut unique_sources=BTreeSet::new();let mut measurements=Vec::new();
+        for view in views{let index=count(&view["view"])?;if index>=refs.len()||!unique_views.insert(index){return Ok(unresolved("invalid-acquired-view-identity",asset,json!([])));}
+            let image=Image::open(&refs[index],b,c)?;if !unique_sources.insert(image.digest.clone()){return Ok(unresolved("repeated-signed-original-reference",asset,json!([])));}
+            let mut unique=BTreeSet::new();let mut supported=Vec::new();
+            for anchor in rows(&view["anchors"])?{b.charge(32,c)?;let component=anchor["component"].as_str().ok_or("E_TYPE: acquired actual component")?;
+                let vertex=count(&anchor["vertex"])?;let Some(point)=vertices.get(component).and_then(|r|r.get(vertex))else{continue};if !unique.insert((component,vertex)){continue;}
+                if let Some((pixel,sigma))=image.measure(anchor,b,c)?{b.reserve(512+component.len()as u64)?;supported.push(json!({"component":component,"vertex":vertex,"point":point,"image":pixel,"sigma":sigma}));}
+            }
+            // Stable geometric anchor partition independent of predicted
+            // confidence/output order: camera-fit, camera-check and shape
+            // evidence are mutually exclusive inside every source view.
+            supported.sort_by(|a,z|a["component"].as_str().cmp(&z["component"].as_str()).then(a["vertex"].as_u64().cmp(&z["vertex"].as_u64())));
+            let mut camera_fit=Vec::new();let mut camera_check=Vec::new();let mut shape_rows=Vec::new();
+            for (i,row) in supported.into_iter().enumerate(){match i%4{0=>camera_check.push(row),1=>shape_rows.push(row),_=>camera_fit.push(row)}}
+            let model=view["model"].as_str().ok_or("E_TYPE: actual acquired camera family")?;
+            let policy=camera_policy(model);let camera=b.with_live_scope(|b|super::camera_fit::fit(&json!(camera_fit),&json!(camera_check),model,&policy,b,c))?;
+            b.reserve(crate::native_program::value_bytes(&camera,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            measurements.push((index,image.handle,image.digest,camera,shape_rows,camera_fit.len(),camera_check.len()));
+        }
+        measurements.sort_by_key(|row|row.0);let usable=measurements.iter().filter(|row|row.3["state"]=="fitted"&&!row.4.is_empty()).count();
+        let summary=measurements.iter().map(|row|json!({"view":row.0,"source":row.1,"camera":row.3,"cameraFitAnchors":row.5,"cameraCheckAnchors":row.6,"disjointShapeAnchors":row.4.len()})).collect::<Vec<_>>();
+        if usable<3{return Ok(unresolved("insufficient-measured-and-independently-checked-camera-views",asset,json!(summary)));}
+        // Hold out one whole resolved view, fixed before the shape solve.
+        // No camera-fitting/checking anchor enters its shape evidence.
+        let mut cameras=Vec::new();let mut sources=Vec::new();let mut observations=Vec::new();
+        for (_,handle,digest,camera,shape,_,_) in measurements.into_iter().filter(|row|row.3["state"]=="fitted"&&!row.4.is_empty()){
+            let index=cameras.len();let mut camera=camera;camera["source"]=handle.clone();camera["origin"]=json!("acquired-image-proposed-camera");
+            cameras.push(camera);sources.push(json!({"handle":handle,"sha256":digest}));
+            for mut row in shape{row["view"]=json!(index);row["partition"]=json!(if index==usable-1{"heldout"}else{"fit"});observations.push(row);}
+        }
+        let (Some(prior_fit),Some(prior_held))=(project_error(asset,&cameras,&observations,"fit",b,c)?,project_error(asset,&cameras,&observations,"heldout",b,c)?)else{return Ok(unresolved("original-learned-proposal-has-no-finite-checked-projection",asset,json!(summary)));};
+        let request=fit_policy(asset,observations,b,c)?;
+        let fitted=match b.with_live_scope(|b|super::surface_fit::fit(asset,&json!(cameras),&json!(sources),&request,b,c)){
+            Ok(value)=>value,Err(e) if e.to_string().starts_with("E_GEOMETRY:")||e.to_string().starts_with("E_TOPOLOGY:")=>return Ok(unresolved("numerical-shape-fit-unresolved",asset,json!(summary))),Err(e)=>return Err(e)};
+        b.reserve(crate::native_program::value_bytes(&fitted,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        let improvement=fitted["state"]=="fitted"&&fitted["fitRmsSigma"].as_f64().is_some_and(|x|x<prior_fit)&&fitted["heldoutRmsSigma"].as_f64().is_some_and(|x|x<prior_held)&&
+            fitted["pointSupport"].as_array().is_some_and(|rows|rows.iter().any(|row|row["supportedVertices"].as_u64().unwrap_or(0)>0));
+        if !improvement{return Ok(unresolved("independent-shape-error-did-not-improve",asset,json!(summary)));}
+        let candidate=&fitted["asset"];
+        if !intersection_free(candidate,b,c)?{return Ok(unresolved("proposed-shape-refinement-has-self-intersection",asset,json!(summary)));}
+        let mut result=fitted;result["state"]=json!("reference-reprojection-improved-candidate");result["views"]=json!(summary);
+        result["originalFitRmsSigma"]=json!(prior_fit);result["originalHeldoutRmsSigma"]=json!(prior_held);result["worldCalibrationEstablished"]=json!(false);
+        result["independentGeometryVerified"]=json!(false);result["pointSupportScope"]=json!("heldout inferred-camera image geometry; no metric calibration, surface visibility or canonical truth established");
+        result["withinComponentSelfIntersectionChecked"]=json!(true);result["crossComponentContactPreservationVerified"]=json!(false);result["disjointCameraAndShapeRows"]=json!(true);result["heldoutViewExcludedFromShapeFit"]=json!(true);Ok(result)
+    })?;let memory=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(memory)?;Ok(result)
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    fn original()->(Value,Vec<[f64;3]>){
+        let points=(0..16).map(|i|{let x=(i%4)as f64;let y=(i/4)as f64;[x,y,((i%4)*(i/4)+i%4+2*(i/4)) as f64%5.*0.3]}).collect::<Vec<_>>();
+        let mut triangles=Vec::new();for y in 0..3{for x in 0..3{let i=y*4+x;triangles.push([i,i+1,i+5]);triangles.push([i,i+5,i+4]);}}
+        let asset=json!({"components":[{"id":"panel","vertices":points,"triangles":triangles,"uvs":(0..16).map(|i|[(i%4)as f64/3.,(i/4)as f64/3.]).collect::<Vec<_>>(),"weights":[],"joint_indices":[]}],
+            "surfaceConstruction":{"components":[{"component":"panel","protectedVertices":[],"featureEdges":[]}]}});
+        (asset,points)
+    }
+    fn evidence(points:&[[f64;3]])->Result<(Value,Value)>{
+        let mut refs=Vec::new();let mut views=Vec::new();let w=96usize;let h=96usize;let area=w*h;
+        let cameras:[[[f64;4];2];3]=[[[16.,0.,0.,20.],[0.,16.,0.,20.]],[[14.,0.,7.,20.],[0.,16.,3.,20.]],[[15.,3.,-6.,27.],[-3.,15.,8.,27.]]];
+        for (index,camera) in cameras.iter().enumerate(){
+            let mut rgba=vec![0u8;area*4];for pixel in rgba.chunks_exact_mut(4){pixel[3]=255;}
+            let mut anchors=Vec::new();for (i,&p) in points.iter().enumerate(){let mut p=p;if i%4==1{p[0]+=0.18;p[1]-=0.16;p[2]+=0.12;}
+                let projected=camera.map(|r|r[3]+(0..3).map(|i|r[i]*p[i]).sum::<f64>());
+                for y in (projected[1].floor()as isize-4)..=(projected[1].ceil()as isize+4){for x in (projected[0].floor()as isize-4)..=(projected[0].ceil()as isize+4){if x<0||y<0||x>=w as isize||y>=h as isize{continue;}
+                    let d=(x as f64-projected[0]).powi(2)+(y as f64-projected[1]).powi(2);let intensity=(255.*(-d/1.2).exp()).round()as u8;let offset=(y as usize*w+x as usize)*4;
+                    for k in 0..3{rgba[offset+k]=rgba[offset+k].max(intensity);}}}
+                anchors.push(json!({"component":"panel","vertex":i,"visibility":"visible","feature":"corner","image":[(projected[0]+0.5)/w as f64,(projected[1]+0.5)/h as f64],"sigma":[2./w as f64,2./h as f64],"confidence":0.9,"reason":"synthetic heldout fixture actual raster mark"}));
+            }
+            let mut values=Vec::new();for k in 0..4{for i in 0..area{values.push(f64::from(rgba[i*4+k])/127.5-1.);}}
+            refs.push(json!({"source":{"characterSha256":"a".repeat(64),"sourceResourceSha256":format!("{:064x}",index+1),"projectionSha256":format!("{:x}",Sha256::digest(&rgba))},"media":{"shape":[1,4,h,w],"values":values}}));
+            views.push(json!({"view":index,"model":"affine","anchors":anchors}));
+        }Ok((json!(refs),json!({"values":[{"value":{"views":views}}]})))
+    }
+    #[test]fn learned_correspondence_schema_and_source_hash_bind_real_geometry()->Result<()>{let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);let(asset,points)=original();let actual=schema(&asset,3,&mut b,&c)?;
+        assert_eq!(actual["properties"]["views"]["maxItems"],3);assert_eq!(actual.pointer("/properties/views/items/properties/anchors/items/oneOf/0/properties/vertex/maximum"),Some(&json!(15)));
+        let(refs,decoded)=evidence(&points)?;let mut tampered=refs.clone();tampered[0]["media"]["values"][0]=json!(1.);assert!(refine(&asset,&tampered,&decoded,&mut b,&c).is_err());
+        let mut mixed=refs.clone();mixed[1]["source"]["characterSha256"]=json!("b".repeat(64));assert_eq!(refine(&asset,&mixed,&decoded,&mut b,&c)?["state"],"original-learned-proposal-retained");Ok(())}
+    #[test]fn actual_distinct_image_support_and_heldout_camera_improve_editable_surface()->Result<()>{let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);let(asset,points)=original();let(refs,decoded)=evidence(&points)?;
+        let got=refine(&asset,&refs,&decoded,&mut b,&c)?;
+        assert_eq!(got["state"],"reference-reprojection-improved-candidate","{}",got.get("reason").unwrap_or(&Value::Null));
+        assert!(got["fitRmsSigma"].as_f64().unwrap()<got["originalFitRmsSigma"].as_f64().unwrap());
+        assert!(got["heldoutRmsSigma"].as_f64().unwrap()<got["originalHeldoutRmsSigma"].as_f64().unwrap());
+        eprintln!("fit {} -> {}; heldout {} -> {}",got["originalFitRmsSigma"],got["fitRmsSigma"],got["originalHeldoutRmsSigma"],got["heldoutRmsSigma"]);
+        assert_eq!(got["worldCalibrationEstablished"],false);assert_eq!(got["heldoutViewExcludedFromShapeFit"],true);
+        assert_eq!(got["asset"]["components"][0]["triangles"],asset["components"][0]["triangles"]);assert_eq!(got["asset"]["components"][0]["uvs"],asset["components"][0]["uvs"]);Ok(())}
+}

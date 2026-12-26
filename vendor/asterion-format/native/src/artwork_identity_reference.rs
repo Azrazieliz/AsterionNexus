@@ -6,6 +6,8 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 const PLAN:&str="asterion.artwork-k01-latent-reference-plan/1";
 pub(super) const LOCAL_PLAN:&str="asterion.artwork-k01-latent-reference-plan/2";
+pub(super) const FEEDBACK_PLAN:&str="asterion.artwork-k01-latent-reference-plan/3";
+pub(super) const FEEDBACK:&str="asterion.artwork-k01-reference-observation/1";
 #[path="artwork_identity_local.rs"] mod local;
 pub(super) use local::LocalMap;
 fn sha(v:&Value)->Result<&str>{v.as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))).ok_or_else(||"E_INTEGRITY: Artwork reference digest".into())}
@@ -52,9 +54,14 @@ fn digest(value:&Value,b:&mut Budget<'_>)->Result<String>{
     // Android preserves numeric values but can serialize a whole f64 as an
     // integer literal. Canonicalize only the actually typed floating arrays.
     for key in ["bounds","delta"]{let values=canonical[key].as_array().ok_or("E_SHAPE: Artwork reference numeric plan")?.iter().map(finite).collect::<Result<Vec<_>>>()?;canonical[key]=json!(values);}
-    if canonical["schema"]==LOCAL_PLAN{
+    if matches!(canonical["schema"].as_str(),Some(LOCAL_PLAN|FEEDBACK_PLAN)){
         let rows=canonical["local"]["cells"].as_array_mut().ok_or("E_SHAPE: actual K01 local field")?;
         for row in rows{let values=row["delta"].as_array().ok_or("E_SHAPE: typed K01 local field")?.iter().map(finite).collect::<Result<Vec<_>>>()?;row["delta"]=json!(values);}
+    }
+    if canonical["schema"]==FEEDBACK_PLAN{
+        canonical["parentSupport"]=json!(finite(&canonical["parentSupport"])?);
+        let fields=canonical["envelope"].as_array_mut().ok_or("E_TYPE: actual independent visual envelope")?;
+        for row in fields{for key in ["low","high","scale","confidence"]{row[key]=json!(finite(&row[key])?);}}
     }
     crate::operative::digest_metered("artwork-k01-latent-reference-plan",&canonical,&mut |n|b.charge(n,0))
 }
@@ -81,6 +88,47 @@ pub(super) fn seal_local(identity:&str,knowledge:&Value,parent:&Value,views:&[Va
     local::Field::parse(&value["local"],c,views.len())?;
     value["digest"]=json!(digest(&value,b)?);Ok(value)
 }
+/// Retain the actual stable independent-view intervals separately from the
+/// parent-conditioned intervention. A good parent can have zero delta while
+/// still providing useful evidence against a later candidate regression.
+fn envelope(refs:&[Moments],c:usize)->Result<Vec<Value>>{
+    if refs.len()<2||refs.iter().any(|r|r.mean.len()!=c||r.spread.len()!=c){return Err("E_SHAPE: independent K01 envelope".into());}
+    let mut out=Vec::new();for k in 0..c{
+        let lo=refs.iter().map(|r|r.mean[k]).fold(f64::INFINITY,f64::min);let hi=refs.iter().map(|r|r.mean[k]).fold(f64::NEG_INFINITY,f64::max);
+        let mut scales=refs.iter().map(|r|r.spread[k]).collect::<Vec<_>>();scales.sort_by(f64::total_cmp);let scale=(scales[(scales.len()-1)/2]+scales[scales.len()/2])*0.5;
+        if ![lo,hi,scale].iter().all(|v|v.is_finite())||scale<0.{return Err("E_NUMERIC: actual K01 observed envelope".into());}
+        if scale>0.&&hi-lo<scale{out.push(json!({"channel":k,"low":lo,"high":hi,"scale":scale,"confidence":1.-(hi-lo)/scale}));}
+    }Ok(out)
+}
+pub(super) fn coverage(alpha:&[f32])->Result<f64>{
+    if alpha.is_empty()||alpha.iter().any(|v|!v.is_finite()||!(0.0..=1.0).contains(v)){return Err("E_SHAPE: actual K01 reference support".into());}
+    Ok(alpha.iter().map(|v|*v as f64).sum::<f64>()/alpha.len()as f64)
+}
+pub(super) fn seal_feedback(mut plan:Value,refs:&[Moments],parent_support:f64,b:&mut Budget<'_>)->Result<Value>{
+    if plan["schema"]!=LOCAL_PLAN||!parent_support.is_finite()||!(0.0..=1.0).contains(&parent_support)||parent_support==0.{return Err("E_EVIDENCE: actual K01 feedback parent support".into());}
+    let c=plan["delta"].as_array().ok_or("E_SHAPE: actual K01 channels")?.len();
+    plan["schema"]=json!(FEEDBACK_PLAN);plan["parentSupport"]=json!(parent_support);plan["envelope"]=json!(envelope(refs,c)?);
+    plan["digest"]=json!(digest(&plan,b)?);Ok(plan)
+}
+pub(super) fn assess(plan:&Value,observed:&Moments,support:f64,support_sha:&str,actual:&Value,revision:&str,head:&str,style:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if plan["schema"]!=FEEDBACK_PLAN||plan["producerRevision"]!=revision||plan["artworkHead"]!=head||plan["style"]!=*style||plan["identityEstablished"]!=false||
+        digest(plan,b)?!=sha(&plan["digest"])?{return Err("E_INTEGRITY: exact K01 feedback plan".into());}
+    pin(&plan["knowledge"])?;sha(&actual["parentRasterSha256"])?;sha(&actual["projectionSha256"])?;sha(&json!(support_sha))?;
+    if observed.mean.len()!=observed.spread.len()||observed.mean.len()!=plan["delta"].as_array().ok_or("E_SHAPE: acquired K01 feedback channels")?.len()||
+        !support.is_finite()||!(0.0..=1.0).contains(&support)||support==0.{return Err("E_SHAPE: actual K01 candidate feature support".into());}
+    let mut prior=None;let mut error=0.;let mut weight=0.;let envelope=plan["envelope"].as_array().ok_or("E_TYPE: actual K01 reference interval roster")?;
+    for row in envelope{b.branch()?;
+        let k=row["channel"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v<observed.mean.len()&&prior.is_none_or(|p|*v>p)).ok_or("E_SHAPE: actual K01 stable channel")?;prior=Some(k);
+        let low=finite(&row["low"])?;let high=finite(&row["high"])?;let scale=finite(&row["scale"])?;let confidence=finite(&row["confidence"])?;
+        if low>high||scale<=0.||!(0.0..=1.0).contains(&confidence)||confidence==0.||high-low>=scale{return Err("E_EVIDENCE: actual K01 reference envelope".into());}
+        let v=observed.mean[k];if !v.is_finite(){return Err("E_NUMERIC: actual observed K01 feature".into());}
+        let e=(v-v.clamp(low,high))/scale;error+=confidence*e*e;weight+=confidence;
+    }
+    if !error.is_finite()||!weight.is_finite(){return Err("E_NUMERIC: actual K01 feedback residual".into());}
+    Ok(json!({"schema":FEEDBACK,"planDigest":plan["digest"],"identity":plan["identity"],"knowledge":plan["knowledge"],"producerRevision":revision,"artworkHead":head,
+        "rasterSha256":actual["parentRasterSha256"],"projectionSha256":actual["projectionSha256"],"support":support,"supportSha256":support_sha,"stableChannels":envelope.len(),
+        "normalizedObservedDistance":if weight>0.{Some(error/weight)}else{None},"identityEstablished":false,"artisticAcceptance":"unreviewed"}))
+}
 #[derive(Clone)]pub(super) struct Applied{pub cells:u64,pub channels:u64,pub local_cells:u64,pub local_channels:u64,pub identities:BTreeMap<String,u64>}
 fn inside(bounds:[f64;4],x:f64,y:f64)->bool{x>=bounds[0]&&x<bounds[2]&&y>=bounds[1]&&y<bounds[3]}
 /// A single reference delta per subject and channel is shared across the
@@ -92,14 +140,14 @@ pub(super) fn apply(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize
     if c==0||lh==0||lw==0||cw==0||ch==0||w==0||h==0||rgba.len()!=w.checked_mul(h).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: reference conditioning raster")?{return Err("E_SHAPE: Artwork reference conditioning grid".into());}
     let plans=plans.as_array().ok_or("E_TYPE: actual Artwork reference plans")?;let mut lookup=BTreeMap::new();
     for row in plans{
-        b.check()?;if !matches!(row["schema"].as_str(),Some(PLAN|LOCAL_PLAN))||row["producerRevision"]!=revision||row["artworkHead"]!=head||row["parentRasterSha256"]!=parent_sha||row["identityEstablished"]!=false||row["style"]!=*style{return Err("E_STALE: Artwork reference plan source changed".into());}
+        b.check()?;if !matches!(row["schema"].as_str(),Some(PLAN|LOCAL_PLAN|FEEDBACK_PLAN))||row["producerRevision"]!=revision||row["artworkHead"]!=head||row["parentRasterSha256"]!=parent_sha||row["identityEstablished"]!=false||row["style"]!=*style{return Err("E_STALE: Artwork reference plan source changed".into());}
         let expected=sha(&row["digest"])?;
         if digest(row,b)?!=expected{return Err("E_INTEGRITY: Artwork reference plan changed".into());}
         pin(&row["knowledge"])?;let identity=row["identity"].as_str().ok_or("E_TYPE: actual Artwork reference identity")?;
         let(bounds_index,(_,bounds))=boxes.iter().enumerate().find(|(_,pair)|pair.0==identity).ok_or("E_SCOPE: Artwork reference identity is not explicitly bound")?;
         if row["bounds"].as_array().and_then(|v|v.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()).as_deref()!=Some(bounds.as_slice()){return Err("E_STALE: Artwork reference subject bounds changed".into());}
         let delta=row["delta"].as_array().filter(|v|v.len()==c).ok_or("E_SHAPE: Artwork reference channel delta")?.iter().map(finite).collect::<Result<Vec<_>>>()?;
-        let field=if row["schema"]==LOCAL_PLAN{let field=local::Field::parse(&row["local"],c,row["referenceViews"].as_array().ok_or("E_EVIDENCE: local K01 source roster")?.len())?;
+        let field=if matches!(row["schema"].as_str(),Some(LOCAL_PLAN|FEEDBACK_PLAN)){let field=local::Field::parse(&row["local"],c,row["referenceViews"].as_array().ok_or("E_EVIDENCE: local K01 source roster")?.len())?;
             if field.grid()!=(lw,lh){return Err("E_SHAPE: exact acquired K01 producer grid".into());}Some(field)}else{None};
         if lookup.insert(bounds_index,(delta,field)).is_some(){return Err("E_CONFLICT: more than one Artwork reference plan for a subject".into());}
     }
@@ -139,6 +187,22 @@ pub(super) fn apply(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize
     fn knowledge()->Value{json!({"profile":"K01","namespace":"asterion:K01/example","revision":"aa".repeat(32),"sha256":"bb".repeat(32),"manifestChunk":"cc".repeat(32)})}
     fn views()->Vec<Value>{vec![json!({"originalSha256":"01".repeat(32),"projectionSha256":"02".repeat(32)}),json!({"originalSha256":"03".repeat(32),"projectionSha256":"04".repeat(32)})]}
     fn parent()->Value{json!({"parentRasterSha256":"05".repeat(32),"projectionSha256":"06".repeat(32)})}
+    #[test]fn feedback_measures_actual_stable_view_residual_and_excludes_unstable_channels()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let refs=vec![Moments{mean:vec![0.,-4.],spread:vec![2.,1.]},Moments{mean:vec![0.5,4.],spread:vec![2.,1.]}];
+        let candidate=Moments{mean:vec![3.,100.],spread:vec![1.;2]};let mut plan=seal("A",&knowledge(),&parent(),&views(),[0.,0.,1.,1.],vec![0.,0.],"rev","head",&Value::Null,&mut b)?;
+        plan["schema"]=json!(LOCAL_PLAN);plan["local"]=json!({"cells":[]});
+        let mut plan=seal_feedback(plan,&refs,1.,&mut b)?;
+        assert_eq!(plan["envelope"].as_array().unwrap().len(),1);
+        let actual=parent();let support="07".repeat(32);
+        let a=assess(&plan,&candidate,1.,&support,&actual,"rev","head",&Value::Null,&mut b)?;
+        let better=Moments{mean:vec![0.25,-999.],spread:vec![1.;2]};
+        let z=assess(&plan,&better,1.,&support,&actual,"rev","head",&Value::Null,&mut b)?;
+        assert_eq!(z["normalizedObservedDistance"],0.);assert!(a["normalizedObservedDistance"].as_f64().unwrap()>0.);
+        assert_eq!(a["supportSha256"],support);assert_eq!(a["identityEstablished"],false);
+        plan["envelope"][0]["high"]=json!(2.5);
+        assert!(assess(&plan,&better,1.,&support,&actual,"rev","head",&Value::Null,&mut b).is_err());Ok(())
+    }
     #[test]fn stable_cross_view_features_only_move_outside_observed_envelope()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
         let latent=json!({"shape":[1,2,2,2],"values":[1.,3.,5.,999.,2.,4.,6.,999.]});

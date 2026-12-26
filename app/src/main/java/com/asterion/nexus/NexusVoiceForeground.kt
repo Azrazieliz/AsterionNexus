@@ -96,6 +96,9 @@ internal class NexusVoiceForeground private constructor(
                 NexusVoiceIntake.studioTail->NexusVoiceTopologyTransition.STUDIO_TAIL
                 NexusVoiceIntake.concertTail->NexusVoiceTopologyTransition.CONCERT_TAIL
                 NexusVoiceIntake.symphonicTail->NexusVoiceTopologyTransition.SYMPHONIC_TAIL
+                NexusVoiceIntake.studioScored->NexusVoiceTopologyTransition.STUDIO_SCORED
+                NexusVoiceIntake.concertScored->NexusVoiceTopologyTransition.CONCERT_SCORED
+                NexusVoiceIntake.symphonicScored->NexusVoiceTopologyTransition.SYMPHONIC_SCORED
                 NexusVoiceIntake.studioSinging->NexusVoiceTopologyTransition.STUDIO_SINGING
                 NexusVoiceIntake.concertSinging->NexusVoiceTopologyTransition.CONCERT_SINGING
                 NexusVoiceIntake.symphonicSinging->NexusVoiceTopologyTransition.SYMPHONIC_SINGING

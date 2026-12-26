@@ -50,7 +50,11 @@ internal object NexusOriginalSingingPlan{
             fun emit(a:Int,z:Int,rest:Long?,split:Boolean){
                 val localPhones=JSONArray();val localNotes=JSONArray()
                 for(i in a until z){localPhones.put(phones.getInt(i));localNotes.put(notes.getJSONObject(i))}
-                result+=JSONObject().put("text",entry.getString("text")).put("language",entry.getString("language")).put("phones",localPhones).put("notes",localNotes)
+                val controls=JSONObject().put("text",entry.getString("text")).put("language",entry.getString("language")).put("phones",localPhones).put("notes",localNotes)
+                if(entry.optString("scoreConditioningPolicy")=="asterion.voice-source-score-conditioned-performance/1"){
+                    controls.put("originalSingingSource",JSONObject().put("plan",entry).put("segmentStart",a).put("segmentEnd",z))
+                }
+                result+=controls
                 // Preserve old contiguous journals byte for byte. Rest runs
                 // retain the whole source plan with exact slice and sample offset.
                 renderedEvidence+=if(split)JSONObject().put("sourcePlan",entry).put("segmentStart",a).put("segmentEnd",z).put("restBefore",rest?:0L)else entry

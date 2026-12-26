@@ -358,18 +358,21 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
         "unresolved":rows.iter().filter(|r|r["state"]=="unresolved").count(),"independentlyAccepted":false}))
 }
 pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,false,false,false,b,c)
+    ground_policy(decoded,context,false,false,false,false,b,c)
 }
 pub(crate) fn ground_cross_original(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,false,false,b,c)
+    ground_policy(decoded,context,true,false,false,false,b,c)
 }
 pub(crate) fn ground_multimodal(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,false,b,c)
+    ground_policy(decoded,context,true,true,false,false,b,c)
 }
 pub(crate) fn ground_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,true,b,c)
+    ground_policy(decoded,context,true,true,true,false,b,c)
 }
-fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,methodology_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn ground_physical(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    ground_policy(decoded,context,true,true,true,true,b,c)
+}
+fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,methodology_witness:bool,physical_scene:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let locations=regions(context,b,c)?;
     let audio=acoustic(context,b,c)?;
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
@@ -388,18 +391,32 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
     for(i,row)in values.iter().enumerate(){
         let Ok(mut candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
         let mut enacted=crate::native_program::creator_usability::materialize_theme_molecules(&mut candidate,context,b,c)?;
-        if enacted.is_object(){
+        let mut physical=if physical_scene{
+            // The final source law is independently re-read from originals,
+            // not inferred authority from the earlier decoder context.
+            crate::native_program::creator_physical::enact(&mut candidate,context,b,c)?
+        }else{Value::Null};
+        if enacted.is_object()||physical.is_object(){
             let bytes=crate::native_program::value_bytes(&candidate,b.max_bytes,0)?;
             b.reserve(bytes.checked_mul(6).ok_or("E_LIMIT: materialized authored K03 molecular proposal")?)?;
             b.charge(bytes.div_ceil(8)+1,c)?;
             let raw=out["values"][i]["value"].take();
             let tree=creator_tree::type_proposal(&candidate)?;
-            enacted["preEnactmentTreeDigest"]=json!(crate::operative::digest("creator-pre-authored-molecular-tree/1",&raw)?);
-            enacted["enactedTreeDigest"]=json!(crate::operative::digest("creator-authored-molecular-tree/1",&tree)?);
-            enacted["preEnactmentTreeOnlyTrainingPair"]=json!(true);
+            if enacted.is_object(){
+                enacted["preEnactmentTreeDigest"]=json!(crate::operative::digest("creator-pre-authored-molecular-tree/1",&raw)?);
+                enacted["enactedTreeDigest"]=json!(crate::operative::digest("creator-authored-molecular-tree/1",&tree)?);
+                enacted["preEnactmentTreeOnlyTrainingPair"]=json!(true);
+                if physical.is_object(){enacted["jointEnactmentIncludedPhysicalScene"]=json!(true);}
+                out["values"][i]["authoredMoleculeEnactment"]=enacted;
+            }
+            if physical.is_object(){
+                physical["preEnactmentTreeDigest"]=json!(crate::operative::digest("creator-pre-authored-physical-scene-tree/1",&raw)?);
+                physical["enactedTreeDigest"]=json!(crate::operative::digest("creator-authored-physical-scene-tree/1",&tree)?);
+                physical["preEnactmentTreeOnlyTrainingPair"]=json!(true);
+                out["values"][i]["authoredPhysicalEnactment"]=physical;
+            }
             out["values"][i]["preEnactmentTree"]=raw;
             out["values"][i]["value"]=tree;
-            out["values"][i]["authoredMoleculeEnactment"]=enacted;
         }
         let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,methodology_witness,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();

@@ -335,6 +335,7 @@ fn window(
         refs["waveguide"]=json!(em.mechanism(&name,json!({"schema":"asterion.signal/1","operation":"waveguide","numericPolicy":"strict-reference-v1","solveTolerance":1e-12}),
             "signal.program",wave,true,b)?);
     }
+    let score_conditioned=crate::native_session::voice_phrase::score_condition::admitted(src)?;
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
     // The exact acquired production prefix also owns a deterministic
@@ -356,6 +357,15 @@ fn window(
     let planning_roots=em.exports["plan/voice"]["closureRoots"].as_array_mut().ok_or("E_MODEL: Voice planning dependencies")?;
     for k in ["context","phonology","performance","singing-performance"]{
         planning_roots.push(json!({"table":"mechanisms","id":refs[k]}));
+    }
+    if score_conditioned{
+        let source_score=json!({"op":"get","value":{"op":"input","path":""},"path":"/voiceSourceScore","default":{"op":"const","value":null}});
+        let brief=program["body"]["value"]["bindings"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["name"]=="brief")).ok_or("E_MODEL: score-conditioned acquired brief")?;
+        let port=brief.pointer_mut("/value/value/request/fields/inputs/fields/captured_context/fields/sourceScore").ok_or("E_MODEL: exact source score input")?;
+        if *port!=json!({"op":"const","value":null}){return Err("E_MODEL: original null score capture changed".into())}
+        *port=source_score.clone();
+        program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields").and_then(Value::as_object_mut).ok_or("E_MODEL: scored performance receipt")?.insert("voiceSourceScore".into(),source_score);
+        templates["productionContract"]["inputs"]["voiceSourceScore"]=contract("e06","produce/voice",&["voiceSourceScore"],&[])["inputs"]["voiceSourceScore"].clone();
     }
     if causal_continuity{
         let width=dimension(&spec["context_width"])?;
@@ -418,6 +428,7 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    if score_conditioned{production_card["scoreConditioningPolicy"]=json!(crate::native_session::voice_phrase::score_condition::POLICY);}
     if src["voiceSingingPlanner"]=="asterion.voice-acquired-original-singing-plan/1"{
         let id=nonempty(profile,"id")?;
         let mut delivery_mode=false;

@@ -88,6 +88,61 @@ pub(super) fn wire(program:&mut Value,reference:&Value,training:&Value,profile:&
     Ok(())
 }
 
+/// Ordinary E03's actual acquired correspondence head uses the identical
+/// observed reference-feature slots as the surface decoder. The acquired
+/// correspondence head has no depth lane: trim only its originally absent
+/// padding, verify the exact signed graph layout, and do not encode again.
+pub(super) fn wire_correspondence(program:&mut Value,reference:&Value,correspondence:&Value,surface_training:&Value,correspondence_training:&Value,profile:&Value)->Result<()>{
+    let output=reference["outputs"]["context"].as_str().ok_or("E_MODEL: acquired reference feature output")?;
+    let shape=&reference["nodes"].as_array().and_then(|v|v.iter().find(|row|row["id"]==output)).ok_or("E_MODEL: acquired reference feature geometry")?["shape"];
+    let slots=shape[1].as_u64().filter(|v|*v>0).ok_or("E_MODEL: acquired per-view slots")?;
+    let width=shape[2].as_u64().filter(|v|*v>0).ok_or("E_MODEL: acquired correspondence width")?;
+    let maximum=profile["references"]["maximum_views"].as_u64().ok_or("E_MODEL: acquired reference slot capacity")?;
+    let reference_slots=maximum.checked_mul(slots).ok_or("E_LIMIT: actual acquired correspondence context")?;
+    // The acquired shared view head is identical by graph extraction, but
+    // its per-view position tensor is outside that cut. Check both actual
+    // teacher graphs before reusing the surface feature bank.
+    fn positions<'a>(training:&'a Value,shape:&Value)->Result<&'a Value>{
+        let mut rows=training["nodes"].as_array().ok_or("E_MODEL: actual reference training nodes")?.iter()
+            .filter(|row|row["op"]=="constant"&&row["shape"]==*shape);
+        let row=rows.next().ok_or("E_MODEL: actual reference view position tensor")?;
+        if rows.next().is_some(){return Err("E_MODEL: ambiguous actual reference view position tensor".into());}Ok(&row["attrs"]["values"])
+    }
+    let position_shape=json!([1,maximum,1,width]);
+    if positions(surface_training,&position_shape)?!=positions(correspondence_training,&position_shape)?{
+        return Err("E_MODEL: acquired correspondence and surface position laws differ".into());
+    }
+    let base=profile["context_capacity"].as_u64().and_then(|n|n.checked_add(profile["construction"]["nodes"].as_u64()?)).ok_or("E_MODEL: actual acquired construction prefix")?;
+    let total=base.checked_add(reference_slots).ok_or("E_LIMIT: actual acquired correspondence context")?;
+    if correspondence["inputs"]["native"]["shape"]!=json!([1,total,width])||correspondence["inputs"]["native_mask"]["shape"]!=json!([1,1,1,total]){
+        return Err("E_MODEL: acquired correspondence context does not match the actual reference-only training layout".into());
+    }
+    let refs=var("canonicalVisualReferences");let asset=var("proposed_asset");
+    let rows=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: acquired ordinary geometry bindings")?;
+    let position=rows.iter().position(|v|v["name"]=="surface_requirements").ok_or("E_MODEL: actual selected surface before preparation")?;
+    let used=integer("mul",count(refs.clone()),con(json!(slots)));let padding=integer("sub",con(json!(reference_slots)),used.clone());
+    let context=record(json!({"shape":con(json!([1,total,width])),"values":concat(vec![get(var("encoded"),"/context/values"),var("canonicalVisualFeatures"),repeat(integer("mul",padding.clone(),con(json!(width))),0.)])}));
+    let mask=record(json!({"shape":con(json!([1,1,1,total])),"values":concat(vec![get(var("encoded"),"/mask/values"),repeat(used,1.),repeat(padding,0.)])}));
+    let decode=get(json!({"op":"native.invoke","request":record(json!({"inputs":record(json!({
+        "context_tensor":context,"context_mask":mask,"value_schema":var("referenceCorrespondenceSchema")})),
+        "namespace":con(json!({"nativeOwner":true})),"operation":con(json!({"nativeRef":"geometry-acquired:geometry-production/reference-correspondence"})),"revision":con(json!("self"))}))}),"/result");
+    let maybe=|condition:Value,yes:Value,no:Value|json!({"op":"if","condition":condition,"then":yes,"else":no});
+    let schema=json!({"op":"geometry.reference-correspondence-schema","asset":asset.clone(),"references":refs.clone()});
+    let refined=maybe(compare("ne",var("referenceCorrespondenceSchema"),con(Value::Null)),json!({"op":"geometry.refine-reference-correspondence","asset":asset.clone(),"references":refs,"decoded":decode}),con(json!({"state":"no-independent-single-character-view-set","worldCalibrationEstablished":false,"independentGeometryVerified":false})));
+    rows.insert(position,binding("referenceCorrespondenceSchema",schema));
+    rows.insert(position+1,binding("referenceRefinement",refined));
+    rows.insert(position+2,binding("proposed_asset",maybe(compare("eq",get(var("referenceRefinement"),"/state"),con(json!("reference-reprojection-improved-candidate"))),get(var("referenceRefinement"),"/asset"),asset)));
+    // The construction already retains the selected complete mesh. Do not
+    // duplicate it in the source-bound geometric evaluation evidence.
+    let receipt=json!({"op":"merge","replace":true,"args":[var("referenceRefinement"),con(json!({"asset":null}))]});
+    fn retain(v:&mut Value,receipt:&Value)->bool{
+        if let Some(fields)=v.get_mut("fields").and_then(Value::as_object_mut){if fields.contains_key("surfaceProducer")&&fields.contains_key("surfacePreparation"){
+            fields.insert("acquiredReferenceRefinement".into(),receipt.clone());return true;}}
+        match v{Value::Array(a)=>a.iter_mut().any(|r|retain(r,receipt)),Value::Object(o)=>o.values_mut().any(|r|retain(r,receipt)),_=>false}
+    }
+    if !retain(program,&receipt){return Err("E_MODEL: actual correspondence output receipt binding".into());}Ok(())
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

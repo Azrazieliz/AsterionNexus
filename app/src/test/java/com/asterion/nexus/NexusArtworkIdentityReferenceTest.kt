@@ -43,4 +43,16 @@ class NexusArtworkIdentityReferenceTest {
         assertTrue(runCatching{NexusArtworkIdentityReference.verifyPlan(bad,source,subject,parent,revision,"E01")}.isFailure)
     }
 
+    @Test fun acquiredFeedbackRequiresExactSameSupportAndNoTradeAcrossSubjects(){
+        fun row(id:String,distance:Double,support:String="a")=JSONObject().put("identity",id).put("planDigest",id)
+            .put("stableChannels",2).put("normalizedObservedDistance",distance).put("supportSha256",support)
+        fun pair(a:Double,b:Double,support:String="a")=JSONArray().put(row("A",a,support)).put(row("B",b))
+        val old=pair(2.0,2.0)
+        assertEquals(-1,NexusArtworkIdentityReference.compareFeedback(pair(1.0,2.0),old))
+        assertEquals(1,NexusArtworkIdentityReference.compareFeedback(pair(3.0,2.0),old))
+        assertNull(NexusArtworkIdentityReference.compareFeedback(pair(1.0,3.0),old))
+        assertNull(NexusArtworkIdentityReference.compareFeedback(pair(1.0,2.0,"changed"),old))
+        assertNull(NexusArtworkIdentityReference.compareFeedback(JSONArray().put(row("A",1.0)),old))
+    }
+
 }

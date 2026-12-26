@@ -10,6 +10,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_articulation_readback.rs"]mod articulation;
 #[path="voice_intra_phrase.rs"]mod intra;
 #[path="voice_singing_plan.rs"]mod singing;
+#[path="voice_score_condition.rs"]pub(crate) mod score_condition;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -276,6 +277,32 @@ impl NativeSession{
         if let Some(route)=&picked{validate_voice_route(config,route,self.source.revision())?;}
         Ok(picked)
     }
+    /// Select separate actual planning heads. Do not spend the acoustic
+    /// output grant on unused waveform banks or count a graph declaration as
+    /// activation. The context encoder executes once per planning stage.
+    fn singing_specialist_plan(&self,config:&Value,operations:&BTreeMap<&str,String>,b:&mut Budget<'_>)->Result<Option<Value>>{
+        use super::sound_sequence::specialists;
+        if config["audioSpecialistPolicy"]!=specialists::POLICY{return Ok(None)}
+        let manifest=&self.source.reader.manifest().manifest;
+        let mut heads=BTreeMap::new();
+        for(&role,operation)in operations{
+            let raw_role=match role{"score"=>"singing-score","alignment"=>"singing-alignment",other=>other};
+            let Some(card)=config["audioSpecialistHeads"].get(raw_role)else{continue};
+            let id=manifest.exports.get(operation).ok_or("E_MODEL: acquired singing planning export")?.object.to_string();
+            let mechanism=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: actual singing planning mechanism")?;
+            if mechanism["payload"]["acquisitionState"]!="trained_candidate"{return Err("E_UNAVAILABLE: actual learned singing planner required".into())}
+            let program=operative::field(&mechanism["payload"],"program")?;
+            let graph=self.source.record("objects",program,b)?.ok_or("E_INCOMPLETE: acquired singing planning graph")?["payload"].clone();
+            let expected=if role=="context"{"encoder"}else{"forward"};
+            if !graph[expected]["nodes"].is_array(){return Err("E_MODEL: signed singing planner actual encoder or decoder".into())}
+            let declared=specialists::declared(specialists::graph(&graph))?;
+            if declared.is_empty()||card["declared"]!=json!(declared){return Err("E_INTEGRITY: acquired singing planner alias differs from the signed raw specialty roster".into())}
+            let multiplier=if role=="context"{3}else{graph["policy"]["beam_width"].as_u64().unwrap_or(1)};
+            heads.insert(role.to_owned(),(graph,multiplier));
+        }
+        let working=self.available_memory()?.min(b.limits.memory_bytes);
+        specialists::select(self.source.revision(),&heads,working,b)
+    }
     /// Reobserve only the just-delivered PCM via the signed, acquired CTC
     /// acoustic observer. The exact expected phone sequence is not an input
     /// to the observer; it enters the independent numerical comparison later.
@@ -507,26 +534,36 @@ impl NativeSession{
             let operation=|role:&str|->Result<String>{let row=&card[role];let op=operative::field(row,"operation")?;
                 if manifest.exports.get(op).is_none_or(|v|row["mechanism"]!=v.object.to_string()){return Err("E_INTEGRITY: signed original singing planning head".into())}Ok(op.to_owned())};
             let score=operation("score")?;let align=operation("alignment")?;
-            let invoke=|op:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+            let operations=BTreeMap::from([("context",context.to_owned()),("phonology",phonology.to_owned()),("score",score.clone()),("alignment",align.clone())]);
+            let route=self.singing_specialist_plan(config,&operations,b)?;
+            let invoke=|role:&str,mut inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+                use super::sound_sequence::specialists;
+                let op=operations.get(role).ok_or("E_MODEL: acquired singing exact head role")?;
+                let chosen=route.as_ref().and_then(|r|r["heads"].get(role));
+                if let Some(head)=chosen{inputs["controls"]=json!({"activeSpecialists":head["selected"]});}
                 let mut reply=self.invoke_metered(&json!({"operation":op,"inputs":inputs}),b,cancel.clone())?;
                 if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){return Err("E_STALE: original singing planning source".into())}
-                self.check_output_retention(&reply["dependencies"],"export",&cancel)?;Ok(reply["result"].take())
+                self.check_output_retention(&reply["dependencies"],"export",&cancel)?;
+                if chosen.is_some(){specialists::receipt(route.as_ref().ok_or("E_MODEL: actual singing specialist selection")?,role,&reply["result"]["specialistRouting"])?;}
+                Ok(reply["result"].take())
             };
-            let decode=|op:&str,captured:Value,b:&mut Budget<'_>|->Result<Vec<Value>>{
-                let c=invoke(context,json!({"captured_context":captured}),b)?;
-                let d=invoke(op,json!({"context_tensor":c["context"],"context_mask":c["mask"]}),b)?;
+            let decode=|role:&str,captured:Value,b:&mut Budget<'_>|->Result<Vec<Value>>{
+                let c=invoke("context",json!({"captured_context":captured}),b)?;
+                let d=invoke(role,json!({"context_tensor":c["context"],"context_mask":c["mask"]}),b)?;
                 if d["complete"]!=true{return Err("E_INCONCLUSIVE: acquired original singing decoder frontier".into())}
                 Ok(d["values"].as_array().ok_or("E_MODEL: actual original singing interpretations")?.iter().filter_map(|v|v.get("value").cloned()).collect())
             };
-            let pronunciation=decode(phonology,json!({"transcript":text,"instruction":"","sourceScore":null}),b)?.into_iter()
+            let pronunciation=decode("phonology",json!({"transcript":text,"instruction":"","sourceScore":null}),b)?.into_iter()
                 .find(|v|singing::pronunciation(v,text,&languages,capacity).is_ok()).ok_or("E_INCONCLUSIVE: complete original singing pronunciation")?;
             let mut captured=json!({"transcript":text,"instruction":instruction,"pronunciation":pronunciation});
             if card["scoreDeliveryMode"]==true{captured["deliveryMode"]=json!("singing");}
-            let candidates=decode(&score,captured,b)?;
+            let candidates=decode("score",captured,b)?;
             let score=candidates.into_iter().find(|v|singing::score(v,text,rate,capacity,samples).is_ok()).ok_or("E_INCONCLUSIVE: complete original singing score on supported phrase clock")?;
-            let candidates=decode(&align,json!({"transcript":text,"pronunciation":pronunciation,"score":score}),b)?;
+            let candidates=decode("alignment",json!({"transcript":text,"pronunciation":pronunciation,"score":score}),b)?;
             let mut selected=None;
             for alignment in candidates{if let Ok(mut plan)=singing::lower(&pronunciation,&score,&alignment,text,rate,capacity,samples){
+                if let Some(route)=&route{plan["actualPlanningSpecialistSelection"]=route.clone();}
+                if config["scoreConditioningPolicy"]==score_condition::POLICY{plan["scoreConditioningPolicy"]=json!(score_condition::POLICY);}
                 plan["revision"]=json!(self.source.revision());plan["sampleRate"]=json!(rate);plan["pronunciation"]=pronunciation.clone();plan["originalScore"]=score.clone();plan["alignment"]=alignment;
                 selected=Some(plan);break;
             }}
@@ -594,6 +631,11 @@ impl NativeSession{
         let features=causal.as_ref().and_then(continuity::State::features);
         let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
             "visualKnowledge":q["knowledge"]});
+        let actual_score=if let Some(source)=q.get("originalSingingSource"){
+            if config["scoreConditioningPolicy"]!=score_condition::POLICY||q["reviewTransition"]==true{return Err("E_SCOPE: exact acquired score performance route unavailable".into())}
+            let score=score_condition::run_score(source,text,phones,notes,&languages,rate,capacity,samples)?;
+            input["voiceSourceScore"]=score.clone();Some(score)
+        }else{None};
         if let Some(features)=&features{input["voiceContinuity"]=features.clone();}
         let intra_available=config["intraPhraseCausalPolicy"]==intra::POLICY&&condition.is_none()&&q["reviewTransition"]!=true;
         if let Some(rows)=refinement{
@@ -606,6 +648,8 @@ impl NativeSession{
         self.check_output_retention(&response["dependencies"],"export",&cancel)?;
         let result=&response["result"];
         let payload=&result["objects"][1]["payload"];
+        if let Some(score)=&actual_score{if payload["voiceSourceScore"]!=*score{return Err("E_INTEGRITY: acquired controller omitted score conditioning".into())}}
+
         if let Some(route)=learned_route{if payload["audioSpecialistSelection"]!=*route{return Err("E_INTEGRITY: acquired Voice producer did not retain the selected route".into())}}
         if intra_available&&payload["causalVoiceRows"]!=refinement.map(|v|v["rows"].clone()).unwrap_or(Value::Null){return Err("E_INTEGRITY: acquired Voice controller omitted actual per-phone continuity".into());}
         if causal.is_some()&&payload["causalVoiceContinuity"]!=features.clone().unwrap_or(Value::Null){
@@ -709,6 +753,7 @@ impl NativeSession{
             output["intraPhraseCausalPolicy"]=json!(intra::POLICY);output["intraPhraseCausalCapacity"]=json!(capacity);
             if let Some(rows)=refinement{output["intraPhraseConditioningDigest"]=json!(operative::digest("voice-intra-phrase-rows",&rows["rows"])?) }
         }
+        if let Some(score)=actual_score{output["scoreConditioningPolicy"]=json!(score_condition::POLICY);output["scoreConditioningDigest"]=json!(operative::digest("voice-source-score",&score)?);}
         if let Some(state)=causal{
             output["continuityPolicy"]=json!(continuity::POLICY);
             if let Some(receipt)=state.condition_receipt()?{output["continuityConditioning"]=receipt;}

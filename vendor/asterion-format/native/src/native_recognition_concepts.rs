@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 #[path="native_identity_aperture.rs"]mod identity_aperture;
 #[path="native_recognition_cache.rs"]mod fit_cache;
 #[path="native_attribute_projection.rs"]mod attribute_projection;
+#[path="native_attribute_aperture.rs"]mod attribute_aperture;
 use sha2::{Digest,Sha256};
 
 fn vector(v: &Value) -> Result<Vec<f64>> {
@@ -224,6 +225,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut grouped=BTreeMap::<(String,String,String,bool),(Vec<f64>,u64)>::new();
     let mut seen_held=0u64;let mut grouped_held=0u64;
     let mut aperture_hash=Sha256::new();
+    let mut attribute_aperture_hashes=BTreeMap::<(String,String),Sha256>::new();
     let mut qualification_groups=BTreeMap::<String,String>::new();
     for row in rows{
         b.charge(1,c)?;
@@ -254,6 +256,12 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             fit_cache::field(&mut aperture_hash,aperture);
             fit_cache::field(&mut aperture_hash,group);
             fit_cache::group(&mut aperture_hash,sc,term,source,true,1,&embedding);
+        }else if sc=="subject"&&!identity_metric::identity(term){
+            let key=(sc.to_owned(),term.to_owned());
+            if !attribute_aperture_hashes.contains_key(&key){b.reserve((sc.len()+term.len()+192)as u64)?;}
+            let hash=attribute_aperture_hashes.entry(key).or_default();
+            fit_cache::field(hash,aperture);fit_cache::field(hash,group);
+            fit_cache::group(hash,sc,term,source,positive,1,&embedding);
         }
         // Several distinct apertures of one image can contain opposite
         // attributes. Keep them separately by class, and pool each exact
@@ -293,7 +301,10 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v1");
     fit_cache::field(&mut identity_hash,&fit_cache::finish(aperture_hash));
     let identity_digest=fit_cache::finish(identity_hash);
-    let digests=class_hashes.into_iter().map(|(key,mut h)|{fit_cache::field(&mut h,"attribute-projection/v1");(key,fit_cache::finish(h))}).collect::<BTreeMap<_,_>>();
+    for (key,hash) in attribute_aperture_hashes {
+        fit_cache::field(class_hashes.entry(key).or_default(),&fit_cache::finish(hash));
+    }
+    let digests=class_hashes.into_iter().map(|(key,mut h)|{fit_cache::field(&mut h,"attribute-projection-and-apertures/v2");(key,fit_cache::finish(h))}).collect::<BTreeMap<_,_>>();
     let prior=&payload["fitReuse"];
     let prior_model=&prior["model"];
     let prior_cache=&prior["cache"];
@@ -304,7 +315,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         for row in prior_model["concepts"].as_array().into_iter().flatten(){
             let (Some(sc),Some(term))=(row["scope"].as_str(),row["term"].as_str())else{continue;};
             let key=(sc.to_owned(),term.to_owned());
-            if prior["retryIdentity"]==true&&row["attributeProjectionState"]=="resource-pending"{continue;}
+            if prior["retryIdentity"]==true&&(row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"){continue;}
             let Some(digest)=digests.get(&key)else{continue;};
             let bytes=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0);
             let Ok(bytes)=bytes else{continue;};
@@ -428,6 +439,48 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }
     drop(samples);b.release(projection_held);
     drop(grouped);b.release(grouped_held);
+    // Keep distinct reviewed apertures beyond the averaged original bank.
+    // Index only references into the existing authorized rows, never copy
+    // all embeddings. A pending optional fit preserves existing retrieval.
+    let mut aperture_classes=BTreeMap::<(&str,&str),Vec<&Value>>::new();
+    let mut aperture_held=0u64;let mut aperture_pending=BTreeSet::new();
+    let mut aperture_index_pending=false;
+    for row in rows{
+        if row["scope"]!="subject"{continue;}
+        let term=text(&row["term"])?;
+        if identity_metric::identity(term)||reused.contains_key(&("subject".into(),term.into())){continue;}
+        if b.reserve(128).is_err(){aperture_classes.clear();b.release(aperture_held);aperture_held=0;aperture_index_pending=true;break;}
+        aperture_held+=128;aperture_classes.entry(("subject",term)).or_default().push(row);
+    }
+    let mut apertures=BTreeMap::new();
+    for ((sc,term),source_rows) in aperture_classes{
+        let key=(sc.to_owned(),term.to_owned());
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let result=attribute_aperture::fit(&source_rows,&population[sc],projections.get(&key).unwrap_or(&Value::Null),&mut sub,c);
+        b.charge(sub.work,c)?;
+        match result{
+            Ok(mut value) if !value.is_null()=>{
+                let sources=source_rows.iter().map(|row|sha(&row["source"])).collect::<Result<BTreeSet<_>>>()?;
+                value["reviewedExactSources"]=json!(sources);
+                if let Ok(extent)=crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0){
+                    if b.reserve(extent).is_ok(){
+                        bank.entry(key.clone()).or_default();
+                        apertures.insert(key,value);
+                    }else{aperture_pending.insert(key);}
+                }else{aperture_pending.insert(key);}
+            },
+            Ok(_)=>{},
+            Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>{aperture_pending.insert(key);},
+            Err(e)=>return Err(e),
+        }
+    }
+    b.release(aperture_held);
+    for key in &aperture_pending{bank.entry(key.clone()).or_default();}
+    if aperture_index_pending {
+        for key in digests.keys().filter(|(sc,term)|sc=="subject"&&!identity_metric::identity(term)){
+            if !reused.contains_key(key){bank.entry(key.clone()).or_default();}
+        }
+    }
     let reused_count=reused.len();
     let mut models=reused;
     for ((sc,term),mut class)in bank{
@@ -441,6 +494,10 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if let Some(projection)=projections.remove(&(sc.clone(),term.clone())){row["attributeProjection"]=projection;}
         else if !identity_metric::identity(&term)&&(all_remaining_pending||projection_pending.contains(&(sc.clone(),term.clone()))){
             row["attributeProjectionState"]=json!("resource-pending");
+        }
+        if let Some(aperture)=apertures.remove(&(sc.clone(),term.clone())){row["attributeAperture"]=aperture;}
+        else if sc=="subject"&&!identity_metric::identity(&term)&&(aperture_index_pending||aperture_pending.contains(&(sc.clone(),term.clone()))){
+            row["attributeApertureState"]=json!("resource-pending");
         }
         models.insert((sc,term),row);
     }
@@ -465,7 +522,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if e.to_string().starts_with("E_BUDGET"){cache["state"]=json!("partial-cache-resource-pending");}
         else{return Err(e);}
     }
-    let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending");
+    let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending");
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
         "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
         "attributeProjectionPending":attribute_pending,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
@@ -535,7 +592,8 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if row["scope"]!=sc{continue;}
         let sources=|k:&str|row[k].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)));
         // A familiar exact original does not constitute generalization.
-        if sources("positiveSources")||sources("negativeSources"){continue;}
+        if sources("positiveSources")||sources("negativeSources")||
+            row["attributeAperture"]["reviewedExactSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))){continue;}
         let term=text(&row["term"])?;
         if let (Some(metric),Some(features))=(&metric,&identity_x){
             if metric.contains(term){
@@ -556,19 +614,28 @@ pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
         let p=mode_similarity(&x,row,"positive",&model["population"][sc],None,b,c)?;
         let n=mode_similarity(&x,row,"negative",&model["population"][sc],None,b,c)?;
-        if let (Some(p),Some(n))=(p,n){
-            let projection=if identity_metric::identity(term){None}else{attribute_projection::score(&row["attributeProjection"],&raw,b,c)?};
-            if p>n||projection.is_some_and(|v|v>0.){
-                let mut proposal=json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
-                    "margin":p-n,"status":"learned-concept-proposal","calibrated":false});
-                if let Some(score)=projection{
-                    proposal["attributeProjectionMargin"]=json!(score);
-                    proposal["retrievalBasis"]=json!(if p>n{"coherent-angular-modes"}else{"qualified-source-disjoint-attribute-projection"});
-                    proposal["competingNegativeEvidence"]=json!(p<=n||score<=0.);
-                    proposal["exclusionAuthority"]=json!(false);
-                }
-                proposals.push(proposal);
+        let projection=if identity_metric::identity(term){None}else{attribute_projection::score(&row["attributeProjection"],&raw,b,c)?};
+        let aperture=if identity_metric::identity(term){None}else{
+            let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+            let result=attribute_aperture::score(&row["attributeAperture"],&raw,&mut sub,c);b.charge(sub.work,c)?;
+            match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>None,Err(e)=>return Err(e)}
+        };
+        let raw_margin=p.zip(n).map(|(p,n)|p-n);
+        if raw_margin.is_some_and(|v|v>0.)||projection.is_some_and(|v|v>0.)||aperture.is_some_and(|(p,n)|p>n){
+            let mut proposal=json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
+                "margin":raw_margin,"status":"learned-concept-proposal","calibrated":false});
+            if let Some(score)=projection{proposal["attributeProjectionMargin"]=json!(score);}
+            if let Some((positive,negative))=aperture{
+                proposal["attributeApertureEvidence"]=json!({"positiveSimilarity":positive,"negativeSimilarity":negative,"margin":positive-negative,
+                    "support":"two-independent-reviewed-source-groups","confidenceCalibrated":false});
             }
+            if projection.is_some()||aperture.is_some(){
+                proposal["retrievalBasis"]=json!(if raw_margin.is_some_and(|v|v>0.){"coherent-angular-modes"}
+                    else if projection.is_some_and(|v|v>0.){"qualified-source-disjoint-attribute-projection"}else{"qualified-source-disjoint-attribute-apertures"});
+                proposal["competingNegativeEvidence"]=json!(raw_margin.is_some_and(|v|v<=0.)||projection.is_some_and(|v|v<=0.)||aperture.is_some_and(|(p,n)|p<=n));
+                proposal["exclusionAuthority"]=json!(false);
+            }
+            proposals.push(proposal);
         }else if let (Some(p),None)=(p,n){
             // Early positive-only teaching can still improve retrieval,
             // without a fabricated contrasting class. Keep the nearest
@@ -759,6 +826,34 @@ mod tests{
         assert_eq!(model["identityMetric"]["multiViewIdentities"],0);
         assert_ne!(model["identityMetric"]["apertureMetric"]["state"],"qualified-aperture-priority");
         assert_eq!(model["concepts"][0]["positiveSources"].as_array().unwrap().len(),3);
+    }
+    #[test]fn reviewed_attribute_local_modes_recover_rare_held_view_with_independent_support(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);let edition="a".repeat(64);
+        let row=|source:&str,aperture:&str,positive:bool,x:[f64;3]|json!({"term":"SA01","scope":"subject",
+            "source":source.repeat(64),"aperture":aperture,"positive":positive,"embedding":x});
+        let examples=json!([
+            row("1","a",true,[1.,0.,0.]),row("1","b",true,[0.,1.,0.]),
+            row("2","a",true,[0.99,0.03,0.01]),row("2","b",true,[0.01,0.99,0.02]),
+            row("3","a",false,[0.94,0.,0.34]),row("5","a",false,[0.92,0.01,0.39]),
+            row("4","a",true,[0.99,0.01,0.02]),row("8","a",false,[0.93,0.01,0.36])
+        ]);
+        let model=fit(&json!({"edition":edition,"examples":examples}),&mut b,&c).unwrap();
+        assert_eq!(model["concepts"][0]["attributeAperture"]["improvedSourceGroups"],1);
+        let found=predict(&json!({"edition":edition,"scope":"subject","source":"9".repeat(64),
+            "model":model,"embedding":[0.98,0.015,0.04]}),&mut b,&c).unwrap();
+        assert!(found[0]["attributeApertureEvidence"]["margin"].as_f64().unwrap()>0.);
+        assert_eq!(found[0]["calibrated"],false);assert_eq!(found[0]["exclusionAuthority"],false);
+        // Model sees only exact fit source groups. Held image isn't in its
+        // view bank, and a known original cannot be advertised as new evidence.
+        assert!(model["concepts"][0]["attributeAperture"]["fitViews"]["positive"].get("4".repeat(64)).is_none());
+        let known=predict(&json!({"edition":edition,"scope":"subject","source":"4".repeat(64),
+            "model":model,"embedding":[0.98,0.015,0.04]}),&mut b,&c).unwrap();
+        assert_eq!(known,json!([]));
+        let mut linked=examples.clone();
+        linked[2]["qualificationGroup"]=json!("1".repeat(64));
+        linked[3]["qualificationGroup"]=json!("1".repeat(64));
+        let insufficient=fit(&json!({"edition":edition,"examples":linked}),&mut b,&c).unwrap();
+        assert!(insufficient["concepts"][0]["attributeAperture"].is_null());
     }
     #[test]fn ordinary_reviewed_identity_prediction_uses_frozen_assessed_multi_candidate_frontier(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);

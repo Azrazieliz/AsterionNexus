@@ -488,7 +488,7 @@ impl NativeSession{
             b.record_observed(numeric.work,0,false)?;
             let result=result?;b.output(&result)?;return Ok(result)
         }
-        if q["mode"]=="artworkIdentityReferencePlan"{
+        if matches!(q["mode"].as_str(),Some("artworkIdentityReferencePlan"|"artworkIdentityReferenceObservation")){
             if !studio||artwork.is_some()||correction{return Err("E_SCOPE: acquired K01 visual reference observation".into());}
             let identity=operative::field(q,"identity")?;let scene=&q["artworkConstruction"]["scene"];
             let characters=q["artworkConstruction"]["characters"].as_array().ok_or("E_TYPE: actual Artwork reference subjects")?;
@@ -501,15 +501,17 @@ impl NativeSession{
             let _held=self.reserve_external(workspace)?;
             let style=identity_reference::style_pin(&q["knowledge"])?;
             let style_rules=Value::Array(q["knowledge"].as_array().into_iter().flatten().filter(|r|r["profile"]=="K04"&&r["model"]["kind"]=="Tone").cloned().collect());
-            let local_protocol=q["referenceProtocol"]==identity_reference::LOCAL_PLAN;
-            if q.get("referenceProtocol").is_some()&&!local_protocol{return Err("E_SCOPE: actual K01 local reference protocol".into());}
-            let rows=q["references"].as_array().filter(|r|r.len()>=2).ok_or("E_INCONCLUSIVE: independent K01 visual references required")?;
+            let feedback=q["referenceProtocol"]==identity_reference::FEEDBACK_PLAN;
+            let evaluating=q["mode"]=="artworkIdentityReferenceObservation";
+            let local_protocol=!evaluating&&(q["referenceProtocol"]==identity_reference::LOCAL_PLAN||feedback);
+            if (evaluating&&!feedback)||(q.get("referenceProtocol").is_some()&&!local_protocol&&!evaluating){return Err("E_SCOPE: actual K01 local reference protocol".into());}
+            let rows=if evaluating{&[][..]}else{q["references"].as_array().filter(|r|r.len()>=2).ok_or("E_INCONCLUSIVE: independent K01 visual references required")?.as_slice()};
             let _retained_local=if local_protocol{
                 let bytes=(lc as u64).checked_mul(lh as u64).and_then(|n|n.checked_mul(lw as u64))
                     .and_then(|n|n.checked_mul((rows.len() as u64).checked_add(1)?)).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: actual K01 local feature bank")?;
                 Some(self.reserve_external(bytes)?)
             }else{None};
-            let observe=|view:&Value,reference:bool,b:&mut Budget<'_>|->Result<(identity_reference::Moments,Option<identity_reference::LocalMap>)>{
+            let observe=|view:&Value,reference:bool,b:&mut Budget<'_>|->Result<(identity_reference::Moments,Option<identity_reference::LocalMap>,f64,String)>{
                 if view["width"].as_u64().is_some_and(|v|v>w as u64)||view["height"].as_u64().is_some_and(|v|v>h as u64){return Err("E_UNAVAILABLE: actual acquired reference encoder grid smaller than observed projection".into());}
                 let (u,v)=(axis(&view["width"],w)?,axis(&view["height"],h)?);
                 let raw=bytes(operative::field(view,"rgba")?,u*v*4)?;
@@ -527,14 +529,24 @@ impl NativeSession{
                 if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired K01 reference encoder output".into());}
                 let moments=identity_reference::moments(&latent,&alpha,w,h,b)?;
                 let local=if local_protocol{Some(identity_reference::LocalMap::read(&latent,&alpha,w,h,moments.clone(),b)?)}else{None};
-                Ok((moments,local))
+                let support_sha=format!("{:x}",Sha256::digest(raw.chunks_exact(4).map(|p|p[3]).collect::<Vec<_>>()));
+                Ok((moments,local,identity_reference::coverage(&alpha)?,support_sha))
             };
+            if evaluating{
+                let plan=&q["plan"];
+                if plan["identity"]!=identity||plan["knowledge"]!=q["knowledgePin"]||plan["bounds"].as_array().and_then(|v|v.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()).as_deref()!=Some(bounds.as_slice()){
+                    return Err("E_SCOPE: exact K01 feedback owner and subject".into());}
+                let (moments,_,support,support_sha)=observe(&q["candidate"],false,b)?;
+                let result=identity_reference::assess(plan,&moments,support,&support_sha,&q["candidate"],self.source.revision(),label,&style,b)?;
+                b.output(&result)?;return Ok(result);
+            }
             let mut observed=Vec::new();let mut local_views=Vec::new();let mut proofs=Vec::new();
-            for view in rows{b.check()?;let(moments,local)=observe(view,true,b)?;observed.push(moments);if let Some(local)=local{local_views.push(local);}proofs.push(json!({"originalSha256":view["originalSha256"],"projectionSha256":view["projectionSha256"],"width":view["width"],"height":view["height"]}));}
-            let(parent,parent_map)=observe(&q["parent"],false,b)?;
+            for view in rows{b.check()?;let(moments,local,_,_)=observe(view,true,b)?;observed.push(moments);if let Some(local)=local{local_views.push(local);}proofs.push(json!({"originalSha256":view["originalSha256"],"projectionSha256":view["projectionSha256"],"width":view["width"],"height":view["height"]}));}
+            let(parent,parent_map,parent_support,_)=observe(&q["parent"],false,b)?;
             let delta=identity_reference::direction(&observed,&parent)?;
             let result=if local_protocol{identity_reference::seal_local(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map.ok_or("E_EVIDENCE: exact K01 parent local feature bank")?,self.source.revision(),label,&style,b)?}
                 else{identity_reference::seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,self.source.revision(),label,&style,b)?};
+            let result=if feedback{identity_reference::seal_feedback(result,&observed,parent_support,b)?}else{result};
             b.output(&result)?;return Ok(result);
         }
         if q["mode"]=="artworkPreferenceObservation"{
@@ -1044,7 +1056,7 @@ impl NativeSession{
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
         if !executed_packed_route.is_null(){answer["artworkTextureSpecialistRouting"]=executed_packed_route;}
         if let Some(actual)=reference_applied{
-            let local=q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().any(|r|r["schema"]==identity_reference::LOCAL_PLAN);
+            let local=q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().any(|r|matches!(r["schema"].as_str(),Some(identity_reference::LOCAL_PLAN|identity_reference::FEEDBACK_PLAN)));
             answer["artworkIdentityReference"]=json!({"schema":if local{"asterion.artwork-k01-latent-reference-applied/2"}else{"asterion.artwork-k01-latent-reference-applied/1"},"parentRasterSha256":q["artworkIdentityParent"],
                 "planDigests":q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().map(|r|r["digest"].clone()).collect::<Vec<_>>(),"changedLatentCells":actual.cells,"changedLatentCodes":actual.channels,"subjectCells":actual.identities,"identityEstablished":false});
             if local{answer["artworkIdentityReference"]["localChangedCells"]=json!(actual.local_cells);answer["artworkIdentityReference"]["localChangedCodes"]=json!(actual.local_channels);answer["artworkIdentityReference"]["namedPartEstablished"]=json!(false);}
