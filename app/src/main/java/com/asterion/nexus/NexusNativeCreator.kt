@@ -453,7 +453,7 @@ internal object NexusNativeCreator {
         fun current(){
             signal.throwIfCanceled()
             NexusNativeAcquisition.requireLiveGrant(g)
-            NexusCorpusPartition.assertCurrent(c,audit)
+            NexusCorpusPartition.assertCurrent(c,audit,signal)
             requireEvaluation()
             NexusNativeAcquisition.requireLiveGrant(g)
             signal.throwIfCanceled()

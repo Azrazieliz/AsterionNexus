@@ -43,6 +43,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "canonicalWrite":false,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
     if let Some(lineage)=state.get("incrementalLineage"){result["incrementalLineage"]=lineage.clone();}
     if let Some(seed)=state.get("seedInitialization"){result["seedInitialization"]=seed.clone();}
+    if let Some(transfer)=state.get("visualFoundationLineage"){result["visualFoundationLineage"]=transfer.clone();}
     if let Some(retention)=state.get("topologyRetention"){result["topologyRetention"]=retention.clone();}
     if let Some(reason)=state.get("specialistCapacityDeferred"){result["specialistCapacityDeferred"]=reason.clone();}
     if let Some(growth)=state.get("specialistGrowthLineage"){
@@ -3286,10 +3287,11 @@ impl NativeSession{
             let request=&q["request"];let derivative=operative::field(request,"derivative")?;crate::neutral::identity::Profile::parse(derivative)?;
             NamespaceId::from_str(operative::field(request,"namespace")?)?;
             if configuration["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==derivative))||
-                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"|"soundReplayFocus"|"geometryLabFocus"|"animationReplayFocus"))){
+                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"|"specialistCapacityGrowth"|"soundReplayFocus"|"geometryLabFocus"|"animationReplayFocus"|"visualFoundationTransfer"))){
                 return Err("E_PERMISSION: complete native acquisition request leaves its host-granted derivative scope".into());
             }
             incremental_parent(request,job)?;
+            super::visual_foundation::grant(request,&configuration)?;
             sound_replay_focus::bind_source(request,&configuration)?;
             geometry_lab_focus::validate(request)?;
             animation_replay_focus::bind_source(request,&configuration)?;
@@ -3874,6 +3876,30 @@ impl NativeSession{
             .is_some_and(|rows|!rows.is_empty()&&rows.values().filter(|row|row["trainable"]!=false)
                 .all(|row|row["initializer"].is_object()&&!row["chunks"].is_array()))
     }
+    /// Reopen only the exact separately authorized sibling journal. The
+    /// accepted producer's actual source encoder digest is bound by the
+    /// owner host grant, not inferred from a job filename.
+    fn visual_foundation_donor(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<Option<(Work,Value)>>{
+        let Some(g)=super::visual_foundation::grant(&state["request"],configuration)?else{return Ok(None)};
+        if g["sourceNamespace"]==self.source.namespace()||g["job"]==state["id"]{
+            return Err("E_PERMISSION: distinct signed image donor and target".into())
+        }
+        let current=PathBuf::from(operative::field(configuration,"journal")?);
+        if current.file_name().and_then(|v|v.to_str())!=Some(self.source.revision())||
+            current.parent().and_then(|v|v.file_name()).and_then(|v|v.to_str())!=Some("asterion-native-acquisition-work"){
+            return Err("E_SCOPE: exact private image acquisition sibling root".into())
+        }
+        let root=current.parent().ok_or("E_SCOPE: exact sibling journal root")?.join(operative::field(g,"sourceRevision")?);
+        let id=operative::field(g,"job")?;
+        if root.canonicalize()?!=root||root.join(id).canonicalize()?!=root.join(id)||
+            !std::fs::symlink_metadata(root.join(id).join("LOCK")).is_ok_and(|m|m.file_type().is_file()){
+            return Err("E_UNAVAILABLE: exact accepted image donor journal not retained".into())
+        }
+        let mut donor_configuration=configuration.clone();donor_configuration["journal"]=json!(root);
+        let work=Work::open(&donor_configuration,id,false)?;
+        let prior=work.load(operative::field(g,"sourceNamespace")?,&self.trust,b)?.ok_or("E_UNAVAILABLE: exact signed image source checkpoint")?;
+        Ok(Some((work,prior)))
+    }
     fn prepare_zero_checkpoint(&self,work:&Work,configuration:&Value,state:&mut Value,checked:&crate::owned_graph::Checked,
         identity:&Value,counts:&BTreeMap<String,u64>,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
         use crate::owned_training::initialize_record;
@@ -3925,24 +3951,98 @@ impl NativeSession{
             return Err("E_INTEGRITY: signed initializer prefix order".into());
         }
         if cursor>=fresh.len(){return Err("E_INTEGRITY: completed seed must enter actual optimization".into());}
-        let storage=acquisition_storage::Storage::open(&work.root,work.storage,Some(&next),b)?;
+        let available=self.available_memory()?.min(b.limits.memory_bytes);
+        let target=available/32;let mut selected=0u64;let mut prefix=Vec::new();
+        for name in fresh.iter().skip(cursor){
+            let d=&declaration[name];let shape=crate::owned_inference::integers(&d["shape"])?;
+            let bytes=(crate::owned_inference::extent(&shape)? as u64).checked_mul(20).ok_or("E_LIMIT: streamed seed parameter extent")?;
+            let sum=selected.checked_add(bytes).ok_or("E_LIMIT: streamed initial prefix extent")?;
+            if !prefix.is_empty()&&sum>target{break;}
+            prefix.push(name.clone());selected=sum;
+        }
+        let mut donor_tensors=serde_json::Map::new();
+        if let Some(g)=super::visual_foundation::grant(&state["request"],configuration)?{
+            let retained=state["visualFoundationLineage"].clone();
+            // Compatibility is resolved against the actual operative target,
+            // never a prospective tier or the declared width alone. A fully
+            // incompatible encoder simply leaves independent training intact.
+            let needs_observation=retained.is_null()||retained["state"]=="compatible"&&prefix.iter().any(|name|retained["masters"].get(name).is_some());
+            if needs_observation{
+                let already_transferred=next["parameters"].as_object().unwrap().keys().any(|name|retained["masters"].get(name).is_some());
+                let resolved=(||->Result<Option<(Work,Value,Value)>>{
+                    let (donor,prior)=self.visual_foundation_donor(configuration,state,b)?.ok_or("E_SCOPE: authorized visual donor")?;
+                    let residency=crate::native_program::value_bytes(&prior,b.limits.memory_bytes,0)?;
+                    let _resident=self.reserve_external(residency)?;
+                    let source=effective_proposal(&prior);let target=effective_proposal(state);
+                    let Some((names,topology))=super::visual_foundation::compatible(source,target,b)?else{return Ok(None)};
+                    let tensors=super::visual_foundation::donor_checkpoint(&prior,g,&names,b)?;
+                    let masters=tensors.as_object().ok_or("E_MODEL: actual acquired encoder masters")?.iter()
+                        .map(|(name,v)|(name.clone(),v["sha256"].clone())).collect::<BTreeMap<_,_>>();
+                    let receipt=json!({"schema":super::visual_foundation::RECEIPT,"state":"compatible","source":g,"topologySha256":topology,"masters":masters,
+                        "targetOptimizer":"fresh-target-moments/1","dependencyInstalled":false,"qualityEvaluated":false});
+                    if !retained.is_null()&&retained!=receipt{return Err("E_INTEGRITY: exact visual donor changed between initializer prefixes".into())}
+                    for (name,row) in next["parameters"].as_object().unwrap(){
+                        if let Some(sha)=masters.get(name){if &row["tensor"]["sha256"]!=sha{return Err("E_INTEGRITY: previously initialized visual donor master".into())}}
+                    }
+                    Ok(Some((donor,tensors,receipt)))
+                })();
+                let observed=match resolved{
+                    Ok(v)=>v,
+                    Err(error) if !already_transferred=>{
+                        // No donor record has ever entered the target's
+                        // signed checkpoint. Preserve independent Train if
+                        // donor custody, accepted topology or actual working
+                        // resources no longer support this optional origin.
+                        b.check()?;
+                        state["visualFoundationLineage"]=json!({"schema":super::visual_foundation::RECEIPT,"state":"unavailable","source":g,
+                            "reason":"exact-donor-reopen-or-proof-unavailable","targetOptimizer":"independent-target-moments/1","dependencyInstalled":false,"qualityEvaluated":false});
+                        drop(error);None
+                    }
+                    Err(error)=>return Err(error)
+                };
+                if let Some((donor,tensors,receipt))=observed{
+                    let mut footprint=work.storage_footprint(b)?.bytes;
+                    for name in &prefix{
+                        if let Some(tensor)=tensors.get(name){
+                            super::visual_foundation::copy_master(&donor.root,work,tensor,&mut footprint,b)?;
+                            donor_tensors.insert(name.clone(),tensor.clone());
+                        }
+                    }
+                    std::fs::File::open(&work.root)?.sync_all()?;
+                    state["visualFoundationLineage"]=receipt;
+                }else if state["visualFoundationLineage"]["state"]!="unavailable"{
+                    if already_transferred{return Err("E_INTEGRITY: exact previously initialized encoder topology changed".into())}
+                    state["visualFoundationLineage"]=json!({"schema":super::visual_foundation::RECEIPT,"state":"incompatible","source":g,
+                        "targetOptimizer":"independent-target-moments/1","dependencyInstalled":false,"qualityEvaluated":false});
+                }
+            }
+        }
+        // The freshly copied signed donor spans must join the target
+        // read-only reference authorization before Storage validates them.
+        // This opening-only projection never enters a signed checkpoint;
+        // persist_seed writes full fresh Adam rows, or no prefix at all.
+        let mut opening=next.clone();
+        for(name,tensor)in &donor_tensors{opening["parameters"][name]=json!({"tensor":tensor});}
+        let storage=acquisition_storage::Storage::open(&work.root,work.storage,Some(&opening),b)?;
+        drop(opening);
         let metadata=b.limits.memory_bytes/16;let _metadata=self.reserve_external(metadata)?;storage.admit_metadata(metadata)?;
         let reads=b.nested_read_meter(b.limits.read_bytes.saturating_sub(b.read_bytes)/2);
         let write=write_grant.min(b.limits.output_bytes.saturating_sub(b.output_bytes));
         storage.grant(reads.clone(),write)?;
-        let available=self.available_memory()?.min(b.limits.memory_bytes);
         let mut numeric=crate::owned_inference::Budget::new(available/2,b.limits.work.saturating_sub(b.work));
-        // Work from an actual memory-derived prefix; a single larger tensor
-        // is still streamed, never resized or rejected due to this slice size.
-        let target=available/32;let mut selected=0u64;let mut rows=serde_json::Map::new();
+        let mut rows=serde_json::Map::new();
         let result=(||->Result<()>{
-            for name in fresh.iter().skip(cursor){
-                let d=&declaration[name];let shape=crate::owned_inference::integers(&d["shape"])?;
-                let bytes=(crate::owned_inference::extent(&shape)? as u64).checked_mul(20).ok_or("E_LIMIT: streamed seed parameter extent")?;
-                let sum=selected.checked_add(bytes).ok_or("E_LIMIT: streamed initial prefix extent")?;
-                if !rows.is_empty()&&sum>target{break;}
-                let row=numeric.with_live_scope(|budget|initialize_record(name,d,&checked.recipe["seed"],&storage,budget,cancel))?;
-                rows.insert(name.clone(),row);selected=sum;
+            for name in &prefix{
+                let d=&declaration[name];
+                let row=numeric.with_live_scope(|budget|{
+                    if let Some(tensor)=donor_tensors.get(name){
+                        use crate::owned_training::CheckpointStorage;
+                        let shape=crate::owned_inference::integers(&d["shape"])?;
+                        let zero=storage.zero_f64(&shape,budget,cancel)?;
+                        Ok(json!({"step":0,"acquisition":{"updates":0,"evidence":[],"objectives":[]},"tensor":tensor,"first":zero,"second":zero}))
+                    }else{initialize_record(name,d,&checked.recipe["seed"],&storage,budget,cancel)}
+                })?;
+                rows.insert(name.clone(),row);
             }
             storage.persist_seed(&json!({"parameters":rows}),&mut numeric,cancel)?;
             Ok(())
@@ -3956,6 +4056,18 @@ impl NativeSession{
         for (name,row)in rows{next["parameters"][name]=row;}
         let initialized=next["parameters"].as_object().unwrap().len();
         let complete=initialized==names.len();
+        if complete&&state["visualFoundationLineage"]["state"]=="compatible"{
+            let masters=state["visualFoundationLineage"]["masters"].as_object().ok_or("E_INTEGRITY: exact initialized visual encoder master roster")?;
+            for(name,sha)in masters{
+                let row=&next["parameters"][name];
+                if row["tensor"]["sha256"]!=*sha||row["step"]!=0||row["acquisition"]["updates"]!=0{
+                    return Err("E_INTEGRITY: completed visual initialization must contain every transferred master and fresh clock".into())
+                }
+            }
+            let transferred=masters.len();
+            state["visualFoundationLineage"]["transferCompleted"]=json!(true);
+            state["visualFoundationLineage"]["transferredTensors"]=json!(transferred);
+        }
         state["acquisitionCheckpoint"]=next;
         state["seedInitialization"]=json!({"schema":"asterion.native-corpus-seed-prefix/1","initialized":initialized,"inherited":inherited.len(),"total":names.len(),"complete":complete,"optimizerStep":0});
         state["pending"]=if complete{Value::Null}else{json!("Initializing native parameter bank; verified prefixes retained")};

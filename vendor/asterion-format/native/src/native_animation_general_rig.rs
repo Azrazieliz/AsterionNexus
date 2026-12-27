@@ -21,6 +21,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_morph_motion.rs"]mod morph_motion;
 #[path="native_animation_direct_actions.rs"]pub(super) mod direct_actions;
 #[path="native_animation_retarget.rs"]mod retarget;
+#[path="native_animation_surface_rig.rs"]mod surface_rig;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -1042,6 +1043,43 @@ mod tests{
             "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn exact_source_surface_enrollment_recovers_unskinned_original_and_applies_motion()->Result<()>{
+        let cancel=AtomicBool::new(false);let donor_raw=original()?;
+        let source=gltf::binary::Glb::from_slice(&donor_raw)?;let bin=source.bin.as_deref().unwrap();
+        let mut b=Numeric::new(1<<28,1<<29);
+        let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&donor_raw,&source.json,bin,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&cancel)?;
+        let mut authored=Track{node:1,path:"rotation",times:Vec::new(),values:Vec::new(),width:4};
+        authored.push(0,24,&[0.,0.,0.,1.],false)?;
+        authored.push(1,24,&qstep([1.,0.,0.],0.1).map(|v|v as f32),true)?;
+        let donor=append_tracks(&donor_raw,&doc,&j,bin,&rig,vec![authored],&mut b,&cancel)?;
+        let mut target=j.clone();target.as_object_mut().unwrap().remove("skins");
+        target["scenes"][0]["nodes"]=json!([0]);target["nodes"][0].as_object_mut().unwrap().remove("skin");
+        target["nodes"][0]["translation"]=json!([2.,-1.,0.]);
+        target["nodes"][0]["scale"]=json!([2.,2.,2.]);
+        for primitive in target["meshes"][0]["primitives"].as_array_mut().unwrap(){
+            let attributes=primitive["attributes"].as_object_mut().unwrap();attributes.remove("JOINTS_0");attributes.remove("WEIGHTS_0");
+        }
+        let target_raw=crate::owned_codec::pack_glb(&target,bin,&mut b,&cancel)?;
+        let (out,proof)=retarget::produce(&target_raw,&donor,Some(0),2,24,false,&mut b,&cancel)?;
+        let evidence=&proof["motion"]["sourceSurfaceRigEnrollment"];
+        assert_eq!(evidence["targetVertexCorrespondences"],6);
+        assert_eq!(evidence["independentFaceFieldWitnesses"],8);
+        assert_eq!(evidence["alignedOriginalUniformScale"],2.);
+        let glb=gltf::binary::Glb::from_slice(&out)?;
+        assert!(glb.bin.as_ref().unwrap().starts_with(bin));
+        let j:Value=serde_json::from_slice(&glb.json)?;
+        assert_eq!(j["materials"],target["materials"]);
+        assert_eq!(j["nodes"][0]["translation"],target["nodes"][0]["translation"]);
+        assert!(j["nodes"][0]["skin"].is_number());
+        assert_eq!(proof["motion"]["targetSha256"],format!("{:x}",Sha256::digest(&target_raw)));
+        // A missing physical surface correspondence may never be replaced
+        // by fabricated skin weights or nearest-bone assumptions.
+        let mut unsupported=target.clone();unsupported["nodes"][0]["scale"]=json!([3.,1.,2.]);
+        let unsupported=crate::owned_codec::pack_glb(&unsupported,bin,&mut b,&cancel)?;
+        assert!(retarget::produce(&unsupported,&donor,Some(0),2,24,false,&mut b,&cancel).is_err());
+        Ok(())
     }
     #[test]fn original_authored_retarget_preserves_target_bytes_and_transfers_actual_joint_motion()->Result<()>{
         let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;

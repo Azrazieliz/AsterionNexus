@@ -470,6 +470,62 @@ pub(crate) fn select_theme_frontier(grounded:&Value,context:&Value,b:&mut Budget
     Ok(out)
 }
 
+/// Localise definite native Theme inheritance failures to exact independent
+/// fields, so one bad refinement no longer blocks correction of another
+/// within the same version. Every case invokes the existing authoritative
+/// native permits evaluator, not a second approximation of its rules.
+pub(crate) fn refinement_readback(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    if candidate["derivative"]!="K03"{return Ok(vec![])}
+    let captured=frozen(context,b,c)?;
+    let raw=&candidate["data"]["theme"];
+    let projected=lower_local(raw,b,c)?;
+    let Some(versions)=raw["versions"].as_object()else{return Ok(vec![])};
+    let Some(shared)=projected["shared"]["rules"].as_object()else{return Ok(vec![])};
+    let mut out=Vec::new();
+    for(id,version)in versions{
+        let Some(refinements)=version["delta"]["refinements"].as_object()else{continue};
+        let base=pointer("/data/theme/versions",id);
+        let snapshot=json!({"content":lower_local(&candidate["content"],b,c)?});
+        let view=match verify(b,c,|meter|crate::derivatives::resolve_theme_data_bounded(&snapshot,&projected,id,meter))?{
+            Ok(v)=>v,Err(_)=>continue
+        };
+        b.reserve(crate::native_program::value_bytes(&view,b.max_bytes,0)?)?;
+        for(rule_id,local) in refinements{
+            b.charge(1,c)?;
+            let Some(rule)=shared.get(rule_id)else{continue};
+            let exact=&projected["versions"][id]["delta"]["refinements"][rule_id];
+            if exact!=local{continue}
+            // If shared inheritance itself cannot resolve, a particular
+            // local field is not independently established as the cause.
+            if !matches!(verify(b,c,|meter|crate::derivatives::theme_refinement_probe(rule,&json!({}),meter))?,Ok(true)){continue}
+            let prefix=pointer(&format!("{base}/delta/refinements"),rule_id);
+            let mut fields=Vec::<(String,Value)>::new();
+            for field in ["value","roles","obligation","scope","dependencies","verification","authority"]{
+                if let Some(v)=local.get(field){fields.push((pointer(&prefix,field),json!({(field):v})));}
+            }
+            for(name,v)in local["parameters"].as_object().into_iter().flatten(){
+                fields.push((pointer(&format!("{prefix}/parameters"),name),json!({"parameters":{(name):v}})));
+            }
+            // Only fields actually exercised by whole-version resolver
+            // are eligible. Unknown applicability is not a failure.
+            let active=view["rules"].get(rule_id).is_some()||
+                view["conflicts"].as_array().is_some_and(|r|r.iter().any(|v|v["rule"]==rule_id.as_str()&&v["code"]=="E_ILLEGAL_REFINEMENT"));
+            if !active{continue}
+            let authority=crate::operative::digest_metered("creator-native-shared-theme-refinement/1",rule,&mut|n|b.charge(n,c))?;
+            for(path,field)in fields{
+                let result=verify(b,c,|meter|crate::derivatives::theme_refinement_probe(rule,&field,meter))?;
+                let state=match &result{Ok(true)=>"supported",Ok(false)=>"contradicted",
+                    Err(e)if e.starts_with("E_TYPE")||e.starts_with("E_RANGE")=>"contradicted",Err(_)=>"unresolved"};
+                add(&mut out,claim(&path,id,"permits-native-local-refinement",rule_id,captured.as_ref().map(|f|f.root),state,
+                    "exact-native-theme-refinement-field",json!({"sharedRuleDigest":authority,"sharedRule":rule,
+                        "actualLocalProjection":field,"nativeResult":result.ok(),"directFieldProbe":true,
+                        "canonicalTruth":false})),b,c)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn diagnose(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let mut result=bindings(candidate,context,b,c)?;
     result.extend(theme(candidate,context,b,c)?);

@@ -146,10 +146,11 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             val key=NexusAnimationStudioJobs.takeKey(row)?:run{
                 val request=q.getJSONObject("pendingRig");progress("Opening the selected model and preparing its motion")
+                val donor=request.optJSONObject("motionSource")?.let(E04OriginalModel::read)
                 val original=request.optJSONObject("ownerOriginalModel")?.let(E04OriginalModel::read)
                 require((original!=null)!=request.has("model"))
                 val model=if(original!=null){
-                    NexusAnimationGeneralRig.inspectOriginal(c,pin,original,signal);E04ModelSource.Original(original)
+                    if(donor==null)NexusAnimationGeneralRig.inspectOriginal(c,pin,original,signal);E04ModelSource.Original(original)
                 }else{
                     val retained=NexusIntegratedResults.resolve(c,Uri.parse(request.getString("model"))).first
                     require(retained.profile=="E03");E04ModelSource.Retained(retained)
@@ -175,7 +176,6 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 // enrolled source-free rig route. Selected authored K06
                 // and reference-image trajectories keep their full path.
                 var guide:NexusAnimationRigGuide.Guide?=null
-                val donor=request.optJSONObject("motionSource")?.let(E04OriginalModel::read)
                 val donorClip=request.optInt("motionClip",-1)
                 val directSurface=if(donor!=null){
                     require(donorClip>=0&&refs.isEmpty()&&selected.none{it.optString("profile")=="K06"}&&plan.isBlank()&&steps==null)

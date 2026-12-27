@@ -813,6 +813,12 @@ impl NativeSession{
             let discovery=native["discovery"].as_object_mut().ok_or("E_TYPE: native Artwork discovery")?;
             if discovery.insert("incrementalArtworkParent".into(),lineage.clone()).is_some(){return Err("E_INTEGRITY: native constructor supplied a false incremental ancestry".into());}
         }
+        if let Some(lineage)=state.get("visualFoundationLineage"){
+            if lineage["state"]=="compatible"&&lineage["transferCompleted"]!=true{return Err("E_INTEGRITY: visual donor initialization incomplete".into())}
+            if native["discovery"].is_null(){native["discovery"]=json!({});}
+            let discovery=native["discovery"].as_object_mut().ok_or("E_TYPE: actual visual foundation discovery")?;
+            if discovery.insert("visualFoundationInitialization".into(),lineage.clone()).is_some(){return Err("E_INTEGRITY: false visual foundation ancestry supplied by constructor".into())}
+        }
         state["candidate"]=native;Ok(())
     }
     pub(super) fn corpus_candidate(&self,work:&Work,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{

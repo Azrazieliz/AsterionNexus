@@ -72,6 +72,28 @@ internal object NexusArtworkPartitions {
             if(!complete)null else body{sha->db.rawQuery("SELECT 1 FROM prior_seen WHERE plan=? AND sha=? LIMIT 1",arrayOf(digest,sha)).use{it.moveToFirst()}}
         }
     }
+    /** Cross-profile visual initialization must not contaminate the ordinary
+     * independent target comparison. The partition DB retains stable role
+     * assignments across Artwork/Realistic plans, including related-work
+     * closure. Audit the exact two completed plans against that history. */
+    fun foundationPopulation(c:Context,donor:String,target:String,signal:CancellationSignal):Boolean{
+        require(p.sha.matches(donor)&&p.sha.matches(target))
+        signal.throwIfCanceled()
+        return Database(c).use{helper->val db=helper.readableDatabase
+            if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
+            try{
+                for(plan in setOf(donor,target)){
+                    if(!db.rawQuery("SELECT 1 FROM plans WHERE id=? AND phase=5",arrayOf(plan)).use{it.moveToFirst()})return@use false
+                    if(db.rawQuery("SELECT 1 FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root LEFT JOIN history h ON h.node=n.id WHERE n.plan=? AND (h.role IS NULL OR h.role<>c.role) AND EXISTS(SELECT 1 FROM assets a WHERE a.plan=n.plan AND a.root=n.component_root AND a.grouped=1) LIMIT 1",arrayOf(plan)).use{it.moveToFirst()})return@use false
+                    for(role in if(plan==donor&&donor!=target)listOf("construction")else roles){
+                        if(!db.rawQuery("SELECT 1 FROM components c JOIN assets a ON a.plan=c.plan AND a.root=c.root WHERE c.plan=? AND c.role=? AND a.grouped=1 LIMIT 1",arrayOf(plan,role)).use{it.moveToFirst()})return@use false
+                    }
+                    signal.throwIfCanceled()
+                }
+                !db.rawQuery("SELECT 1 FROM nodes d JOIN components dc ON dc.plan=d.plan AND dc.root=d.component_root JOIN nodes t ON t.id=d.id JOIN components tc ON tc.plan=t.plan AND tc.root=t.component_root WHERE d.plan=? AND t.plan=? AND dc.role='construction' AND tc.role IN ('development','sealed') LIMIT 1",arrayOf(donor,target)).use{it.moveToFirst()}
+            }finally{db.endTransaction()}
+        }
+    }
     private fun transaction(db:SQLiteDatabase,body:()->Unit){db.beginTransactionNonExclusive();try{body();db.setTransactionSuccessful()}finally{db.endTransaction()}}
     private fun node(db:SQLiteDatabase,plan:String,kind:String,value:String):String{
         require(value.isNotBlank()&&(kind!="sha"||p.sha.matches(value)))

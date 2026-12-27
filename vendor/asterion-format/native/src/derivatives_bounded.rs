@@ -548,6 +548,13 @@ fn permits(shared: &Value, local: &Value, p: &mut Projection<'_, '_>) -> Result<
     }
 }
 
+/// Exact existing native inheritance predicate, independently executable
+/// for a projected local delta. Used only to localise a failed whole-delta
+/// resolution; it does not change Theme or introduce another rule system.
+pub(crate) fn theme_refinement_probe(shared:&Value,local:&Value,budget:&mut Budget<'_>)->Result<bool>{
+    let mut meter=Projection::new(budget)?;
+    permits(shared,local,&mut meter)
+}
 fn theme_rule_values(applied: &mut Value, local: &Value, extend_roles: bool, p: &mut Projection<'_, '_>) -> Result<()> {
     if let Some(value) = local.get("value") { p.put_copy(applied, "value", value)?; }
     if let Some(value) = local.get("roles") {

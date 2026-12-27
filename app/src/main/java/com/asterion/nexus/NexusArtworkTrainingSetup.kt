@@ -832,6 +832,9 @@ internal object NexusArtworkTrainingSetup {
             .put("construction",bindings.getValue("construction")).put("development",bindings.getValue("development")).put("sealed",bindings.getValue("sealed"))
             .put("trainingSource",NexusArtworkTrainingFolder.selection(c,profile,scope.account))
         if(parent!=null)identity.put("incrementalParent",parent.proof).put("freshConstructionCount",fresh)
+        val targetPlan=parts.getValue("construction").getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")
+        val visualFoundation=if(parent==null)NexusArtworkFoundationTransfer.choose(c,seed,target,scope.account,capture,targetPlan,signal)else null
+        visualFoundation?.let{identity.put(NexusArtworkFoundationTransfer.KEY,it)}
         val localized=if(targeted!=null&&parent!=null&&parent.revision==seed.revision){
             val current=bindings.getValue("construction")
             NexusArtworkPartitions.withConstructionCensus(c,current.getString("selectionDigest"),current.getLong("selectionCount")){eligible->
@@ -849,6 +852,7 @@ internal object NexusArtworkTrainingSetup {
         if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val grant=plan(s,trust(seed.admission),seed.namespace,seed.revision,target,job,p.digest(approved),verified(approved).getLong("requestedAt"),bindings,id.take(15).toLong(16),parent,fresh,standalone=true,enrollmentSuccessor=seed.enrollmentSuccessor,
             retainedParentBytes=parent?.let{parentJournalSpanBytes(c,it.revision,it.job,signal)}?:0L,targetedReplay=correctiveCount,localizedReplay=localized)
+        visualFoundation?.let{NexusArtworkFoundationTransfer.bind(grant.getJSONObject("trust"),grant.getJSONObject("acquisition"),grant.getJSONObject("request"),it,signer)}
         val targetTrust=JSONObject().put("trustedKeys",JSONObject().put(target,JSONArray().put(signer)))
         val material=JSONObject().put("privateMaterializationGrant",true).put("namespace",target).put("profile",profile).put("trust",targetTrust)
             .put("maximumCandidateBytes",seed.admission.maximumStoreBytes).put("authorityEpoch",verified(approved).getLong("requestedAt"))

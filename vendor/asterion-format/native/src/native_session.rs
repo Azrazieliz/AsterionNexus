@@ -83,6 +83,7 @@ pub(crate) use initial_acquisition::construct_architecture;
 pub(crate) use initial_acquisition::{animation_spatial_source_successor,standalone_sound_seed_plan,standalone_animation_seed_plan,standalone_geometry_seed_plan,standalone_image_seed_plan,artwork_corpus_tokenizer,verify_artwork_corpus_heads,verify_artwork_corpus_texture,visual_fields,visual_selected_page,visual_relational_selected_page,visual_spatial_selected_page,typed_geometry};
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
+#[path="native_visual_foundation.rs"]mod visual_foundation;
 #[path="native_creator.rs"]mod creator;
 #[path="native_collection.rs"]mod collection;
 #[path="native_research.rs"]mod research;

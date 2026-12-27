@@ -298,12 +298,20 @@ internal object NexusCorpusEvidence {
                 buildList{while(rows.moveToNext())add(rows.getString(0))}
             }
         }
-        fun keysForShas(shas:List<String>,block:(String)->Unit){
+        // The observed registry supplies source-work/folder edges as well
+        // as owner assertions. Its independent proof frontier is part of
+        // any durable graph-closure reuse.
+        fun observedSourceRevision():String=NexusCorpusProofRevision.stamp(observedRegistry.value)
+        fun keysForShas(shas:List<String>,observedGroups:((String,Set<String>)->Unit)?=null,block:(String)->Unit){
             if(shas.isEmpty())return
             db?.rawQuery("SELECT DISTINCT key FROM evidence_keys WHERE sha IN ("+shas.joinToString(","){"?"}+")",shas.toTypedArray())?.use{
                 while(it.moveToNext())block(it.getString(0))
             }
-            for(sha in shas)NexusArtworkObservedEvidence.get(observedRegistry.value,sha)?.let{row->groupingKeys(row).forEach(block)}
+            for(sha in shas){
+                val keys=NexusArtworkObservedEvidence.get(observedRegistry.value,sha)?.let{row->groupingKeys(row)}.orEmpty()
+                observedGroups?.invoke(sha,keys)
+                keys.forEach(block)
+            }
         }
         fun shasForKeys(keys:List<String>,block:(String)->Unit){
             if(keys.isEmpty())return

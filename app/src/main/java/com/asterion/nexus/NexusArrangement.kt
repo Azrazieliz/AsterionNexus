@@ -51,7 +51,7 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
@@ -61,8 +61,9 @@ internal object NexusArrangement {
         require(!harmonicGoal||autoGoal)
         require(!wholeForm||autoGoal&&harmonicGoal)
         require(!timbreGoal||autoGoal&&harmonicGoal&&wholeForm)
-        require(ensembleCompanions==null||autoGoal&&harmonicGoal&&wholeForm&&sharedRhythmOrigin!=null)
-        require(!ensembleMacro||autoGoal&&harmonicGoal&&wholeForm&&sharedRhythmOrigin!=null)
+        require(ensembleCompanions==null||autoGoal&&harmonicGoal&&wholeForm&&(sharedRhythmOrigin!=null||songClock!=null))
+        require(!ensembleMacro||autoGoal&&harmonicGoal&&wholeForm&&(sharedRhythmOrigin!=null||songClock!=null))
+        require(songClock==null||durationUs==songClock.micros&&autoGoal&&sections.size==1&&ensembleMacro)
         require(ensembleTrajectory==null||ensembleMacro&&ensembleCompanions!=null)
         require(!autoGoal||route==null&&approvedTask==null&&!search&&!barMemory&&sections.all{it.size==1}){"Automatic acoustic direction is only for an ordinary unarranged sound."}
         // Elapsed-time work is an ordinary native production path; signed
@@ -108,10 +109,11 @@ internal object NexusArrangement {
         ensembleCompanions?.let{record.put("ensembleCompanions",it)}
         if(ensembleMacro)record.put("ensembleMacroPolicy",NexusEnsembleMacroTrajectory.POLICY)
         ensembleTrajectory?.let{record.put("ensembleMacroSourceDigest",it.sourceDigest)}
+        songClock?.let{record.put("performedSongClock",it.wire())}
         // Do not change any already-retained pre-partition automatic work.
         // New blank-score takes get their own exact internal clock identity.
         val formerAutoBasis=if(autoGoal)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
-        val autoPartition=autoGoal&&sections.size==1&&formerAutoBasis!=null&&
+        val autoPartition=songClock!=null||autoGoal&&sections.size==1&&formerAutoBasis!=null&&
             !NexusSoundGoalPin.has(c,formerAutoBasis)&&NexusSoundArrangementLookup.read(c,formerAutoBasis)==null
         if(autoPartition)record.put("automaticSectionClockPolicy",NexusSoundAutoSections.POLICY)
         val originalVocabulary="asterion.sound-acquired-expressive-goal/1"
@@ -257,7 +259,8 @@ internal object NexusArrangement {
             }
             val total=ends.getLong(ends.length()-1)
             val renderEnds=if(autoPartition){
-                if(durationUs!=null)NexusSoundAutoSections.elapsed(total,rate)
+                if(songClock!=null){require(songClock.rate==rate&&songClock.frames==total);songClock.ends}
+                else if(durationUs!=null)NexusSoundAutoSections.elapsed(total,rate)
                 else NexusSoundAutoSections.musical(total,rate,bpm,beats,bars)
             }else LongArray(ends.length()){ends.getLong(it)}
             val renderCount=renderEnds.size

@@ -44,19 +44,22 @@ internal object NexusEnsembleMacroTrajectory {
             .put("trajectoryDigest",p.digest(source.trajectory))
         private val cells:List<Cell>
         init{
-            require(gain.isFinite()&&gain>=0&&source.sound.rate==rate&&source.sound.samples.toLong()==frames)
-            val t=source.trajectory;require(t.getString("policy")==POLICY&&t.getInt("rate")==rate&&
-                t.getLong("frames")==frames&&!t.getBoolean("rawAudioReused"))
+            require(gain.isFinite()&&gain>=0&&NexusOriginalSongClock.project(source.sound.samples.toLong(),source.sound.rate,rate)==frames)
+            val t=source.trajectory;require(t.getString("policy")==POLICY&&t.getInt("rate")==source.sound.rate&&
+                t.getLong("frames")==source.sound.samples.toLong()&&!t.getBoolean("rawAudioReused"))
             val rows=t.getJSONArray("rows");require(rows.length()>0)
             var cursor=0L
-            cells=List(rows.length()){i->
+            val original=List(rows.length()){i->
                 val row=rows.getJSONObject(i)
                 val cell=Cell(row.getLong("start"),row.getLong("end"),row.getDouble("energy"),row.getDouble("accentDensity"))
-                require(cell.first==cursor&&cell.end>cursor&&cell.end<=frames&&cell.energy.isFinite()&&cell.energy in 0.0..1.0&&
+                require(cell.first==cursor&&cell.end>cursor&&cell.end<=source.sound.samples.toLong()&&cell.energy.isFinite()&&cell.energy in 0.0..1.0&&
                     cell.activity.isFinite()&&cell.activity in 0.0..1.0)
                 cursor=cell.end;cell
             }
-            require(cursor==frames)
+            require(cursor==source.sound.samples.toLong())
+            cells=original.map{cell->cell.copy(first=NexusOriginalSongClock.project(cell.first,source.sound.rate,rate),
+                end=NexusOriginalSongClock.project(cell.end,source.sound.rate,rate))}.filter{it.end>it.first}
+            require(cells.isNotEmpty()&&cells.first().first==0L&&cells.last().end==frames)
         }
         fun interval(first:Long,end:Long):Pair<Double,Double>{
             // Seek the coarse cell intersecting the requested window. The

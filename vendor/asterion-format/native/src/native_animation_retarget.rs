@@ -212,7 +212,35 @@ impl Channel{
         }
     }
 }
+enum Stage{Enrolled(Vec<u8>,Value),Complete(Vec<u8>,Value)}
 pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    // Geometry enrollment and motion construction are independent scratch
+    // phases. Retain the output GLB between them, not both parsed scenes,
+    // triangle tree and influence fields in the phone's live budget.
+    let answer=b.with_live_scope(|b|->Result<(Vec<u8>,Value)>{
+        match b.with_live_scope(|b|produce_stage(raw,donor,requested_clip,frames,fps,closed,b,c))?{
+            Stage::Complete(output,witness)=>Ok((output,witness)),
+            Stage::Enrolled(enrolled,proof)=>{
+                b.reserve(enrolled.len()as u64)?;
+                b.reserve(crate::native_program::value_bytes(&proof,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                let enrolled_sha=format!("{:x}",Sha256::digest(&enrolled));
+                match b.with_live_scope(|b|produce_stage(&enrolled,donor,requested_clip,frames,fps,closed,b,c))?{
+                    Stage::Complete(output,mut witness)=>{
+                        witness["motion"]["enrolledTargetSha256"]=json!(enrolled_sha);
+                        witness["motion"]["targetSha256"]=proof["originalSha256"].clone();
+                        witness["motion"]["sourceSurfaceRigEnrollment"]=proof;
+                        Ok((output,witness))
+                    },
+                    Stage::Enrolled(..)=>Err("E_INTEGRITY: enrolled derivative did not expose actual native skin".into()),
+                }
+            },
+        }
+    })?;
+    b.reserve(answer.0.len()as u64)?;
+    b.reserve(crate::native_program::value_bytes(&answer.1,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+    Ok(answer)
+}
+fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<Stage>{
     if frames<2||fps==0{return Err("E_CLOCK: actual source retarget duration".into());}
     let target_sha=format!("{:x}",Sha256::digest(raw));let donor_sha=format!("{:x}",Sha256::digest(donor));let same=target_sha==donor_sha;
     let tg=gltf::binary::Glb::from_slice(raw)?;let sg=gltf::binary::Glb::from_slice(donor)?;
@@ -220,7 +248,15 @@ pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:
     let donor_bin=sg.bin.as_deref().ok_or("E_TYPE: actual motion source embedded GLB")?;
     let (tdoc,tjson,_)=crate::scene_asset::reopen_editable_glb_document(raw,&tg.json,target_bin,None,b,c)?;
     let (sdoc,sjson,_)=crate::scene_asset::reopen_editable_glb_document(donor,&sg.json,donor_bin,None,b,c)?;
-    let a=Rig::read(&sdoc,&sjson,donor_bin,b,c)?;let z=Rig::read(&tdoc,&tjson,target_bin,b,c)?;
+    let a=Rig::read(&sdoc,&sjson,donor_bin,b,c)?;
+    if tdoc.nodes().all(|n|n.skin().is_none()){
+        // Enrollment preserves all target original geometry and adds only
+        // actual donor-supported skin fields. Never pretend a static mesh
+        // determines its own independent anatomy.
+        let (enrolled,proof)=surface_rig::enroll(raw,&tdoc,&tjson,target_bin,&a,&sdoc,donor_bin,b,c)?;
+        return Ok(Stage::Enrolled(enrolled,proof));
+    }
+    let z=Rig::read(&tdoc,&tjson,target_bin,b,c)?;
     if a.joints.is_empty()||z.joints.is_empty(){return Err("E_CAPABILITY: actual source and target skeletons required for joint retarget".into());}
     let source=Topology::build(&a,&sdoc,b,c)?;let target=Topology::build(&z,&tdoc,b,c)?;
     let map=correspondence(&source,&target,same,b,c)?;
@@ -330,7 +366,7 @@ pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:
     let tracks=accepted.into_iter().map(|(ch,_)|ch.track).collect::<Vec<_>>();
     let output=append_tracks(raw,&tdoc,&tjson,target_bin,&z,tracks,b,c)?;
     let pairs=map.slots.iter().map(|(&s,&t)|json!({"sourceNode":a.joints[s],"targetNode":z.joints[t],"evidence":map.evidence[&s]})).collect::<Vec<_>>();
-    Ok((output,json!({"rig":z.description(),"motion":{"schema":SCHEMA,"targetSha256":target_sha,"donorSha256":donor_sha,"originalClipOrdinal":clip.index(),
+    Ok(Stage::Complete(output,json!({"rig":z.description(),"motion":{"schema":SCHEMA,"targetSha256":target_sha,"donorSha256":donor_sha,"originalClipOrdinal":clip.index(),
         "originalClipName":clip.name(),"originalSeconds":[lo,hi],"sourceJointCount":source.parents.len(),"targetJointCount":target.parents.len(),
         "jointCorrespondences":pairs,"transferredChannels":applied,"unresolvedOriginalChannels":omitted,"actualCheckedSkinSamples":checked,
         "unmappedTargetJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"rasterIkUsed":false,

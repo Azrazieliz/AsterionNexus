@@ -446,13 +446,13 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v14"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v15"}else if profile=="K06"{"creator.ground-proposals-v13"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v17"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v15"}else if profile=="K06"{"creator.ground-proposals-v16"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
             // Actual source-local iterative learned correction: preserve
             // complete previously correct structure and re-ground each
             // replacement under the full original source and owner context.
             let measured=grounded(initial,input.clone());
             let measured=if profile=="K03"{json!({"op":"creator.select-theme-frontier","decoded":measured,"context":input.clone()})}else{measured};
-            decoder["body"]=json!({"op":"creator.repair-source-iteratively","original":measured,
+            decoder["body"]=json!({"op":"creator.repair-source-iteratively-v2","original":measured,
                 "context":input.clone(),"tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))});
         }
         routing::bind(&mut decoder,&routed_heads,None,b)?;

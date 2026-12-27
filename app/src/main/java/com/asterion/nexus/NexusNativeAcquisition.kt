@@ -38,7 +38,7 @@ internal object NexusNativeAcquisition {
         val config=j.getJSONObject("acquisition")
         require(config.keys().asSequence().toSet().all{it in setOf("executionAuthorized","acquisitionAuthorized","constructionGrant",
             "corpora","protectedGroups","graphAcquisition","derivatives","resourceCapabilities","maximumStateBytes","maximumJournalBytes",
-            "acquisitionRollbackGenerations","acquisitionProtectedStates","artworkLocalizedReplay","preparedObservationCache")})
+            "acquisitionRollbackGenerations","acquisitionProtectedStates","artworkLocalizedReplay","preparedObservationCache",NexusArtworkFoundationTransfer.KEY)})
         for(key in listOf("executionAuthorized","acquisitionAuthorized","constructionGrant"))
             require(config.get(key)==true){"Explicit acquisition and construction authority required: "+key}
         val stateBytes=positive(config,"maximumStateBytes")
@@ -117,6 +117,7 @@ internal object NexusNativeAcquisition {
         val sourceProfile=j.optString("sourceProfile","E09")
         require(sourceProfile=="E09"||(sourceProfile in setOf("E01","E02","E03","E04","E05")&&sourceProfile==request.optString("derivative")&&
             config.getJSONArray("derivatives").length()==1&&config.getJSONArray("derivatives").getString(0)==sourceProfile))
+        NexusArtworkFoundationTransfer.validate(config,request,sourceProfile)
         config.optJSONObject("artworkLocalizedReplay")?.let{plan->
             require(sourceProfile in setOf("E01","E02")&&plan.getString("schema")==NexusArtworkLocalizedReplay.POLICY&&
                 plan.getString("sourceRevision")==revision&&plan.keys().asSequence().toSet().let{it==setOf("schema","sourceRevision","views","parent")||
@@ -428,7 +429,7 @@ internal object NexusNativeAcquisition {
                                 fun checkPartition(){
                                     live()
                                     partition?.let{
-                                        NexusCorpusPartition.assertCurrent(c,it)
+                                        NexusCorpusPartition.assertCurrent(c,it,signal)
                                         requireCurrentEvaluation(c,g,it,client,store,signal)
                                     }
                                     live()

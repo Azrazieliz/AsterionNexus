@@ -578,6 +578,54 @@ pub(crate) fn ground_authored_motion(decoded:&Value,context:&Value,b:&mut Budget
 pub(crate) fn ground_composed_motion(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     ground_authored_motion_policy(decoded,context,true,b,c)
 }
+#[path="native_creator_motion_readback.rs"]mod motion_readback;
+/// Independently exercise occupied learned drivers before retaining the
+/// authored motion enactment. An overlapping target is no longer simply
+/// skipped: the actual complete, source-scoped trajectory becomes correctable.
+pub(crate) fn ground_motion_readback(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut out=ground_composed_motion(decoded,context,b,c)?;
+    attach_operational_readback(&mut out,b,c,|candidate,row,b,c|{
+        // Enactment has just independently reopened the complete original
+        // law for this row. Reuse that verified measurement rather than
+        // reread every source literal a second time for driver correction.
+        motion_readback::claims(candidate,&row["authoredMotionEnactment"]["sourceLaw"],b,c)
+    })?;
+    Ok(out)
+}
+pub(crate) fn ground_theme_refinement(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut out=ground_theme_layout(decoded,context,b,c)?;
+    attach_operational_readback(&mut out,b,c,|candidate,_row,b,c|crate::native_program::creator_usability::refinement_readback(candidate,context,b,c))?;
+    Ok(out)
+}
+fn attach_operational_readback(out:&mut Value,b:&mut Budget,c:&AtomicBool,
+    measure:impl Fn(&Value,&Value,&mut Budget,&AtomicBool)->Result<Vec<Value>>)->Result<()>{
+    let complete=out["complete"]==true;
+    let Some(rows)=out["values"].as_array_mut()else{return Ok(())};
+    let one=complete&&rows.len()==1;
+    let mut search=None;
+    for row in rows{
+        // Assess the actual learned tree, not a deterministically installed
+        // source law: otherwise there would be no measured learner error.
+        let raw=row.get("preEnactmentTree").unwrap_or(&row["value"]);
+        let Ok(candidate)=creator_tree::materialize_proposal(raw)else{continue};
+        let claims=match b.with_live_scope(|b|measure(&candidate,row,b,c)){
+            Ok(v)=>v,Err(e)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>continue,Err(e)=>return Err(e)
+        };
+        let report=&mut row["sourceGrounding"];
+        let Some(existing)=report["claims"].as_array_mut()else{continue};
+        let claims=Value::Array(claims);
+        let bytes=crate::native_program::value_bytes(&claims,b.max_bytes,0)?;
+        if b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: retained Motion readback")?).is_err(){continue}
+        existing.extend(claims.as_array().unwrap().iter().cloned());
+        let(supported,contradicted,recoverable,conflict,unresolved)=(existing.iter().filter(|v|v["state"]=="supported").count(),
+            existing.iter().filter(|v|v["state"]=="contradicted").count(),existing.iter().filter(|v|v["exactSourceContradiction"]==true).count(),
+            existing.iter().filter(|v|v["state"]=="conflicting-sources").count(),existing.iter().filter(|v|v["state"]=="unresolved").count());
+        for(k,n)in [("supported",supported),("contradicted",contradicted),("recoverableContradicted",recoverable),("conflicting",conflict),("unresolved",unresolved)]{report[k]=json!(n)}
+        if one&&b.reserve(crate::native_program::value_bytes(report,b.max_bytes,0)?).is_ok(){search=Some(report.clone())}
+    }
+    if let Some(report)=search{out["bounded_search"]["sourceGrounding"]=report;}
+    Ok(())
+}
 fn ground_authored_motion_policy(decoded:&Value,context:&Value,composed:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut out=ground_methodology(decoded,context,b,c)?;
     let Some(values)=out["values"].as_array_mut()else{return Ok(out)};
@@ -684,6 +732,10 @@ pub(crate) fn source_repair_count(a:&Value,z:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["state"]=="supported"&&prior["observations"][0]["actual"]["effectiveAlternativeComparison"].is_object()&&
             prior["observations"][0]["actual"]["operationalInterpretation"]["effectiveMeaningDigest"]!=
                 next["observations"][0]["actual"]["operationalInterpretation"]["effectiveMeaningDigest"]{return Ok(None)}
+        if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-native-theme-refinement-field"&&
+            prior["observations"][0]["actual"]["sharedRuleDigest"]!=next["observations"][0]["actual"]["sharedRuleDigest"]{return Ok(None)}
+        if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-authored-motion-driver-readback"&&
+            prior["observations"][0]["actual"]["sourceLawDigest"]!=next["observations"][0]["actual"]["sourceLawDigest"]{return Ok(None)}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-joint-representation"&&
             prior["observations"][0]["requestedBindingDigest"]!=next["observations"][0]["requestedBindingDigest"]{return Ok(None)}
         if prior["observations"][0]["association"]=="exact-native-written-methodology-witness"{
@@ -704,7 +756,7 @@ pub(crate) fn source_repair_count(a:&Value,z:&Value,b:&mut Budget,c:&AtomicBool)
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
             next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),
                 Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
-                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation"|"exact-native-written-methodology-witness"|"exact-acquired-artist-pulse-representation")))){repaired+=1}
+                    "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation"|"exact-native-written-methodology-witness"|"exact-acquired-artist-pulse-representation"|"exact-authored-motion-driver-readback"|"exact-native-theme-refinement-field")))){repaired+=1}
         if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(None)}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);
