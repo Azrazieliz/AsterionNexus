@@ -1050,12 +1050,20 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                     let accelerated=crate::native_acceleration::adamw(&mut parameter.tensor.values,&mut parameter.first,&mut parameter.second,&gradient,
                         [rate,decay,beta1,beta2,epsilon,0.0,scale,correction1,correction2],b,c)?;
                     let update_started=std::time::Instant::now();
-                    if !accelerated{for(i,gradient)in gradient.iter().copied().enumerate(){if i%16384==0{b.charge(1,c)?;}let gradient=gradient*scale;
+                    if !accelerated{
+                    let sparse=b.acceleration.consume_complete_paged_adjoint()&&crate::native_acceleration::exact_zero_controls([rate,decay,beta1,beta2,epsilon,0.0,scale,correction1,correction2]);
+                    let mut simplified=0u64;let decay_multiplier=1.0-rate*decay;
+                    for(i,gradient)in gradient.iter().copied().enumerate(){if i%16384==0{b.charge(1,c)?;}
+                        if sparse{if let Some(next)=crate::native_acceleration::exact_zero_update(parameter.tensor.values[i],parameter.first[i],parameter.second[i],gradient,decay_multiplier){
+                            parameter.tensor.values[i]=next;simplified+=1;continue;
+                        }}
+                        let gradient=gradient*scale;
                         parameter.first[i]=beta1*parameter.first[i]+(1.0-beta1)*gradient;
                         parameter.second[i]=beta2*parameter.second[i]+(1.0-beta2)*gradient*gradient;
                         let updated=parameter.tensor.values[i]as f64*(1.0-rate*decay)-rate*(parameter.first[i]/correction1)/(libm::sqrt(parameter.second[i]/correction2)+epsilon);
                         let value=updated as f32;if !value.is_finite(){return Err("E_NUMERIC: actual parameter update is nonfinite".into());}parameter.tensor.values[i]=value;
                     }
+                    b.acceleration.record_zero_optimizer_scalars(simplified);
                     b.acceleration.record_reference("adamw","update",update_started.elapsed().as_nanos().min(u64::MAX as u128)as u64,bytes(gradient.len(),32)?);}
                     b.charge(bytes(gradient.len(),32)?,c)?;
                     lineage.record(&name,&mut parameter.acquisition,&sample["evidence"],&objective_digest,b,c)?;

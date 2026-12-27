@@ -33,6 +33,8 @@ class NexusMeasuredProductionTest {
         assertEquals(listOf(covers),NexusMeasuredProduction.retainedCombination(listOf(covers,rare)))
         val different=route('d','a',listOf("report","earlier-recall"),"other")
         assertEquals(listOf(different,rare),NexusMeasuredProduction.retainedCombination(listOf(different,rare)))
+        val successor=route('f','c',listOf("report","earlier-recall","revision","additional"))
+        assertEquals(listOf(successor),NexusMeasuredProduction.retainedCombination(listOf(successor,covers,rare)))
         val notCompared=route('e','b',listOf("report","earlier-recall"))
         assertEquals(listOf(notCompared,rare),NexusMeasuredProduction.retainedCombination(listOf(notCompared,rare)))
     }

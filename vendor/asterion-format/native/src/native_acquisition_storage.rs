@@ -1367,9 +1367,9 @@ impl CheckpointStorage for Storage{
         }
         let mut out=[Builder::bounded(w.expected)?,Builder::bounded(m.expected)?,Builder::bounded(v.expected)?];
         let [rate,decay,beta1,beta2,epsilon,_,scale,c1,c2]=coefficients;
-        let sparse=!device && coefficients.iter().all(|v|v.is_finite()) && rate>0.0 && decay>=0.0
-            && rate*decay<1.0 && (0.0..1.0).contains(&beta1) && (0.0..1.0).contains(&beta2)
-            && epsilon>0.0 && scale>0.0 && c1>0.0 && c2>0.0;
+        let sparse=!device&&crate::native_acceleration::exact_zero_controls(coefficients);
+        let mixed_sparse=sparse&&b.acceleration.consume_complete_paged_adjoint();
+        let decay_multiplier=1.0-rate*decay;
         for start in (0..n).step_by(block){
             let count=(n-start).min(block);b.charge(count as u64,c)?;
             let mut weights=w.take(count,b,c)?;
@@ -1396,6 +1396,7 @@ impl CheckpointStorage for Storage{
                     if !next.is_finite(){return Err("E_NUMERIC: sparse optimizer weight overflow".into());}
                     word.copy_from_slice(&next.to_le_bytes());
                 }
+                if mixed_sparse{b.acceleration.record_zero_optimizer_scalars(count as u64);}
                 b.acceleration.record_reference("adamw","update",started.elapsed().as_nanos().min(u64::MAX as u128)as u64,count as u64*32);
                 out[0].push(self,&weights,b,c)?;out[1].push(self,&m_raw,b,c)?;out[2].push(self,&v_raw,b,c)?;
                 continue;
@@ -1411,11 +1412,19 @@ impl CheckpointStorage for Storage{
             let accelerated=crate::native_acceleration::adamw(&mut weight,&mut first,&mut second,&grad,coefficients,b,c)?;
             if !accelerated{
                 let started=std::time::Instant::now();
-                for i in 0..count{if i%16384==0{b.charge(1,c)?;}let g=grad[i]*scale;
+                let mut simplified=0u64;
+                for i in 0..count{if i%16384==0{b.charge(1,c)?;}
+                    if mixed_sparse{if let Some(next)=crate::native_acceleration::exact_zero_update(weight[i],first[i],second[i],grad[i],decay_multiplier){
+                        weight[i]=next;simplified+=1;continue;
+                    }}
+                    let g=grad[i]*scale;
                     first[i]=beta1*first[i]+(1.0-beta1)*g;
                     second[i]=beta2*second[i]+(1.0-beta2)*g*g;
                     weight[i]=(weight[i]as f64*(1.0-rate*decay)-rate*(first[i]/c1)/(libm::sqrt(second[i]/c2)+epsilon))as f32;
                 }
+                b.acceleration.record_zero_optimizer_scalars(simplified);
+                // Keep the conservative existing work tariff, but the
+                // receipt now counts actually eliminated full scalar steps.
                 b.acceleration.record_reference("adamw","update",started.elapsed().as_nanos().min(u64::MAX as u128)as u64,count as u64*32);
             }
             b.charge(count as u64*32,c)?;

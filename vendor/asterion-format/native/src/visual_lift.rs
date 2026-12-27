@@ -78,6 +78,67 @@ impl Predictor{
         self.filters[axis].map(|kernel|kernel.iter().zip(x).map(|(a,b)|a*b).sum::<f64>())
     }
 }
+pub(crate) const MATCHED:&str="asterion.k04-coarse-matched-detail/1";
+pub(crate) struct DetailCorrection{pub high:Vec<f64>,pub observed:u64,pub changed:u64}
+/// Apply the same observed coarse-domain residual law used by native
+/// original surveys. The learned candidate is the signal, not the earlier
+/// already-detailed parent; parent alpha is only the exact visible support.
+/// Do not add the predicted residual a second time when it already exists.
+pub(crate) fn matched_detail(predictor:&Predictor,values:&[Value],parent:&[u8],w:usize,h:usize,strength:f64,b:&mut Budget<'_>)->Result<DetailCorrection>{
+    let n=w.checked_mul(h).ok_or("E_LIMIT: actual matched K04 detail area")?;
+    if [w,h].contains(&0)||n.checked_mul(4)!=Some(parent.len())||
+        (n.checked_mul(3)!=Some(values.len())&&n.checked_mul(4)!=Some(values.len()))||!predictor.check()||
+        !strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_SHAPE: actual matched K04 fine detail".into());}
+    let mut high=vec![0.;n];let mut observed=0;let mut changed=0;
+    if strength==0.||w<9||h<9{return Ok(DetailCorrection{high,observed,changed})}
+    let rgb=|i:usize|->Result<[f64;3]>{
+        let mut rgb=[0.;3];for k in 0..3{rgb[k]=(values[k*n+i].as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: actual matched K04 proposal sample")?.clamp(-1.,1.)+1.)*0.5;}Ok(rgb)
+    };
+    let alpha=|i:usize|f64::from(parent[i*4+3])/255.;
+    let mut luminance=vec![0.;n];
+    for i in 0..n{if i%2048==0{b.check()?;}if alpha(i)>0.{let p=rgb(i)?;luminance[i]=0.2126*p[0]+0.7152*p[1]+0.0722*p[2];}}
+    b.charge((n as u64).checked_mul(64).ok_or("E_LIMIT: actual K04 coarse observation")?,0)?;
+    let mut smooth=vec![f64::NAN;n];
+    // The original study's binomial 3x3 filter. Never fabricate a
+    // neighboring pixel beyond a tile; overlapping windows own interiors.
+    for y in 1..h-1{b.check()?;for x in 1..w-1{
+        let(mut sum,mut weight)=(0.,0.);
+        for (dy,wy) in [(-1isize,1.),(0,2.),(1,1.)]{for(dx,wx)in[(-1isize,1.),(0,2.),(1,1.)]{
+            let i=(y as isize+dy)as usize*w+(x as isize+dx)as usize;
+            let k=alpha(i)*wy*wx;sum+=k*luminance[i];weight+=k;
+        }}
+        if weight>0.{smooth[y*w+x]=sum/weight.max(1e-12);}
+    }}
+    let mut correction=vec![0.;n];let mut supported=vec![false;n];
+    for y in 2..h-2{b.check()?;for x in 2..w-2{
+        let i=y*w+x;if alpha(i)==0.{continue}
+        let at=|dx:isize,dy:isize|smooth[(y as isize+dy)as usize*w+(x as isize+dx)as usize];
+        if (-1..=1).any(|dy|(-1..=1).any(|dx|!at(dx,dy).is_finite())){continue}
+        let Some(predicted)=predictor.predict(at)else{continue};
+        let existing=luminance[i]-smooth[i];let p=rgb(i)?;
+        // Equal channel shift preserves the decoded proposal's chroma;
+        // the feasible interval comes from its actual RGB code, not a
+        // fixed sharpening allowance. No candidate may add detail twice.
+        let minimum=p.into_iter().fold(1.,f64::min);let maximum=p.into_iter().fold(0.,f64::max);
+        correction[i]=(strength*(predicted-existing)).clamp(-minimum,1.-maximum)*255.;
+        supported[i]=true;observed+=1;
+    }}
+    b.charge((n as u64).checked_mul(128).ok_or("E_LIMIT: matched K04 local residual")?,0)?;
+    // Add HP(Correction) to HP(Decoded)-HP(Parent), exactly as though the
+    // decoded proposal itself had been corrected before the existing
+    // 5x5 alpha-aware fine compositor. Do not import a new light field.
+    let kernel=[(-2isize,1.),(-1,4.),(0,6.),(1,4.),(2,1.)];
+    for y in 4..h-4{b.check()?;for x in 4..w-4{
+        let i=y*w+x;if !supported[i]{continue}
+        let(mut sum,mut mass)=(0.,0.);
+        for (dy,wy) in kernel{for(dx,wx)in kernel{
+            let j=(y as isize+dy)as usize*w+(x as isize+dx)as usize;
+            let weight=alpha(j)*wy*wx/256.;sum+=weight*correction[j];mass+=weight;
+        }}
+        if mass>0.{high[i]=correction[i]-sum/mass;changed+=u64::from(high[i]!=0.);}
+    }}
+    Ok(DetailCorrection{high,observed,changed})
+}
 pub(crate) fn fit(rows:&[Value],indices:impl Iterator<Item=usize>,prior:Option<&Predictor>,b:&mut Budget<'_>)->Result<(Option<Predictor>,Value)>{
     let mut studies=Vec::<Moments>::new();
     for index in indices{
@@ -124,4 +185,37 @@ pub(crate) fn fit(rows:&[Value],indices:impl Iterator<Item=usize>,prior:Option<&
     }
     report["active"]=json!(filters.iter().flatten().count());
     Ok((filters.iter().any(Option::is_some).then_some(Predictor{filters}),report))
+}
+
+#[cfg(test)]mod matched_tests{
+    use super::*;
+    #[test]fn coarse_matched_style_corrects_only_actual_remaining_proposal_detail_and_respects_hidden_support()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let(w,h)=(13,11);let n=w*h;let center=5*w+6;
+        let predictor=Predictor{filters:[Some([0.;6]);4]};
+        let mut parent=vec![255u8;n*4];
+        let mut values=vec![json!(0.);n*3];
+        // An already flat proposal satisfies the zero missing-detail law.
+        let flat=matched_detail(&predictor,&values,&parent,w,h,1.,&mut b)?;
+        assert!(flat.high.iter().all(|x|x.abs()<1e-10));
+        // The predictor is zero, but the actual proposal has too much
+        // local residual. It now receives a real corrective negative
+        // high-frequency contribution; blindly adding a predicted zero
+        // as the old compositor did would leave the excess untouched.
+        for k in 0..3{values[k*n+center]=json!(1.);}
+        let corrected=matched_detail(&predictor,&values,&parent,w,h,1.,&mut b)?;
+        assert!(corrected.high[center]<0.&&corrected.changed>0&&corrected.observed>=corrected.changed);
+        assert!(corrected.high[..4*w].iter().all(|x|*x==0.));
+        let half=matched_detail(&predictor,&values,&parent,w,h,0.5,&mut b)?;
+        assert!((half.high[center]-corrected.high[center]*0.5).abs()<1e-9);
+        let hidden=center+1;parent[hidden*4+3]=0;
+        let before=matched_detail(&predictor,&values,&parent,w,h,1.,&mut b)?;
+        for k in 0..3{values[k*n+hidden]=json!(-1.);}
+        let after=matched_detail(&predictor,&values,&parent,w,h,1.,&mut b)?;
+        assert_eq!(before.high,after.high);assert_eq!(after.high[hidden],0.);
+        let disabled=matched_detail(&predictor,&values,&parent,w,h,0.,&mut b)?;
+        assert_eq!(disabled.observed,0);assert!(disabled.high.iter().all(|x|*x==0.));
+        Ok(())
+    }
 }

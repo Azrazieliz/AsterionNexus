@@ -20,6 +20,7 @@ pub(super) fn pcm24(sample:i32,bits:u16)->Result<i32>{
     match bits{16=>Ok(sample<<8),24=>Ok(sample),32=>Ok(sample>>8),_=>Err("E_SHAPE: unsupported vocal sample format".into())}
 }
 
+const KNOWLEDGE_CONTINUITY:&str="asterion.voice-knowledge-causal-continuity/1";
 const PERFORMANCE_POLICY:&str="asterion.voice-measured-performance/1";
 /// Quantized output readback against the acquired performance head's actual
 /// training columns (RMS, peak, centered sign changes, lag-one correlation,
@@ -498,6 +499,11 @@ impl NativeSession{
             entries.push(json!({"id":id,"language":language,"symbol":operative::field(row,"symbol")?}));
         }
         let condition=q.get("requiredVocalSource");
+        let knowledge_continuity=q["knowledgeContinuityPolicy"]==KNOWLEDGE_CONTINUITY;
+        if q.get("knowledgeContinuityPolicy").is_some()&&(!knowledge_continuity||condition.is_none()||
+            q["reviewTransition"]==true||config["causalContinuityPolicy"]!=continuity::POLICY){
+            return Err("E_SCOPE: original selected-Knowledge causal Voice route".into())
+        }
         if let Some(selected)=condition{
             condition_proof::selected(selected,&q["knowledge"])?;
             let operation=manifest.exports.get("produce/voice").ok_or("E_INCOMPLETE: acquired Voice production")?.object.to_string();
@@ -521,10 +527,11 @@ impl NativeSession{
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);}
-            if config["lexicalContinuationPolicy"]==lexical::POLICY&&condition.is_none(){result["lexicalContinuationPolicy"]=json!(lexical::POLICY);}
+            if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){result["lexicalContinuationPolicy"]=json!(lexical::POLICY);}
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
-            if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none(){result["continuityPolicy"]=json!(continuity::POLICY);
+            if config["causalContinuityPolicy"]==continuity::POLICY&&(condition.is_none()||knowledge_continuity){result["continuityPolicy"]=json!(continuity::POLICY);
                 if config["causalTailProjection"]==causal_moments::TAIL_POLICY{result["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}}
+            if knowledge_continuity{result["knowledgeContinuityPolicy"]=json!(KNOWLEDGE_CONTINUITY);}
             if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
             if q["chooseSpecialistRoute"]==true&&condition.is_none()&&q["reviewTransition"]!=true{
                 if let Some(route)=self.voice_specialist_plan(config,b)?{result["audioSpecialistRoute"]=route;}
@@ -639,8 +646,8 @@ impl NativeSession{
             if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
             b.output(&output)?;return Ok(output)
         }
-        let tail_enabled=config["causalTailProjection"]==causal_moments::TAIL_POLICY&&condition.is_none()&&q["reviewTransition"]!=true;
-        let causal=if config["causalContinuityPolicy"]==continuity::POLICY&&condition.is_none()&&q["reviewTransition"]!=true{
+        let tail_enabled=config["causalTailProjection"]==causal_moments::TAIL_POLICY&&(condition.is_none()||knowledge_continuity)&&q["reviewTransition"]!=true;
+        let causal=if config["causalContinuityPolicy"]==continuity::POLICY&&(condition.is_none()||knowledge_continuity)&&q["reviewTransition"]!=true{
             continuity::State::open(q,self.source.revision(),u32::try_from(rate)?,tail_enabled)?
         }else{None};
         let features=causal.as_ref().and_then(continuity::State::features);
@@ -778,6 +785,7 @@ impl NativeSession{
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
         if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
+        if knowledge_continuity&&causal.is_some(){output["knowledgeContinuityPolicy"]=json!(KNOWLEDGE_CONTINUITY);}
         if review{output["saturated"]=json!(saturated);}
         if let Some(fit)=fit{output["performanceFit"]=fit;}
         if let Some(proof)=dynamics{output["scoreDynamicsFit"]=proof;}

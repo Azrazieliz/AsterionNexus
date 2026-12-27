@@ -268,8 +268,13 @@ internal object NexusMeasuredProduction {
         }
     }
     internal fun retainedCombination(newestFirst:List<Route>):List<Route>{
-        val retained=mutableListOf<Route>()
-        for(candidate in newestFirst)if(retained.none{covers(it,candidate)})retained.add(candidate)
+        val retained=mutableListOf<Route>();val proven=mutableListOf<Route>()
+        for(candidate in newestFirst){
+            // A direct verified superset already replaced by another direct
+            // verified superset can carry that exact coverage transitively.
+            if(proven.none{covers(it,candidate)})retained.add(candidate)
+            proven.add(candidate)
+        }
         return retained
     }
     fun current(c:Context,pin:NexusPrivateReviewSource.Binding,permit:String?):Route?{

@@ -48,7 +48,9 @@ fn order(edges:&[Edge],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         "cycleOrBlockedSteps":incoming.into_iter().filter(|(_,n)|*n>0).map(|(node,_)|node).collect::<Vec<_>>(),
         "onlyExplicitEdgesPrescribeOrder":true,"authorIntentEstablished":false}))
 }
-pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{summarize_policy(context,false,b,c)}
+pub(super) fn summarize_branching(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{summarize_policy(context,true,b,c)}
+fn summarize_policy(context:&Value,branches_enabled:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let goals=&context["task"]["objective"]["goals"];if goals["writtenMethodology"]!=true{return Ok(None)}
     let Some(root)=goals["authoredDocumentSha256"].as_str()else{return Ok(None)};
     let mut rows=context["task"]["evidence"].as_array().into_iter().flatten().filter(|r|r["root"]==root&&r["sha256"]==root);
@@ -61,11 +63,14 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
     if row["bytes"]!=source.len()||format!("{:x}",Sha256::digest(source.as_bytes()))!=root{return Ok(None)}
     let graph=&native["semanticRelations"]["textual"];
     let mut groups=BTreeMap::<(String,usize,usize),BTreeMap<(String,String,usize,usize,usize,usize),Edge>>::new();
+    let mut branches=BTreeMap::<(String,usize,usize),BTreeMap<(String,usize,usize),Vec<Edge>>>::new();
     for record in graph["jointSourceIncidence"].as_array().into_iter().flatten(){
         b.charge(1,c)?;
         // Never combine conditional or exception-bearing alternative roles
         // into unconditional procedure order.
-        if record["jointFields"].get("condition").is_some()||record["jointFields"].get("exception").is_some(){continue}
+        if record["jointFields"].get("exception").is_some(){continue}
+        let conditional=record["jointFields"].get("condition").is_some();
+        if conditional&&!branches_enabled{continue}
         let Some((procedure,(a,z)))=agreed_span(record,"procedure",source,graph,b,c)?else{continue};
         let Some((before,(ba,bz)))=agreed_span(record,"before",source,graph,b,c)?else{continue};
         let Some((after,(aa,az)))=agreed_span(record,"after",source,graph,b,c)?else{continue};
@@ -75,16 +80,48 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
             "window":record["window"],"objectPointer":record["objectPointer"],"basis":"joint-acquired-role-complete-frontier-agreement"});
         let size=crate::native_program::value_bytes(&item,b.max_bytes,0)?;
         b.reserve(size.checked_add((before.len()+after.len()+procedure.len())as u64+512).ok_or("E_LIMIT: actual written procedure graph")?)?;
+        if conditional{
+            // Exact occurrence only: equal labels in different cases cannot
+            // silently become the same guard. Never assume exhaustiveness,
+            // negation or exclusive cases from a learned literal.
+            let Some((condition,(ca,cz)))=agreed_span(record,"condition",source,graph,b,c)?else{continue};
+            if !distinct((ca,cz),(a,z))||!distinct((ca,cz),(ba,bz))||!distinct((ca,cz),(aa,az)){continue}
+            let mut witness=item;witness["conditionSpan"]=json!([ca,cz]);
+            let extent=(condition.len()as u64).checked_add(256).ok_or("E_LIMIT: actual written branch")?;
+            b.reserve(extent)?;
+            branches.entry((procedure.to_owned(),a,z)).or_default().entry((condition.to_owned(),ca,cz))
+                .or_default().push(Edge{before:before.to_owned(),after:after.to_owned(),witness});
+            continue
+        }
         groups.entry((procedure.to_owned(),a,z)).or_default().entry((before.to_owned(),after.to_owned(),ba,bz,aa,az))
             .or_insert(Edge{before:before.to_owned(),after:after.to_owned(),witness:item});
     }
-    if groups.is_empty(){return Ok(None)}
+    if groups.is_empty()&&branches.is_empty(){return Ok(None)}
+    for key in branches.keys(){groups.entry(key.clone()).or_default();}
     let mut procedures=Vec::new();
     for((name,a,z),edges)in groups{
         let rows=edges.into_values().collect::<Vec<_>>();
-        procedures.push(json!({"procedure":name,"procedureSourceSpan":[a,z],"ordering":order(&rows,b,c)?}));
+        let mut procedure=json!({"procedure":name,"procedureSourceSpan":[a,z],"ordering":order(&rows,b,c)?});
+        if branches_enabled{
+            let mut cases=Vec::new();
+            for((condition,ca,cz),branch)in branches.remove(&(name,a,z)).unwrap_or_default(){
+                // Compute a genuinely different plan under each explicitly
+                // evidenced guard, including shared prerequisites. Cycles
+                // stay local to that case, never contaminate the shared plan.
+                let all=rows.iter().chain(branch.iter()).cloned().collect::<Vec<_>>();
+                b.charge(u64::try_from(all.len())?,c)?;
+                let ordering=order(&all,b,c)?;
+                let extent=crate::native_program::value_bytes(&ordering,b.max_bytes,0)?;
+                b.reserve(extent.checked_add(256).ok_or("E_LIMIT: retained conditional procedure schedule")?)?;
+                cases.push(json!({"condition":condition,"conditionSourceSpan":[ca,cz],
+                    "orderingIfApplicable":ordering,"applicabilityEstablished":false}));
+            }
+            procedure["conditionalOrdering"]=json!(cases);procedure["conditionsExhaustive"]=json!(false);
+            procedure["conditionsMutuallyExclusive"]=json!(false);
+        }
+        procedures.push(procedure);
     }
-    Ok(Some(json!({"schema":"asterion.creator-authored-procedure-synthesis/1","sourceRoot":root,
+    Ok(Some(json!({"schema":if branches_enabled{"asterion.creator-authored-procedure-synthesis/2"}else{"asterion.creator-authored-procedure-synthesis/1"},"sourceRoot":root,
         "procedures":procedures,"scope":"explicit exact source literal role bindings, not document reading order",
         "independentlyAccepted":false,"canonicalTruth":false,"semanticEntailmentEstablished":false})))
 }
@@ -121,4 +158,40 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
         let actual=summarize(&q,&mut b,&c)?.unwrap();
         assert_eq!(actual["procedures"][0]["ordering"]["strictEdges"].as_array().unwrap().len(),2);Ok(())
     }
+    #[test]fn conditional_cases_apply_shared_prerequisites_without_merging_opposing_branches()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let source="Method inspect prepare apply compare wet dry";let root=format!("{:x}",Sha256::digest(source.as_bytes()));
+        let record=|a:&str,z:&str,condition:Option<&str>,index:usize| {
+            let mut fields=json!({"procedure":"Method","before":a,"after":z});
+            if let Some(condition)=condition{fields["condition"]=json!(condition);}
+            let spans=fields.as_object().unwrap().iter().map(|(key,value)| {
+                let literal=value.as_str().unwrap();let start=source.find(literal).unwrap();
+                (key.clone(),json!([[start,start+literal.len()]]))
+            }).collect::<serde_json::Map<_,_>>();
+            json!({"window":format!("w/{index}"),"alternative":0,"objectPointer":"/step","jointFields":fields,"exactRoleSpans":spans})
+        };
+        let rows=vec![record("inspect","prepare",None,0),record("prepare","apply",Some("wet"),1),
+            record("apply","compare",Some("wet"),2),record("compare","apply",Some("dry"),3)];
+        let graph=rows.iter().map(|row|{
+            let roles=row["jointFields"].as_object().unwrap().iter().map(|(key,value)|json!({
+                "path":format!("/step/{key}"),"value":value,"unanimousCompleteFrontier":true,
+                "candidateLiteralLocations":[{"originalByteSpan":row["exactRoleSpans"][key][0],"allAlternativesSupport":true}]
+            })).collect::<Vec<_>>();
+            json!({"window":row["window"],"allAlternativesComplete":true,"typedRoleHypotheses":roles})
+        }).collect::<Vec<_>>();
+        let q=json!({"task":{"objective":{"goals":{"writtenMethodology":true,"authoredDocumentSha256":root}},"evidence":[{
+            "root":root,"sha256":root,"bytes":source.len(),"native":{"claimsCanonicalTruth":false,
+            "authoredWriting":{"schema":"asterion.authored-methodology-source/1","sha256":root,"bytes":source.len(),"observation":0},
+            "observations":[{"selection":{"text":source}}],"semanticRelations":{"textual":{"jointSourceIncidence":rows,"localAcquiredRoleGraphs":graph}}}}]}});
+        let old=summarize(&q,&mut b,&c)?.unwrap();
+        assert!(old["procedures"][0].get("conditionalOrdering").is_none());
+        let new=summarize_branching(&q,&mut b,&c)?.unwrap();
+        let p=&new["procedures"][0];assert_eq!(p["ordering"],old["procedures"][0]["ordering"]);
+        let cases=p["conditionalOrdering"].as_array().unwrap();assert_eq!(cases.len(),2);
+        assert_eq!(cases[0]["condition"],"dry");assert_eq!(cases[0]["orderingIfApplicable"]["scheduleFrontiers"],json!([["compare","inspect"],["apply","prepare"]]));
+        assert_eq!(cases[1]["condition"],"wet");assert_eq!(cases[1]["orderingIfApplicable"]["scheduleFrontiers"],json!([["inspect"],["prepare"],["apply"],["compare"]]));
+        assert_eq!(p["conditionsExhaustive"],false);assert_eq!(p["conditionsMutuallyExclusive"],false);
+        assert_eq!(cases[1]["applicabilityEstablished"],false);Ok(())
+    }
+
 }

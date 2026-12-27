@@ -487,6 +487,9 @@ internal object NexusProgressiveCanvas {
         if(artwork!=null){
             globalStyleRule?.let{record.put("artworkStyleTransportProtocol",NexusArtworkStyleRank.SCHEMA).put("artworkStyleTransportSource",NexusArtworkStyleRank.pin(it))}
             record.put("artworkPlan",artwork.wire())
+            if(artwork.coarseMatchedStyleDetail&&artwork.renderingProtocol=="coverage-native/2"&&
+                (0 until regional.length()).any{regional.getJSONObject(it).optString("profile")=="K04"&&regional.getJSONObject(it).optJSONObject("structure")?.optJSONObject("field")?.optJSONObject("lift")!=null})
+                record.put("artworkMatchedStyleDetailProtocol","asterion.k04-coarse-matched-detail/1")
             if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
             record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
             val nativePlan=checkNotNull(nativeArtwork)
@@ -753,6 +756,11 @@ internal object NexusProgressiveCanvas {
                     var wholeRegistration:JSONObject?=null
                     var styleFrame:JSONObject?=null
                     var styleWindows=0L
+                    var styleDetailWindows=0L;var styleDetailObserved=0L;var styleDetailChanged=0L;var styleDetailDeferred=0L
+                    fun resetStyleDetail(){styleDetailWindows=0;styleDetailObserved=0;styleDetailChanged=0;styleDetailDeferred=0}
+                    fun styleDetailUse():JSONObject?=if(!record.has("artworkMatchedStyleDetailProtocol"))null else JSONObject()
+                        .put("schema","asterion.k04-coarse-matched-detail/1").put("actualNativeWindowsThisRun",styleDetailWindows)
+                        .put("actualObservedSamplesThisRun",styleDetailObserved).put("actualChangedSamplesThisRun",styleDetailChanged).put("resourceDeferredWindowsThisRun",styleDetailDeferred)
                     fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
                     var identityPlans:JSONArray?=null
                     var identityParent:String?=null
@@ -958,6 +966,7 @@ internal object NexusProgressiveCanvas {
                             val phase=if(enhancement)"enhancement" else if(mode=="layout")"foundation"
                                 else (currentPhase?.takeUnless{it==NexusArtworkPlan.Phase.FOUNDATION}?:NexusArtworkPlan.Phase.IDENTITY_GEOMETRY).wire
                             q.put("artworkPhase",phase)
+                            if(record.has("artworkMatchedStyleDetailProtocol"))q.put("artworkStyleDetail","asterion.k04-coarse-matched-detail/1")
                             if(artwork.renderingProtocol=="coverage-native/2")q.put("artworkCompositor","coverage-native/2")
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
                             if(textureCodec){q.put("artworkTextureCodec",true);if(packedTexture){q.put("artworkTexturePacked",true)
@@ -1012,6 +1021,23 @@ internal object NexusProgressiveCanvas {
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
                             if(textureCodec&&packedTexture)packedRoute?.observe(r.getJSONObject("artworkTextureSpecialistRouting"))
                             q.optJSONObject("artworkStyleRankFrame")?.let{NexusArtworkStyleRank.verify(it,r.getJSONObject("artworkStyleTransport"))}
+                            if(q.has("artworkStyleDetail")){
+                                val detail=r.getJSONObject("artworkStyleDetail");val observed=detail.getLong("actualObservedSamples");val changed=detail.getLong("actualChangedSamples")
+                                require(detail.getString("schema")=="asterion.k04-coarse-matched-detail/1"&&observed in 0L..tw.toLong()*th&&changed in 0L..observed)
+                                when(detail.getString("state")){
+                                    "actual-coarse-residual"->{
+                                        require(q.getString("artworkPhase") in setOf("fine-construction","enhancement")&&detail.getString("coarseStencil")=="alpha-binomial-3x3"&&
+                                            detail.getBoolean("proposalResidualSubtracted")&&detail.getBoolean("chromaPreservedBeforeFineCompositing")&&!detail.getBoolean("rawSourcePixelsPasted"))
+                                        val rule=(0 until regional.length()).map(regional::getJSONObject).single{it.optString("profile")=="K04"&&it.optJSONObject("structure")?.optJSONObject("field")?.optJSONObject("lift")!=null}
+                                        val source=detail.getJSONObject("sourceStyle")
+                                        require(listOf("namespace","revision","sha256","manifestChunk").all{source.get(it)==rule.get(it)}&&detail.getDouble("strength")==rule.getDouble("strength"))
+                                        styleDetailObserved=Math.addExact(styleDetailObserved,observed);styleDetailChanged=Math.addExact(styleDetailChanged,changed);styleDetailWindows++
+                                    }
+                                    "resource-deferred"->{require(observed==0L&&changed==0L);styleDetailDeferred++}
+                                    "phase-not-detail","no-acquired-law","zero-style-strength"->require(observed==0L&&changed==0L)
+                                    else->error("Unknown matched K04 detail evidence")
+                                }
+                            }
                             q.optJSONArray("artworkIdentityReferencePlans")?.let{plans->
                                 val actual=r.getJSONObject("artworkIdentityReference");NexusArtworkIdentityReference.verifyApplied(plans,q.getString("artworkIdentityParent"),actual)
                                 if(q.optBoolean("artworkFineReference"))require(actual.getBoolean("localOnly")&&actual.getLong("changedLatentCodes")==actual.getLong("localChangedCodes"))
@@ -1552,7 +1578,7 @@ internal object NexusProgressiveCanvas {
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+attempt+"/"+parentSha)
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
-                                    contextWindows=0;styleWindows=0;identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0
+                                    contextWindows=0;styleWindows=0;resetStyleDetail();identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0
                                     wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0;wholeRegistration=null
                                     val detailAttempt=phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&attempt==fineAttempt&&finePlans!=null
                                     identityPlans=if(detailAttempt)finePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
@@ -1596,7 +1622,7 @@ internal object NexusProgressiveCanvas {
                                             whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
                                                 put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}
                                                 wholeRegistration?.let{put("actualSceneRegistration",it)}})}
-                                            specialist?.let{row.put("specialistMaterialization",it.receipt())};styleUse()?.let{row.put("globalStyleRank",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
+                                            specialist?.let{row.put("specialistMaterialization",it.receipt())};styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))
                                                 .also{proof->if(jointFine)proof.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)
@@ -1682,7 +1708,7 @@ internal object NexusProgressiveCanvas {
                             val enhanced=coverLayer(File(dir,"artwork-enhanced.rgba"),width,height)
                             layoutSeed=p.digest(record.getString("seed")+"/enhancement/"+rawSha)
                             progress("Comparing native texture enhancement with the raw artwork")
-                            styleWindows=0
+                            styleWindows=0;resetStyleDetail()
                             refine(raw,enhanced,tw,th,journal,null,signal,progress,artwork.renderingProtocol=="coverage-native/2"){x,y,data,view->
                                 generate(journal,"refine",width,height,x,y,data,view)
                             }
@@ -1700,7 +1726,7 @@ internal object NexusProgressiveCanvas {
                             val accepted=enhancedOtherwiseAcceptable&&!enhancedPhysicalRegression
                             record.put("artworkEnhancement",JSONObject().put("rawSha256",rawSha).put("observation",refined)
                                 .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted)
-                                .also{row->styleUse()?.let{row.put("globalStyleRank",it)};enhancedFeedback?.let{row.put("k01ObservedAppearance",it)};enhancedPhysical?.let{row.put("physicalObservedAppearance",it)}})
+                                .also{row->styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};enhancedFeedback?.let{row.put("k01ObservedAppearance",it)};enhancedPhysical?.let{row.put("physicalObservedAppearance",it)}})
                             if(accepted){layer=enhanced;observation=refined;retainedIdentityFeedback=enhancedFeedback;retainedPhysicalFeedback=enhancedPhysical}else enhanced.file.delete()
                             var selectedAudit=if(accepted)enhancedAudit else rawAudit
                             if(artwork.textureCodecAlternative&&artwork.renderingProtocol=="coverage-native/2"&&spec.optBoolean("artworkTextureCodec")){
@@ -1721,7 +1747,7 @@ internal object NexusProgressiveCanvas {
                                         .put("schema","nexus.artwork-packed-specialist-proof/1").put("work",workId).put("revision",pin.revision).put("selection",selected.plan()))
                                 }
                                 val firstWindow=journal.index
-                                styleWindows=0
+                                styleWindows=0;resetStyleDetail()
                                 layoutSeed=p.digest(record.getString("seed")+if(packed)"/acquired-packed-texture/$rawSha" else "/acquired-texture/$rawSha")
                                 progress(if(packed)"Comparing acquired multilevel packed detail" else "Comparing acquired same-original texture reconstruction")
                                 fun replaceTextureWinner(next:Layer,seen:JSONObject,audit:JSONObject,reason:String,feedback:JSONArray?,physicalFeedback:JSONObject?){
@@ -1752,7 +1778,7 @@ internal object NexusProgressiveCanvas {
                                     val choose=textureOtherwiseAcceptable&&!texturePhysicalRegression
                                     val textureReceipt=JSONObject().put("rawSha256",rawSha).put("observation",measured)
                                         .put("fullRaster",measuredAudit).put("selected",choose).put("unanchoredSelected",choose).put("acquired",true)
-                                        .also{row->styleUse()?.let{row.put("globalStyleRank",it)};textureFeedback?.let{row.put("k01ObservedAppearance",it)};texturePhysicalObservation?.let{row.put("physicalObservedAppearance",it)}}
+                                        .also{row->styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};textureFeedback?.let{row.put("k01ObservedAppearance",it)};texturePhysicalObservation?.let{row.put("physicalObservedAppearance",it)}}
                                     packedRoute?.let{selected->
                                         val previous=priorPackedProof?.optJSONObject("materialization")
                                         val routeReceipt=selected.recover(previous,measuredAudit.getString("rgbaSha256"),journal.index-firstWindow)

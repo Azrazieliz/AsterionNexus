@@ -420,6 +420,8 @@ impl NativeSession{
         }else{Value::Null};
         drop(flow);
         let artwork=ArtworkPhase::parse(q)?;
+        let matched_style=q["artworkStyleDetail"]==crate::visual_lift::MATCHED;
+        if q.get("artworkStyleDetail").is_some()&&(!matched_style||!studio||artwork.is_none()){return Err("E_SCOPE: actual K04 coarse-matched detail protocol".into());}
         let correction=q["artworkCorrection"]==true;
         if correction&&(!studio||artwork.is_some()||q["mode"]!="refine"){return Err("E_SCOPE: Artwork correction requires an exact source-conditioned refinement".into());}
         let creative_coverage=match q.get("artworkCompositor"){
@@ -1217,8 +1219,37 @@ impl NativeSession{
         // Lift the parent in its original spatial frame using a K04
         // predictor admitted on distinct works. Never synthesize a tile
         // border from replicated samples. The overlap owns its interior.
-        let mut lift=None;
-        if !overview{
+        let mut lift=None;let mut matched_detail=None;let mut style_detail_receipt=None;let mut _matched_memory=None;
+        if matched_style{
+            style_detail_receipt=Some(json!({"schema":crate::visual_lift::MATCHED,"state":"phase-not-detail","actualObservedSamples":0,"actualChangedSamples":0}));
+            if matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::Enhancement))&&!overview{
+                let mut state="no-acquired-law";
+                for rule in q["knowledge"].as_array().ok_or("E_TYPE: canvas rules")?{
+                    if rule["profile"]=="K04"{
+                        if let Some(raw)=rule.pointer("/structure/field/lift"){
+                            let filters:crate::visual_lift::Predictor=serde_json::from_value(raw.clone())?;
+                            if !filters.check(){return Err("E_INTEGRITY: detail kernel".into())}
+                            let strength=sample(&rule["strength"])?;
+                            if !(0.0..=1.0).contains(&strength){return Err("E_RANGE: exact K04 detail strength".into());}
+                            if strength==0.{state="zero-style-strength";continue}
+                            let parent=source.as_ref().ok_or("E_EVIDENCE: actual matched K04 parent coverage")?;
+                            let memory=(n as u64).checked_mul(40).ok_or("E_LIMIT: matched K04 fine workset")?;
+                            let work=(n as u64).checked_mul(192).ok_or("E_LIMIT: matched K04 fine work")?;
+                            if work>b.limits.work.saturating_sub(b.work){state="resource-deferred";continue}
+                            _matched_memory=match self.reserve_external(memory){Ok(v)=>Some(v),Err(_)=>{state="resource-deferred";continue}};
+                            let detail=crate::visual_lift::matched_detail(&filters,v,parent,w,h,strength,b)?;
+                            state="actual-coarse-residual";
+                            style_detail_receipt=Some(json!({"schema":crate::visual_lift::MATCHED,"state":state,
+                                "sourceStyle":{"namespace":rule["namespace"],"revision":rule["revision"],"sha256":rule["sha256"],"manifestChunk":rule["manifestChunk"]},
+                                "actualObservedSamples":detail.observed,"actualChangedSamples":detail.changed,"strength":strength,
+                                "coarseStencil":"alpha-binomial-3x3","proposalResidualSubtracted":true,"chromaPreservedBeforeFineCompositing":true,"rawSourcePixelsPasted":false}));
+                            matched_detail=Some(detail.high);
+                        }
+                    }
+                }
+                if matched_detail.is_none(){style_detail_receipt=Some(json!({"schema":crate::visual_lift::MATCHED,"state":state,"actualObservedSamples":0,"actualChangedSamples":0}));}
+            }
+        }else if !overview{
             for rule in q["knowledge"].as_array().ok_or("E_TYPE: canvas rules")?{
                 if rule["profile"]=="K04"{
                     if let Some(raw)=rule.pointer("/structure/field/lift"){
@@ -1264,7 +1295,7 @@ impl NativeSession{
             let py=((y+i/w)as f64+0.5)/ch as f64;
             let gain=focus.iter().fold(0.5f64,|sum,&(u,v,a,g)|
                 sum+g/(1.+4.*((px-u).powi(2)+(py-v).powi(2))/a)).clamp(0.24,0.74);
-            let prediction=source.as_ref().zip(lift.as_ref()).and_then(|(parent,filter)|{
+            let prediction=matched_detail.as_ref().map(|detail|detail[i]).or_else(||source.as_ref().zip(lift.as_ref()).and_then(|(parent,filter)|{
                 let (u,z)=(i%w,i/w);
                 if u==0||z==0||u+1==w||z+1==h{return None}
                 let center=luminance(&parent[4*i..4*i+4]);
@@ -1274,7 +1305,7 @@ impl NativeSession{
                 };
                 let radius=[at(-1,0),at(1,0),at(0,-1),at(0,1)].into_iter().map(|x|(x-center).abs()).fold(0.,f64::max);
                 filter.predict(at).map(|p|255.*p.clamp(-radius,radius))
-            });
+            }));
             // The first continuation may repair silhouette and coverage on
             // an entirely new artwork. Explicit original edit paths and
             // every later pass retain the exact parent alpha. An RGB head
@@ -1334,6 +1365,7 @@ impl NativeSession{
         if let Some(mut proof)=physical_foundation_receipt{proof["sourceConditionedFlowExecuted"]=json!(true);proof["nativeDecoderExecuted"]=json!(true);answer["artworkPhysicalFoundation"]=proof;}
         if let Some(mut detail)=physical_detail_receipt{detail["preparedSceneRetained"]=json!(self.artwork_physical_detail_cache.borrow().is_some());answer["artworkPhysicalDetail"]=detail;}
         if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}
+        if let Some(proof)=style_detail_receipt{answer["artworkStyleDetail"]=proof;}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{let aligned=matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"));
             answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true,

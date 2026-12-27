@@ -14,6 +14,7 @@ use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_responsive_bank.rs"]mod responsive_bank;
 #[path="native_animation_root_continuation.rs"]mod root_continuation;
 #[path="native_animation_skin_quality.rs"]mod skin_quality;
+#[path="native_animation_subject_roots.rs"]mod subject_roots;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -32,7 +33,7 @@ fn origin(m:Matrix)->Vec3{[m[0][3],m[1][3],m[2][3]]}
 fn ordinary_matrix(m:[[f32;4];4])->Matrix{std::array::from_fn(|r|std::array::from_fn(|c|f64::from(m[c][r])))}
 fn bounded_error(a:Matrix,z:Matrix)->f64{(0..4).flat_map(|r|(0..4).map(move|c|(a[r][c]-z[r][c]).abs())).fold(0.,f64::max)}
 #[derive(Clone,Copy)]struct Local{translation:Vec3,rotation:Quat,scale:Vec3}
-struct Rig{scene:usize,order:Vec<usize>,parents:Vec<Option<usize>>,locals:Vec<Matrix>,animated:Vec<Option<Local>>,
+#[derive(Clone)]struct Rig{scene:usize,order:Vec<usize>,parents:Vec<Option<usize>>,locals:Vec<Matrix>,animated:Vec<Option<Local>>,
     joints:Vec<usize>,joint_index:Vec<Option<usize>>,joint_parents:Vec<Option<usize>>,rest:Vec<Matrix>,bind_error:f64}
 impl Rig{
     fn read(doc:&gltf::Document,json:&Value,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Self>{
@@ -236,9 +237,9 @@ impl Track{
     }
 }
 fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
-    motion_with_response(rig,rules,frames,fps,closed,mirror,camera,visibility,None,None,b,c)
+    motion_with_response(rig,rules,frames,fps,closed,mirror,camera,visibility,None,None,None,b,c)
 }
-fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,mut responsive:Option<responsive_bank::Bank>,skin:Option<&skin_quality::SkinQuality>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
+fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,mut responsive:Option<responsive_bank::Bank>,skin:Option<&skin_quality::SkinQuality>,subjects:Option<&subject_roots::Roots>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
     if responsive.is_some()&&(mirror||camera.is_some()||visibility.is_some()){return Err("E_SCOPE: authored responsive receiver is separate from generated registered motion".into());}
     if frames<2||fps==0{return Err("E_CLOCK: actual E04 animation duration".into());}
     let laws=rows(rules)?.iter().map(|v|Law::read(v,b,c)).collect::<Result<Vec<_>>>()?;if responsive.is_none()&&laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
@@ -268,22 +269,42 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
     let mut inferred_samples=0usize;let mut root_baseline=0.;let mut root_withheld=0.;let mut root_applied=0.;
     let forward=if mirror{frames.div_ceil(2)}else{frames};if mirror&&(!closed||forward<2){return Err("E_CLOCK: generated reflected motion requires an actual forward interval".into());}
     let mut skin_correction=skin_quality::Correction::default();
-    let mut history=Vec::<(Vec<Quat>,Vec3)>::new();let mut cycle_initial=None::<(Vec<Quat>,Vec3)>;
+    let mut subject_pose=subjects.map(|s|s.initial(rig)).unwrap_or_default();
+    let subject_rest=subject_pose.clone();let mut subject_tracks=subjects.map(|s|s.roots.iter().map(|&i|Track{node:rig.joints[i],path:"translation",times:Vec::new(),values:Vec::new(),width:3}).collect::<Vec<_>>()).unwrap_or_default();
+    let mut subject_checked=0usize;let mut subject_unsupported=0usize;
+    let mut subject_rig=subjects.map(|_|rig.clone());
+    if let Some(s)=subjects{b.reserve((s.roots.len()as u64).checked_mul(frames as u64).and_then(|v|v.checked_mul(if mirror{48}else{24})).and_then(|v|v.checked_add(rig.locals.len()as u64*512)).ok_or("E_LIMIT: actual subject root motion tracks")?)?;}
+    let mut history=Vec::<(Vec<Quat>,Vec3,Vec<Vec3>)>::new();let mut cycle_initial=None::<(Vec<Quat>,Vec3,Vec<Vec3>)>;
     if mirror{b.reserve(bytes)?;}
     for frame in 0..frames{b.charge(n as u64*32,c)?;
         let root_motion;
-        if mirror&&frame>=forward{let (pose,root)=&history[frames-1-frame];q.clone_from(pose);root_motion=*root;}
+        if mirror&&frame>=forward{let (pose,root,subject)=&history[frames-1-frame];q.clone_from(pose);subject_pose.clone_from(subject);root_motion=*root;}
         else{
         let responsive_fields=responsive.as_mut().map(|bank|bank.frame(frame,b,c)).transpose()?.unwrap_or_default();
         let mut target=vec![None;n];let mut root=[0.;2];let mut registered_root=ZERO;let mut roots=0usize;
-        for i in 0..n{if projected[i].is_none(){continue;}let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k].0[i],frame,forward,fps as f64,closed&&!mirror,cycle_travel[k]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
+        for i in 0..n{if projected[i].is_none(){continue;}let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k].0[i],frame,forward,fps as f64,closed&&!mirror,if let Some(s)=subjects{Law::endpoint(&paths[k].0[s.roots[s.owner[i]]])}else{cycle_travel[k]}){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
             for field in &responsive_fields{b.charge(32,c)?;if let Some(delta)=motion_field::grid(field,screen[i],None){for a in 0..2{sum[a]+=delta[a];}mass+=1.;}}
             if mass>0.{let delta=sum.map(|v|v/mass.max(1.));target[i]=Some(delta);observed+=1;if rig.joint_parents[i].is_none(){
                 if let Some(camera)=camera{let point=[screen[i][0]+delta[0],screen[i][1]+delta[1]];
                     if let Some(world)=camera.unproject_at_rest_depth(point,rest[i]){registered_root=add(registered_root,sub(world,rest[i]));roots+=1;}
                 }else{root[0]+=delta[0];root[1]+=delta[1];roots+=1;}
             }}
-        }if roots>0{
+        }
+        if let Some(s)=subjects{
+            // Source scene palettes establish physically independent
+            // rooted skins. Preserve each root trajectory separately,
+            // without dragging unrelated static scene objects along.
+            for (slot,&i) in s.roots.iter().enumerate(){b.charge(64,c)?;
+                if let Some(d)=target[i]{let shift=if let Some(camera)=camera{camera.unproject_at_rest_depth([screen[i][0]+d[0],screen[i][1]+d[1]],rest[i]).map(|w|sub(w,rest[i]))}
+                    else{Some([d[0]*span/0.8,-d[1]*span/0.8,0.])};
+                    if let Some(shift)=shift{subject_pose[slot]=s.desired(slot,rig,shift);subject_checked+=1;}else{subject_unsupported+=1;}
+                }else{subject_unsupported+=1;}
+            }
+            if frame==0&&responsive.is_none(){subject_pose.clone_from(&subject_rest);}
+            if closed&&!mirror&&frame==frames-1{if let Some((_,_,first))=&cycle_initial{subject_pose.clone_from(first);}}
+            last_travel=[0.;2];last_registered=ZERO;
+            s.update(rig,subject_rig.as_mut().unwrap(),&subject_pose);
+        }else if roots>0{
             if camera.is_some(){last_registered=scale(registered_root,1./roots as f64);}else{last_travel=root.map(|v|v/roots as f64);}
             if frame!=0&&!(closed&&!mirror&&frame==frames-1){direct_travel|=if camera.is_some(){norm(last_registered)>0.}else{last_travel!=[0.;2]};}
         }else if frame!=0&&!(closed&&!mirror&&frame==frames-1){
@@ -297,20 +318,21 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
             }
         }
         if camera.is_some()&&(frame==0||closed&&!mirror&&frame==frames-1){last_registered=ZERO;}
-        if closed&&!mirror&&frame==frames-1{if let Some((_,root))=&cycle_initial{if camera.is_some(){last_registered=*root;}else{last_travel=[root[0]*0.8/span,-root[1]*0.8/span];}}}
+        if closed&&!mirror&&frame==frames-1{if let Some((_,root,_))=&cycle_initial{if camera.is_some(){last_registered=*root;}else{last_travel=[root[0]*0.8/span,-root[1]*0.8/span];}}}
         root_motion=if camera.is_some(){last_registered}else{[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.]};
         let desired=target.iter().enumerate().map(|(i,v)|v.map(|d|if let Some(camera)=camera{camera.target([screen[i][0]+d[0],screen[i][1]+d[1]])}
             else{add(rest[i],[(d[0]-last_travel[0])*span/0.8,-(d[1]-last_travel[1])*span/0.8,0.])})).collect::<Vec<_>>();
         if closed&&!mirror&&frame==frames-1{q.clone_from(&cycle_initial.as_ref().ok_or("E_CLOCK: actual closed cycle initial pose")?.0);}
-        else if (frame!=0||responsive.is_some())&&!(closed&&!mirror&&frame==frames-1){let (next,a,z)=if camera.is_some(){solve_with_camera(rig,&q,&desired,span,camera,root_motion,b,c)?}else{solve(rig,&q,&desired,span,b,c)?};let corrected=skin.map(|bank|bank.correct(rig,&q,&next,&desired,camera,root_motion,a,z,&mut skin_correction,b,c)).transpose()?.flatten();
+        else if (frame!=0||responsive.is_some())&&!(closed&&!mirror&&frame==frames-1){let motion_rig=subject_rig.as_ref().unwrap_or(rig);let (next,a,z)=if camera.is_some(){solve_with_camera(motion_rig,&q,&desired,span,camera,root_motion,b,c)?}else{solve(motion_rig,&q,&desired,span,b,c)?};let corrected=skin.map(|bank|bank.correct(motion_rig,&q,&next,&desired,camera,root_motion,a,z,&mut skin_correction,b,c)).transpose()?.flatten();
             if let Some((pose,error))=corrected{q=pose;before+=a;after+=error;}else{q=next;before+=a;after+=z;}}else{q.fill(QID);}
-        if (responsive.is_some()||closed&&!mirror)&&frame==0{cycle_initial=Some((q.clone(),root_motion));}
-        if mirror{history.push((q.clone(),root_motion));}
+        if (responsive.is_some()||closed&&!mirror)&&frame==0{cycle_initial=Some((q.clone(),root_motion,subject_pose.clone()));}
+        if mirror{history.push((q.clone(),root_motion,subject_pose.clone()));}
         }
         for (i,&node) in rig.joints.iter().enumerate(){let local=rig.animated[node].unwrap();let mut rotation=qnormalize(qmul(q[i],local.rotation))?.map(|v|v as f32);
             if let Some(prior)=tracks[i].values.chunks_exact(4).last(){if prior.iter().zip(rotation).map(|(a,z)|a*z).sum::<f32>()<0.{rotation=rotation.map(|v|-v);}}
             tracks[i].push(frame,fps,&rotation,false)?;
         }
+        for (track,local) in subject_tracks.iter_mut().zip(&subject_pose){track.push(frame,fps,&local.map(|v|v as f32),false)?;}
         travel.push(frame,fps,&root_motion.map(|v|v as f32),false)?;
     }
     if observed==0{return Err("E_EVIDENCE: no supported observed motion on actual general rig".into());}
@@ -323,9 +345,14 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         responsive.is_some()&&t.values[..4]!=rig.animated[t.node].unwrap().rotation.map(|v|v as f32));
     let travel_changed=travel.values.chunks_exact(3).any(|v|v!=&travel.values[..3])||responsive.is_some()&&travel.values[..3]!=[0.;3];
     let travel_values=if travel_changed{let values=travel.values.clone();tracks.push(travel);values}else{Vec::new()};
+    let mut active_subject_tracks=0usize;
+    for(mut track,rest)in subject_tracks.into_iter().zip(&subject_rest){if track.values.chunks_exact(3).any(|v|v!=&rest.map(|v|v as f32)){
+        let final_=track.values[track.values.len()-3..].to_vec();track.push(frames,fps,&final_,true)?;tracks.push(track);active_subject_tracks+=1;
+    }}
     if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose or root travel".into());}
     let mut witness=json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
         "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed&&direct_travel&&responsive.is_none(),"rootTravelChannelChanged":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
+    if let Some(s)=subjects{witness["independentSkinRootMotion"]=json!({"schema":"asterion.e04-independent-skin-root-motion/1","sourceIndependentRoots":s.roots.len(),"actualRootChannels":active_subject_tracks,"observedRootSamples":subject_checked,"unobservedRootSamplesHeld":subject_unsupported,"sharedRootAveraging":false,"staticSceneGeometryMovedByRootWrapper":false,"independentDepthObserved":false});}
     if let Some(bank)=skin{witness["actualPosedSkinCorrection"]=skin_correction.report(bank);}
     if inferred_frames>0{witness["unsupportedRootContinuation"]=json!({"schema":"asterion.e04-withheld-branch-common-planar-travel/1",
         "inferredPresentationSamples":inferred_frames,"branchVotes":inferred_branches,"supportedDescendantSamples":inferred_samples,
@@ -417,7 +444,8 @@ fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bo
         _=>return Err("E_BINDING: exact source motion visibility bank descriptor".into()),
     };
     let skin=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
-    let (tracks,_,witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),b,c)?;
+    let subjects=subject_roots::Roots::read(&rig,&doc,b,c)?;
+    let (tracks,_,witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),b,c)?;
     let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;Ok((result,json!({"rig":description,"motion":witness})))
 }
 
