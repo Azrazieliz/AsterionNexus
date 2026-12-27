@@ -109,21 +109,13 @@ private fun NexusTrainingAccountChoice(host:Activity,title:String,onClose:()->Un
         title={Text(title)},
         text={
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Choose the TeraBox account containing your originals. You can prepare its catalogue or open approved training for that account.")
                 val shown=accounts
                 when{
-                    failed->Text("Couldn’t read your saved TeraBox connections. Check the accounts in Library or try again.")
-                    shown==null->Text("Checking saved TeraBox connections…")
-                    shown.isEmpty()->Text("No readable TeraBox connection is saved. Open or reconnect the original account in Library.")
-                    else->LazyColumn(Modifier.heightIn(max=300.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        items(shown,key={it.scope}){entry->
-                            val label=entry.label.trim()
-                            OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=!finished,onClick={
-                                if(active()&&accounts===shown){finished=true;onAccount(entry.scope)}
-                            }){
-                                Text(if(shown.count{it.label.trim()==label}>1)label+" · "+entry.scope.takeLast(8) else label)
-                            }
-                        }
+                    failed->Text("Couldn’t open the Library.")
+                    shown==null->androidx.compose.material3.LinearProgressIndicator()
+                    shown.isEmpty()->Text("Connect from Library to use your originals.")
+                    else->LaunchedEffect(shown){
+                        if(active()&&accounts===shown){finished=true;onAccount(shown.single().scope)}
                     }
                 }
             }

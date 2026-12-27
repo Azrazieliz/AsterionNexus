@@ -174,7 +174,7 @@ internal object NexusLearningCloudArchive {
             return
         }
         active()
-        val uploader=NduTeraboxClient(account.token,account.host);uploader.connect();active()
+        val uploader=NduTeraboxClient.forAccount(c,account);uploader.connect();active()
         val accepted=uploader.uploadPinned(c,Uri.EMPTY,name,folder,account.scope,plan,
             {signal.throwIfCanceled();stop.get()},{_,_->},destinationCheck=active,openPrivate={local.inputStream()})
         val details=client.selectedFileDetails(path)
@@ -293,7 +293,7 @@ internal object NexusLearningCloudArchive {
         // The existing exact-content upload session already reopens a
         // matching final object and rejects conflicts without replacing it.
         // No repeated complete archive-folder enumeration is required.
-        val uploader=NduTeraboxClient(account.token,account.host)
+        val uploader=NduTeraboxClient.forAccount(c,account)
         uploader.connect();active()
         val proof=uploader.uploadPinned(c,Uri.EMPTY,name(pin),folder,account.scope,plan,
             {signal.throwIfCanceled();stop.get()},{_,_->},destinationCheck=::active,

@@ -182,35 +182,8 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
         if(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||failed)return
         NexusMixedStorageActions.chooseCloudFolder(activity){owner,path,id->uploadFromPhone(owner,path,id)}
     }
-    if(connecting)ConnectNexusAccount("Primary",false,busy!=null,accountNotice,
-        dismiss={connecting=false;accountNotice="";epoch++}){name,session,_->
-        val shown=window?.authority
-        if(busy==null&&present&&shown!=null&&shown.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST){
-            val displayed=generation
-            busy="enrollment";accountNotice="Checking account access…"
-            scope.launch{
-                try{
-                    runInterruptible(Dispatchers.IO){
-                        check(AppPower.enabled(activity))
-                        val fresh=try{directory.read()}catch(cancel:CancellationException){throw cancel}
-                            catch(_:Exception){throw UploadDirectoryChanged()}
-                        if(!shown.sameDownloadSettings(fresh))throw UploadDirectoryChanged()
-                        NexusCloudPublication.addAccount(activity.applicationContext,name,session,firstOnly=true)
-                    }
-                    connecting=false;accountNotice="";epoch++
-                    // Connecting is not a request to start sending files.
-                    // A fresh destination and final review are still required.
-                    if(displayed==generation)chooseFolder()
-                }catch(cancel:CancellationException){throw cancel}
-                catch(_:UploadDirectoryChanged){
-                    connecting=false;accountNotice=""
-                    problem="Account settings changed or couldn’t be read. Nothing was connected. Refresh before choosing again."
-                    epoch++
-                }
-                catch(_:Exception){accountNotice="Couldn’t confirm access. Check TeraBox → Sources before trying again."}
-                finally{busy=null}
-            }
-        }
+    if(connecting)FilesystemConnection({connecting=false;epoch++}){
+        connecting=false;epoch++;chooseFolder()
     }
     fun act(row:UnifiedDownloadsUi.NexusQueueEntry,operation:NexusPublicationSelection.Operation){
         val access=window?.authority?:return
@@ -242,7 +215,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                 if(current())problem="Saving settings changed. Check the refreshed request before trying again."
             }catch(_:Exception){
                 if(current())problem=if(operation==NexusPublicationSelection.Operation.OPEN)
-                    "Could not verify the saved TeraBox copy. Reconnect the original account or refresh its folder."
+                    "Couldn’t verify this copy. Refresh its folder."
                 else "This request changed or is unavailable. Recheck it before trying again."
             }finally{busy=null;epoch++}
         }
@@ -325,7 +298,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
             }
             if(observed?.powered==false)Text("Nexus is off. Upload requests are retained.",
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
-            else if(observed?.automatic==false)Text("Automatic saving is off. Approved one-time uploads can run while Nexus is on. Other requests stay held.",
+            else if(observed?.automatic==false)Text("Uploads paused.",
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
             problem?.let{Text(it,color=NexusVisual.error)}
             when{
@@ -403,8 +376,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                     Text("Read-only · saved account unavailable. Check TeraBox → Sources and refresh.",
                         style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
                 }else FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    if(entry.reconnectPublication)
-                        TextButton(enabled=canAct,onClick={renewRequest=entry}){Text("Check TeraBox access")}
+
                     if(entry.canOpenPublication)
                         TextButton(enabled=canAct,onClick={act(entry,NexusPublicationSelection.Operation.OPEN)}){Text("Open")}
                     entry.actionLabel?.let{labelText->

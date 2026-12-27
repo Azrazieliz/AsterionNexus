@@ -10,7 +10,7 @@ internal enum class NexusDownloadRequirement(val guidance:String,val needsNetwor
     SITE_PROXY_UNSUPPORTED("This download can’t use the saved site proxy. Choose Android connection in Network route, then retry.",true),
     ROUTE("Acquisition route unavailable. Check Android’s connection and the saved Network route.",true),
     ROUTE_CHANGED("Acquisition route unavailable because it changed. Check Network route and retry the same download.",true),
-    ACCOUNT("Check Downloads → Options → TeraBox account. Browsing alone doesn’t select a download account."),
+    ACCOUNT("Open Library to connect or resume uploads."),
     FOLDER("Check Downloads → Options → Download destinations. Existing requests keep their original folder."),
     ANDROID("Android didn’t confirm the transfer service. Keep Nexus open and retry this download.")
 }

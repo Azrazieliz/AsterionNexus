@@ -750,7 +750,7 @@ internal fun NexusLibraryHome(
     val homeAccounts by produceState<List<FgTeraboxClient.Account>?>(null,refresh,resumeEpoch,accountRetry){
         value=null;accountsUnavailable=false
         if(refresh)try{
-            value=withContext(Dispatchers.IO){FgTeraboxClient.accounts(activity)}
+            value=withContext(Dispatchers.IO){FgTeraboxClient.checkedAccounts(activity)}
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){accountsUnavailable=true}
     }
@@ -823,8 +823,8 @@ internal fun NexusLibraryHome(
             val access=homeAccounts
             @Composable fun AccountAction(){
                 if(access!=null&&access.isNotEmpty())BrowseReconnectAction(access){_,verified->onBrowseAccount(verified.scope)}
-                else if(accountsUnavailable)TextButton(onClick={accountRetry++}){Text("Retry account list")}
-                else if(refresh&&access!=null)TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
+                else if(accountsUnavailable)TextButton(onClick={accountRetry++}){Text("Retry")}
+                else if(refresh&&access!=null)TextButton(onClick={onRoute("CloudConnect")}){Text("Connect")}
             }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()){
                 val wide=maxWidth>=320.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale

@@ -572,21 +572,17 @@ internal class TeraBoxRemoteQueue(ctx:Context):
      */
     fun drain(ctx:Context,limit:Int=24,stop:()->Boolean={false}):Summary{
         val nexus=ctx.packageName.startsWith("com.asterion.nexus")
-        if(!NduSettings.configured(ctx)&&!nexus)return summary()
+        if(!NduSettings.configured(ctx))return summary()
         if(!NduSettings.enabled(ctx)||!NduSettings.cloudOnly(ctx))return summary()
         synchronized(admission){
             if(active)return summary()
             active=true
         }
         try{
-            val leases=if(nexus)NduSettings.uploadAccounts(ctx) else emptyList()
-            val session=if(nexus)null else NduSettings.session(ctx)
-            val accounts=if(nexus)leases.map{it.scope} else listOfNotNull(session?.scope)
-            for(account in accounts){
+            for(lease in NduSettings.uploadAccounts(ctx)){
             if(stop())break
-            val lease=leases.firstOrNull{it.scope==account}
-            fun cancelled()=stop()||!NduSettings.enabled(ctx)||!NduSettings.cloudOnly(ctx)||
-                if(lease!=null)!NduSettings.stillAuthorized(ctx,lease) else scope()!=account
+            val account=lease.scope
+            fun cancelled()=stop()||!NduSettings.enabled(ctx)||!NduSettings.stillAuthorized(ctx,lease)
             val list=pending(limit,account)
             if(list.isEmpty()||cancelled())continue
             val cloud=try{
@@ -594,8 +590,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     check(client.sameAuthorizedSession(it.browserScope,it.token)){"Browsing and upload accounts no longer match"}
                 }}
             }catch(_:Exception){continue}
-            val client=NduTeraboxClient.remoteImportClient(ctx,lease?.token?:session!!.token,
-                lease?.host?:NduSettings.domain(ctx))
+            val client=NduTeraboxClient.forAccount(ctx,lease,remoteImport=true)
             try{
                 FgProviderRateGate.admit(ctx)
                 if(cancelled())continue

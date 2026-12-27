@@ -39,13 +39,9 @@ object NexusOrganizationActions{
     }
     fun show(a:Activity){
         run(a,"Open cloud organization",{FgTeraboxClient.accounts(a.applicationContext)}){accounts->
-            when(accounts.size){
-                0->AlertDialog.Builder(a).setMessage("Connect a TeraBox account in Library first.").setPositiveButton("Close",null).show()
-                1->account(a,accounts[0].scope,accounts[0].label)
-                else->AlertDialog.Builder(a).setTitle("Automatic cloud organization")
-                    .setItems(accounts.map{literal(it.label)}.toTypedArray()){_,i->account(a,accounts[i].scope,accounts[i].label)}
-                    .setNegativeButton("Close",null).show()
-            }
+            val owner=accounts.singleOrNull()
+            if(owner==null)showFilesystemConnection(a){show(a)}
+            else account(a,owner.scope,"Organization")
         }
     }
     private fun account(a:Activity,scope:String,label:String){

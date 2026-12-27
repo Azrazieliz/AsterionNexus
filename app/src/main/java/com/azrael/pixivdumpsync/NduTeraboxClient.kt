@@ -20,11 +20,13 @@ import kotlin.math.min
  * OpenList/rclone-extra flows. NDUS remains on device; all requests are HTTPS
  * and restricted to TeraBox hosts. No browser, Round Sync, or secondary copy.
  */
-class NduTeraboxClient(private val ndus: String,
-                      private val domain: String = "www.terabox.com") {
+class NduTeraboxClient private constructor(private val app:Context,private val account:NduSettings.UploadAccount,
+                                            private val remoteImport:Boolean) {
+    private val ndus=account.token
+    private val domain=account.host
     private var jsToken = ""
     private var bdstoken = ""
-    private var remoteImportRateContext:Context?=null
+    private val remoteImportRateContext=app.takeIf{remoteImport}
     private val createdFolders = hashSetOf<String>()
     // nephobox.com redirects its homepage (HTTP 301) to www.nephobox.com.
     // Canonicalize BEFORE sending the encrypted NDUS session, never replay
@@ -46,8 +48,13 @@ class NduTeraboxClient(private val ndus: String,
             }
             throw error
         }
-        internal fun remoteImportClient(context:Context,token:String,host:String):NduTeraboxClient=
-            NduTeraboxClient(token,host).apply{remoteImportRateContext=context.applicationContext}
+        internal fun forAccount(context:Context,account:NduSettings.UploadAccount,remoteImport:Boolean=false)=
+            NduTeraboxClient(context.applicationContext,account,remoteImport)
+        // Cache only short-lived transport parameters. Never reuse a mutable
+        // client, upload ID, folder observation or receipt across operations.
+        private class Bootstrap(val generation:String,val js:String,val bds:String,val until:Long)
+        private val bootstrapLock=Any()
+        @Volatile private var shared:Bootstrap?=null
         /** TeraBox increases part size above 4 GiB to keep block counts bounded.
          * Matching the provider's transfer strategy avoids oversize block lists for games.
          */
@@ -90,6 +97,8 @@ class NduTeraboxClient(private val ndus: String,
     }
 
     private fun connection(url: String, method: String, attachCookie: Boolean): HttpURLConnection {
+        requireCurrent()
+        FgProviderRateGate.admit(app)
         val uri = Uri.parse(url)
         val host=uri.host?.lowercase(Locale.ROOT).orEmpty()
         require(uri.scheme=="https" &&
@@ -113,7 +122,7 @@ class NduTeraboxClient(private val ndus: String,
     private fun read(conn: HttpURLConnection,maximum:Int=1_000_000): String {
         try {
             val status=conn.responseCode
-            if(status==429)remoteImportRateContext?.let{context->
+            if(status==429)app.let{context->
                 throw FgProviderRateGate.throttle(context,conn.getHeaderField("Retry-After"))
             }
             if (status !in 200..299)
@@ -161,18 +170,23 @@ class NduTeraboxClient(private val ndus: String,
         val raw=json.opt("errno")?.toString().orEmpty()
         val code=raw.takeIf{it.matches(Regex("-?[0-9]{1,10}"))}?.toIntOrNull()
             ?:throw java.io.IOException("$step returned no explicit provider status")
-        if(code!=0)throw ProviderRejected(step,code)
-    }
-
-    private fun remoteImportOk(json:JSONObject,step:String){
-        try{ok(json,step)}catch(rejection:ProviderRejected){
-            val context=remoteImportRateContext?:throw rejection
-            resolveImportRejection(rejection.code,rejection){
-                FgProviderRateGate.admit(context)
-                authenticatedLogin()
-            }
+        if(code!=0){
+            if(code in sessionCodes)reject(code,false)
+            throw ProviderRejected(step,code)
         }
     }
+    private fun requireCurrent(){
+        if(!NduSettings.stillAuthorized(app,account))throw java.io.IOException("Filesystem session changed")
+        if(NduSettings.expired(app))throw SessionRejected(-6)
+    }
+    private fun reject(code:Int,login:Boolean){
+        synchronized(bootstrapLock){
+            if(shared?.generation==account.cipherIdentity)shared=null
+        }
+        val cloud=com.openlocal.office.core.FgTeraboxClient.forScope(app,account.browserScope)
+        if(cloud.confirmWriterRejection(account.cipherIdentity,login))throw SessionRejected(code)
+    }
+    private fun remoteImportOk(json:JSONObject,step:String)=ok(json,step)
 
     internal class SessionRejected(val code:Int):java.io.IOException("TeraBox session rejected (code $code)")
     internal class UploadBootstrapUnavailable(cause:Exception?=null):
@@ -182,17 +196,11 @@ class NduTeraboxClient(private val ndus: String,
         val login=request("/api/check/login")
         val status=login.opt("errno")?.toString()?.takeIf{it.matches(Regex("-?[0-9]{1,10}"))}?.toIntOrNull()
             ?:throw java.io.IOException("TeraBox login returned no explicit provider status")
-        if(status!=0)throw SessionRejected(status)
+        if(status!=0){
+            if(status in sessionCodes)reject(status,true)
+            throw java.io.IOException("Temporary upload access failure")
+        }
         return login
-    }
-
-    internal fun verifyAccountAccess(){ authenticatedLogin() }
-
-    /** Reconnect checks authenticated login on the exact upload host;
-     * a temporary HTML/token failure isn't an account or credential failure.
-     * No upload is sent, and writers still require their own fresh bootstrap. */
-    internal fun verifyRenewal(renewal:com.openlocal.office.core.FgTeraboxClient.VerifiedRenewal){
-        renewal.requirePublisher(authenticatedLogin())
     }
 
     /** Use the donor Rounder authenticated HTML bootstrap, not the JSON
@@ -218,7 +226,7 @@ class NduTeraboxClient(private val ndus: String,
             try{
                 val status=web.responseCode
                 if(status==429){
-                    remoteImportRateContext?.let{throw FgProviderRateGate.throttle(it,web.getHeaderField("Retry-After"))}
+                    app.let{throw FgProviderRateGate.throttle(it,web.getHeaderField("Retry-After"))}
                     throw BootstrapThrottled()
                 }
                 if(status in setOf(301,302,303,307,308)){
@@ -231,7 +239,22 @@ class NduTeraboxClient(private val ndus: String,
         throw java.io.IOException("TeraBox web bootstrap redirected repeatedly")
     }
 
-    fun connect() {
+    fun connect()=synchronized(bootstrapLock){
+        requireCurrent()
+        val cached=shared
+        if(cached!=null&&cached.generation==account.cipherIdentity&&
+            android.os.SystemClock.elapsedRealtime()<cached.until&&
+            (!remoteImport||cached.js.isNotEmpty()&&cached.bds.isNotEmpty())){
+            jsToken=cached.js
+            bdstoken=cached.bds
+        }else{
+            bootstrap()
+            requireCurrent()
+            shared=Bootstrap(account.cipherIdentity,jsToken,bdstoken,
+                android.os.SystemClock.elapsedRealtime()+if(jsToken.isEmpty())30_000L else 180_000L)
+        }
+    }
+    private fun bootstrap(){
         val login=authenticatedLogin()
         jsToken=""
         bdstoken=login.optJSONObject("data")?.optString("bdstoken").orEmpty()
@@ -318,22 +341,21 @@ class NduTeraboxClient(private val ndus: String,
         catch(e:FgProviderRateGate.RateLimitedException){throw e}
         catch(e:java.io.InterruptedIOException){throw e}
         catch(metadata:java.io.IOException){
-            // Do not infer either login expiry or absence from filemetas
-            // error codes. Check the same credential, then the live parent
-            // listing. This recovers the normal new-destination path when
-            // the provider does not return an empty info array.
-            authenticatedLogin()
+            // Missing metadata is ordinary for a new file. A successful,
+            // exhaustive live parent listing is stronger evidence of absence.
+            requireCurrent()
             val parent=path.substringBeforeLast('/').ifEmpty{"/"}
             val row=try{NduRemoteProof.exactChildFromDirectory(path,100){page->
                 NduBoundUpload.active(cancelled)
                 val listing=request("/api/list","GET",mapOf("dir" to parent,"num" to "100",
                     "page" to page.toString(),"order" to "name","desc" to "0"))
                 NduBoundUpload.active(cancelled)
+                ok(listing,"Check directory")
                 listing
             }}catch(probe:Exception){
+                if(probe is SessionRejected)throw probe
                 if(probe is java.io.InterruptedIOException||probe is FgProviderRateGate.RateLimitedException)throw probe
-                // The independent login already succeeded. An unresolved
-                // parent lookup is a location problem, not another sign-in.
+
                 throw java.io.IOException("Exact TeraBox destination could not be verified",probe).also{it.addSuppressed(metadata)}
             }
             return JSONObject().put("errno",0).put("info",JSONArray().apply{if(row!=null)put(row)})

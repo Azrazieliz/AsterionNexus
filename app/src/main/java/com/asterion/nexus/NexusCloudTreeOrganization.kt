@@ -455,7 +455,7 @@ internal object NexusCloudTreeOrganization {
                 fun upload():NduTeraboxClient{
                     uploader?.let{return it}
                     authorized()
-                    return NduTeraboxClient(account.token,account.host).also{it.connect();uploader=it;authorized()}
+                    return NduTeraboxClient.forAccount(c,account).also{it.connect();uploader=it;authorized()}
                 }
                 for(node in rows.sortedBy{it.relative}){
                     authorized()

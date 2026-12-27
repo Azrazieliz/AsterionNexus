@@ -921,7 +921,7 @@ internal fun NexusCloudMediaPane(
                     NexusCloudTreeActions.show(activity,targets){refreshAfterAction=true}
                 }
                 val primary=when{
-                    !browse.available->NexusSelectionAction("Check account",run=onManageSources)
+                    !browse.available->NexusSelectionAction("Open files",run=onManageSources)
                     exact&&selectedFiles.size==1&&selectedKeys.size==1->
                         NexusSelectionAction("File actions"){
                             if(currentSelection(selectedFiles))details(selectedFiles.single())
@@ -992,7 +992,7 @@ internal fun NexusCloudMediaPane(
                         failed&&folderHasContent->"Saved files · folder incomplete"
                         failed->"Folder read failed"
                         selected.size==1->selected.single().label
-                        else->"All connected accounts"
+                        else->"Library"
                     },Modifier.align(Alignment.CenterVertically).widthIn(max=195.dp),maxLines=2,overflow=TextOverflow.Ellipsis,
                         style=MaterialTheme.typography.labelMedium,color=NexusVisual.muted)
                     if(failed&&folderHasContent)TextButton(enabled=!busy,onClick={requestMore(refresh=true)}){
@@ -1104,15 +1104,15 @@ internal fun NexusCloudMediaPane(
                     when {
                         !browse.available -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("This folder's account is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Manage TeraBox accounts")}
+                            TextButton(onClick=onManageSources){Text("Open files")}
                             TextButton(onClick={
                                 if(accountScope.isEmpty())navigate("/","")else onAccount("")
-                            }){Text("Return to connected accounts")}
+                            }){Text("Return to Library")}
                         }
-                        accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Manage TeraBox") }
+                        accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Connect") }
                         selected.isEmpty() -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("Selected cloud account is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Manage TeraBox accounts")}
+                            TextButton(onClick=onManageSources){Text("Open files")}
                         }
                         busy || !failed && directory.next.isEmpty() -> CircularProgressIndicator(color = NexusVisual.silver)
                         failed -> Column(horizontalAlignment=Alignment.CenterHorizontally){
@@ -1274,19 +1274,6 @@ internal fun NexusCloudMediaPane(
                             if(path!="/"&&browse.available&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
                                 folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
                             })
-                            if(accounts.size>1||selected.isEmpty()){
-                                DropdownMenuItem(text={Text("All connected accounts")},trailingIcon=if(accountScope.isEmpty()&&activeAccount.isEmpty()){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,onClick={
-                                    folderMenu=false;if(accountScope.isEmpty())navigate("/","")else onAccount("")
-                                })
-                                accounts.forEach{account->
-                                    DropdownMenuItem(text={Text(account.label)},onClick={folderMenu=false;onAccount(account.scope)},
-                                        trailingIcon=if((activeAccount.ifBlank{accountScope})==account.scope){{NexusActionMark("Review",NexusVisual.silver,18)}}else null)
-                                }
-                            }
-                            if(selected.isNotEmpty())BrowseReconnectAction(selected,enabled=!busy){_,_->
-                                folderMenu=false
-                            }
-                            DropdownMenuItem(text={Text("Manage TeraBox")},onClick={folderMenu=false;onManageSources()})
                             val creationScope=activeAccount.ifBlank{accountScope}.ifBlank{selected.singleOrNull()?.scope.orEmpty()}
                             if(browse.available&&creationScope.isNotBlank())DropdownMenuItem(text={Text("Create folder")},onClick={
                                 folderMenu=false;NexusCloudTreeActions.createFolder(activity,creationScope,path){requestMore(refresh=true)}

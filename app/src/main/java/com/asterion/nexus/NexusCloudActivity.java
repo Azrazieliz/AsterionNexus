@@ -134,31 +134,11 @@ public final class NexusCloudActivity extends Activity {
     }
     private void configure(){
         accountPanel.removeAllViews();
-        if(cloud[0].configured()){
-            TextView ready=label("TeraBox account connected",15,WHITE,true);
-            accountPanel.addView(ready);
-            accountPanel.addView(button("Disconnect account",()->new AlertDialog.Builder(this)
-                .setTitle("Disconnect TeraBox?")
-                .setMessage("Remove this Nexus login. Existing originals and indexed local media remain unchanged.")
-                .setNegativeButton("Cancel",null)
-                .setPositiveButton("Disconnect",(d,w)->{
-                    cloud[0].disconnect();currentPath="/";page=1;configure();results.removeAllViews();
-                    state("TeraBox disconnected");searchInput.setText("");
-                }).show()),spacing(10));
-            return;
-        }
-        tokenInput=field("TeraBox ndus session cookie");
-        tokenInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT|
-            android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        accountPanel.addView(tokenInput);
-        accountPanel.addView(button("Connect TeraBox",()->{
-            String token=tokenInput.getText().toString().trim();
-            tokenInput.setText("");
-            if(!cloud[0].setCookie(token)){
-                state("TeraBox session was rejected locally");return;
-            }
-            configure();index.ensure(false);browse();
-        }),spacing(10));
+        if(cloud[0].configured()&&!com.azrael.pixivdumpsync.NduSettings.INSTANCE.expired(this))return;
+        accountPanel.addView(button(cloud[0].configured()?"Reconnect":"Connect",()->
+            com.azrael.pixivdumpsync.NduSettingsDialog.INSTANCE.open(this,()->{
+                configure();index.ensure(false);browse();
+            })),spacing(10));
     }
     private void browse(){
         if(results==null)return;

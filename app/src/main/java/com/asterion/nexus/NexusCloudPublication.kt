@@ -12,6 +12,7 @@ import com.azrael.pixivdumpsync.NduTeraboxClient
 import com.azrael.pixivdumpsync.NduRemoteReceipt
 import com.azrael.pixivdumpsync.NduUploadEngine
 import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgPermanentStorage
 import java.io.InputStream
 
 internal class ArtworkIngressDeferred(message:String,val retryAfterPublication:Boolean=false):java.io.IOException(message)
@@ -22,261 +23,76 @@ internal class SavedTeraBoxBindingChanged:java.io.IOException("Saved TeraBox dow
  * Local originals are retained until a separate, owner-approved cleanup policy.
  */
 object NexusCloudPublication {
-    private const val PREF="nexus_cloud_binding"
-    internal fun retainedBinding(context:Context):Boolean =
-        context.getSharedPreferences(PREF,0).let{it.contains("browser")||it.contains("upload")}
-    fun canPublish(context:Context):Boolean{
-        if(!NduSettings.enabled(context)||!NduSettings.cloudOnly(context))return false
-        val scope=NduSettings.currentAccountScope(context)
-        val binding=context.getSharedPreferences(PREF,0)
-        val browser=binding.getString("browser",null).orEmpty()
-        return scope.isNotBlank()&&browser.isNotBlank()&&binding.getString("upload",null)==scope&&
-            runCatching{FgTeraboxClient.forScope(context,browser).requireScope(browser)}.isSuccess
-    }
-    fun publicationScope(context:Context):String=if(canPublish(context))context.getSharedPreferences(PREF,0).getString("browser","").orEmpty() else ""
-    internal fun uploadScope(context:Context):String?=
-        NduSettings.currentAccountScope(context).takeIf{canPublish(context)}
-    /** Existing explicit upload binding, including a temporarily disconnected
-     * destination. A browsing-only reconnect is not a new upload selection. */
-    @Synchronized internal fun directDestination(context:Context):String?{
-        if(!NduSettings.enabled(context)||!NduSettings.cloudOnly(context))return null
-        val binding=context.getSharedPreferences(PREF,0)
-        val selected=NduSettings.currentAccountScope(context)
-        val browser=binding.getString("browser",null)?:return null
-        return selected.takeIf{it.isNotBlank()&&it==binding.getString("upload",null)&&
-            NduSettings.uploadAccount(context,browser)?.scope==it}
-    }
-    /** Snapshot only the existing account and explicit folder choice when
-     * the owner queues a video or comic. The transfer worker must still revalidate
-     * account authority and the live folder identity. */
+    internal fun retainedBinding(context:Context)=FgPermanentStorage.checked(context)!=null
+    private fun destination(context:Context)=FgPermanentStorage.current(context)?.takeUnless{it.paused}
+    fun canPublish(context:Context)=destination(context)!=null
+    fun publicationScope(context:Context)=destination(context)?.browser.orEmpty()
+    internal fun uploadScope(context:Context)=destination(context)?.upload
+    internal fun directDestination(context:Context)=uploadScope(context)
     internal fun videoDestination(context:Context)=acquisitionDestination(context,"videos")
-    @Synchronized internal fun acquisitionDestination(context:Context,category:String):Pair<String,String?>?{
+    internal fun acquisitionDestination(context:Context,category:String):Pair<String,String?>?{
         require(category=="videos"||category=="comics"||category=="books")
-        if(!NduSettings.enabled(context))return null
-        val selected=NduSettings.currentAccountScope(context)
-        val binding=context.getSharedPreferences(PREF,0)
-        val browser=binding.getString("browser",null)?.takeIf{it.isNotBlank()}?:return null
-        if(!selected.matches(Regex("[0-9a-f-]{36}"))||!browser.matches(Regex("[0-9a-f-]{36}"))||
-            binding.getString("upload",null)!=selected)return null
-        return selected to NexusPublicationFolders.configured(context,browser,category)
+        val owner=destination(context)?:return null
+        return owner.upload to NexusPublicationFolders.configured(context,owner.browser,category)
     }
-    fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
-    @Synchronized fun addAccount(context:Context,label:String,input:String,firstOnly:Boolean=false):FgTeraboxClient.Account{
-        if(firstOnly)check(NexusCloudAccess(context.applicationContext,true).read().uploadChoice()==
-            NexusCloudAccess.UploadChoice.CONNECT_FIRST){"Account list changed"}
-        val token=NduSettings.parseNdus(input)
-        // A valid reading session must not be rejected by an unrelated upload bootstrap.
-        // Reuse an existing account namespace when the encrypted vault has this credential.
-        val known=FgTeraboxClient.accounts(context).firstOrNull{
-            NduSettings.uploadAccount(context,it.scope)?.token==token
-        }
-        if(known!=null){
-            FgTeraboxClient.forScope(context,known.scope).listPage("/",1)
-            return known
-        }
-        // Explicit cookie syntax preserves opaque token padding such as "=".
-        val account=FgTeraboxClient.addAccount(context,label,"ndus="+token)
-        NduSettings.saveAccount(context,account.scope,token)
-        return account
-    }
-    /** Repair the legacy browser-only case on an explicit upload/destination
-     * request. Use the existing exact account's credential inside the app;
-     * never request a second login, change the destination, enable automatic
-     * saving, or adopt an ambiguous historical upload namespace. */
-    @Synchronized internal fun reuseSingleBrowserForUpload(context:Context,shown:NexusCloudAccess.Snapshot,
-            stopped:()->Boolean={false}){
-        check(!stopped()&&!Thread.currentThread().isInterrupted&&shown.reusableSingleBrowser()&&com.azrael.pixivdumpsync.AppPower.enabled(context))
-        val directory=NexusCloudAccess(context.applicationContext,true)
-        check(shown.sameDownloadSettings(directory.read()))
-        val scope=shown.accounts.single().scope
-        val cloud=FgTeraboxClient.forScope(context,scope)
-        val power=com.azrael.pixivdumpsync.AppPower.ticket(context)
-        val proof=cloud.prepareRenewal(scope,null)
-        proof.verifySavedPublisher{token->
-            NduTeraboxClient(token,NduSettings.domain(context)).verifyRenewal(proof)
-        }
-        synchronized(NduSettings){
-            check(!stopped()&&!Thread.currentThread().isInterrupted&&shown.sameDownloadSettings(directory.read())&&
-                com.azrael.pixivdumpsync.AppPower.current(context,power)&&!NduSettings.hasAccount(context,scope))
-            // Lock settings before the browser fence, matching renewal's
-            // established lock ordering. Preserve an exact legacy outbox ID.
-            proof.retainSavedPublisher{token->
-                val legacy=NduSettings.session(context)
-                val binding=context.getSharedPreferences(PREF,0)
-                val oldBrowser=binding.getString("browser",null)
-                val oldUpload=binding.getString("upload",null)
-                val upload=when{
-                    !oldBrowser.isNullOrBlank()||!oldUpload.isNullOrBlank()->{
-                        check(oldBrowser==scope&&legacy!=null&&legacy.scope==oldUpload&&legacy.token==token){
-                            "Previous download account needs reconciliation"
-                        }
-                        legacy.scope
-                    }
-                    legacy!=null->{
-                        check(legacy.token==token){"Previous upload session belongs to another account"}
-                        legacy.scope
-                    }
-                    else->{
-                        check(!shown.previousUpload){"Previous upload account needs reconciliation"}
-                        scope
-                    }
-                }
-                NduSettings.saveAccount(context,scope,token,upload)
-            }
-        }
-        val retained=NduSettings.uploadAccount(context,scope)?:error("The verified upload session was not retained")
-        check(NduSettings.stillAuthorized(context,retained)&&cloud.sameAuthorizedSession(scope,retained.token))
-    }
+    fun hasUploadAccount(context:Context,scope:String)=NduSettings.hasAccount(context,scope)
 
-    /** A stale confirmation cannot revoke uploads approved under a newer
-     * policy or another destination. This is the existing global stop, not
-     * a per-account toggle and not a deletion or a sign-out. */
-    @Synchronized internal fun stopAutomatic(context:Context,expectedBrowser:String,expectedPolicy:Long){
-        synchronized(NduSettings){
-            check(NduSettings.enabled(context)&&expectedPolicy==NduSettings.policyEpoch(context)&&
-                publicationScope(context)==expectedBrowser)
-            NduSettings.setEnabled(context,false)
-        }
-    }
-    @Synchronized fun selectAccount(context:Context,browserScope:String,expectedActive:String?=null){
-        selectAccount(context,browserScope,expectedActive,NduSettings.policyEpoch(context))
-    }
-    @Synchronized internal fun selectAccount(context:Context,browserScope:String,expectedActive:String?,
-                                               expectedPolicy:Long){
-        val browser=FgTeraboxClient.forScope(context,browserScope)
-        val account=NduSettings.uploadAccount(context,browserScope)?:error("Account upload session unavailable")
-        fun current(){
-            check(expectedPolicy>0L&&NduSettings.policyEpoch(context)==expectedPolicy){"Saving settings changed"}
-            check(expectedActive==null||expectedActive==publicationScope(context)){"Download destination changed"}
-            check(NduSettings.stillAuthorized(context,account)&&
-                NduSettings.browserForReceipt(context,account.scope)==browserScope&&
-                browser.sameAuthorizedSession(browserScope,account.token)){"Account binding needs review"}
-        }
-        // A stale account sheet must not replace a more recent selection.
-        current()
-        browser.checkSavedBrowseRoot(browserScope)
-        NduTeraboxClient(account.token,account.host).verifyAccountAccess()
-        current()
-        val binding=context.getSharedPreferences(PREF,0)
-        // Keep the previous binding intact until the validated new account
-        // is installed. While slots differ, canPublish fails closed.
-        val oldBrowser=binding.getString("browser",null)
-        val oldUpload=binding.getString("upload",null)
-        if(!oldBrowser.isNullOrBlank()&&!oldUpload.isNullOrBlank())
-            NexusPublicationFolders.migrateLegacy(context,oldBrowser,oldUpload)
-        // A simultaneous global stop must win against an older confirmation,
-        // including when both screens show no currently active destination.
-        // Do not keep the settings lock during the provider connection.
-        synchronized(NduSettings){
-            current()
-            val uploadScope=NduSettings.activateAccount(context,browserScope)
-            if(!binding.edit().putString("upload",uploadScope).putString("browser",browserScope).commit()){
-                if(!oldBrowser.isNullOrBlank())NduSettings.activateAccount(context,oldBrowser)
-                error("Account binding failed")
-            }
-            NduSettings.setEnabled(context,true)
-        }
-        NduUploadEngine.reconsiderUnassigned()
-        NduCloudScheduler.requestImmediate(context)
-        NexusLearningCloudArchive.scheduleAll(context)
-    }
-    @Synchronized fun connect(context:Context,cloud:FgTeraboxClient,input:String){
-        val token=NduSettings.parseNdus(input)
-        val uploader=NduTeraboxClient(token,NduSettings.domain(context))
-        uploader.connect()
-        // The same authorized account powers browsing and publication.
-        val binding=context.getSharedPreferences(PREF,0)
-        binding.edit().clear().commit()
-        check(cloud.setCookie("ndus="+token)){"Unable to persist browsing session"}
-        cloud.listPage("/",1)
-        NduSettings.save(context,token)
-        NduSettings.saveAccount(context,cloud.metadataScope(),token,NduSettings.accountScope(context))
-        check(binding.edit().putString("upload",NduSettings.accountScope(context))
-            .putString("browser",cloud.metadataScope()).commit()){"Account binding not saved"}
-        NduSettings.setEnabled(context,true)
-        NduUploadEngine.reconsiderUnassigned()
-        NduCloudScheduler.requestImmediate(context)
-        NexusLearningCloudArchive.scheduleAll(context)
-    }
-    /** Reconnect is never enrollment or account selection. Verify the old
-     * account and both provider views first. An expired, unbound legacy slot
-     * cannot be matched on a path or label and stays held for review. */
-    internal fun renewAccount(context:Context,browserScope:String,input:String,
-            expectedUpload:String,requireSavingProof:Boolean=false):FgTeraboxClient.Account{
-        val publication=expectedUpload.isNotEmpty()
-        if(requireSavingProof&&!publication)throw SavedTeraBoxBindingChanged()
-        val cloud=FgTeraboxClient.forScope(context,browserScope)
-        val account=FgTeraboxClient.accounts(context).singleOrNull{it.scope==browserScope}
-            ?:throw SavedTeraBoxBindingChanged()
-        val supplied=input.takeIf{it.isNotBlank()}?.let(NduSettings::parseNdus)
-        // Provider proof may take multiple network requests. Do not hold
-        // the publication monitor which also protects read-only destination
-        // snapshots used by normal Downloads and Library actions.
-        val lease=synchronized(this){
-            if(publication!=hasUploadAccount(context,browserScope))throw SavedTeraBoxBindingChanged()
-            if(!publication)null else NduSettings.uploadAccounts(context).singleOrNull{it.browserScope==browserScope}
-                ?.takeIf{it.scope==expectedUpload&&cloud.sameAuthorizedSession(browserScope,it.token)}
-                ?:throw SavedTeraBoxBindingChanged()
-        }
-        val token=supplied?:lease?.token
-        val change=cloud.prepareRenewal(browserScope,token)
-        val writerVerified=if(lease==null)false else try{
-            NduTeraboxClient(checkNotNull(token),lease.host).verifyRenewal(change)
-            true
-        }catch(failure:Exception){
-            // A lookup of the existing credential proved live browsing.
-            // A failed independent writer check neither revokes that read
-            // nor authorizes clearing upload holds. Rotation still requires
-            // both views to authenticate the exact replacement.
-            if(requireSavingProof||change.changesCredential()||failure !is java.io.IOException||
-                (failure is java.io.InterruptedIOException&&failure !is java.net.SocketTimeoutException)||
-                Thread.currentThread().isInterrupted)throw failure
-            false
-        }
-        val renewed=synchronized(this){
-            if(publication!=hasUploadAccount(context,browserScope))throw SavedTeraBoxBindingChanged()
-            if(lease==null||!writerVerified){
-                if(lease!=null){
-                    check(!change.changesCredential()&&NduSettings.stillAuthorized(context,lease)&&
-                        cloud.sameAuthorizedSession(browserScope,lease.token))
-                }
-                // Validate unchanged browsing access without rotating or
-                // acknowledging a writer lease that was not verified.
-                change.install()
-                null
-            }else{
-                if(!NduSettings.stillAuthorized(context,lease))throw SavedTeraBoxBindingChanged()
-                NduSettings.renewAuthorized(context,lease,checkNotNull(token),change)
-                val renewed=NduSettings.uploadAccount(context,browserScope)
-                check(renewed!=null&&renewed.scope==lease.scope&&renewed.host==lease.host&&
-                    NduSettings.stillAuthorized(context,renewed)&&cloud.sameAuthorizedSession(browserScope,renewed.token))
-                renewed
-            }
-        }
-        if(renewed!=null){
-            // Credentials are already committed. A temporary ledger or
-            // Android scheduling problem must not report sign-in failure.
-            runCatching{NduSettings.acknowledgeVerifiedSession(context,renewed)}
-            NduUploadEngine.reconsiderUnassigned()
-            // No account selection, replay of completed jobs, pausing
-            // changes, or bypass of the existing power and consent gates.
-            runCatching{NduCloudScheduler.requestImmediate(context)}
-            runCatching{DirectDownloadRetry.destinationAvailable(context,renewed)}
-        }
-        cloud.requireScope(browserScope)
-        runCatching{NexusArtworkCatalogBridge.onVerifiedBrowseRenewal(context,browserScope)}
-        // The root has been verified on this exact account. A persisted
-        // catalogue login warning must not immediately ask to reconnect again.
-        runCatching{
-            com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,browserScope,null).use{
-                it.clearVerifiedBrowseLoginWarning()
-            }
-        }
-        // Scoped previews and saved rows should not retain an expired
-        // access result after the same account has been verified again.
-        com.azrael.pixivdumpsync.DownloadStateSignals.previewAccessChanged(context)
-        com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
+    internal fun connect(context:Context,input:String):FgTeraboxClient.Account{
+        val app=context.applicationContext
+        val account=FgTeraboxClient.connect(app,NduSettings.parseNdus(input))
+        // Storage is already durable. A busy ledger or Android scheduler must
+        // never turn a successful credential change into another login prompt.
+        com.azrael.pixivdumpsync.DownloadStateSignals.previewAccessChanged(app)
+        com.azrael.pixivdumpsync.DownloadStateSignals.changed(app)
+        restoreAsync(app)
         return account
+    }
+    private val recovery=java.util.concurrent.Executors.newSingleThreadExecutor()
+    internal fun restoreAsync(context:Context){
+        val app=context.applicationContext
+        recovery.execute{
+            runCatching{restore(app)}.onFailure{
+                android.util.Log.w("NexusStorage","Filesystem recovery deferred")
+                runCatching{NduCloudScheduler.requestAfter(app,120_000L)}
+            }
+        }
+    }
+    internal fun restore(context:Context){
+        val owner=FgPermanentStorage.checked(context)?:return
+        if(owner.expired){
+            com.openlocal.office.core.FgSavedBrowseAccess.restoreExpired(owner.browser)
+            return
+        }
+        NexusPublicationFolders.migrateLegacy(context,owner.browser,owner.upload)
+        NduCloudScheduler.configure(context,!owner.paused)
+        if(!owner.recovery)return
+        val cloud=FgTeraboxClient.forScope(context,owner.browser)
+        val lease=checkNotNull(NduSettings.uploadAccount(context,owner.browser))
+        if(lease.cipherIdentity!=owner.generation)return
+        if(!com.azrael.pixivdumpsync.AppPower.enabled(context))return
+        NduUploadEngine.reconsiderUnassigned()
+        NduCloudScheduler.requestImmediate(context)
+        // Migrations can be entirely offline. Validate legacy sessions once
+        // before clearing any old login holds, never at every process start.
+        cloud.checkSavedBrowseRoot(owner.browser)
+        cloud.retainAccountIdentity(owner.browser)
+        if(!NduSettings.acknowledgeVerifiedSession(context,lease))return
+        DirectDownloadRetry.destinationAvailable(context,lease)
+        NexusArtworkCatalogBridge.onVerifiedBrowseRenewal(context,owner.browser)
+        com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,owner.browser,null).use{
+            it.clearVerifiedBrowseLoginWarning()
+        }
+        if(!owner.paused){
+            com.azrael.galleryflow.GalleryRequestLedger.restoreStorage(context,lease)
+            com.asterion.videoflow.VideoDb(context).use{it.restoreStorage(lease)}
+            NexusBookIndex(context).retryUnavailableCloudSources()
+            NexusTranslationQueue(context).retryUnavailableCloudSources()
+            NexusLearningCloudArchive.scheduleAll(context)
+            NexusOrganizationJob.schedule(context,immediate=true)
+            NexusPreviewPreparation.onCatalogueChanged(context)
+        }
+        FgPermanentStorage.recovered(context,owner.generation)
+        com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
     }
     /** One bounded pass through the existing NDU outbox. The cursor is
      * only an inspection position; never infer upload or permission from

@@ -29,6 +29,7 @@ class AsterionApplication:Application() {
         super.onCreate()
         CrashDiagnostics.install(this)
         if(Application.getProcessName()==packageName){
+            com.asterion.nexus.NexusCloudPublication.restoreAsync(this)
             com.asterion.nexus.NexusBackgroundLearningDemand.install(this)
             AcquisitionSchedules.observeStops(this)
             // A service/provider process start is not a foreground reopen.

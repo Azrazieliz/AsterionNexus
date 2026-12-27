@@ -229,7 +229,7 @@ internal object NexusCloudArchiveExtraction {
                     "Retained empty staging object moved or was removed"
                 }
                 write(file,row)
-                val uploader=NduTeraboxClient(account.token,account.host)
+                val uploader=NduTeraboxClient.forAccount(c,account)
                 uploader.connect();active()
                 // If transport fails after creation, the retained intent is
                 // reconciled by exact listing/readback on explicit retry.

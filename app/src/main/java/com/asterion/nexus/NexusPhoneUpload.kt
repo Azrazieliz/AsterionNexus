@@ -79,19 +79,8 @@ internal object NexusPhoneUpload {
     internal fun offline(c:Context):Boolean=runCatching{
         checkNotNull(c.getSystemService(android.net.ConnectivityManager::class.java)).activeNetwork==null
     }.getOrDefault(false)
-    /** Call only with an owner-selected upload destination or a persisted
-     * approved assembly output. Reuse an existing one-account browser
-     * session when the old writer vault was never initialized. The ordinary
-     * recovery folder() remains read/check-only for unapproved operations. */
     fun approvedFolder(c:Context,browser:String,path:String,expected:Long?=null,
                        stopped:()->Boolean={false}):Folder{
-        active(stopped)
-        if(!NduSettings.hasAccount(c,browser)){
-            val shown=NexusCloudAccess(c,true).read()
-            if(shown.reusableSingleBrowser()&&shown.accounts.single().scope==browser){
-                NexusCloudPublication.reuseSingleBrowserForUpload(c,shown,stopped)
-            }
-        }
         active(stopped)
         return folder(c,browser,path,expected)
     }
