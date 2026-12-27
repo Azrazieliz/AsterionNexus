@@ -91,7 +91,16 @@ internal object NexusVoiceIntake {
         sha="bfdd66c1fad53686451c61c9d43faac2733f414686a386dd017932570ca79e94",graphBytes=1865623)
     val orchestralLexical=orchestralScored.copy(asset="asterion/voice-graphs-orchestral48k-v2.json.gz",
         sha="0a432e7f43f4d95805e0ec1d054785001dcd39e26f3eefdabeae5b9902f9b79c",graphBytes=2070011)
-    val studioTiers=listOf(studio,concert,symphonic,studioSuffix,concertSuffix,symphonicSuffix,studioPitch,concertPitch,symphonicPitch,studioRelativePitch,concertRelativePitch,symphonicRelativePitch,studioSpectrum,concertSpectrum,symphonicSpectrum,studioTail,concertTail,symphonicTail,studioSinging,concertSinging,symphonicSinging,studioScored,concertScored,symphonicScored,orchestralScored,studioLexical,concertLexical,symphonicLexical,orchestralLexical)
+    // Identical acquired graph tensors, a new optional native delivery-controller source.
+    val studioDelivery=studioLexical.copy(asset="asterion/voice-graphs-studio48k-v11-delivery.json.gz",
+        sha="6c406db365e5864c1d6159dde8a405bf3ad0e0c0b79fc5df8e90df9caa355b95",graphBytes=1236352)
+    val concertDelivery=concertLexical.copy(asset="asterion/voice-graphs-concert48k-v9-delivery.json.gz",
+        sha="1ab8e73e836a58fdbf5e009d05da26acba35e3c49447ec67a8aa76d53e301b93",graphBytes=1626900)
+    val symphonicDelivery=symphonicLexical.copy(asset="asterion/voice-graphs-symphonic48k-v9-delivery.json.gz",
+        sha="572ae4bd44ee8753e26e9aecc2ccba90c52171a97f8e7b7e7b1afdc805e8b113",graphBytes=1865690)
+    val orchestralDelivery=orchestralLexical.copy(asset="asterion/voice-graphs-orchestral48k-v2-delivery.json.gz",
+        sha="30a7fc6203d533eac248a32c27cfab1b3ec9e1b8415f3402507d215654702d6e",graphBytes=2070078)
+    val studioTiers=listOf(studio,concert,symphonic,studioSuffix,concertSuffix,symphonicSuffix,studioPitch,concertPitch,symphonicPitch,studioRelativePitch,concertRelativePitch,symphonicRelativePitch,studioSpectrum,concertSpectrum,symphonicSpectrum,studioTail,concertTail,symphonicTail,studioSinging,concertSinging,symphonicSinging,studioScored,concertScored,symphonicScored,orchestralScored,studioLexical,concertLexical,symphonicLexical,orchestralLexical,studioDelivery,concertDelivery,symphonicDelivery,orchestralDelivery)
     val modernTiers=listOf(library)+studioTiers
     data class Capacity(val parameters:Long,val minimumWorkspace:Long){
         val checkpointBytes get()=Math.multiplyExact(parameters,20L)
@@ -99,12 +108,12 @@ internal object NexusVoiceIntake {
         fun fits(storage:Long,memory:Long)=storage>=Math.addExact(checkpointBytes,additionalRollbackBytes)&&memory>=minimumWorkspace
     }
     fun capacity(top:Topology):Capacity?=when(top){
-        orchestralScored,orchestralLexical->Capacity(8_946_476_622L,2L shl 30)
-        concert,concertSuffix,concertPitch,concertRelativePitch,concertSpectrum,concertTail,concertSinging,concertScored,concertLexical->Capacity(1_061_282_126L,512L shl 20)
-        symphonic,symphonicSuffix,symphonicPitch,symphonicRelativePitch,symphonicSpectrum,symphonicTail,symphonicSinging,symphonicScored,symphonicLexical->Capacity(2_208_910_414L,768L shl 20)
+        orchestralScored,orchestralLexical,orchestralDelivery->Capacity(8_946_476_622L,2L shl 30)
+        concert,concertSuffix,concertPitch,concertRelativePitch,concertSpectrum,concertTail,concertSinging,concertScored,concertLexical,concertDelivery->Capacity(1_061_282_126L,512L shl 20)
+        symphonic,symphonicSuffix,symphonicPitch,symphonicRelativePitch,symphonicSpectrum,symphonicTail,symphonicSinging,symphonicScored,symphonicLexical,symphonicDelivery->Capacity(2_208_910_414L,768L shl 20)
         else->null
     }
-    fun directTier(storage:Long,memory:Long)=listOf(orchestralLexical,symphonicLexical,concertLexical).firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studioLexical
+    fun directTier(storage:Long,memory:Long)=listOf(orchestralDelivery,symphonicDelivery,concertDelivery).firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studioDelivery
 
     fun topology(sha:String)=(listOf(legacy)+modernTiers).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
     const val STEPS = 16

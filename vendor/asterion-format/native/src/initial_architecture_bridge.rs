@@ -34,6 +34,42 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_recovered0(
     }
 }
 
+// Pure structural preflight for optional compatible initialization. The
+// subsequent signed acquisition still authenticates both complete journals
+// and actual numerical bytes; no authority or weights are transferred here.
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_textFoundationCompatible0(
+    mut env:JNIEnv,_:JClass,donor:JByteArray,target:JByteArray)->jni::sys::jboolean{
+    let result=catch_unwind(AssertUnwindSafe(||->Result<()>{
+        let admission=host::begin_learning_admission()?;
+        let journal=JournalBudget::jni(&mut env,admission.memory_limit())?;
+        for value in [&donor,&target]{
+            if !(1..=journal.request as i32).contains(&env.get_array_length(value)?){
+                return Err("E_LIMIT: text foundation compatibility wire".into());
+            }
+        }
+        let donor=env.convert_byte_array(&donor)?;let target=env.convert_byte_array(&target)?;
+        let cancel=AtomicBool::new(false);let mut limits=Limits::default();
+        limits.memory_bytes=journal.available(learning_memory(admission.memory_limit()),&[donor.len(),target.len()],0)?;
+        let input=(donor.len()as u64).checked_add(target.len()as u64).ok_or("E_LIMIT: text foundation inputs")?;
+        limits.read_bytes=input;limits.branches=journal.branches();
+        limits.work=limits.work.max(input.checked_mul(4).and_then(|v|v.checked_add(limits.memory_bytes/32))
+            .ok_or("E_LIMIT: foundation topology preflight work")?);
+        let mut budget=Budget::new(limits,&cancel);
+        let donor=parse(&donor,&mut budget)?;let target=parse(&target,&mut budget)?;
+        let grant=&target["authority"]["textFoundationTransfer"];
+        text_foundation::transfer(&donor,&target,grant,&mut budget)?;
+        Ok(())
+    }));
+    match result{
+        Ok(Ok(()))=>jni::sys::JNI_TRUE,
+        failure=>{
+            let message=match failure{Ok(Err(error))=>error.to_string(),_=>"E_INTERNAL: text foundation compatibility interrupted".into()};
+            let _=env.throw_new("java/io/IOException",message);jni::sys::JNI_FALSE
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_expand0(
     mut env:JNIEnv,_:JClass,proposal:JByteArray,plan:JByteArray)->jbyteArray{

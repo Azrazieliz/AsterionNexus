@@ -38,9 +38,18 @@ internal object NexusWritingMethodologyCooperation {
             val policy=records.getJSONObject(0).getJSONObject("value")
             val source=policy.getString("source");val digest=p.digest(source)
             require(row.optString("writtenSourceSha256").let{it.isBlank()||it==digest}&&policy.getJSONArray("rules").length()>0)
+            val acquiredResult=JSONObject(native.request(query("get").put("kind","objects").put("id",id)
+                .put("pointer","/payload/data/authoredProcedureIntent").put("limit",1).toString()))
+            val acquiredRecords=acquiredResult.getJSONArray("records")
+            val acquired=acquiredRecords.optJSONObject(0)?.takeIf{acquiredResult.optBoolean("complete")&&
+                acquiredRecords.length()==1&&it.optString("id")==id&&it.optBoolean("present")}?.optJSONObject("value")?.takeIf{
+                it.optString("schema")=="asterion.creator-authored-procedure-synthesis/2"&&it.optString("sourceRoot")==digest&&
+                    !it.optBoolean("canonicalTruth",true)&&!it.optBoolean("independentlyAccepted",true)
+            }
             JSONObject().apply{
                 for(key in listOf("profile","namespace","revision","manifestChunk","sha256"))put(key,row.get(key))
                 put("writtenSourceSha256",digest);put("writtenPolicy",policy)
+                acquired?.let{put("authoredProcedureIntent",it)}
             }
         }
     }

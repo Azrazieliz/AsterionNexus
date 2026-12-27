@@ -48,6 +48,17 @@ public final class InitialAcquisition {
         return expand0(proposal.clone(), plan.clone());
     }
 
+    /** Read-only topology preflight. No authority or numerical bytes are
+     * transferred here; actual enrollment verifies both signed journals. */
+    public static boolean textFoundationCompatible(byte[] donor, byte[] target) throws IOException {
+        if (donor == null || target == null || donor.length == 0 || target.length == 0 ||
+                donor.length > requestLimit() || target.length > requestLimit())
+            throw new IOException("E_LIMIT: bounded foundation compatibility input");
+        System.loadLibrary("asterion_store");
+        admitCopy(donor.length + target.length);
+        return textFoundationCompatible0(donor.clone(), target.clone());
+    }
+
     /** Capability of this exact admitted Java/native artifact. No job is
      * started, and this marker is not a training or publication grant. */
     public static String initialImageProjectionSchema() {
@@ -385,6 +396,7 @@ public final class InitialAcquisition {
     private static native byte[] advance0(byte[] request, byte[] previous, byte[] keyDigest)
             throws IOException;
     private static native byte[] expand0(byte[] proposal, byte[] plan) throws IOException;
+    private static native boolean textFoundationCompatible0(byte[] donor, byte[] target) throws IOException;
     private static native byte[] recovered0(byte[] request, byte[] previous, byte[] keyDigest,
             byte[] privatePath, long maximumBytes, byte[] recovery) throws IOException;
 }

@@ -676,7 +676,9 @@ impl NativeSession{
             let delta=identity_reference::direction(&observed,&parent)?;
             let result=if local_protocol{
                 let parent_map=parent_map.ok_or("E_EVIDENCE: exact K01 parent local feature bank")?;
-                if feedback&&q["referenceLocalGeometry"]==true{
+                if feedback&&q["referenceLocalPerspective"]==true{
+                    identity_reference::seal_local_perspective(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map,self.source.revision(),label,&style,q["referenceLocalAssessment"]==true,b)?
+                }else if feedback&&q["referenceLocalGeometry"]==true{
                     identity_reference::seal_local_recovered(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map,self.source.revision(),label,&style,q["referenceLocalAssessment"]==true,b)?
                 }else{
                     let seal=if feedback&&q["referenceLocalAssessment"]==true{identity_reference::seal_local_assessed}else{identity_reference::seal_local};

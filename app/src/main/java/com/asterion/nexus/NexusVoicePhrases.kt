@@ -51,7 +51,7 @@ internal object NexusVoicePhrases {
         }
     }
 
-    fun measuredPlan(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,
+    fun measuredPlan(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,delivery:NexusVoiceDelivery?=null,
                      progress:(String)->Unit):String=NexusVisualKnowledge.read(c,pin,signal){native->
         val basis=voiceRouteBasis(pin.revision)
         var learnedRoute=NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,null)
@@ -59,19 +59,21 @@ internal object NexusVoicePhrases {
             .put("expected",pin.revision).put("chooseSpecialistRoute",learnedRoute==null).toString()))
         if(learnedRoute==null)learnedRoute=NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,checked.optJSONObject("audioSpecialistRoute"))
         val inventory=NexusVoiceInventory.read(checked,pin.revision)
+        require(delivery==null||inventory.deliveryControl){"This Voice edition has no acquired delivery control."}
         if(!inventory.nativePlanner)return@read script
         var attempted=0
         NexusVoicePhrasePlan.measuredDraft(script,signal::throwIfCanceled){text->
             progress("Planning exact vocal timing · ${++attempted} measured segments")
             val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan")
                 .put("text",text).put("language","").put("phones",JSONArray()).put("notes",JSONArray())
-                .put("seed",JSONArray(List(32){0})).apply{learnedRoute?.let{put("audioSpecialistRoute",it)}}
+                .put("seed",JSONArray(List(32){0})).apply{learnedRoute?.let{put("audioSpecialistRoute",it)};delivery?.let{put("voiceDelivery",it.wire())}}
             try{
                 val observed=JSONObject(native.request(request.toString()))
                 require(observed.getString("revision")==pin.revision&&observed.getBoolean("planOnly")&&
                     observed.getInt("sampleRate")==inventory.rate&&observed.getInt("frames") in 1..inventory.samples&&
                     observed.getInt("phoneCount") in 1..inventory.capacity)
                 learnedRoute?.let{require(p.same(it,observed.getJSONObject("audioSpecialistSelection")))}
+                delivery?.let{require(p.same(it.wire(),observed.getJSONObject("voiceDelivery")))}
                 true
             }catch(e:Exception){
                 signal.throwIfCanceled()
@@ -83,7 +85,7 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
@@ -93,6 +95,8 @@ internal object NexusVoicePhrases {
         val originalSinging=singingPlan?.let{NexusOriginalSingingPlan.read(it,script,pin.sha,pin.revision)}
             ?.let{if(backingHarmony)NexusOriginalSingingPlan.harmony(it,backingHarmonyPolicy,signal::throwIfCanceled)else it}
         val lines=originalSinging?.rows?:scriptRows(script,literalText)
+        require(delivery==null||delivery.active()&&approvedTask==null&&permit==null&&originalSinging==null&&
+            lines.all{it.getJSONArray("notes").length()==0}){"Speaking pace and stress do not change exact authored singing."}
         val reference=if(listening)(originalSinging?.literalPhrases?.joinToString(" ")?:lines.joinToString(" "){it.getString("text")}).also{
             NexusListeningReview.requireReference(it)
         }else null
@@ -124,6 +128,7 @@ internal object NexusVoicePhrases {
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
+        delivery?.let{identity.put("voiceDelivery",it.wire())}
         originalSinging?.let{identity.put("originalSingingPlanDigest",it.digest)}
         if(backingHarmony)identity.put("originalHarmonyPolicy",backingHarmonyPolicy)
         route?.mark(identity)
@@ -200,6 +205,7 @@ internal object NexusVoicePhrases {
                 pagedRecovery=record.has("phraseTimeline")
                 checkPublication(record,length,maximumWave,reference)
                 if(approvedTask!=null)require(p.same(approvedTask.witness(),record.getJSONObject("signedTask")))
+                delivery?.let{require(p.same(it.wire(),record.getJSONObject("voiceDelivery")))}
                 if(requiredVoice!=null){
                     require(p.canonical(knowledge)==p.canonical(record.getJSONArray("knowledge")))
                     NexusVoiceConditionReadback.requirePolicy(record)
@@ -212,6 +218,7 @@ internal object NexusVoicePhrases {
                         NexusVoiceConditionReadback.requirePhrase(phrase,requiredVoice,knowledge)
                         if(knowledgeContinuity)require(phrase.getString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy)
                         if(knowledgeArticulation)require(phrase.getString("knowledgeArticulationPolicy")==knowledgeArticulationPolicy)
+                        delivery?.let{require(p.same(it.wire(),phrase.getJSONObject("voiceDelivery")))}
                     }
                 }
             }){
@@ -228,6 +235,7 @@ internal object NexusVoicePhrases {
                 if(requiredVoice!=null)q.put("requiredVocalSource",requiredVoice).put("knowledge",knowledge)
                 if(knowledgeContinuity)q.put("knowledgeContinuityPolicy",knowledgeContinuityPolicy)
                 if(knowledgeArticulation)q.put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
+                if(q.getString("mode")!="inspect")delivery?.let{q.put("voiceDelivery",it.wire())}
                 if(q.getString("mode")!="inspect")learnedRoute?.let{q.put("audioSpecialistRoute",it)}
                 val raw=native.request(q.put("method","nativeVoicePhrase").put("expected",pin.revision).toString())
                 return JSONObject(raw).also{
@@ -337,6 +345,7 @@ internal object NexusVoicePhrases {
                 }
             }
             val limits=invoke(JSONObject().put("mode","inspect"))
+            require(delivery==null||limits.optString("deliveryControlPolicy")==NexusVoiceDelivery.POLICY){"The selected Voice edition has no acquired delivery control."}
             val continuityAvailable=limits.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"&&
                 route==null&&(requiredVoice==null||knowledgeContinuity)&&approvedTask==null
             val existingFirst=if(continuityAvailable)try{NexusVoiceTimeline.read(dir,0)}catch(e:java.io.FileNotFoundException){
@@ -374,6 +383,7 @@ internal object NexusVoicePhrases {
                         .put("seed",if(route==null)JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)})else JSONArray(List(32){0}))
                     if(knowledgeContinuity)request.put("knowledgeContinuityPolicy",knowledgeContinuityPolicy)
                     if(knowledgeArticulation)request.put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
+                    delivery?.let{request.put("voiceDelivery",it.wire())}
                     if(continuityEnabled){
                         val continuity=JSONObject().put("policy","asterion.voice-causal-continuity/1").put("root",key).put("phrase",index)
                         if(index>0)continuity.put("previous",checkNotNull(continuityState){"The verified prior Voice continuity state is missing."})
@@ -396,6 +406,7 @@ internal object NexusVoicePhrases {
                     if(requiredVoice!=null)NexusVoiceConditionReadback.requirePhrase(record,requiredVoice,knowledge)
                     if(knowledgeContinuity)require(record.getString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy)
                     if(knowledgeArticulation)require(record.getString("knowledgeArticulationPolicy")==knowledgeArticulationPolicy)
+                    delivery?.let{require(p.same(it.wire(),record.getJSONObject("voiceDelivery")))}
                     val n=record.getJSONObject("timeline").getInt("end")
                     if(line.has("originalSingingSource")){
                         require(record.getString("scoreConditioningPolicy")=="asterion.voice-source-score-conditioned-performance/1"&&p.sha.matches(record.getString("scoreConditioningDigest"))){"The acquired native voice did not consume the exact planned expressive score."}
@@ -571,6 +582,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var retainedSinging by remember(pin){mutableStateOf<String?>(null)}
     var eventPicker by remember(pin){mutableStateOf(false)}
     var gap by remember{mutableStateOf(if(measured)"0" else "120")}
+    var paceText by remember{mutableStateOf("1.0")}
+    var stressEmphasis by remember{mutableStateOf(0f)}
     var maximum by remember{mutableStateOf("4096")}
     var status by remember{mutableStateOf("")}
     var inventory by remember{mutableStateOf<NexusVoiceInventory.Snapshot?>(null)}
@@ -670,6 +683,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         if(!measured)savedDirection?.let{plan->
             TextButton(enabled=idle,onClick={
                 script=plan.script;eventChoice=plan.event;singingMode=plan.singingPlan!=null;retainedSinging=plan.singingPlan;seed=plan.seed;gap=plan.pauseMs.toString();maximum=plan.maximumMiB.toString();listening=plan.listenerText
+                paceText=(plan.delivery?.pace?:1.0).toString();stressEmphasis=(plan.delivery?.emphasis?:0.0).toFloat()
                 chosen=characters.singleOrNull{it.optString("sha256")==plan.character}
                 missingVoice=plan.character?.takeIf{chosen==null};suggested=null
                 status=if(missingVoice!=null)"The original Character revision is unavailable. Select a replacement explicitly." else "Exact retained performance reopened."
@@ -807,13 +821,22 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             if(showDetails&&result.text.isNotBlank())Text(result.text)
             result.issue?.let{Text(it,color=MaterialTheme.colorScheme.error)}
         }
-        val fits=!needsCheck||forecast?.let{it.issue==null}==true
+        val deliveryAvailable=!measured&&!singingMode&&(inventory?.deliveryControl==true||inventory==null&&savedDirection?.delivery!=null)
+        val deliverySpeed=paceText.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0.0}
+        if(deliveryAvailable&&showDetails){
+            OutlinedTextField(paceText,{paceText=it},enabled=idle,singleLine=true,label={Text("Speaking speed · 1 = natural")})
+            Text("Stress emphasis · ${(stressEmphasis*100).toInt()}%",style=MaterialTheme.typography.bodySmall)
+            Slider(stressEmphasis,{stressEmphasis=it},enabled=idle,valueRange=0f..1f)
+            if(deliverySpeed==null)Text("Enter a positive speaking speed.",color=MaterialTheme.colorScheme.error)
+        }
+        val fits=(!needsCheck||forecast?.let{it.issue==null}==true)&&(!deliveryAvailable||deliverySpeed!=null)
         if(idle)Button(enabled=!inspecting&&fits&&missingVoice==null&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null&&pause!=null,onClick={
             val signal=CancellationSignal();active=signal;latestAttemptSaved=false
             scope.launch{
                 try{
                     val expression=eventChoice
                     val isSinging=simpleTask&&singingMode&&expression==null
+                    val delivery=if(deliveryAvailable&&!isSinging)NexusVoiceDelivery(checkNotNull(deliverySpeed),stressEmphasis.toDouble()).takeIf{it.active()}else null
                     val originalPlan=if(isSinging)withContext(Dispatchers.IO){
                         retainedSinging?.takeIf{runCatching{NexusOriginalSingingPlan.read(it,script,pin.sha,pin.revision)}.isSuccess}
                             ?:NexusOriginalSingingPlan.compose(c,pin,script,signal){step->scope.launch(Dispatchers.Main){if(active===signal)status=step}}
@@ -821,18 +844,18 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                     if(originalPlan!=null)retainedSinging=originalPlan
                     val prepared=expression?.line?:automatic?.text?:script
                     val exactScript=if(isSinging)script else if(simpleTask&&expression==null&&inventory?.nativePlanner==true)withContext(Dispatchers.IO){
-                        NexusVoicePhrases.measuredPlan(c,pin,prepared,signal){step->
+                        NexusVoicePhrases.measuredPlan(c,pin,prepared,signal,delivery){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }else prepared
                     val direction=if(!measured)NexusVoiceDirections.Direction(pin.sha,pin.revision,project,if(expression!=null)script else exactScript,simpleTask,seed,
                         checkNotNull(pause),checkNotNull(limit),chosen?.getString("sha256"),listening,
-                        script.takeIf{expression==null&&it!=exactScript},expression,originalPlan)else null
+                        script.takeIf{expression==null&&it!=exactScript},expression,originalPlan,delivery)else null
                     val selected=chosen
                     if(direction!=null)savedDirection=direction
                     val saved=withContext(Dispatchers.IO){
                         direction?.let{NexusVoiceDirections.save(c,it)}
-                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null,singingPlan=originalPlan){step->
+                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null,singingPlan=originalPlan,delivery=delivery){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }

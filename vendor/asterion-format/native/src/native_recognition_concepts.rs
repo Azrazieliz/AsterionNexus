@@ -302,7 +302,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
     }
     fit_cache::wire(&mut identity_hash,&population["subject"],b,c)?;
-    fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v2-group-balanced-metric");
+    fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v4-view-interpolation");
     fit_cache::field(&mut identity_hash,&fit_cache::finish(aperture_hash));
     let identity_digest=fit_cache::finish(identity_hash);
     for (key,hash) in attribute_aperture_hashes {
@@ -373,7 +373,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let identity_result=(||->Result<Value>{
         let old=&prior_model["identityMetric"];
         if prior_ok&&prior["retryIdentity"]!=true&&old["state"]!="identity-metric-resource-pending"&&
-            old["descriptor"]["state"]!="descriptor-resource-pending"&&old["apertureMetric"]["state"]!="aperture-resource-pending"{
+            old["descriptor"]["state"]!="descriptor-resource-pending"&&old["apertureMetric"]["state"]!="aperture-resource-pending"&&old["viewInterpolation"]["state"]!="interpolation-resource-pending"{
             let mut verify=Budget::new(metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes),metric_budget.max_work.saturating_sub(metric_budget.work)/4);
             let accepted=fit_cache::valid(&cache_scope,"identity",&identity_digest,old,&prior_cache["identity"],&mut verify,c);
             metric_budget.charge(verify.work,c)?;
@@ -695,6 +695,11 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
         let result=identity_metric::descriptor_priority(model,&raw,&mut sub,c);b.charge(sub.work,c)?;
         match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")=>Vec::new(),Err(e)=>return Err(e)}
     }else{Vec::new()};
+    let interpolation_priorities=if sc=="subject"{
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let result=identity_metric::interpolation_priority(model,&raw,&mut sub,c);b.charge(sub.work,c)?;
+        match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>Vec::new(),Err(e)=>return Err(e)}
+    }else{Vec::new()};
     let aperture_priorities=if sc=="subject"{
         let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
         let result=identity_aperture::priority(model,&raw,source,&mut sub,c);b.charge(sub.work,c)?;
@@ -801,6 +806,16 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
             proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
                 "margin":null,"status":"learned-positive-retrieval","calibrated":false,
                 "retrievalBasis":"held-out-reviewed-original-expanded-descriptor","descriptorPrioritySimilarity":score,"exclusionAuthority":false}));
+        }
+    }
+    for(term,score)in interpolation_priorities{
+        if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
+            row["viewInterpolationSimilarity"]=json!(score);
+        }else if model["concepts"].as_array().is_some_and(|rows|rows.iter().any(|r|r["term"]==term&&r["scope"]==sc
+            &&!familiar_class(model,r,source))){
+            proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
+                "margin":null,"status":"learned-positive-retrieval","calibrated":false,
+                "retrievalBasis":"held-out-reviewed-view-interpolation","viewInterpolationSimilarity":score,"exclusionAuthority":false}));
         }
     }
     for(term,score)in aperture_priorities{

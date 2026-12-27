@@ -412,6 +412,21 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
             &arch["programs"]["native-surface"],&arch["programs"]["reference-correspondence"],profile)?;
         deps.push("geometry-acquired:geometry-production/reference-correspondence".into());
     }
+    // Only this ordinary newly decoded geometry controller proposes local
+    // skin stress corrections. The same actual topology preparation then
+    // verifies and interpolates the retained proposed influences.
+    {
+        let rows=controller["body"]["bindings"].as_array_mut().ok_or("E_MODEL: actual generated skin controller")?;
+        let at=rows.iter().position(|v|v["name"]=="surface_requirements").ok_or("E_MODEL: generated rig before surface preparation")?;
+        rows.insert(at,json!({"name":"generatedSkinRefinement","value":{"op":"geometry.refine-generated-skin","asset":{"op":"var","name":"proposed_asset"}}}));
+        rows.insert(at+1,json!({"name":"proposed_asset","value":{"op":"get","value":{"op":"var","name":"generatedSkinRefinement"},"path":"/asset"}}));
+        fn attach(v:&mut Value)->bool{
+            if let Some(fields)=v.get_mut("fields").and_then(Value::as_object_mut){if fields.contains_key("surfaceProducer")&&fields.contains_key("surfacePreparation"){
+                fields.insert("generatedSkinRefinement".into(),json!({"op":"get","value":{"op":"var","name":"generatedSkinRefinement"},"path":"/receipt"}));return true;}}
+            match v{Value::Array(rows)=>rows.iter_mut().any(attach),Value::Object(fields)=>fields.values_mut().any(attach),_=>false}
+        }
+        if !attach(&mut controller){return Err("E_MODEL: actual generated skin construction receipt".into());}
+    }
     specialist::route(&mut controller,&heads,&mut controller_contract,b)?;
     Ok(json!({
         "construction-labels":op(&labels,"sequence.encode",json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",

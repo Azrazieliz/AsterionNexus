@@ -231,6 +231,20 @@ internal object NexusIntegratedExecutables {
     }
     fun operationalJournal(c:Context,profile:String):JSONObject?=architectureOrigin(c,profile)?.journal
 
+    /** Numerical transfer may originate only from the accepted general-use
+     * donor, not a newly learned pending trial or limited specialization.
+     * The donor's authenticated terminal journal is separately reopened. */
+    internal fun generalFoundationJournal(c:Context,profile:String):JSONObject?=locked(c,profile){dir->
+        require(profile in setOf("E07","E09"))
+        val snapshot=state(dir,profile)
+        val general=routing(dir,snapshot,profile)?.general?:return@locked null
+        require(!general.candidate)
+        val file=File(dir,"${general.binding.sha}.asterion")
+        if(file.canonicalFile!=file||!file.isFile||file.length()!=general.binding.bytes)return@locked null
+        read(File(dir,"${general.binding.sha}.json")).optJSONObject("journal")?.let(p::copy)
+    }
+
+
     /** Export the exact accepted comparison predecessor without changing
      * the head or its production routes. The caller holds the learning lease. */
     internal fun rollbackCheckpoint(c:Context,profile:String,signal:CancellationSignal):Pair<Revision,JSONObject> =

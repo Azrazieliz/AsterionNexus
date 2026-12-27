@@ -9,9 +9,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** An explicit one-time selection of an existing signed numerical donor.
- * This is only an optional fresh full-course setup, not an ordinary Train
- * dependency. The exact signed target journal decides every continuation. */
+/** Optional fresh initialization from an accepted compatible numerical donor.
+ * Ordinary Train may choose an exactly same-width donor unless the owner
+ * chooses independence. Explicit selection may choose a different width.
+ * No runtime dependency is installed; signed target requests fix continuation. */
 internal object NexusTextFoundationEnrollment {
     private fun prefs(c:Context)=c.getSharedPreferences("nexus-text-foundation-approval",Context.MODE_PRIVATE)
     private fun copy(q:JSONObject)=NexusCorpusProtocol.copy(q)
@@ -33,12 +34,18 @@ internal object NexusTextFoundationEnrollment {
         val actual=checkNotNull(available(c,target,s)){"A compatible fresh acquisition is no longer available."}
         require(NexusCorpusProtocol.same(candidate,actual)){"Selected foundation changed."}
         require(pending(c,target)?.has("targetJob")!=true){"A target journal is already reserved; keep the original selection."}
-        check(prefs(c).edit().putString(target,copy(actual).toString()).commit())
+        check(prefs(c).edit().putString(target,copy(actual).toString()).remove("independent-$target").commit())
     }
     @Synchronized fun clear(c:Context,target:String){
         // Removing the prospective selection cannot rewrite an enrolled
         // signed job, whose exact donor remains in its signed request.
-        check(prefs(c).edit().remove(target).commit())
+        check(prefs(c).edit().remove(target).putBoolean("independent-$target",true).commit())
+    }
+    fun automaticAllowed(c:Context,target:String):Boolean=target in setOf("E07","E09")&&untouched(c,target)&&
+        pending(c,target)==null&&!prefs(c).getBoolean("independent-$target",false)
+    @Synchronized fun enableAutomatic(c:Context,target:String){
+        require(target in setOf("E07","E09")&&pending(c,target)==null&&untouched(c,target))
+        check(prefs(c).edit().remove("independent-$target").commit())
     }
     @Synchronized fun claim(c:Context,target:String,job:String):JSONObject?{
         val selected=pendingFor(c,target,job)?:return null
@@ -107,18 +114,30 @@ internal object NexusTextFoundationEnrollment {
     var refresh by remember(profile){mutableIntStateOf(0)};var show by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf(false)}
     var intent by remember{mutableStateOf<Int?>(null)}
-    val state by produceState<Pair<JSONObject?,JSONObject?>>(null to null,profile,refresh){value=withContext(Dispatchers.IO){
-        runCatching{NexusTextFoundationEnrollment.available(c,profile,CancellationSignal())}.getOrNull() to runCatching{NexusTextFoundationEnrollment.visiblePending(c,profile)}.getOrNull()
+    val state by produceState<Triple<JSONObject?,JSONObject?,Boolean>>(Triple(null,null,false),profile,refresh){value=withContext(Dispatchers.IO){
+        Triple(runCatching{NexusTextFoundationEnrollment.available(c,profile,CancellationSignal())}.getOrNull(),
+            runCatching{NexusTextFoundationEnrollment.visiblePending(c,profile)}.getOrNull(),
+            runCatching{NexusTextFoundationEnrollment.automaticAllowed(c,profile)}.getOrDefault(false))
     }}
-    val candidate=state.first;val selected=state.second
+    val candidate=state.first;val selected=state.second;val automatic=state.third
     LaunchedEffect(intent){val action=intent?:return@LaunchedEffect;busy=true;try{
-        withContext(Dispatchers.IO){if(action==0)NexusTextFoundationEnrollment.clear(c,profile) else NexusTextFoundationEnrollment.approve(c,profile,checkNotNull(candidate),CancellationSignal())}
+        withContext(Dispatchers.IO){when(action){
+            0->NexusTextFoundationEnrollment.clear(c,profile)
+            2->NexusTextFoundationEnrollment.enableAutomatic(c,profile)
+            else->NexusTextFoundationEnrollment.approve(c,profile,checkNotNull(candidate),CancellationSignal())
+        }}
         refresh++;error="";show=false
     }catch(e:Exception){error=e.message?:"Foundation selection unavailable"}finally{busy=false;intent=null}}
     if(candidate!=null||selected!=null){
         if(selected!=null){Text(if(selected.has("targetJob"))"Shared foundation reserved for this full training." else "Shared foundation selected for the next fresh full training.",style=MaterialTheme.typography.bodySmall)
             TextButton(enabled=!busy,onClick={intent=0}){Text(if(selected.has("targetJob"))"Clear future choice (signed training unchanged)" else "Start independently instead")}
-        }else TextButton(enabled=!busy,onClick={show=true}){Text(if(profile=="E07")"Optional · reuse Creator foundation" else "Optional · reuse Writing foundation")}
+        }else if(candidate!=null){
+            if(automatic){
+                Text("Fresh Training can reuse an exactly compatible accepted text foundation without changing architecture size.",style=MaterialTheme.typography.bodySmall)
+                TextButton(enabled=!busy,onClick={intent=0}){Text("Start independently instead")}
+            }else TextButton(enabled=!busy,onClick={intent=2}){Text("Allow automatic compatible foundation reuse")}
+            TextButton(enabled=!busy,onClick={show=true}){Text("Choose this exact foundation")}
+        }
     }
     if(show&&candidate!=null)AlertDialog(onDismissRequest={if(!busy)show=false},title={Text("Reuse the learned text foundation?")},
         text={Text("Reuse the compatible ${candidate!!.getInt("width")}-wide learned representation from your existing ${if(profile=="E07")"Creator" else "Writer"}. Only 33 numerical tensors transfer. This does not copy documents, link the applications or replace the new executable’s own learning. Its optimizer starts fresh. This is the next fresh full training only.")},

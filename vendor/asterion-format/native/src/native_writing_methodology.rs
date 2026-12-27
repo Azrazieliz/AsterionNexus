@@ -158,6 +158,65 @@ fn procedure_plan(edges:BTreeMap<String,BTreeSet<(String,String,String)>>,compos
         }
     }Ok(plans)
 }
+fn exact_intent_span(source:&str,span:&Value,expected:&str)->bool{
+    let Some(pair)=span.as_array().filter(|a|a.len()==2)else{return false};
+    let(Some(start),Some(end))=(pair[0].as_u64().and_then(|n|usize::try_from(n).ok()),pair[1].as_u64().and_then(|n|usize::try_from(n).ok()))else{return false};
+    start<end&&source.get(start..end)==Some(expected)
+}
+/// Reconstruct source-derived procedure guidance from exact authored byte
+/// spans, not from an accepted model assertion or a guessed rule. A direct
+/// source interpretation remains provisional even with exact source bytes.
+fn acquired_procedure_intent(policy:&Policy<'_>,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let report=&policy.row["authoredProcedureIntent"];
+    if report["schema"]!="asterion.creator-authored-procedure-synthesis/2"||report["sourceRoot"]!=policy.row["writtenSourceSha256"]||
+        report["canonicalTruth"]!=false||report["independentlyAccepted"]!=false{return Ok(vec![])}
+    let mut result=Vec::new();
+    for procedure in report["procedures"].as_array().into_iter().flatten(){
+        b.branch()?;
+        let Some(name)=procedure["procedure"].as_str()else{continue};
+        let anchor=&procedure["procedureSourceSpan"];
+        if !exact_intent_span(policy.source,anchor,name){continue}
+        let read=|ordering:&Value,guard:Option<(&str,&Value)>,b:&mut Budget<'_>|->Result<Option<Value>>{
+            let Some(edges)=ordering["strictEdges"].as_array()else{return Ok(None)};
+            let mut proof=BTreeSet::new();
+            for edge in edges{
+                b.branch()?;
+                let(Some(before),Some(after))=(edge["before"].as_str(),edge["after"].as_str())else{return Ok(None)};
+                let witness=&edge["sourceWitness"];
+                if witness["sourceRoot"]!=report["sourceRoot"]||witness["procedureSpan"]!=*anchor||
+                    !exact_intent_span(policy.source,&witness["beforeSpan"],before)||!exact_intent_span(policy.source,&witness["afterSpan"],after){
+                    return Ok(None)
+                }
+                if let Some(span)=witness.get("conditionSpan"){
+                    if guard.is_none_or(|(condition,expected)|span!=expected||!exact_intent_span(policy.source,span,condition)){return Ok(None)}
+                }
+                let provenance=serde_json::to_string(&json!({"sourceRoot":report["sourceRoot"],"beforeSpan":witness["beforeSpan"],"afterSpan":witness["afterSpan"]}))?;
+                proof.insert((before.to_owned(),after.to_owned(),provenance));
+            }
+            if proof.is_empty(){return Ok(None)}
+            let path=format!("acquired-source-procedure/{name}");
+            let mut plan=procedure_plan(BTreeMap::from([(path,proof)]),true,b)?;
+            Ok(plan.pop())
+        };
+        let unconditional=read(&procedure["ordering"],None,b)?;
+        let mut conditional=Vec::new();
+        for case in procedure["conditionalOrdering"].as_array().into_iter().flatten(){
+            b.branch()?;
+            let Some(condition)=case["condition"].as_str()else{continue};
+            let span=&case["conditionSourceSpan"];
+            if !exact_intent_span(policy.source,span,condition){continue}
+            if let Some(plan)=read(&case["orderingIfApplicable"],Some((condition,span)),b)?{
+                conditional.push(json!({"condition":condition,"caseSourceSpan":span,"ifApplicable":plan,"applicabilityEstablished":false}));
+            }
+        }
+        if unconditional.is_some()||!conditional.is_empty(){
+            result.push(json!({"procedure":name,"procedureSourceSpan":anchor,"sourceRoot":report["sourceRoot"],
+                "unconditionalOrder":unconditional,"conditionalOrders":conditional,"conditionsExhaustive":false,
+                "conditionsMutuallyExclusive":false,"independentAcceptance":false}));
+        }
+    }
+    Ok(result)
+}
 /// Actual complete source spans only. Preserve the owner's full brief and
 /// selected continuity before trying Methodology guidance; never chop a
 /// rule or assume an unrelated technical policy is a writing instruction.
@@ -167,10 +226,11 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
     let case=case(q)?;
     let mut capture=base;let mut receipts=Vec::new();let mut added=BTreeSet::<(&str,usize,usize)>::new();
     let outline=case["writing"]["phase"]=="outline";
-    let compose=q["methodologyAdaptiveRevision"]=="native-verified/4";
+    let source_intent=q["methodologyAdaptiveRevision"]=="native-verified/5";
+    let compose=source_intent||q["methodologyAdaptiveRevision"]=="native-verified/4";
     let intent=compose||q["methodologyAdaptiveRevision"]=="native-verified/3";
     let mut shared_edges=BTreeMap::new();
-    for policy in policies{
+    for policy in &policies{
         // Re-use the exact authored byte-span evaluator with only known
         // case observations. Case exemptions are not instructions.
         let prior=crate::knowledge_native::evaluate_written_policy(policy.policy,&case,&Value::Null,b)?;
@@ -237,6 +297,19 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
             if capture.len().checked_add(separator.len()).and_then(|n|n.checked_add(wire.len())).is_some_and(|n|n as u64<=b.limits.memory_bytes){
                 let candidate=format!("{capture}{separator}{wire}");
                 if fits(&candidate,b)?{capture=candidate;}
+            }
+        }
+    }
+    if source_intent&&!outline{
+        for policy in &policies{
+            let plans=acquired_procedure_intent(policy,b)?;
+            if !plans.is_empty(){
+                let wire=serde_json::to_string(&plans)?;
+                let separator="\nSelected Methodology's acquired conditional procedure interpretation, provisional and source-bound. Apply only a relevant condition; the owner direction and authored rule law remain primary. No case exclusivity or compulsory inferred order:\n";
+                if capture.len().checked_add(separator.len()).and_then(|n|n.checked_add(wire.len())).is_some_and(|n|n as u64<=b.limits.memory_bytes){
+                    let candidate=format!("{capture}{separator}{wire}");
+                    if fits(&candidate,b)?{capture=candidate;}
+                }
             }
         }
     }
@@ -328,6 +401,37 @@ pub(super) fn evaluate_output(q:&Value,literal:&str,guidance:Value,b:&mut Budget
         assert!(capture.contains("unresolved-composed-authored-order"));
         assert!(capture.contains(r#""parallelFrontiers":null"#));assert!(capture.contains("noPolicyPrecedenceInferred"));
         Ok(())
+    }
+    #[test]fn exact_acquired_conditional_order_is_used_advisory_only_in_new_production()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let mut q=request();q["methodologyAdaptiveRevision"]=json!("native-verified/5");
+        let source="Method setup action consequence rain. Preserve the scene.";let root=digest(source);
+        let span=|text:&str|{let a=source.find(text).unwrap();json!([a,a+text.len()])};
+        q["knowledge"][0]["writtenSourceSha256"]=json!(root);
+        let a=source.find("Preserve the scene.").unwrap();
+        q["knowledge"][0]["writtenPolicy"]=json!({"schema":"asterion.written-method-rules/6","source":source,"rules":[{
+            "id":"meaning","kind":"preference","span":{"startByte":a,"endByte":source.len()},
+            "condition":{"from":"native","path":"/writing/facts/preservedScene","op":"eq","value":true}}]});
+        let edge=|before:&str,after:&str,guard:bool|{
+            let mut witness=json!({"sourceRoot":root,"procedureSpan":span("Method"),"beforeSpan":span(before),"afterSpan":span(after)});
+            if guard{witness["conditionSpan"]=span("rain")}
+            json!({"before":before,"after":after,"sourceWitness":witness})
+        };
+        q["knowledge"][0]["authoredProcedureIntent"]=json!({"schema":"asterion.creator-authored-procedure-synthesis/2",
+            "sourceRoot":root,"canonicalTruth":false,"independentlyAccepted":false,"procedures":[{
+            "procedure":"Method","procedureSourceSpan":span("Method"),"ordering":{"strictEdges":[edge("setup","action",false)]},
+            "conditionalOrdering":[{"condition":"rain","conditionSourceSpan":span("rain"),
+                "orderingIfApplicable":{"strictEdges":[edge("setup","action",false),edge("action","consequence",true)]}}]}]});
+        let (capture,_)=condition_capture(&q,"Owner brief".into(),&mut b,|_,_|Ok(true))?;
+        assert!(capture.contains("provisional and source-bound"));
+        assert!(capture.contains(r#"[["setup"],["action"],["consequence"]]"#));
+        assert!(capture.contains(r#""applicabilityEstablished":false"#));
+        q["knowledge"][0]["authoredProcedureIntent"]["procedures"][0]["conditionalOrdering"][0]["orderingIfApplicable"]["strictEdges"][1]["after"]=json!("invented");
+        let(capture,_)=condition_capture(&q,"Owner brief".into(),&mut b,|_,_|Ok(true))?;
+        assert!(!capture.contains("invented"));assert!(!capture.contains("consequence"));
+        q["methodologyAdaptiveRevision"]=json!("native-verified/4");
+        let(capture,_)=condition_capture(&q,"Owner brief".into(),&mut b,|_,_|Ok(true))?;
+        assert!(!capture.contains("provisional and source-bound"));Ok(())
     }
     #[test]fn retained_literal_arguments_recompute_exact_unicode_facts_and_writer_context()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);

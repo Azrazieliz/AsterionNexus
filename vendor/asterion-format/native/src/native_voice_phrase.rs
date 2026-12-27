@@ -13,6 +13,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_score_condition.rs"]pub(crate) mod score_condition;
 #[path="voice_lexical_continuity.rs"]pub(crate) mod lexical;
 #[path="voice_score_dynamics.rs"]mod score_dynamics;
+#[path="voice_delivery_control.rs"]pub(crate) mod delivery_control;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -179,7 +180,7 @@ fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value
 fn comparable_retake(a:&Value,z:&Value)->bool{
     let x=&a["performanceFit"];let y=&z["performanceFit"];
     if x["policy"]!=PERFORMANCE_POLICY||y["policy"]!=PERFORMANCE_POLICY||x["targetDigest"]!=y["targetDigest"]||
-        a["knowledgeArticulationPolicy"]!=z["knowledgeArticulationPolicy"]||
+        a["knowledgeArticulationPolicy"]!=z["knowledgeArticulationPolicy"]||a["voiceDelivery"]!=z["voiceDelivery"]||
         (a["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION&&
             (a["vocalConditionReadback"]!=z["vocalConditionReadback"]||a.get("articulationFit").is_none()||z.get("articulationFit").is_none()))||
         a["timeline"]!=z["timeline"]||a["language"]!=z["language"]||a["channels"]!=z["channels"]||a["sampleRate"]!=z["sampleRate"]||
@@ -503,6 +504,14 @@ impl NativeSession{
             if languages.insert(id,language).is_some(){return Err("E_AMBIGUOUS: repeated phone".into())}
             entries.push(json!({"id":id,"language":language,"symbol":operative::field(row,"symbol")?}));
         }
+        let delivery=q.get("voiceDelivery");
+        if let Some(value)=delivery{
+            delivery_control::verify(value)?;
+            if config["deliveryControlPolicy"]!=delivery_control::POLICY||q["reviewTransition"]==true||
+                !matches!(q["mode"].as_str(),Some("produce"|"plan")){
+                return Err("E_SCOPE: acquired Voice delivery control unavailable".into())
+            }
+        }
         let condition=q.get("requiredVocalSource");
         let knowledge_continuity=q["knowledgeContinuityPolicy"]==KNOWLEDGE_CONTINUITY;
         let knowledge_articulation=q["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION;
@@ -538,6 +547,7 @@ impl NativeSession{
             let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"maximumSamples":samples,
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
+            if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
             if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);}
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){result["lexicalContinuationPolicy"]=json!(lexical::POLICY);}
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
@@ -628,6 +638,7 @@ impl NativeSession{
             let lang=languages.get(&id.as_u64().ok_or("E_TYPE: explicit phone")?).ok_or("E_SCOPE: phone outside acquired inventory")?;
             if locale.is_empty()||*lang!=locale{return Err("E_SCOPE: corrections require one matching inventory language".into())}
         }
+        if delivery.is_some()&&!notes.is_empty(){return Err("E_SCOPE: exact authored singing durations remain independent".into())}
         let mut duration=0usize;
         for note in notes{
             let _hz=note["frequency_hz"].as_f64().filter(|v|v.is_finite()&&*v>=1.&&*v<=rate as f64/2.).ok_or("E_RANGE: pitched note")?;
@@ -636,12 +647,14 @@ impl NativeSession{
         }
         if planning{
             let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes});
+            if let Some(value)=delivery{input["voiceDelivery"]=value.clone();}
             if let Some(route)=learned_route{input["audioSpecialistRoute"]=route.clone();}
             let reply=self.invoke_metered(&json!({"operation":"plan/voice","seed":seed,"inputs":input}),b,cancel.clone())?;
             if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){
                 return Err("E_STALE: Voice plan revision".into())
             }
             let plan=&reply["result"];
+            if let Some(value)=delivery{if plan["voiceDelivery"]!=*value{return Err("E_INTEGRITY: actual planned Voice delivery control".into())}}
             if let Some(route)=learned_route{if plan["audioSpecialistSelection"]!=*route{return Err("E_INTEGRITY: acquired Voice planner did not retain the selected route".into())}}
             let clock=&plan["timeline"];
             let end=clock["end"].as_u64().filter(|n|*n>0&&*n<=samples as u64).ok_or("E_CAPACITY: acquired Voice plan clock")?;
@@ -658,6 +671,7 @@ impl NativeSession{
             let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"frames":end,
                 "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
             if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
+            if let Some(value)=delivery{output["voiceDelivery"]=value.clone();}
             b.output(&output)?;return Ok(output)
         }
         let tail_enabled=config["causalTailProjection"]==causal_moments::TAIL_POLICY&&(condition.is_none()||knowledge_continuity||knowledge_articulation)&&q["reviewTransition"]!=true;
@@ -667,6 +681,7 @@ impl NativeSession{
         let features=causal.as_ref().and_then(continuity::State::features);
         let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
             "visualKnowledge":q["knowledge"]});
+        if let Some(value)=delivery{input["voiceDelivery"]=value.clone();}
         let actual_score=if let Some(source)=q.get("originalSingingSource"){
             if config["scoreConditioningPolicy"]!=score_condition::POLICY||q["reviewTransition"]==true{return Err("E_SCOPE: exact acquired score performance route unavailable".into())}
             let score=score_condition::run_score(source,text,phones,notes,&languages,rate,capacity,samples)?;
@@ -691,6 +706,7 @@ impl NativeSession{
         self.check_output_retention(&response["dependencies"],"export",&cancel)?;
         let result=&response["result"];
         let payload=&result["objects"][1]["payload"];
+        if let Some(value)=delivery{if payload["voiceDelivery"]!=*value{return Err("E_INTEGRITY: actual native Voice delivery control".into())}}
         if let Some(score)=&actual_score{if payload["voiceSourceScore"]!=*score{return Err("E_INTEGRITY: acquired controller omitted score conditioning".into())}}
         if let Some(prior)=&prior_text{if payload["voicePriorText"]!=*prior{return Err("E_INTEGRITY: acquired controller omitted exact lexical continuity".into())}}
 
@@ -798,6 +814,7 @@ impl NativeSession{
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
         if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
+        if let Some(value)=delivery{output["voiceDelivery"]=value.clone();}
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if knowledge_continuity&&causal.is_some(){output["knowledgeContinuityPolicy"]=json!(KNOWLEDGE_CONTINUITY);}
         if knowledge_articulation{output["knowledgeArticulationPolicy"]=json!(KNOWLEDGE_ARTICULATION);}

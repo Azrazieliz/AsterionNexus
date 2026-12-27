@@ -5,6 +5,7 @@ use crate::{Result,operative::Budget};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use super::Moments;
+#[path="artwork_identity_projective.rs"]mod projective;
 pub(super) const SCHEMA:&str="asterion.artwork-k01-local-latent-consensus/1";
 #[derive(Clone,Debug)]
 pub(crate) struct LocalMap{c:usize,w:usize,h:usize,values:Vec<f64>,support:Vec<f64>,moments:Moments}
@@ -76,8 +77,9 @@ fn reciprocal(a:&LocalMap,z:&LocalMap,b:&mut Budget<'_>)->Result<Vec<Option<(usi
     }).collect())
 }
 pub(super) const RECOVERY:&str="asterion.artwork-k01-local-affine-recovery/1";
+pub(super) const PERSPECTIVE:&str="asterion.artwork-k01-local-perspective-recovery/1";
 type Matches=Vec<Option<(usize,f64)>>;
-#[derive(Clone)]struct Recovered{parent:usize,source:usize,confidence:f64,residual:f64,anchors:Vec<[usize;2]>}
+#[derive(Clone)]struct Recovered{parent:usize,source:usize,confidence:f64,residual:f64,anchors:Vec<[usize;2]>,projective:bool}
 fn point(index:usize,w:usize)->[f64;2]{[(index%w)as f64,(index/w)as f64]}
 fn cross(a:[f64;2],z:[f64;2])->f64{a[0]*z[1]-a[1]*z[0]}
 fn sub(a:[f64;2],z:[f64;2])->[f64;2]{[a[0]-z[0],a[1]-z[1]]}
@@ -155,16 +157,78 @@ fn recover_neighbors(parent:&LocalMap,reference:&LocalMap,matched:&mut Matches,b
         if d>allowed+1e-12{continue}
         let confidence=trust/(1.+residual)*if allowed>0.{allowed/(allowed+d)}else{1.};
         if confidence<=0.{continue}*counts.entry(source).or_insert(0usize)+=1;
-        proposals.push(Recovered{parent:i,source,confidence,residual,anchors});
+        proposals.push(Recovered{parent:i,source,confidence,residual,anchors,projective:false});
     }
     proposals.retain(|p|counts[&p.source]==1);
     for p in &proposals{matched[p.parent]=Some((p.source,p.confidence));}
     Ok(Some(proposals))
 }
-pub(super) fn plan(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,false,false,b)}
-pub(super) fn plan_assessed(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,true,false,b)}
-pub(super) fn plan_recovered(references:&[LocalMap],parent:&LocalMap,assess:bool,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,assess,true,b)}
-fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,b:&mut Budget<'_>)->Result<Value>{
+// Connected observed alpha support prevents a chart from borrowing
+// landmarks across entirely disconnected apertures. No projected pose or
+// unseen region is inferred from a missing cell.
+fn components(map:&LocalMap)->Vec<usize>{
+    let mut labels=vec![usize::MAX;map.support.len()];
+    let mut stack=Vec::new();
+    for i in 0..labels.len(){if map.support[i]<=0.||labels[i]!=usize::MAX{continue}
+        labels[i]=i;stack.push(i);
+        while let Some(j)=stack.pop(){let x=j%map.w;let y=j/map.w;
+            for k in [x.checked_sub(1).map(|_|j-1),(x+1<map.w).then_some(j+1),y.checked_sub(1).map(|_|j-map.w),(y+1<map.h).then_some(j+map.w)].into_iter().flatten(){
+                if labels[k]==usize::MAX&&map.support[k]>0.{labels[k]=i;stack.push(k);}
+            }
+        }
+    }labels
+}
+fn direction_sector(target:usize,anchor:usize,w:usize)->usize{
+    let[x,y]=point(target,w);let[p,q]=point(anchor,w);let sign=|v:f64|if v<0.{0}else if v>0.{2}else{1};sign(p-x)+3*sign(q-y)
+}
+fn perspective_neighbors(parent:&LocalMap,reference:&LocalMap,original:&Matches,matched:&mut Matches,b:&mut Budget<'_>)->Result<Option<Vec<Recovered>>>{
+    let unresolved=(0..matched.len()).filter(|&i|matched[i].is_none()&&parent.support[i]>0.).count()as u64;
+    if unresolved==0{return Ok(Some(Vec::new()))}
+    let n=matched.len()as u64;
+    // At most four choose eight chart fits, all held-out anchors. Actual
+    // feature grid search is metered, no truncation to a lucky subset.
+    let estimate=unresolved.checked_mul(n.checked_mul(24).and_then(|v|v.checked_add(120_000+parent.c as u64*128)).ok_or("E_LIMIT: projective chart work")?)
+        .and_then(|v|v.checked_add(n.checked_mul(parent.c as u64*16+128)?));
+    if estimate.is_none_or(|v|v>b.limits.work.saturating_sub(b.work)){return Ok(None)}
+    b.charge(n.checked_mul(parent.c as u64*16+128).ok_or("E_LIMIT: projective feature geometry")?,0)?;
+    let pcomp=components(parent);let rcomp=components(reference);
+    let pn=parent.normalized();let rn=reference.normalized();
+    let shared=(0..parent.c).filter(|&k|parent.moments.spread[k]>0.&&reference.moments.spread[k]>0.).collect::<Vec<_>>();
+    if shared.is_empty(){return Ok(Some(Vec::new()))}
+    let distance=|i:usize,j:usize|shared.iter().map(|&k|(pn[k*original.len()+i]-rn[k*reference.support.len()+j]).powi(2)).sum::<f64>()/shared.len()as f64;
+    let occupied=matched.iter().flatten().map(|(j,_)|*j).collect::<BTreeSet<_>>();
+    let mut counts=BTreeMap::new();let mut proposals=Vec::new();
+    for i in 0..original.len(){if matched[i].is_some()||parent.support[i]<=0.{continue}
+        b.check()?;b.charge(n*24+120_000+parent.c as u64*128,0)?;
+        let mut sectors:[Option<(f64,usize,usize,f64)>;9]=[None;9];
+        let target=point(i,parent.w);
+        for (j,m) in original.iter().enumerate(){
+            let Some((z,confidence))=*m else{continue};if pcomp[j]!=pcomp[i]||confidence<=0.{continue}
+            let p=point(j,parent.w);let dx=p[0]-target[0];let dy=p[1]-target[1];
+            let sector=direction_sector(i,j,parent.w);if sector==4{continue}
+            let d=dx*dx+dy*dy;
+            if sectors[sector].is_none_or(|old|d<old.0){sectors[sector]=Some((d,j,z,confidence));}
+        }
+        let chart=sectors.into_iter().flatten().collect::<Vec<_>>();if chart.len()<5{continue}
+        let anchors=chart.iter().map(|r|[r.1,r.2]).collect::<Vec<_>>();
+        let Some((source,residual))=projective::recover(i,&anchors,parent.w,parent.h)else{continue};
+        if reference.support[source]<=0.||occupied.contains(&source)||anchors.iter().any(|a|rcomp[a[1]]!=rcomp[source]){continue}
+        let observed=distance(i,source);let allowed=anchors.iter().map(|[a,z]|distance(*a,*z)).fold(0f64,f64::max);
+        if !observed.is_finite()||!allowed.is_finite(){return Err("E_NUMERIC: actual projective recovered feature evidence".into());}
+        if observed>allowed+1e-12{continue}
+        let trust=chart.iter().map(|r|r.3).fold(1f64,f64::min);
+        let confidence=trust/(1.+residual)*if allowed>0.{allowed/(allowed+observed)}else{1.};
+        if confidence<=0.{continue}*counts.entry(source).or_insert(0usize)+=1;
+        proposals.push(Recovered{parent:i,source,confidence,residual,anchors,projective:true});
+    }
+    proposals.retain(|p|counts[&p.source]==1);
+    for p in &proposals{matched[p.parent]=Some((p.source,p.confidence));}Ok(Some(proposals))
+}
+pub(super) fn plan(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,false,false,false,b)}
+pub(super) fn plan_assessed(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,true,false,false,b)}
+pub(super) fn plan_recovered(references:&[LocalMap],parent:&LocalMap,assess:bool,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,assess,true,false,b)}
+pub(super) fn plan_perspective(references:&[LocalMap],parent:&LocalMap,assess:bool,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,assess,true,true,b)}
+fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,perspective:bool,b:&mut Budget<'_>)->Result<Value>{
     b.check()?;
     if references.iter().any(|r|r.c!=parent.c||r.w!=parent.w||r.h!=parent.h){return Err("E_SHAPE: actual same-producer K01 local features".into());}
     let grids=references.iter().map(|r|[r.w,r.h]).collect::<Vec<_>>();
@@ -189,7 +253,8 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,b
         return Ok(envelope("resource-deferred",Vec::new()));
     }
     let mut correspondence=Vec::new();for r in references{b.check()?;correspondence.push(reciprocal(parent,r,b)?);}
-    let mut recovered=BTreeMap::<(usize,usize),Recovered>::new();let mut recovery_deferred=false;
+    let original=perspective.then(||correspondence.clone());
+    let mut recovered=BTreeMap::<(usize,usize),Recovered>::new();let mut recovery_deferred=false;let mut perspective_deferred=false;
     if recovery{
         // A complete independently supported intervention must fit its real
         // transport allowance. No partially searched claim or fixed count.
@@ -216,8 +281,24 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,b
             if recovery_deferred{recovered.clear()}else{correspondence=trial}
         }
     }
+    if let Some(original)=original{
+        let base=estimate.unwrap().1;
+        let core=visible.checked_mul(views).and_then(|n|n.checked_mul(c.checked_mul(32)?.checked_add(16)?)).and_then(|n|n.checked_add(base.checked_mul(3)?));
+        let potential=visible.checked_mul(views).and_then(|v|v.checked_mul(512));
+        if core.is_none_or(|v|v>b.limits.work.saturating_sub(b.work))||potential.is_none_or(|v|v>b.limits.output_bytes.saturating_sub(base)||v>b.limits.memory_bytes.saturating_sub(base)){
+            perspective_deferred=true;
+        }else{
+            let mut trial=correspondence.clone();let original_limit=b.limits.work;b.limits.work=original_limit-core.unwrap();
+            let mut rows=BTreeMap::new();
+            let result=(||->Result<()>{for (v,r) in references.iter().enumerate(){match perspective_neighbors(parent,r,&original[v],&mut trial[v],b)?{
+                Some(found)=>for row in found{rows.insert((row.parent,v),row);},
+                None=>{perspective_deferred=true;break;}
+            }}Ok(())})();b.limits.work=original_limit;result?;
+            if !perspective_deferred{correspondence=trial;recovered.extend(rows);}
+        }
+    }
     let mut cells=Vec::new();let mut intervals=Vec::new();let mut recovery_proof=Vec::new();
-    let recovery_bytes=if recovery&&!recovery_deferred{(recovered.len()as u64).saturating_mul(512)}else{0};
+    let recovery_bytes=if recovery{(recovered.len()as u64).saturating_mul(512)}else{0};
     let retain=assess&&if recovery{
         estimate.is_some_and(|(_,bytes)|visible.checked_mul(views.saturating_mul(32).saturating_add(768)).and_then(|n|bytes.checked_add(n)).and_then(|n|n.checked_add(recovery_bytes)).is_some_and(|n|n<=b.limits.output_bytes&&n<=b.limits.memory_bytes)&&visible.checked_mul(views).and_then(|n|n.checked_mul(c.checked_mul(32)?.checked_add(16)?)).and_then(|n|n.checked_add(bytes.checked_mul(3)?)).and_then(|n|n.checked_add(visible.saturating_mul(1024))).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work)))
     }else{
@@ -247,7 +328,8 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,b
         }
         let has_interval=strongest.is_some();let has_direction=direction.iter().any(|d|*d!=0.);
         if has_interval||has_direction{for (view,_,_) in &agreed{if let Some(row)=recovered.get(&(i,*view)){
-            recovery_proof.push(json!({"index":i,"view":view,"cell":row.source,"anchors":row.anchors,"heldOutResidualCells":row.residual}));
+            let mut proof=json!({"index":i,"view":view,"cell":row.source,"anchors":row.anchors,"heldOutResidualCells":row.residual});
+            if perspective{proof["model"]=json!(if row.projective{"projective"}else{"affine"});}recovery_proof.push(proof);
         }}}
         if let Some((_,row))=strongest{intervals.push(row);}
         if has_direction{
@@ -255,7 +337,8 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,b
         }
     }
     let mut result=envelope("measured",cells);
-    if recovery{result["recovery"]=json!({"schema":RECOVERY,"status":if recovery_deferred{"resource-deferred"}else{"measured"},"witnesses":recovery_proof});}
+    if recovery{result["recovery"]=json!({"schema":if perspective{PERSPECTIVE}else{RECOVERY},"status":if recovery_deferred&&(!perspective||perspective_deferred){"resource-deferred"}else{"measured"},"witnesses":recovery_proof});
+        if perspective{result["recovery"]["perspectiveStatus"]=json!(if perspective_deferred{"resource-deferred"}else{"measured"});}}
     if assess&&retain{result["assessment"]=json!({"schema":"asterion.artwork-k01-local-appearance/1","selection":"strongest-stable-channel-per-corroborated-cell","cells":intervals});}
     Ok(result)
 }
@@ -281,7 +364,8 @@ impl Field{
             cells.insert(i,delta);
         }if raw.get("assessment").is_some(){validate_intervals(raw,c,views)?;}
         if let Some(recovery)=raw.get("recovery"){
-            if recovery["schema"]!=RECOVERY||!matches!(recovery["status"].as_str(),Some("measured"|"resource-deferred")){return Err("E_SCOPE: actual affine recovery protocol".into());}
+            let perspective=recovery["schema"]==PERSPECTIVE;
+            if (!perspective&&recovery["schema"]!=RECOVERY)||perspective&&!matches!(recovery["perspectiveStatus"].as_str(),Some("measured"|"resource-deferred"))||!matches!(recovery["status"].as_str(),Some("measured"|"resource-deferred")){return Err("E_SCOPE: actual affine recovery protocol".into());}
             let rows=recovery["witnesses"].as_array().ok_or("E_TYPE: actual affine witnesses")?;
             if recovery["status"]=="resource-deferred"&&!rows.is_empty(){return Err("E_EVIDENCE: deferred affine recovery cannot claim witnesses".into());}
             let mut incidence=BTreeSet::new();
@@ -296,12 +380,24 @@ impl Field{
                 let j=usize::try_from(row["cell"].as_u64().ok_or("E_TYPE: affine source cell")?)?;
                 let anchors:Vec<[usize;2]>=serde_json::from_value(row["anchors"].clone())?;
                 let mut a=BTreeSet::new();let mut z=BTreeSet::new();
-                if i>=extent||v>=views||j>=extent||anchors.len()<4||!seen.insert((i,v))||
+                let projective=perspective&&row["model"]=="projective";
+                if perspective&&!matches!(row["model"].as_str(),Some("affine"|"projective"))||projective&&recovery["perspectiveStatus"]!="measured"{return Err("E_EVIDENCE: actual projective recovery status".into());}
+                if i>=extent||v>=views||j>=extent||anchors.len()<(if projective{5}else{4})||!seen.insert((i,v))||
                     row["heldOutResidualCells"].as_f64().is_none_or(|r|!(0.0..=1.+1e-12).contains(&r))||
                     anchors.iter().any(|[p,q]|*p>=extent||*q>=extent||*p==i||*q==j||!a.insert(*p)||!z.insert(*q)||
-                        (p%w).abs_diff(i%w)>1||(p/w).abs_diff(i/w)>1)||
+                        !projective&&((p%w).abs_diff(i%w)>1||(p/w).abs_diff(i/w)>1))||
                     !incidence.contains(&(i,v,j)){
                     return Err("E_EVIDENCE: exact independent affine recovery witness".into());
+                }
+                // The actual expensive held-out chart was constructed before
+                // the private signed plan. Each window verifies its digest
+                // and exact distinct sector/feature incidence, avoiding
+                // repeating every source chart fit for each output tile.
+                if projective{
+                    let mut sectors=BTreeSet::new();
+                    if anchors.len()>8||anchors.iter().any(|a|!sectors.insert(direction_sector(i,a[0],w))){
+                        return Err("E_EVIDENCE: actual projective chart directional support".into());
+                    }
                 }
             }
         }

@@ -342,6 +342,13 @@ fn window(
     let lexical_continuity=causal_continuity&&crate::native_session::voice_phrase::lexical::admitted(src)?;
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
+    let delivery_control=src["voiceDeliveryControl"]==crate::native_session::voice_phrase::delivery_control::POLICY;
+    if delivery_control{
+        crate::native_session::voice_phrase::delivery_control::bind(&mut program,usize::try_from(cap)?)?;
+        templates["productionContract"]["inputs"]["voiceDelivery"]=contract("e06","produce/voice",&["voiceDelivery"],&[])["inputs"]["voiceDelivery"].clone();
+        program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields").and_then(Value::as_object_mut)
+            .ok_or("E_MODEL: actual Voice delivery receipt")?.insert("voiceDelivery".into(),crate::native_session::voice_phrase::delivery_control::input());
+    }
     // The exact acquired production prefix also owns a deterministic
     // planning operation. It stops before random latent initialization,
     // the flow, decoder, PCM preparation and WAV encoding.
@@ -354,6 +361,10 @@ fn window(
         "pronunciation":{"op":"var","name":"pronunciation"},
         "timeline":{"op":"var","name":"timeline"}}});
     let mut plan_contract=contract("e06","plan/voice",&["instruction","phones","notes","revision","seed"],&["pronunciation","timeline"]);
+    if delivery_control{
+        plan_contract["inputs"]["voiceDelivery"]=contract("e06","plan/voice",&["voiceDelivery"],&[])["inputs"]["voiceDelivery"].clone();
+        plan["body"]["value"]["body"]["fields"]["voiceDelivery"]=crate::native_session::voice_phrase::delivery_control::input();
+    }
     if audio_routing::bind(&mut plan,&refs["audioSpecialistHeads"],true,b)?{
         plan_contract["inputs"]["audioSpecialistRoute"]=contract("e06","plan/voice",&["audioSpecialistRoute"],&[])["inputs"]["audioSpecialistRoute"].clone();
     }
@@ -441,6 +452,7 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    if delivery_control{production_card["deliveryControlPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::POLICY);}
     if lexical_continuity{production_card["lexicalContinuationPolicy"]=json!(crate::native_session::voice_phrase::lexical::POLICY);}
     if score_conditioned{production_card["scoreConditioningPolicy"]=json!(crate::native_session::voice_phrase::score_condition::POLICY);}
     if src["voiceSingingPlanner"]=="asterion.voice-acquired-original-singing-plan/1"{

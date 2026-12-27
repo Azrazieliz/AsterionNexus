@@ -830,6 +830,7 @@ internal object NexusProgressiveCanvas {
                                 .put("parent",crop).put("references",source.getJSONArray("views"))
                             if(artworkPlan.localReferenceAssessment)q.put("referenceLocalAssessment",true)
                             if(artworkPlan.localReferenceGeometry)q.put("referenceLocalGeometry",true)
+                            if(artworkPlan.localPerspectiveGeometry)q.put("referenceLocalPerspective",true)
                             try{
                                 val text=q.toString();require(text.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact K01 reference projection request"}
                                 progress("Observing the selected Character’s visual reference through the acquired image encoder")

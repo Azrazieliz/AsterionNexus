@@ -341,7 +341,7 @@ impl NativeSession{
     fn methodology_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,guidance:&Value,
         b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,String,Option<Value>,Option<Value>)>{
         let mut captured=sha_text(base_capture);
-        let intent=matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/3"|"native-verified/4"));
+        let intent=matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/3"|"native-verified/4"|"native-verified/5"));
         let strict=intent||q["methodologyAdaptiveRevision"]=="native-verified/2";
         if (!strict&&q["methodologyAdaptiveRevision"]!="native-verified/1")||guidance.is_null(){return Ok((observed,captured,None,None))}
         let receipt_schema=if intent{"asterion.writing-methodology-revision/3"}else if strict{"asterion.writing-methodology-revision/2"}else{"asterion.writing-methodology-revision/1"};
@@ -571,7 +571,7 @@ Complete draft to revise:
                 let mut associations=Vec::new();
                 for row in rules.as_array().ok_or("E_TYPE: actual Writing Knowledge roster")?{
                     if row["relations"].is_object(){
-                        let mut row=row.clone();row.as_object_mut().unwrap().remove("writtenPolicy");row.as_object_mut().unwrap().remove("writtenSourceSha256");
+                        let mut row=row.clone();row.as_object_mut().unwrap().remove("writtenPolicy");row.as_object_mut().unwrap().remove("writtenSourceSha256");row.as_object_mut().unwrap().remove("authoredProcedureIntent");
                         associations.push(row);
                     }else if row["writtenPolicy"].is_null(){return Err("E_TYPE: writing Knowledge has neither observed relations nor authored policy".into());}
                 }

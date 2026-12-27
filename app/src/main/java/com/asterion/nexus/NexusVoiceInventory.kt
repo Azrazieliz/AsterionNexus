@@ -19,7 +19,7 @@ import org.json.JSONObject
 internal object NexusVoiceInventory{
     data class Event(val label:String,val source:String,val start:Long,val end:Long)
     data class Phone(val language:String,val id:Int,val symbol:String,val event:Event?=null)
-    data class Snapshot(val capacity:Int,val samples:Int,val rate:Int,val phones:List<Phone>,val textBytes:Int,val nativePlanner:Boolean=false,val automaticSinging:Boolean=false)
+    data class Snapshot(val capacity:Int,val samples:Int,val rate:Int,val phones:List<Phone>,val textBytes:Int,val nativePlanner:Boolean=false,val automaticSinging:Boolean=false,val deliveryControl:Boolean=false)
     data class Page(val rows:List<Phone>,val total:Int)
     const val PAGE=24
     fun read(info:JSONObject,revision:String):Snapshot{
@@ -55,7 +55,7 @@ internal object NexusVoiceInventory{
         }
         fun value(key:String)=Math.toIntExact(NexusNativeTaskOptions.positiveInteger(info,key))
         require(phones.isNotEmpty()&&mapped.keys.all{it in seen})
-        return Snapshot(value("phoneCapacity"),value("maximumSamples"),value("sampleRate"),phones,value("textBytes"),info.optBoolean("nativePlanner",false),info.optString("automaticSingingPolicy")==NexusOriginalSingingPlan.POLICY)
+        return Snapshot(value("phoneCapacity"),value("maximumSamples"),value("sampleRate"),phones,value("textBytes"),info.optBoolean("nativePlanner",false),info.optString("automaticSingingPolicy")==NexusOriginalSingingPlan.POLICY,info.optString("deliveryControlPolicy")==NexusVoiceDelivery.POLICY)
     }
     fun page(phones:List<Phone>,query:String,page:Int,check:()->Unit={}):Page{
         require(page>=0)

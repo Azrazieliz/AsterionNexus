@@ -38,6 +38,7 @@ class NexusArtworkFramingTest {
         assertFalse(NexusArtworkJobs.plan(legacy).lateGlobalRefinement)
         assertFalse(NexusArtworkJobs.plan(legacy).transparentPointLight)
         assertFalse(NexusArtworkJobs.plan(legacy).transparentAreaLight)
+        assertFalse(NexusArtworkJobs.plan(legacy).localPerspectiveGeometry)
         val current=NexusArtworkPlan().wire()
         assertEquals("aspect-native/1",NexusArtworkJobs.plan(current).frameFit)
         assertTrue(NexusArtworkJobs.plan(current).subjectReconciliation)
@@ -50,6 +51,7 @@ class NexusArtworkFramingTest {
         assertTrue(NexusArtworkJobs.plan(current).lateGlobalRefinement)
         assertTrue(NexusArtworkJobs.plan(current).transparentPointLight)
         assertTrue(NexusArtworkJobs.plan(current).transparentAreaLight)
+        assertTrue(NexusArtworkJobs.plan(current).localPerspectiveGeometry)
     }
     @Test fun noCharacterCanTradeItsIdentityForAnotherAndMissingEvidenceIsNotAGain(){
         fun review(a:Double,b:Double?=null,contrast:Double=0.1)=JSONObject()

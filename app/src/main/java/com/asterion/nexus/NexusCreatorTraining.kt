@@ -963,7 +963,7 @@ internal object NexusCreatorTraining {
     }
     internal fun textFoundationCandidate(c:Context,target:String,signal:CancellationSignal):JSONObject?{
         val donor=if(target=="E07")"E09" else if(target=="E09")"E07" else return null
-        val acquired=NexusIntegratedExecutables.acquisition(c,donor)?:return null
+        val acquired=NexusIntegratedExecutables.generalFoundationJournal(c,donor)?:return null
         if(!acquired.optBoolean("complete"))return null
         val id=acquired.getString("job")
         return NexusCreatorDrafts(c,id).exclusive{
@@ -987,18 +987,34 @@ internal object NexusCreatorTraining {
             };return
         }
         if(!fresh)return
-        val selected=NexusTextFoundationEnrollment.claim(c,reviewed.getString("profile"),reviewed.getString("job"))?:return
+        val target=reviewed.getString("profile");val job=reviewed.getString("job")
+        val width=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+            .getJSONObject("ownedArchitecture").getInt("context_width")
+        val explicit=NexusTextFoundationEnrollment.claim(c,target,job)
+        // An ordinary fresh Train may reuse an already accepted exact
+        // same-width foundation. Never choose a smaller/larger architecture
+        // because another executable happens to exist and never add a
+        // runtime dependency. A declined or incompatible donor is optional.
+        val selected=explicit?:if(NexusTextFoundationEnrollment.automaticAllowed(c,target)){
+            runCatching{textFoundationCandidate(c,target,signal)?.takeIf{it.getInt("width")==width}}
+                .onFailure{signal.throwIfCanceled()}.getOrNull()
+        }else null
+        if(selected==null)return
         val id=selected.getString("job");val profile=selected.getString("profile")
-        NexusCreatorDrafts(c,id).exclusive{
+        fun bind():JSONObject=NexusCreatorDrafts(c,id).exclusive{
             val donor=textFoundationDonor(c,id,profile,signal)
-            require(donor.requestSha==selected.getString("requestSha256")&&donor.checkpointSha==selected.getString("checkpointSha256")){"The explicitly selected foundation changed."}
+            require(donor.requestSha==selected.getString("requestSha256")&&donor.checkpointSha==selected.getString("checkpointSha256")){"The selected foundation changed."}
             val raw=donor.portableJournal()
-            val width=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject("ownedArchitecture").getInt("context_width")
             require(width==selected.getInt("width")){"Selected foundation needs its exact compatible fresh target architecture."}
             val bound=NexusTextFoundationTransfer.bindFreshTarget(reviewed,raw.request,raw.progress)
-            NexusTextFoundationEnrollment.reserve(c,reviewed.getString("profile"),reviewed.getString("job"),selected)
-            reviewed.put("authority",bound.getJSONObject("authority")).put("proposal",bound.getJSONObject("proposal"))
+            NexusNativeHost.initialize(c)
+            require(org.asterion.runtime.InitialAcquisition.textFoundationCompatible(raw.request,p.utf8(bound.toString()))){"Incompatible learned foundation"}
+            signal.throwIfCanceled()
+            if(explicit!=null)NexusTextFoundationEnrollment.reserve(c,target,job,selected)
+            bound
         }
+        val bound=if(explicit!=null)bind()else runCatching{bind()}.onFailure{signal.throwIfCanceled()}.getOrNull()?:return
+        reviewed.put("authority",bound.getJSONObject("authority")).put("proposal",bound.getJSONObject("proposal"))
     }
     private fun advanceTextFoundation(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal):ByteArray{
         val grant=approved.getJSONObject("authority").getJSONObject("textFoundationTransfer")

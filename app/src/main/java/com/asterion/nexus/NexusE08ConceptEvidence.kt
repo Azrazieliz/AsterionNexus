@@ -65,7 +65,8 @@ internal object NexusE08ConceptEvidence {
         fun retry(value:Cached)=retryPendingIdentityMetric&&(value.model.optBoolean("attributeProjectionPending")||value.model.optBoolean("associationPending")||value.model.optJSONObject("identityMetric")?.let{
             it.optString("state")=="identity-metric-resource-pending"||
                 it.optJSONObject("descriptor")?.optString("state")=="descriptor-resource-pending"||
-                it.optJSONObject("apertureMetric")?.optString("state")=="aperture-resource-pending"
+                it.optJSONObject("apertureMetric")?.optString("state")=="aperture-resource-pending"||
+                it.optJSONObject("viewInterpolation")?.optString("state")=="interpolation-resource-pending"
         }==true)
         cached?.takeIf{it.edition==edition&&it.revision==revision&&it.examples==examples&&!retry(it)}?.let{return it.model}
         val data=org.json.JSONTokener(examples).nextValue()

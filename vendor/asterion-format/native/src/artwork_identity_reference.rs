@@ -157,6 +157,13 @@ pub(super) fn seal_local_recovered(identity:&str,knowledge:&Value,parent:&Value,
     local::Field::parse(&value["local"],c,views.len())?;
     value["digest"]=json!(digest(&value,b)?);Ok(value)
 }
+pub(super) fn seal_local_perspective(identity:&str,knowledge:&Value,parent:&Value,views:&[Value],bounds:[f64;4],delta:Vec<f64>,references:&[LocalMap],parent_map:&LocalMap,revision:&str,head:&str,style:&Value,assess:bool,b:&mut Budget<'_>)->Result<Value>{
+    let c=delta.len();let mut value=seal(identity,knowledge,parent,views,bounds,delta,revision,head,style,b)?;
+    if references.len()!=views.len(){return Err("E_EVIDENCE: exact K01 local source roster".into());}
+    value["schema"]=json!(LOCAL_PLAN);value["local"]=local::plan_perspective(references,parent_map,assess,b)?;
+    local::Field::parse(&value["local"],c,views.len())?;
+    value["digest"]=json!(digest(&value,b)?);Ok(value)
+}
 /// Retain the actual stable independent-view intervals separately from the
 /// parent-conditioned intervention. A good parent can have zero delta while
 /// still providing useful evidence against a later candidate regression.

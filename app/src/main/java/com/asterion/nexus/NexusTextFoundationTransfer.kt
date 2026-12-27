@@ -27,7 +27,7 @@ internal object NexusTextFoundationTransfer {
         return JSONObject().put("schema",GRANT).put("sourceProfile",profile(donor)).put("targetProfile",profile(target))
             .put("job",donor.getString("job")).put("requestSha256",sha(donorRequest)).put("checkpointSha256",sha(donorProgress))
     }
-    /** Call only in the explicit approved fresh-target enrollment flow, before signing its exact request. */
+    /** Call only in the approved fresh-target enrollment flow, before signing its exact request. */
     fun bindFreshTarget(target:JSONObject,donorRequest:ByteArray,donorProgress:ByteArray):JSONObject{
         val copy=JSONObject(target.toString());val authority=copy.getJSONObject("authority");val origin=source(copy)
         require(!authority.has("textFoundationTransfer")&&!origin.has("textFoundationInitialization")&&!authority.has("adapterFocus")&&!authority.has("refinementFocus"))

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 #[path="native_identity_descriptor.rs"]mod descriptor;
+#[path="native_identity_interpolation.rs"]mod interpolation;
 
 const SCHEMA:&str="asterion.e08-identity-metric/1";
 
@@ -289,6 +290,11 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")=>json!({"state":"descriptor-resource-pending",
                 "confidenceCalibrated":false,"canonicalWrite":false,"exclusionAuthority":false}),
             Err(e)=>return Err(e)};
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let alternate=interpolation::fit(&train,&evaluated,&weights,&mut sub,c);b.charge(sub.work,c)?;
+        receipt["viewInterpolation"]=match alternate{Ok(v)=>v,
+            Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>json!({"state":"interpolation-resource-pending"}),
+            Err(e)=>return Err(e)};
         if receipt["state"]=="qualified-retrieval-priority"{
             let mut promoted=receipt;promoted["weights"]=json!(weights);
             // The runtime uses this exact evaluated fit-only CH bank for
@@ -301,6 +307,9 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
     })
 }
 
+pub(super) fn interpolation_priority(model:&Value,embedding:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<(String,f64)>>{
+    interpolation::retrieve(&model["identityMetric"]["viewInterpolation"],embedding,b,c)
+}
 pub(super) fn descriptor_priority(model:&Value,embedding:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<(String,f64)>>{
     descriptor::retrieve(&model["identityMetric"]["descriptor"],embedding,b,c)
 }

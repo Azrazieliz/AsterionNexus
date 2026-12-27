@@ -345,6 +345,10 @@ impl<'a> Model<'a> {
         if lexical!=(src["voiceLexicalContinuation"]=="asterion.voice-acquired-lexical-continuation/1")||src.get("voiceLexicalContinuation").is_some()&&!lexical||lexical&&!scored{
             return Err("E_MODEL: exact prior-only lexical Voice edition".into());
         }
+        if src.get("voiceDeliveryControl").is_some()&&(profile!="E06"||!lexical||
+            src["voiceDeliveryControl"]!=crate::native_session::voice_phrase::delivery_control::POLICY){
+            return Err("E_MODEL: exact acquired Voice delivery control source".into())
+        }
         let spec = &src["ownedArchitecture"];
         if src["author"] != "asterion-developed"
             || src["purpose"] != "initial-owned-acquisition"

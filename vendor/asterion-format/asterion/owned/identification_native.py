@@ -257,6 +257,7 @@ def candidate_priority_functions():
     diagonal=compare("eq",get(proposed,"/retrievalBasis",None),const("held-out-reviewed-original-metric"))
     descriptor=finite_similarity("/descriptorPrioritySimilarity")
     aperture=finite_similarity("/aperturePrioritySimilarity")
+    interpolation=finite_similarity("/viewInterpolationSimilarity")
     reviewed_matches=filter_(get(subject,"/reviewedConceptProposals",[]),"proposal",
         {"op":"and","items":[compare("eq",proposed_id,var("candidateIdentity")),
             compare("eq",get(proposed,"/subject",None),get(subject,"/identity")),
@@ -267,12 +268,13 @@ def candidate_priority_functions():
             compare("eq",get(proposed,"/exclusionAuthority",None),const(False)),
             compare("ne",get(proposed,"/competingNegativeEvidence",False),const(True)),
             compare("in",get(proposed,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
-            {"op":"or","items":[diagonal,descriptor,aperture,contrast_positive]}]})
+            {"op":"or","items":[diagonal,descriptor,aperture,interpolation,contrast_positive]}]})
     functions["candidate.reviewed-corroboration"]=function(["subject","candidateIdentity"],bind([
         ("matches",reviewed_matches),
         ("routes",{"op":"unique","value":{"op":"fold","value":var("matches"),"initial":const([]),"itemName":"proposal",
             "body":concat(var("acc"),branch(diagonal,const(["held-reviewed-diagonal"]),const([])),
                 branch(descriptor,const(["held-reviewed-descriptor"]),const([])),branch(aperture,const(["held-reviewed-apertures"]),const([])),
+                branch(interpolation,const(["held-reviewed-view-interpolation"]),const([])),
                 branch(contrast_positive,const(["held-reviewed-identity-contrast"]),const([])))}}),
     ],branch(compare("gt",length(var("routes")),const(0)),record(
         identity=var("candidateIdentity"),subject=get(subject,"/identity"),region=get(subject,"/region"),routes=var("routes"),

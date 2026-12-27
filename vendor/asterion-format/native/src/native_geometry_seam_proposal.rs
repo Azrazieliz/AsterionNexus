@@ -214,8 +214,8 @@ pub(super) fn plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&A
                 for (key,value) in &lanes{let rows=value.as_array().unwrap();if !rows.is_empty(){target[*key].as_array_mut().unwrap().push(rows[m].clone());}}
             }
             coarse.push(*z);
-            let faces=target["triangles"].as_array_mut().unwrap();faces[*face]=json!([coarse[0],coarse[1],other]);
-            for pair in coarse.windows(2).skip(1){b.charge(32,c)?;faces.push(json!([pair[0],pair[1],other]));
+            target["triangles"].as_array_mut().unwrap()[*face]=json!([coarse[0],coarse[1],other]);
+            for pair in coarse.windows(2).skip(1){b.charge(32,c)?;target["triangles"].as_array_mut().unwrap().push(json!([pair[0],pair[1],other]));
                 req["faceLabels"].as_array_mut().unwrap().push(labels[*face].clone());
                 if let Some(rows)=face_materials{target["faceMaterials"].as_array_mut().unwrap().push(rows[*face].clone());}
             }

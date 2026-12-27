@@ -139,7 +139,7 @@ internal object NexusLayeredSound {
             current();val selected=checkNotNull(voicePin);val d=layer.direction
             progress("Voice ${i+1}/${plan.voices.size} · rendering the selected performance")
             val saved=NexusVoicePhrases.produce(c,selected,d.event?.line?:d.script,d.seed,d.pauseMs,character(layer),d.listenerText,
-                signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=d.literal&&d.event==null,singingPlan=d.singingPlan){status->
+                signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=d.literal&&d.event==null,singingPlan=d.singingPlan,delivery=d.delivery){status->
                 progress("Voice ${i+1}/${plan.voices.size} · $status")
             }
             val sound=E04Sound.approve(c,saved,signal,plan.project)

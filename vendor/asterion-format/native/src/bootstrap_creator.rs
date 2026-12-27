@@ -471,6 +471,17 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                     {"op":"record","fields":{"motionPhaseIntent":{"op":"get","value":variable("captured_context"),
                         "path":"/task/motionPhaseSynthesis","default":constant(Value::Null)}}}]});
             }
+            if profile=="K02"{
+                // Persist exact conditional source interpretation separately
+                // from the learned written-policy law. It is advisory until
+                // a consumer checks its source or the owner qualifies it.
+                let bindings=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator Methodology profile data")?;
+                let at=bindings.iter().rposition(|row|row["name"]=="data").ok_or("E_MODEL: Creator Methodology final data")?;
+                let prior=bindings[at]["value"].take();
+                bindings[at]["value"]=json!({"op":"merge","replace":true,"args":[prior,
+                    {"op":"record","fields":{"authoredProcedureIntent":{"op":"get","value":variable("captured_context"),
+                        "path":"/task/authoredProcedureSynthesis","default":constant(Value::Null)}}}]});
+            }
             // Store measured composition provenance beside, not inside, the
             // exact signed training-pair wire. Reopened downstream review can
             // distinguish composed teaching from a single learned decode.
