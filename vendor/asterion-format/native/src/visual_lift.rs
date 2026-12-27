@@ -139,6 +139,57 @@ pub(crate) fn matched_detail(predictor:&Predictor,values:&[Value],parent:&[u8],w
     }}
     Ok(DetailCorrection{high,observed,changed})
 }
+pub(crate) struct ChromaticCorrection{pub high:Vec<[f64;3]>,pub observed:u64,pub changed:u64}
+/// Exact inverse opponent direction with zero luminance. Apply one common
+/// gamut admission factor so neither hue axis can invent a light change.
+fn opponent_delta(rgb:[f64;3],op:[f64;2])->[f64;3]{
+    let rg=2.*op[0];let bg=2.*op[1];let green= -0.2126*rg-0.0722*bg;
+    let d=[green+rg,green,green+bg];
+    let gain=(0..3).map(|k|if d[k]>0.{(1.-rgb[k])/d[k]}else if d[k]<0.{-rgb[k]/d[k]}else{1.}).fold(1.,f64::min).clamp(0.,1.);
+    d.map(|v|v*gain)
+}
+pub(crate) fn matched_chromatic(predictor:&ChromaticPredictor,values:&[Value],parent:&[u8],w:usize,h:usize,strength:f64,b:&mut Budget<'_>)->Result<ChromaticCorrection>{
+    let n=w.checked_mul(h).ok_or("E_LIMIT: matched chromatic detail area")?;
+    if [w,h].contains(&0)||n.checked_mul(4)!=Some(parent.len())||(n.checked_mul(3)!=Some(values.len())&&n.checked_mul(4)!=Some(values.len()))||
+        !predictor.check()||!strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_SHAPE: actual K04 chromatic detail".into());}
+    let mut high=vec![[0.;3];n];let mut observed=0;let mut changed=0;
+    if strength==0.||w<9||h<9{return Ok(ChromaticCorrection{high,observed,changed})}
+    let rgb=|i:usize|->Result<[f64;3]>{let mut p=[0.;3];for k in 0..3{p[k]=(values[k*n+i].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: actual opponent proposal")?.clamp(-1.,1.)+1.)*0.5;}Ok(p)};
+    let alpha=|i:usize|f64::from(parent[i*4+3])/255.;
+    let mut signal=vec![[0.;2];n];let mut coarse=vec![[f64::NAN;2];n];
+    b.charge((n as u64).checked_mul(128).ok_or("E_LIMIT: matched chromatic coarse observation")?,0)?;
+    for i in 0..n{if i%2048==0{b.check()?;}if alpha(i)>0.{signal[i]=opponent(rgb(i)?);}}
+    for y in 1..h-1{b.check()?;for x in 1..w-1{
+        let(mut sum,mut weight)=([0.;2],0.);
+        for (dy,wy) in [(-1isize,1.),(0,2.),(1,1.)]{for(dx,wx)in[(-1isize,1.),(0,2.),(1,1.)]{
+            let i=(y as isize+dy)as usize*w+(x as isize+dx)as usize;let k=alpha(i)*wy*wx;
+            for c in 0..2{sum[c]+=k*signal[i][c];}weight+=k;
+        }}
+        if weight>0.{coarse[y*w+x]=sum.map(|v|v/weight.max(1e-12));}
+    }}
+    let mut correction=vec![[0.;3];n];let mut supported=vec![false;n];
+    for y in 2..h-2{b.check()?;for x in 2..w-2{
+        let i=y*w+x;if alpha(i)==0.{continue}
+        let mut proposed=[0.;2];let mut any=false;
+        for k in 0..2{let Some(p)=&predictor.opponents[k]else{continue};
+            let at=|dx:isize,dy:isize|coarse[(y as isize+dy)as usize*w+(x as isize+dx)as usize][k];
+            if (-1..=1).any(|dy|(-1..=1).any(|dx|!at(dx,dy).is_finite())){continue}
+            let Some(target)=p.predict(at)else{continue};
+            proposed[k]=strength*(target-(signal[i][k]-coarse[i][k]));any=true;
+        }
+        if any{correction[i]=opponent_delta(rgb(i)?,proposed).map(|v|255.*v);supported[i]=true;observed+=1;}
+    }}
+    b.charge((n as u64).checked_mul(256).ok_or("E_LIMIT: matched chromatic fine residual")?,0)?;
+    let kernel=[(-2isize,1.),(-1,4.),(0,6.),(1,4.),(2,1.)];
+    for y in 4..h-4{b.check()?;for x in 4..w-4{
+        let i=y*w+x;if !supported[i]{continue}let(mut sum,mut mass)=([0.;3],0.);
+        for (dy,wy) in kernel{for(dx,wx)in kernel{let j=(y as isize+dy)as usize*w+(x as isize+dx)as usize;
+            let weight=alpha(j)*wy*wx/256.;for k in 0..3{sum[k]+=weight*correction[j][k];}mass+=weight;
+        }}
+        if mass>0.{high[i]=std::array::from_fn(|k|correction[i][k]-sum[k]/mass);changed+=u64::from(high[i].iter().any(|v|*v!=0.));}
+    }}
+    Ok(ChromaticCorrection{high,observed,changed})
+}
 pub(crate) fn fit(rows:&[Value],indices:impl Iterator<Item=usize>,prior:Option<&Predictor>,b:&mut Budget<'_>)->Result<(Option<Predictor>,Value)>{
     let mut studies=Vec::<Moments>::new();
     for index in indices{
@@ -147,6 +198,31 @@ pub(crate) fn fit(rows:&[Value],indices:impl Iterator<Item=usize>,prior:Option<&
             studies.push(serde_json::from_value(m.clone())?);
         }
     }
+    fit_moments(studies,prior,b)
+}
+pub(crate) const CHROMATIC:&str="asterion.k04-opponent-detail/1";
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChromaticPredictor{opponents:[Option<Predictor>;2]}
+impl ChromaticPredictor{
+    pub(crate) fn check(&self)->bool{self.opponents.iter().flatten().all(Predictor::check)&&self.opponents.iter().any(Option::is_some)}
+}
+pub(crate) fn opponent(rgb:[f64;3])->[f64;2]{[(rgb[0]-rgb[1]+1.)*0.5,(rgb[2]-rgb[1]+1.)*0.5]}
+/// Each distinct original votes once. Both opponent axes use the exact
+/// same held-out law selection and retained operator non-regression as
+/// luminance; older sources never supply fabricated chromatic statistics.
+pub(crate) fn fit_chromatic(rows:&[Value],indices:&[usize],prior:Option<&ChromaticPredictor>,b:&mut Budget<'_>)->Result<(Option<ChromaticPredictor>,Value)>{
+    let mut studies:[Vec<Moments>;2]=[Vec::new(),Vec::new()];
+    for &i in indices{if let Some(raw)=rows[i].get("chromaLift"){
+        b.charge(32768,0)?;let [a,z]:[Moments;2]=serde_json::from_value(raw.clone())?;studies[0].push(a);studies[1].push(z);
+    }}
+    let [a,z]=studies;
+    let (a,ar)=fit_moments(a,prior.and_then(|p|p.opponents[0].as_ref()),b)?;
+    let (z,zr)=fit_moments(z,prior.and_then(|p|p.opponents[1].as_ref()),b)?;
+    let report=json!({"schema":CHROMATIC,"redGreen":ar,"blueGreen":zr,"actualDistinctSourceStatistics":true});
+    Ok(((a.is_some()||z.is_some()).then_some(ChromaticPredictor{opponents:[a,z]}),report))
+}
+fn fit_moments(studies:Vec<Moments>,prior:Option<&Predictor>,b:&mut Budget<'_>)->Result<(Option<Predictor>,Value)>{
     let mut report=json!({"distinct":studies.len(),"directions":[]});
     if studies.len()<3{return Ok((prior.cloned(),report))}
     let mut filters=[None;4];
@@ -216,6 +292,47 @@ pub(crate) fn fit(rows:&[Value],indices:impl Iterator<Item=usize>,prior:Option<&
         assert_eq!(before.high,after.high);assert_eq!(after.high[hidden],0.);
         let disabled=matched_detail(&predictor,&values,&parent,w,h,0.,&mut b)?;
         assert_eq!(disabled.observed,0);assert!(disabled.high.iter().all(|x|*x==0.));
+        Ok(())
+    }
+}
+
+#[cfg(test)]mod chromatic_tests{
+    use super::*;
+    #[test]fn distinct_original_opponent_statistics_fit_actual_heldout_law()->Result<()>{
+        let stop=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let mut rows=Vec::new();
+        for source in 0..3{
+            let mut moments=[[[0.;28];4];2];
+            for axis in 0..2{for i in 0..192{
+                let at=|dx:isize,dy:isize|((i*37+(dx+1)as usize*17+(dy+1)as usize*29+source*11+axis*7)%101)as f64/100.;
+                let (_,f)=features(at);let y=at(0,0)+0.3*f[0];
+                observe(&mut moments[axis],at,y,1./192.);
+            }}
+            rows.push(json!({"chromaLift":moments}));
+        }
+        let (law,report)=fit_chromatic(&rows,&[0,1,2],None,&mut b)?;
+        let law=law.expect("actual independent color residual law");
+        assert!(law.check());assert_eq!(report["redGreen"]["distinct"],3);assert_eq!(report["blueGreen"]["distinct"],3);
+        assert!([&report["redGreen"],&report["blueGreen"]].iter().any(|row|row["directions"].as_array().unwrap().iter().any(|v|
+            v["selectedMse"].as_f64().unwrap()<v["unmodifiedMse"].as_f64().unwrap())));
+        Ok(())
+    }
+    #[test]fn actual_chromatic_detail_correction_is_luminance_null_and_never_reads_hidden_color()->Result<()>{
+        let stop=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let(w,h)=(13,11);let n=w*h;let center=5*w+6;
+        let law=ChromaticPredictor{opponents:[Some(Predictor{filters:[Some([0.;6]);4]}),Some(Predictor{filters:[Some([0.;6]);4]})]};
+        let mut parent=vec![255u8;n*4];let mut values=vec![json!(0.);n*3];
+        // Constant luminance but a true local red/green opponent excess.
+        let delta=opponent_delta([0.5;3],[0.2,0.]);
+        for k in 0..3{values[k*n+center]=json!(2.*delta[k]);}
+        let result=matched_chromatic(&law,&values,&parent,w,h,1.,&mut b)?;
+        assert!(result.changed>0&&result.high[center][0]<0.);
+        assert!(result.high.iter().all(|p|(p[0]*0.2126+p[1]*0.7152+p[2]*0.0722).abs()<1e-10));
+        let hidden=center+1;parent[4*hidden+3]=0;
+        let before=matched_chromatic(&law,&values,&parent,w,h,1.,&mut b)?;
+        for k in 0..3{values[k*n+hidden]=json!(1.);}
+        let after=matched_chromatic(&law,&values,&parent,w,h,1.,&mut b)?;
+        assert_eq!(before.high,after.high);assert_eq!(after.high[hidden],[0.;3]);
         Ok(())
     }
 }

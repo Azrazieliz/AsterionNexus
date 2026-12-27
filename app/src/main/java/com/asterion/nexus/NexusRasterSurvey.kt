@@ -158,17 +158,17 @@ internal object NexusRasterSurvey {
     @Suppress("DEPRECATION")
     fun collect(c:Context,file:File,session:NativePackage,revision:String,signal:CancellationSignal,
                 landmarks:Boolean,progress:(String)->Unit):JSONObject=
-        collect(c,file,session,revision,signal,landmarks,false,progress)
+        collect(c,file,session,revision,signal,landmarks,false,false,progress)
     internal fun collect(c:Context,file:File,session:NativePackage,revision:String,signal:CancellationSignal,
-                landmarks:Boolean,review:Boolean,progress:(String)->Unit):JSONObject{
+                landmarks:Boolean,review:Boolean,chromatic:Boolean=false,progress:(String)->Unit):JSONObject{
         val key=file.nameWithoutExtension
         val home=root(c,review)
         require(p.sha.matches(key)&&file==File(home,"$key.source")&&file.canonicalFile==file.absoluteFile)
         val dir=File(home,key).also{require((it.isDirectory||it.mkdir()||it.isDirectory)&&it.canonicalFile==it.absoluteFile)}
         RandomAccessFile(File(dir,"survey.lock"),"rw").use{lock->
             (lock.channel.tryLock()?:error("Original already under analysis")).use{
-                val done=File(dir,if(landmarks)"summary-corners" else "summary")
-                read(done)?.takeIf{it.has("lift")&&it.optString("sha256")==key&&it.optString("schema")=="asterion.raster-survey/1"}?.let{return it}
+                val done=File(dir,(if(landmarks)"summary-corners" else "summary")+if(chromatic)"-chroma" else "")
+                read(done)?.takeIf{it.has("lift")&&(!chromatic||it.has("chromaLift"))&&it.optString("sha256")==key&&it.optString("schema")=="asterion.raster-survey/1"}?.let{return it}
                 val decoder=checkNotNull(BitmapRegionDecoder.newInstance(file.path,false)){"Region decoder unavailable for this format"}
                 try{
                     val w=decoder.width
@@ -191,6 +191,7 @@ internal object NexusRasterSurvey {
                     }
                     val weights=DoubleArray(16)
                     val lift=Array(4){DoubleArray(28)}
+                    val chroma=Array(2){Array(4){DoubleArray(28)}}
                     val sums=Array(16){DoubleArray(14)}
                     var peak= -1.0
                     var focus=JSONArray()
@@ -201,8 +202,9 @@ internal object NexusRasterSurvey {
                     val options=BitmapFactory.Options().apply{inScaled=false;inPreferredConfig=Bitmap.Config.ARGB_8888}
                     fun window(t:Window):JSONObject{
                         signal.throwIfCanceled()
-                        val cache=File(dir,"r-${t.scale}-$edge-${t.x}-${t.y}"+if(landmarks&&t.scale==1)"-corners" else "")
-                        read(cache)?.takeIf{it.has("lift")&&it.optString("sha256")==key&&it.optInt("schema")==1&&it.optInt("x")==t.x&&
+                        val colorWindow=chromatic&&t.scale==1
+                        val cache=File(dir,"r-${t.scale}-$edge-${t.x}-${t.y}"+(if(landmarks&&t.scale==1)"-corners" else "")+if(colorWindow)"-chroma" else "")
+                        read(cache)?.takeIf{it.has("lift")&&(!colorWindow||it.has("chromaLift"))&&it.optString("sha256")==key&&it.optInt("schema")==1&&it.optInt("x")==t.x&&
                             it.optInt("y")==t.y&&it.optInt("step")==t.scale&&it.optInt("cw")==t.w&&it.optInt("ch")==t.h}?.let{return it}
                         val x=max(0,t.x-4);val y=max(0,t.y-4)
                         val right=min((w+t.scale-1)/t.scale,t.x+t.w+4)
@@ -217,8 +219,9 @@ internal object NexusRasterSurvey {
                         val q=JSONObject().put("method","nativeRasterSurvey").put("expected",revision)
                             .put("sha256",key).put("width",w).put("height",h).put("step",t.scale)
                             .put("landmarks",landmarks).put("x",t.x).put("y",t.y).put("cw",t.w).put("ch",t.h).put("rgba",bytes)
+                        if(colorWindow)q.put("chromaLift",true)
                         val result=JSONObject(session.request(q.toString()))
-                        require(result.getString("sha256")==key&&result.getString("pixelDigest")==p.digest(bytes))
+                        require(result.getString("sha256")==key&&result.getString("pixelDigest")==p.digest(bytes)&&(!colorWindow||result.has("chromaLift")))
                         require(NexusPhoneBudget.spendable(dir)>p.utf8(result.toString()).size.toLong()+8192L){"Preserve room for the survey"}
                         save(cache,result)
                         return result
@@ -257,6 +260,12 @@ internal object NexusRasterSurvey {
                                     val sample=moments.getJSONArray(i)
                                     for(k in 0..27)lift[i][k]+=sample.getDouble(k)
                                 }
+                                if(chromatic){
+                                    val opponent=r.getJSONArray("chromaLift");require(opponent.length()==2)
+                                    for(c in 0..1){val rows=opponent.getJSONArray(c);require(rows.length()==4)
+                                        for(j in 0..3){val sample=rows.getJSONArray(j);require(sample.length()==28)
+                                            for(k in 0..27)chroma[c][j][k]+=sample.getDouble(k)}}
+                                }
                                 val priority=r.getDouble("energy")+r.getDouble("detail")
                                 if(priority>peak){peak=priority;focus=r.getJSONArray("focus")}
                                 digest.update(p.utf8("$x,$y,${t.w},${t.h}:"+r.getString("pixelDigest")+"\n"))
@@ -274,6 +283,7 @@ internal object NexusRasterSurvey {
                     val result=JSONObject().put("schema","asterion.raster-survey/1").put("sha256",key)
                         .put("width",w).put("height",h).put("covered",covered).put("edge",edge).put("windows",count)
                         .put("cells",cells).put("lift",JSONArray(lift.map{a->JSONArray(a.map{it/covered.toDouble()})})).put("focus",focus).put("coverageDigest",p.hex(digest.digest()))
+                    if(chromatic)result.put("chromaLift",JSONArray(chroma.map{axis->JSONArray(axis.map{row->JSONArray(row.map{it/covered.toDouble()})})}))
                     if(landmarks)result.put("landmarks",JSONArray(peaks.flatMap{it}))
                     save(done,result)
                     return result

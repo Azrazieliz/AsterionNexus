@@ -84,7 +84,7 @@ internal data class E04StudyLabel(val sha:String,val namespace:String,val revisi
         Text("Restore "+missing.size+" unavailable selection(s) before rendering, or remove those pins explicitly.")
         if(!unavailable)TextButton(enabled=enabled,onClick={
             val keep=take.knowledge.filter{it in all}
-            edit(take.copy(knowledge=keep,shotMotion=take.shotMotion&&keep.any{it in studies}))
+            edit(take.copy(knowledge=keep,shotMotion=take.shotMotion&&keep.any{it in studies},studioMotionTimeline=take.studioMotionTimeline&&keep.any{it in studies}))
         }){Text("Remove unavailable selections")}
     }
     if(studies.size>1)Text("Use Motion studies with matching clocks. Movement on overlapping regions must agree.")
@@ -92,10 +92,10 @@ internal data class E04StudyLabel(val sha:String,val namespace:String,val revisi
         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
     if(choices.isNotEmpty()){
         Row(verticalAlignment=Alignment.CenterVertically){
-            Checkbox(take.shotMotion,{edit(take.copy(shotMotion=it))},enabled=enabled&&choices.size==1)
-            Text("Use Motion across the full shot")
+            Checkbox(take.shotMotion,{edit(take.copy(shotMotion=it,studioMotionTimeline=it&&take.studioBrief!=null&&!take.studioRigTimeline))},enabled=enabled&&choices.size==1)
+            Text(if(take.studioMotionTimeline)"Use Motion across the full film" else "Use Motion across the full shot")
         }
-        Text(if(take.shotMotion)"Finite actions follow the shot. Exact cycles keep their source clock. Drawing keys stay pinned."
+        Text(if(take.studioMotionTimeline)"Finite actions span the whole film; cycles retain their phase through cuts. Drawing keys stay pinned." else if(take.shotMotion)"Finite actions follow the shot. Exact cycles keep their source clock. Drawing keys stay pinned."
             else "Apply the study separately to each learned window.")
     }
     TextButton(enabled=enabled,onClick={reload++}){Text("Refresh Knowledge · "+selected.size+" selected")}
@@ -129,7 +129,7 @@ internal data class E04StudyLabel(val sha:String,val namespace:String,val revisi
                     item.sha !in studies->take.shotMotion
                     on->true
                     else->take.shotMotion&&next.any{it in studies}
-                }))
+                },studioMotionTimeline=take.studioBrief!=null&&!take.studioRigTimeline&&next.any{it in studies}&&(take.shotMotion||on&&item.sha in studies)))
             },enabled=enabled)
             Column{
                 Text(item.text)

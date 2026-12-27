@@ -16,10 +16,11 @@ import kotlin.math.sqrt
 internal object NexusTrainingEvidencePriority {
     const val FIELD="replayOrdering"
     const val POLICY="observed-exact-view-learning-progress/3"
+    const val TIME_POLICY="observed-exact-view-resource-time-yield/5"
     const val RESOURCE_POLICY="observed-exact-view-resource-yield/4"
     const val PREVIOUS_POLICY="observed-objective-learning-progress/2"
     const val LEGACY_POLICY="observed-objective-difficulty/1"
-    fun exact(policy:String)=policy==POLICY||policy==RESOURCE_POLICY
+    fun exact(policy:String)=policy==POLICY||policy==RESOURCE_POLICY||policy==TIME_POLICY
     fun supports(policy:String)=exact(policy)||policy==PREVIOUS_POLICY||policy==LEGACY_POLICY
     private val protocol=NexusCorpusProtocol
     private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,4){
@@ -64,6 +65,21 @@ internal object NexusTrainingEvidencePriority {
     // observed work baseline. Keep costly hard cases eligible; this is a
     // bounded ordering adjustment, not a quality score or acceptance gate.
     private val resourceScore="CASE WHEN r.mean_work>0 AND w.mean_work>0 THEN e.priority*(0.5+w.mean_work/(w.mean_work+r.mean_work)) ELSE e.priority END"
+    // Wall time is real observed native numerical duration, including the
+    // selected heterogeneous route. Keep objective-local work as a stable
+    // independent denominator; the adjustment is advisory, never an
+    // eligibility filter or a claim of quality. Legacy /4 keeps its wire.
+    private val timeScore="CASE WHEN r.mean_work>0 AND w.mean_work>0 AND r.mean_ns>0 AND w.mean_ns>0 THEN e.priority*(0.5+0.5*(w.mean_work/(w.mean_work+r.mean_work)+w.mean_ns/(w.mean_ns+r.mean_ns))) ELSE ($resourceScore) END"
+    internal fun timePriority(priority:Double,baselineWork:Double?,actualWork:Double?,baselineNs:Double?,actualNs:Double?):Double{
+        require(priority.isFinite()&&priority>=0)
+        fun ratio(a:Double?,z:Double?):Double?{
+            if(a==null||z==null||!a.isFinite()||!z.isFinite()||a<=0||z<=0)return null
+            val scale=maxOf(a,z);return (a/scale)/(a/scale+z/scale)
+        }
+        val work=ratio(baselineWork,actualWork)?:return priority
+        val time=ratio(baselineNs,actualNs)?:return priority*(0.5+work)
+        return priority*(0.5+0.5*(work+time))
+    }
     internal fun resourcePriority(priority:Double,baseline:Double?,actual:Double?):Double{
         require(priority.isFinite()&&priority>=0)
         if(baseline==null||actual==null||!baseline.isFinite()||!actual.isFinite()||baseline<=0||actual<=0)return priority
@@ -233,7 +249,7 @@ internal object NexusTrainingEvidencePriority {
             val lineage=bank(db,prior.job)
             val exact=lineage?.let{db.rawQuery("SELECT 1 FROM exact_view_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
             val adaptive=lineage?.let{db.rawQuery("SELECT 1 FROM objective_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
-            if(exact&&lineage!=null&&hasResource(db,lineage))RESOURCE_POLICY else if(exact)POLICY else if(adaptive)PREVIOUS_POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
+            if(exact&&lineage!=null&&hasResource(db,lineage))TIME_POLICY else if(exact)POLICY else if(adaptive)PREVIOUS_POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
         }}.getOrNull()
         return if(policy!=null)JSONObject(base.toString()).put(FIELD,policy)else base
     }
@@ -295,8 +311,8 @@ internal object NexusTrainingEvidencePriority {
                 val table=if(exact(policy))"exact_view_evidence" else "objective_evidence"
                 val roles=if(exact(policy))(soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty())else emptyList()
                 val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
-                val metered=policy==RESOURCE_POLICY
-                val score=if(metered)resourceScore else "e.priority"
+                val metered=policy==RESOURCE_POLICY||policy==TIME_POLICY
+                val score=when(policy){TIME_POLICY->timeScore;RESOURCE_POLICY->resourceScore;else->"e.priority"}
                 val query="SELECT MAX($score) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+(if(metered)resourceJoin else "")+" WHERE e.bank=? AND e.sha=?$clause"
                 val observed=helper.readableDatabase.rawQuery(query,(listOf(lineage,sha)+roles).toTypedArray()).use{
                     if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else null

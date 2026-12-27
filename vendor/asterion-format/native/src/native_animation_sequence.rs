@@ -897,13 +897,8 @@ impl NativeSession{
             // Absolute cut time begins AFTER the seam. An unused decoder
             // tail beyond a drawing key or cut cannot affect the observed
             // motion. Clamp against the authored interval, not draft size.
-            let total=positive(&clock["frames"])?;
-            let at=usize::try_from(clock["offset"].as_u64().ok_or("E_CLOCK: Motion offset")?)?;
-            if clock.as_object().is_none_or(|v|v.len()!=3)||(at!=0)!=prior.is_some(){
-                return Err("E_CLOCK: mismatched E04 Motion continuation".into())
-            }
-            let left=total.checked_sub(at).filter(|&n|n>0).ok_or("E_CLOCK: E04 Motion after cut")?;
-            let mut visible=(frames-start).min(left);
+            let (at,left,direction)=crate::knowledge_media::motion_window_bounds(clock,prior.is_some())?;
+            let mut visible=(frames-start).min(left).min(direction);
             if let Some(k)=&keys{
                 if k.offset>at||k.duration-k.offset>left{return Err("E_CLOCK: drawing outside E04 Motion".into())}
                 visible=visible.min(k.duration-k.offset);

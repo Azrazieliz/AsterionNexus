@@ -41,6 +41,8 @@ class NexusLayeredSoundActivity:ComponentActivity(){
         var voiceDirections by remember{mutableStateOf(emptyList<NexusVoiceDirections.Direction>())}
         var voices by remember{mutableStateOf(emptyList<VoiceChoice>())}
         var voiceBalance by remember{mutableStateOf(true)}
+        var backingHarmony by remember{mutableStateOf(false)}
+        var harmonyGain by remember{mutableStateOf(0.30f)}
         var previous by remember{mutableStateOf<NexusLayeredSound.Plan?>(null)}
         var loading by remember{mutableStateOf(true)}
         var mixOptions by remember{mutableStateOf(false)}
@@ -125,6 +127,19 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                         Text("Automatically ease accompaniment during actual vocal activity; individual recordings and chosen base levels are preserved.",style=MaterialTheme.typography.bodySmall)
                     }
                 }
+                if(voices.any{it.direction.singingPlan!=null}){
+                    Row{
+                        Checkbox(backingHarmony,{backingHarmony=it;result=null},enabled=active==null)
+                        Column(Modifier.padding(top=10.dp)){
+                            Text("Create a lower backing vocal")
+                            Text("Generate an independent original harmony through Voice, keeping the lead's words, notes timing and pauses.",style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if(backingHarmony){
+                        Text("Backing vocal level · ${(harmonyGain*100).toInt()}% of lead")
+                        Slider(harmonyGain,{harmonyGain=it;result=null},enabled=active==null,valueRange=0.05f..1f)
+                    }
+                }
                 if(choices.isNotEmpty()||voices.isNotEmpty()){
                     TextButton(enabled=active==null,onClick={mixOptions=!mixOptions}){
                         Text(if(mixOptions)"Hide mix options" else "Mix options · aligned starts and automatic levels")
@@ -153,13 +168,15 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                 }
                 Button(enabled=active==null&&choices.isNotEmpty()&&choices.size+voices.size>=2,onClick={
                     val plan=runCatching{
+                        val harmony=if(backingHarmony&&voices.any{it.direction.singingPlan!=null})harmonyGain.toDouble()else null
+                        val automatic=1.0/(choices.size+voices.size+(harmony?:0.0)*voices.count{it.direction.singingPlan!=null})
                         val layers=choices.map{d->
                             NexusLayeredSound.Layer(d.direction,BigDecimal(d.start.trim()).movePointRight(6).longValueExact(),
-                                d.volume?.toDouble()?:1.0/(choices.size+voices.size))
+                                d.volume?.toDouble()?:automatic)
                         }
                         val vocal=voices.map{v->NexusLayeredSound.VoiceLayer(v.direction,BigDecimal(v.start.trim()).movePointRight(6).longValueExact(),
-                            v.volume?.toDouble()?:1.0/(choices.size+voices.size))}
-                        NexusLayeredSound.Plan(pin.sha,pin.revision,project,layers,vocal,voiceBalance&&vocal.isNotEmpty())
+                            v.volume?.toDouble()?:automatic)}
+                        NexusLayeredSound.Plan(pin.sha,pin.revision,project,layers,vocal,voiceBalance&&vocal.isNotEmpty(),harmony)
                     }.getOrElse{message=it.message?:"Check layer settings.";return@Button}
                     start(plan)
                 },modifier=Modifier.fillMaxWidth()){Text("Create layers and master")}

@@ -488,7 +488,8 @@ internal object NexusProgressiveCanvas {
             globalStyleRule?.let{record.put("artworkStyleTransportProtocol",NexusArtworkStyleRank.SCHEMA).put("artworkStyleTransportSource",NexusArtworkStyleRank.pin(it))}
             record.put("artworkPlan",artwork.wire())
             if(artwork.coarseMatchedStyleDetail&&artwork.renderingProtocol=="coverage-native/2"&&
-                (0 until regional.length()).any{regional.getJSONObject(it).optString("profile")=="K04"&&regional.getJSONObject(it).optJSONObject("structure")?.optJSONObject("field")?.optJSONObject("lift")!=null})
+                (0 until regional.length()).any{val rule=regional.getJSONObject(it);val field=rule.optJSONObject("structure")?.optJSONObject("field")
+                    rule.optString("profile")=="K04"&&(field?.optJSONObject("lift")!=null||field?.optJSONObject("chroma_lift")!=null)})
                 record.put("artworkMatchedStyleDetailProtocol","asterion.k04-coarse-matched-detail/1")
             if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
             record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
@@ -757,10 +758,15 @@ internal object NexusProgressiveCanvas {
                     var styleFrame:JSONObject?=null
                     var styleWindows=0L
                     var styleDetailWindows=0L;var styleDetailObserved=0L;var styleDetailChanged=0L;var styleDetailDeferred=0L
-                    fun resetStyleDetail(){styleDetailWindows=0;styleDetailObserved=0;styleDetailChanged=0;styleDetailDeferred=0}
+                    var chromaticWindows=0L;var chromaticObserved=0L;var chromaticChanged=0L;var chromaticDeferred=0L
+                    fun resetStyleDetail(){styleDetailWindows=0;styleDetailObserved=0;styleDetailChanged=0;styleDetailDeferred=0
+                        chromaticWindows=0;chromaticObserved=0;chromaticChanged=0;chromaticDeferred=0}
                     fun styleDetailUse():JSONObject?=if(!record.has("artworkMatchedStyleDetailProtocol"))null else JSONObject()
                         .put("schema","asterion.k04-coarse-matched-detail/1").put("actualNativeWindowsThisRun",styleDetailWindows)
                         .put("actualObservedSamplesThisRun",styleDetailObserved).put("actualChangedSamplesThisRun",styleDetailChanged).put("resourceDeferredWindowsThisRun",styleDetailDeferred)
+                        .also{if(chromaticWindows>0||chromaticDeferred>0)it.put("chromatic",JSONObject().put("schema","asterion.k04-opponent-detail/1")
+                            .put("actualNativeWindowsThisRun",chromaticWindows).put("actualObservedSamplesThisRun",chromaticObserved)
+                            .put("actualChangedSamplesThisRun",chromaticChanged).put("resourceDeferredWindowsThisRun",chromaticDeferred))}
                     fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
                     var identityPlans:JSONArray?=null
                     var identityParent:String?=null
@@ -1037,6 +1043,21 @@ internal object NexusProgressiveCanvas {
                                     "resource-deferred"->{require(observed==0L&&changed==0L);styleDetailDeferred++}
                                     "phase-not-detail","no-acquired-law","zero-style-strength"->require(observed==0L&&changed==0L)
                                     else->error("Unknown matched K04 detail evidence")
+                                }
+                            }
+                            if(q.has("artworkStyleDetail")&&q.getString("artworkPhase") in setOf("fine-construction","enhancement")){
+                                val colorRule=(0 until regional.length()).map(regional::getJSONObject).singleOrNull{it.optString("profile")=="K04"&&it.optJSONObject("structure")?.optJSONObject("field")?.optJSONObject("chroma_lift")!=null}
+                                if(colorRule!=null){
+                                    val detail=r.getJSONObject("artworkChromaticDetail");val observed=detail.getLong("actualObservedSamples");val changed=detail.getLong("actualChangedSamples");val source=detail.getJSONObject("sourceStyle")
+                                    require(detail.getString("schema")=="asterion.k04-opponent-detail/1"&&observed in 0L..tw.toLong()*th&&changed in 0L..observed&&
+                                        listOf("namespace","revision","sha256","manifestChunk").all{source.get(it)==colorRule.get(it)}&&detail.getDouble("strength")==colorRule.getDouble("strength")&&
+                                        detail.getBoolean("luminanceNullBeforeCompositing")&&detail.getBoolean("proposalResidualSubtracted")&&!detail.getBoolean("rawSourcePixelsPasted"))
+                                    when(detail.getString("state")){
+                                        "actual-opponent-residual"->{chromaticWindows++;chromaticObserved=Math.addExact(chromaticObserved,observed);chromaticChanged=Math.addExact(chromaticChanged,changed)}
+                                        "resource-deferred"->{require(observed==0L&&changed==0L);chromaticDeferred++}
+                                        "zero-style-strength"->require(observed==0L&&changed==0L)
+                                        else->error("Unknown actual K04 chromatic detail")
+                                    }
                                 }
                             }
                             q.optJSONArray("artworkIdentityReferencePlans")?.let{plans->

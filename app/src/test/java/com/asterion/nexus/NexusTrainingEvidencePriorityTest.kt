@@ -24,6 +24,15 @@ class NexusTrainingEvidencePriorityTest {
         assertTrue(p.resourcePriority(2.0,100.0,400.0) in 1.0..2.0)
         assertTrue(p.resourcePriority(4.0,100.0,400.0)>p.resourcePriority(1.0,100.0,50.0))
     }
+    @Test fun observedFasterNumericalRouteCanImprovePriorityWithoutExcludingDifficultSources(){
+        val p=NexusTrainingEvidencePriority
+        assertTrue(p.exact(p.TIME_POLICY)&&p.supports(p.TIME_POLICY))
+        val fast=p.timePriority(2.0,100.0,100.0,1000.0,250.0)
+        val slow=p.timePriority(2.0,100.0,100.0,1000.0,4000.0)
+        assertTrue(fast>2.0&&slow<2.0&&slow>=1.0)
+        assertTrue(p.timePriority(5.0,100.0,400.0,1000.0,8000.0)>fast)
+        assertEquals(p.resourcePriority(2.0,100.0,60.0),p.timePriority(2.0,100.0,60.0,null,5.0),1e-12)
+    }
     @Test fun onlyExactPreparedViewsSupplyPairedLearningChange(){
         assertNull(NexusTrainingEvidencePriority.pairedChange("view-a","view-b",5.0,1.0))
         assertNull(NexusTrainingEvidencePriority.pairedChange(null,null,5.0,1.0))

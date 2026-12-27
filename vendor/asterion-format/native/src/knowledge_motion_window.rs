@@ -31,7 +31,28 @@ pub(crate) fn animation_plate(tensor:Value,q:&Value,b:&mut Budget<'_>)->Result<V
     b.with_memory_cap(free,|b|animation(tensor,&Value::Array(visual),b))
 }
 
-struct Clock{first:u64,frames:u64,fps:u64}
+/// Motion phase is global in a fresh ordinary film, but source continuity
+/// and keyframe intervals remain local to each authored physical shot.
+/// Return the local offset, available shot samples and current direction's
+/// consumed extent. Legacy retained requests retain exact original rules.
+pub(crate) fn motion_window_bounds(clock:&Value,prior:bool)->Result<(usize,usize,usize)>{
+    let size=|key:&str|->Result<usize>{Ok(usize::try_from(clock[key].as_u64().filter(|v|*v<=i32::MAX as u64).ok_or("E_CLOCK: actual integral Motion clock")?)?)};
+    let total=size("frames")?;let at=size("offset")?;
+    if at>=total{return Err("E_CLOCK: E04 Motion after interval".into());}
+    if clock["schema"]=="e04.film-motion/1"{
+        if clock.as_object().is_none_or(|v|v.len()!=8)||!clock["closedPlayback"].is_boolean(){return Err("E_CLOCK: exact film Motion clock".into());}
+        let local=size("shotOffset")?;let shot=size("shotFrames")?;let direction=size("directionRemaining")?;
+        let start=at.checked_sub(local).ok_or("E_CLOCK: Motion cut before film")?;
+        if local>=shot||shot.checked_add(start).is_none_or(|end|end>total)||(local!=0)!=prior||
+            direction==0||direction>shot-local{return Err("E_CLOCK: mismatched film Motion continuation or direction".into());}
+        Ok((local,shot-local,direction))
+    }else{
+        if clock.as_object().is_none_or(|v|v.len()!=3)||(at!=0)!=prior{return Err("E_CLOCK: mismatched E04 Motion continuation".into());}
+        Ok((at,total-at,total-at))
+    }
+}
+
+struct Clock{first:u64,frames:u64,fps:u64,closed:bool}
 impl Clock{
     fn parse(q:&Value,n:usize)->Result<Self>{
         let frame=|name:&str|q[name].as_u64().filter(|v|*v<=i32::MAX as u64)
@@ -41,7 +62,7 @@ impl Clock{
         if n==0||first.checked_add(n as u64).is_none_or(|v|v>frames){
             return Err("E_TIMING: emitted Motion window is outside the shot".into())
         }
-        Ok(Self{first,frames,fps})
+        Ok(Self{first,frames,fps,closed:q["schema"]=="e04.film-motion/1"&&q["closedPlayback"]==true})
     }
 }
 
@@ -51,7 +72,15 @@ impl Clock{
 // studies span the shot once; closed studies keep their recorded period.
 fn slice(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<Motion>>{
     let count=m.tracks.len()as u64;
-    let (num,den)=if m.cycle==Some(true){(m.fps as u64,c.fps)}else{(count,c.frames-1)};
+    let (num,den)=if m.cycle==Some(true)&&c.closed{
+        // A closed authored film uses whole observed cycles. Round the
+        // exact rational number of repeats rather than accumulating float
+        // phase across cuts, and never alter a non-cyclic authored action.
+        let scaled=(c.frames-1).checked_mul(m.fps as u64).ok_or("E_LIMIT: closed Motion repeat clock")?;
+        let divisor=c.fps.checked_mul(count).ok_or("E_LIMIT: closed Motion repeat clock")?;
+        let repeats=scaled.checked_add(divisor/2).ok_or("E_LIMIT: closed Motion repeat clock")?/divisor;
+        (count.checked_mul(repeats.max(1)).ok_or("E_LIMIT: closed Motion source interval count")?,c.frames-1)
+    }else if m.cycle==Some(true){(m.fps as u64,c.fps)}else{(count,c.frames-1)};
     let mut phase=Vec::new();phase.try_reserve_exact(n)?;phase.push(0.);
     let mut tracks=Vec::new();tracks.try_reserve_exact(n-1)?;
     let mut total=0.;
@@ -138,7 +167,7 @@ mod tests{
     #[test]
     fn finite_spans_the_shot_and_closed_period_survives_a_splice(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
-        let mut law=example();let mut c=Clock{first:2,frames:9,fps:4};
+        let mut law=example();let mut c=Clock{first:2,frames:9,fps:4,closed:false};
         assert!(slice(&law,&c,3,&mut b).unwrap().is_none());
         law.cycle=Some(true);
         let piece=slice(&law,&c,3,&mut b).unwrap().unwrap();
@@ -147,6 +176,25 @@ mod tests{
         assert_eq!(slice(&law,&c,3,&mut b).unwrap().unwrap().phase,piece.phase);
         c.first=0;c.fps=2;
         assert_eq!(slice(&law,&c,3,&mut b).unwrap().unwrap().phase,vec![0.,0.5,1.]);
+    }
+    #[test]
+    fn film_cut_keeps_global_phase_but_not_previous_frame_or_discarded_direction_tail(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let mut law=example();
+        let q=json!({"schema":"e04.film-motion/1","offset":5,"frames":9,"fps":4,"shotOffset":0,"shotFrames":4,"directionRemaining":3,"closedPlayback":false});
+        assert_eq!(motion_window_bounds(&q,false).unwrap(),(0,4,3));
+        assert!(motion_window_bounds(&q,true).is_err());
+        let cut=Clock::parse(&q,3).unwrap();
+        // At frame five of the whole nine-frame finite action only its
+        // final source activity occurs, not the opening move.
+        let later=slice(&law,&cut,3,&mut b).unwrap().unwrap();
+        assert_eq!(later.phase,vec![0.,0.,1.]);
+        law.cycle=Some(true);
+        let mut closed=q.clone();closed["closedPlayback"]=json!(true);closed["frames"]=json!(10);closed["offset"]=json!(5);
+        let c=Clock::parse(&closed,3).unwrap();assert!(c.closed);
+        let mut invalid=closed.clone();invalid["directionRemaining"]=json!(5);assert!(motion_window_bounds(&invalid,false).is_err());
+        let mut tail=closed.clone();tail["shotOffset"]=json!(1);tail["directionRemaining"]=json!(2);
+        assert_eq!(motion_window_bounds(&tail,true).unwrap(),(1,3,2));
     }
     #[test]
     fn short_tail_checks_bounds_but_does_not_rewrite_anchors(){

@@ -21,7 +21,7 @@ internal object NexusSurveyCapacity {
     internal fun capacity(type:String,heap:Long,native:Long,work:Long,read:Long,output:Long,space:Long):Long{
         val extra=when(type){
             "K01"->48L*4 // at most three landmarks in each cell
-            "K04"->4L*28 // four packed, symmetric 7 × 7 moment matrices
+            "K04"->3L*4*28 // luminance plus two actual opponent channels, four packed 7 × 7 matrices each
             "K02","K03"->0L
             else->return 0
         }

@@ -32,6 +32,17 @@ class NexusAnimationStudioPlanTest {
         assertEquals(images.first(),take.shots.single().originalKeys.last().original);assertEquals(95,take.shots.single().originalKeys.last().frame)
         assertEquals(2,take.knowledge.size);assertEquals(take,E04Take.read(take.json()))
     }
+    @Test fun authoredCutsShareOneExactMotionPhaseWithoutChangingOldTakeWire(){
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,
+            "The traveler begins walking.\n\nCut 2: A new camera sees the ongoing walk.",
+            listOf(knowledge('a',"K06","Walk")),emptyList(),12,24,true)
+        assertEquals(2,take.shots.size);assertEquals(288,take.check());assertTrue(take.studioMotionTimeline)
+        assertEquals(E04Take.FILM_MOTION_CLOCK,take.json().getString("studioMotionTimeline"))
+        assertEquals(take,E04Take.read(take.json()))
+        val old=take.copy(studioMotionTimeline=false)
+        assertFalse(old.json().has("studioMotionTimeline"));assertEquals(old,E04Take.read(old.json()))
+        assertTrue(old.shotMotion);assertEquals(old.check(),take.check())
+    }
     @Test fun ordinaryMultiReferenceUsesLearnedTransportWhenAvailableWithoutManualDirector(){
         val refs=listOf(original('a'),original('b'),original('c'))
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",emptyList(),refs,4,24,false,automaticTransport=true)

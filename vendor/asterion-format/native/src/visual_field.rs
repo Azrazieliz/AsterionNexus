@@ -15,6 +15,8 @@ pub(crate) struct Field{
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) lift:Option<crate::visual_lift::Predictor>,
     #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) chroma_lift:Option<crate::visual_lift::ChromaticPredictor>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
     program:Option<induction::Program>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     illumination:Option<illumination::Study>,
@@ -26,7 +28,7 @@ impl Field{
     pub(crate) fn local_only(&mut self){self.illumination=None;}
     pub(crate) fn check(&self,role:&str)->bool{
         self.illumination.as_ref().is_none_or(|m|m.check(role))&&
-        self.program.as_ref().is_none_or(|p|p.check(role))&&self.lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.estimates.len()==(if role=="K04"{4}else{16})&&self.estimates.iter().flatten().all(|v|
+        self.program.as_ref().is_none_or(|p|p.check(role))&&self.lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.chroma_lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.estimates.len()==(if role=="K04"{4}else{16})&&self.estimates.iter().flatten().all(|v|
             v.iter().all(|x|x.is_finite()&&x.abs()<=16.)&&v[1]>=0.&&v[2]>=0.)
     }
 }
@@ -204,6 +206,13 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
         report["lift"]=selection;predictor
     }else{None};
     let indices=accepted.iter().map(|r|r.0).collect::<Vec<_>>();
+    let chroma_lift=if style{
+        let old=prior.pointer("/structure/field/chroma_lift").map(|v|serde_json::from_value::<crate::visual_lift::ChromaticPredictor>(v.clone())).transpose()?;
+        if old.as_ref().is_some_and(|p|!p.check()){return Err("E_INTEGRITY: previous chromatic detail law".into());}
+        let (model,selection)=crate::visual_lift::fit_chromatic(rows,&indices,old.as_ref(),b)?;
+        if indices.iter().any(|&i|rows[i].get("chromaLift").is_some())||old.is_some(){report["chromaLift"]=selection;}
+        model
+    }else{None};
     let illumination=if matches!(role,"K03"|"K04"){
         let (study,observation)=illumination::learn(rows,&indices,role,prior,b)?;
         report["illumination"]=observation;
@@ -211,7 +220,7 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
     }else{None};
     let (program,selection)=induction::discover(rows,indices,role,prior,b)?;
     report["induction"]=selection;
-    Ok((Some(Field{estimates,lift,program,illumination}),report))
+    Ok((Some(Field{estimates,lift,chroma_lift,program,illumination}),report))
 }
 
 fn measure(v:&[Rgb],i:usize,w:usize,h:usize)->(Rgb,f64,usize){

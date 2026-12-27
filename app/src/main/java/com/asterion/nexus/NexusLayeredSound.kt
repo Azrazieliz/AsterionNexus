@@ -26,27 +26,32 @@ internal object NexusLayeredSound {
         }
     }
     data class Plan(val producer:String,val revision:String,val project:String,val layers:List<Layer>,
-                    val voices:List<VoiceLayer> = emptyList(),val voiceBalance:Boolean=false){
+                    val voices:List<VoiceLayer> = emptyList(),val voiceBalance:Boolean=false,val harmonyGain:Double?=null){
         init{
             require(NexusCorpusProtocol.sha.matches(producer)&&NexusCorpusProtocol.sha.matches(revision)&&layers.isNotEmpty()&&layers.size+voices.size>=2){
                 "Choose at least two authored layers, including a Sound direction."
             }
             require(voices.all{it.direction.project==project}&&(!voiceBalance||voices.isNotEmpty()))
+            require(harmonyGain==null||harmonyGain.isFinite()&&harmonyGain>0.0&&voices.any{it.direction.singingPlan!=null})
         }
-        fun wire()=JSONObject().put("schema",if(voices.isEmpty())"nexus.layered-sound/1" else "nexus.layered-sound/2").put("producer",producer)
+        fun wire()=JSONObject().put("schema",if(harmonyGain!=null)"nexus.layered-sound/3" else if(voices.isEmpty())"nexus.layered-sound/1" else "nexus.layered-sound/2").put("producer",producer)
             .put("revision",revision).put("project",project).put("layers",JSONArray(layers.map{it.wire()})).apply{
                 if(voices.isNotEmpty())put("voices",JSONArray(voices.map{it.wire()})).put("voiceBalance",voiceBalance)
+                if(harmonyGain!=null)put("harmonyGain",harmonyGain).put("harmonyPolicy",NexusOriginalHarmony.POLICY)
             }
         companion object{
             fun read(row:JSONObject):Plan{
-                val schema=row.getString("schema");require(schema in setOf("nexus.layered-sound/1","nexus.layered-sound/2"))
+                val schema=row.getString("schema");require(schema in setOf("nexus.layered-sound/1","nexus.layered-sound/2","nexus.layered-sound/3"))
                 val layers=row.getJSONArray("layers")
-                val voices=if(schema=="nexus.layered-sound/2")row.getJSONArray("voices")else null
+                val voices=if(schema!="nexus.layered-sound/1")row.getJSONArray("voices")else null
+                val harmony=if(schema=="nexus.layered-sound/3"){
+                    require(row.getString("harmonyPolicy")==NexusOriginalHarmony.POLICY);row.getDouble("harmonyGain")
+                }else null
                 require(voices==null||voices.length()>0)
                 return Plan(row.getString("producer"),row.getString("revision"),row.getString("project"),
                     List(layers.length()){Layer.read(layers.getJSONObject(it))},
                     voices?.let{v->List(v.length()){VoiceLayer.read(v.getJSONObject(it))}}?:emptyList(),
-                    if(voices!=null)row.getBoolean("voiceBalance")else false)
+                    if(voices!=null)row.getBoolean("voiceBalance")else false,harmony)
             }
         }
     }
@@ -141,6 +146,18 @@ internal object NexusLayeredSound {
             require(sound.producer==d.producer&&sound.revision==d.revision&&sound.profile=="E06")
             NexusSoundLibrary.publish(c,saved,signal)
             stems+=saved;inputs+=NexusRetainedSoundMix.Layer(sound,layer.startUs,layer.level)
+            if(plan.harmonyGain!=null&&d.singingPlan!=null){
+                current();progress("Rendering original lower countervoice · Voice ${i+1}")
+                val harmony=NexusVoicePhrases.produce(c,selected,d.script,d.seed,d.pauseMs,character(layer),false,
+                    signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=true,
+                    singingPlan=d.singingPlan,backingHarmony=true){status->progress("Countervoice ${i+1} · $status")}
+                val extra=E04Sound.approve(c,harmony,signal,plan.project)
+                require(extra.producer==sound.producer&&extra.revision==sound.revision&&extra.rate==sound.rate&&extra.samples==sound.samples){
+                    "The independently rendered countervoice did not preserve the original score and rest clock."
+                }
+                NexusSoundLibrary.publish(c,harmony,signal)
+                stems+=harmony;inputs+=NexusRetainedSoundMix.Layer(extra,layer.startUs,layer.level*plan.harmonyGain)
+            }
         }
         if(inputs.isNotEmpty()){
             val rate=maxOf(snapshot.layout.rate,inputs.maxOf{it.sound.rate})

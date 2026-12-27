@@ -328,6 +328,7 @@ internal object NexusAnimationSequence {
             if(route!=null)record.getJSONObject("measuredProduction").put("operation",
                 if(bracket)NexusAnimationReview.BRACKET else NexusAnimationReview.condition(take.shots.size))
             if(take.shotMotion)record.put("motionClock",E04Take.MOTION_CLOCK)
+            if(take.studioMotionTimeline)record.put("studioMotionTimeline",E04Take.FILM_MOTION_CLOCK)
             val work=store.directory(base,"work")
             NexusAnimationPublication.scratch(base,key,draft!=null,signal).use{scratch->
             val animation=File(scratch.directory,"pictures.apng")
@@ -497,8 +498,11 @@ internal object NexusAnimationSequence {
                             .put("seed",seed).put("knowledge",knowledge)
                         take.studioSteps?.let{source.put("steps",it)}
                         semantic?.let{source.put("animationConstruction",it)}
-                        if(take.shotMotion)source.put("motionClock",JSONObject().put("offset",offset)
-                            .put("frames",shot.frames).put("fps",take.fps))
+                        if(take.shotMotion)source.put("motionClock",if(take.studioMotionTimeline)
+                            JSONObject().put("schema",E04Take.FILM_MOTION_CLOCK).put("offset",Math.addExact(first,offset)).put("frames",total)
+                                .put("fps",take.fps).put("shotOffset",offset).put("shotFrames",shot.frames)
+                                .put("directionRemaining",direction.end-offset).put("closedPlayback",take.studioLoop)
+                            else JSONObject().put("offset",offset).put("frames",shot.frames).put("fps",take.fps))
                         identity?.let{source.put("anchor",hex(it))}
                         if(characterAnchors.length()>0)source.put("characterAnchors",characterAnchors)
                         keys.attach(source,offset)

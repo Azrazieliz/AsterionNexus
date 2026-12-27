@@ -776,7 +776,7 @@ internal object NexusVisualKnowledge {
                 progress("Preserving original ${i+1} of ${uris.size}")
                 val file=NexusRasterSurvey.capture(c,uri,signal,review=review,expectedOriginalSha=signedDigests?.get(i))
                 require(known.add(file.nameWithoutExtension)){"Repeated original at position ${i+1}"}
-                val survey=NexusRasterSurvey.collect(c,file,session,pin.revision,signal,type=="K01",review){step->
+                val survey=NexusRasterSurvey.collect(c,file,session,pin.revision,signal,type=="K01",review,chromatic=type=="K04"){step->
                     progress("Original ${i+1} of ${uris.size} · $step")
                 }
                 if(type!="K04")survey.remove("lift")

@@ -71,6 +71,39 @@ internal object NexusOriginalSingingPlan{
         }
         return Plan(result,renderedEvidence,p.digest(row),evidence.map{it.getString("text")},pauses,phraseBoundary)
     }
+    fun harmony(source:Plan,check:()->Unit):Plan{
+        val noteCount=source.rows.fold(0L){sum,row->Math.addExact(sum,row.getJSONArray("notes").length().toLong())}
+        require(NexusJournalWire.admitLocal(Math.multiplyExact(noteCount,256L),2))
+        val notes=source.rows.flatMap{row->
+            val items=row.getJSONArray("notes")
+            (0 until items.length()).map{i->items.getJSONObject(i).let{
+                NexusOriginalHarmony.Note(it.getDouble("frequency_hz"),it.getLong("samples"))
+            }}
+        }
+        require(notes.size.toLong()==noteCount)
+        val pitches=NexusOriginalHarmony.lower(notes,check)
+        var cursor=0
+        val rows=source.rows.map{row->
+            val old=row.getJSONArray("notes")
+            // The native singing graph receives a new, distinct pitch
+            // control. Do not falsely present the source score's learned
+            // original-performance assertions as an acquired harmony.
+            p.copy(row).apply{
+                remove("originalSingingSource")
+                put("notes",JSONArray((0 until old.length()).map{i->
+                    JSONObject().put("samples",old.getJSONObject(i).getLong("samples"))
+                        .put("frequency_hz",pitches[cursor++])
+                }))
+            }
+        }
+        require(cursor==pitches.size)
+        val evidence=rows.mapIndexed{i,row->JSONObject().put("policy",NexusOriginalHarmony.POLICY)
+            .put("sourceOriginalPlanDigest",source.digest).put("sourcePlan",source.evidence[i])
+            .put("notes",row.getJSONArray("notes")).put("claimsIndependentMusicalQuality",false)}
+        val digest=p.digest(JSONObject().put("policy",NexusOriginalHarmony.POLICY).put("sourceOriginalPlanDigest",source.digest)
+            .put("rows",JSONArray(rows)))
+        return source.copy(rows=rows,evidence=evidence,digest=digest)
+    }
     fun compose(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,progress:(String)->Unit):String = NexusVisualKnowledge.read(c,pin,signal){native->
         val inspect=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","inspect").toString()))
         val inventory=NexusVoiceInventory.read(inspect,pin.revision);require(inventory.automaticSinging){"The current Voice edition has no acquired original singing planner."}

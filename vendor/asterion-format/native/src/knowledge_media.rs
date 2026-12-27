@@ -461,7 +461,7 @@ pub(crate) fn scene_motion(rows:&[&Value],b:&mut Budget<'_>)->Result<(u32,Vec<[f
 }
 
 #[path="knowledge_motion_window.rs"]mod window;
-pub(crate) use window::{animation_plate,retime_window};
+pub(crate) use window::{animation_plate,retime_window,motion_window_bounds};
 
 pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}

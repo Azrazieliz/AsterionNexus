@@ -83,13 +83,15 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(!literalText||permit==null){"Reviewed Voice uses its existing signed phrase format."}
         require(singingPlan==null||literalText&&permit==null&&approvedTask==null){"Use an independently planned original vocal performance in the general Voice edition."}
+        require(!backingHarmony||singingPlan!=null&&approvedTask==null&&permit==null&&!listening)
         val originalSinging=singingPlan?.let{NexusOriginalSingingPlan.read(it,script,pin.sha,pin.revision)}
+            ?.let{if(backingHarmony)NexusOriginalSingingPlan.harmony(it,signal::throwIfCanceled)else it}
         val lines=originalSinging?.rows?:scriptRows(script,literalText)
         val reference=if(listening)(originalSinging?.literalPhrases?.joinToString(" ")?:lines.joinToString(" "){it.getString("text")}).also{
             NexusListeningReview.requireReference(it)
@@ -123,6 +125,7 @@ internal object NexusVoicePhrases {
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
         originalSinging?.let{identity.put("originalSingingPlanDigest",it.digest)}
+        if(backingHarmony)identity.put("originalHarmonyPolicy",NexusOriginalHarmony.POLICY)
         route?.mark(identity)
         approvedTask?.let{identity.put("signedTask",it.witness())}
         if(requiredVoice!=null)identity.put("vocalConditionReadbackPolicy",NexusVoiceConditionReadback.POLICY)

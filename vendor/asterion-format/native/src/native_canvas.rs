@@ -1228,6 +1228,7 @@ impl NativeSession{
         // predictor admitted on distinct works. Never synthesize a tile
         // border from replicated samples. The overlap owns its interior.
         let mut lift=None;let mut matched_detail=None;let mut style_detail_receipt=None;let mut _matched_memory=None;
+        let mut matched_chroma=None;let mut chroma_receipt=None;let mut _chroma_memory=None;
         if matched_style{
             style_detail_receipt=Some(json!({"schema":crate::visual_lift::MATCHED,"state":"phase-not-detail","actualObservedSamples":0,"actualChangedSamples":0}));
             if matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::Enhancement))&&!overview{
@@ -1256,6 +1257,32 @@ impl NativeSession{
                     }
                 }
                 if matched_detail.is_none(){style_detail_receipt=Some(json!({"schema":crate::visual_lift::MATCHED,"state":state,"actualObservedSamples":0,"actualChangedSamples":0}));}
+                // Independently acquired opponent-color residual laws can
+                // provide fine chroma even when luminance has no viable fit.
+                for rule in q["knowledge"].as_array().ok_or("E_TYPE: canvas rules")?{
+                    if rule["profile"]!="K04"{continue}
+                    let Some(raw)=rule.pointer("/structure/field/chroma_lift")else{continue};
+                    let filters:crate::visual_lift::ChromaticPredictor=serde_json::from_value(raw.clone())?;
+                    if !filters.check(){return Err("E_INTEGRITY: actual K04 chromatic law".into());}
+                    let strength=sample(&rule["strength"])?;
+                    if !(0.0..=1.0).contains(&strength){return Err("E_RANGE: actual K04 chromatic mix".into());}
+                    let mut state=if strength==0.{"zero-style-strength"}else{"resource-deferred"};
+                    let mut observed=0;let mut changed=0;
+                    if strength>0.{
+                        let memory=(n as u64).checked_mul(96).ok_or("E_LIMIT: actual chromatic workset")?;
+                        let work=(n as u64).checked_mul(384).ok_or("E_LIMIT: actual chromatic detail work")?;
+                        if work<=b.limits.work.saturating_sub(b.work){
+                            if let Ok(held)=self.reserve_external(memory){
+                                _chroma_memory=Some(held);
+                                let detail=crate::visual_lift::matched_chromatic(&filters,v,source.as_ref().ok_or("E_EVIDENCE: chromatic parent coverage")?,w,h,strength,b)?;
+                                observed=detail.observed;changed=detail.changed;matched_chroma=Some(detail.high);state="actual-opponent-residual";
+                            }
+                        }
+                    }
+                    chroma_receipt=Some(json!({"schema":crate::visual_lift::CHROMATIC,"state":state,"sourceStyle":{"namespace":rule["namespace"],"revision":rule["revision"],"sha256":rule["sha256"],"manifestChunk":rule["manifestChunk"]},
+                        "actualObservedSamples":observed,"actualChangedSamples":changed,"strength":strength,"coarseStencil":"alpha-binomial-3x3",
+                        "proposalResidualSubtracted":true,"luminanceNullBeforeCompositing":true,"rawSourcePixelsPasted":false}));
+                }
             }
         }else if !overview{
             for rule in q["knowledge"].as_array().ok_or("E_TYPE: canvas rules")?{
@@ -1342,7 +1369,7 @@ impl NativeSession{
                         // detail signals; arbitrary colors behind the matte
                         // must not bleed onto visible contour pixels.
                         let high=refined_detail(parent,w,h,i,c,
-                            |j|sample(&v[c*n+j]),value,prediction.unwrap_or(0.))?;
+                            |j|sample(&v[c*n+j]),value,prediction.unwrap_or(0.)+matched_chroma.as_ref().map_or(0.,|detail|detail[i][c]))?;
                         let delta=if let Some(phase)=artwork{
                             let (u,z)=(i%w,i/w);
                             let center=luminance(&parent[4*i..4*i+4]);
@@ -1374,6 +1401,7 @@ impl NativeSession{
         if let Some(mut detail)=physical_detail_receipt{detail["preparedSceneRetained"]=json!(self.artwork_physical_detail_cache.borrow().is_some());answer["artworkPhysicalDetail"]=detail;}
         if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}
         if let Some(proof)=style_detail_receipt{answer["artworkStyleDetail"]=proof;}
+        if let Some(proof)=chroma_receipt{answer["artworkChromaticDetail"]=proof;}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{let aligned=matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"));
             answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true,

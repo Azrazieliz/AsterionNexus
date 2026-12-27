@@ -27,7 +27,8 @@ impl NativeSession{
         let nx=(x+cw+4).min(w)-left;let ny=(y+ch+4).min(h)-top;
         let s=operative::field(q,"rgba")?;
         if s.len()!=nx*ny*8||!s.is_ascii(){return Err("E_INTEGRITY: raster halo extent".into())}
-        let _held=self.reserve_external((nx*ny*48+262144)as u64)?;
+        let chromatic=q["chromaLift"]==true&&step==1;
+        let _held=self.reserve_external((nx*ny*(48+if chromatic{16}else{0})+262144)as u64)?;
         b.charge((nx*ny*520)as u64,0)?;
         let mut pixels=Vec::with_capacity(nx*ny);
         for p in s.as_bytes().chunks_exact(8){
@@ -39,19 +40,23 @@ impl NativeSession{
         // samples the filtered field. Both stencils fit in the halo.
         let mut smooth=vec![0f64;nx*ny];
         let mut lift:crate::visual_lift::Moments=[[0.;28];4];
+        let mut chroma_lift=[[[0.;28];4];2];
+        let mut smooth_chroma=if chromatic{vec![[0.;2];nx*ny]}else{Vec::new()};
         if step==1{
-            b.charge((nx*ny*300)as u64,0)?;
+            b.charge((nx*ny*(300+if chromatic{600}else{0}))as u64,0)?;
             for j in 0..ny{
                 b.check()?;
                 for i in 0..nx{
-                    let mut sum=0.;let mut weight=0.;
+                    let mut sum=0.;let mut weight=0.;let mut opponent=[0.;2];
                     for dy in -1isize..=1{for dx in -1isize..=1{
                         let p=pixels[(j as isize+dy).clamp(0,ny as isize-1)as usize*nx+
                             (i as isize+dx).clamp(0,nx as isize-1)as usize];
                         let k=p[4]*(if dy==0{2.}else{1.})*(if dx==0{2.}else{1.});
                         sum+=k*p[3];weight+=k;
+                        if chromatic{let v=crate::visual_lift::opponent([p[0],p[1],p[2]]);for c in 0..2{opponent[c]+=k*v[c];}}
                     }}
                     smooth[j*nx+i]=sum/weight.max(1e-12);
+                    if chromatic{smooth_chroma[j*nx+i]=opponent.map(|v|v/weight.max(1e-12));}
                 }
             }
         }
@@ -78,6 +83,11 @@ impl NativeSession{
                 if step==1&&i>=2&&j>=2&&i+2<w&&j+2<h{
                     crate::visual_lift::observe(&mut lift,|dx,dy|
                         smooth[((j-top)as isize+dy)as usize*nx+((i-left)as isize+dx)as usize],p[3],p[4]);
+                    if chromatic{
+                        let target=crate::visual_lift::opponent([p[0],p[1],p[2]]);
+                        for c in 0..2{crate::visual_lift::observe(&mut chroma_lift[c],|dx,dy|
+                            smooth_chroma[((j-top)as isize+dy)as usize*nx+((i-left)as isize+dx)as usize][c],target[c],p[4]);}
+                    }
                 }
                 let cell=(4*j/h)*4+4*i/w;
                 let row=&mut stats[cell];
@@ -92,10 +102,11 @@ impl NativeSession{
         let landmarks=if step==1&&q["landmarks"]==true{
             crate::visual_landmarks::detect(&pixels,nx,[left,top],[x,y,cw,ch],[w,h],b)?
         }else{json!([])};
-        let result=json!({"landmarks":landmarks,"sha256":root,"x":x,"y":y,"cw":cw,"ch":ch,"step":step,"schema":1,
+        let mut result=json!({"landmarks":landmarks,"sha256":root,"x":x,"y":y,"cw":cw,"ch":ch,"step":step,"schema":1,
             "lift":lift,"pixelDigest":format!("{:x}",Sha256::digest(s.as_bytes())),"cells":stats,
             "energy":activity/(cw*ch)as f64,"detail":detail/(cw*ch)as f64,
             "focus":[(x+cw*(2*(best%4)+1)/8)*step,(y+ch*(2*(best/4)+1)/8)*step]});
+        if chromatic{result["chromaLift"]=json!(chroma_lift);}
         b.output(&result)?;Ok(result)
     }
 }
