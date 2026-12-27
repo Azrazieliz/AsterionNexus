@@ -81,6 +81,7 @@ internal object NexusE08DirectEvidence {
         val engine=NexusCoreRecognitionNative(c)
         val selected=engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected
             ?:return "No acquired E08 edition is available. The initial perception curriculum is required first."
+        if(!engine.hasAcquiredContinuation(signal))return "The retained E08 is an initial visual observer. Full semantic acquisition and independent calibration are still needed."
         val examples=StandaloneRuntime.reviewedE08ConceptExamples(selected.ref)
             ?:return "There are no verified Review corrections for this E08 edition yet. Analyze images and correct their results in Review."
         fun current(){signal.throwIfCanceled();require(engine.selection()==selected){"Identification edition changed."}}
@@ -233,20 +234,38 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
             if(!libraryStudy){
                 message=withContext(Dispatchers.IO){NexusE08DirectEvidence.train(host.applicationContext,signal)}
                 message+="\nNormal automation continues learning from verified recognition and Review corrections."
+                if(withContext(Dispatchers.IO){!NexusCoreRecognitionNative(host.applicationContext).hasAcquiredContinuation(signal)}||NexusE08SemanticBootstrap.pending(host.applicationContext)){
+                    val survey=withContext(Dispatchers.IO){NexusE08SemanticBootstrap.survey(host.applicationContext,signal)}
+                    message+="\n"+survey.message()
+                }
                 return@LaunchedEffect
             }
             finished=false
-            reference=withContext(Dispatchers.IO){NexusE08LibraryTraining.begin(host.applicationContext)}
+            reference=withContext(Dispatchers.IO){if(NexusE08SemanticBootstrap.pending(host.applicationContext))null else NexusE08LibraryTraining.begin(host.applicationContext,signal)}
             val ref=reference
             if(ref==null){
-                val key=withContext(Dispatchers.IO){NexusE08VisualTraining.begin(host.applicationContext)}
+                val key=withContext(Dispatchers.IO){
+                    val survey=NexusE08SemanticBootstrap.survey(host.applicationContext,signal)
+                    NexusE08SemanticBootstrap.approve(host.applicationContext,survey,signal)
+                    NexusE08VisualTraining.begin(host.applicationContext)
+                }
                 visualScope=key
                 message=NexusE08VisualTraining.status(host.applicationContext,key).message
                 while(NexusE08VisualTraining.status(host.applicationContext,key).running){
                     delay(1500)
                     message=NexusE08VisualTraining.status(host.applicationContext,key).message
                 }
-                message+="\nVisual feature acquisition is separate from semantic recognition. The wider observed-region curriculum can inherit this encoder."
+                val semantic=NexusE08SemanticBootstrap.status(host.applicationContext)
+                val missing=withContext(Dispatchers.IO){
+                    if(NexusIntegratedExecutables.acquisition(host.applicationContext,"E08")!=null)
+                        "An existing private semantic checkpoint must complete its retained preparation/review; it will not be silently replaced."
+                    else NexusE08SemanticBootstrap.survey(host.applicationContext,signal).message()
+                }
+                message+="\n"+(semantic?:missing)
+                while(NexusE08SemanticBootstrap.running(host.applicationContext)){
+                    delay(1500)
+                    message=NexusE08SemanticBootstrap.status(host.applicationContext)?:message
+                }
             }else{
                 val initial=withContext(Dispatchers.IO){NexusE08DirectEvidence.train(host.applicationContext,signal)}
                 message=initial+"\n"+NexusE08LibraryTraining.status(host.applicationContext,ref).message
@@ -267,11 +286,12 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
         },dismissButton={if(!finished&&(reference!=null||visualScope!=null))TextButton(onClick={
             reference?.let{NexusE08LibraryTraining.stop(host.applicationContext,it)}
             visualScope?.let{NexusE08VisualTraining.stop(host.applicationContext,it)}
+            NexusE08SemanticBootstrap.pause(host.applicationContext)
             close()
         }){Text("Pause")} else if(finished)TextButton(onClick={
             if(!libraryStudy)libraryStudy=true else{
                 host.startActivity(NexusExecutableLearningActivity.training(host,"E08",project.takeIf{it.isNotBlank()},""))
                 close()
             }
-        }){Text(if(libraryStudy)"Full perception training" else "Acquire Library perception")}})
+        }){Text(if(libraryStudy)"Add missing observations" else "Train from Library")}})
 }

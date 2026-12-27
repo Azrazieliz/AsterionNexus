@@ -263,6 +263,15 @@ internal object NexusK07Transfer {
             NexusPhoneBudget.changed("K07")
             if(request.optString("operation") in setOf("add-series","register-character","add-tag"))
                 runCatching{NexusK07IntakeQueue.wake(c)}
+            // Offer only the actually committed term, never the request or
+            // an inferred label. The independent read-only worker reopens the
+            // exact signed prefix outside this canonical writer lock.
+            if(request.optString("operation") in setOf("add-tag","refine-tag-relationships")){
+                val term=result.optJSONObject("canonicalMaintenance")?.optString("canonicalId")
+                val family=request.optString("family")
+                if(!term.isNullOrBlank()&&family.isNotBlank())
+                    runCatching{NexusCreatorLabFeedback.enqueueTaxonomy(c,NexusFirstFiles.binding(current),family,term)}
+            }
         }
         result
     }

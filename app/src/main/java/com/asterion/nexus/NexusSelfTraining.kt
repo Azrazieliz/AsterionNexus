@@ -75,24 +75,31 @@ internal object NexusSelfTraining {
      * preference do not silently acquire it. */
     @Synchronized fun creatorFutureAllowed(c:Context):Boolean=status(c,"E09")?.optBoolean("creatorFutureEnabled")==true
     @Synchronized fun creatorAlreadyStudied(c:Context,sha:String):Boolean{
-        val roots=NexusPhoneReview.load(accepted(c,"E09"))?.optJSONArray("fullPairLearned")?:return false
-        return (0 until roots.length()).any{roots.optString(it)==sha}
+        val roots=NexusPhoneReview.load(accepted(c,"E09"))?.optJSONArray("fullPairLearned")
+        // Actual library/Knowledge roots are deliberately stored in the
+        // indexed accepted-coverage ledger, not the growing signed summary.
+        return (roots!=null&&(0 until roots.length()).any{roots.optString(it)==sha})||
+            NexusSelfTrainingCoverage(c,"E09").use{it.accepted(sha)}
     }
     @Synchronized fun recoverCreatorAutomatic(c:Context){
         status(c,"E09")?.takeIf{it.optBoolean("creatorFutureEnabled")&&it.optString("phase") in active&&it.has("creatorAutoEvidenceSha")}
             ?.let{schedule(c,it)}
     }
-    @Synchronized fun startCreatorFromEvidence(c:Context,pin:NexusPrivateReviewSource.Binding):Boolean{
-        require(pin.kind=="knowledge"&&pin.profile in setOf("K01","K02","K03","K04","K05","K06")&&p.sha.matches(pin.sha))
+    @Synchronized fun startCreatorFromEvidence(c:Context,pin:NexusPrivateReviewSource.Binding,source:String=pin.sha,
+                                                 taxonomyFamily:String?=null,taxonomyTerm:String?=null):Boolean{
+        require(p.sha.matches(pin.sha)&&p.sha.matches(source)&&
+            (pin.kind=="knowledge"&&pin.profile in setOf("K01","K02","K03","K04","K05","K06")&&source==pin.sha&&taxonomyFamily==null&&taxonomyTerm==null||
+                pin.kind=="first"&&pin.profile=="K07"&&!taxonomyFamily.isNullOrBlank()&&!taxonomyTerm.isNullOrBlank()))
         val prior=status(c,"E09")?:return false
         if(!prior.optBoolean("creatorFutureEnabled")||prior.optString("phase")!="complete"||
-            prior.optString("creatorAutoEvidenceSha")==pin.sha||creatorAlreadyStudied(c,pin.sha))return false
+            prior.optString("creatorAutoEvidenceSha")==source||creatorAlreadyStudied(c,source))return false
         val id=UUID.randomUUID().toString()
         val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile","E09")
             .put("requestedAt",prior.getLong("requestedAt")).put("creatorCampaign",id).put("structureCompleted",true)
             .put("phase","queued").put("message","Studying newly and independently verified Knowledge")
-            .put("creatorFutureEnabled",true).put("creatorAutoEvidenceSha",pin.sha)
+            .put("creatorFutureEnabled",true).put("creatorAutoEvidenceSha",source)
             .put("creatorAutoEvidenceNamespace",pin.namespace).put("creatorAutoEvidenceRevision",pin.revision)
+        if(taxonomyFamily!=null)row.put("creatorAutoTaxonomyFamily",taxonomyFamily).put("creatorAutoTaxonomyTerm",taxonomyTerm)
         NexusPhoneReview.load(accepted(c,"E09"))?.let{row.put("parent",it)}
         NexusPhoneReview.save(AtomicFile(File(directory(c,prior.getString("id")),"round-result.signed")),prior)
         save(c,"E09",row)
@@ -404,18 +411,39 @@ internal object NexusSelfTraining {
                 val at=System.currentTimeMillis()
                 val pair=NexusSelfTrainingCoverage(c,"E09").use{coverage->
                     coverage.mark(campaign,fullSeen,true)
-                    NexusCreatorFullPair.selectCurriculum(c,id,false,s,fullSeen,
-                        excluded={sha->coverage.excluded(campaign,sha)},selection={actual,remaining->
-                            row.put("creatorActualRoots",JSONArray(actual.toList())).put("creatorRemaining",remaining)
-                        }){candidate->
-                    val measured=NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=candidate,graph=graph,measureEnvelope=true)
-                        .getInt("envelopeBytes")
-                    if(measured>NexusLocalCreatorGenesis.envelopeCapacity())false else{
+                    fun fits(candidate:JSONObject):Boolean{
+                        val measured=NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=candidate,graph=graph,measureEnvelope=true)
+                            .getInt("envelopeBytes")
+                        if(measured>NexusLocalCreatorGenesis.envelopeCapacity())return false
                         val frozenCandidate=NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=candidate,graph=graph)
                         val actual=NexusLocalCreatorGenesis.restore(frozenCandidate,s).prepare(c,s)
-                        p.utf8(actual.toString()).size<=NexusJournalWire.request
+                        return p.utf8(actual.toString()).size<=NexusJournalWire.request
                     }
+                    if(row.has("creatorAutoEvidenceSha")){
+                        val source=row.getString("creatorAutoEvidenceSha")
+                        val exact=if(row.has("creatorAutoTaxonomyFamily")){
+                            val catalog=NexusK07Transfer.catalogs(c,s).singleOrNull{it.optString("namespace")==row.getString("creatorAutoEvidenceNamespace")}
+                            val pair=if(catalog==null||source in fullSeen||coverage.excluded(campaign,source))null else
+                                NexusCreatorTaxonomyLessons.exact(c,NexusFirstFiles.binding(catalog),
+                                    row.getString("creatorAutoTaxonomyFamily"),row.getString("creatorAutoTaxonomyTerm"),s)
+                            pair?.takeIf{it.getString("sourceSha256")==source}?.also{
+                                if(!fits(it))throw NexusResidentBudget.MemoryPressure()
+                            }
+                        }else NexusCreatorFullPair.selectExact(c,row.getString("creatorAutoEvidenceNamespace"),
+                            row.getString("creatorAutoEvidenceRevision"),source,s,
+                            fullSeen,{sha->coverage.excluded(campaign,sha)},::fits)
+                        if(exact!=null)row.put("creatorActualRoots",JSONArray(listOf(exact.getString("sourceSha256"))))
+                            .put("creatorRemaining",false)
+                        exact
+                    }else NexusCreatorFullPair.selectCurriculum(c,id,false,s,fullSeen,
+                        excluded={sha->coverage.excluded(campaign,sha)},selection={actual,remaining->
+                            row.put("creatorActualRoots",JSONArray(actual.toList())).put("creatorRemaining",remaining)
+                        },fits=::fits)
                 }
+                if(pair==null){
+                    NexusSelfTrainingCoverage(c,"E09").use{it.finish(campaign)}
+                    record(c,row,"complete","The newly offered Knowledge revision is no longer independently eligible or was already studied. No unrelated lesson was repeated.",s)
+                    return false
                 }
                 NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=pair,graph=graph).also{
                     row.optJSONObject("creatorDiagnostic")?.let{diagnostic->
@@ -699,7 +727,7 @@ internal object NexusSelfTraining {
             .put("previousLab",row.getString("id")).put("structureCompleted",true).put("phase","queued")
             .put("message","Continuing the full constructor with more independently verified Knowledge outputs.")
             .put("creatorFutureEnabled",status(c,"E09")?.optBoolean("creatorFutureEnabled")==true)
-        for(field in listOf("creatorAutoEvidenceSha","creatorAutoEvidenceNamespace","creatorAutoEvidenceRevision"))row.opt(field)?.let{successor.put(field,it)}
+        for(field in listOf("creatorAutoEvidenceSha","creatorAutoEvidenceNamespace","creatorAutoEvidenceRevision","creatorAutoTaxonomyFamily","creatorAutoTaxonomyTerm"))row.opt(field)?.let{successor.put(field,it)}
         NexusPhoneReview.load(accepted(c,"E09"))?.let{successor.put("parent",it)}
         row.optJSONObject("nextCorrectiveFocus")?.let{successor.put("creatorDiagnostic",it)}
         NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)

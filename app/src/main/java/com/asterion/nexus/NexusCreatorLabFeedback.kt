@@ -123,6 +123,14 @@ internal object NexusCreatorLabFeedback {
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-creator-lab-feedback:"+pin.sha,ExistingWorkPolicy.KEEP,work)
     }
+    fun enqueueTaxonomy(c:Context,pin:NexusPrivateReviewSource.Binding,family:String,term:String){
+        if(pin.kind!="first"||pin.profile!="K07")return
+        require(family.isNotBlank()&&term.isNotBlank()&&p.sha.matches(pin.sha))
+        val work=OneTimeWorkRequestBuilder<NexusCreatorLabFeedbackWorker>().setInputData(workDataOf(
+            "namespace" to pin.namespace,"sha" to pin.sha,"family" to family,"term" to term))
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()).build()
+        WorkManager.getInstance(c).enqueueUniqueWork("nexus-creator-taxonomy-feedback:"+p.digest(pin.sha+":"+family+":"+term),ExistingWorkPolicy.KEEP,work)
+    }
     fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject{
         val row=NexusKnowledgeFiles.metadata(c,pin)
         val existing=NexusPhoneReview.load(record(c,pin.sha))
@@ -222,9 +230,13 @@ internal object NexusCreatorLabFeedback {
      * does not enumerate the existing Knowledge population to find itself. */
     fun eligibleExactTeaching(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):Boolean{
         if(pin.kind!="knowledge"||pin.profile !in setOf("K01","K02","K03","K04","K05","K06"))return false
-        val row=testedRow(c,pin,0,JSONObject(),s)?:return false
-        return row.optBoolean("operationalTestPassed")&&
-            (row.optString("trainingPair").isNotBlank()||row.optString("scopedTrainingPair").isNotBlank())
+        return exactTeachingRow(c,pin,s)!=null
+    }
+    internal fun exactTeachingRow(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject?{
+        if(pin.kind!="knowledge"||pin.profile !in setOf("K01","K02","K03","K04","K05","K06"))return null
+        val row=testedRow(c,pin,0,JSONObject(),s)?:return null
+        return row.takeIf{it.optBoolean("operationalTestPassed")&&
+            (it.optString("trainingPair").isNotBlank()||it.optString("scopedTrainingPair").isNotBlank())}
     }
     private fun testedRow(c:Context,pin:NexusPrivateReviewSource.Binding,rating:Int,downstream:JSONObject,s:CancellationSignal):JSONObject?{
                 s.throwIfCanceled()
@@ -300,10 +312,18 @@ class NexusCreatorLabFeedbackWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val namespace=inputData.getString("namespace")?:return Result.failure()
         val sha=inputData.getString("sha")?:return Result.failure()
         return try{
-            val row=NexusKnowledgeFiles.resolve(applicationContext,namespace,sha)
-            val pin=NexusKnowledgeFiles.binding(row)
-            NexusCreatorLabFeedback.verify(applicationContext,pin,signal)
-            NexusCreatorAutoStudy.offer(applicationContext,pin,signal)
+            val family=inputData.getString("family")
+            val term=inputData.getString("term")
+            if(family!=null&&term!=null){
+                val row=NexusK07Transfer.resolve(applicationContext,namespace,sha)
+                val pin=NexusFirstFiles.binding(row)
+                NexusCreatorAutoStudy.offerTaxonomy(applicationContext,pin,family,term,signal)
+            }else{
+                val row=NexusKnowledgeFiles.resolve(applicationContext,namespace,sha)
+                val pin=NexusKnowledgeFiles.binding(row)
+                NexusCreatorLabFeedback.verify(applicationContext,pin,signal)
+                NexusCreatorAutoStudy.offer(applicationContext,pin,signal)
+            }
             Result.success()
         }catch(_:android.os.OperationCanceledException){Result.retry()}
         catch(_:Exception){if(runAttemptCount<3)Result.retry()else Result.failure()}

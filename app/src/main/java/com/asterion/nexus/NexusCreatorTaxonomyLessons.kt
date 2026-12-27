@@ -160,6 +160,33 @@ internal object NexusCreatorTaxonomyLessons {
         null
     }
 
+    /** Resolve a changed signed term directly, not by enumerating the index.
+     * Reserved comparison families must never become optimizer input. */
+    fun exact(c:Context,pin:NexusPrivateReviewSource.Binding,family:String,id:String,s:CancellationSignal):JSONObject?=
+        NexusKnowledgeQuestions.creatorTaxonomyStudy(c,pin,s){native->
+            fun reserved(code:String)=p.digest("creator-taxonomy-reserved/1:"+code).first() in "0123"
+            if(reserved(family))return@creatorTaxonomyStudy null
+            val all=call(native,pin,"creator-study-families",s).getJSONArray("entries")
+            val defs=(0 until all.length()).map(all::getJSONObject).filter{
+                it.optString("state")=="active"&&it.optJSONObject("definition")?.optString("kind")=="tag"&&it.optLong("count")>0
+            }
+            if(defs.none{reserved(it.getString("canonicalNamespace"))})return@creatorTaxonomyStudy null
+            val selected=defs.singleOrNull{it.getString("canonicalNamespace")==family}?:return@creatorTaxonomyStudy null
+            fun term(key:String):JSONObject?{
+                val rows=call(native,pin,"creator-study-term",s){q->q.put("canonicalNamespace",family).put("canonicalId",key)}
+                    .getJSONArray("entries")
+                return rows.optJSONObject(0)?.takeIf{rows.length()==1&&it.optString("canonicalId")==key&&it.optString("lifecycle","active")=="active"}
+            }
+            val entry=term(id)?:return@creatorTaxonomyStudy null
+            val parents=mutableListOf<JSONObject>()
+            val edges=entry.optJSONArray("recognitionBroader")?:entry.optJSONObject("attributes")?.optJSONArray("recognitionBroader")?:JSONArray()
+            for(i in 0 until edges.length()){
+                val key=edges.optJSONObject(i)?.optString("term")?.takeIf{it.isNotBlank()}?:return@creatorTaxonomyStudy null
+                parents+=term(key)?:return@creatorTaxonomyStudy null
+            }
+            pair(pin,selected,entry,parents)
+        }
+
     fun select(c:Context,s:CancellationSignal,learned:Set<String>,excluded:(String)->Boolean,
                fits:((JSONObject)->Boolean)?):JSONObject?{
         val row=NexusKnowledgeQuestions.preferredCatalog(NexusK07Transfer.catalogs(c,s))?:return null

@@ -718,6 +718,10 @@ impl NativeSession{
         }
         let planning=q["mode"]=="plan";
         if q["mode"]!="produce"&&!planning{return Err("E_TYPE: phrase mode".into())}
+        let selected_vocal_planning=q["describeSelectedVocalPlanning"]==true;
+        if selected_vocal_planning&&(!planning||condition.is_some()||learned_route.is_some()||q["reviewTransition"]==true){
+            return Err("E_SCOPE: selected vocal front-end requires the actual full ordinary Voice graph".into())
+        }
         if planning&&(condition.is_some()||!manifest.exports.contains_key("plan/voice")){
             return Err("E_UNSUPPORTED: exact acquired Voice planner not retained".into())
         }
@@ -801,6 +805,17 @@ impl NativeSession{
             let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"frames":end,
                 "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
             if select_pronunciation{output["pronunciationChoice"]=plan["pronunciationChoice"].clone();}
+            if selected_vocal_planning{
+                if plan.get("audioSpecialistSelection").is_some()&&!plan["audioSpecialistSelection"].is_null(){
+                    return Err("E_INTEGRITY: selected vocal planning invoked a different specialist route".into())
+                }
+                // The selected source's exact acoustic envelope is used
+                // only by the ordinary production controller, after audio
+                // decoding. This receipt asserts only the identical full
+                // acquired phonology and timing frontend.
+                output["selectedVocalPlanning"]=json!({"policy":"asterion.voice-selected-vocal-full-planning/1",
+                    "fullGraphExecuted":true,"acousticEnvelopeApplied":false,"claimsIdentity":false});
+            }
             if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
             if let Some(value)=delivery{
             output["voiceDelivery"]=value.clone();

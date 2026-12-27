@@ -37,6 +37,39 @@ internal object NexusPrivateRecognitionObservations {
         NexusRecognitionIntake.observations(source,raw)
         signal.throwIfCanceled();return raw
     }
+    /** Only the original app-private complete owner-authored sheets are
+     * discoverable. Different saved versions for one image are not
+     * automatically merged or silently chosen by timestamp. */
+    fun authored(c:Context,signal:CancellationSignal):Map<String,List<Uri>>{
+        val root=File(c.noBackupFilesDir.canonicalFile,"e08-authored-observations")
+        if(!root.isDirectory||root.canonicalFile!=root)return emptyMap()
+        val rows=linkedMapOf<String,List<Uri>>()
+        Files.newDirectoryStream(root.toPath()).use{sources->
+            for(path in sources){
+                signal.throwIfCanceled()
+                val source=path.fileName.toString()
+                if(!p.sha.matches(source)||!Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS))continue
+                val found=mutableListOf<Uri>()
+                Files.newDirectoryStream(path).use{entries->
+                    for(entry in entries){
+                        signal.throwIfCanceled()
+                        val name=entry.fileName.toString()
+                        if(!name.endsWith(".json"))continue
+                        val sha=name.removeSuffix(".json")
+                        if(!p.sha.matches(sha)||!Files.isRegularFile(entry,LinkOption.NOFOLLOW_LINKS))continue
+                        val ref=uri(c,source,sha)
+                        try{
+                            val raw=read(c,ref,signal)
+                            if(org.json.JSONObject(raw.toString(Charsets.UTF_8)).getString("schema")=="nexus.initial-recognition-observations/2")found.add(ref)
+                        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                        catch(_:Exception){signal.throwIfCanceled()}
+                    }
+                }
+                if(found.isNotEmpty())rows[source]=found.sortedBy(Uri::toString)
+            }
+        }
+        return rows
+    }
     fun save(c:Context,source:String,text:String,signal:CancellationSignal):Pair<Uri,String>{
         val raw=p.utf8(text);NexusRecognitionIntake.observations(source,raw)
         val sha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw));val f=file(c,source,sha)

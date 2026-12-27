@@ -33,6 +33,7 @@ internal class NexusRecognitionForeground private constructor(
             return documents.mapIndexed{i,uri->
                 signal.throwIfCanceled()
                 if(i%2==1&&NexusPrivateRecognitionObservations.owns(c,uri))return@mapIndexed NexusPrivateRecognitionObservations.read(c,uri,signal)
+                if(i%2==0&&NexusE08SemanticBootstrap.ownsOriginal(c,uri))return@mapIndexed NexusE08SemanticBootstrap.readOriginal(c,uri,signal)
                 require(NexusCreatorWriting.local(c,uri))
                 val limit=if(i%2==0)NexusRecognitionIntake.IMAGE_LIMIT else NexusRecognitionIntake.LABEL_LIMIT
                 val source=NexusCreatorEvidence.read(c,uri,signal,motion=false,remaining=limit.toLong(),acquire=true)
@@ -43,8 +44,8 @@ internal class NexusRecognitionForeground private constructor(
                     maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES):Review=
             inspectBatch(c,listOf(image,observations),limits,signal,maximumStorageBytes)
         fun inspectBatch(c:Context,documents:List<Uri>,limits:String,signal:CancellationSignal,maximumStorageBytes:Long):Review{
-            require(documents.size in 2..8&&documents.size%2==0&&documents.distinct().size==documents.size&&documents.withIndex().all{(i,uri)->NexusCreatorWriting.local(c,uri)||i%2==1&&NexusPrivateRecognitionObservations.owns(c,uri)})
-            documents.forEach{uri->signal.throwIfCanceled();if(!NexusPrivateRecognitionObservations.owns(c,uri))NexusRetainedRead.retain(c,uri)}
+            require(documents.size in 2..8&&documents.size%2==0&&documents.distinct().size==documents.size&&documents.withIndex().all{(i,uri)->NexusCreatorWriting.local(c,uri)||i%2==1&&NexusPrivateRecognitionObservations.owns(c,uri)||i%2==0&&NexusE08SemanticBootstrap.ownsOriginal(c,uri)})
+            documents.forEach{uri->signal.throwIfCanceled();if(!NexusPrivateRecognitionObservations.owns(c,uri)&&!NexusE08SemanticBootstrap.ownsOriginal(c,uri))NexusRetainedRead.retain(c,uri)}
             val raw=read(c,documents,signal)
             val existing=NexusIntegratedExecutables.acquisition(c,"E08")
             val tier=if(existing!=null)NexusCreatorTraining.architectureSource(c,"E08").getJSONObject("proposal").getJSONObject("architecture")
@@ -77,6 +78,9 @@ internal class NexusRecognitionForeground private constructor(
         val roots=review.pin.sources.map{it.original}.toSet()
         NexusVisualLessonVault.enforceBoundaries(c,roots,emptySet(),signal)
         NexusCreatorPersonalVault.enforceBoundaries(c,roots,emptySet(),signal)
+        // Explicitly approved semantic study may consume a previous local
+        // evaluation reservation; it can no longer be cited as untouched.
+        NexusE08SemanticBootstrap.invalidateReservationForStudy(c,roots)
         signal.throwIfCanceled()
     }
 

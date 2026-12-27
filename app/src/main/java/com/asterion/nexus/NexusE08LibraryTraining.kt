@@ -27,8 +27,10 @@ internal object NexusE08LibraryTraining {
         val p=db(c)
         return Status(p.getString(key(ref,"message"),"Ready to learn from the Library.").orEmpty(),p.getBoolean(key(ref,"running"),false))
     }
-    fun begin(c:Context):CoreOwnerArtworkAnalysis.Ref?{
-        val selected=NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected?:return null
+    fun begin(c:Context,signal:CancellationSignal):CoreOwnerArtworkAnalysis.Ref?{
+        val engine=NexusCoreRecognitionNative(c)
+        val selected=engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected?:return null
+        if(!engine.hasAcquiredContinuation(signal))return null
         val ref=selected.ref
         check(db(c).edit().putBoolean(key(ref,"running"),true)
             .putString(key(ref,"message"),"Learning from the existing Library and retained Review observations…").commit())

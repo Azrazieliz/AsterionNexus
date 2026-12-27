@@ -135,6 +135,26 @@ internal object NexusCreatorFullPair {
 
     internal fun remainingAuthored(bank:JsonObject,used:Set<String>):Boolean=authoredSources(bank).any{it !in used}
 
+    /** A newly verified automatic study is not a request to rescan and
+     * retrain the entire Knowledge population. Reopen its exact selected
+     * revision, and let only a genuinely admissible pair enter this course. */
+    fun selectExact(c:Context,namespace:String,revision:String,sha:String,s:CancellationSignal,
+                    learned:Set<String>,excluded:(String)->Boolean,fits:(JSONObject)->Boolean):JSONObject?{
+        if(sha in learned||excluded(sha))return null
+        s.throwIfCanceled()
+        val current=NexusKnowledgeFiles.current(c,namespace)?:return null
+        val pin=NexusKnowledgeFiles.binding(current)
+        if(pin.sha!=sha||pin.namespace!=namespace||pin.revision!=revision)return null
+        val tested=NexusCreatorLabFeedback.exactTeachingRow(c,pin,s)?:return null
+        val work=p.digest(namespace);val receipt=tested.getString("observationSha256")
+        val pairs=listOf("scopedTrainingPair","trainingPair").mapNotNull{key->
+            val raw=tested.optString(key).takeIf{it.isNotBlank()}?:return@mapNotNull null
+            require(p.digest(raw)==tested.getString(key+"Sha256"))
+            wrap(raw,sha,work,receipt).also{require(profile(it)==pin.profile)}
+        }
+        return pairs.firstOrNull(fits)?:throw NexusResidentBudget.MemoryPressure()
+    }
+
     fun selectCurriculum(c:Context,id:String,heldOut:Boolean,s:CancellationSignal,learned:Set<String> = emptySet(),
                          excluded:(String)->Boolean={false},selection:(Set<String>,Boolean)->Unit={_,_->},
                          fits:((JSONObject)->Boolean)?=null):JSONObject{

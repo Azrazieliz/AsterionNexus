@@ -80,7 +80,7 @@ internal object NexusVoiceDialogue{
                         require(previous.getString("work")==work&&previous.getString("original")==p.digest(original))
                         previous.getString("prepared")
                     }else{
-                        val text=NexusVoicePhrases.measuredPlan(c,pin,original,signal,progress=progress)
+                        val text=NexusVoicePhrases.measuredPlan(c,pin,original,signal,perLineVoices=turns.map{voices[it.speaker]},progress=progress)
                         NexusVoiceDialoguePlan.expand(turns,text)
                         NexusPhoneReview.save(plannedFile,JSONObject().put("work",work).put("original",p.digest(original)).put("prepared",text),NexusJournalWire.residentLimit(8))
                         text

@@ -162,6 +162,13 @@ internal object NexusE08VisualTraining {
         val key=scope(c).key;val row=store.get(key,"head")?.let(::JSONObject)?:return@use null
         VisualParent(wire(row),store.get(key,"capacityTier")?:"historic",row.optJSONObject(NexusE08PairedGrowth.FIELD)?.getJSONArray("components")?.let{JSONArray(it.toString())})
     }
+    fun canReserveHoldout(c:Context)=!status(c,scope(c).key).running
+    fun wasStudied(c:Context,sha:String):Boolean=Store(c).use{store->
+        val key=scope(c).key
+        store.seen(key,sha,1)||store.cursor(key,sha)!=null||
+            store.get(key,"active")?.let(::JSONObject)?.optString("sha")==sha||
+            store.get(key,"source")?.let(::JSONObject)?.optString("sha")==sha
+    }
     fun head(c:Context):JSONObject?=parentSelection(c)?.pin
     fun enrolledTier(c:Context):String?=Store(c).use{store->
         val key=scope(c).key
@@ -190,9 +197,15 @@ internal object NexusE08VisualTraining {
         val prefs=preferences(c)
         return Status(prefs.getString("$key:message","Ready to learn visual features.").orEmpty(),prefs.getBoolean("$key:running",false))
     }
+    fun complete(c:Context,key:String)=scope(c).key==key&&preferences(c).getBoolean("$key:complete",false)
     fun begin(c:Context):String{
         val key=scope(c).key
         val prefs=preferences(c)
+        // A completed visual pass already owns its native parent. Resume
+        // an approved pending semantic population directly after process loss.
+        if(prefs.getBoolean("$key:complete",false)&&NexusE08SemanticBootstrap.running(c)){
+            NexusE08SemanticBootstrap.enqueue(c);return key
+        }
         val edit=prefs.edit()
         if(prefs.getBoolean("$key:complete",false))edit.putLong("$key:order",-1L).putInt("$key:image",0).putBoolean("$key:complete",false)
         check(edit.putBoolean("$key:running",true).putString("$key:message","Learning from verified Library originals…").commit())
@@ -216,6 +229,7 @@ internal object NexusE08VisualTraining {
         val old=store.get(key,"active")?.let(::JSONObject)?.takeIf{it.optString("sha")==sha&&it.optLong("bytes")==bytes&&it.optString("sourceRevision")==revision}
         val mode=old?.optInt("apertures",1)?:preferences(c).getInt("$key:apertures",3)
         if(store.seen(key,sha,mode))return StandaloneRuntime.E08RawDisposition.COMPLETE
+        if(NexusE08SemanticBootstrap.reserved(c,sha))return StandaloneRuntime.E08RawDisposition.EXCLUDED
         fun boundary(){
             current();signal.throwIfCanceled()
             require(this.scope(c)==scope&&status(c,key).running){"The approved Library changed or training was paused."}
@@ -355,7 +369,7 @@ internal object NexusE08VisualTraining {
             var revision:String?=null
             StandaloneRuntime.trainE08RawSlice(order,id,scope.account,signal,{image,pin->
                 revision=p.digest("$image:"+pin.toString())
-                store.seenSource(key,checkNotNull(revision),mode)||pin.sha256?.let{store.seen(key,it,mode)}==true
+                store.seenSource(key,checkNotNull(revision),mode)||pin.sha256?.let{store.seen(key,it,mode)||NexusE08SemanticBootstrap.reserved(c,it)}==true
             },{pin,current->
                 val source=checkNotNull(revision);val active=store.get(key,"active")?.let(::JSONObject)
                     ?:store.get(key,"source")?.let(::JSONObject)
@@ -391,10 +405,14 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             signal.throwIfCanceled()
             learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(applicationContext,key,"E08"))}
             signal.throwIfCanceled()
-            val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:return Result.success()
+            val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:run{
+                if(NexusE08VisualTraining.complete(applicationContext,key))NexusE08SemanticBootstrap.enqueue(applicationContext)
+                return Result.success()
+            }
             if(isStopped)return Result.success()
             if(next.retry)return Result.retry()
             if(NexusE08VisualTraining.status(applicationContext,key).running)NexusE08VisualTraining.schedule(applicationContext,key,true)
+            else if(next.complete)NexusE08SemanticBootstrap.enqueue(applicationContext)
             Result.success()
         }catch(e:InterruptedException){Thread.currentThread().interrupt();Result.retry()}
         catch(e:Exception){if(isStopped)Result.success()else{NexusE08VisualTraining.retry(applicationContext,key);Result.retry()}}

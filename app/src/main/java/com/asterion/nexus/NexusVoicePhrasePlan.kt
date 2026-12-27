@@ -62,13 +62,14 @@ internal object NexusVoicePhrasePlan {
             val locale=language.takeIf{it.isNotEmpty()}?.let(Locale::forLanguageTag)?:Locale.ROOT
             val sentences=ends(BreakIterator.getSentenceInstance(locale),text)
             val lines=ends(BreakIterator.getLineInstance(locale),text)
+            val scriptBounds=if(literalText)scriptTransitions(text).toIntArray()else IntArray(0)
             var previous=0
             var parts=0
             while(previous<text.length){
                 check()
                 val cut=byteAt[previous].toLong()+bytesPerPhrase
                 val end=if(byteAt.last()<=cut)text.length else
-                    lastFit(sentences,byteAt,cut).takeIf{it>previous}?:lastFit(lines,byteAt,cut)
+                    lastFit(sentences,byteAt,cut).takeIf{it>previous}?:lastFit(lines,byteAt,cut).takeIf{it>previous}?:lastFit(scriptBounds,byteAt,cut)
                 require(end>previous){"One text segment cannot fit without cutting an acquired phrase. Add a meaningful break or edit that segment."}
                 val section=text.substring(previous,end).trim()
                 if(section.isNotEmpty()){
@@ -87,23 +88,46 @@ internal object NexusVoicePhrasePlan {
     /** Plan actual learned pronunciation and timing before rendering any
      * phrase. Split only where the exact native planner cannot cover the
      * original; don't guess a phone count from the number of characters. */
-    fun measuredDraft(script:String,check:()->Unit={},fits:(String)->Boolean):Draft{
+    /** A script transition is a possible literal phrase boundary only
+     * when the actual native planner cannot cover the whole text. It does
+     * not label a language, map ideographs to a language, or infer phones. */
+    private fun scriptTransitions(text:String):List<Int>{
+        val result=ArrayList<Int>();var previous:Character.UnicodeScript?=null;var at=0
+        while(at<text.length){
+            val scalar=text.codePointAt(at);val script=Character.UnicodeScript.of(scalar)
+            if(script!=Character.UnicodeScript.COMMON&&script!=Character.UnicodeScript.INHERITED&&script!=Character.UnicodeScript.UNKNOWN){
+                if(previous!=null&&script!=previous&&at>0)result.add(at)
+                previous=script
+            }
+            at+=Character.charCount(scalar)
+        }
+        return result
+    }
+    fun measuredDraft(script:String,check:()->Unit={},fits:(String)->Boolean):Draft=
+        measuredDraftByLine(script,check){_,text->fits(text)}
+
+    /** Preserve the exact original line association through splitting.
+     * Dialogue can therefore preflight each actor's actual graph route
+     * while sharing the same ordered literal history. */
+    fun measuredDraftByLine(script:String,check:()->Unit={},fits:(Int,String)->Boolean):Draft{
         val rows=NexusVoiceScript.rows(script,true)
         val output=ArrayList<String>()
-        val pending=java.util.ArrayDeque<String>()
-        for(line in rows.asReversed())pending.addFirst(line.getString("text"))
+        val pending=java.util.ArrayDeque<Pair<Int,String>>()
+        for(i in rows.indices.reversed())pending.addFirst(i to rows[i].getString("text"))
         while(pending.isNotEmpty()){
             check()
-            val text=pending.removeFirst()
-            if(fits(text)){output.add(text);continue}
+            val (line,text)=pending.removeFirst()
+            if(fits(line,text)){output.add(text);continue}
             val sentence=ends(BreakIterator.getSentenceInstance(Locale.ROOT),text)
             val word=ends(BreakIterator.getLineInstance(Locale.ROOT),text)
-            val cut=(sentence.filter{it in 1 until text.length}.ifEmpty{word.filter{it in 1 until text.length}})
+            val cut=(sentence.filter{it in 1 until text.length}
+                .ifEmpty{scriptTransitions(text)}
+                .ifEmpty{word.filter{it in 1 until text.length}})
                 .minByOrNull{kotlin.math.abs(it-text.length/2)}
                 ?:error("The acquired Voice cannot yet plan this complete text segment: "+text.take(80))
             val left=text.substring(0,cut).trimEnd();val right=text.substring(cut).trimStart()
             require(left.isNotEmpty()&&right.isNotEmpty())
-            pending.addFirst(right);pending.addFirst(left)
+            pending.addFirst(line to right);pending.addFirst(line to left)
         }
         return Draft(output.joinToString("\n"),output.size-rows.size)
     }

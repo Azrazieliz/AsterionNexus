@@ -1599,6 +1599,58 @@ object StandaloneRuntime {
         else E08LearningSlice(order,id,true,false,false,"Current Library visual evidence acquired.")
     }
 
+    /** A previously authored complete E08 lesson can be paired with the
+     * exact still-authorized indexed original without choosing it again.
+     * Neither a tag nor a reviewed aperture constitutes a full lesson. */
+    data class E08SemanticOriginal(val imageId:Int,val sha:String,val bytes:Long)
+    fun e08SemanticOriginal(sha:String,maximum:Long):E08SemanticOriginal?{
+        ensureInitialized()
+        require(sha.matches(Regex("[a-f0-9]{64}"))&&maximum>0)
+        val db=database.readableDatabase
+        return db.rawQuery("""SELECT i.image_id,i.size_bytes FROM fusion_image_fingerprints f
+            JOIN images i ON i.image_id=f.image_id WHERE f.sha256=? AND ${FusionArtworkOrder.currentFingerprint}
+            AND i.active=1 AND i.size_bytes<=? AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            ORDER BY i.image_id""",arrayOf(sha,maximum.toString())).use{rows->
+            while(rows.moveToNext()){
+                val id=rows.getInt(0)
+                val pin=nexusRatingSource(id)
+                if(pin?.sha256==sha&&pin.bytes==rows.getLong(1)&&!nexusArtworkCatalogStore().hasSourceConflict(id))
+                    return@use E08SemanticOriginal(id,sha,rows.getLong(1))
+            }
+            null
+        }
+    }
+    fun e08SemanticOriginalCurrent(source:E08SemanticOriginal):Boolean{
+        val current=nexusRatingSource(source.imageId)
+        return current?.sha256==source.sha&&current.bytes==source.bytes&&
+            !nexusArtworkCatalogStore().hasSourceConflict(source.imageId)
+    }
+    fun readE08SemanticOriginal(source:E08SemanticOriginal,maximum:Long,signal:android.os.CancellationSignal):ByteArray{
+        ensureInitialized();signal.throwIfCanceled()
+        require(source.bytes in 1..maximum&&e08SemanticOriginalCurrent(source))
+        val pin=checkNotNull(nexusRatingSource(source.imageId))
+        val record=repository.getImageRecordsByIds(listOf(source.imageId)).single()
+        require(record.uri==pin.uri&&record.sizeBytes==source.bytes)
+        val stage=stageAiImageSource(source.imageId,pin.uri,record.filename,source.bytes,exactReview=true,
+            maximumBytes=maximum,cancellation=signal)
+        val file=stage.file?:error("The exact reviewed Library original is temporarily unavailable.")
+        try{
+            signal.throwIfCanceled()
+            require(stage.sha256==source.sha&&file.length()==source.bytes&&pin.matchesRevision(nexusRatingSource(source.imageId))&&e08SemanticOriginalCurrent(source))
+            val bytes=file.readBytes()
+            require(bytes.size.toLong()==source.bytes&&MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }==source.sha&&e08SemanticOriginalCurrent(source))
+            signal.throwIfCanceled()
+            return bytes
+        }finally{file.delete()}
+    }
+    /** Diagnostics distinguish actual partial Review evidence from complete
+     * owner-observed masks, boxes, landmarks and decoder supervision. */
+    fun e08ReviewedApertureOriginalCount():Long{
+        ensureInitialized()
+        return database.readableDatabase.rawQuery("""SELECT COUNT(DISTINCT source_sha) FROM fusion_e08_region_teaching
+            WHERE scope='subject' AND positive=1 AND source_support_json<>'null'""",null).use{it.moveToFirst();it.getLong(0)}
+    }
+
     /** Initial E08 visual learning uses the same verified catalogue and exact
      * original reader even when E08 has no acquired semantic edition yet.
      * The callback cannot acquire filing authority or mutate Library rows. */

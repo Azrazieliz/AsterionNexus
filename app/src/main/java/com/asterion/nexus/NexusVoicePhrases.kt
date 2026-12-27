@@ -52,12 +52,25 @@ internal object NexusVoicePhrases {
     }
 
     fun measuredPlan(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,delivery:NexusVoiceDelivery?=null,
-                     progress:(String)->Unit):String=NexusVisualKnowledge.read(c,pin,signal){native->
+                     selectedVoice:JSONObject?=null,perLineVoices:List<JSONObject?>?=null,progress:(String)->Unit):String{
+        require(selectedVoice==null||perLineVoices==null)
+        val count=NexusVoiceScript.rows(script,true).size
+        val selected=perLineVoices?:List(count){selectedVoice}
+        require(selected.size==count)
+        // Exactly the same selected source pins which ordinary rendering
+        // validates. Its envelope acts after acoustic decoding, not on the
+        // phonology/timing planner; do not decode the Artist recordings a
+        // second time merely to preflight literal text.
+        selected.filterNotNull().distinctBy{it.getString("sha256")}.forEach{row->
+            signal.throwIfCanceled();require(NexusKnowledgeFiles.requireStudySelection(c,row).profile in setOf("K01","K05"))
+        }
+        return NexusVisualKnowledge.read(c,pin,signal){native->
         val basis=voiceRouteBasis(pin.revision)
-        var learnedRoute=NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,null)
+        val generic=selected.any{it==null}
+        var learnedRoute=if(generic)NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,null)else null
         val checked=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
-            .put("expected",pin.revision).put("chooseSpecialistRoute",learnedRoute==null).toString()))
-        if(learnedRoute==null)learnedRoute=NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,checked.optJSONObject("audioSpecialistRoute"))
+            .put("expected",pin.revision).put("chooseSpecialistRoute",generic&&learnedRoute==null).toString()))
+        if(generic&&learnedRoute==null)learnedRoute=NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,checked.optJSONObject("audioSpecialistRoute"))
         val inventory=NexusVoiceInventory.read(checked,pin.revision)
         require(delivery==null||inventory.deliveryControl){"This Voice edition has no acquired delivery control."}
         if(!inventory.nativePlanner)return@read script
@@ -67,11 +80,13 @@ internal object NexusVoicePhrases {
         val pronunciationChoice=checked.optString("pronunciationChoicePolicy")==NexusVoicePronunciationChoice.POLICY
         var history=""
         var accepted=0
-        NexusVoicePhrasePlan.measuredDraft(script,signal::throwIfCanceled){text->
+        NexusVoicePhrasePlan.measuredDraftByLine(script,signal::throwIfCanceled){line,text->
+            val fullSelected=selected[line]!=null
+            val actualRoute=learnedRoute.takeUnless{fullSelected}
             progress("Planning exact vocal timing · ${++attempted} measured segments")
             val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan")
                 .put("text",text).put("language","").put("phones",JSONArray()).put("notes",JSONArray())
-                .put("seed",JSONArray(List(32){0})).apply{learnedRoute?.let{put("audioSpecialistRoute",it)};delivery?.let{put("voiceDelivery",it.wire())}}
+                .put("seed",JSONArray(List(32){0})).apply{actualRoute?.let{put("audioSpecialistRoute",it)};if(fullSelected)put("describeSelectedVocalPlanning",true);delivery?.let{put("voiceDelivery",it.wire())}}
             if(contextual)request.put("planningPrior",JSONObject().put("policy",contextPolicy).put("ordinal",accepted).put("previousText",history))
             if(pronunciationChoice)request.put("pronunciationChoicePolicy",NexusVoicePronunciationChoice.POLICY)
             try{
@@ -80,7 +95,13 @@ internal object NexusVoicePhrases {
                     observed.getInt("sampleRate")==inventory.rate&&observed.getInt("frames") in 1..inventory.samples&&
                     observed.getInt("phoneCount") in 1..inventory.capacity)
                 if(pronunciationChoice)NexusVoicePronunciationChoice.verify(observed,text,"",observed.getInt("phoneCount"))
-                learnedRoute?.let{require(p.same(it,observed.getJSONObject("audioSpecialistSelection")))}
+                actualRoute?.let{require(p.same(it,observed.getJSONObject("audioSpecialistSelection")))}
+                if(fullSelected){
+                    require(!observed.has("audioSpecialistSelection"))
+                    val scope=observed.getJSONObject("selectedVocalPlanning")
+                    require(scope.getString("policy")=="asterion.voice-selected-vocal-full-planning/1"&&scope.getBoolean("fullGraphExecuted")&&
+                        !scope.getBoolean("acousticEnvelopeApplied")&&!scope.getBoolean("claimsIdentity"))
+                }
                 delivery?.let{require(p.same(it.wire(),observed.getJSONObject("voiceDelivery")))}
                 if(contextual){
                     val context=observed.getJSONObject("contextualPlanning")
@@ -97,9 +118,10 @@ internal object NexusVoicePhrases {
             }catch(e:Exception){
                 signal.throwIfCanceled()
                 if(listOf("complete-observed-performance-clock","literal-phonetic-coverage","incomplete-vocal-transcript",
-                    "E_CAPACITY: acquired Voice plan","E_INCONCLUSIVE: no fully covered acquired Voice pronunciation").any{e.message.orEmpty().contains(it)})false else throw e
+                    "E_CAPACITY: acquired Voice plan","E_CAPACITY: split the utterance at an explicit phrase boundary","E_INCONCLUSIVE: no fully covered acquired Voice pronunciation").any{e.message.orEmpty().contains(it)})false else throw e
             }
         }.text
+    }
     }
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
@@ -1075,7 +1097,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                     if(originalPlan!=null)retainedSinging=originalPlan
                     val prepared=expression?.line?:automatic?.text?:script
                     val exactScript=if(isSinging)script else if(simpleTask&&expression==null&&inventory?.nativePlanner==true)withContext(Dispatchers.IO){
-                        NexusVoicePhrases.measuredPlan(c,pin,prepared,signal,delivery){step->
+                        NexusVoicePhrases.measuredPlan(c,pin,prepared,signal,delivery,selectedVoice=chosen){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }else prepared

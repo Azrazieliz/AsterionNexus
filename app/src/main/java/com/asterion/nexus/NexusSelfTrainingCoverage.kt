@@ -19,6 +19,10 @@ internal class NexusSelfTrainingCoverage(c:Context,profile:String="E06"):SQLiteO
         require(NexusCorpusProtocol.uuid.matches(campaign)&&NexusCorpusProtocol.sha.matches(sha))
         return readableDatabase.rawQuery("SELECT 1 FROM coverage WHERE sha=? AND scope IN ('accepted',?) LIMIT 1",arrayOf(sha,campaign)).use{it.moveToFirst()}
     }
+    fun accepted(sha:String):Boolean{
+        require(NexusCorpusProtocol.sha.matches(sha))
+        return readableDatabase.rawQuery("SELECT 1 FROM coverage WHERE scope='accepted' AND sha=? LIMIT 1",arrayOf(sha)).use{it.moveToFirst()}
+    }
     fun mark(campaign:String,roots:Collection<String>,accepted:Boolean){
         require(NexusCorpusProtocol.uuid.matches(campaign)&&roots.all(NexusCorpusProtocol.sha::matches))
         val db=writableDatabase

@@ -187,6 +187,37 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         }
     }
 
+    /** The initial signed visual observer is not an acquired automatic
+     * semantic continuation. Determine that fact from its actual verified
+     * export table, not from its name, parameter count or selection pin. */
+    fun hasAcquiredContinuation(signal:CancellationSignal):Boolean{
+        val selected=store.coreRecognitionPin(c)?:return false
+        val edition=try{store.retained(c,selected)}catch(failure:Exception){
+            signal.throwIfCanceled()
+            checkNotNull(store.reopenSavedGeneralEdition(c,"E08",signal))
+        }
+        val pin=edition.binding;require(!edition.candidate&&pin==selected)
+        val source=store.file(c,pin)
+        val live=store.ordinaryOpening(c,pin,signal)
+        val options=p.copy(edition.admission.trust).put("revision",pin.revision).put("compute",false).put("edit",false)
+            .put("preservedBaselineSha256",pin.sha)
+        NexusNativeTaskOptions.applyOpeningGrant(options,edition.admission)
+        NexusNativeHost.initialize(c)
+        return NativePackage.openEmbedded(source,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+            signal.setOnCancelListener(native::cancel)
+            try{
+                val cap=JSONObject(native.request("""{"method":"capabilities"}"""))
+                require(cap.getString("authority")=="Authorized"&&cap.getString("profile")=="E08"&&
+                    cap.getString("namespace")==pin.namespace&&cap.getString("revision")==pin.revision)
+                val metadata=JSONObject(native.request(JSONObject().put("method","nativeQuery").put("operation","manifestMetadata")
+                    .put("namespace",pin.namespace).put("revision",pin.revision).put("manifestChunk",edition.manifest).toString()))
+                require(metadata.getBoolean("complete")&&metadata.getString("profile")=="E08"&&
+                    store.ordinaryOpening(c,pin,signal)==live)
+                metadata.getJSONObject("exports").keys().asSequence().any{it.startsWith("identify/task/")}
+            }finally{signal.setOnCancelListener(null)}
+        }
+    }
+
     fun verify(ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal,current:()->Unit):Long =
         open(ref,signal,current){_,_,card,_,_->card.maximum}
 

@@ -11,21 +11,25 @@ import android.os.CancellationSignal
  * or permission to rewrite Knowledge is implied by this queue. */
 internal object NexusCreatorAutoStudy {
     private val p=NexusCorpusProtocol
-    private data class Entry(val sha:String,val namespace:String,val revision:String,val profile:String)
-    private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-creator-new-verified-study.db",null,1){
+    private data class Entry(val sha:String,val namespace:String,val revision:String,val profile:String,val family:String?,val term:String?)
+    private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-creator-new-verified-study.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE evidence(sha TEXT PRIMARY KEY, namespace TEXT NOT NULL, revision TEXT NOT NULL, profile TEXT NOT NULL, offered INTEGER NOT NULL, attempted INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE evidence(sha TEXT PRIMARY KEY, namespace TEXT NOT NULL, revision TEXT NOT NULL, profile TEXT NOT NULL, offered INTEGER NOT NULL, attempted INTEGER NOT NULL DEFAULT 0, family TEXT, term TEXT)")
             db.execSQL("CREATE INDEX evidence_pending ON evidence(attempted,offered,sha)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unknown Creator evidence journal revision")
-        fun offer(pin:NexusPrivateReviewSource.Binding){
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2)
+            db.execSQL("ALTER TABLE evidence ADD COLUMN family TEXT")
+            db.execSQL("ALTER TABLE evidence ADD COLUMN term TEXT")
+        }
+        fun offer(pin:NexusPrivateReviewSource.Binding,source:String=pin.sha,family:String?=null,term:String?=null){
             writableDatabase.insertWithOnConflict("evidence",null,ContentValues().apply{
-                put("sha",pin.sha);put("namespace",pin.namespace);put("revision",pin.revision);put("profile",pin.profile);put("offered",System.currentTimeMillis())
+                put("sha",source);put("namespace",pin.namespace);put("revision",pin.revision);put("profile",pin.profile);put("offered",System.currentTimeMillis());put("family",family);put("term",term)
             },SQLiteDatabase.CONFLICT_IGNORE)
         }
         fun next():Entry?=readableDatabase.rawQuery(
-            "SELECT sha,namespace,revision,profile FROM evidence WHERE attempted=0 ORDER BY offered,sha LIMIT 1",null
-        ).use{r->if(r.moveToFirst())Entry(r.getString(0),r.getString(1),r.getString(2),r.getString(3))else null}
+            "SELECT sha,namespace,revision,profile,family,term FROM evidence WHERE attempted=0 ORDER BY offered,sha LIMIT 1",null
+        ).use{r->if(r.moveToFirst())Entry(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5))else null}
         fun attempted(sha:String){
             require(p.sha.matches(sha))
             writableDatabase.execSQL("UPDATE evidence SET attempted=1 WHERE sha=?",arrayOf(sha))
@@ -38,6 +42,16 @@ internal object NexusCreatorAutoStudy {
         if(!NexusCreatorLabFeedback.eligibleExactTeaching(c,pin,s))return
         s.throwIfCanceled()
         Queue(c).use{it.offer(pin)}
+        wake(c,s)
+    }
+    fun offerTaxonomy(c:Context,pin:NexusPrivateReviewSource.Binding,family:String,term:String,s:CancellationSignal){
+        if(pin.kind!="first"||pin.profile!="K07"||!NexusSelfTraining.creatorFutureAllowed(c))return
+        val pair=NexusCreatorTaxonomyLessons.exact(c,pin,family,term,s)?:return
+        val source=pair.getString("sourceSha256")
+        if(NexusSelfTraining.creatorAlreadyStudied(c,source))return
+        if(NexusCreatorTaxonomyLessons.heldout(c,s,pair)==null)return
+        s.throwIfCanceled()
+        Queue(c).use{it.offer(pin,source,family,term)}
         wake(c,s)
     }
     @Synchronized fun wake(c:Context,s:CancellationSignal){
@@ -53,6 +67,17 @@ internal object NexusCreatorAutoStudy {
                 s.throwIfCanceled()
                 val row=queue.next()?:return
                 if(NexusSelfTraining.creatorAlreadyStudied(c,row.sha)){queue.attempted(row.sha);continue}
+                if(row.profile=="K07"){
+                    val family=checkNotNull(row.family);val term=checkNotNull(row.term)
+                    val catalog=NexusK07Transfer.catalogs(c,s).singleOrNull{it.optString("namespace")==row.namespace}
+                    if(catalog==null){queue.attempted(row.sha);continue}
+                    val pin=NexusFirstFiles.binding(catalog)
+                    val current=NexusCreatorTaxonomyLessons.exact(c,pin,family,term,s)
+                    if(current?.optString("sourceSha256")!=row.sha){queue.attempted(row.sha);continue}
+                    if(!NexusSelfTraining.creatorFutureAllowed(c))return
+                    if(NexusSelfTraining.startCreatorFromEvidence(c,pin,row.sha,family,term))queue.attempted(row.sha)
+                    return
+                }
                 val current=NexusKnowledgeFiles.current(c,row.namespace)
                 if(current==null){queue.attempted(row.sha);continue}
                 val pin=NexusKnowledgeFiles.binding(current)
