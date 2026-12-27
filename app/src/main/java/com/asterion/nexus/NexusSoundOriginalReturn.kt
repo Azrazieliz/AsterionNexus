@@ -9,6 +9,31 @@ package com.asterion.nexus
  */
 internal object NexusSoundOriginalReturn {
     const val POLICY="asterion.sound-original-varied-acoustic-return/1"
+    const val LEARNED="asterion.sound-acquired-original-return/1"
+    fun selected(row:org.json.JSONObject,prior:List<String>):Int{
+        val decision=row.getJSONObject("originalReturn")
+        require(decision.getString("policy")==LEARNED&&!decision.getBoolean("claimsObservedFuture")&&!decision.getBoolean("rawAudioReused"))
+        val proposed=decision.getString("originalGoal")
+        val available=decision.getInt("eligibleAlternatives");val evaluated=decision.getInt("evaluatedAlternatives")
+        require(proposed.isNotBlank()&&available>=0&&evaluated in 0..available)
+        if(decision.isNull("selectedSource")){
+            require(row.getString("goal")==proposed)
+            return -1
+        }
+        val source=decision.getInt("selectedSource");val goal=row.getString("goal")
+        require(source in prior.indices&&evaluated>0&&goal!=proposed&&gesture(goal)!=null&&gesture(goal)==gesture(prior[source])&&
+            prior.drop(source+1).any{gesture(it)?.let{g->g!=gesture(goal)}==true})
+        val levels=listOf("very quiet","quiet","moderate level","high level")
+        val relations=listOf("lower level than preceding","similar level to preceding","higher level than preceding")
+        val old=prior[source].split(", ");val proposalParts=proposed.split(", ");val last=prior.last().split(", ")
+        require(old.size>=3&&proposalParts.size>=3&&last.size>=3)
+        val level=levels.indexOf(proposalParts[1]);val preceding=levels.indexOf(last[1]);require(level>=0&&preceding>=0)
+        val relation=relations[if(level<preceding)0 else if(level>preceding)2 else 1]
+        require(goal==(listOf("Sound",proposalParts[1],old[2],relation)+old.drop(3).filter{it !in relations}).joinToString(", "))
+        val before=decision.getDouble("originalConditionalNll");val after=decision.getDouble("selectedConditionalNll")
+        require(before.isFinite()&&after.isFinite()&&after>=0.0&&after+1e-9<before)
+        return source
+    }
     private val dynamics=setOf("rising dynamics","falling dynamics","steady dynamics")
     private val accents=setOf("frequent level rises","occasional level rises")
     private data class Gesture(val dynamic:String,val accent:String)

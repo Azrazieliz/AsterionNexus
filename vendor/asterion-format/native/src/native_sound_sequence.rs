@@ -8,6 +8,7 @@ use super::*;
 #[path="audio_specialist_plan.rs"]pub(crate) mod specialists;
 #[path="sound_acoustic_goal.rs"]mod acoustic_goal;
 #[path="sound_goal_draw.rs"]mod goal_draw;
+#[path="sound_goal_return.rs"]mod goal_return;
 #[path="sound_transition_draw.rs"]mod transition_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
 #[path="sound_headroom_bridge.rs"]mod headroom_bridge;
@@ -443,6 +444,40 @@ impl NativeSession{
             let mut result=if harmonic{acoustic_goal::compose_harmonic(&previous,layout.form,layout.score,&mut choice)?}else if expressive{acoustic_goal::compose_extended(&previous,layout.form,layout.score,&mut choice)?}else{acoustic_goal::compose(&previous,layout.form,layout.score,&mut choice)?};
             drop(choice);
             if let Some(draw)=&original_draw{result["goalSampling"]=draw.receipt();}
+            if let Some(request)=q.get("goalReturn"){
+                if request["policy"]!=goal_return::POLICY||!harmonic||whole_clock.is_none()||original_draw.is_none(){
+                    return Err("E_SCOPE: learned original Sound return needs the acquired whole-form route".into())
+                }
+                let proposal=operative::field(&result,"goal")?.to_owned();
+                let mut measured_work=observed_branch_work;let mut measured_wire=observed_branch_wire;
+                let mut evaluate=|prefix:&str,phrase:&str|->Result<Option<f64>>{
+                    let remaining=b.limits.work.saturating_sub(b.work);let wire=b.limits.output_bytes.saturating_sub(b.output_bytes);
+                    // Keep enough measured work for the mandatory final
+                    // structure score and the result itself.
+                    if measured_work.saturating_mul(3)>remaining||
+                        measured_wire.saturating_mul(3).saturating_add(8192)>wire{return Ok(None)}
+                    let old=b.limits.clone();
+                    b.limits.work=old.work.saturating_sub(measured_work);
+                    b.limits.output_bytes=old.output_bytes.saturating_sub(measured_wire.saturating_add(8192));
+                    let before=b.work;let before_wire=b.output_bytes;
+                    let evaluated=(||->Result<f64>{
+                        let prior=self.sound_sequence_tokens(layout,prefix,layout.form,false,b)?;
+                        let full=self.sound_sequence_tokens(layout,&format!("{prefix}\n{phrase}"),layout.form,false,b)?;
+                        let skip=prior.targets.iter().take(prior.targets.len().saturating_sub(1)).zip(&full.targets).take_while(|(a,z)|a==z).count();
+                        let mut input=ctx.clone();input["tokens"]=full.input;
+                        let output=call("long-form",input,b)?;
+                        evidence(&output["outputs"]["logits"],&full.targets,layout.form,skip,b)
+                    })();
+                    b.limits=old;
+                    match evaluated{
+                        Ok(value)=>{measured_work=measured_work.max(b.work.saturating_sub(before));measured_wire=measured_wire.max(b.output_bytes.saturating_sub(before_wire));Ok(Some(value))}
+                        Err(e) if ["E_RESOURCE_EXHAUSTED","E_BUDGET","E_CAPACITY"].iter().any(|v|e.to_string().contains(v))=>Ok(None),
+                        Err(e)=>Err(e)
+                    }
+                };
+                let (goal,receipt)=goal_return::choose(&previous,&proposal,&request["eligibleSections"],layout.score.saturating_sub(35),layout.form,&mut evaluate)?;
+                drop(evaluate);result["goal"]=json!(goal);result["originalReturn"]=receipt;
+            }
             let tokens=self.sound_sequence_tokens(layout,operative::field(&result,"goal")?,layout.score,false,b)?;
             ctx["tokens"]=tokens.input;
             let response=call("structure",ctx,b)?;

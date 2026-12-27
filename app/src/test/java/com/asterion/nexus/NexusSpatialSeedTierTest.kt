@@ -26,7 +26,7 @@ class NexusSpatialSeedTierTest{
                     val parts=folder.listFiles().orEmpty().filter{it.name.startsWith(label)}.sortedBy{it.name}
                     assertTrue(parts.isNotEmpty());assertTrue(parts.all{it.length()<=(1L shl 20)})
                     SequenceInputStream(Collections.enumeration(parts.map{it.inputStream()}))
-                }else File(folder,stem+"_training_seed_"+tier.key.removeSuffix("-spatial-rotation-v2")+".json.gz").inputStream()
+                }else File(folder,stem+"_training_seed_"+tier.key.removeSuffix("-spatial-travel-v3")+".json.gz").inputStream()
                 val descriptor=GZIPInputStream(stream).bufferedReader().use{JSONObject(it.readText())}.getJSONObject("sourceTier")
                 if(tier.key.endsWith("-hierarchy-v8")){
                     assertEquals(tier.key.replace("-hierarchy-v8","-reference-v1"),descriptor.getString("id"))
@@ -50,13 +50,16 @@ class NexusSpatialSeedTierTest{
                     NexusSpatialSeedTier.verify(profile,v7,JSONObject().put("sourceTier",descriptor))
                     descriptor.put("derivedFromSourceTier",v7).put("nativeHierarchyCurriculum","actual-original-local-surface-hierarchy/8").put("id",tier.key)
                 }
-                if(tier.key.endsWith("-spatial-rotation-v2")){
-                    assertEquals(tier.key.removeSuffix("-spatial-rotation-v2"),descriptor.getString("id"))
+                if(tier.key.endsWith("-spatial-travel-v3")){
+                    assertEquals(tier.key.removeSuffix("-spatial-travel-v3"),descriptor.getString("id"))
                     NexusSpatialSeedTier.verify(profile,descriptor.getString("id"),JSONObject().put("sourceTier",descriptor))
-                    val appearance=tier.key.replace("-spatial-rotation-v2","-appearance-memory-v1")
+                    val appearance=tier.key.replace("-spatial-travel-v3","-appearance-memory-v1")
                     descriptor.put("derivedFromSourceTier",descriptor.getString("id")).put("nativeAppearanceMemoryCurriculum","observed-causal-appearance-regions/1").put("id",appearance)
                     NexusSpatialSeedTier.verify(profile,appearance,JSONObject().put("sourceTier",descriptor))
-                    descriptor.put("derivedFromSourceTier",appearance).put("nativeSpatialMotionCurriculum","actual-authored-local-quaternion-motion/2").put("id",tier.key)
+                    val rotation=tier.key.replace("-spatial-travel-v3","-spatial-rotation-v2")
+                    descriptor.put("derivedFromSourceTier",appearance).put("nativeSpatialMotionCurriculum","actual-authored-local-quaternion-motion/2").put("id",rotation)
+                    NexusSpatialSeedTier.verify(profile,rotation,JSONObject().put("sourceTier",descriptor))
+                    descriptor.put("derivedFromSourceTier",rotation).put("nativeSpatialTranslationCurriculum","actual-authored-local-metric-translation/3").put("id",tier.key)
                 }
                 assertEquals(tier.parameters,descriptor.getLong("declaredTrainableParameters"))
                 assertEquals(tier.denseStateBytes,descriptor.getLong("parameterBytesIncludingDenseAdamMasterAndMomentsIfFullyResident"))

@@ -35,12 +35,20 @@ internal object NexusIndependentAnimationSeed {
     @Synchronized fun supportsSpatialOriginals(c:Context):Boolean{
         val row=read(record(c));val tier=row?.optString("spatialSourceTier","legacy")
         return if(tier==null)!NexusIntegratedExecutables.hasRetainedState(c,"E04")&&NexusIntegratedExecutables.acquisition(c,"E04")==null
-            else tier.endsWith("-spatial-rotation-v2")||tier.endsWith("-appearance-memory-v1")&&!active(c)
+            else tier.endsWith("-spatial-rotation-v2")||tier.endsWith("-spatial-travel-v3")||tier.endsWith("-appearance-memory-v1")&&!active(c)
     }
     @Synchronized fun spatialCoursePending(c:Context,priorRevision:String?):Boolean{
         val row=read(record(c))?:return false
-        return row.optString("spatialSourceTier").endsWith("-appearance-memory-v1")&&!active(c)||
+        val tier=row.optString("spatialSourceTier")
+        return (tier.endsWith("-appearance-memory-v1")||tier.endsWith("-spatial-rotation-v2")&&canAdvanceRotation(c,row))&&!active(c)||
             priorRevision!=null&&row.optJSONObject("enrollmentSuccessor")?.optString("parentRevision")==priorRevision
+    }
+    private fun canAdvanceRotation(c:Context,row:JSONObject):Boolean{
+        if(row.optJSONObject("enrollmentSuccessor")==null)return true
+        // Never strand an older learned V1 journal by replacing its only
+        // direct signed V2 successor before V2 actually inherits its bank.
+        return NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")=="E04"&&it.optString("state")=="boundary"&&
+            it.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optJSONObject("binding")?.optString("sourceRevision")==row.optString("revision")}
     }
     private fun write(f:AtomicFile,value:JSONObject){
         val out=f.startWrite();try{out.write(p.utf8(value.toString()));f.finishWrite(out)}
@@ -119,7 +127,8 @@ internal object NexusIndependentAnimationSeed {
         if(stage.isFile&&android.system.Os.stat(stage.path).st_ino==android.system.Os.stat(file.path).st_ino)
             stage.delete()
         val old=Edition(namespace,checked.first,checked.second,file,NexusNativeTaskOptions.refreshAutomaticStorage(c,trust),checked.third,row.optJSONObject("enrollmentSuccessor"))
-        val successor=tier.takeIf{it.endsWith("-appearance-memory-v1")}?.replace("-appearance-memory-v1","-spatial-rotation-v2")
+        val successor=when{tier.endsWith("-appearance-memory-v1")->tier.replace("-appearance-memory-v1","-spatial-travel-v3");
+            tier.endsWith("-spatial-rotation-v2")&&canAdvanceRotation(c,row)->tier.replace("-spatial-rotation-v2","-spatial-travel-v3");else->null}
         if(successor!=null&&!active(c))return advanceEnrollment(c,f,row,old,successor,signal)
         return old
     }
@@ -155,14 +164,16 @@ internal object NexusIndependentAnimationSeed {
         require(opened.first==next&&opened.second==sha)
         val previous=p.copy(old.profile);val successor=p.copy(opened.third)
         previous.remove("sourceTier");successor.remove("sourceTier")
-        val profile=successor.getJSONObject("animationProfile")
-        val priorProfile=previous.getJSONObject("animationProfile")
-        require(profile.getString("id")==priorProfile.getString("id")+"-spatial-rotation-v2"&&
+        val profile=successor.getJSONObject("animationProfile");val priorProfile=previous.getJSONObject("animationProfile")
+        val fromV1=!priorProfile.has("nativeSpatialMotion")
+        val expectedFamily=priorProfile.getString("id")+(if(fromV1)"-spatial-rotation-v2"else "")+"-spatial-travel-v3"
+        require(profile.getString("id")==expectedFamily&&profile.getString("nativeSpatialTranslation")=="actual-authored-local-metric-translation/3"&&
             profile.getString("nativeSpatialMotion")=="actual-authored-local-quaternion-motion/2")
-        profile.put("id",priorProfile.getString("id"));profile.remove("nativeSpatialMotion")
+        profile.put("id",priorProfile.getString("id"));profile.remove("nativeSpatialTranslation");if(fromV1)profile.remove("nativeSpatialMotion")
         val policy=successor.getJSONObject("animationSourcePolicy")
-        require(policy.getString("nativeSpatialMotion")=="actual-authored-local-quaternion-motion/2")
-        policy.remove("nativeSpatialMotion")
+        require(policy.getString("nativeSpatialTranslation")=="actual-authored-local-metric-translation/3"&&
+            policy.getString("nativeSpatialMotion")=="actual-authored-local-quaternion-motion/2")
+        policy.remove("nativeSpatialTranslation");if(fromV1)policy.remove("nativeSpatialMotion")
         require(p.same(previous,successor))
         if(!target.exists())android.system.Os.link(stage.path,target.path)
         val reopened=inspect(c,target,old.namespace,old.admission,tier,signal)

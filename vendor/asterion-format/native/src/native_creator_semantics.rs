@@ -880,6 +880,16 @@ pub(crate) fn structure_style_directional(context:Value,b:&mut Budget,c:&AtomicB
         Err(error)=>return Err(error)
     }Ok(result)
 }
+#[path="native_creator_theme_layout.rs"]mod theme_layout;
+pub(crate) fn acquire_theme_layout(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<(String,String,String),Value>>{
+    theme_layout::source_laws(context,b,c)
+}
+pub(crate) fn enact_theme_layout(candidate:&mut Value,laws:&BTreeMap<(String,String,String),Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    theme_layout::enact(candidate,laws,b,c)
+}
+pub(crate) fn apply_theme_layout(native:Value,layout:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    theme_layout::apply(native,layout,b,c)
+}
 #[path="native_creator_style_regional.rs"]mod style_regional;
 pub(crate) fn structure_style_regional(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_style_directional(context,b,c)?;

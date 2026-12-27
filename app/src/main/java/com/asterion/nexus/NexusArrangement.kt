@@ -129,6 +129,11 @@ internal object NexusArrangement {
         val globalForm=oldWholeBasis!=null&&!NexusSoundGoalPin.has(c,oldWholeBasis)&&
             NexusSoundArrangementLookup.read(c,oldWholeBasis)==null
         if(globalForm)record.put("wholeFormClockPolicy",WHOLE_FORM)
+        val priorReturnBasis=if(globalForm&&seededGoals&&autoPartition&&route==null&&approvedTask==null)
+            NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
+        val learnedReturn=priorReturnBasis!=null&&!NexusSoundGoalPin.has(c,priorReturnBasis)&&
+            NexusSoundArrangementLookup.read(c,priorReturnBasis)==null
+        if(learnedReturn)record.put("automaticLearnedReturnPolicy",NexusSoundOriginalReturn.LEARNED)
 
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val inputs=p.copy(record)
@@ -273,15 +278,21 @@ internal object NexusArrangement {
             NexusPhoneBudget.ready(c,signal)
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
             val planned=mutableListOf<String>()
+            val learnedSources=mutableListOf<Int>()
             val comparisons=JSONArray()
             if(autoGoal){
                 require(macroLanguageAvailable){"This edition has no acquired original acoustic goal vocabulary."}
-                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal,if(seededGoals)p.digest(seed)else null){previous->
+                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal,if(seededGoals)p.digest(seed)else null,learnedReturn){previous->
                     progress("Composing original acoustic direction · section ${previous.size+1} of ${renderCount}")
                     invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)).apply{
                         if(expressiveVocabulary)put("goalVocabularyPolicy",vocabulary)
                         if(globalForm)put("wholeForm",wholeClock(end(previous.size)))
                         if(seededGoals)put("goalSampling",JSONObject().put("policy",samplingPolicy).put("seed",p.digest(seed)).put("section",previous.size))
+                        if(learnedReturn){
+                            val eligible=if(end(previous.size+1)-end(previous.size)>=macroSpan)
+                                previous.indices.filter{end(it+1)-end(it)>=macroSpan}else emptyList()
+                            put("goalReturn",JSONObject().put("policy",NexusSoundOriginalReturn.LEARNED).put("eligibleSections",JSONArray(eligible)))
+                        }
                     })
                 }
                 val rows=acquired.getJSONArray("goals")
@@ -289,6 +300,11 @@ internal object NexusArrangement {
                     val row=rows.getJSONObject(i)
                     if(harmonicVocabulary)require(row.getString("expressiveVocabularyPolicy")==HARMONIC_GOAL)
                     wholeClockReceipt(row.optJSONObject("wholeFormClock"),end(i))
+                    if(learnedReturn){
+                        val source=NexusSoundOriginalReturn.selected(row,planned)
+                        require(source<0||end(source+1)-end(source)>=macroSpan&&end(i+1)-end(i)>=macroSpan)
+                        learnedSources.add(source)
+                    }
                     planned.add(row.getString("goal"))
                 }
                 record.put("acquiredAcousticGoals",rows)
@@ -317,7 +333,10 @@ internal object NexusArrangement {
             }
             // Earlier occurrences always address a finished, journal-verified interval.
             val firstOccurrence=HashMap<String,Int>()
-            var recurrence=planned.mapIndexed{i,phrase->firstOccurrence.putIfAbsent(phrase,i)?:-1}
+            var recurrence=planned.mapIndexed{i,phrase->
+                val exact=firstOccurrence.putIfAbsent(phrase,i)?:-1
+                if(learnedReturn&&learnedSources[i]>=0)learnedSources[i]else exact
+            }
             record.put("sectionSource",JSONArray(recurrence))
             record.put("plan",JSONArray(planned)).put("alternatives",comparisons)
             // Project selection fences its journal; never adopt unassigned
@@ -358,7 +377,11 @@ internal object NexusArrangement {
             // A new automatically authored long form can return to an earlier
             // compatible gesture with different timbral/level instructions.
             // Never reidentify an already journaled or published arrangement.
-            if(autoPartition&&macroFeedback&&!retained(selected.work)){
+            if(learnedReturn&&macroReprise&&recurrence.indices.any{i->recurrence[i]>=0&&planned[i]!=planned[recurrence[i]]}){
+                record.put("automaticVariedReturnPolicy",NexusSoundOriginalReturn.POLICY)
+                selected=select(record)
+            }
+            if(!learnedReturn&&autoPartition&&macroFeedback&&!retained(selected.work)){
                 val varied=NexusSoundOriginalReturn.sources(planned,renderEnds,recurrence,macroSpan)
                 if(varied!=recurrence){
                     recurrence=varied
@@ -697,7 +720,7 @@ internal object NexusArrangement {
                                 }
                                 if(position>0)q.put("prefix",prefix(pcm,position,prefixFrames,channels))
                                 val first=recurrence[section]
-                                val recall=!macroReprise&&first>=0&&end(first+1)-end(first)>=prefixFrames&&position>=prefixFrames
+                                val recall=!macroReprise&&!learnedReturn&&first>=0&&end(first+1)-end(first)>=prefixFrames&&position>=prefixFrames
                                 if(recall){
                                     val phase=position-end(section)
                                     val at=end(first)+phase.coerceAtMost(end(first+1)-end(first)-prefixFrames)

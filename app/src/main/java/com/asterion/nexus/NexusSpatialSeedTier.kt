@@ -16,7 +16,7 @@ internal object NexusSpatialSeedTier{
     }
     fun options(profile:String):List<Source> = when(profile){
         "E03"->listOf(Source("studio-hierarchy-v8",10_424_962_616L,768*MIB),Source("large-hierarchy-v8",3_864_586_808L,512*MIB),Source("professional-hierarchy-v8",627_367_224L,320*MIB))
-        "E04"->listOf(Source("studio-spatial-rotation-v2",13_243_622_421L,128*MIB),Source("large-spatial-rotation-v2",4_944_963_605L,128*MIB),Source("professional-spatial-rotation-v2",803_216_405L,128*MIB))
+        "E04"->listOf(Source("studio-spatial-travel-v3",13_243_622_421L,128*MIB),Source("large-spatial-travel-v3",4_944_963_605L,128*MIB),Source("professional-spatial-travel-v3",803_216_405L,128*MIB))
         else->error("Unsupported native spatial source profile")
     }
     /** Exact historical source identifiers are valid only when reopened,
@@ -25,7 +25,7 @@ internal object NexusSpatialSeedTier{
         options(profile)+listOf(Source("studio-source-brief-v7",10_424_962_616L,768*MIB),Source("large-source-brief-v7",3_864_586_808L,512*MIB),Source("professional-source-brief-v7",627_367_224L,320*MIB),Source("studio-assembly-surface-v6",10_424_962_616L,768*MIB),Source("large-assembly-surface-v6",3_864_586_808L,512*MIB),Source("professional-assembly-surface-v6",627_367_224L,320*MIB),Source("studio-morph-surface-v5",10_424_962_616L,768*MIB),Source("large-morph-surface-v5",3_864_586_808L,512*MIB),Source("professional-morph-surface-v5",627_367_224L,320*MIB),Source("studio-unmapped-pbr-rig-v4",10_424_962_616L,768*MIB),Source("large-unmapped-pbr-rig-v4",3_864_586_808L,512*MIB),Source("professional-unmapped-pbr-rig-v4",627_367_224L,320*MIB),Source("studio-pbr-rig-reference-v3",10_424_962_616L,768*MIB),Source("large-pbr-rig-reference-v3",3_864_586_808L,512*MIB),Source("professional-pbr-rig-reference-v3",627_367_224L,320*MIB),Source("studio-rig-reference-v2",10_424_962_616L,768*MIB),Source("studio-reference-v1",10_424_962_616L,768*MIB),Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB),
             Source("large-reference-v1",3_864_586_808L,512*MIB),Source("professional-reference-v1",627_367_224L,320*MIB),
             Source("large",3_864_586_808L,512*MIB),Source("professional",627_367_224L,256*MIB))
-        else if(profile=="E04")options(profile)+listOf(Source("studio-appearance-memory-v1",13_243_622_421L,128*MIB),Source("large-appearance-memory-v1",4_944_963_605L,128*MIB),Source("professional-appearance-memory-v1",803_216_405L,128*MIB),Source("studio",13_243_622_421L,128*MIB),Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB)) else options(profile)
+        else if(profile=="E04")options(profile)+listOf(Source("studio-spatial-rotation-v2",13_243_622_421L,128*MIB),Source("large-spatial-rotation-v2",4_944_963_605L,128*MIB),Source("professional-spatial-rotation-v2",803_216_405L,128*MIB),Source("studio-appearance-memory-v1",13_243_622_421L,128*MIB),Source("large-appearance-memory-v1",4_944_963_605L,128*MIB),Source("professional-appearance-memory-v1",803_216_405L,128*MIB),Source("studio",13_243_622_421L,128*MIB),Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB)) else options(profile)
     fun choose(profile:String,sourceMemory:Long,storage:Long):Source=
         options(profile).firstOrNull{sourceMemory>=it.sourceMemory&&storage>=it.retainedRollbackBytes}
             ?:error("A direct "+profile+" source requires available source-construction memory and at least "+
@@ -54,6 +54,8 @@ internal object NexusSpatialSeedTier{
             tier.getString("nativeAppearanceMemoryCurriculum")=="observed-causal-appearance-regions/1")
         if(expected.endsWith("-spatial-rotation-v2"))require(tier.getString("derivedFromSourceTier")==expected.replace("-spatial-rotation-v2","-appearance-memory-v1")&&
             tier.getString("nativeSpatialMotionCurriculum")=="actual-authored-local-quaternion-motion/2")
+        if(expected.endsWith("-spatial-travel-v3"))require(tier.getString("derivedFromSourceTier")==expected.replace("-spatial-travel-v3","-spatial-rotation-v2")&&
+            tier.getString("nativeSpatialTranslationCurriculum")=="actual-authored-local-metric-translation/3")
         require(tier.getString("id")==selected.key&&tier.getLong("declaredTrainableParameters")==selected.parameters&&
             tier.getLong("physicalBytesForFullRetainedAndRollbackBanks")==selected.retainedRollbackBytes&&
             tier.getString("state")=="unacquired-native-source"&&!tier.getBoolean("learnedQualityEstablished"))

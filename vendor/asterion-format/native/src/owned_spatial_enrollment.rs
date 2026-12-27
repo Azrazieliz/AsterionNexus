@@ -59,9 +59,10 @@ fn animation_records(profile:&Value,program:&Value,prep:&Value,b:&mut Budget<'_>
         return Err("E_SCOPE: exact independently signed E04 appearance source".into());
     }
     let tier=operative::field(&old["sourceTier"],"id")?;
-    let base=tier.strip_suffix("-appearance-memory-v1").filter(|base|matches!(*base,"professional"|"large"|"studio"))
-        .ok_or("E_SCOPE: retained direct E04 appearance V1 edition")?;
-    let next=format!("{base}{}",crate::owned_spatial_rotation::SUFFIX);
+    let from_v1=tier.ends_with("-appearance-memory-v1");
+    let base=tier.strip_suffix("-appearance-memory-v1").or_else(||tier.strip_suffix(crate::owned_spatial_rotation::SUFFIX))
+        .filter(|base|matches!(*base,"professional"|"large"|"studio")).ok_or("E_SCOPE: retained E04 appearance or rotation edition")?;
+    let next=format!("{base}{}",crate::owned_spatial_translation::SUFFIX);
     let architecture=data["architectureProviderOperations"]["E04"].as_array().filter(|v|v.len()==1)
         .and_then(|v|v[0].as_str()).ok_or("E_MODEL: actual E04 provider")?.to_owned();
     let sources=&mut data["animationCorpusTrainingProfiles"][&architecture];
@@ -71,6 +72,7 @@ fn animation_records(profile:&Value,program:&Value,prep:&Value,b:&mut Budget<'_>
     let mut definition=json!({"profile":"E04","sourceTier":old["sourceTier"],"architecture":architecture,"preparation":preparation,
         "animationProfile":sources["animationProfile"],"animationSourcePolicy":sources["animationSourcePolicy"],
         "programs":[{"operation":architecture,"program":a["payload"]},{"operation":preparation,"program":prep["payload"]}]});
+    if from_v1{crate::native_session::animation_spatial_source_successor(&mut definition,&format!("{base}{}",crate::owned_spatial_rotation::SUFFIX),b)?;}
     crate::native_session::animation_spatial_source_successor(&mut definition,&next,b)?;
     a["payload"]=definition["programs"][0]["program"].take();prep["payload"]=definition["programs"][1]["program"].take();
     sources["animationProfile"]=definition["animationProfile"].take();sources["animationSourcePolicy"]=definition["animationSourcePolicy"].take();
@@ -82,11 +84,17 @@ struct Patch{changes:Vec<Change>,marker:Value,discovery:Value}
 fn patch(old:&Reader,b:&mut Budget<'_>)->Result<Patch>{
     let m=&old.manifest().manifest;
     let (domain,seed_key,curriculum)=match m.profile{Some(Profile::Executable(3))=>("E03","standaloneGeometrySeed",HIER),
-        Some(Profile::Executable(4))=>("E04","standaloneAnimationSeed",crate::owned_spatial_rotation::MARKER),_=>return Err("E_SCOPE: exact spatial source only".into())};
+        Some(Profile::Executable(4))=>("E04","standaloneAnimationSeed",crate::owned_spatial_translation::MARKER),_=>return Err("E_SCOPE: exact spatial source only".into())};
     if old.authority()!=AuthorityState::Authorized||
         old.manifest().signatures.len()!=1||!m.validation_receipts.is_empty(){return Err("E_AUTHORITY: exact authorized standalone E03 source required".into());}
     let mut discovery=projection(&m.discovery)?;
-    if discovery.get("spatialEnrollmentSuccessor").is_some(){return Err("E_SCOPE: retained source already evolved".into());}
+    if discovery.get("spatialEnrollmentSuccessor").is_some(){
+        let previous=&discovery["spatialEnrollmentSuccessor"];
+        if domain!="E04"||previous["profile"]!="E04"||previous["newTier"]!=discovery[seed_key]["sourceTier"]["id"]||
+            previous["newTier"].as_str().is_none_or(|tier|!tier.ends_with(crate::owned_spatial_rotation::SUFFIX)){
+            return Err("E_SCOPE: retained source already evolved".into());
+        }
+    }
     let profile_id=m.exports.get("asterion.profile").ok_or("E_MODEL: actual E03 profile export")?.object;
     let objects=refs(old,"objects",b)?;let mechanisms=refs(old,"mechanisms",b)?;
     let profile_hash=*objects.get(&profile_id.key().to_vec()).ok_or("E_MODEL: actual E03 profile")?;

@@ -670,53 +670,83 @@ fn direct_joint_contexts(rig:&Rig,doc:&gltf::Document)->Value{
     }
     json!(rows)
 }
+fn translation_metrics(rig:&Rig,doc:&gltf::Document,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
+    let active=rig.order.iter().copied().collect::<BTreeSet<_>>();
+    let scales=b.with_live_scope(|b|crate::owned_spatial_translation::metric_scales(doc,&active,b,c))?;
+    Ok(json!(scales.iter().map(|(&node,&scale)|json!({"node":node,"metric":scale})).collect::<Vec<_>>()))
+}
 fn produce_direct(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
-    use crate::owned_spatial_rotation as learned;
-    if frames<2||fps==0||plan["schema"]!=learned::MARKER{return Err("E_CLOCK: actual learned quaternion action".into());}
+    use crate::{owned_spatial_rotation as learned,owned_spatial_translation as travel};
+    if frames<2||fps==0||plan["schema"]!=learned::MARKER{return Err("E_CLOCK: actual learned spatial action".into());}
     let actual_sha=format!("{:x}",Sha256::digest(raw));if plan["sourceSha256"]!=actual_sha{return Err("E_BINDING: direct learned animation source changed".into());}
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: original portable rig buffer")?;
     let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
     let rig=Rig::read(&doc,&j,bin,b,c)?;let contexts=direct_joint_contexts(&rig,&doc);
     let digest=crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?;
     if plan["rigDigest"]!=digest{return Err("E_BINDING: actual learned motion target rig changed".into());}
-    let candidates=rows(&plan["tracks"])?;let mut learned_keys=std::collections::BTreeMap::new();
+    let candidates=rows(&plan["tracks"])?;let mut rotation_keys=BTreeMap::new();let mut translation_keys=BTreeMap::new();
+    let metrics=if candidates.iter().any(|r|r["kind"]=="translation"){
+        let metrics=translation_metrics(&rig,&doc,b,c)?;
+        if plan["travelMetricDigest"]!=crate::operative::digest("e04-native-local-skeleton-metric/1",&metrics)?{
+            return Err("E_BINDING: actual learned metric movement target changed".into());}
+        metrics
+    }else{Value::Null};
     for row in candidates{
         let node=index(&row["node"])?;
-        let actual=rows(&contexts)?.iter().find(|v|v["node"]==node as u64&&v["joint"]==row["joint"]).ok_or("E_BINDING: exact learned joint identity and rest axes")?;
-        let _=actual;let slot=rig.joint_index.get(node).copied().flatten().ok_or("E_BINDING: actual learned joint scope")?;
-        let keys=learned::read_keys(&row["curve"])?;
-        if closed{
-            let a=keys.first().unwrap().1;let z=keys.last().unwrap().1;
-            if (0..4).map(|i|a[i]*z[i]).sum::<f64>().abs()<0.99999{return Err("E_EVIDENCE: direct learned rotation is not a closed action".into());}
+        rows(&contexts)?.iter().find(|v|v["node"]==node as u64&&v["joint"]==row["joint"]).ok_or("E_BINDING: exact learned joint identity and rest axes")?;
+        let slot=rig.joint_index.get(node).copied().flatten().ok_or("E_BINDING: actual learned joint scope")?;
+        if row["kind"]=="translation"{
+            let metric=rows(&metrics)?.iter().find(|r|r["node"]==node as u64).ok_or("E_EVIDENCE: exact target skeleton metric")?;
+            let scale=finite(&metric["metric"])?;let keys=travel::read_keys(&row["curve"])?;
+            if closed&&!travel::closed(&keys){return Err("E_EVIDENCE: direct learned travel is not a closed action".into());}
+            if translation_keys.insert(slot,(scale,keys)).is_some(){return Err("E_BINDING: duplicate learned translation joint".into());}
+        }else{
+            if !matches!(row["kind"].as_str(),None|Some("rotation")){return Err("E_TYPE: actual learned spatial channel".into());}
+            let keys=learned::read_keys(&row["curve"])?;
+            if closed{
+                let a=keys.first().unwrap().1;let z=keys.last().unwrap().1;
+                if (0..4).map(|i|a[i]*z[i]).sum::<f64>().abs()<0.99999{return Err("E_EVIDENCE: direct learned rotation is not a closed action".into());}
+            }
+            if rotation_keys.insert(slot,keys).is_some(){return Err("E_BINDING: duplicate learned rotation joint".into());}
         }
-        if learned_keys.insert(slot,keys).is_some(){return Err("E_BINDING: duplicate learned rotation joint".into());}
     }
-    if learned_keys.is_empty(){return Err("E_EVIDENCE: no actual learned local rotation tracks".into());}
-    let count=learned_keys.len()as u64;
-    b.reserve(count.checked_mul(frames as u64).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: actual direct quaternion tracks")?)?;
+    let count=(rotation_keys.len()+translation_keys.len())as u64;
+    if count==0{return Err("E_EVIDENCE: no actual learned local motion tracks".into());}
+    b.reserve(count.checked_mul(frames as u64).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: actual direct local tracks")?)?;
     let bank=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
-    let rest=vec![QID;rig.joints.len()];let mut tracks=learned_keys.keys().map(|&slot|Track{node:rig.joints[slot],path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
-    let mut moving=false;let mut checked=0usize;let mut first=BTreeMap::new();
+    let rest=vec![QID;rig.joints.len()];b.reserve((rig.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: actual translated rig working set")?)?;let mut posed_rig=rig.clone();
+    let mut rotations=rotation_keys.keys().map(|&slot|Track{node:rig.joints[slot],path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
+    let mut translations=translation_keys.keys().map(|&slot|Track{node:rig.joints[slot],path:"translation",times:Vec::new(),values:Vec::new(),width:3}).collect::<Vec<_>>();
+    let mut moving=false;let mut checked=0usize;let mut first=BTreeMap::new();let mut first_translation=BTreeMap::new();let mut travelled=false;
     for frame in 0..frames{
-        b.charge(count*96,c)?;let phase=frame as f64/(frames-1)as f64;let mut pose=rest.clone();let mut samples=Vec::new();
-        for (&slot,keys) in &learned_keys{
+        b.charge(count*96,c)?;let phase=if closed&&frame==frames-1{0.}else{frame as f64/(frames-1)as f64};
+        let mut pose=rest.clone();
+        for ((&slot,keys),track) in rotation_keys.iter().zip(rotations.iter_mut()){
             let r=rig.animated[rig.joints[slot]].unwrap().rotation;
-            let delta=learned::interpolate(keys,if closed&&frame==frames-1{0.}else{phase})?;
-            let target=learned::compose(r,delta)?;
-            let left=qnormalize(qmul(target,[-r[0],-r[1],-r[2],r[3]]))?;
-            pose[slot]=left;let initial=first.entry(slot).or_insert(target);moving|=(0..4).map(|i|initial[i]*target[i]).sum::<f64>().abs()<1.-1e-10;
-            samples.push(target.map(|v|v as f32));
+            let target=learned::compose(r,learned::interpolate(keys,phase)?)?;
+            pose[slot]=qnormalize(qmul(target,[-r[0],-r[1],-r[2],r[3]]))?;
+            let initial=first.entry(slot).or_insert(target);moving|=(0..4).map(|i|initial[i]*target[i]).sum::<f64>().abs()<1.-1e-10;
+            track.push(frame,fps,&target.map(|v|v as f32),frame+1==frames)?;
+        }
+        for ((&slot,(scale,keys)),track) in translation_keys.iter().zip(translations.iter_mut()){
+            let node=rig.joints[slot];let r=rig.animated[node].unwrap();
+            let target=travel::compose(r.translation,*scale,travel::interpolate(keys,phase))?.map(|v|v as f32);
+            let initial=first_translation.entry(slot).or_insert(target);let displacement=target.iter().zip(initial.iter()).any(|(a,z)|a!=z);
+            moving|=displacement;travelled|=displacement&&rig.joint_parents[slot].is_none();
+            posed_rig.animated[node]=Some(Local{translation:target.map(f64::from),..r});
+            track.push(frame,fps,&target,frame+1==frames)?;
         }
         if let Some(bank)=bank.as_ref(){
-            if !bank.nonworse(&rig,&rest,&rig,&pose,b,c)?{return Err("E_EVIDENCE: direct learned motion introduced an unresolved actual skinned-face collapse or exceeded pose check resources".into());}
+            if !bank.nonworse(&rig,&rest,&posed_rig,&pose,b,c)?{return Err("E_EVIDENCE: direct learned motion introduced an unresolved actual skinned-face collapse or exceeded pose check resources".into());}
             checked+=1;
         }
-        for (track,sample) in tracks.iter_mut().zip(samples){track.push(frame,fps,&sample,frame+1==frames)?;}
     }
-    if !moving{return Err("E_EVIDENCE: direct learned rotation produces no actual motion".into());}
-    let output=append_tracks(raw,&doc,&j,bin,&rig,tracks,b,c)?;
-    Ok((output,json!({"rig":rig.description(),"motion":{"schema":learned::MARKER,"sourceBoundDirectLearnedLocalRotations":true,
-        "learnedTrackCount":count,"actualCheckedSkinSamples":checked,"independentCaptureClaimed":false,"rasterIkUsed":false,
+    if !moving{return Err("E_EVIDENCE: direct learned local tracks produce no actual motion".into());}
+    rotations.extend(translations);
+    let output=append_tracks(raw,&doc,&j,bin,&rig,rotations,b,c)?;
+    Ok((output,json!({"rig":rig.description(),"motion":{"schema":learned::MARKER,"sourceBoundDirectLearnedLocalRotations":!rotation_keys.is_empty(),
+        "sourceBoundDirectLearnedLocalTranslations":!translation_keys.is_empty(),"learnedTrackCount":count,"actualCheckedSkinSamples":checked,
+        "rootTravelChannelChanged":travelled,"independentCaptureClaimed":false,"rasterIkUsed":false,
         "untargetedJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}})))
 }
 fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
@@ -949,6 +979,11 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
             let rig=Rig::read(&doc,&j,bin,&mut numeric,c)?;let mut description=rig.description();
             description["directJointContexts"]=direct_joint_contexts(&rig,&doc);
             description["directRigDigest"]=json!(crate::operative::digest("e04-actual-direct-rig-contexts/1",&description["directJointContexts"])?);
+            if q["includeSpatialTranslation"]==true{
+                let metrics=translation_metrics(&rig,&doc,&mut numeric,c)?;
+                description["directTranslationMetrics"]=metrics;
+                description["directTranslationMetricDigest"]=json!(crate::operative::digest("e04-native-local-skeleton-metric/1",&description["directTranslationMetrics"])?);
+            }
             return Ok(description);
         }
         Err("E_OPERATION: general E04 rig operation".into())

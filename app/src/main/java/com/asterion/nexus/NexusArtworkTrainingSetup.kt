@@ -192,7 +192,7 @@ internal object NexusArtworkTrainingSetup {
         val frontiers=NexusNativeAcquisition.frontiers(c,g)
         return frontiers.length()>0&&frontiers.keys().asSequence().all{name->
             frontiers.getJSONObject(name).getJSONObject("admission").optJSONObject("artworkPartition")
-                ?.optJSONObject("sourceSelection")?.let{selection->val stable=p.copy(selection);if(profile in setOf("E04","E05"))stable.remove("census");stable.remove(NexusTrainingEvidencePriority.FIELD);if(profile=="E05")stable.remove(NexusSoundReplayFocus.FIELD);if(profile=="E04")stable.remove(NexusAnimationReplayFocus.FIELD);p.same(stable,expected)}==true
+                ?.optJSONObject("sourceSelection")?.let{selection->val stable=p.copy(selection);if(profile in setOf("E04","E05"))stable.remove("census");stable.remove(NexusTrainingEvidencePriority.FIELD);if(profile=="E05")stable.remove(NexusSoundReplayFocus.FIELD);if(profile=="E04"){stable.remove(NexusAnimationReplayFocus.FIELD);stable.remove("spatialTravelCurriculum");stable.remove("spatialTravelReplayCount")};p.same(stable,expected)}==true
         }
     }
     internal fun prior(c:Context,account:String,capturePin:String,signal:CancellationSignal,profile:String="E01",includeCurrent:Boolean=false):Prior?{
@@ -606,15 +606,18 @@ internal object NexusArtworkTrainingSetup {
         val partition=checkNotNull(NexusNativePreparation.read(c,bound.getValue("construction").getString("jobId")))
             .getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition")
         val fresh=if(prior==null)count else partition.getLong("freshConstructionCount")
+        val sourceSelection=partition.optJSONObject("sourceSelection")
+        val travelCourse=bridge!=null&&sourceSelection?.optBoolean("spatialTravelCurriculum")==true
+        val spatialReplay=if(travelCourse)sourceSelection!!.getLong("spatialTravelReplayCount").also{require(it in 0..count-fresh)}else 0L
         val focus=if(fresh==0L&&prior!=null&&bridge==null)partition.optJSONObject("sourceSelection")?.optJSONObject(NexusAnimationReplayFocus.FIELD)else null
         if(focus!=null){val parent=checkNotNull(prior);require(focus.getString("parentJob")==parent.job&&focus.getString("parentRequestDigest")==parent.requestDigest)}
         val group=focus?.getString("group")
-        val targeted=if(fresh==0L)prior?.let{if(automatic)NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,count,!it.targetedCourse,animationGroup=group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,animationGroup=group)}?:return State.NO_NEW_ORIGINALS else null
+        val targeted=if(fresh==0L&&spatialReplay>0)spatialReplay else if(fresh==0L)prior?.let{if(automatic)NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,count,!it.targetedCourse,animationGroup=group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,animationGroup=group)}?:return State.NO_NEW_ORIGINALS else null
         val observedCount=targeted?:fresh
         val evidence=JSONArray();val references=minOf(8L,observedCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","animation").put("ordinal",i*(observedCount/references)+minOf(i,observedCount%references)))
         val original=JSONObject().put("operation",seed.profile.getString("preparation")).put("source","original")
-            .put("selection",JSONObject().put("animationVisit",0).put("animationVisitSchedule","per-corpus-epoch"))
+            .put("selection",JSONObject().put("animationVisit",0).put("animationVisitSchedule","per-corpus-epoch").apply{if(travelCourse)put("animationTravelCourse",true)})
             .put("fields",JSONObject().put("media","/media").put("valid","/valid"))
         val metadata=JSONObject().put("operation",seed.profile.getString("metadataPreparation")).put("source","metadata")
             .put("selection",JSONObject()).put("fields",JSONObject().put("animation_metadata","/native"))
@@ -626,6 +629,7 @@ internal object NexusArtworkTrainingSetup {
             .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection(c)).put("animationCurriculumRevision",2)
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
         if(bridge!=null)identity.put("sourceEnrollmentSuccessor",bridge)
+        if(travelCourse)identity.put("spatialTravelReplayCount",spatialReplay)
         if(targeted!=null)identity.put("targetedReplayCount",targeted)
         if(focus!=null)identity.put(NexusAnimationReplayFocus.FIELD,focus)
         val id=p.digest(identity);val job="animation-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
@@ -636,7 +640,7 @@ internal object NexusArtworkTrainingSetup {
         // Continue the learned Adam state with every newly admitted work and
         // bounded replay from the existing construction population. Do not
         // revisit the whole video library on every incremental training run.
-        val trainingCount=if(prior==null)count else targeted?:Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
+        val trainingCount=if(prior==null)count else targeted?:Math.addExact(fresh,if(travelCourse)spatialReplay else minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
         val steps=if(group==null)Math.multiplyExact(trainingCount,stages.size.toLong())else NexusAnimationReplayFocus.steps(trainingCount,group)
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)

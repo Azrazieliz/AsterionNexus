@@ -49,6 +49,38 @@ fn rotation_lesson(doc:&gltf::Document,bin:&[u8],clip:&gltf::Animation<'_>,activ
         "target":target,"originalInterpolation":scheme,"originalKeyCount":times.len(),"originalKeyDigest":hash(&json!({"times":times,"samples":samples}))?,
         "sampledOriginalFullPhase":[start,end],"notCaptured3d":true,"authoredLocalRotationObserved":true,"sourceUnmodified":true}))
 }
+fn translation_lesson(doc:&gltf::Document,bin:&[u8],clip:&gltf::Animation<'_>,active:&BTreeSet<usize>,start:f64,end:f64,
+    ordinal:usize,frames:usize,tokens:usize,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
+    use crate::owned_spatial_translation as travel;
+    let scales=travel::metric_scales(doc,active,b,c)?;
+    let mut parents=vec![None;doc.nodes().len()];let mut joints=BTreeSet::new();
+    for node in doc.nodes().filter(|n|active.contains(&n.index())){
+        for child in node.children(){parents[child.index()]=Some(node.index());}
+        if let Some(skin)=node.skin(){for joint in skin.joints(){if active.contains(&joint.index()){joints.insert(joint.index());}}}
+    }
+    let mut names=BTreeSet::new();let mut duplicate=BTreeSet::new();
+    for node in doc.nodes().filter(|n|joints.contains(&n.index())){if let Some(name)=source_name(&node){if !names.insert(name.to_owned()){duplicate.insert(name.to_owned());}}}
+    let lanes=clip.channels().filter(|channel|{let node=channel.target().node();
+        channel.target().property()==gltf::animation::Property::Translation&&scales.contains_key(&node.index())&&source_name(&node).is_some_and(|n|!duplicate.contains(n))
+    }).collect::<Vec<_>>();
+    if lanes.is_empty(){return Ok(Value::Null);}
+    let lane=&lanes[ordinal%lanes.len()];let node=lane.target().node();let name=source_name(&node).unwrap();
+    let clip_name=clip.name().unwrap_or("");if clip_name.trim().is_empty(){return Ok(Value::Null);}
+    let(t,r,s)=node.transform().decomposed();let mut parent=parents[node.index()];
+    while parent.is_some_and(|i|!joints.contains(&i)){parent=parents[parent.unwrap()];}
+    let parent_name=parent.and_then(|i|doc.nodes().nth(i)).and_then(|n|n.name().map(str::to_owned));
+    let joint=motion::joint_context(name,parent_name.as_deref(),t.map(f64::from),motion::normalize(r.map(f64::from))?,s.map(f64::from));
+    let scale=scales[&node.index()];let reader=lane.reader(|buffer|if buffer.index()==0{Some(bin)}else{None});
+    let clock=reader.read_inputs().ok_or("E_CLOCK: original translation input")?;let n=clock.len();
+    b.reserve((n as u64).checked_mul(64).ok_or("E_LIMIT: actual original translation samples")?)?;
+    let times=clock.collect::<Vec<_>>();let samples=match reader.read_outputs(){Some(gltf::animation::util::ReadOutputs::Translations(v))=>v.collect::<Vec<_>>(),_=>return Err("E_TYPE: original translation accessor".into())};
+    let scheme=match lane.sampler().interpolation(){gltf::animation::Interpolation::Step=>"STEP",gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::CubicSpline=>"CUBICSPLINE"};
+    let target=travel::source_target(t.map(f64::from),scale,&times,&samples,scheme,start,end,frames,tokens,b,c)?;
+    Ok(json!({"schema":travel::MARKER,"clip":clip.index(),"authoredAction":clip_name,"jointOrdinal":node.index(),"joint":joint,
+        "target":target,"sourceSkeletonLocalMetric":scale,"originalInterpolation":scheme,"originalKeyCount":times.len(),
+        "originalKeyDigest":hash(&json!({"times":times,"samples":samples}))?,"sampledOriginalFullPhase":[start,end],
+        "authoredLocalTranslationObserved":true,"notCaptured3d":true,"sourceUnmodified":true}))
+}
 pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,mut read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
     let size=info["size"].as_u64().filter(|v|*v>0&&*v<=q["maximumSourceBytes"].as_u64().unwrap_or(0)).ok_or("E_LIMIT: original animated GLB size")?;
     let sha=info["sha256"].as_str().filter(|s|s.len()==64).ok_or("E_INTEGRITY: exact authored animation original digest")?;
@@ -143,9 +175,19 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,mut read:impl
         native["actualRenderCamera"]=camera;
         if q["nativeSpatialMotionTokens"].as_u64().is_some(){
             let frame_count=count(q,"nativeSpatialMotionFrames")?;let tokens=count(q,"nativeSpatialMotionTokens")?;
+            let ordinal=origin[1].wrapping_add(visit as usize);
+            let spatial_travel=q["nativeSpatialTranslation"]==crate::owned_spatial_translation::MARKER;
+            let travel_first=spatial_travel&&(q["nativeSpatialTravelCourse"]==true||(ordinal+usize::from(u8::from_str_radix(&sha[..2],16)?))%2==1);
+            if spatial_travel{
+                native["nativeSpatialTranslation"]=json!(crate::owned_spatial_translation::MARKER);
+                let lesson=n.with_live_scope(|n|translation_lesson(&doc,bin,clip,&active,f64::from(clock[0]),f64::from(*clock.last().unwrap()),
+                    ordinal/2,frame_count,tokens,n,c));
+                match lesson{Ok(v)=>native["authoredTranslation"]=v,Err(e)if e.to_string().starts_with("E_EVIDENCE:")=>{},Err(e)=>return Err(e)}
+            }
             let lesson=n.with_live_scope(|n|rotation_lesson(&doc,bin,clip,&active,f64::from(clock[0]),f64::from(*clock.last().unwrap()),
-                origin[1].wrapping_add(visit as usize),frame_count,tokens,n,c));
+                if spatial_travel{ordinal/2}else{ordinal},frame_count,tokens,n,c));
             match lesson{Ok(v)=>native["authoredRotation"]=v,Err(e)if e.to_string().starts_with("E_EVIDENCE:")=>{},Err(e)=>return Err(e)}
+            if spatial_travel{native["preferAuthoredTranslation"]=json!(travel_first);}
         }
         Ok(json!({"frames":{"shape":[1,4,extent[1],h,w],"dtype":"f32","values":raster},"positions":positions[origin[1]..past],
             "durations":durations[origin[1]..past],"sourceSha256":sha,"native":native}))

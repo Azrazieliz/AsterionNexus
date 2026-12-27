@@ -541,11 +541,12 @@ impl NativeSession{
             let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual animation production projection")?;
             let _head_workspace=self.reserve_external(workspace)?;
             for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired animation production roster")?{
-                if name=="spatial-rotation" {
-                    let current=&state["consumedCorpus"]["authoredSpatialMotion"];
-                    let inherited=&state["incrementalLineage"]["retainedAuthoredSpatialTeacher"];
+                if matches!(name.as_str(),"spatial-rotation"|"spatial-translation"){
+                    let (current,inherited,schema)=if name=="spatial-translation"{(&state["consumedCorpus"]["authoredMetricTravel"],
+                        &state["incrementalLineage"]["retainedAuthoredMetricTravelTeacher"],crate::owned_spatial_translation::MARKER)}else{
+                        (&state["consumedCorpus"]["authoredSpatialMotion"],&state["incrementalLineage"]["retainedAuthoredSpatialTeacher"],crate::owned_spatial_rotation::MARKER)};
                     let actual=&state["acquisitionCheckpoint"]["parameters"]["parameter/spatial_plan.logits.weight"]["acquisition"]["evidence"];
-                    if ![current,inherited].into_iter().any(|teacher|teacher["schema"]==crate::owned_spatial_rotation::MARKER&&
+                    if ![current,inherited].into_iter().any(|teacher|teacher["schema"]==schema&&
                         actual.as_array().is_some_and(|roots|roots.contains(&teacher["sampleDigest"]))){continue;}
                 }
 

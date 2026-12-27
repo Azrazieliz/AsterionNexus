@@ -470,17 +470,21 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let row=Arc::get_mut(shared).ok_or("E_INVARIANT: aliased animation study")?;
         let remember=row.as_object_mut().and_then(|row|row.remove("animationObservationReuseAuthorized")).is_some_and(|value|value==true);
         let source=actual_source(row)?.clone();
-        if role=="spatial-motion"&&a["source"]["animationProfile"]["nativeSpatialMotion"]==crate::owned_spatial_rotation::MARKER&&
-            source["nativeMetadata"]["authoredRotation"]["schema"]==crate::owned_spatial_rotation::MARKER{
-            let lesson=&source["nativeMetadata"]["authoredRotation"];let joint=&lesson["joint"];
+        let native=&source["nativeMetadata"];
+        let rotation=native["authoredRotation"]["schema"]==crate::owned_spatial_rotation::MARKER;
+        let translation=a["source"]["animationProfile"]["nativeSpatialTranslation"]==crate::owned_spatial_translation::MARKER&&
+            native["authoredTranslation"]["schema"]==crate::owned_spatial_translation::MARKER;
+        let teach_travel=translation&&(!rotation||native["preferAuthoredTranslation"]==true);
+        if role=="spatial-motion"&&a["source"]["animationProfile"]["nativeSpatialMotion"]==crate::owned_spatial_rotation::MARKER&&(rotation||translation){
+            let lesson=if teach_travel{&native["authoredTranslation"]}else{&native["authoredRotation"]};let joint=&lesson["joint"];
             let subject=operative::field(lesson,"authoredAction")?;let name=operative::field(joint,"joint")?;
             let lex=crate::native_session::artwork_corpus_tokenizer(a,b)?;
-            let prompt=crate::owned_spatial_rotation::prompt(subject,name);
+            let prompt=if teach_travel{crate::owned_spatial_translation::prompt(subject,name)}else{crate::owned_spatial_rotation::prompt(subject,name)};
             let cap=usize::try_from(graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual spatial direction context")?)?;
             let limit=usize::try_from(graph["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual spatial target extent")?)?;
             if let Ok(mut brief)=tokens(&prompt,cap,&lex,b){
                 let seq=tokens(&serde_json::to_string(&lesson["target"])?,limit+1,&lex,b)?;
-                crate::owned_spatial_rotation::read_keys(&lesson["target"])?;
+                if teach_travel{crate::owned_spatial_translation::read_keys(&lesson["target"])?;}else{crate::owned_spatial_rotation::read_keys(&lesson["target"])?;}
                 brief.resize(cap,0);let mut x=seq[..seq.len()-1].to_vec();let mut y=seq[1..].to_vec();x.resize(limit,0);y.resize(limit,-100);
                 let mut profile=a["source"]["animationProfile"]["construction"].clone();profile["maximum_depth"]=json!(8);
                 let typed=crate::native_session::typed_geometry(joint,&profile,&lex["merges"],b)?;
@@ -489,7 +493,8 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                     put(&mut fields,key,json!({"shape":[1,shape],"dtype":"int32","values":values}))?;
                 }
                 row["fields"]=Value::Object(fields);row["animationDirection"]=json!({"schema":"asterion.observed-animation-direction/1","originalSha256":source["sha256"],
-                    "literal":prompt,"claimsCanonicalTruth":false,"authoredLocalRotationTeacher":lesson});
+                    "literal":prompt,"claimsCanonicalTruth":false});
+                row["animationDirection"][if teach_travel{"authoredLocalTranslationTeacher"}else{"authoredLocalRotationTeacher"}]=lesson.clone();
                 let bytes=crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?;
                 if bytes>maximum{return Err("E_RESOURCE_EXHAUSTED: actual direct spatial motion sample extent".into());}
                 held=held.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: animation derived population")?;

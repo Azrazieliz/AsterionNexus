@@ -370,6 +370,9 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.animationSelection(c),prior)
+        val travelCourse=prior!=null&&seed.enrollmentSuccessor?.optString("parentRevision")==prior.revision&&
+            seed.profile.getJSONObject("animationProfile").optString("nativeSpatialTranslation")=="actual-authored-local-metric-translation/3"
+        if(travelCourse)selection.put("spatialTravelCurriculum",true)
         if(seed.enrollmentSuccessor?.optString("parentRevision")!=prior?.revision&&NexusTrainingEvidencePriority.exact(selection.optString(NexusTrainingEvidencePriority.FIELD)))prior?.let{
             NexusAnimationReplayFocus.marker(c,it)?.let{focus->selection.put(NexusAnimationReplayFocus.FIELD,focus)}
         }
@@ -384,6 +387,7 @@ internal object NexusArtworkPartitions {
                 db.execSQL("CREATE TABLE IF NOT EXISTS animation_role_receipts(pin TEXT,sha TEXT,eligible INTEGER,proof TEXT,PRIMARY KEY(pin,sha))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS animation_role_census(plan TEXT,asset TEXT,eligible INTEGER,proof TEXT,PRIMARY KEY(plan,asset))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS animation_role_balance(plan TEXT PRIMARY KEY)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS animation_spatial_originals(plan TEXT NOT NULL,asset TEXT NOT NULL,PRIMARY KEY(plan,asset))")
                 val pin=p.digest(JSONObject().put("source",seed.sha).put("policy",seed.profile.getJSONObject("animationSourcePolicy")))
                 val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.grouped=1 AND g.asset IS NULL ORDER BY a.ordinal LIMIT 8",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
                 if(pending.isNotEmpty()){
@@ -420,6 +424,8 @@ internal object NexusArtworkPartitions {
                                 db.execSQL("INSERT OR IGNORE INTO animation_role_receipts(pin,sha,eligible,proof) VALUES(?,?,?,?)",arrayOf(pin,sha,eligible,proof))
                                 eligible to proof
                             }
+                            if(travelCourse&&result.first==1&&asset.optString("mime")=="model/gltf-binary")db.execSQL(
+                                "INSERT OR IGNORE INTO animation_spatial_originals(plan,asset) VALUES(?,?)",arrayOf(plan.id,id))
                             db.execSQL("INSERT OR IGNORE INTO animation_role_census(plan,asset,eligible,proof) VALUES(?,?,?,?)",arrayOf(plan.id,id,result.first,result.second))
                         }}finally{signal.setOnCancelListener(null)}
                     }
@@ -438,7 +444,12 @@ internal object NexusArtworkPartitions {
                 db.rawQuery("SELECT a.id,g.eligible,g.proof FROM assets a JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? ORDER BY a.ordinal",arrayOf(plan.id)).use{r->while(r.moveToNext()){
                     signal.throwIfCanceled();digest.update(p.utf8(JSONObject().put("id",r.getString(0)).put("eligible",r.getInt(1)).put("proof",r.getString(2)).toString()+"\n"))
                 }}
-                JSONObject(selection.toString()).put("census",p.hex(digest.digest()))
+                JSONObject(selection.toString()).put("census",p.hex(digest.digest())).also{out->
+                    if(travelCourse){
+                        val count=db.rawQuery("SELECT COUNT(*) FROM animation_spatial_originals h JOIN assets a ON a.plan=h.plan AND a.id=h.asset JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE h.plan=? AND a.fresh=0 AND c.role='construction'",arrayOf(plan.id)).use{r->require(r.moveToFirst());r.getLong(0)}
+                        out.put("spatialTravelReplayCount",count)
+                    }
+                }
             }?:return AnimationProgress("Verifying actual moving-image clocks and retaining eligibility incrementally")
             retained(c,parentJob,prior,roleSelection)?.let{
                 val rows=NexusNativePreparation.records(c).filter{row->row.optString("artworkPartitionParent")==parentJob.getString("id")&&row.optString("state")=="prepared"&&
@@ -458,7 +469,10 @@ internal object NexusArtworkPartitions {
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
                             if(prior!=null&&role=="construction")if(r.getInt(2)==1)"construction-new"else"construction-replay"else role}}
-                },reader?.adapter(),64,8,signal)}}
+                },if(travelCourse)object:org.asterion.runtime.NexusCorpusStore.ArtworkPriority{
+                    override fun score(verifiedAsset:JSONObject)=if(verifiedAsset.optString("mime")=="model/gltf-binary")2.0 else 0.0
+                    override fun scores(verifiedAssets:MutableList<JSONObject>)=DoubleArray(verifiedAssets.size){score(verifiedAssets[it])}
+                }else reader?.adapter(),64,8,signal)}}
             if(!admission.getBoolean("complete"))return AnimationProgress("Admitting the exact moving-image populations")
             current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
             audit(c,client,store,frontiers,signal);current(c,plan)

@@ -328,6 +328,13 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
                 "token_input":"tokens","logits_output":"logits","context_inputs":{"native":"context_tensor","native_mask":"context_mask"},
                 "tokenizer":lex,"policy":policy,"forward":graph,"schema":crate::owned_spatial_rotation::schema(samples)});
             let c=contract("e04",&name,&["context_tensor","context_mask"],&["complete","values","decode_policy","bounded_search"]);
+            if profile["nativeSpatialTranslation"]==crate::owned_spatial_translation::MARKER{
+                let travel_name=format!("owned/{label}/spatial-translation");let mut travel=decoder.clone();
+                travel["schema"]=crate::owned_spatial_translation::schema(samples);
+                travel["policy"]["revision"]=json!(hash(&serde_json::to_vec(&travel["schema"])?));
+                let c=contract("e04",&travel_name,&["context_tensor","context_mask"],&["complete","values","decode_policy","bounded_search"]);
+                out.insert("spatial-translation".into(),json!({"operation":travel_name,"program":travel,"graph":graph,"kernel":"sequence.decode","contract":c}));
+            }
             out.insert("spatial-rotation".into(),json!({"operation":name,"program":decoder,"graph":graph,"kernel":"sequence.decode","contract":c}));
         }
         out.insert(role.into(),json!({"operation":name,"program":program,"graph":graph,"kernel":kernel,"contract":c}));

@@ -118,12 +118,20 @@ fn retained_parent_proposal<'a>(prior:&'a Value,current:&Value)->Result<std::bor
     }else if spatial{
         let profile=&mut rebound["architecture"]["source"]["animationProfile"];
         let label=operative::field(profile,"id")?.to_owned();
-        if !label.ends_with(crate::owned_animation_corpus::appearance_memory::FAMILY_SUFFIX)||
-            profile.get("nativeSpatialMotion").is_some()||receipt["enrollment"]["exactChangedCurriculum"]!=crate::owned_spatial_rotation::MARKER{
-            return Err("E_INTEGRITY: exact appearance-memory E04 source predecessor".into());
+        let curriculum=&receipt["enrollment"]["exactChangedCurriculum"];
+        let translation=curriculum==crate::owned_spatial_translation::MARKER;
+        let fresh_rotation=label.ends_with(crate::owned_animation_corpus::appearance_memory::FAMILY_SUFFIX)&&profile.get("nativeSpatialMotion").is_none();
+        let retained_rotation=label.ends_with(crate::owned_spatial_rotation::SUFFIX)&&profile["nativeSpatialMotion"]==crate::owned_spatial_rotation::MARKER;
+        if fresh_rotation&&(translation||curriculum==crate::owned_spatial_rotation::MARKER){
+            profile["id"]=json!(format!("{label}{}",crate::owned_spatial_rotation::SUFFIX));
+            profile["nativeSpatialMotion"]=json!(crate::owned_spatial_rotation::MARKER);
+        }else if !(retained_rotation&&translation){return Err("E_INTEGRITY: exact prior E04 motion source".into());}
+        if translation{
+            let label=operative::field(profile,"id")?.to_owned();
+            if profile.get("nativeSpatialTranslation").is_some(){return Err("E_INTEGRITY: actual local travel predecessor".into());}
+            profile["id"]=json!(format!("{label}{}",crate::owned_spatial_translation::SUFFIX));
+            profile["nativeSpatialTranslation"]=json!(crate::owned_spatial_translation::MARKER);
         }
-        profile["id"]=json!(format!("{label}{}",crate::owned_spatial_rotation::SUFFIX));
-        profile["nativeSpatialMotion"]=json!(crate::owned_spatial_rotation::MARKER);
     }
     Ok(std::borrow::Cow::Owned(rebound))
 }
@@ -3083,6 +3091,11 @@ impl NativeSession{
                     teacher["schema"]==crate::owned_spatial_rotation::MARKER&&
                     evidence.as_array().is_some_and(|rows|rows.contains(&teacher["sampleDigest"]))){
                     state["incrementalLineage"]["retainedAuthoredSpatialTeacher"]=teacher.clone();
+                }
+                let current=&prior["consumedCorpus"]["authoredMetricTravel"];let retained=&prior["incrementalLineage"]["retainedAuthoredMetricTravelTeacher"];
+                if let Some(teacher)=[current,retained].into_iter().find(|teacher|teacher["schema"]==crate::owned_spatial_translation::MARKER&&
+                    evidence.as_array().is_some_and(|rows|rows.contains(&teacher["sampleDigest"]))){
+                    state["incrementalLineage"]["retainedAuthoredMetricTravelTeacher"]=teacher.clone();
                 }
             }
             let maximum=configuration["maximumStateBytes"].as_u64().unwrap_or(0);

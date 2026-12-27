@@ -315,14 +315,16 @@ impl NativeSession{
         let mut choices=m.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));
         let label=choices.next().ok_or("E_INCOMPLETE: acquired source-conditioned Animation field")?;
         use crate::owned_animation_corpus::appearance_memory;
-        let appearance_trained=label.ends_with(appearance_memory::FAMILY_SUFFIX)||label.strip_suffix(crate::owned_spatial_rotation::SUFFIX).is_some_and(|v|v.ends_with(appearance_memory::FAMILY_SUFFIX));
+        let appearance_label=label.strip_suffix(crate::owned_spatial_translation::SUFFIX).unwrap_or(label);
+        let appearance_trained=appearance_label.ends_with(appearance_memory::FAMILY_SUFFIX)||appearance_label.strip_suffix(crate::owned_spatial_rotation::SUFFIX).is_some_and(|v|v.ends_with(appearance_memory::FAMILY_SUFFIX));
         if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
         let op=|name:&str|format!("owned/{label}/{name}");
         if q["mode"]=="general-rig-learned-motion"{
             use crate::owned_spatial_rotation as learned;
-            if !m.exports.contains_key(&op("spatial-rotation")){return Err("E_CAPABILITY: no acquired direct spatial rotation head".into());}
+            let rotations=m.exports.contains_key(&op("spatial-rotation"));let translations=m.exports.contains_key(&op("spatial-translation"));
+            if !rotations&&!translations{return Err("E_CAPABILITY: no acquired direct spatial motion head".into());}
             let instruction=operative::field(q,"instruction")?;
-            let mut inspect=q.clone();inspect["mode"]=json!("general-rig-inspect");
+            let mut inspect=q.clone();inspect["mode"]=json!("general-rig-inspect");inspect["includeSpatialTranslation"]=json!(translations);
             let memory=self.available_memory()?.min(b.limits.memory_bytes);let hold=self.reserve_external(memory)?;let mut retained=None;
             let rig=general_rig::request(&inspect,b,memory,None,&mut retained,&cancel)?;drop(hold);
             let typed=self.animation_head(&op("native-construction"),b)?;
@@ -339,9 +341,12 @@ impl NativeSession{
                 self.check_output_retention(&reply["dependencies"],"export",&cancel)?;Ok(reply["result"].take())
             };
             for row in rows{
+                for (kind,available) in [("rotation",rotations),("translation",translations)]{
+                if !available{continue;}
+                if kind=="translation"&&!rig["directTranslationMetrics"].as_array().is_some_and(|r|r.iter().any(|v|v["node"]==row["node"])){continue;}
                 b.check()?;
                 let joint=&row["joint"];let name=operative::field(joint,"joint")?;
-                let prompt=learned::prompt(instruction,name);
+                let prompt=if kind=="translation"{crate::owned_spatial_translation::prompt(instruction,name)}else{learned::prompt(instruction,name)};
                 let mut text=match invoke("context",json!({"text":prompt}),b){
                     Ok(v)=>v,Err(e)if e.to_string().starts_with("E_BUDGET:")||e.to_string().starts_with("E_LIMIT:")=>continue,Err(e)=>return Err(e)};
                 if text["context"]["shape"]!=json!([1,capacity,width])||text["mask"]["shape"]!=json!([1,1,1,capacity]){return Err("E_SHAPE: actual direct motion context".into());}
@@ -355,20 +360,22 @@ impl NativeSession{
                     text[name]["values"].as_array_mut().ok_or("E_SHAPE: actual text context")?.extend(extra.iter().cloned());
                     text[name]["shape"]=shape;
                 }
-                let answer=invoke("spatial-rotation",json!({"context_tensor":text["context"],"context_mask":text["mask"]}),b)?;
+                let answer=invoke(if kind=="translation"{"spatial-translation"}else{"spatial-rotation"},json!({"context_tensor":text["context"],"context_mask":text["mask"]}),b)?;
                 if answer["complete"]!=true{continue;}
                 let candidates=answer["values"].as_array().ok_or("E_SHAPE: direct quaternion candidates")?;
                 let Some(selected)=candidates.iter().find(|v|{
+                    if kind=="translation"{return crate::owned_spatial_translation::read_keys(&v["value"]).is_ok_and(|keys|!closed||crate::owned_spatial_translation::closed(&keys));}
                     if let Ok(keys)=learned::read_keys(&v["value"]){
                         let a=keys.first().unwrap().1;let z=keys.last().unwrap().1;
                         !closed||(0..4).map(|i|a[i]*z[i]).sum::<f64>().abs()>=0.99999
                     }else{false}
                 })else{continue;};
-                tracks.push(json!({"node":row["node"],"joint":joint,"curve":selected["value"],"decodePolicy":answer["decode_policy"]}));
+                tracks.push(json!({"node":row["node"],"joint":joint,"kind":kind,"curve":selected["value"],"decodePolicy":answer["decode_policy"]}));
+                }
             }
             if tracks.is_empty(){return Err("E_EVIDENCE: no complete native learned quaternion curves".into());}
             let out=json!({"schema":learned::MARKER,"sourceSha256":rig["sourceSha256"],"rigDigest":rig["directRigDigest"],
-                "revision":self.source.revision(),"namespace":self.source.namespace(),"tracks":tracks,"rasterIkUsed":false,"independentMotionQualityVerified":false});
+                "revision":self.source.revision(),"namespace":self.source.namespace(),"tracks":tracks,"travelMetricDigest":rig["directTranslationMetricDigest"],"rasterIkUsed":false,"independentMotionQualityVerified":false});
             b.output(&out)?;return Ok(out);
         }
         if matches!(q["mode"].as_str(),Some("general-rig-inspect"|"general-rig-build"|"general-rig-render")){
@@ -376,7 +383,7 @@ impl NativeSession{
             // use the actual pinned E03 source bytes. No external path is
             // resolved by a file program; no unrelated E04 weights loaded.
             if let Some(plan)=q.get("directLearnedMotion"){
-                if !m.exports.contains_key(&op("spatial-rotation"))||plan["revision"]!=self.source.revision()||plan["namespace"]!=self.source.namespace(){
+                if plan["tracks"].as_array().is_none_or(|r|r.iter().any(|t|!m.exports.contains_key(&op(if t["kind"]=="translation"{"spatial-translation"}else{"spatial-rotation"}))))||plan["revision"]!=self.source.revision()||plan["namespace"]!=self.source.namespace(){
                     return Err("E_BINDING: actual acquired spatial motion producer changed".into());
                 }
             }
@@ -450,7 +457,7 @@ impl NativeSession{
         let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false,"knownMotionPrefixFrames":if motion_prefix{2}else{1}});
         if appearance_trained{result["appearanceMemory"]=json!(appearance_memory::MARKER);}
-        if m.exports.contains_key(&op("spatial-rotation")){result["directSpatialMotion"]=json!(crate::owned_spatial_rotation::MARKER);}
+        if m.exports.contains_key(&op("spatial-rotation"))||m.exports.contains_key(&op("spatial-translation")){result["directSpatialMotion"]=json!(crate::owned_spatial_rotation::MARKER);}
         // Authority, revision and the trained workspace were checked above.
         // Do not hold generation scratch while saving completed samples.
         if matches!(q["mode"].as_str(),Some("movie"|"movie-silent")){

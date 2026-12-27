@@ -131,7 +131,7 @@ fn read_page(session:&NativeSession,work:&Work,state:&Value,reference:&Value,b:&
     resident.shrink(crate::native_program::value_bytes(&page,b.limits.memory_bytes,0)?)?;
     if page["schema"]!=SCHEMA||page["job"]!=state["id"]||page["scope"]!=state["scope"]||page["requestDigest"]!=state["requestDigest"]||
         page["sourceRevision"]!=state["baseline"]||page["firstStep"]!=reference["firstStep"]||page["endStep"]!=reference["endStep"]||
-        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]||page["geometryHierarchyTeachers"]!=reference["geometryHierarchyTeachers"]{
+        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]||page["authoredMetricTravel"]!=reference["authoredMetricTravel"]||page["geometryHierarchyTeachers"]!=reference["geometryHierarchyTeachers"]{
         return Err("E_INTEGRITY: committed consumed corpus page is outside its exact signed acquisition scope".into());
     }
     Ok((page,resident))
@@ -141,7 +141,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     admission:&crate::owned_training::AcquisitionSlice,result:&Value,b:&mut Budget<'_>)->Result<Value>{
     let before=&state["acquisitionCheckpoint"];let previous=&state["consumedCorpus"];
     let mut records=Vec::new();let mut reservations=Vec::new();let mut projected=0u64;
-    let mut spatial_teacher=previous["authoredSpatialMotion"].clone();
+    let mut spatial_teacher=previous["authoredSpatialMotion"].clone();let mut travel_teacher=previous["authoredMetricTravel"].clone();
     let mut hierarchy=previous["geometryHierarchyTeachers"].clone();
     let (start,end)=completed_occurrences_admitted(recipe,batch,before,result,b,Some(admission),|name,cursor,ordinal,step,sample,b|{
         exact_hex(sample,"sampleDigest")?;
@@ -164,6 +164,14 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
                 spatial_teacher=json!({"schema":crate::owned_spatial_rotation::MARKER,"sampleDigest":sample["sampleDigest"],
                     "originalSha256":sample["animationDirection"]["originalSha256"],
                     "teacherDigest":operative::digest("e04-consumed-authored-local-rotation/1",lesson)?,"step":step});
+            }
+        }
+        let travel=&sample["animationDirection"]["authoredLocalTranslationTeacher"];
+        if travel["schema"]==crate::owned_spatial_translation::MARKER&&travel["authoredLocalTranslationObserved"]==true&&travel["sourceUnmodified"]==true{
+            let saved=&result["checkpoint"]["parameters"]["parameter/spatial_plan.logits.weight"];
+            if saved["acquisition"]["evidence"].as_array().is_some_and(|roots|roots.contains(&sample["sampleDigest"])){
+                travel_teacher=json!({"schema":crate::owned_spatial_translation::MARKER,"sampleDigest":sample["sampleDigest"],
+                    "originalSha256":sample["animationDirection"]["originalSha256"],"teacherDigest":operative::digest("e04-consumed-authored-metric-travel/1",travel)?,"step":step});
             }
         }
         let graph=recipe["stages"].as_array().and_then(|rows|rows.iter().find(|r|r["name"]==name))
@@ -201,6 +209,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
         "checkpointDigest":checkpoint_digest,"startStep":start,"endStep":end,"firstStep":first,"admittedSlice":admission.receipt(),
         "previous":previous,"occurrences":records});
     if spatial_teacher.is_object(){page["authoredSpatialMotion"]=spatial_teacher.clone();}
+    if travel_teacher.is_object(){page["authoredMetricTravel"]=travel_teacher.clone();}
     if hierarchy.is_object(){page["geometryHierarchyTeachers"]=hierarchy.clone();}
     let (scratch,encoded)=crate::native_program::canonical_extent(&page,b.limits.memory_bytes,0)?;
     let _encoding=session.reserve_external(scratch.checked_mul(2).and_then(|n|n.checked_add(encoded)).ok_or("E_LIMIT: consumed corpus page encoding")?)?;
@@ -239,6 +248,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     }
     let mut head=json!({"sha256":sha256,"bytes":bytes,"firstStep":first,"endStep":end});
     if spatial_teacher.is_object(){head["authoredSpatialMotion"]=spatial_teacher;}
+    if travel_teacher.is_object(){head["authoredMetricTravel"]=travel_teacher;}
     if hierarchy.is_object(){head["geometryHierarchyTeachers"]=hierarchy;}
     Ok(head)
 }

@@ -139,6 +139,9 @@ internal object NexusE09ArtworkAdmission {
             for((route,card) in candidates){
                 val label=route.operation.removePrefix("produce/")
                 val roles=linkedSetOf("context","reference-fields","surface","reference-correspondence","rig-construction","depth-fields")
+                val hierarchy=listOf("assembly-layout","assembly-page").filter{exports.has("owned/$label/$it")}
+                require(hierarchy.size in setOf(0,2)){"A learned editable hierarchy needs both its signed layout and component heads"}
+                roles.addAll(hierarchy)
                 if(card.getJSONObject("resourceProfile").optJSONObject("texture")!=null)
                     roles.addAll(listOf("texture-material","texture-flow","texture-decode"))
                 val headModels=linkedSetOf<String>()
@@ -173,7 +176,7 @@ internal object NexusE09ArtworkAdmission {
             val headModels=linkedSetOf<String>()
             val actualRoles=when(pin.profile){
                 "E01"->weighted
-                "E04"->setOf("context","native-construction","decode","flow","flow-source","source-encode","edit-localization","artwork-source","spatial-motion","spatial-scene","artwork-correspondence") + if(exports.has("owned/$label/clip-encoder"))setOf("clip-encoder")else emptySet()
+                "E04"->setOf("context","native-construction","decode","flow","flow-source","source-encode","edit-localization","artwork-source","spatial-motion","spatial-scene","artwork-correspondence") + listOf("clip-encoder","spatial-rotation","spatial-translation").filter{exports.has("owned/$label/$it")}.toSet()
                 else->weighted-"analytic-drawing"
             }
             for(role in actualRoles.sorted()){
