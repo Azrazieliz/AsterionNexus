@@ -3,7 +3,87 @@
 //! fabricated 2D landmark correspondence or metric 3D observations.
 use super::*;
 type P2=[f64;2];
-struct Alpha<'a>{w:usize,h:usize,values:&'a[Value]}
+enum Coverage<'a>{Alpha(&'a[Value]),ObservedRgb(Vec<bool>)}
+struct Alpha<'a>{w:usize,h:usize,values:Coverage<'a>,proof:Value}
+/// An opaque source may still expose a physically observed complete
+/// background/foreground color separation. Only an independently
+/// border-connected background and one isolated complementary region
+/// with an observed RGB gap above the entire border-color variation and
+/// quantization uncertainty admit this evidence. No model or semantic
+/// interpretation supplies the mask, and ambiguous holes/crops abstain.
+fn separated_opaque(w:usize,h:usize,values:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<bool>,Value)>>{
+    let n=w.checked_mul(h).ok_or("E_LIMIT: actual opaque source raster")?;
+    let scratch=(n as u64).checked_mul(16).ok_or("E_LIMIT: actual original background separation workset")?;
+    if scratch>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}
+    let result=b.with_live_scope(|b|->Result<Option<(Vec<bool>,Value)>>{
+        b.reserve(scratch)?;
+        let mut rgb=Vec::<[u8;3]>::with_capacity(n);
+        for i in 0..n{b.charge(32,c)?;let mut pixel=[0;3];for k in 0..3{
+            let v=scalar(&values[k*n+i])?;if !(-1. ..=1.).contains(&v){return Ok(None);}
+            pixel[k]=((v+1.)*127.5).round()as u8;
+        }rgb.push(pixel);}
+        let mut lo=[u8::MAX;3];let mut hi=[0u8;3];let mut border=0usize;
+        for (i,p)in rgb.iter().enumerate(){b.charge(4,c)?;let x=i%w;let y=i/w;
+            if x!=0&&y!=0&&x+1!=w&&y+1!=h{continue;}
+            for k in 0..3{lo[k]=lo[k].min(p[k]);hi[k]=hi[k].max(p[k]);}border+=1;
+        }
+        let noise=(0..3).map(|k|u32::from(hi[k]-lo[k]).pow(2)).sum::<u32>();
+        // One 8-bit source code in each RGB channel is the observable
+        // quantization uncertainty; never label a transition within it.
+        let noise_floor=noise.checked_add(3).ok_or("E_LIMIT: actual border chromatic variance")?;
+        let mut background=Vec::with_capacity(n);
+        for p in &rgb{b.charge(8,c)?;
+            background.push((0..3).all(|k|p[k]>=lo[k].saturating_sub(1)&&p[k]<=hi[k].saturating_add(1)));
+        }
+        if background.iter().all(|&v|v){return Ok(None);}
+        let neighbor=|i:usize,diagonal:bool|->[Option<usize>;8]{
+            let x=i%w;let y=i/w;
+            let mut out=[None;8];let mut k=0;
+            for dy in -1i32..=1{for dx in -1i32..=1{
+                if dx==0&&dy==0||!diagonal&&dx!=0&&dy!=0{continue;}
+                let x=x as i64+i64::from(dx);let y=y as i64+i64::from(dy);
+                if x>=0&&y>=0&&x<w as i64&&y<h as i64{out[k]=Some(y as usize*w+x as usize);k+=1;}
+            }}out
+        };
+        // Require strong actual transitions around the entire separated
+        // region. A smooth backdrop gradient, a partially unresolved same-
+        // colored boundary, or cropped object is not whole-object evidence.
+        let mut min_boundary=u32::MAX;let mut edges=0usize;
+        for i in 0..n{b.charge(16,c)?;if !background[i]{continue;}
+            for j in neighbor(i,false).into_iter().flatten(){if background[j]{continue;}b.charge(16,c)?;
+                let separation=(0..3).map(|k|(i32::from(rgb[i][k])-i32::from(rgb[j][k])).unsigned_abs().pow(2)).sum::<u32>();
+                if separation<=noise_floor{return Ok(None);}
+                min_boundary=min_boundary.min(separation);edges+=1;
+            }
+        }
+        if edges==0{return Ok(None);}
+        let mut seen=vec![false;n];let mut pending=Vec::with_capacity(n);
+        seen[0]=true;pending.push(0);let mut cursor=0;
+        while cursor<pending.len(){b.charge(32,c)?;let i=pending[cursor];cursor+=1;
+            for j in neighbor(i,false).into_iter().flatten(){if background[j]&&!seen[j]{seen[j]=true;pending.push(j);}}
+        }
+        if (0..n).any(|i|background[i]&&!seen[i]){return Ok(None);}
+        // Any interior color-matched hole or detached non-background
+        // region is observationally ambiguous for a single silhouette.
+        let foreground=(0..n).find(|&i|!background[i]).unwrap();
+        pending.clear();cursor=0;seen[foreground]=true;pending.push(foreground);
+        while cursor<pending.len(){b.charge(32,c)?;let i=pending[cursor];cursor+=1;
+            for j in neighbor(i,true).into_iter().flatten(){if !background[j]&&!seen[j]{seen[j]=true;pending.push(j);}}
+        }
+        if seen.iter().any(|&v|!v){return Ok(None);}
+        let pixels=pending.len();
+        let mask=background.into_iter().map(|v|!v).collect::<Vec<_>>();
+        let mut hash=Sha256::new();for &v in &mask{hash.update([u8::from(v)]);}
+        Ok(Some((mask,json!({"schema":"asterion.e03-observed-opaque-rgb-region/1","maskSha256":format!("{:x}",hash.finalize()),
+            "actualBorderSamples":border,"borderMinimumRgb":lo,"borderMaximumRgb":hi,
+            "observedBorderSquaredColorSpread":noise,"quantizationSquaredUncertainty":3,
+            "minimumActualBoundarySquaredColorGap":min_boundary,"actualBoundaryAdjacencies":edges,
+            "retainedRegionPixels":pixels,"remainingBackgroundBorderConnected":true,"singleComplementConnected":true,
+            "semanticSegmentationClaimed":false,"metricDepthEstablished":false}))))
+    })?;
+    if result.is_some(){b.reserve(n as u64+1024)?;}
+    Ok(result)
+}
 impl<'a> Alpha<'a>{
     fn read(reference:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let m=&reference["media"];let shape=rows(&m["shape"])?;
@@ -11,18 +91,32 @@ impl<'a> Alpha<'a>{
         let(h,w)=(count(&shape[2])?,count(&shape[3])?);if w<3||h<3{return Ok(None);}
         let n=w.checked_mul(h).ok_or("E_LIMIT: actual alpha raster")?;
         let v=rows(&m["values"])?;if v.len()!=n.checked_mul(4).unwrap_or(0){return Ok(None);}
-        let values=&v[n*3..];let mut foreground=false;
+        let values=&v[n*3..];let mut foreground=false;let mut transparent_border=true;let mut opaque=true;
         for(y,row) in values.chunks_exact(w).enumerate(){b.charge(w as u64,c)?;
             for(x,v)in row.iter().enumerate(){let a=scalar(v)?;
-                // A cut-off or ordinary opaque photograph has no reliable
-                // whole-object cutout; do not guess its segmentation.
-                if (x==0||y==0||x==w-1||y==h-1)&&a!= -1.{return Ok(None);}
-                foreground|=a==1.;
+                if (x==0||y==0||x==w-1||y==h-1)&&a!= -1.{transparent_border=false;}
+                foreground|=a==1.;opaque&=a==1.;
             }
         }
-        Ok(foreground.then_some(Self{w,h,values}))
+        if transparent_border&&foreground{
+            return Ok(Some(Self{w,h,values:Coverage::Alpha(values),proof:json!({"schema":"asterion.e03-original-alpha-coverage/1"})}));
+        }
+        if opaque{
+            if let Some((mask,proof))=separated_opaque(w,h,v,b,c)?{
+                return Ok(Some(Self{w,h,values:Coverage::ObservedRgb(mask),proof}));
+            }
+        }
+        // Partially cropped transparent sources and ordinary ambiguous
+        // opaque scenes still have no established whole-region outline.
+        Ok(None)
     }
-    fn pixel(&self,x:usize,y:usize)->f64{(self.values[y*self.w+x].as_f64().unwrap()+1.)*0.5}
+    fn basis(&self)->&'static str{match &self.values{Coverage::Alpha(_)=>"actual-source-alpha",Coverage::ObservedRgb(_)=>"observed-separable-opaque-rgb-region"}}
+    fn normal_observation(&self)->&'static str{match &self.values{Coverage::Alpha(_)=>"actual-alpha-contour-normal",Coverage::ObservedRgb(_)=>"actual-opaque-rgb-contour-normal"}}
+    fn curvature_observation(&self)->&'static str{match &self.values{Coverage::Alpha(_)=>"actual-alpha-curvature-normal",Coverage::ObservedRgb(_)=>"actual-opaque-rgb-curvature-normal"}}
+    fn pixel(&self,x:usize,y:usize)->f64{let i=y*self.w+x;match &self.values{
+        Coverage::Alpha(values)=>(values[i].as_f64().unwrap()+1.)*0.5,
+        Coverage::ObservedRgb(mask)=>f64::from(u8::from(mask[i])),
+    }}
     fn sample(&self,p:P2)->Option<f64>{
         if p[0]<0.||p[1]<0.||p[0]>=self.w as f64-1.||p[1]>=self.h as f64-1.{return None;}
         let x=p[0].floor()as usize;let y=p[1].floor()as usize;let u=p[0]-x as f64;let v=p[1]-y as f64;
@@ -104,8 +198,8 @@ fn boundary(alpha:&Alpha<'_>,p:P2,n:P2,radius:f64,b:&mut Budget,c:&AtomicBool)->
     }
     Ok(crossing.map(|t|[p[0]+n[0]*t,p[1]+n[1]*t]))
 }
-pub(super) struct EdgeObservation{pub component:usize,pub edge:[usize;2],pub view:usize,pub image:P2,pub normal:P2,pub curvature:f64}
-pub(super) struct Evidence{pub view:usize,pub rows:Vec<Value>,pub edges:Vec<EdgeObservation>,before:Score}
+pub(super) struct EdgeObservation{pub component:usize,pub edge:[usize;2],pub view:usize,pub image:P2,pub normal:P2,pub curvature:f64,pub observation:&'static str}
+pub(super) struct Evidence{pub view:usize,pub rows:Vec<Value>,pub edges:Vec<EdgeObservation>,before:Score,pub basis:&'static str,pub proof:Value}
 fn projected(point:[f64;3],camera:&Value)->Result<Option<P2>>{
     let matrix=[vector::<4>(&camera["matrix"][0])?,vector::<4>(&camera["matrix"][1])?,vector::<4>(&camera["matrix"][2])?];
     let q=matrix.map(|r|r[3]+(0..3).map(|i|r[i]*point[i]).sum::<f64>());
@@ -138,7 +232,7 @@ fn curved_edges(asset:&Value,camera:&Value,view:usize,alpha:&Alpha<'_>,r:&Raster
             if !(0. ..=1.).contains(&t){continue;}
             let curvature=displacement(m,tm)-((1.-t)*displacement(a,ta)+t*displacement(z,tz));
             if !curvature.is_finite()||curvature.abs()<=1.{continue;}
-            b.reserve(128)?;output.push(EdgeObservation{component,edge,view,image:tm,normal:n,curvature});
+            b.reserve(128)?;output.push(EdgeObservation{component,edge,view,image:tm,normal:n,curvature,observation:alpha.curvature_observation()});
         }
     }Ok(output)
 }
@@ -167,7 +261,7 @@ fn measure_inner(asset:&Value,reference:&Value,camera:&Value,view:usize,heldout:
                     // sampling, not a claim of tangent correspondence.
                     b.reserve(512+id.len()as u64)?;
                     rows_out.push(json!({"component":id,"vertex":vertex,"view":view,"partition":"fit",
-                        "image":target,"sigma":[1.,1.],"normal":n,"sourceObservation":"actual-alpha-contour-normal"}));
+                        "image":target,"sigma":[1.,1.],"normal":n,"sourceObservation":alpha.normal_observation()}));
                 }
             }
         }
@@ -176,15 +270,16 @@ fn measure_inner(asset:&Value,reference:&Value,camera:&Value,view:usize,heldout:
             let measured=b.with_live_scope(|b|curved_edges(asset,camera,view,&alpha,&r,b,c));b.max_work=limit;
             match measured{Ok(edges)=>edges,Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE"].iter().any(|code|e.to_string().contains(code))=>Vec::new(),Err(e)=>return Err(e)}
         };
-        Ok(Some(Evidence{view,rows:rows_out,edges,before}))
+        Ok(Some(Evidence{view,rows:rows_out,edges,before,basis:alpha.basis(),proof:alpha.proof.clone()}))
     })
 }
 pub(super) fn evaluate(e:&Evidence,asset:&Value,reference:&Value,camera:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     b.with_live_scope(|b|{
         let Some(alpha)=Alpha::read(reference,b,c)?else{return Ok(None);};
+        if alpha.basis()!=e.basis||alpha.proof!=e.proof{return Err("E_INTEGRITY: exact original contour evidence changed".into());}
         let Some(r)=raster(asset,camera,alpha.w,alpha.h,b,c)?else{return Ok(None);};
         let after=score(&alpha,&r,b,c)?;
-        Ok(Some(json!({"view":e.view,"contourNormalFitRows":e.rows.len(),"originalSymmetricDifferencePixels":e.before.difference,
+        Ok(Some(json!({"view":e.view,"coverageBasis":e.basis,"coverageProof":e.proof,"contourNormalFitRows":e.rows.len(),"originalSymmetricDifferencePixels":e.before.difference,
             "refinedSymmetricDifferencePixels":after.difference,"originalUnionPixels":e.before.union,"refinedUnionPixels":after.union,
             "originalRelativeSilhouetteError":e.before.error(),"refinedRelativeSilhouetteError":after.error()})))
     })
@@ -216,6 +311,39 @@ mod tests{
         assert_eq!(part["faceMaterials"],json!([0,1,0]));assert_eq!(detail.asset["surfaceConstruction"]["components"][0]["faceLabels"],json!(["front","back","front"]));
         assert_eq!(detail.rows.len(),2);assert!(detail.rows.iter().all(|r|r["vertex"]==4&&r["view"]!=2));
         assert_eq!(&part["vertices"].as_array().unwrap()[..4],asset["components"][0]["vertices"].as_array().unwrap());
+        Ok(())
+    }
+    #[test]fn actual_opaque_isolated_rgb_region_supports_heldout_geometry_without_semantic_guess()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let(w,h)=(24usize,24usize);let area=w*h;
+        let mut values=vec![1.;area*4];
+        // Opaque white studio background; fully captured contrast-separated
+        // object. Real foreground edges, not fabricated alpha bytes.
+        for y in 4..=14{for x in 4..=16{
+            values[y*w+x]= -1.;values[area+y*w+x]=0.;values[2*area+y*w+x]= -0.5;
+        }}
+        let reference=json!({"media":{"shape":[1,4,h,w],"values":values}});
+        let camera=json!({"matrix":[[1,0,0,0],[0,1,0,0],[0,0,0,1]]});
+        let asset=|end:f64|json!({"components":[{"id":"body","vertices":[[4.,4.,1.],[end,4.,1.],[end,14.,1.],[4.,14.,1.]],"triangles":[[0,1,2],[0,2,3]]}]});
+        let prior=asset(12.);let excluded=BTreeSet::new();
+        let evidence=measure(&prior,&reference,&camera,0,false,&excluded,&mut b,&cancel)?.expect("real isolated opaque color region");
+        assert_eq!(evidence.basis,"observed-separable-opaque-rgb-region");
+        assert_eq!(evidence.proof["semanticSegmentationClaimed"],false);
+        assert!(evidence.rows.iter().any(|r|r["sourceObservation"]=="actual-opaque-rgb-contour-normal"));
+        let held=measure(&prior,&reference,&camera,2,true,&excluded,&mut b,&cancel)?.unwrap();
+        assert!(held.rows.is_empty());assert!(held.edges.is_empty());
+        let after=evaluate(&held,&asset(16.),&reference,&camera,&mut b,&cancel)?.unwrap();
+        assert_eq!(after["refinedRelativeSilhouetteError"],0.);
+        assert!(after["originalRelativeSilhouetteError"].as_f64().unwrap()>0.);
+        // Same-colored interior island is observationally ambiguous, and
+        // two detached colors do not establish one complete source object.
+        let mut hole=reference.clone();for k in 0..3{hole["media"]["values"][k*area+9*w+9]=json!(1.);}
+        assert!(measure(&prior,&hole,&camera,0,false,&excluded,&mut b,&cancel)?.is_none());
+        let mut detached=reference.clone();for k in 0..3{detached["media"]["values"][k*area+20*w+20]=json!(-1.);}
+        assert!(measure(&prior,&detached,&camera,0,false,&excluded,&mut b,&cancel)?.is_none());
+        let mut unclear=reference.clone();unclear["media"]["values"][8]=json!(1.-4./255.);
+        unclear["media"]["values"][w+8]=json!(1.-8./255.);
+        assert!(measure(&prior,&unclear,&camera,0,false,&excluded,&mut b,&cancel)?.is_none());
         Ok(())
     }
     #[test]fn actual_cutout_contours_and_whole_union_expose_unobserved_outline_error()->Result<()>{

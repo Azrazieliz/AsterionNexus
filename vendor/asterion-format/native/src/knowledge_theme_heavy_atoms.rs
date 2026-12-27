@@ -192,6 +192,57 @@ mod tests{
             "ports":{"source":{"requires":{"/fragment/role":a}},"target":{"requires":{"/fragment/role":z}}},
             "orders":[{"axis":axis,"before":"source","after":"target"}],"sceneEffect":scene})
     }
+    #[test]fn same_frozen_authored_molecule_can_enact_two_learned_spatial_interpretations()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let selection=json!({"atoms":{"lamp":atom("lamp","light"),"wall":atom("wall","support"),"water":atom("water","liquid")}});
+        let method=json!({"themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","requiredRelations":["mount","shine"],
+            "relations":{"mount":relation("mounted","light","support",Value::Null,"horizontal"),
+                "shine":relation("illuminates","light","liquid",json!({"schema":"asterion.theme-scene-effect/1",
+                    "kind":"light-ratio","from":"source","to":"target","ratio":[0.8,1.5]}),"time")},
+            "heavyAtomRules":{"fixture":{"type":"mounted-fixture","requiresRelations":["mount"]}}}});
+        let mut plan=super::super::interpretations::interpretations(&method,&selection,1,&mut b)?.unwrap().remove(0);
+        plan["operationalClosurePolicy"]=json!("strict-ordered-effects/3");
+        let draft=|effect:Value|{
+            let mut rows=plan["relations"].as_array().unwrap().clone();
+            rows.iter_mut().find(|r|r["type"]=="illuminates").unwrap()["learnedSceneEffects"]=json!([effect]);
+            // Additional independently proposed external relation must
+            // survive authored heavy grouping, not be discarded.
+            rows.push(json!({"type":"reflection-depth","ports":{"foreground":"wall","background":"water"}}));
+            json!({"atoms":selection["atoms"],"scores":{"D":6},"heavyAtoms":{},"molecule":{
+                "components":["lamp","wall","water"],"relations":rows},"sceneRealization":plan["sceneRealization"]})
+        };
+        let realized=|raw:Value,b:&mut Budget<'_>|->Result<Value>{
+            let with_scene=super::super::materialize_learned_scene(&raw,&selection,&json!({"D":6}),b)?.unwrap();
+            let grouped=super::super::materialize_authored_molecule_elaboration(&with_scene,&selection,&json!({"D":6}),&plan,b)?.unwrap();
+            assert_eq!(grouped["sceneRealization"],plan["sceneRealization"]);
+            assert_eq!(grouped["heavyAtoms"],plan["molecularConstruction"]["heavyAtoms"]);
+            assert!(grouped["molecule"]["relations"].as_array().unwrap().iter().any(|r|r["type"]=="reflection-depth"));
+            Ok(grouped)
+        };
+        let a=realized(draft(json!({"schema":"asterion.theme-scene-effect/1","kind":"align-y","from":"source","to":"target","maximumOffset":0.0})),&mut b)?;
+        let z=realized(draft(json!({"schema":"asterion.theme-scene-effect/1","kind":"separate-y","from":"source","to":"target","minimum":0.12})),&mut b)?;
+        let wa=super::super::interpretation_witness(&a,&plan,&mut b)?;
+        let wz=super::super::interpretation_witness(&z,&plan,&mut b)?;
+        assert_eq!(wa["authoredMolecularConstructionPreserved"],true);
+        assert_eq!(wz["authoredSceneEffectsPreserved"],true);
+        assert_ne!(wa["operationalInterpretation"]["effectiveMeaningDigest"],wz["operationalInterpretation"]["effectiveMeaningDigest"]);
+        let native=json!({"props":{"lamp":{"bounds":[0.1,0.2,0.2,0.3]},"wall":{"bounds":[0.2,0.2,0.4,0.4]},
+            "water":{"bounds":[0.65,0.5,0.85,0.7]}}});
+        let pa=super::super::project_scene(&a,&native,&mut b)?.unwrap();
+        let pz=super::super::project_scene(&z,&native,&mut b)?.unwrap();
+        assert_eq!(pa["state"],"actual-source-bound-theme-realization");
+        assert_eq!(pz["state"],"actual-source-bound-theme-realization");
+        assert_eq!(pa["authoredAndLearnedSceneEffectsSolvedJointly"],true);
+        assert_eq!(pz["learnedMolecularSceneEffects"],1);
+        assert_ne!(pa["artworkObservation"]["regions"],pz["artworkObservation"]["regions"]);
+        assert!(pa["artworkObservation"]["relations"].as_array().unwrap().iter().any(|r|r["kind"]=="align-y"));
+        assert!(pz["artworkObservation"]["relations"].as_array().unwrap().iter().any(|r|r["kind"]=="separate-y"));
+        let mut tampered=a.clone();
+        let mut fields=tampered["learnedSceneRealization"]["effects"].as_object_mut().unwrap().values_mut();
+        fields.next().unwrap()["maximumOffset"]=json!(0.9);
+        assert!(super::super::validate(&tampered,&mut b).is_err());
+        Ok(())
+    }
     #[test]fn authored_heavy_atom_realizes_internal_contact_and_external_light_without_changing_original_atoms(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
         let selection=json!({"atoms":{"lamp":atom("lamp","light"),"wall":atom("wall","support"),"water":atom("water","liquid")}});

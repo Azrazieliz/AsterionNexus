@@ -446,13 +446,13 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v17"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v18"}else if profile=="K06"{"creator.ground-proposals-v16"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v19"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v18"}else if profile=="K06"{"creator.ground-proposals-v16"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
             // Actual source-local iterative learned correction: preserve
             // complete previously correct structure and re-ground each
             // replacement under the full original source and owner context.
             let measured=grounded(initial,input.clone());
             let measured=if profile=="K03"{json!({"op":"creator.select-theme-frontier","decoded":measured,"context":input.clone()})}else{measured};
-            decoder["body"]=json!({"op":"creator.repair-source-iteratively-v3","original":measured,
+            decoder["body"]=json!({"op":"creator.repair-source-iteratively-v4","original":measured,
                 "context":input.clone(),"tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))});
         }
         routing::bind(&mut decoder,&routed_heads,None,b)?;
@@ -474,7 +474,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             if matches!(profile,"K02"|"K06"){
                 context=json!({"op":"merge","replace":true,"args":[context,{"op":"record","fields":{"ownerExportPolicy":{"op":"input","path":"/objective/export_policy"}}}]});
             }
-            binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v15"}else if profile=="K03"{"creator.structure-evidence-v4"}else if profile=="K05"{"creator.structure-evidence-v16"}else if profile=="K04"{"creator.structure-evidence-v18"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v20"}else{"creator.structure-evidence-v3"},"context":context});
+            binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v15"}else if profile=="K03"{"creator.structure-evidence-v21"}else if profile=="K05"{"creator.structure-evidence-v16"}else if profile=="K04"{"creator.structure-evidence-v18"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v20"}else{"creator.structure-evidence-v3"},"context":context});
             if profile=="K06"{
                 // Preserve independently computed phase intent in the actual signed K06 data.
                 let bindings=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator Motion profile data")?;
@@ -531,7 +531,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             fields.insert("authoredMoleculeEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredMoleculeEnactment","default":constant(Value::Null)}));
             if profile=="K02"{fields.insert("authoredProcedureEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredProcedureEnactment","default":constant(Value::Null)}));}
             if profile=="K06"{fields.insert("authoredMotionEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredMotionEnactment","default":constant(Value::Null)}));}
-            if profile=="K03"{fields.insert("learnedThemeFrontier".into(),json!({"op":"get","value":variable("choice"),"path":"/learnedThemeFrontier","default":constant(Value::Null)}));fields.insert("authoredPhysicalEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredPhysicalEnactment","default":constant(Value::Null)}));}
+            if profile=="K03"{fields.insert("learnedSceneElaborationEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/learnedSceneElaborationEnactment","default":constant(Value::Null)}));fields.insert("learnedThemeFrontier".into(),json!({"op":"get","value":variable("choice"),"path":"/learnedThemeFrontier","default":constant(Value::Null)}));fields.insert("authoredPhysicalEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredPhysicalEnactment","default":constant(Value::Null)}));}
             // Preserve the actual corrected context for subsequent learning.
             // Ordinary and successfully composed candidates keep the full
             // original context; no held-out result or generated answer enters it.

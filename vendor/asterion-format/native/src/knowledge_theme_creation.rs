@@ -226,6 +226,12 @@ pub(crate) fn validate_frozen(value:&Value,selection:&Value,scores:&Value,b:&mut
 /// extra/conflicting learned relation, change the frozen atoms or scores, or
 /// remove local learned relation properties when grouping its endpoints.
 pub(crate) fn materialize_authored_molecule(value:&Value,selection:&Value,scores:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    materialize_molecule_policy(value,selection,scores,expected,false,b)
+}
+pub(crate) fn materialize_authored_molecule_elaboration(value:&Value,selection:&Value,scores:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    materialize_molecule_policy(value,selection,scores,expected,true,b)
+}
+fn materialize_molecule_policy(value:&Value,selection:&Value,scores:&Value,expected:&Value,elaboration:bool,b:&mut Budget<'_>)->Result<Option<Value>>{
     let Some(hierarchy)=expected.get("molecularConstruction")else{return Ok(None);};
     if !value["molecule"]["hierarchySchema"].is_null(){return Ok(None);}
     if value["heavyAtoms"].as_object().is_some_and(|v|!v.is_empty())||
@@ -242,7 +248,7 @@ pub(crate) fn materialize_authored_molecule(value:&Value,selection:&Value,scores
     interpretations::witness(value,&flat_expected,b)?;
     let actual=value["molecule"]["relations"].as_array().ok_or("E_TYPE: exact flat molecule relationships")?;
     let planned=expected["relations"].as_array().ok_or("E_TYPE: authored native Theme relations")?;
-    if actual.len()!=planned.len(){return Ok(None);}
+    if (!elaboration&&actual.len()!=planned.len())||actual.len()<planned.len(){return Ok(None);}
     // Preserve every independently proposed field not owned by the exact
     // authored relation. If it contradicts a signed property, do not
     // transform that proposal.
@@ -289,6 +295,39 @@ pub(crate) fn materialize_authored_molecule(value:&Value,selection:&Value,scores
     for outer in out["molecule"]["relations"].as_array_mut().ok_or("E_TYPE: external molecule relationships")?{
         *outer=preserved(outer,&outer["atomPorts"])?;
     }
+    if elaboration&&chosen.len()<actual.len(){
+        // Authored heavy group membership and internal relationship
+        // meaning remain exactly the same. A learned relation between
+        // different groups can be carried through without discarding it
+        // or rewriting its constituent atom ports.
+        let mut owners=BTreeMap::<String,String>::new();
+        for id in selection["atoms"].as_object().ok_or("E_TYPE: frozen Theme atom map")?.keys(){owners.insert(id.clone(),id.clone());}
+        for (group,row) in out["heavyAtoms"].as_object().ok_or("E_TYPE: exact heavy groups")?{
+            for atom in row["members"].as_array().into_iter().flatten(){
+                let id=atom.as_str().ok_or("E_REFERENT: exact heavy group member")?;
+                if !owners.contains_key(id){return Err("E_INTEGRITY: heavy group contains unfrozen atom".into())}
+                owners.insert(id.to_owned(),group.clone());
+            }
+        }
+        let external=out["molecule"]["relations"].as_array_mut().ok_or("E_TYPE: actual outer relations")?;
+        for (index,row) in actual.iter().enumerate(){
+            if chosen.contains(&index){continue}
+            b.branch()?;
+            let ports=row["ports"].as_object().filter(|v|v.len()>=2).ok_or("E_TYPE: additional learned relation roles")?;
+            if row.get("atomPorts").is_some_and(|v|v!=&row["ports"]){return Ok(None)}
+            let mut mapped=Map::new();
+            for(role,atom)in ports{
+                let Some(owner)=atom.as_str().and_then(|id|owners.get(id))else{return Ok(None)};
+                mapped.insert(role.clone(),json!(owner));
+            }
+            // An additional wholly internal relation would change the
+            // exact authored heavy component definition; never invent a
+            // new group or silently drop that learned meaning.
+            if mapped.values().map(Value::to_string).collect::<BTreeSet<_>>().len()<2{return Ok(None)}
+            let mut added=row.clone();added["atomPorts"]=row["ports"].clone();added["ports"]=Value::Object(mapped);
+            external.push(added);
+        }
+    }
     validate_frozen(&out,selection,scores,b)?;
     let actual=interpretations::witness(&out,expected,b)?;
     if actual["authoredMolecularConstructionPreserved"]!=true{return Err("E_INTEGRITY: actual authored molecular construction".into());}
@@ -300,6 +339,20 @@ pub(crate) fn materialize_authored_molecule(value:&Value,selection:&Value,scores
 pub(crate) fn interpretation_witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Value>{
     interpretations::witness(value,expected,b)
 }
+/// Lower actual learned relationship effect declarations without altering
+/// authored atom selection, score, scene manifest or heavy component meaning.
+pub(crate) fn materialize_learned_scene(value:&Value,selection:&Value,scores:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    validate_frozen(value,selection,scores,b)?;
+    if !value["learnedSceneRealization"].is_null(){return Ok(None)}
+    let Some(manifest)=scene::learned_manifest(value,b)?else{return Ok(None)};
+    let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?
+        .checked_add(crate::native_program::value_bytes(&manifest,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: actual learned scene materialization")?;
+    if extent.checked_mul(3).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: actual learned scene materialization".into())}
+    let mut out=value.clone();out["learnedSceneRealization"]=manifest;
+    validate_frozen(&out,selection,scores,b)?;
+    Ok(Some(out))
+}
+
 /// Independently derive actual raster construction guidance from the
 /// selected signed K03's retained native scene effect and solved scene.
 pub(crate) fn project_scene(composition:&Value,native:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{

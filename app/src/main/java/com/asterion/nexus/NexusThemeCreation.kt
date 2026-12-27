@@ -145,7 +145,7 @@ internal object NexusThemeCreation {
                 "distinct-coherent-inter-atom-relationships/2" else "distinct-coherent-inter-atom-relationships")
                 .put("preserveFrozenAtoms",true).put("preserveOwnerScores",true).put("previousGraphsAreAlternativesNotTemplates",true)
                 .apply{if(selected.optJSONObject("interpretation")?.optBoolean("learnedElaborationRequested")==true){
-                    put("distinctLearnedElaboration","Retain the exact required authored relationship/effect graph and heavy-atom construction. Use acquired reasoning for an additional genuinely meaningful compatible relation or scenario, not a renamed copy. No change to frozen atoms or scores.")
+                    put("distinctLearnedElaboration","Retain the exact required authored relationship/effect graph and heavy-atom construction. Use acquired reasoning for an additional meaningful compatible relation or scenario. If useful, attach typed learned scene effects to actual relation roles with existing frozen atom scene bindings, such as a genuinely different placement or luminance relationship. The native solver applies these alongside the unchanged authored effects. No change to frozen atoms or scores.")
                 }})
             // Freeze the actual interpretation context before native
             // construction; resuming or publishing never changes its seed

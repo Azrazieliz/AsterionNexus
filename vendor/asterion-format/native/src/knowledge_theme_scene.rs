@@ -130,9 +130,89 @@ pub(super) fn manifest(relations:&[Value],b:&mut Budget<'_>)->Result<Option<Valu
     }
     Ok(if effects.is_empty(){None}else{Some(json!({"schema":SCHEMA,"regions":regions,"effects":effects,"artisticQualityVerified":false}))})
 }
+/// Materialize only additional *learned* typed scene effect declarations
+/// attached to an actual acquired molecular relationship. Frozen source
+/// atoms supply every actual endpoint and binding; the decoder cannot
+/// invent region IDs, geometry, pointers, or authority. Existing authored
+/// scene effects remain a separate exact invariant.
+pub(super) fn learned_manifest(composition:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let atoms=super::map(&composition["atoms"],b)?;
+    let hierarchy=super::heavy::expanded(composition,b)?;
+    let members=if hierarchy.is_some(){atoms.keys().map(|id|((*id).to_owned(),std::collections::BTreeSet::from([(*id).to_owned()]))).collect()}
+        else{super::interpretations::component_atoms(composition,b)?};
+    let rows=if let Some(h)=&hierarchy{&h.rows}
+        else{composition["molecule"]["relations"].as_array().ok_or("E_TYPE: actual learned molecular relationship roster")?};
+    let mut resolved=Vec::new();let mut held=0u64;
+    for row in rows{
+        b.branch()?;
+        let Some(declarations)=row.get("learnedSceneEffects")else{continue};
+        let Some(declarations)=declarations.as_array()else{return Err("E_TYPE: learned molecular scene declarations".into())};
+        let Some(relation_type)=row.get("type").or_else(||row.get("kind")).and_then(Value::as_str).filter(|s|!s.is_empty())else{return Err("E_TYPE: learned relation type".into())};
+        let Some(ports)=row["ports"].as_object()else{return Err("E_TYPE: learned relation ports".into())};
+        for declaration in declarations{
+            b.branch()?;
+            if declaration["schema"]!="asterion.theme-scene-effect/1"{return Err("E_TYPE: exact learned scene declaration".into())}
+            let mut selected=BTreeMap::new();
+            for field in if matches!(declaration["kind"].as_str(),Some("interpolate-x"|"interpolate-y")){&["from","to","at"][..]}else{&["from","to"][..]}{
+                let role=operative::field(declaration,field)?;
+                let id=ports.get(role).and_then(Value::as_str).ok_or("E_REFERENT: learned scene declaration lacks actual relation role")?;
+                let member=members.get(id).filter(|v|v.len()==1).and_then(|v|v.first()).ok_or("E_UNOBSERVED: exact learned scene atom unavailable within a broad component")?;
+                if !atoms.contains_key(member.as_str()){return Err("E_REFERENT: learned scene endpoint outside frozen selection".into())}
+                selected.insert(role.to_owned(),member.clone());
+            }
+            let actual=json!({"type":relation_type,"sceneEffect":declaration});
+            let Some(e)=effect(&actual,&selected,&atoms)?else{return Err("E_UNOBSERVED: learned molecular scene endpoint has no actual source binding".into())};
+            // Repeating a prescribed authored effect is not learned
+            // elaboration. Keep the existing source manifest untouched.
+            let signature=operative::digest_metered("theme-native-scene-effect/1",&e,&mut|n|b.charge(n,0))?;
+            if composition["sceneRealization"]["effects"].get(&signature)==Some(&e){continue}
+            let derived=json!({"sceneEffect":e});
+            held=held.checked_add(crate::native_program::value_bytes(&derived,b.limits.memory_bytes,0)?+512)
+                .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: learned molecular scene elaborations")?;
+            resolved.push(derived);
+        }
+    }
+    let Some(mut manifest)=manifest(&resolved,b)?else{return Ok(None)};
+    manifest["learnedFromExactMolecularRoles"]=json!(true);
+    Ok(Some(manifest))
+}
+/// Source-authored and exact learned manifests remain independent in the
+/// stored Knowledge, then execute together through the same actual layout
+/// and raster relation engine. Neither can replace an earlier binding.
+pub(super) fn effective_manifest<'a>(composition:&'a Value,b:&mut Budget<'_>)->Result<Option<std::borrow::Cow<'a,Value>>>{
+    let base=&composition["sceneRealization"];
+    let learned=&composition["learnedSceneRealization"];
+    if learned.is_null(){return Ok((!base.is_null()).then(||std::borrow::Cow::Borrowed(base)))}
+    if base.is_null(){return Ok(Some(std::borrow::Cow::Borrowed(learned)))}
+    let n=crate::native_program::value_bytes(base,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(learned,b.limits.memory_bytes,0)?)
+        .ok_or("E_LIMIT: combined authored and learned scene manifest")?;
+    if n.checked_mul(2).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: combined authored and learned scene manifest".into())}
+    b.charge(n.div_ceil(16)+1,0)?;
+    let mut result=base.clone();
+    for key in ["regions","effects"]{
+        let sources=learned[key].as_object().ok_or("E_TYPE: exact learned scene manifest")?;
+        let targets=result[key].as_object_mut().ok_or("E_TYPE: exact authored scene manifest")?;
+        for(id,row)in sources{
+            b.branch()?;
+            if targets.get(id).is_some_and(|v|v!=row){return Err("E_CONFLICT: learned scene elaboration changed an authored binding".into())}
+            targets.entry(id.clone()).or_insert_with(||row.clone());
+        }
+    }
+    Ok(Some(std::borrow::Cow::Owned(result)))
+}
 /// Validate stored bindings against the actual independent frozen atoms.
 pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
-    let m=&composition["sceneRealization"];if m.is_null(){return Ok(());}
+    validate_single(composition,&composition["sceneRealization"],b)?;
+    if !composition["learnedSceneRealization"].is_null(){
+        let expected=learned_manifest(composition,b)?.ok_or("E_INTEGRITY: no learned scene elaboration from actual molecular relationships")?;
+        if expected!=composition["learnedSceneRealization"]{return Err("E_INTEGRITY: retained learned scene elaboration differs from acquired relationship roles".into())}
+        validate_single(composition,&expected,b)?;
+        let _=effective_manifest(composition,b)?;
+    }
+    Ok(())
+}
+fn validate_single(composition:&Value,m:&Value,b:&mut Budget<'_>)->Result<()>{
+    if m.is_null(){return Ok(());}
     if m["schema"]!=SCHEMA||m["artisticQualityVerified"]!=false{return Err("E_TYPE: exact authored scene realization".into());}
     if m.get("layoutPolicy").is_some()&&m["layoutPolicy"]!="least-source-displacement/1"{return Err("E_TYPE: authored scene layout policy".into());}
     let atoms=super::map(&composition["atoms"],b)?;
@@ -452,7 +532,7 @@ fn scalable_layout_policy(regions:&mut BTreeMap<String,Region>,effects:&serde_js
 }
 pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     validate(composition,b)?;
-    let plan=&composition["sceneRealization"];if plan.is_null(){return Ok(None);}
+    let Some(plan)=effective_manifest(composition,b)?else{return Ok(None)};
     let mut regions=BTreeMap::new();
     for (id,row)in plan["regions"].as_object().unwrap(){
         b.branch()?;let binding=&row["binding"];
@@ -562,6 +642,10 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         "effects":witnesses,"independentImagePlaneRegionsRestaged":moved,"independentImagePlaneRegionsUniformlyScaled":scaled,"physicalSceneUnchanged":true,
         "artisticQualityVerified":false,"qualityAccepted":false,"canonicalWrite":false});
     if let Some(receipt)=preservation{result["layoutPreservation"]=receipt;}
+    if !composition["learnedSceneRealization"].is_null(){
+        result["learnedMolecularSceneEffects"]=json!(composition["learnedSceneRealization"]["effects"].as_object().map_or(0,|v|v.len()));
+        result["authoredAndLearnedSceneEffectsSolvedJointly"]=json!(true);
+    }
     Ok(Some(result))
 }
 

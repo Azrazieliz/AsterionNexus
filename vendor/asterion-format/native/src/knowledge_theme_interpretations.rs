@@ -651,6 +651,7 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
             witnessed_typed.insert(operative::digest_metered("theme-authored-realized-relation/1",&meaning,&mut|n|b.charge(n,0))?);
         }
     }
+    if !value["learnedSceneRealization"].is_null(){super::scene::validate(value,b)?;}
     if typed&&!connected{return Err("E_INCOMPLETE: planned Theme relationships did not connect all frozen atoms".into());}
     semantic.sort_by(|a,z|a.to_string().cmp(&z.to_string()));
     let operational=if matches!(expected["operationalClosurePolicy"].as_str(),Some(OPERATIONAL_POLICY|operational::LEGACY_POLICY)){Some(operational::observe(value,expected,rows,&members,b)?)}else{None};

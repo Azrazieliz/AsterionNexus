@@ -995,6 +995,25 @@ fn structure_method_source_policy(context:Value,branches:bool,bound:bool,b:&mut 
         if b.reserve(n.checked_add(256).ok_or("E_LIMIT: retained written procedure synthesis")?).is_ok(){result["task"]["authoredProcedureSynthesis"]=report;}
     }Ok(result)
 }
+pub(crate) fn structure_theme_elaboration(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut out=structure_physical(context,b,c)?;
+    let draft=&out["task"]["objective"]["goals"]["themeCreation"];
+    if draft["schema"]=="asterion.theme-creation-draft/1"&&draft["interpretationTask"]["objective"]=="distinct-coherent-inter-atom-relationships/2"{
+        let contract=json!({"field":"learnedSceneEffects","placement":"on actual learned molecule relations",
+            "schema":"asterion.theme-scene-effect/1",
+            "roles":"from, to and optional at must address exact distinct named ports of that relation and uniquely bound frozen atoms",
+            "operations":["left","above","separate-x","separate-y","inside-bounds","larger","touch","focus","light-ratio","align-x","align-y","mirror-x","mirror-y","interpolate-x","interpolate-y"],
+            "parameters":{"minimum":"nonnegative exact compatible separation, area or focus","ratio":"actual authored-intent luminance interval [min,max]",
+                "maximumOffset":"normalised positional tolerance","axisPosition":"normalised reflection centre","fraction":"normalised interpolation fraction",
+                "touchAxis":"horizontal or vertical","strength":"normalised effect strength"},
+            "sourceBinding":"Only actual frozen atom native sceneBinding roles; no invented object identities or bounds.",
+            "authority":"Retain the exact source-owned sceneRealization, atoms, scores and heavy-group meaning. Additional explicit learned effects will be independently compiled and jointly solved with existing authored effects when used in Artwork."});
+        b.reserve(crate::native_program::value_bytes(&contract,b.max_bytes,0)?.checked_add(128).ok_or("E_LIMIT: exact learned Theme effect contract")?)?;
+        out["task"]["availableLearnedThemeSceneOperations"]=contract;
+    }
+    Ok(out)
+}
+
 pub(crate) fn structure_physical(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut context=structure_multimodal(context,b,c)?;
     if let Some(task)=context.get_mut("task").and_then(Value::as_object_mut){task.remove("physicalSceneAcquisition");}

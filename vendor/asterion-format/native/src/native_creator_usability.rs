@@ -173,6 +173,12 @@ fn lower_local(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
 /// already exact learned flat Theme molecule. The same independently
 /// retained source check is used by subsequent normal usability diagnosis.
 pub(crate) fn materialize_theme_molecules(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    materialize_theme_molecule_policy(candidate,context,false,b,c)
+}
+pub(crate) fn materialize_theme_molecules_elaboration(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    materialize_theme_molecule_policy(candidate,context,true,b,c)
+}
+fn materialize_theme_molecule_policy(candidate:&mut Value,context:&Value,elaboration:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if candidate["derivative"]!="K03"{return Ok(Value::Null);}
     let Some(source)=frozen(context,b,c)?else{return Ok(Value::Null);};
     if source.plan["interpretation"]["molecularConstruction"].is_null(){return Ok(Value::Null);}
@@ -180,8 +186,11 @@ pub(crate) fn materialize_theme_molecules(candidate:&mut Value,context:&Value,b:
     let mut applied=Vec::new();
     for(id,version)in versions{
         b.charge(1,c)?;
-        let result=verify(b,c,|meter|crate::knowledge_native::theme_creation::materialize_authored_molecule(
-            &version["composition"],&source.plan["selection"],&source.plan["scores"],&source.plan["interpretation"],meter))?;
+        let result=verify(b,c,|meter|if elaboration&&source.plan["interpretationTask"]["objective"]=="distinct-coherent-inter-atom-relationships/2"{
+            crate::knowledge_native::theme_creation::materialize_authored_molecule_elaboration(
+                &version["composition"],&source.plan["selection"],&source.plan["scores"],&source.plan["interpretation"],meter)
+        }else{crate::knowledge_native::theme_creation::materialize_authored_molecule(
+            &version["composition"],&source.plan["selection"],&source.plan["scores"],&source.plan["interpretation"],meter)})?;
         if let Ok(Some(value))=result{
             let extent=crate::native_program::value_bytes(&value,b.max_bytes,0)?;
             b.reserve(extent.checked_add(512).ok_or("E_LIMIT: authored molecular realization")?)?;
@@ -191,6 +200,39 @@ pub(crate) fn materialize_theme_molecules(candidate:&mut Value,context:&Value,b:
     Ok(if applied.is_empty(){Value::Null}else{json!({"state":"source-authored-hierarchy-enacted-on-exact-learned-molecule",
         "sourceRoot":source.root,"versions":applied,"learnedRelationsPreserved":true,
         "artisticQualityVerified":false,"canonicalWrite":false})})
+}
+/// Native materialization of actual learned scene effect declarations,
+/// independent of the exact source-owned scene/effect graph. A decoder's
+/// ungrounded declaration never becomes a new source region or quality score.
+pub(crate) fn materialize_theme_scene_elaboration(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if candidate["derivative"]!="K03"{return Ok(Value::Null)}
+    let Some(source)=frozen(context,b,c)?else{return Ok(Value::Null)};
+    if source.plan["interpretationTask"]["objective"]!="distinct-coherent-inter-atom-relationships/2"{return Ok(Value::Null)}
+    let Some(versions)=candidate["data"]["theme"]["versions"].as_object_mut()else{return Ok(Value::Null)};
+    let mut applied=Vec::new();let mut unresolved=Vec::new();
+    for(id,version)in versions{
+        b.charge(1,c)?;
+        let composition=&version["composition"];
+        let contains=|r:&Value|r.get("learnedSceneEffects").is_some();
+        let declared=composition["molecule"]["relations"].as_array().is_some_and(|r|r.iter().any(contains))||
+            composition["heavyAtoms"].as_object().is_some_and(|m|m.values().any(|g|g["internalRelations"].as_array().is_some_and(|r|r.iter().any(contains))));
+        if !declared{continue}
+        let result=verify(b,c,|meter|crate::knowledge_native::theme_creation::materialize_learned_scene(composition,&source.plan["selection"],&source.plan["scores"],meter))?;
+        match result{
+            Ok(Some(value))=>{
+                let extent=crate::native_program::value_bytes(&value,b.max_bytes,0)?;
+                if b.reserve(extent.checked_add(512).ok_or("E_LIMIT: exact learned scene elaboration")?).is_err(){unresolved.push(json!({"version":id,"state":"actual-resource-pending"}));continue}
+                let count=value["learnedSceneRealization"]["effects"].as_object().map_or(0,|v|v.len());
+                version["composition"]=value;
+                applied.push(json!({"version":id,"actualLearnedSceneEffects":count}));
+            },
+            Ok(None)=>{},
+            Err(reason)=>unresolved.push(json!({"version":id,"state":"unresolved-learned-scene-declaration","reason":reason}))
+        }
+    }
+    Ok(if applied.is_empty()&&unresolved.is_empty(){Value::Null}else{json!({"state":"actual-learned-scene-role-materialization",
+        "sourceRoot":source.root,"versions":applied,"unresolved":unresolved,
+        "authoredSceneEffectAuthorityUnchanged":true,"sceneExecutionVerified":false,"artisticQualityVerified":false,"canonicalWrite":false})})
 }
 /// Compare executable meaning rather than labels or digest-only hints. Prior
 /// witnesses are captured in the exact frozen request; sibling witnesses are

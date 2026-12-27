@@ -332,6 +332,7 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
                 if let Some(evidence)=silhouette::measure(asset,&refs[original],&cameras[view],view,view+1==usable,&occupied_anchors[&original],b,c)?{
                     let held=evidence.rows.iter().try_fold(0u64,|sum,row|->Result<u64>{Ok(sum.checked_add(crate::native_program::value_bytes(row,b.max_bytes,0)?).ok_or("E_LIMIT: actual contour observation memory")?)})?;
                     let held=held.checked_add((evidence.edges.capacity()as u64).checked_mul(std::mem::size_of::<silhouette::EdgeObservation>()as u64).ok_or("E_LIMIT: actual retained edge evidence")?).ok_or("E_LIMIT: retained silhouette evidence")?;
+                    let held=held.checked_add(crate::native_program::value_bytes(&evidence.proof,b.max_bytes,0)?).ok_or("E_LIMIT: retained original coverage proof")?;
                     if held>b.max_bytes.saturating_sub(b.live_bytes){break;}
                     b.reserve(held)?;silhouette_memory=silhouette_memory.checked_add(held).ok_or("E_LIMIT: retained silhouette observations")?;silhouettes.push(evidence);
                 }
@@ -407,7 +408,7 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
                 Ok(true)
             })();b.max_work=work_limit;
             let passed=match checked{Ok(v)=>v,Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE"].iter().any(|code|e.to_string().contains(code))=>false,Err(e)=>return Err(e)};
-            if !passed{let mut result=unresolved("whole-original-alpha-silhouette-did-not-preserve-observed-shape",asset,json!(summary));result["wholeObjectSilhouette"]=json!({"views":silhouette_rows,"heldoutExcludedFromFitting":true});return Ok(result);}
+            if !passed{let mut result=unresolved("whole-original-observed-silhouette-did-not-preserve-observed-shape",asset,json!(summary));result["wholeObjectSilhouette"]=json!({"views":silhouette_rows,"heldoutExcludedFromFitting":true});return Ok(result);}
         }
         if !intersection_free(candidate,b,c)?{return Ok(unresolved("proposed-shape-refinement-has-self-intersection",asset,json!(summary)));}
         // The contact guard already checked the exact final vertex bank
@@ -439,9 +440,11 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         if refs[0]["source"]["sourceRole"]=="owner-selected-original"{
             result["ownerReferenceFitScope"]=json!({"ownerReferenceSetSha256":refs[0]["source"]["ownerReferenceSetSha256"],"canonicalAuthorityCreated":false,"subjectIdentityEstablished":false});
         }
-        if contour_enabled{result["wholeObjectSilhouette"]=json!({"schema":"asterion.e03-whole-object-alpha-contour/1","views":silhouette_rows,
+        if contour_enabled{
+            let opaque=silhouette_rows.iter().filter(|v|v["coverageBasis"]=="observed-separable-opaque-rgb-region").count();
+            result["wholeObjectSilhouette"]=json!({"schema":if opaque==0{"asterion.e03-whole-object-alpha-contour/1"}else{"asterion.e03-whole-object-source-contour/2"},"views":silhouette_rows,"actualOpaqueSourceViews":opaque,
             "heldoutExcludedFromFitting":true,"cameraAnchorsReusedAsContourRows":false,"contourNormalOnly":true,
-            "wholeProjectedTriangleUnionMeasured":true,"unknownOpaqueBackgroundSegmented":false,"metricDepthOrCanonicalGeometryEstablished":false});}
+            "wholeProjectedTriangleUnionMeasured":true,"unknownOpaqueBackgroundSegmented":false,"semanticForegroundEstablished":false,"metricDepthOrCanonicalGeometryEstablished":false});}
         if contour_enabled{result["originalPointFitRmsSigma"]=json!(prior_point_fit);}
         result["originalFitRmsSigma"]=json!(prior_fit);result["originalHeldoutRmsSigma"]=json!(prior_held);result["worldCalibrationEstablished"]=json!(false);
         result["independentGeometryVerified"]=json!(false);result["pointSupportScope"]=json!("heldout inferred-camera image geometry; no metric calibration, surface visibility or canonical truth established");

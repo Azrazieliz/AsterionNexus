@@ -117,7 +117,7 @@ pub(super) fn refine(asset:&Value,evidence:&[Evidence],b:&mut Budget,c:&AtomicBo
     if !asset["solidReconstruction"].is_null()||asset["surfaceConstruction"]["radialInterfaces"].as_array().is_some_and(|v|!v.is_empty()){return Ok(None);}
     let mut groups=BTreeMap::<(usize,[usize;2]),Vec<EdgeObservation>>::new();
     for e in evidence{for row in &e.edges{b.charge(16,c)?;b.reserve(128)?;
-        groups.entry((row.component,row.edge)).or_default().push(EdgeObservation{component:row.component,edge:row.edge,view:row.view,image:row.image,normal:row.normal,curvature:row.curvature});
+        groups.entry((row.component,row.edge)).or_default().push(EdgeObservation{component:row.component,edge:row.edge,view:row.view,image:row.image,normal:row.normal,curvature:row.curvature,observation:row.observation});
     }}
     let mut candidates=groups.into_iter().filter_map(|((component,edge),views)|{
         (views.iter().map(|v|v.view).collect::<BTreeSet<_>>().len()>=2).then_some(Plan{component,edge,views})
@@ -170,7 +170,7 @@ pub(super) fn refine(asset:&Value,evidence:&[Evidence],b:&mut Budget,c:&AtomicBo
         let Some((vertex,children))=change?else{b.release(allocation);continue;};
         debug_assert_eq!(vertex,n);for &face in incidence{touched.insert((component,face));}
         for view in &plan.views{fit_rows.push(json!({"component":id,"vertex":vertex,"view":view.view,"partition":"fit",
-            "image":view.image,"sigma":[1.,1.],"normal":view.normal,"sourceObservation":"actual-alpha-curvature-normal"}));}
+            "image":view.image,"sigma":[1.,1.],"normal":view.normal,"sourceObservation":view.observation}));}
         inserted.push((component,vertex));receipt.push(json!({"component":id,"originalEdge":plan.edge,"insertedVertex":vertex,"additionalTriangles":children,
             "fitViews":plan.views.iter().map(|v|v.view).collect::<Vec<_>>(),"curvaturePixels":plan.views.iter().map(|v|v.curvature).collect::<Vec<_>>() }));
     }

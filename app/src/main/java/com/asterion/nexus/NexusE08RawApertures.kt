@@ -102,7 +102,8 @@ internal object NexusE08RawApertures{
         val reviewDigest=sameRows(rows)
         NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?.takeIf{it.getString("checkpoint")==head.getString("checkpointSha256")&&
             it.getString("reviewDigest")==reviewDigest&&p.same(it.getJSONObject("taxonomy"),stamp(taxonomy))&&
-            it.optJSONObject("result")?.optString("spatialContrastEdition")=="group-modes/1"&&it.optString("fieldAcquisition")=="joint-paged-original-fields/1"&&
+            it.optJSONObject("result")?.optString("spatialContrastEdition")=="streamed-group-modes/2"&&
+            it.optJSONObject("result")?.optBoolean("streamedSpatialResourceDeferred")!=true&&it.optString("fieldAcquisition")=="joint-paged-original-fields/1"&&
             it.optJSONArray("sourcePins")?.length()==rows.map{r->r.getString("source_sha")}.distinct().size&&current(c,it,signal)}?.let{return it.getString("message")}
         val maximum=NexusJournalWire.request.toLong()
         val originals=mutableListOf<JSONObject>()
@@ -193,7 +194,8 @@ internal object NexusE08RawApertures{
         val spatial=model.optJSONObject("spatialContrast")?.optJSONArray("terms")
         val localized=spatial?.let{a->(0 until a.length()).count{a.getJSONObject(it).optBoolean("eligibleForTentativeRegions")}}?:0
         val message="Raw visual aperture concepts: ${model.getJSONArray("concepts").length()} from $study actual study originals; $testing disjoint label-evaluation originals. ${available.size-originals.size} originals deferred only by current source/evidence/extraction availability. Every available original entered the same joint fit. "+
-            if(localized>0)"$localized local contrasts improved the matched whole-image control on observed held labels. Region suggestions are Review-only, not calibrated identity." else "No independently improved local contrast yet. Existing whole-image suggestions remain Review-only."
+            if(localized>0)"$localized local contrasts improved the matched whole-image control on observed held labels. Region suggestions are Review-only, not calibrated identity." else if(result.optBoolean("streamedSpatialResourceDeferred"))"Exact local group fitting could not finish within current resources; whole-image suggestions remain Review-only. Re-run Train when resources permit."
+            else "No independently improved local contrast yet. Existing whole-image suggestions remain Review-only."
         val record=JSONObject().put("checkpoint",head.getString("checkpointSha256")).put("taxonomy",stamp(taxonomy))
             .put("reviewDigest",reviewDigest).put("fieldAcquisition","joint-paged-original-fields/1").put("sourcePins",pins).put("message",message).put("result",result)
         require(current(c,record,signal)){"Reviewed labels, taxonomy or raw checkpoint changed during extraction"}

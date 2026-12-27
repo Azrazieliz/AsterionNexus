@@ -151,6 +151,49 @@ fn original_field(original:&Value,graph:&Value,source:&dyn ParameterSource,b:&mu
     b.record_observed(numeric.work,0,false)?;
     Ok((field,extent))
 }
+/// Reopen one exact already-admitted reviewed source page for the local
+/// group pass. This does not re-download, re-decode or re-encode originals.
+/// Pooled fitting and local fitting use the same actual field and incidence
+/// function; local study and held passes are independently ordered.
+fn spatial_page(root:&std::path::Path,descriptor:&Value,edition:&str,shape:[usize;4],b:&mut Budget<'_>)->Result<spatial::Original>{
+    let original=read_original_page(root,descriptor,b)?;
+    // The parsed verified page remains live while its exact numeric field
+    // and reviewed support masks are decoded; admit both at the same time.
+    let page_bytes=value_bytes(&original,b.limits.memory_bytes,0)?;
+    let available=b.limits.memory_bytes.checked_sub(page_bytes).ok_or("E_RESOURCE_EXHAUSTED: streamed local source control page")?;
+    b.with_memory_cap(available,|b|{
+    let sha=digest(&original["source"])?;let group=digest(&original["qualificationGroup"])?;
+    let held=match original["partition"].as_str(){Some("study")=>false,Some("held")=>true,_=>return Err("E_EVIDENCE: spatial page partition".into())};
+    let extent:[u64;2]=serde_json::from_value(original["extent"].clone())?;
+    if extent.contains(&0){return Err("E_SHAPE: spatial original extent".into())}
+    let field=decode_field(&original["cachedField"],extent,sha,edition,shape,b)?;
+    let mut retained=(field.values.len()as u64).checked_mul(4).and_then(|v|v.checked_add(512)).ok_or("E_LIMIT: streamed field")?;
+    let records=original["reviews"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: reviewed spatial page")?;
+    let mut cache=BTreeMap::<String,(&Value,Arc<[u64]>)>::new();let mut exact=BTreeSet::new();
+    let mut reviews=Vec::new();
+    for row in records{
+        let aperture=operative::field(row,"aperture")?.to_owned();
+        let term=operative::field(row,"term")?.to_owned();
+        if !exact.insert((aperture.clone(),term.clone())){return Err("E_EVIDENCE: duplicate reviewed spatial label".into())}
+        let support=&row["source_support_json"];
+        let counts=if let Some((old,weights))=cache.get(&aperture){
+            if *old!=support{return Err("E_INTEGRITY: conflicting spatial page aperture".into())}
+            weights.clone()
+        }else{
+            let weights=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|cell_counts(row,sha,extent,shape[2],shape[3],b))?;
+            retained=retained.checked_add((weights.len()as u64).checked_mul(8).and_then(|n|n.checked_add(128+aperture.len()as u64)).ok_or("E_LIMIT: streamed observed support")?).ok_or("E_LIMIT: streamed observed support")?;
+            let weights=Arc::<[u64]>::from(weights);cache.insert(aperture,(support,weights.clone()));weights
+        };
+        // Same source, proof, explicit polarity and term validation as
+        // pooled evidence. No unreviewed background is added.
+        let evidence=evidence_row(row,sha,group,&[])?;
+        retained=retained.checked_add(128+term.len()as u64).ok_or("E_LIMIT: streamed observed review")?;
+        if retained>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: streamed local page".into())}
+        reviews.push(spatial::Review{term,positive:evidence["positive"]==true,counts});
+    }
+    Ok(spatial::Original{sha:sha.into(),group:group.into(),held,field,reviews})
+    })
+}
 fn evidence_row(record:&Value,sha:&str,group:&str,embedding:&[f64])->Result<Value>{
     let polarity=record["positive"].as_u64().filter(|v|*v<=1).ok_or("E_EVIDENCE: actual explicit positive or negative review")?;
     let term=operative::field(record,"term")?;
@@ -213,7 +256,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
     let mut study=Vec::new();let mut held=Vec::new();let mut seen_in_encoder=BTreeSet::new();
     let mut retained=0u64;
     let mut spatial_bytes=0u64;
-    let mut spatial_enabled=!query||payload["model"]["spatialContrast"].is_object();
+    let mut spatial_enabled=!paged&&(!query||payload["model"]["spatialContrast"].is_object());
     let mut spatial_originals=Vec::<spatial::Original>::new();
     let mut spatial_queries=Vec::<(String,String,Tensor,[u64;2])>::new();
     for descriptor in originals{
@@ -341,10 +384,15 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
         model["rawFeatureBasis"]=json!(BASIS);if let Some(fields)=model.as_object_mut(){fields.remove("fitReuseCache");}(model,results)
     };
     let mut spatial_result=Value::Null;
+    // The global fit has completed. Its pooled observation vectors
+    // are no longer live; release them before opening any spatial pages.
+    drop(study);drop(held);
     let control_bytes=value_bytes(&model,b.limits.memory_bytes,0)?;
-    let free=b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes).saturating_sub(control_bytes);
-    if spatial_enabled{
+    let evaluation_bytes=value_bytes(&results,b.limits.memory_bytes.saturating_sub(control_bytes),0)?;
+    let free=b.limits.memory_bytes.saturating_sub(spatial_bytes).saturating_sub(control_bytes).saturating_sub(evaluation_bytes);
+    if spatial_enabled||paged{
         let proposal=b.with_memory_cap(free,|b|{
+            if paged{return spatial::acquire_streamed(originals,&edition,b,|row,b|spatial_page(&work.root,row,&edition,shape,b));}
             if !query{return spatial::acquire(&spatial_originals,&edition,b);}
             let mut rows=Vec::new();
             for (sha,group,field,extent) in &spatial_queries{
@@ -366,14 +414,15 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
         "automaticFilingAuthority":false,"heldLabelsConsumedByFit":false,"heldEncoderPreviouslyStudied":seen_in_encoder,
         "semanticCoverage":"explicit-aperture-labels-only","subjectSegmentationQualified":false});
     if query{reply.as_object_mut().unwrap().remove("model");}
-    if paged{reply["jointPagedOriginalCount"]=json!(originals.len());}
-    if !query{reply["spatialContrastAttempted"]=json!(true);reply["spatialContrastEdition"]=json!("group-modes/1");}
+    if paged{reply["jointPagedOriginalCount"]=json!(originals.len());reply["streamedSpatialResourceDeferred"]=json!(!reply["model"]["spatialContrast"].is_object());}
+    if !query{reply["spatialContrastAttempted"]=json!(true);reply["spatialContrastEdition"]=json!(if paged{"streamed-group-modes/2"}else{"group-modes/1"});}
     if !spatial_result.is_null(){reply["tentativeSpatialReview"]=spatial_result;}
     if let Err(e)=b.output(&reply){
         if (reply.get("tentativeSpatialReview").is_some()||reply["model"].get("spatialContrast").is_some())&&
             (e.to_string().starts_with("E_RESOURCE")||e.to_string().starts_with("E_BUDGET")){
             reply.as_object_mut().unwrap().remove("tentativeSpatialReview");
             if let Some(m)=reply.get_mut("model").and_then(Value::as_object_mut){m.remove("spatialContrast");}
+            if paged{reply["streamedSpatialResourceDeferred"]=json!(true);}
             b.output(&reply)?;
         }else{return Err(e);}
     }

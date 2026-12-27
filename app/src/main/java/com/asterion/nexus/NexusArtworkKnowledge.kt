@@ -264,7 +264,7 @@ internal object NexusArtworkKnowledge {
                 val construction=selectedVersion.getJSONObject("construction")
                 val requestContext=scoreContext(selectedVersion,plan.themeScores).put("characterKnowledge",characters)
                 val search=construction.optJSONObject("search")?:JSONObject()
-                val realizeTheme=profile in setOf("E01","E02")&&selectedVersion.optJSONObject("composition")?.optJSONObject("sceneRealization")!=null
+                val realizeTheme=profile in setOf("E01","E02")&&selectedVersion.optJSONObject("composition")?.let{it.optJSONObject("sceneRealization")!=null||it.optJSONObject("learnedSceneRealization")!=null}==true
                 val reply=invoke(c,theme,"theme.construct",JSONObject().put("version",version)
                     .put("context",requestContext).put("seed",p.digest(seed+"/theme"))
                     .put("maximumBranches",search.optInt("maximumBranches",64))

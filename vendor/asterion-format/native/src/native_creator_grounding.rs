@@ -361,16 +361,16 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
         "unresolved":rows.iter().filter(|r|r["state"]=="unresolved").count(),"independentlyAccepted":false}))
 }
 pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,false,false,false,false,false,false,false,b,c)
+    ground_policy(decoded,context,false,false,false,false,false,false,false,false,b,c)
 }
 pub(crate) fn ground_cross_original(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,false,false,false,false,false,false,b,c)
+    ground_policy(decoded,context,true,false,false,false,false,false,false,false,b,c)
 }
 pub(crate) fn ground_multimodal(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,false,false,false,false,false,b,c)
+    ground_policy(decoded,context,true,true,false,false,false,false,false,false,b,c)
 }
 pub(crate) fn ground_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,true,false,false,false,false,b,c)
+    ground_policy(decoded,context,true,true,true,false,false,false,false,false,b,c)
 }
 /// Re-read the original acquired source observations, then compare exactly
 /// addressable learned Character fields. The normal complete decoder sees
@@ -533,10 +533,13 @@ pub(crate) fn ground_artist(decoded:&Value,context:&Value,b:&mut Budget,c:&Atomi
     Ok(result)
 }
 pub(crate) fn ground_physical(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,true,true,false,false,false,b,c)
+    ground_policy(decoded,context,true,true,true,true,false,false,false,false,b,c)
 }
 pub(crate) fn ground_theme_layout(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let mut out=ground_physical(decoded,context,b,c)?;
+    let out=ground_physical(decoded,context,b,c)?;
+    theme_layout_post(out,context,b,c)
+}
+fn theme_layout_post(mut out:Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(values)=out["values"].as_array_mut()else{return Ok(out)};
     let laws=crate::native_program::creator_semantics::acquire_theme_layout(context,b,c)?;
     if laws.is_empty(){return Ok(out)}
@@ -551,13 +554,13 @@ pub(crate) fn ground_theme_layout(decoded:&Value,context:&Value,b:&mut Budget,c:
     }Ok(out)
 }
 pub(crate) fn ground_relational_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,true,false,true,false,false,b,c)
+    ground_policy(decoded,context,true,true,true,false,true,false,false,false,b,c)
 }
 pub(crate) fn ground_branching_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,true,false,true,true,false,b,c)
+    ground_policy(decoded,context,true,true,true,false,true,true,false,false,b,c)
 }
 pub(crate) fn ground_proportional_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,true,false,true,true,true,b,c)
+    ground_policy(decoded,context,true,true,true,false,true,true,true,false,b,c)
 }
 pub(crate) fn ground_operational_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut out=ground_proportional_methodology(decoded,context,b,c)?;
@@ -610,6 +613,12 @@ pub(crate) fn ground_theme_refinement(decoded:&Value,context:&Value,b:&mut Budge
     attach_operational_readback(&mut out,b,c,|candidate,_row,b,c|crate::native_program::creator_usability::refinement_readback(candidate,context,b,c))?;
     Ok(out)
 }
+pub(crate) fn ground_theme_elaboration(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let out=ground_policy(decoded,context,true,true,true,true,false,false,false,true,b,c)?;
+    let mut out=theme_layout_post(out,context,b,c)?;
+    attach_operational_readback(&mut out,b,c,|candidate,_row,b,c|crate::native_program::creator_usability::refinement_readback(candidate,context,b,c))?;
+    Ok(out)
+}
 fn attach_operational_readback(out:&mut Value,b:&mut Budget,c:&AtomicBool,
     measure:impl Fn(&Value,&Value,&mut Budget,&AtomicBool)->Result<Vec<Value>>)->Result<()>{
     let complete=out["complete"]==true;
@@ -652,7 +661,7 @@ fn ground_authored_motion_policy(decoded:&Value,context:&Value,composed:bool,b:&
         if receipt.is_object(){row["authoredMotionEnactment"]=receipt;}
     }Ok(out)
 }
-fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,methodology_witness:bool,physical_scene:bool,relational_witness:bool,branch_witness:bool,proportional_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,methodology_witness:bool,physical_scene:bool,relational_witness:bool,branch_witness:bool,proportional_witness:bool,elaboration:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let locations=regions(context,b,c)?;
     let audio=acoustic(context,b,c)?;
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
@@ -670,18 +679,27 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
     let mut diagnoses=Vec::new();
     for(i,row)in values.iter().enumerate(){
         let Ok(mut candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
-        let mut enacted=crate::native_program::creator_usability::materialize_theme_molecules(&mut candidate,context,b,c)?;
+        let mut learned=if elaboration{crate::native_program::creator_usability::materialize_theme_scene_elaboration(&mut candidate,context,b,c)?}else{Value::Null};
+        let learned_applied=learned["versions"].as_array().is_some_and(|v|!v.is_empty());
+        let mut enacted=if elaboration{crate::native_program::creator_usability::materialize_theme_molecules_elaboration(&mut candidate,context,b,c)?}
+            else{crate::native_program::creator_usability::materialize_theme_molecules(&mut candidate,context,b,c)?};
         let mut physical=if physical_scene{
             // The final source law is independently re-read from originals,
             // not inferred authority from the earlier decoder context.
             crate::native_program::creator_physical::enact(&mut candidate,context,b,c)?
         }else{Value::Null};
-        if enacted.is_object()||physical.is_object(){
+        if enacted.is_object()||physical.is_object()||learned_applied{
             let bytes=crate::native_program::value_bytes(&candidate,b.max_bytes,0)?;
             b.reserve(bytes.checked_mul(6).ok_or("E_LIMIT: materialized authored K03 molecular proposal")?)?;
             b.charge(bytes.div_ceil(8)+1,c)?;
             let raw=out["values"][i]["value"].take();
             let tree=creator_tree::type_proposal(&candidate)?;
+            if learned.is_object(){
+                learned["preEnactmentTreeDigest"]=json!(crate::operative::digest("creator-pre-learned-scene-tree/1",&raw)?);
+                learned["enactedTreeDigest"]=json!(crate::operative::digest("creator-learned-scene-tree/1",&tree)?);
+                learned["preEnactmentTreeOnlyTrainingPair"]=json!(true);
+                out["values"][i]["learnedSceneElaborationEnactment"]=learned.clone();
+            }
             if enacted.is_object(){
                 enacted["preEnactmentTreeDigest"]=json!(crate::operative::digest("creator-pre-authored-molecular-tree/1",&raw)?);
                 enacted["enactedTreeDigest"]=json!(crate::operative::digest("creator-authored-molecular-tree/1",&tree)?);
@@ -698,6 +716,7 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
             out["values"][i]["preEnactmentTree"]=raw;
             out["values"][i]["value"]=tree;
         }
+        if learned.is_object()&&!learned_applied{out["values"][i]["learnedSceneElaborationEnactment"]=learned;}
         let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,methodology_witness,relational_witness,branch_witness,proportional_witness,b,c)?;
         if out["values"][i]["composition"]["state"]=="compact-cross-source-learned-recovery"{
             if let Some(proof)=crate::native_program::creator_cross_source_teaching::acquire(&out["values"][i],&candidate,context,&report,b,c)?{

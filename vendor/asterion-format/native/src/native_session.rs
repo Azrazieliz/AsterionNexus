@@ -2096,14 +2096,14 @@ impl NativeSession {
                 }else{versions.as_array_mut().and_then(|rows|rows.iter_mut().find(|row|row["id"]==version))
                     .ok_or("E_REFERENT: selected K03 version")?["composition"].take()};
                 drop(record);
-                if composition["sceneRealization"].is_null(){return Err("E_SCOPE: selected Theme has no authored scene-effect realization".into());}
+                if composition["sceneRealization"].is_null()&&composition["learnedSceneRealization"].is_null(){return Err("E_SCOPE: selected Theme has no scene-effect realization".into());}
                 crate::knowledge_native::theme_creation::validate(&composition,&mut b)?;
                 let composition_digest=operative::digest_metered("signed-Theme-scene-effect-composition/1",&composition,&mut|n|b.charge(n,0))?;
                 let memory=crate::native_program::value_bytes(&composition,b.limits.memory_bytes,0)?;
                 let _composition=self.reserve_external(memory)?;
                 let mut response=self.invoke_metered(&q,&mut b,cancel.clone())?;
                 if response["result"]["version"]!=version||response["result"]["receiverModified"]!=false||
-                    response["result"]["source"]["composition"].is_object()&&response["result"]["source"]["composition"]["sceneRealization"]!=composition["sceneRealization"]{
+                    response["result"]["source"]["composition"].is_object()&&(response["result"]["source"]["composition"]["sceneRealization"]!=composition["sceneRealization"]||response["result"]["source"]["composition"]["learnedSceneRealization"]!=composition["learnedSceneRealization"]){
                     return Err("E_INTEGRITY: exact native Theme construction result".into());}
                 let rows=response["result"]["solutions"].as_array().ok_or("E_TYPE: native Theme solutions")?;
                 let response_bytes=crate::native_program::value_bytes(&response,b.limits.memory_bytes,0)?;

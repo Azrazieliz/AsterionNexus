@@ -19,6 +19,17 @@ pub(super) struct Original{
     pub field:Tensor,
     pub reviews:Vec<Review>,
 }
+impl Original{
+    pub(super) fn resident(&self)->Result<u64>{
+        let mut bytes=(self.field.values.len()as u64).checked_mul(4).and_then(|v|v.checked_add(512)).ok_or("E_LIMIT: streamed original field")?;
+        let mut unique=BTreeSet::<*const u64>::new();
+        for r in &self.reviews{
+            bytes=bytes.checked_add(128+r.term.len()as u64).ok_or("E_LIMIT: streamed review")?;
+            if unique.insert(r.counts.as_ptr()){bytes=bytes.checked_add((r.counts.len()as u64).checked_mul(8).ok_or("E_LIMIT: streamed support")?).ok_or("E_LIMIT: streamed support")?;}
+        }
+        Ok(bytes)
+    }
+}
 #[derive(Default)]
 struct Direction{
     sum:Vec<f64>,
@@ -65,6 +76,7 @@ struct Cells{
     // Empty row => no usable feature; do not treat it as negative evidence.
     cells:Vec<Vec<f64>>,
     whole:Option<Vec<f64>>,
+    resident:u64,
 }
 fn cells(field:&Tensor,b:&mut Budget<'_>)->Result<Cells>{
     let [1,c,h,w]=field.shape.as_slice() else{return Err("E_SHAPE: acquired spatial field".into());};
@@ -81,7 +93,7 @@ fn cells(field:&Tensor,b:&mut Budget<'_>)->Result<Cells>{
         if norm<=0.{out.push(Vec::new());continue;}
         let norm=norm.sqrt();for v in &mut x{*v/=norm;}whole.add(&x,1)?;out.push(x);
     }
-    Ok(Cells{width:*w,height:*h,channels:*c,cells:out,whole:whole.mean()})
+    Ok(Cells{width:*w,height:*h,channels:*c,cells:out,whole:whole.mean(),resident:bytes})
 }
 fn decision(cell:&[f64],positive:&[f64],negative:&[f64])->Option<f64>{
     if cell.is_empty()||cell.len()!=positive.len()||cell.len()!=negative.len(){return None;}
@@ -94,27 +106,70 @@ fn sign(v:Option<f64>)->Option<bool>{
 /// Fit one representative per actual reviewed group and polarity so dense
 /// masks, related copies or extensive annotation of one source do not
 /// dominate separate independent work groups. No held label is passed here.
-fn fit(originals:&[Original],b:&mut Budget<'_>)->Result<BTreeMap<String,Term>>{
-    let mut terms=BTreeMap::<String,Term>::new();let mut retained=0u64;
-    for original in originals.iter().filter(|o|!o.held){
-        let c=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|cells(&original.field,b))?;
+#[derive(Default)]
+struct FitBank{
+    terms:BTreeMap<String,Term>,
+    groups:BTreeSet<String>,
+    retained:u64,
+}
+impl FitBank{
+    fn add(&mut self,original:&Original,b:&mut Budget<'_>)->Result<()>{
+        if original.held{return Err("E_EVIDENCE: held source cannot enter spatial fit".into())}
+        if self.groups.insert(original.group.clone()){
+            self.retained=self.retained.checked_add(128+original.group.len()as u64).ok_or("E_LIMIT: fit group roster")?;
+        }
+        let c=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(self.retained),|b|cells(&original.field,b))?;
         for review in &original.reviews{
             if review.counts.len()!=c.cells.len(){return Err("E_SHAPE: actual reviewed spatial support".into());}
-            let term=terms.entry(review.term.clone()).or_default();
+            if !self.terms.contains_key(&review.term){
+                self.retained=self.retained.checked_add(192+review.term.len()as u64).ok_or("E_LIMIT: local term roster")?;
+            }
+            let term=self.terms.entry(review.term.clone()).or_default();
             if term.sources.insert(original.sha.clone(),original.group.clone()).is_none(){
-                retained=retained.checked_add(256+review.term.len()as u64).ok_or("E_LIMIT: local source roster")?;
+                self.retained=self.retained.checked_add(256+review.term.len()as u64).ok_or("E_LIMIT: local source roster")?;
             }
             let key=(original.group.clone(),review.positive);
-            if !term.directions.contains_key(&key){retained=retained.checked_add(c.channels as u64*8+384).ok_or("E_LIMIT: local group model")?;}
-            if retained>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: local reviewed group model".into());}
+            if !term.directions.contains_key(&key){self.retained=self.retained.checked_add(c.channels as u64*8+384).ok_or("E_LIMIT: local group model")?;}
+            if self.retained>b.limits.memory_bytes.saturating_sub(c.resident){return Err("E_RESOURCE_EXHAUSTED: local reviewed group model".into());}
             let direction=term.directions.entry(key).or_default();
             for (row,count) in c.cells.iter().zip(review.counts.iter()){
                 if *count==0||row.is_empty(){continue;}
                 b.charge(c.channels as u64,0)?;direction.add(row,*count)?;
             }
         }
+        Ok(())
     }
-    Ok(terms)
+    fn freeze(self,b:&mut Budget<'_>)->Result<Frozen>{
+        let mut out=Frozen{groups:self.groups,models:BTreeMap::new(),sources:BTreeMap::new(),measured:BTreeMap::new(),retained:0};
+        out.retained=out.groups.iter().try_fold(0u64,|acc,g|acc.checked_add(128+g.len()as u64).ok_or("E_LIMIT: frozen group roster"))?;
+        let mut fit_remaining=self.retained.saturating_sub(out.retained);
+        // Consume one term at a time; retained fit group sums and frozen
+        // vectors are both budgeted. No original field survives this phase.
+        for (term,bank) in self.terms{
+            b.charge(1,0)?;
+            let available=b.limits.memory_bytes.saturating_sub(fit_remaining).saturating_sub(out.retained);
+            let mode=b.with_memory_cap(available,|b|prototypes(&bank,b))?;
+            let old=bank.directions.values().try_fold(192+term.len()as u64,|acc,d|{
+                acc.checked_add((d.sum.len()as u64).checked_mul(8)?.checked_add(384)?)
+            }).and_then(|n|n.checked_add((bank.sources.len()as u64).checked_mul(256+term.len()as u64)?)).ok_or("E_LIMIT: consumed local fit term")?;
+            // Exactly this term's retained buffers are now replaced or
+            // dropped; unused conservative reservation is not refunded.
+            fit_remaining=fit_remaining.checked_sub(old).ok_or("E_INTEGRITY: local fit resident accounting")?;
+            if let Some(model)=mode{
+                let modes=if let Some((a,z))=&model.modes{
+                    a.iter().chain(z).try_fold(0u64,|acc,v|acc.checked_add((v.len()as u64).checked_mul(8)?.checked_add(64)?)).ok_or("E_LIMIT: frozen mode vectors")?
+                }else{0};
+                let vectors=model.centroid.as_ref().map_or(0,|(a,z)|(a.len()+z.len())as u64*8)
+                    .checked_add(modes).ok_or("E_LIMIT: frozen modes")?;
+                let roster=bank.sources.iter().try_fold(0u64,|acc,(sha,g)|acc.checked_add(128+(sha.len()+g.len())as u64).ok_or("E_LIMIT: frozen source roster"))?;
+                let added=vectors.checked_add(roster).and_then(|n|n.checked_add(1024+term.len()as u64*2)).ok_or("E_LIMIT: frozen local model")?;
+                out.retained=out.retained.checked_add(added).ok_or("E_LIMIT: frozen local model")?;
+                if out.retained>b.limits.memory_bytes.saturating_sub(fit_remaining){return Err("E_RESOURCE_EXHAUSTED: frozen local model".into())}
+                out.models.insert(term.clone(),model);out.sources.insert(term,bank.sources);
+            }
+        }
+        Ok(out)
+    }
 }
 struct Contrast{
     centroid:Option<(Vec<f64>,Vec<f64>)>,
@@ -147,6 +202,10 @@ impl Contrast{
 /// never choose a model, and a cancelled global centroid does not destroy
 /// independently supported opposite appearance modes.
 fn prototypes(term:&Term,b:&mut Budget<'_>)->Result<Option<Contrast>>{
+    let temporary=term.directions.iter().try_fold(0u64,|acc,((group,_),direction)|{
+        acc.checked_add((direction.sum.len()as u64).checked_mul(16)?.checked_add(group.len()as u64+256)?)
+    }).ok_or("E_LIMIT: exact local mode comparison")?;
+    if temporary>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact local mode comparison".into())}
     let mut p=Direction::default();let mut n=Direction::default();
     let mut groups=BTreeSet::new();let mut bank=Vec::new();
     for ((group,positive),d) in &term.directions{
@@ -203,36 +262,51 @@ fn prototypes(term:&Term,b:&mut Budget<'_>)->Result<Option<Contrast>>{
 /// observed reviewed support, group-balanced and polarity-balanced. Encoder
 /// pretraining exposure remains recorded by the caller, so this is not
 /// end-to-end identity calibration even when local retrieval improves.
-pub(super) fn acquire(originals:&[Original],edition:&str,b:&mut Budget<'_>)->Result<Value>{
-    let fit_groups:BTreeSet<_>=originals.iter().filter(|o|!o.held).map(|o|&o.group).collect();
-    if originals.iter().filter(|o|o.held).any(|o|fit_groups.contains(&o.group)){return Err("E_EVIDENCE: spatial held groups overlap fit".into());}
-    let fitted=fit(originals,b)?;
-    let mut models=BTreeMap::new();let mut sources=BTreeMap::new();
-    for (term,bank) in &fitted{b.charge(1,0)?;if let Some(model)=prototypes(bank,b)?{models.insert(term.clone(),model);sources.insert(term.clone(),bank.sources.clone());}}
-    let mut measured=BTreeMap::<(String,String,bool),Score>::new();
-    for original in originals.iter().filter(|o|o.held){
-        let c=cells(&original.field,b)?;
+struct Frozen{
+    groups:BTreeSet<String>,
+    models:BTreeMap<String,Contrast>,
+    sources:BTreeMap<String,BTreeMap<String,String>>,
+    measured:BTreeMap<(String,String,bool),Score>,
+    retained:u64,
+}
+impl Frozen{
+    fn evaluate(&mut self,original:&Original,b:&mut Budget<'_>)->Result<()>{
+        if !original.held||self.groups.contains(&original.group){return Err("E_EVIDENCE: spatial held groups overlap fit".into())}
+        let c=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(self.retained),|b|cells(&original.field,b))?;
         for review in &original.reviews{
-            let Some(model)=models.get(&review.term) else{continue;};
+            let Some(model)=self.models.get(&review.term) else{continue;};
             if review.counts.len()!=c.cells.len(){return Err("E_SHAPE: held reviewed spatial support".into());}
-            sources.get_mut(&review.term).ok_or("E_INTEGRITY: fitted term sources")?.insert(original.sha.clone(),original.group.clone());
+            if self.sources.get_mut(&review.term).ok_or("E_INTEGRITY: fitted term sources")?.insert(original.sha.clone(),original.group.clone()).is_none(){
+                self.retained=self.retained.checked_add(256).ok_or("E_LIMIT: observed local source roster")?;
+            }
             let whole=sign(c.whole.as_ref().and_then(|x|model.margin(x)));
             let work=model.work(c.channels)?;
-            let value=measured.entry((review.term.clone(),original.group.clone(),review.positive)).or_default();
+            let key=(review.term.clone(),original.group.clone(),review.positive);
+            if !self.measured.contains_key(&key){
+                self.retained=self.retained.checked_add(192+review.term.len()as u64+original.group.len()as u64).ok_or("E_LIMIT: spatial group scores")?;
+            }
+            if self.retained>b.limits.memory_bytes.saturating_sub(c.resident){return Err("E_RESOURCE_EXHAUSTED: exact spatial group scores".into())}
+            let value=self.measured.entry(key).or_default();
             for (row,count) in c.cells.iter().zip(review.counts.iter()){
                 if *count==0{continue;}
                 b.charge(work,0)?;
                 value.add(*count,sign(model.margin(row)),whole,review.positive)?;
             }
         }
+        Ok(())
     }
+    fn finish(self,edition:&str,b:&mut Budget<'_>)->Result<Value>{
+    let Frozen{models,mut sources,measured,retained,..}=self;
+    let mut free=b.limits.memory_bytes.saturating_sub(retained);
     let mut result=Vec::new();
     for (term,model) in models{
         let mut summary=Vec::new();let mut group_scores=Vec::new();
         for polarity in [true,false]{
             let (mut local,mut whole,mut groups,mut known)=(0.,0.,0u64,0u64);
-            for ((measured_term,_,truth),score) in &measured{
-                if measured_term!=&term||*truth!=polarity||score.known==0{continue;}
+            for ((measured_term,_,truth),score) in measured.range((term.clone(),String::new(),false)..){
+                if measured_term!=&term{break;}
+                b.charge(1,0)?;
+                if *truth!=polarity||score.known==0{continue;}
                 local+=score.local as f64/score.known as f64;whole+=score.whole as f64/score.known as f64;groups+=1;
                 known=known.checked_add(score.known).ok_or("E_LIMIT: held local known support")?;
             }
@@ -245,16 +319,65 @@ pub(super) fn acquire(originals:&[Original],edition:&str,b:&mut Budget<'_>)->Res
         // control without reducing its agreement for either observed class.
         // Ordinary Analyze is not blocked by an unmeasured/negative result.
         let eligible=group_scores.len()==2&&group_scores.iter().all(|(a,z)|a>=z)&&group_scores.iter().any(|(a,z)|a>z);
-        result.push(json!({"term":term,"positive":model.centroid.as_ref().map(|(p,_)|p),
+        // Avoid allocating a large JSON output tree before the resident
+        // numerical model and earlier result rows have left enough room.
+        let centroid_cells=model.centroid.as_ref().map_or(0,|(a,z)|(a.len()+z.len())as u64);
+        let mode_cells=if let Some((a,z))=&model.modes{
+            a.iter().chain(z).try_fold(0u64,|acc,v|acc.checked_add(v.len()as u64+1)).ok_or("E_LIMIT: local model output cells")?
+        }else{0};
+        let roster=sources.get(&term).map_or(0,|v|v.len()as u64);
+        let estimate=centroid_cells.checked_add(mode_cells).and_then(|n|n.checked_mul(96)).and_then(|n|n.checked_add(roster.checked_mul(512)?)).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: spatial model output tree")?;
+        if estimate>free{return Err("E_RESOURCE_EXHAUSTED: exact spatial model output tree".into())}
+        let row=json!({"term":term,"positive":model.centroid.as_ref().map(|(p,_)|p),
             "negative":model.centroid.as_ref().map(|(_,n)|n),
             "positiveModes":model.modes.as_ref().map(|(p,_)|p),"negativeModes":model.modes.as_ref().map(|(_,n)|n),
             "fitOnlyModeComparison":model.fit_comparison,"heldLabels":summary,
             "eligibleForTentativeRegions":eligible,"observedSourceGroups":sources.remove(&term).unwrap_or_default(),
-            "calibrated":false,"canonicalWrite":false}));
+            "calibrated":false,"canonicalWrite":false});
+        free=free.checked_sub(value_bytes(&row,free,0)?).ok_or("E_RESOURCE_EXHAUSTED: spatial model result")?;
+        result.push(row);
     }
     Ok(json!({"schema":SCHEMA,"edition":edition,"fit":"reviewed-local-cell-directions-by-source-group",
         "control":"same-frozen-local-model-whole-image-direction","terms":result,"heldLabelsConsumedByFit":false,
         "segmentationQualified":false,"calibrated":false,"canonicalWrite":false}))
+    }
+}
+pub(super) fn acquire(originals:&[Original],edition:&str,b:&mut Budget<'_>)->Result<Value>{
+    let mut fit=FitBank::default();
+    for original in originals.iter().filter(|o|!o.held){fit.add(original,b)?;}
+    let mut frozen=fit.freeze(b)?;
+    for original in originals.iter().filter(|o|o.held){frozen.evaluate(original,b)?;}
+    frozen.finish(edition,b)
+}
+/// Exact same arithmetic/order as the inline fit. Study pages are reduced
+/// to group/polarity vector sums immediately; held pages are opened only
+/// after all model selection is frozen. Only one actual local field and its
+/// masks is resident at a time; no fixed source/region count or approximation.
+pub(super) fn acquire_streamed(descriptors:&[Value],edition:&str,b:&mut Budget<'_>,
+    mut load:impl FnMut(&Value,&mut Budget<'_>)->Result<Original>)->Result<Value>{
+    let mut fit=FitBank::default();let mut seen=BTreeSet::new();
+    if (descriptors.len()as u64).checked_mul(96).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact spatial page roster".into())}
+    for row in descriptors{
+        if !matches!(row["partition"].as_str(),Some("study"|"held"))||
+            !seen.insert(row["source"].as_str().ok_or("E_EVIDENCE: spatial page source")?){
+            return Err("E_EVIDENCE: exact unique spatial page partitions".into())
+        }
+    }
+    drop(seen);
+    for row in descriptors.iter().filter(|r|r["partition"]=="study"){
+        let original=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(fit.retained),|b|load(row,b))?;
+        if row["source"]!=original.sha||row["qualificationGroup"]!=original.group{return Err("E_INTEGRITY: streamed study source changed".into())}
+        let bytes=original.resident()?;
+        b.with_memory_cap(b.limits.memory_bytes.saturating_sub(bytes),|b|fit.add(&original,b))?;
+    }
+    let mut frozen=fit.freeze(b)?;
+    for row in descriptors.iter().filter(|r|r["partition"]=="held"){
+        let original=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(frozen.retained),|b|load(row,b))?;
+        if row["source"]!=original.sha||row["qualificationGroup"]!=original.group{return Err("E_INTEGRITY: streamed held source changed".into())}
+        let bytes=original.resident()?;
+        b.with_memory_cap(b.limits.memory_bytes.saturating_sub(bytes),|b|frozen.evaluate(&original,b))?;
+    }
+    frozen.finish(edition,b)
 }
 fn rect(cell_rect:[usize;4],extent:[u64;2],gh:usize,gw:usize)->Result<[u64;4]>{
     let [l,t,r,d]=cell_rect;let [h,w]=extent;
@@ -347,6 +470,23 @@ mod tests{
         assert!(suggest(&model,&edition,&rows[0].sha,&rows[0].group,&q.field,[1,7],&mut b)?["regions"].as_array().unwrap().is_empty());
         let overlap=vec![source('a',false,true,false)?,source('a',true,false,false)?];
         assert!(acquire(&overlap,&edition,&mut b).is_err());
+        Ok(())
+    }
+    #[test]fn streamed_pages_keep_exact_inline_group_statistics_and_freeze_before_held_labels()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let rows=vec![source('a',false,true,false)?,source('c',true,true,true)?,
+            source('b',false,false,false)?,source('d',true,false,true)?];
+        let descriptors=rows.iter().enumerate().map(|(i,r)|json!({"source":r.sha,"qualificationGroup":r.group,
+            "partition":if r.held{"held"}else{"study"},"index":i})).collect::<Vec<_>>();
+        let mut inline=Budget::new(Limits::default(),&cancel);let edition="e".repeat(64);
+        let expected=acquire(&rows,&edition,&mut inline)?;
+        let mut opened=Vec::new();let mut paged=Budget::new(Limits::default(),&cancel);
+        let actual=acquire_streamed(&descriptors,&edition,&mut paged,|row,_|{
+            let index=row["index"].as_u64().unwrap()as usize;opened.push(index);
+            let original=&rows[index];
+            source(original.sha.chars().next().unwrap(),original.held,original.reviews[0].positive,original.held)
+        })?;
+        assert_eq!(opened,vec![0,2,1,3]);assert_eq!(actual,expected);
         Ok(())
     }
     #[test]fn fit_only_group_mode_retains_opposite_independent_variants()->Result<()>{

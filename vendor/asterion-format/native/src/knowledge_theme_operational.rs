@@ -112,7 +112,8 @@ fn closure(graph:&mut Graph,b:&mut Budget<'_>)->Result<(BTreeSet<String>,Vec<Val
 /// checks feasibility of their positive area constraints without inventing
 /// a raster, camera placement, physical object or measured source truth.
 fn scene(composition:&Value,graph:&mut Graph,b:&mut Budget<'_>)->Result<(bool,Vec<Value>)>{
-    let Some(effects)=composition["sceneRealization"]["effects"].as_object()else{return Ok((true,Vec::new()))};
+    let Some(manifest)=super::super::scene::effective_manifest(composition,b)?else{return Ok((true,Vec::new()))};
+    let Some(effects)=manifest["effects"].as_object()else{return Ok((true,Vec::new()))};
     let mut area=BTreeMap::<String,f64>::new();let mut ratios=Vec::<(String,String,f64,Value)>::new();
     for row in effects.values(){
         b.branch()?;let kind=operative::field(row,"kind")?;let from=operative::field(&row["from"],"atom")?;let to=operative::field(&row["to"],"atom")?;
