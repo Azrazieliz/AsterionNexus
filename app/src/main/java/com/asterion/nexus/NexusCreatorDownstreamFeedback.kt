@@ -358,6 +358,18 @@ internal object NexusCreatorDownstreamFeedback {
                         val request=JSONObject().put("method","nativeWrittenMethodologyLiteral").put("expected",pin.revision)
                             .put("literal",text).put("literalSha256",span.getString("sha256"))
                             .put("mode",phase.first).put("writingContext",phase.second)
+                        producer.optJSONObject("actualAcquiredSemanticOperands")?.let{semantic->
+                            val graph=semantic.getJSONObject("eventOrder")
+                            val observation=section.optJSONObject("narrativeObservation")
+                            if(observation==null&&graph.length()>0){unresolved++;return@let}
+                            if(observation!=null){
+                                request.put("semanticObservationPolicy","exact-retained-parser-claims/1")
+                                    .put("narrativeObservation",observation)
+                                    .put("semanticScopes",org.json.JSONArray(graph.keys().asSequence().toList().sorted()))
+                            }
+                        }
+                        if(producer.optJSONObject("actualAcquiredSemanticOperands")?.optJSONObject("eventOrder")?.length()?.let{it>0}==true&&
+                            !request.has("narrativeObservation"))continue
                         val wire=request.toString()
                         NexusJournalWire.admit(wire.toByteArray(Charsets.UTF_8).size,NexusJournalWire.request,8)
                         val independent=JSONObject(native.request(wire))

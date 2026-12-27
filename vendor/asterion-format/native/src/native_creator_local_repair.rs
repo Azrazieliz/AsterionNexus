@@ -252,10 +252,11 @@ fn replace(candidate:&mut Value,revised:&Value,paths:&[Patch],b:&mut Budget,c:&A
     }
     Ok(changed)
 }
-fn domain(candidate:&Value,context:&Value,operational:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn domain(candidate:&Value,context:&Value,operational:bool,transfer:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let profile=candidate["values"][0]["value"]["derivative"].as_str().ok_or("E_TYPE: scoped Creator repair derivative")?;
     match profile{
         "K01"=>grounding::ground_character_region_sets(candidate,context,b,c),
+        "K02" if transfer=>grounding::ground_methodology_transfer(candidate,context,b,c),
         "K02"=>grounding::ground_operational_methodology(candidate,context,b,c),
         "K03" if operational=>grounding::ground_theme_refinement(candidate,context,b,c),
         "K03"=>grounding::ground_theme_layout(candidate,context,b,c),
@@ -269,7 +270,7 @@ fn domain(candidate:&Value,context:&Value,operational:bool,b:&mut Budget,c:&Atom
 /// Test complete actual learned alternatives independently. A unique
 /// improved local result may survive even if unrelated learned fields
 /// differ. A composite is never attributed to the full learned decoder.
-pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,operational:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,operational:bool,transfer:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(prior)=one(original)else{return Ok(None)};
     if revised["complete"]!=true||plan["priorTreeDigest"]!=digest("creator-local-repair-prior-tree/1",raw(prior),b,c)?{return Ok(None)}
     b.reserve(crate::native_program::value_bytes(raw(prior),b.max_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Creator repair base")?)?;
@@ -291,7 +292,7 @@ pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,op
             let mut selected=row.clone();selected["value"]=tree.clone();
             selected["likelihoodAppliesToRawLearnedTreeOnly"]=json!(true);
             let frontier=json!({"complete":true,"values":[selected],"bounded_search":revised["bounded_search"],"decode_policy":revised["decode_policy"]});
-            let grounded=domain(&frontier,context,operational,b,c)?;
+            let grounded=domain(&frontier,context,operational,transfer,b,c)?;
             let a=&original["bounded_search"]["sourceGrounding"];let z=&grounded["bounded_search"]["sourceGrounding"];
             let Some(repaired)=grounding::source_repair_count(a,z,b,c)?else{return Ok(None)};
             // The selected diagnosis itself must now be supported, rather
@@ -363,7 +364,7 @@ pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,op
         let delta=&mut learned["data"]["theme"]["versions"]["v"]["delta"]["refinements"]["balance"];
         delta["value"]=json!(3);delta["parameters"]["light"]=json!(1);delta["parameters"]["shadow"]=json!(4);
         learned["data"]["theme"]["shared"]["rules"]["balance"]["value"]=json!(4);
-        let repaired=apply(&original,&decode(&learned)?,&plan,&context,true,&mut b,&cancel)?.expect("native exact field repair");
+        let repaired=apply(&original,&decode(&learned)?,&plan,&context,true,false,&mut b,&cancel)?.expect("native exact field repair");
         let material=creator_tree::materialize_proposal(raw(one(&repaired).unwrap()))?;
         assert_eq!(material.pointer(target_path),Some(&json!(3)));
         assert_eq!(material["data"]["theme"]["shared"],base["data"]["theme"]["shared"]);

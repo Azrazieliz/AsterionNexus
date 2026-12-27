@@ -19,6 +19,7 @@ internal object NexusVoiceDialogue{
     private const val KNOWLEDGE="asterion.voice-knowledge-causal-continuity/1"
     private const val ACTOR="asterion.voice-generic-actor-performance/1"
     private const val ACTOR_GENERALIZATION="asterion.voice-actor-held-phone-register/1"
+    private const val DIALOGUE_JOIN="asterion.voice-global-dialogue-boundary/1"
     private data class Actor(val root:String,val knowledge:JSONArray,val source:JSONObject?,val info:JSONObject,val route:JSONObject?,
                              var state:JSONObject?=null,var ordinal:Int=0,var lastEnd:Long?=null,var observed:Long=0)
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,voices:Map<String,JSONObject?>,seed:String,
@@ -48,16 +49,17 @@ internal object NexusVoiceDialogue{
             // evidence only when the actual signed native path exposes it.
             val formerWork=p.digest(specification)
             val formerDir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-dialogue/$formerWork")
-            if(!formerDir.exists()&&names.any{sources[it]==null}){
+            if(!formerDir.exists()){
                 val supported=NexusVisualKnowledge.read(c,pin,signal){native->
                     val q=JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
                         .put("expected",pin.revision).put("knowledge",JSONArray())
                     val reply=JSONObject(native.request(q.toString()))
                     require(reply.getString("revision")==pin.revision)
-                    (reply.optString("actorPerformancePolicy")==ACTOR) to
-                        (reply.optString("actorGeneralizationPolicy")==ACTOR_GENERALIZATION)
+                    Triple(reply.optString("actorPerformancePolicy")==ACTOR,
+                        reply.optString("actorGeneralizationPolicy")==ACTOR_GENERALIZATION,
+                        reply.optString("dialogueJoinPolicy")==DIALOGUE_JOIN)
                 }
-                if(supported.first){
+                if(supported.first&&names.any{sources[it]==null}){
                     specification.put("genericActorPerformancePolicy",ACTOR)
                     // Retain every existing matched-phone journal exactly.
                     // Only a genuinely new dialogue may use held-phone
@@ -67,6 +69,8 @@ internal object NexusVoiceDialogue{
                     if(supported.second&&!matchedDir.exists())
                         specification.put("genericActorGeneralizationPolicy",ACTOR_GENERALIZATION)
                 }
+                val existing=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-dialogue/${p.digest(specification)}")
+                if(supported.third&&!existing.exists())specification.put("dialogueJoinPolicy",DIALOGUE_JOIN)
             }
             val work=p.digest(specification)
             val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-dialogue/$work")
@@ -127,6 +131,10 @@ internal object NexusVoiceDialogue{
                         if(generalizeActor)require(actors.values.filter{it.source==null}.all{it.info.optString("actorGeneralizationPolicy")==ACTOR_GENERALIZATION}){
                             "The exact retained independent dialogue generalization route is unavailable."
                         }
+                        val globalJoin=contextual&&specification.optString("dialogueJoinPolicy")==DIALOGUE_JOIN&&
+                            actors.values.all{it.info.optString("dialogueJoinPolicy")==DIALOGUE_JOIN}
+                        var globalPrevious:JSONObject?=null
+                        var joined=0L;var selectedJoins=0L
                         var globalHistory="";var chain=work;var frame=0L;var channels=0
                         val block=ByteArray(128*1024/3*3)
                         val finalDigest=RandomAccessFile(wave,"rw").use{out->
@@ -145,6 +153,8 @@ internal object NexusVoiceDialogue{
                                 actor.state?.let{continuity.put("previous",it)}
                                 if(actor.info.optString("pauseConditioningPolicy")==PAUSE)
                                     continuity.put("acousticPause",JSONObject().put("policy",PAUSE).put("frames",elapsed))
+                                if(globalJoin)continuity.put("dialogueJoin",JSONObject().put("policy",DIALOGUE_JOIN).put("pauseFrames",pause)
+                                    .apply{globalPrevious?.let{put("previous",it)}})
                                 q.put("continuity",continuity)
                                 if(contextual)q.put("dialogueContext",JSONObject().put("policy",NexusVoiceDialoguePlan.CONTEXT)
                                     .put("root",work).put("ordinal",i).put("speakerRoot",actor.root).put("speakerOrdinal",actor.ordinal)
@@ -210,6 +220,26 @@ internal object NexusVoiceDialogue{
                                         }else require(!score.has("generalizationPolicy")&&!score.has("generalization"))
                                     }
                                 }else require(!body.has("actorPerformanceProfile"))
+                                if(globalJoin){
+                                    val stamp=body.getJSONObject("dialogueBoundary")
+                                    require(stamp.getString("policy")==DIALOGUE_JOIN&&stamp.getString("dialogueRoot")==work&&
+                                        stamp.getInt("ordinal")==i&&stamp.getString("entryChain")==chain&&stamp.getLong("pauseFrames")==pause)
+                                    val adjacent=globalPrevious
+                                    require(if(adjacent==null)!stamp.has("previousStateDigest")else stamp.getString("previousStateDigest")==adjacent.getString("digest"))
+                                    val fit=row.getJSONObject("phraseJoinFit")
+                                    NexusVoiceJoin.requireDelivered(row,body,adjacent,pause,rate,channels,Math.toIntExact(n))
+                                    joined++
+                                    row.optJSONObject("performanceRetake")?.let{retake->
+                                        retake.optJSONObject("phraseJoin")?.let{comparison->
+                                            val a=comparison.getJSONObject("baseline");val z=comparison.optJSONObject("candidate")
+                                            val (safe,improved)=NexusVoiceJoin.compare(a,z)
+                                            require(comparison.getString("policy")==NexusVoiceJoin.POLICY&&comparison.getBoolean("nonregressive")==safe&&comparison.getBoolean("improved")==improved)
+                                            if(retake.getBoolean("selected")){
+                                                require(safe&&p.same(checkNotNull(z),fit));if(improved)selectedJoins++
+                                            }else require(p.same(a,fit))
+                                        }
+                                    }
+                                }else require(!body.has("dialogueBoundary"))
                                 if(actor.ordinal>0)require(row.getJSONObject("continuityConditioning").getString("previousDigest")==checkNotNull(actor.state).getString("digest"))
                                 if(actor.info.optString("pauseConditioningPolicy")==PAUSE)require(body.getLong("pauseBeforeFrames")==elapsed)
                                 actor.source?.let{NexusVoiceConditionReadback.requirePhrase(row,it,actor.knowledge)}
@@ -243,6 +273,7 @@ internal object NexusVoiceDialogue{
                                     out.fd.sync();NexusVoiceTimeline.write(dir,i,row,signal::throwIfCanceled)
                                 }
                                 actor.state=state;actor.lastEnd=last;actor.ordinal++;actor.observed+=n
+                                if(globalJoin)globalPrevious=state
                                 chain=p.digest(row);frame=last
                             }
                             val pad=NexusSoundWaveContainer.finalizePcm(out,frame,channels,NexusArrangement.header(frame.toInt(),rate,channels),signal::throwIfCanceled)
@@ -256,6 +287,8 @@ internal object NexusVoiceDialogue{
                             .put("maximumWaveBytes",maximum).put("speakers",names.size).put("turns",turns.size).put("phrases",parts.size)
                             .put("dialogueContextUsed",contextual).apply{if(specification.has("genericActorPerformancePolicy"))put("actorPerformanceUsed",actorPerformance)}.put("canonicalIdentity",JSONObject.NULL).put("intelligibility","unverified")
                             .put("knowledge",JSONArray(knowledge.values.flatMap{array->(0 until array.length()).map{array.getJSONObject(it)}}))
+                        if(specification.has("dialogueJoinPolicy"))record.put("dialogueJoinUsed",globalJoin).put("actualDialogueBoundariesObserved",joined)
+                            .put("selectedBoundaryImprovements",selectedJoins)
                         if(finalDigest.second!=0)record.put("wavePadBytes",finalDigest.second)
                         current()
                         NexusPhoneReview.save(publication,record,NexusJournalWire.residentLimit(8))

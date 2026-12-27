@@ -373,10 +373,10 @@ internal object NexusWritingSequence {
                 .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
             if(retained!=null){
-                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4","5","6"))}
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4","5","6","7"))}
                 require(p.same(retained,expected(version)));"native-verified/$version"
             }
-            else if(!olderPlan){current();NexusPhoneReview.save(file,expected("6"));"native-verified/6"}else null
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected("7"));"native-verified/7"}else null
         }else null
         val adaptiveReceiptSchema=adaptiveMethodology?.substringAfterLast('/')?.let{version->
             "asterion.writing-methodology-revision/"+if(version in setOf("3","4","5"))"3" else version

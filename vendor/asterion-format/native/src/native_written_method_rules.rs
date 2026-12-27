@@ -155,7 +155,34 @@ fn ratio(row: &Value, case: &Value, native: &Value) -> Result<Check> {
     Ok(if pass { Check::Pass } else { Check::Fail })
 }
 
-fn procedure(rule: &Value, case: &Value, native: &Value,
+fn observed_event_order(graph:&Value,before:&str,after:&str,charge:&mut impl FnMut(u64)->Result<()>)->Result<Check>{
+    use std::collections::{BTreeMap,BTreeSet,VecDeque};
+    if graph["schema"]!="asterion.writing-observed-event-order/1"||graph["canonicalTruth"]!=false||
+        graph["independentAcceptance"]!=false{return Ok(Check::Unknown)}
+    let Some(edges)=graph["edges"].as_array()else{return Ok(Check::Unknown)};
+    let mut links=BTreeMap::<&str,BTreeSet<&str>>::new();
+    for row in edges{
+        let(Some(a),Some(z))=(row["before"].as_str(),row["after"].as_str())else{return Ok(Check::Unknown)};
+        if a.is_empty()||z.is_empty()||a==z{return Ok(Check::Unknown)}
+        charge((a.len()+z.len())as u64+1)?;
+        links.entry(a).or_default().insert(z);
+    }
+    let mut has_path=|start:&str,end:&str|->Result<bool>{
+        let mut visited=BTreeSet::<String>::new();let mut queue=VecDeque::from([start.to_owned()]);
+        while let Some(at)=queue.pop_front(){
+            charge(at.len()as u64+1)?;
+            if !visited.insert(at.clone()){continue}
+            if at==end{return Ok(true)}
+            for next in links.get(at.as_str()).into_iter().flatten(){if !visited.contains(*next){queue.push_back((*next).to_owned())}}
+        }Ok(false)
+    };
+    let forward=has_path(before,after)?;let reverse=has_path(after,before)?;
+    // No ordering from presentation position, no arbitrary topological
+    // totalisation. A cycle or absent relation is unknown, not failure.
+    Ok(match (forward,reverse){(true,false)=>Check::Pass,(false,true)=>Check::Fail,_=>Check::Unknown})
+}
+
+fn procedure(rule: &Value, case: &Value, native: &Value, version:u8,
              charge: &mut impl FnMut(u64) -> Result<()>) -> Result<Check> {
     shape(rule, &["trace", "before", "after"], &[])?;
     let step = |key: &str| rule[key].as_str().filter(|s| !s.trim().is_empty() &&
@@ -174,7 +201,11 @@ fn procedure(rule: &Value, case: &Value, native: &Value,
         !matches!(path.as_bytes().get(i+1), Some(b'0' | b'1'))) {
         return Err("E_TYPE: malformed written procedure pointer escape".into());
     }
-    let Some(rows) = root.pointer(path).and_then(Value::as_array) else {return Ok(Check::Unknown);};
+    let Some(observation)=root.pointer(path)else{return Ok(Check::Unknown)};
+    if version>=7&&trace["from"]=="native"&&path.starts_with("/writing/semantic/eventOrder/")&&observation.is_object(){
+        return observed_event_order(observation,before,after,charge);
+    }
+    let Some(rows) = observation.as_array() else {return Ok(Check::Unknown);};
     let (mut first, mut second) = (None, None);
     for (index, row) in rows.iter().enumerate() {
         let Some(id) = row.as_str() else { return Ok(Check::Unknown); };
@@ -201,7 +232,7 @@ fn condition(row: &Value, case: &Value, native: &Value, version: u8, depth: u8,
                 if let Some(row) = fields.get("compare") { return compare_observations(row, case, native, version, charge); }
             }
             if version >= 4 {
-                if let Some(row) = fields.get("procedure") { return procedure(row, case, native, charge); }
+                if let Some(row) = fields.get("procedure") { return procedure(row, case, native, version, charge); }
             }
             if version >= 3 {
                 if let Some(row) = fields.get("ratio") { return ratio(row, case, native); }
@@ -242,6 +273,7 @@ pub(crate) fn evaluate(policy: &Value, case: &Value, native: &Value,
         Some("asterion.written-method-rules/4") => 4,
         Some("asterion.written-method-rules/5") => 5,
         Some("asterion.written-method-rules/6") => 6,
+        Some("asterion.written-method-rules/7") => 7,
         _ => return Err("E_TYPE: authored rule schema".into()),
     };
     let source = policy["source"].as_str().filter(|s| !s.trim().is_empty())
@@ -299,6 +331,18 @@ pub(crate) fn evaluate(policy: &Value, case: &Value, native: &Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn measured_event_partial_order_is_not_fabricated_total_order() -> Result<()> {
+        let rule=json!({"procedure":{"trace":{"from":"native","path":"/writing/semantic/eventOrder/chapter"},"before":"A","after":"C"}});
+        let run=|edges:Value,version|condition(&rule,&Value::Null,&json!({"writing":{"semantic":{"eventOrder":{"chapter":{
+            "schema":"asterion.writing-observed-event-order/1","edges":edges,"canonicalTruth":false,"independentAcceptance":false}}}}}),version,0,&mut |_|Ok(()));
+        assert!(run(json!([{"before":"A","after":"B"},{"before":"B","after":"C"}]),7)?==Check::Pass);
+        assert!(run(json!([{"before":"C","after":"B"},{"before":"B","after":"A"}]),7)?==Check::Fail);
+        assert!(run(json!([{"before":"A","after":"B"},{"before":"C","after":"B"}]),7)?==Check::Unknown);
+        assert!(run(json!([{"before":"A","after":"C"},{"before":"C","after":"A"}]),7)?==Check::Unknown);
+        assert!(run(json!([{"before":"A","after":"C"}]),6)?==Check::Unknown);
+        Ok(())
+    }
     #[test]
     fn actual_procedure_order_distinguishes_reverse_missing_and_repeated_events() -> Result<()> {
         let rule=json!({"procedure":{"trace":{"from":"native","path":"/steps"},

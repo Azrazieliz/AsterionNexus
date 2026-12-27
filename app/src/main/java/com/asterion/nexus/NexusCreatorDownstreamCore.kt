@@ -46,6 +46,14 @@ internal object NexusCreatorDownstreamCore {
             it.optString("namespace")==namespace&&it.optString("revision")==revision&&it.optString("sha256")==sha
         }.singleOrNull()?:return null
         val measured=independent.getJSONObject("evaluation")
+        val semantic=producerUse.optJSONObject("actualAcquiredSemanticOperands")
+        val actual=independent.optJSONObject("actualAcquiredSemanticOperands")
+        // A missing second semantic interpretation is not an evaluator
+        // disagreement. Only the exact same source-bound readback can be
+        // conditionally repeated; it cannot establish its own truth.
+        if(semantic!=null&&semantic.optJSONObject("eventOrder")?.length()?.let{it>0}==true&&
+            (actual==null||!p.same(semantic,actual)||!independent.optBoolean("conditionalOnSameAcquiredSemanticReadback")||
+                independent.optBoolean("independentSemanticInterpretationEstablished",true)))return null
         if(!p.same(producerUse.getJSONObject("case"),independent.getJSONObject("case"))||
             !p.same(producerUse.getJSONObject("observedFacts"),independent.getJSONObject("observedFacts")))return null
         val declarations=policy.getJSONArray("rules").let{a->(0 until a.length()).map(a::getJSONObject).associateBy{it.getString("id")}}
@@ -73,16 +81,32 @@ internal object NexusCreatorDownstreamCore {
             if(start<0||end<=start||end>source.size||hash(source.copyOfRange(start,end))!=guide.getString("spanSha256"))return null
             conditioned+=rule
         }
+        fun semanticProcedure(value:Any?):Boolean=when(value){
+            is JSONObject->{
+                val operand=value.optJSONObject("procedure")?.optJSONObject("trace")
+                (operand?.optString("from")=="native"&&operand?.optString("path")?.startsWith("/writing/semantic/eventOrder/")==true)||
+                    value.keys().asSequence().any{key->semanticProcedure(value.opt(key))}
+            }
+            is JSONArray->(0 until value.length()).any{semanticProcedure(value.opt(it))}
+            else->false
+        }
         val trace=measured.getJSONArray("trace")
         val verified=JSONArray()
+        val conditionallyRepeated=JSONArray()
         val seen=hashSetOf<String>()
         for(i in 0 until trace.length()){
             val result=trace.getJSONObject(i);val rule=result.getString("rule")
             if(!seen.add(rule)||declarations[rule]==null)return null
             val declaration=declarations.getValue(rule)
             if(!p.same(declaration.getJSONObject("span"),result.getJSONObject("span"))||declaration.getString("kind")!=result.getString("kind"))return null
-            if(rule !in conditioned||result.getString("kind")!="constraint")continue
+            if(result.getString("kind")!="constraint")continue
             val status=result.getString("status")
+            if(semanticProcedure(declaration)&&semantic!=null&&actual!=null&&status in setOf("satisfied","not-satisfied")){
+                conditionallyRepeated.put(JSONObject().put("rule",rule).put("span",result.getJSONObject("span")).put("status",status)
+                    .put("independentSemanticInterpretationEstablished",false))
+                continue
+            }
+            if(rule !in conditioned)continue
             if(status in setOf("satisfied","not-satisfied"))
                 verified.put(JSONObject().put("rule",rule).put("span",result.getJSONObject("span")).put("status",status))
         }
@@ -90,7 +114,10 @@ internal object NexusCreatorDownstreamCore {
         return JSONObject().put("literalSha256",section.getString("literalSha256")).put("policySourceSha256",sourceSha)
             .put("verifiedConditionedConstraints",verified).put("evaluationAgreement",true).put("independentEvaluator",independent.getString("mechanism"))
             .put("contractChunk",independent.getString("contractChunk")).put("evaluationDigest",p.digest(measured))
-            .put("qualityAccepted",false)
+            .put("qualityAccepted",false).apply{if(conditionallyRepeated.length()>0){
+                put("conditionallyRepeatedSemanticConstraints",conditionallyRepeated)
+                put("conditionalOnSameAcquiredSemanticReadback",true)
+            }}
     }
     fun summarize(pins:List<JSONObject>):JSONObject{
         val success=linkedSetOf<String>();val failure=linkedSetOf<String>();val disagreement=linkedSetOf<String>()

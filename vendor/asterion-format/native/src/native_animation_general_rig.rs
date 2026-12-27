@@ -22,6 +22,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_direct_actions.rs"]pub(super) mod direct_actions;
 #[path="native_animation_retarget.rs"]mod retarget;
 #[path="native_animation_surface_rig.rs"]mod surface_rig;
+#[path="native_animation_morph_transfer.rs"]mod morph_transfer;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -1016,7 +1017,7 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
             let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
             let rig=Rig::read(&doc,&j,bin,&mut numeric,c)?;let mut description=rig.description();
             description["directJointContexts"]=direct_joint_contexts(&rig,&doc);
-            description["authoredClips"]=json!(doc.animations().filter(|clip|clip.channels().any(|ch|rig.joint_index[ch.target().node().index()].is_some())).map(|clip|json!({"ordinal":clip.index(),"name":clip.name()})).collect::<Vec<_>>());
+            description["authoredClips"]=json!(doc.animations().filter(|clip|clip.channels().any(|ch|rig.joint_index[ch.target().node().index()].is_some()||morph_transfer::actual_channel(&rig,&ch))).map(|clip|json!({"ordinal":clip.index(),"name":clip.name()})).collect::<Vec<_>>());
             description["directRigDigest"]=json!(crate::operative::digest("e04-actual-direct-rig-contexts/1",&description["directJointContexts"])?);
             if q["includeSpatialTranslation"]==true{
                 let metrics=translation_metrics(&rig,&doc,&mut numeric,c)?;
@@ -1052,6 +1053,83 @@ mod tests{
             "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn mixed_original_morph_and_skeletal_curves_verify_combined_actual_deformation()->Result<()>{
+        let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+        let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();
+        let offset=bin.len();for v in [0f32,0.,0.,0.,0.,0.,0.,0.,0.2]{bin.extend(v.to_le_bytes());}
+        let view=j["bufferViews"].as_array().unwrap().len();
+        j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
+        let accessor=j["accessors"].as_array().unwrap().len();
+        j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0,0.2]}));
+        for primitive in j["meshes"][0]["primitives"].as_array_mut().unwrap(){primitive["targets"]=json!([{"POSITION":accessor}]);}
+        j["meshes"][0]["weights"]=json!([0.1]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        let mut b=Numeric::new(1<<28,1<<29);let target=crate::owned_codec::pack_glb(&j,&bin,&mut b,&cancel)?;
+        let target_glb=gltf::binary::Glb::from_slice(&target)?;let target_bin=target_glb.bin.as_deref().unwrap();
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&target,&target_glb.json,target_bin,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&meta,target_bin,&mut b,&cancel)?;
+        let mut q=vec![0.,0.,0.,1.];q.extend(qstep([1.,0.,0.],0.2).map(|v|v as f32));
+        let rotation=Track{node:1,path:"rotation",times:vec![0.,1.],values:q,width:4};
+        let morph=Track{node:0,path:"weights",times:vec![0.,1.],values:vec![0.1,0.4],width:1};
+        let donor=append_tracks_checked(&target,&doc,&meta,target_bin,&rig,vec![rotation,morph],&BTreeSet::from([(1,"rotation"),(0,"weights")]),&mut b,&cancel,|_,_,_,_|Ok(()))?;
+        let(out,proof)=retarget::produce(&target,&donor,Some(0),3,2,false,&mut b,&cancel)?;
+        let qualified=&proof["motion"]["editableContinuity"];
+        assert_eq!(qualified["linearTracks"],2);assert!(qualified["actualMorphVertexChecks"].as_u64().unwrap_or(0)>0);
+        assert_eq!(qualified["serializedKeysAndInterpolationVerified"],true);
+        let glb=gltf::binary::Glb::from_slice(&out)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&out,&glb.json,bin,None,&mut b,&cancel)?;
+        assert_eq!(meta["skins"],j["skins"]);assert_eq!(meta["meshes"],j["meshes"]);
+        let animation=doc.animations().last().unwrap();assert_eq!(animation.channels().count(),2);
+        assert!(animation.channels().all(|v|v.sampler().interpolation()==gltf::animation::Interpolation::Linear));Ok(())
+    }
+    #[test]fn positional_morph_only_original_transfers_reordered_actual_basis_with_target_defaults()->Result<()>{
+        let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+        let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();
+        // Keep the entire original base geometry and material; enroll two
+        // actual independent positional bases with distinct geometry.
+        let mut accessors=Vec::new();
+        for values in [[0f32,0.,0.,0.,0.,0.,0.,0.,0.2],[0f32,0.,0.,0.1,0.,0.,0.,0.,0.]]{
+            let offset=bin.len();for v in values{bin.extend(v.to_le_bytes());}
+            let view=j["bufferViews"].as_array().unwrap().len();
+            j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
+            let accessor=j["accessors"].as_array().unwrap().len();
+            let lower=std::array::from_fn::<_,3,_>(|k|values.chunks_exact(3).map(|p|p[k]).fold(f32::INFINITY,f32::min));
+            let upper=std::array::from_fn::<_,3,_>(|k|values.chunks_exact(3).map(|p|p[k]).fold(f32::NEG_INFINITY,f32::max));
+            j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":lower,"max":upper}));accessors.push(accessor);
+        }
+        j.as_object_mut().unwrap().remove("skins");j["scenes"][0]["nodes"]=json!([0]);j["nodes"][0].as_object_mut().unwrap().remove("skin");
+        for primitive in j["meshes"][0]["primitives"].as_array_mut().unwrap(){
+            let attributes=primitive["attributes"].as_object_mut().unwrap();attributes.remove("JOINTS_0");attributes.remove("WEIGHTS_0");
+            primitive["targets"]=json!([{"POSITION":accessors[0]},{"POSITION":accessors[1]}]);
+        }
+        j["meshes"][0]["weights"]=json!([0.1,0.2]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        let mut b=Numeric::new(1<<28,1<<29);
+        let source=crate::owned_codec::pack_glb(&j,&bin,&mut b,&cancel)?;
+        let source_glb=gltf::binary::Glb::from_slice(&source)?;let source_bin=source_glb.bin.as_deref().unwrap();
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&source,&source_glb.json,source_bin,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&meta,source_bin,&mut b,&cancel)?;
+        let motion=Track{node:0,path:"weights",times:vec![0.,1.],values:vec![0.1,0.2,0.6,0.2],width:2};
+        let donor=append_tracks_checked(&source,&doc,&meta,source_bin,&rig,vec![motion],&BTreeSet::from([(0,"weights")]),&mut b,&cancel,|_,_,_,_|Ok(()))?;
+        let mut target=j.clone();target["meshes"][0]["weights"]=json!([0.2,0.1]);
+        for primitive in target["meshes"][0]["primitives"].as_array_mut().unwrap(){primitive["targets"]=json!([{"POSITION":accessors[1]},{"POSITION":accessors[0]}]);}
+        target["nodes"][0]["translation"]=json!([2.,-3.,0.]);target["nodes"][0]["scale"]=json!([2.,2.,2.]);
+        let target_raw=crate::owned_codec::pack_glb(&target,&bin,&mut b,&cancel)?;
+        let(out,proof)=retarget::produce(&target_raw,&donor,Some(0),3,2,false,&mut b,&cancel)?;
+        assert_eq!(proof["motion"]["actualMorphPresentationChecks"],3);
+        assert!(proof["motion"]["actualMorphFaceChecks"].as_u64().unwrap_or(0)>0);
+        assert_eq!(proof["motion"]["editableContinuity"]["linearTracks"],1);
+        assert!(proof["motion"]["editableContinuity"]["actualMorphVertexChecks"].as_u64().unwrap_or(0)>0);
+        let law=&proof["motion"]["transferredChannels"][0]["actualMorphBasisCorrespondence"][0];
+        assert_eq!(law["sourceBasis"],0);assert_eq!(law["targetBasis"],1);
+        let output=gltf::binary::Glb::from_slice(&out)?;let output_bin=output.bin.as_deref().unwrap();assert!(output_bin.starts_with(&bin));
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&out,&output.json,output_bin,None,&mut b,&cancel)?;
+        assert_eq!(meta["meshes"],target["meshes"]);assert_eq!(meta["materials"],target["materials"]);
+        let animation=doc.animations().last().unwrap();let channel=animation.channels().next().unwrap();
+        assert_eq!(channel.target().property(),gltf::animation::Property::MorphTargetWeights);
+        let reader=channel.reader(|v|if v.index()==0{Some(output_bin)}else{None});
+        let values=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::MorphTargetWeights(v)=>v.into_f32().collect::<Vec<_>>(),_=>panic!("expected morph weights")};
+        let end=&values[values.len()-2..];assert!((end[0]-0.2).abs()<2e-6);assert!((end[1]-0.6).abs()<2e-6);
+        Ok(())
     }
     #[test]fn original_simultaneous_scale_and_translation_transfer_preserves_actual_bind_and_stretch(){
         let result=(||->Result<()>{

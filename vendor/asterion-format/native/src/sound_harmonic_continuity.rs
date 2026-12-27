@@ -73,6 +73,86 @@ pub(super) fn compare(prior:&Observation,baseline:&Observation,candidate:&Observ
         "selectedAlternative":selected,"sourceOwnGeneratedPrefix":true,"sameLearnedContextAndClock":true,
         "rawAudioReused":false,"comparedQuantizedInterior":true,"independentMusicalQualityAccepted":false}))
 }
+// Original song only: the performed voice has an independently measured
+// periodic center. This is a relative consonance comparison, not a copied
+// melodic target, synthesized accompaniment score or musical-quality claim.
+pub(super) const SONG_POLICY:&str="asterion.original-song-measured-harmonic-retake/1";
+#[derive(Clone,Debug)]
+struct Note{start:u64,end:u64,center:u64,class:usize}
+pub(super) struct SongWitness{pub source:String,pub digest:String,pub through:u64,notes:Vec<Note>}
+fn sha(v:&Value)->Result<String>{v.as_str().filter(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_digit()||(b'a'..=b'f').contains(&c))).map(str::to_owned).ok_or_else(||"E_INTEGRITY: original song witness digest".into())}
+impl SongWitness{
+ pub(super) fn open(q:&Value,origin:u64,remaining:usize,frames:usize)->Result<Option<Self>>{
+    let Some(row)=q.get("songHarmonyWitness")else{return Ok(None)};
+    let through=row["through"].as_u64().ok_or("E_CLOCK: original song witness extent")?;
+    if row.as_object().is_none_or(|o|o.len()!=6)||row["policy"]!=SONG_POLICY||row["origin"]!=origin||through<=origin||
+        through-origin>remaining.min(frames)as u64{return Err("E_CLOCK: exact original song note aperture".into())}
+    let mut notes=Vec::new();let mut end=0;
+    for v in row["notes"].as_array().ok_or("E_TYPE: original song periodic evidence")?{
+        let start=v["start"].as_u64().ok_or("E_CLOCK: performed original note start")?;
+        let z=v["end"].as_u64().ok_or("E_CLOCK: performed original note end")?;
+        let center=v["center"].as_u64().ok_or("E_CLOCK: measured original note center")?;
+        let class=v["pitchClass"].as_u64().filter(|n|*n<12).ok_or("E_RANGE: original note chromatic class")? as usize;
+        if v.as_object().is_none_or(|o|o.len()!=5)||start<end||start>center||center>=z||center<origin||center>=through{
+            return Err("E_INTEGRITY: ordered independently measured original note aperture".into())}
+        let _=sha(&v["observationDigest"])?;end=z;notes.push(Note{start,end:z,center,class});
+    }
+    Ok((!notes.is_empty()).then_some(Self{source:sha(&row["sourceDigest"])?,digest:sha(&row["evidenceDigest"])?,through,notes}))
+ }
+}
+#[derive(Clone,Debug)]pub(super) struct SongFit{cells:Vec<(usize,f64)>,loss:f64}
+impl Observer{
+ /// Only analyze a cell that remains within the same supported sung note even
+ /// at either end of the actual native splice search. Quantized PCM interior
+ /// is not altered by the boundary bridge. The vocal center chooses the cell
+ /// location, not the waveform or note of the independently generated part.
+ pub(super) fn song_fit(&mut self,pcm:&[Vec<f64>],start:usize,end:usize,origin:u64,prefix:usize,radius:usize,
+    witness:&SongWitness,charge:&dyn Fn(u64)->Result<()>)->Result<Option<SongFit>>{
+    let mut cells=Vec::new();
+    for(i,n)in witness.notes.iter().enumerate(){
+        let Some(local)=n.center.checked_sub(origin).and_then(|v|usize::try_from(v).ok()).and_then(|v|v.checked_add(prefix))else{continue};
+        let Some(a)=local.checked_sub(self.size/2)else{continue};
+        let Some(z)=a.checked_add(self.size)else{continue};
+        if a<start||z>end{continue}
+        let Some(first)=a.checked_sub(prefix.saturating_add(radius)).and_then(|v|origin.checked_add(v as u64))else{continue};
+        let Some(last)=z.checked_sub(prefix.saturating_sub(radius)).and_then(|v|origin.checked_add(v as u64))else{continue};
+        if first<n.start||last>n.end{continue}
+        let Some(obs)=self.observe(pcm,a,z,charge)?else{continue};
+        // Broad ordinary tonal interval compatibility, octaves collapsed.
+        // Do not reward simply mirroring the voice over an independent
+        // third/fifth/sixth. Retain the native acquired waveform unchanged.
+        let tension=[0.20,1.0,0.65,0.05,0.05,0.12,0.95,0.03,0.12,0.10,0.60,1.0];
+        let loss=obs.bins.iter().enumerate().map(|(k,w)|w*tension[(k+12-n.class)%12]).sum::<f64>();
+        cells.push((i,loss));
+    }
+    if cells.is_empty(){return Ok(None)}
+    let loss=cells.iter().map(|r|r.1).sum::<f64>()/cells.len()as f64;
+    Ok(Some(SongFit{cells,loss}))
+ }
+}
+pub(super) fn song_needs_alternative(fit:&SongFit)->bool{fit.loss>0.25}
+pub(super) fn compare_song(base:&Observation,candidate:&Observation,a:&SongFit,z:&SongFit,own:Option<&Observation>,
+    witness:&SongWitness,phrase:&str)->(bool,Value){
+    let level=(candidate.rms/base.rms.max(1e-12)-1.).abs();
+    let focus=(candidate.focus-base.focus).abs();
+    let rhythm=base.envelope.iter().zip(candidate.envelope).map(|(a,z)|(a-z).abs()).sum::<f64>()*0.5;
+    let support=a.cells.len()==z.cells.len()&&a.cells.iter().zip(&z.cells).all(|(a,z)|a.0==z.0);
+    let note_nonregressive=support&&a.cells.iter().zip(&z.cells).all(|(a,z)|z.1<=a.1+1e-8);
+    let own_distances=own.map(|p|(difference(p,base),difference(p,candidate)));
+    let own_nonregressive=own_distances.is_none_or(|(a,z)|z<=a+1e-8);
+    let own_improved=own_distances.is_some_and(|(a,z)|a>0.30&&a-z>0.08);
+    let goal=(!phrase.split(", ").any(|v|v=="focused pitch-class energy")||base.focus<=0.45||candidate.focus>0.45)&&
+        (!phrase.split(", ").any(|v|v=="distributed pitch-class energy")||base.focus>=0.25||candidate.focus<0.25);
+    let selected=((song_needs_alternative(a)&&a.loss-z.loss>0.08)||own_improved)&&note_nonregressive&&own_nonregressive&&
+        level<=0.20&&focus<=0.12&&rhythm<=0.18&&candidate.coverage+1e-9>=base.coverage&&goal;
+    (selected,json!({"policy":SONG_POLICY,"sourceDigest":witness.source,"evidenceDigest":witness.digest,
+        "witnessThrough":witness.through,"baselineTension":a.loss,"candidateTension":z.loss,"supportedBaselineNotes":a.cells.len(),"supportedCandidateNotes":z.cells.len(),
+        "sameNoteSupport":support,"everyNoteNonregressive":note_nonregressive,"ownContinuityNonregressive":own_nonregressive,"ownBaselineDistance":own_distances.map(|v|v.0),"ownCandidateDistance":own_distances.map(|v|v.1),
+        "relativeLevelChange":level,"concentrationChange":focus,"relativeEnvelopeChange":rhythm,
+        "baselineHarmonicCoverage":base.coverage,"candidateHarmonicCoverage":candidate.coverage,"focusGoalNonregressive":goal,
+        "selectedAlternative":selected,"sameLearnedContextAndClock":true,"independentMusicalQualityAccepted":false,
+        "rawAudioReused":false,"comparedQuantizedInterior":true}))
+}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn actual_generic_cross_window_harmonic_compatibility_retains_concurrent_spectrum_and_level()->Result<()>{
@@ -86,4 +166,31 @@ pub(super) fn compare(prior:&Observation,baseline:&Observation,candidate:&Observ
     assert!(needs_alternative(&a,&b));let(changed,proof)=compare(&a,&b,&z,"stable pitch-class energy");assert!(changed,"{proof}");
     assert!(!compare(&a,&b,&quiet,"stable pitch-class energy").0);println!("{proof}");Ok(())
  }
+ #[test]fn original_song_independent_actual_spectral_note_agreement_and_clock()->Result<()>{
+    let rate=16000;let n=8192;let sample=|hz:f64,gain:f64|{
+        vec![(0..n).map(|i|gain*0.24*libm::sin(std::f64::consts::TAU*hz*i as f64/rate as f64)).collect::<Vec<_>>()]
+    };
+    let request=json!({"songHarmonyWitness":{"policy":SONG_POLICY,"origin":1000,"through":8000,
+        "sourceDigest":"a".repeat(64),"evidenceDigest":"b".repeat(64),"notes":[
+            {"start":1800,"end":5000,"center":3400,"pitchClass":0,"observationDigest":"c".repeat(64)}]}});
+    let witness=SongWitness::open(&request,1000,7000,n)?.unwrap();
+    assert!(SongWitness::open(&request,1001,7000,n).is_err());
+    let mut observer=Observer::new(rate,1024,1024,1<<20,&|_|Ok(()))?.unwrap();
+    let bad=sample(466.1638,1.);let good=sample(659.2551,1.);let collapsed=sample(659.2551,0.2);
+    let b=observer.song_fit(&bad,336,7000,1000,256,16,&witness,&|_|Ok(()))?.unwrap();
+    let z=observer.song_fit(&good,336,7000,1000,256,16,&witness,&|_|Ok(()))?.unwrap();
+    assert!(song_needs_alternative(&b)&&b.loss-z.loss>0.08);
+    let base=observer.observe(&bad,336,7000,&|_|Ok(()))?.unwrap();
+    let candidate=observer.observe(&good,336,7000,&|_|Ok(()))?.unwrap();
+    let quiet=observer.observe(&collapsed,336,7000,&|_|Ok(()))?.unwrap();
+    let (selected,proof)=compare_song(&base,&candidate,&b,&z,None,&witness,"");assert!(selected,"{proof}");
+    assert!(!compare_song(&base,&quiet,&b,&z,None,&witness,"").0);
+    // A window whose actual voice note cannot enclose both splice outcomes
+    // remains unsupported rather than matching a future/adjacent note.
+    let mut short=request.clone();short["songHarmonyWitness"]["notes"][0]["start"]=json!(3300);
+    short["songHarmonyWitness"]["notes"][0]["end"]=json!(3500);
+    let short=SongWitness::open(&short,1000,7000,n)?.unwrap();
+    assert!(observer.song_fit(&good,336,7000,1000,256,16,&short,&|_|Ok(()))?.is_none());Ok(())
+ }
+
 }

@@ -659,7 +659,9 @@ impl NativeSession{
                 }
             }
             if let Some((declared,_))=&independent_config{config["artworkIndependentDetailFlow"]=declared.clone();}
-            if independent_config.is_some(){config["artworkSharedIndependentDetail"]=json!("asterion.artwork-shared-independent-detail/1");}
+            if independent_config.is_some(){config["artworkSharedIndependentDetail"]=json!("asterion.artwork-shared-independent-detail/1");
+                if channels==4&&w%lw==0&&h%lh==0{config["artworkParentDetail"]=json!("asterion.artwork-parent-shared-detail/1");}}
+
             if latent_detail_available{config["artworkLatentDetail"]=json!(crate::owned_artwork_corpus::latent_detail::POLICY);}
             if !specialist_catalog.is_null(){config["artworkSpecialistCatalog"]=specialist_catalog;}
             if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
@@ -1048,9 +1050,84 @@ impl NativeSession{
         let physical_foundation=q.get("artworkPhysicalFoundation");
         if physical_foundation.is_some()&&(!studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||
             q.get("artworkLattice").is_some()||q.get("artworkOverview").is_some()||x!=0||y!=0){return Err("E_SCOPE: actual authored camera foundation alternative".into());}
+        // Post-five-pass actual parent detail, at the exact original
+        // resolution. A signed acquired independent fine field is integrated
+        // by the host over one common global lattice, not separately inside
+        // each overlapping image tile. Actual parent pixels supply the
+        // source codec and receive only the learned centered fine band.
+        let parent_detail=q.get("artworkParentDetail");
+        let parent_detail_kind=if let Some(row)=parent_detail{
+            let Some((declared,g))=independent_config.as_ref()else{return Err("E_SCOPE: acquired parent detail field".into())};
+            let kind=operative::field(row,"kind")?;
+            let [vw,vh]:[usize;2]=serde_json::from_value(row["visibleFrame"].clone())?;
+            let sha=operative::field(row,"parentRasterSha256")?;Digest::from_str(sha)?;
+            if row["schema"]!="asterion.artwork-parent-shared-detail/1"||!studio||!creative_coverage||correction||texture_requested||
+                !independent_requested||channels!=4||artwork!=Some(ArtworkPhase::FineConstruction)||stage!="refine"||
+                !matches!(kind,"encode"|"velocity"|"apply")||w%lw!=0||h%lh!=0||w/lw!=g.f||h/lh!=g.f||
+                x%g.f!=0||y%g.f!=0||vw==0||vh==0||vw>cw||vh>ch||
+                cw!=vw.div_ceil(g.f).checked_mul(g.f).ok_or("E_LIMIT: parent detail frame")?.max(w)||
+                ch!=vh.div_ceil(g.f).checked_mul(g.f).ok_or("E_LIMIT: parent detail frame")?.max(h)||
+                x.checked_add(w).is_none_or(|v|v>cw)||y.checked_add(h).is_none_or(|v|v>ch)||
+                q.get("artworkOverview").is_some()||q.get("artworkIdentityReferencePlans").is_some()||q.get("artworkPhysicalDetail").is_some(){
+                return Err("E_SCOPE: exact original aligned shared fine-band parent".into());
+            }
+            if kind=="velocity"{
+                if q.get("rgba").is_some()||q["artworkSharedDetail"]["kind"]!="velocity"||q["artworkLattice"]["kind"]!="decode"{return Err("E_SCOPE: parent detail shared velocity state".into())}
+                let base=operative::field(row,"baseLatticeSha256")?;Digest::from_str(base)?;
+            }else{
+                if q.get("artworkLattice").is_some()||q.get("artworkSharedDetail").is_some(){return Err("E_SCOPE: direct parent detail tile".into())}
+                let count=w.checked_mul(h).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: actual parent detail raster")?;
+                let parent=bytes(operative::field(q,"rgba")?,count)?;
+                let tile_sha=global_reference::sha(&parent);
+                if row["sourceTileSha256"]!=tile_sha{return Err("E_INTEGRITY: exact parent detail source pixels".into());}
+                // Padded cells outside the real requested canvas carry zero
+                // observed coverage and no hidden RGB. They cannot change
+                // covered boundary statistics or inject a false texture.
+                for j in 0..h{b.check()?;for i in 0..w{
+                    if (x+i>=vw||y+j>=vh)&&parent[4*(j*w+i)..4*(j*w+i)+4]!=[0;4]{return Err("E_EVIDENCE: parent detail padding is not actual zero coverage".into())}
+                }}
+                let _resident=self.reserve_external((count as u64).checked_mul(64).ok_or("E_LIMIT: actual parent detail tile workspace")?)?;
+                let vals=(0..4).flat_map(|k|parent.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+                let mut proof=json!({"schema":"asterion.artwork-parent-shared-detail/1","kind":kind,"parentRasterSha256":sha,
+                    "sourceTileSha256":tile_sha,"visibleFrame":[vw,vh],"frame":[cw,ch],"globalCell":[x/g.f,y/g.f],
+                    "actualOriginalResolution":true,"claimsCanonicalTruth":false});
+                if kind=="encode"{
+                    let mut r=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":{"shape":[1,4,h,w],"values":vals}}}),b,cancel.clone())?;
+                    self.check_output_retention(&r["dependencies"],"export",&cancel)?;
+                    if r["namespace"]!=self.source.namespace()||r["revision"]!=self.source.revision(){return Err("E_STALE: parent detail source encoder".into());}
+                    let wire=lattice_wire(&r["result"]["outputs"]["latent"].take(),lc,lh,lw,b)?;
+                    proof["latentWireSha256"]=json!(global_reference::sha(wire.as_bytes()));proof["latent"]=json!(wire);
+                }else{
+                    let shape=crate::owned_inference::integers(&declared["state"])?;
+                    let base=crate::owned_inference::Tensor::new(vec![1,4,h,w],vals)?;
+                    let detail_raw=lattice_tensor(&row["detailState"],shape[1],lh,lw,b)?;
+                    let detail=crate::native_kernels::tensor_for(&detail_raw,&Value::Null)?;
+                    let base_lattice=operative::field(row,"baseLatticeSha256")?;Digest::from_str(base_lattice)?;
+                    let field=operative::field(row,"fieldLatticeSha256")?;Digest::from_str(field)?;
+                    let refined=independent_detail::apply(*g,&base,&detail,b)?;
+                    let mut pixels=parent.clone();let mut changed=0u64;let mut visible=0u64;
+                    for i in 0..w*h{if i%w==0{b.check()?;}if parent[4*i+3]>0{
+                        visible+=1;
+                        for c in 0..3{let value=((refined.values[c*w*h+i].clamp(-1.,1.)+1.)*127.5).round().clamp(0.,255.)as u8;
+                            if pixels[4*i+c]!=value{changed+=1;}pixels[4*i+c]=value;}
+                    }}
+                    let hex=b"0123456789abcdef";let mut wire=String::with_capacity(pixels.len()*2);
+                    for v in &pixels{wire.push(hex[(v>>4)as usize]as char);wire.push(hex[(v&15)as usize]as char);}
+                    proof["outputSha256"]=json!(global_reference::sha(&pixels));proof["rgba"]=json!(wire);
+                    proof["detailWireSha256"]=json!(global_reference::sha(operative::field(row,"detailState")?.as_bytes()));
+                    proof["baseLatticeSha256"]=json!(base_lattice);proof["fieldLatticeSha256"]=json!(field);
+                    proof["visiblePixels"]=json!(visible);proof["changedColorSamples"]=json!(changed);proof["actualParentAlphaPreserved"]=json!(true);
+                    proof["parentCellMeanConstrained"]=json!(true);proof["baseCodecRedecoded"]=json!(false);
+                }
+                let answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkParentDetail":proof,"qualityAccepted":false});
+                b.output(&answer)?;return Ok(answer)
+            }
+            Some(kind)
+        }else{None};
         let lattice=q.get("artworkLattice");
         let lattice_kind=if let Some(row)=lattice{
-            if !studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||
+            let parent_velocity=parent_detail_kind==Some("velocity")&&artwork==Some(ArtworkPhase::FineConstruction)&&stage=="refine"&&row["kind"]=="decode";
+            if !studio||!creative_coverage||correction||texture_requested||(!parent_velocity&&(artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"))||
                 row["schema"]!="asterion.artwork-shared-heun/1"||w%lw!=0||h%lh!=0||x%(w/lw)!=0||y%(h/lh)!=0||
                 row["shape"]!=json!([1,lc,lh,lw]){
                 return Err("E_SCOPE: exact shared Artwork foundation lattice".into());
@@ -1078,7 +1155,13 @@ impl NativeSession{
             if semantic["schema"]!=independent_detail::SEMANTIC_POLICY{return Err("E_MODEL: actual semantic detail declaration".into());}
             let width=usize::try_from(semantic["width"].as_u64().ok_or("E_MODEL: actual semantic detail width")?)?;
             let construction=&q["artworkConstruction"];let mut cue=independent_detail::cues(construction,true,false);
-            let crop=if let Some(scope)=q.get("artworkDetailSemanticFrame"){if !lattice_decode{return Err("E_SCOPE: shared semantic detail scope".into())}Some(scoped_context::foundation_crop(scope,[cw,ch])?)}else{None};
+            let crop=if let Some(parent)=parent_detail{
+                // Parent detail has an exact top-left original pixel frame,
+                // not Foundation's center-first aspect crop. Translate
+                // authored subject bounds into the actual padded lattice.
+                let [vw,vh]:[usize;2]=serde_json::from_value(parent["visibleFrame"].clone())?;
+                Some([0,0,vw,vh])
+            }else if let Some(scope)=q.get("artworkDetailSemanticFrame"){if !lattice_decode{return Err("E_SCOPE: shared semantic detail scope".into())}Some(scoped_context::foundation_crop(scope,[cw,ch])?)}else{None};
             if artwork==Some(ArtworkPhase::FineConstruction)||crop.is_some(){
                 let mut local=Vec::new();let mut complete=true;
                 for character in construction["characters"].as_array().into_iter().flatten(){
@@ -1116,11 +1199,14 @@ impl NativeSession{
                     return Err("E_INTEGRITY: actual acquired shared independent detail velocity".into());
                 }
                 let velocity=lattice_wire(&r["result"]["outputs"]["state"].take(),shape[1],lh,lw,b)?;
-                let answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkSharedDetail":{
+                let mut answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkSharedDetail":{
                     "schema":"asterion.artwork-shared-independent-detail/1","kind":"velocity","time":time,"shape":shape,
                     "inputWireSha256":format!("{:x}",Sha256::digest(operative::field(row,"state")?.as_bytes())),
                     "latentWireSha256":format!("{:x}",Sha256::digest(operative::field(&q["artworkLattice"],"state")?.as_bytes())),
                     "globalCell":[x/g.f,y/g.f],"velocity":velocity,"semanticContextCells":semantic_cells},"qualityAccepted":false});
+                if let Some(parent)=parent_detail{answer["artworkParentDetail"]=json!({"schema":"asterion.artwork-parent-shared-detail/1","kind":"velocity",
+                    "parentRasterSha256":parent["parentRasterSha256"],"visibleFrame":parent["visibleFrame"],"frame":[cw,ch],
+                    "baseLatticeSha256":parent["baseLatticeSha256"],"globalCell":[x/g.f,y/g.f],"claimsCanonicalTruth":false});}
                 b.output(&answer)?;return Ok(answer)
             }
         }

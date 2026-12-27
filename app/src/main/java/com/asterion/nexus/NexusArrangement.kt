@@ -233,7 +233,7 @@ internal object NexusArrangement {
             val artistMacro=artistModel?.optString("macroAccentPolicy")=="asterion.artist-macro-accent-relation/1"||
                 artistModel?.optString("macroTransitionPolicy")=="asterion.artist-acoustic-transition-grammar/1"
             val macroRecordMaximum=Math.addExact(
-                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(ensembleTrajectory!=null)512 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1792 else 0)+(if(timbreVocabulary)1024 else 0)+(if(globalForm)512 else 0),
+                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(ensembleTrajectory!=null)512 else 0)+(if(songClock?.harmony!=null)2048 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1792 else 0)+(if(timbreVocabulary)1024 else 0)+(if(globalForm)512 else 0),
                     if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
                 learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
@@ -487,6 +487,23 @@ internal object NexusArrangement {
                             }
                             harmonicRetakeChain=p.digest("$harmonicRetakeChain/${p.digest(receipt)}/$sha")
                         }
+                        var songHarmonyCompared=0L;var songHarmonySelected=0L
+                        var songHarmonyBefore=0.0;var songHarmonyAfter=0.0
+                        var songHarmonyChain=p.digest(key+"/"+NexusOriginalSongClock.HARMONY)
+                        fun songHarmonyReceipt(receipt:JSONObject?,position:Int,frames:Int,sha:String,requested:JSONObject?=null){
+                            if(receipt==null)return
+                            val course=checkNotNull(songClock?.harmony)
+                            val remaining=Math.toIntExact(receipt.getLong("witnessThrough")-position)
+                            require(remaining in 1..window)
+                            val expected=checkNotNull(course.witness(position.toLong(),remaining,window))
+                            if(requested!=null)require(p.same(expected,requested))
+                            songHarmonyCompared++
+                            if(NexusOriginalSongClock.verifyHarmony(receipt,expected,position.toLong(),frames,sha)){
+                                songHarmonySelected++;songHarmonyBefore+=receipt.getDouble("baselineTension")
+                                songHarmonyAfter+=receipt.getDouble("candidateTension")
+                            }
+                            songHarmonyChain=p.digest("$songHarmonyChain/${p.digest(receipt)}/$sha")
+                        }
                         fun harmonicReceipt(receipt:JSONObject?,plannedFrames:Int,actualSha:String){
                             if(harmonicVocabulary){
                                 val row=checkNotNull(receipt)
@@ -695,6 +712,7 @@ internal object NexusArrangement {
                                 recordReceipts(macroRow?.optJSONObject("receipts"))
                                 harmonicReceipt(macroRow?.optJSONObject("harmonicGoal"),n,macroPcmSha.orEmpty())
                                 harmonicRetake(macroRow?.optJSONObject("harmonicContinuityRetake"),position,n,macroPcmSha.orEmpty())
+                                songHarmonyReceipt(macroRow?.optJSONObject("songHarmonyRetake"),position,n,macroPcmSha.orEmpty())
                                 if(wholeClockReceipt(macroRow?.optJSONObject("wholeFormClock"),position.toLong()))wholeFormWindows++
                                 sectionFeedback?.append(position.toLong(),data,signal::throwIfCanceled)
                                 completeWave.update(data)
@@ -796,6 +814,8 @@ internal object NexusArrangement {
                                     require(at>=0&&at+prefixFrames<=position)
                                     q.put("motif",prefix(pcm,at.toInt()+prefixFrames,prefixFrames,channels))
                                 }
+                                if(position>0&&!recall&&harmonicVocabulary)songClock?.harmony?.witness(position.toLong(),renderRemaining,window)
+                                    ?.let{q.put("songHarmonyWitness",it)}
                                 pulse?.attach(q,checkNotNull(span),pcm)
                                 val r=invoke(q)
                                 val harmonicProof=r.optJSONObject("harmonicGoalConditioning")
@@ -851,6 +871,8 @@ internal object NexusArrangement {
                                 harmonicReceipt(harmonicProof,n,if(harmonicProof!=null)r.getJSONObject("delivery").getString("sha256") else "")
                                 val retuneProof=r.optJSONObject("harmonicContinuityRetake")
                                 harmonicRetake(retuneProof,position,n,if(retuneProof!=null)r.getJSONObject("delivery").getString("sha256") else "")
+                                val songProof=r.optJSONObject("songHarmonyRetake")
+                                songHarmonyReceipt(songProof,position,n,if(songProof!=null)r.getJSONObject("delivery").getString("sha256") else "",q.optJSONObject("songHarmonyWitness"))
                                 if(causalHistory){
                                     val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(data))
                                     history=observedHistory(r.getJSONObject("history"),position+n,digest)
@@ -871,6 +893,7 @@ internal object NexusArrangement {
                                     if(sectionProof!=null)row.put("sectionRelation",sectionProof)
                                     if(harmonicProof!=null)row.put("harmonicGoal",harmonicProof)
                                     if(retuneProof!=null)row.put("harmonicContinuityRetake",retuneProof)
+                                    if(songProof!=null)row.put("songHarmonyRetake",songProof)
                                     if(wholeProof!=null)row.put("wholeFormClock",wholeProof)
                                     val witness=actualReprise(history,section)
                                     if(witness!=null)row.put("repriseWitness",witness)
@@ -915,6 +938,10 @@ internal object NexusArrangement {
                         signal.throwIfCanceled()
                         if(sectionFeedback!=null)record.put("actualAcousticSectionOutcomes",sectionFeedback.complete())
                         if(ensembleMacro)record.put("actualEnsembleMacroDecisions",ensembleMacroDecisions)
+                        songClock?.harmony?.let{record.put("measuredSongHarmony",JSONObject().put("policy",NexusOriginalSongClock.HARMONY)
+                            .put("sourceDigest",it.sourceDigest).put("comparedWindows",songHarmonyCompared).put("selectedWindows",songHarmonySelected)
+                            .put("selectedBaselineTensionSum",songHarmonyBefore).put("selectedCandidateTensionSum",songHarmonyAfter)
+                            .put("receiptChain",songHarmonyChain).put("claimsMusicalQuality",false))}
                         if(sectionRelation)record.put("actualSectionRelationConditioning",sectionRelations)
                         if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
                         if(causalHistory)record.put("causalHistory",checkNotNull(history))

@@ -45,9 +45,52 @@ pub(super) fn decode_field(page:&Value,extent:[u64;2],sha:&str,edition:&str,shap
     Tensor::new(shape.to_vec(),values)
 }
 
+/// Read one exact enrolled host-signed manifest member under the existing
+/// raw checkpoint's private journal grant. Neither a caller-supplied path
+/// nor a lossy independently fitted cohort crosses the ABI.
+pub(super) fn read_original_page(root:&std::path::Path,descriptor:&Value,b:&mut Budget<'_>)->Result<Value>{
+    use std::io::Read;
+    let sha=digest(&descriptor["pageSha256"])?;
+    let bytes=descriptor["pageBytes"].as_u64().filter(|n|*n>0).ok_or("E_EVIDENCE: exact reviewed page extent")?;
+    if bytes>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: exact reviewed page read window".into())}
+    let path=root.join(format!("e08-raw-fit-{sha}.json"));
+    let meta=std::fs::symlink_metadata(&path)?;
+    if !meta.file_type().is_file()||meta.len()!=bytes{return Err("E_INTEGRITY: exact reviewed page changed extent or type".into())}
+    b.charge(bytes.checked_mul(3).ok_or("E_LIMIT: exact reviewed page work")?,bytes)?;
+    let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(bytes)?)?;raw.resize(usize::try_from(bytes)?,0);
+    let mut file=std::fs::File::open(path)?;
+    for v in raw.chunks_mut(64<<10){b.check()?;file.read_exact(v)?;}
+    let mut extra=[0u8;1];if file.read(&mut extra)?!=0||hash(&raw)!=sha{return Err("E_INTEGRITY: exact reviewed page digest".into())}
+    let previous=b.limits.memory_bytes;
+    b.limits.memory_bytes=previous-bytes;
+    let parsed=parse(&raw,b);
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_add(bytes).ok_or("E_LIMIT: reviewed page buffer release")?;
+    let value=parsed?;
+    if value["source"]!=descriptor["source"]||value["qualificationGroup"]!=descriptor["qualificationGroup"]||
+        value["partition"]!=descriptor["partition"]||value.get("cachedField").is_none()||value.get("recognition").is_some(){
+        return Err("E_INTEGRITY: enrolled reviewed page scope changed".into())}
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn signed_page_descriptor_reopens_exact_original_and_rejects_changed_group_or_payload()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let source="a".repeat(64);let folder=tempfile::tempdir()?;
+        let original=json!({"source":source,"qualificationGroup":source,"partition":"study","cachedField":{"example":"retained actual field"}});
+        let raw=serde_json::to_vec(&original)?;let sha=hash(&raw);
+        let path=folder.path().join(format!("e08-raw-fit-{sha}.json"));
+        std::fs::write(&path,&raw)?;
+        let mut descriptor=json!({"source":source,"qualificationGroup":source,"partition":"study","pageSha256":sha,"pageBytes":raw.len()});
+        assert_eq!(read_original_page(folder.path(),&descriptor,&mut b)?,original);
+        descriptor["partition"]=json!("held");
+        assert!(read_original_page(folder.path(),&descriptor,&mut b).is_err());
+        descriptor["partition"]=json!("study");
+        let mut changed=raw.clone();changed[0]=b'[';std::fs::write(&path,&changed)?;
+        assert!(read_original_page(folder.path(),&descriptor,&mut b).is_err());
+        Ok(())
+    }
     #[test]fn retained_field_reuses_exact_acquired_float_bits_and_rejects_changed_source_or_edition()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let source="a".repeat(64);let edition="b".repeat(64);

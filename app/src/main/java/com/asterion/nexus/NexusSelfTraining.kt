@@ -424,6 +424,16 @@ internal object NexusSelfTraining {
                 (0 until a.length()).map(a::getString).toSet()}.orEmpty()
             val frozen=row.optJSONObject("fullCreatorPopulation")?:run{
                 val sourceCourse=row.optJSONObject("creatorAutoCourseFocus")
+                val replay=row.optJSONObject("creatorDiagnostic")?.takeIf{it.optBoolean("afterCurriculumExhaustion")}
+                if(replay!=null){
+                    val current=NexusIntegratedExecutables.acquisition(c,profile)
+                    if(sourceCourse!=null||current?.optString("requestSha256")!=replay.getString("parentRequest")||
+                        NexusIntegratedExecutables.focus(c,profile)!=null||NexusIntegratedExecutables.expansion(c,profile)!=null){
+                        record(c,row,"complete","The isolated Creator correction no longer matches the retained numerical parent. No source was repeated.",s)
+                        NexusSelfTrainingCoverage(c,"E09").use{it.finish(campaign)}
+                        return false
+                    }
+                }
                 sourceCourse?.let{focus->
                     val current=NexusIntegratedExecutables.acquisition(c,"E09")
                     if(current?.optString("requestSha256")!=focus.getString("parentRequest")||
@@ -453,10 +463,18 @@ internal object NexusSelfTraining {
                         if(measured>NexusLocalCreatorGenesis.envelopeCapacity())return false
                         val frozenCandidate=NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=candidate,graph=graph)
                         sourceCourse?.let{frozenCandidate.put("exactSourceCourse",it)}
+                        replay?.let{frozenCandidate.put("correctiveFocus",it)}
                         val actual=NexusLocalCreatorGenesis.restore(frozenCandidate,s).prepare(c,s)
                         return p.utf8(actual.toString()).size<=NexusJournalWire.request
                     }
-                    if(row.has("creatorAutoEvidenceSha")){
+                    if(replay!=null){
+                        // Purposefully revisit independent authored evidence
+                        // only for the diagnosed, changed numerical role.
+                        // Never put the diagnostic holdout into the teaching population.
+                        NexusCreatorFullPair.correctiveReplay(c,id,s,fullSeen,::fits).also{
+                            row.put("creatorActualRoots",JSONArray()).put("creatorRemaining",false)
+                        }
+                    }else if(row.has("creatorAutoEvidenceSha")){
                         val source=row.getString("creatorAutoEvidenceSha")
                         val exact=if(row.has("creatorAutoTaxonomyFamily")){
                             val catalog=NexusK07Transfer.catalogs(c,s).singleOrNull{it.optString("namespace")==row.getString("creatorAutoEvidenceNamespace")}
@@ -482,6 +500,17 @@ internal object NexusSelfTraining {
                     record(c,row,"complete","The newly offered Knowledge revision is no longer independently eligible or was already studied. No unrelated lesson was repeated.",s)
                     return false
                 }
+                // An ordinary newly opened Train campaign must not repeat
+                // the first complete source pass merely because its round
+                // number reset to zero. This check is before any frozen or
+                // signed numerical work, preserving all historic resumptions.
+                val selectedRoots=NexusCreatorFullPair.learnedSources(pair)
+                if(row.optJSONObject("creatorDiagnostic")==null&&selectedRoots.isNotEmpty()&&
+                    NexusSelfTrainingCoverage(c,"E09").use{coverage->selectedRoots.all{coverage.excluded(campaign,it)}}){
+                    NexusSelfTrainingCoverage(c,"E09").use{it.finish(campaign)}
+                    record(c,row,"complete","No new independent Creator source fits the current study. The best existing edition is retained without repeating accepted sources.",s)
+                    return false
+                }
                 NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=pair,graph=graph).also{
                     sourceCourse?.let{focus->it.put("exactSourceCourse",focus)}
                     row.optJSONObject("creatorDiagnostic")?.takeIf{sourceCourse==null}?.let{diagnostic->
@@ -496,7 +525,8 @@ internal object NexusSelfTraining {
             val actualRoots=row.optJSONArray("creatorActualRoots")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
             val allRoots=frozen.optJSONObject("fullPair")?.let(NexusCreatorFullPair::learnedSources).orEmpty()
             val exhausted=NexusSelfTrainingCoverage(c,"E09").use{coverage->allRoots.all{coverage.excluded(campaign,it)}}
-            if(row.optInt("creatorRound",0)>0&&exhausted){
+            val exhaustedReplay=frozen.optJSONObject("correctiveFocus")?.optBoolean("afterCurriculumExhaustion")==true
+            if(row.optInt("creatorRound",0)>0&&exhausted&&!exhaustedReplay){
                 NexusSelfTrainingCoverage(c,"E09").use{it.finish(campaign)}
                 record(c,row,"complete","All currently usable independent Creator pairs have been processed. The tested learned state is retained.",s)
                 return false
@@ -515,7 +545,17 @@ internal object NexusSelfTraining {
                     // No optimizer request exists yet. Resume the ordinary
                     // novel course rather than spending a targeted run on
                     // an already exposed comparison or stopping the campaign.
-                    s.throwIfCanceled();frozen.remove("correctiveFocus");row.remove("creatorDiagnostic")
+                    s.throwIfCanceled()
+                    if(exhaustedReplay){
+                        // An already consumed corpus cannot justify an
+                        // ordinary repeated lesson just because a new test
+                        // for the isolated experiment is unavailable.
+                        row.put("deferredCorrectiveFocus",diagnostic)
+                        NexusSelfTrainingCoverage(c,"E09").use{it.finish(campaign)}
+                        record(c,row,"complete","The remaining Creator correction needs an independent construction exercise. The best existing edition is retained.",s)
+                        return false
+                    }
+                    frozen.remove("correctiveFocus");row.remove("creatorDiagnostic")
                     row.put("deferredCorrectiveFocus",diagnostic)
                     ordinaryHoldout()
                 }else ordinaryHoldout()
@@ -586,8 +626,14 @@ internal object NexusSelfTraining {
             val automaticCorrection=frozen.optJSONObject("correctiveFocus")!=null
             // The held-out scalar comparisons suggest an isolated experiment,
             // not a new training target or an artistic quality judgment.
-            if(!improved&&(!anyFocus||automaticCorrection)&&previous!=null&&row.optBoolean("creatorRemaining")&&
-                NexusIntegratedExecutables.expansion(c,profile)==null){
+            val novelRemaining=row.optBoolean("creatorRemaining")
+            // A final failed broad lesson can still reveal a concrete role
+            // defect. Test it once with a changed isolated structure and a
+            // disjoint sealed exercise, even when no novel source is pending.
+            // The final replay itself cannot trigger an endless replay chain.
+            val finalDiagnosticCandidate=!novelRemaining&&!automaticCorrection&&sourceCourse==null&&!anyFocus
+            if(!improved&&(!anyFocus||automaticCorrection)&&previous!=null&&!exhaustedReplay&&
+                (novelRemaining||finalDiagnosticCandidate)&&NexusIntegratedExecutables.expansion(c,profile)==null){
                 val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
                 val role=NexusCreatorLearningPriority.choose(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))
                 val heldPair=held.optJSONObject("fullPair")
@@ -631,6 +677,7 @@ internal object NexusSelfTraining {
                             .put("sealedWorks",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("workSha256")}))
                         if(growth!=null&&admission!=null)next.put("plan",growth).put("growthAdmission",admission)
                             .put("parametersAdded",admission.getLong("parametersAdded"))
+                        if(finalDiagnosticCandidate)next.put("afterCurriculumExhaustion",true)
                         row.put("nextCorrectiveFocus",next)
                     }
                 }
@@ -697,7 +744,9 @@ internal object NexusSelfTraining {
             }else{
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"failed","Independent Creator comparison did not improve; previous usable edition retained.",result)
             }
-            val continueStudy=(constructorObserved&&row.optBoolean("creatorRemaining")||automaticCorrection&&!constructorObserved)&&allRoots.isNotEmpty()
+            val finalReplayPending=row.optJSONObject("nextCorrectiveFocus")?.optBoolean("afterCurriculumExhaustion")==true
+            val continueStudy=!exhaustedReplay&&(finalReplayPending||
+                constructorObserved&&row.optBoolean("creatorRemaining")||automaticCorrection&&!constructorObserved)&&allRoots.isNotEmpty()
             NexusSelfTrainingCoverage(c,"E09").use{coverage->
                 // An isolated non-constructor update did not study these
                 // Knowledge pairs. Do not mark untouched evidence consumed.

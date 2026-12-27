@@ -716,6 +716,33 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
 #[cfg(test)]mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]fn exact_parent_highband_matches_overlapping_global_cells_and_preserves_coverage()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000,..Default::default()},&cancel);
+        let g=geometry(&[1,4,4,4],&[1,12,2,2],&[1,2,2,2],2,1)?;
+        // Two source windows at globally aligned x offsets 0 and 2, using
+        // the SAME shared detail cells. Partial alpha and hidden values are
+        // retained; each overlapping cell has the same observed parent data.
+        let make=|x:usize|->Result<(Tensor,Tensor)>{
+            let mut parent=Vec::new();
+            for c in 0..4{for y in 0..4{for i in 0..4{
+                let u=x+i;
+                parent.push(if c==3{if (u+y)%5==0{-1.}else if (u+y)%3==0{0.}else{1.}}
+                    else{(c as f32*0.1+u as f32*0.05-y as f32*0.04).clamp(-1.,1.)});
+            }}}
+            let mut detail=Vec::new();for c in 0..12{for y in 0..2{for i in 0..2{
+                detail.push(((c%4) as f32-1.5)*0.12+(x/2+i+y) as f32*0.015);
+            }}}
+            Ok((Tensor::new(vec![1,4,4,4],parent)?,Tensor::new(vec![1,12,2,2],detail)?))
+        };
+        let(a,da)=make(0)?;let(z,dz)=make(2)?;
+        let p=apply(g,&a,&da,&mut b)?;let q=apply(g,&z,&dz,&mut b)?;
+        assert_ne!(p.values,a.values);
+        for c in 0..4{for y in 0..4{for i in 0..2{
+            assert_eq!(p.values[c*16+y*4+i+2],q.values[c*16+y*4+i]);
+        }}}
+        assert_eq!(&p.values[48..],&a.values[48..]);assert_eq!(&q.values[48..],&z.values[48..]);
+        Ok(())
+    }
     #[test]fn native_independent_detail_field_is_exactly_new_and_recoverable()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&stop);
         use crate::owned_artwork_corpus as lesson;

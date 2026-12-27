@@ -797,12 +797,16 @@ impl NativeSession{
             phrase.split(", ").all(|v|v!="changing pitch-class energy")&&
             at.zip(section_start).is_some_and(|(a,z)|a>z)&&
             at.zip(q["sectionClock"]["end"].as_u64()).is_some_and(|(a,z)|a.checked_add(remaining as u64).is_some_and(|e|e<=z));
+        let song_witness=if q.get("songHarmonyWitness").is_some(){
+            if !harmonic||!continued||recalled||guide.is_some(){return Err("E_SCOPE: original song harmonic comparison requires independent original Sound continuation".into())}
+            harmonic_continuity::SongWitness::open(q,at.ok_or("E_CLOCK: performed song position")?,remaining,frames)?
+        }else{None};
         let bridge_radius=(rate as usize*3/1000).min(prefix/4).min((frames-prefix-2)/2);
         let bridge_taper=(rate as usize*3/1000).max(1).min(frames-prefix-bridge_radius);
         let interior_start=prefix.saturating_add(bridge_radius).saturating_add(bridge_taper);
         let interior_end=frames.min(prefix.saturating_sub(bridge_radius).saturating_add(remaining));
         let mut alternative_args=None;let mut _alternative_hold=None;
-        if possible_retune&&interior_end>interior_start&&interior_end-interior_start>=rate as usize/16{
+        if (possible_retune||song_witness.is_some())&&interior_end>interior_start&&interior_end-interior_start>=rate as usize/16{
             // Retain identical acquired conditioning only when the live
             // physical resource authority grants room for the extra arm.
             if let Ok(bytes)=crate::native_program::value_bytes(&args,b.limits.memory_bytes,0){
@@ -840,7 +844,7 @@ impl NativeSession{
             Err(e)=>return Err(e)
         };
         let native_work=b.work.saturating_sub(baseline_work);let native_wire=b.output_bytes.saturating_sub(baseline_wire);
-        let mut continuity_retake=None;
+        let mut continuity_retake=None;let mut song_retake=None;
         if let Some(mut alternate)=alternative_args{
             let limits=b.limits.clone();
             // Keep the mandatory splice, output, and causal-history grant
@@ -857,15 +861,22 @@ impl NativeSession{
                     let observe=|n:u64|->Result<()>{b.check()?;let k=used.get().checked_add(n).ok_or("E_LIMIT: Sound harmonic continuity work")?;
                         if k>budget{return Err("E_RESOURCE_EXHAUSTED: optional Sound harmonic observation".into())}used.set(k);Ok(())};
                     let observed=(||->Result<Option<_>>{
-                        let Some(mut observer)=harmonic_continuity::Observer::new(rate as usize,prefix,interior_end-interior_start,b.limits.memory_bytes/8,&observe)?else{return Ok(None)};
-                        let Some(reference)=observer.observe(&prior,0,prefix,&observe)?else{return Ok(None)};
+                        let Some(mut observer)=harmonic_continuity::Observer::new(rate as usize,if possible_retune{prefix}else{interior_end-interior_start},interior_end-interior_start,b.limits.memory_bytes/8,&observe)?else{return Ok(None)};
+                        let reference=if possible_retune{observer.observe(&prior,0,prefix,&observe)?}else{None};
                         let Some(base)=observer.observe(&pcm,interior_start,interior_end,&observe)?else{return Ok(None)};
-                        Ok(Some((observer,reference,base)))
+                        let song=if let Some(witness)=&song_witness{
+                            let size=(rate as usize/16).max(2).checked_next_power_of_two().ok_or("E_LIMIT: original song local spectrum")?;
+                            if let Some(mut local)=harmonic_continuity::Observer::new(rate as usize,size,size,b.limits.memory_bytes/8,&observe)?{
+                                local.song_fit(&pcm,interior_start,interior_end,at.unwrap(),prefix,bridge_radius,witness,&observe)?.map(|fit|(local,fit))
+                            }else{None}
+                        }else{None};
+                        Ok(Some((observer,reference,base,song)))
                     })();drop(observe);b.charge(used.get(),0)?;
-                    let Some((mut observer,reference,base))=observed?else{return Ok(None)};
-                    if !harmonic_continuity::needs_alternative(&reference,&base){return Ok(None)}
+                    let Some((mut observer,reference,base,mut song))=observed?else{return Ok(None)};
+                    let song_priority=song.as_ref().is_some_and(|(_,fit)|harmonic_continuity::song_needs_alternative(fit));
+                    if !song_priority&&!reference.as_ref().is_some_and(|reference|harmonic_continuity::needs_alternative(reference,&base)){return Ok(None)}
                     if native_work>b.limits.work.saturating_sub(b.work)||native_wire>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(None)}
-                    let mut seed=Sha256::new();seed.update(harmonic_continuity::POLICY.as_bytes());seed.update(controls::seed(q)?);
+                    let mut seed=Sha256::new();seed.update((if song_priority{harmonic_continuity::SONG_POLICY}else{harmonic_continuity::POLICY}).as_bytes());seed.update(controls::seed(q)?);
                     let mut noise=Vec::new();noise.try_reserve_exact(latent)?;
                     for ch in 0..latent_channels{for i in 0..latent_frames{b.charge(32,0)?;noise.push(super::canvas::gaussian(&seed,ch,i,0)as f32);}}
                     alternate["state"]=json!({"shape":[1,latent_channels,latent_frames],"values":noise});
@@ -876,7 +887,18 @@ impl NativeSession{
                         if k>remaining{return Err("E_RESOURCE_EXHAUSTED: optional candidate Sound harmonic observation".into())}work.set(k);Ok(())
                     });b.charge(work.get(),0)?;
                     let Some(observed)=measured?else{return Ok(None)};
-                    let (selected,mut proof)=harmonic_continuity::compare(&reference,&base,&observed,phrase);
+                    let (selected,mut proof)=if let Some((local,fit))=&mut song{
+                        // Even a stable-own-wave retake must not regress a
+                        // simultaneously qualified, already performed vocal.
+                        let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+                        let candidate_fit=local.song_fit(&candidate,interior_start,interior_end,at.unwrap(),prefix,bridge_radius,song_witness.as_ref().unwrap(),&|n|{
+                            b.check()?;let k=used.get().checked_add(n).ok_or("E_LIMIT: candidate song harmonic work")?;
+                            if k>remaining{return Err("E_RESOURCE_EXHAUSTED: candidate song harmonic observation".into())}used.set(k);Ok(())
+                        });b.charge(used.get(),0)?;
+                        let Some(candidate_fit)=candidate_fit?else{return Ok(None)};
+                        harmonic_continuity::compare_song(&base,&observed,fit,&candidate_fit,reference.as_ref(),song_witness.as_ref().unwrap(),phrase)
+                    }else if let Some(reference)=&reference{harmonic_continuity::compare(reference,&base,&observed,phrase)}
+                    else{return Ok(None)};
                     proof["observedThrough"]=json!(at);proof["precedingFrames"]=json!(prefix);
                     proof["comparedFrames"]=json!(interior_end-interior_start);
                     proof["decodedOffset"]=json!(interior_start);
@@ -884,7 +906,8 @@ impl NativeSession{
                 })();
                 b.limits=limits;
                 match checked{
-                    Ok(Some((candidate,proof)))=>{if !candidate.is_empty(){pcm=candidate;}continuity_retake=Some(proof);}
+                    Ok(Some((candidate,proof)))=>{if !candidate.is_empty(){pcm=candidate;}
+                        if proof["policy"]==harmonic_continuity::SONG_POLICY{song_retake=Some(proof)}else{continuity_retake=Some(proof)}}
                     Ok(None)=>{},
                     Err(_)=>{b.check()?;}
                 }
@@ -992,6 +1015,13 @@ impl NativeSession{
             proof["deliveryOffset"]=json!(offset);
             proof["pcmSha256"]=result["delivery"]["sha256"].clone();
             result["harmonicContinuityRetake"]=proof;
+        }
+        if let Some(mut proof)=song_retake{
+            let offset=interior_start.checked_sub(start).ok_or("E_CLOCK: selected original song harmonic interior")?;
+            let delivered=dimension(&result["delivery"]["frames"])?;
+            if offset.checked_add(interior_end-interior_start).is_none_or(|z|z>delivered){return Err("E_CLOCK: exact compared original song interior not delivered".into())}
+            proof["deliveryOffset"]=json!(offset);proof["pcmSha256"]=result["delivery"]["sha256"].clone();
+            result["songHarmonyRetake"]=proof;
         }
         if harmonic&&result["harmonicGoalConditioning"].get("readback").is_some(){
             if let Some(sha)=result["delivery"]["sha256"].as_str().map(str::to_owned){

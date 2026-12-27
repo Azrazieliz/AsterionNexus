@@ -2141,7 +2141,8 @@ internal object NexusCreatorTraining {
     /** Partial semantics can observe the actual signed raw pyramid without
      * manufacturing a full production E08 edition. No update to its weights,
      * training journal, signature approval or canonical filing occurs. */
-    internal fun rawRecognitionApertures(c:Context,parent:JSONObject,observation:JSONObject,signal:CancellationSignal):JSONObject{
+    internal fun rawRecognitionApertures(c:Context,parent:JSONObject,observation:JSONObject,signal:CancellationSignal,
+                                        pages:List<JSONObject>?=null,preparePage:((JSONObject)->JSONObject)?=null):JSONObject{
         val id=parent.getString("job")
         NexusNativeHost.initialize(c)
         return NexusCreatorDrafts(c,id).exclusive{
@@ -2149,20 +2150,77 @@ internal object NexusCreatorTraining {
             require(actual.getString("requestSha256")==parent.getString("requestSha256")&&
                 actual.getString("checkpointSha256")==parent.getString("checkpointSha256"))
             val journal=Journal(c,id,signal=signal);val request=journal.read(0);val last=journal.read(STEPS)
-            require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1","asterion.e08-raw-aperture-extract/1")&&
-                observation.get("canonicalWrite")==false)
+            val paged=observation.optString("schema")=="asterion.e08-raw-aperture-paged-fit/1"
+            require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1",
+                "asterion.e08-raw-aperture-extract/1","asterion.e08-raw-aperture-paged-fit/1")&&
+                observation.get("canonicalWrite")==false&&paged==(pages!=null&&preparePage!=null))
+            val maximum=NexusCreatorSpans.maximum(request.json())
             val payload=p.copy(observation).put("rawRequestSha256",actual.getString("requestSha256"))
                 .put("rawCheckpointSha256",actual.getString("checkpointSha256"))
-            val wire=NexusSymbolicRequest.value(payload);val signed=sign(wire)
-            signal.throwIfCanceled()
-            val reply=org.asterion.runtime.InitialAcquisition.observeRawRecognitionApertures(request.raw,request.proof,last.raw,last.proof,
-                journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(request.json()),signed.raw,signed.proof)
-            signal.throwIfCanceled()
-            JSONObject(reply.toString(Charsets.UTF_8)).also{
-                require(it.getString("schema")=="asterion.e08-raw-aperture-concepts/1"&&it.getString("rawRequestSha256")==sha(request.raw)&&
-                    it.getString("rawCheckpointSha256")==sha(last.raw)&&it.getString("sourcePayloadSha256")==sha(wire)&&
-                    it.getBoolean("reviewOnly")&&!it.getBoolean("calibrated")&&!it.getBoolean("canonicalWrite")&&
-                    !it.getBoolean("automaticFilingAuthority"))
+            val prefix="e08-raw-fit-"
+            val pageName=Regex("e08-raw-fit-[a-f0-9]{64}\\.json")
+            val staged=mutableListOf<File>()
+            try{
+                if(paged){
+                    // The same exact job lock encloses staging, signed
+                    // manifest admission, the native read, and cleanup.
+                    // Only disposable private fit pages from a previously
+                    // interrupted fit can be reclaimed, never model spans.
+                    var occupied=0L
+                    java.nio.file.Files.newDirectoryStream(journal.spans.toPath()).use{entries->
+                        for(entry in entries){
+                            signal.throwIfCanceled()
+                            require(java.nio.file.Files.isRegularFile(entry,java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                            val name=entry.fileName.toString()
+                            if(pageName.matches(name))java.nio.file.Files.delete(entry)
+                            else occupied=Math.addExact(occupied,java.nio.file.Files.size(entry))
+                        }
+                    }
+                    val manifest=JSONArray()
+                    for(metadata in checkNotNull(pages)){
+                        signal.throwIfCanceled()
+                        val page=checkNotNull(preparePage)(metadata)
+                        require(page.getString("source")==metadata.getString("source")&&
+                            page.getString("qualificationGroup")==metadata.getString("qualificationGroup")&&
+                            page.getString("partition")==metadata.getString("partition")&&page.has("cachedField")&&!page.has("recognition"))
+                        val bytes=p.utf8(page.toString())
+                        require(bytes.isNotEmpty())
+                        val size=bytes.size.toLong()
+                        require(size<=maximum-occupied&&size<=NexusPhoneBudget.spendable(journal.spans)){
+                            "The exact reviewed E08 fit pages need more approved private job storage. No partial fit was substituted."
+                        }
+                        val digest=sha(bytes)
+                        val target=File(journal.spans,prefix+digest+".json")
+                        require(target.canonicalFile==target.absoluteFile&&!target.exists())
+                        staged.add(target)
+                        java.nio.channels.FileChannel.open(target.toPath(),java.nio.file.StandardOpenOption.CREATE_NEW,
+                            java.nio.file.StandardOpenOption.WRITE).use{channel->
+                            val data=java.nio.ByteBuffer.wrap(bytes)
+                            while(data.hasRemaining()){signal.throwIfCanceled();channel.write(data)}
+                            channel.force(true)
+                        }
+                        occupied=Math.addExact(occupied,size)
+                        manifest.put(JSONObject().put("source",metadata.getString("source")).put("qualificationGroup",metadata.getString("qualificationGroup"))
+                            .put("partition",metadata.getString("partition")).put("pageSha256",digest).put("pageBytes",size))
+                    }
+                    require(manifest.length()>0)
+                    payload.put("originals",manifest)
+                }
+                val wire=NexusSymbolicRequest.value(payload);val signed=sign(wire)
+                signal.throwIfCanceled()
+                val reply=org.asterion.runtime.InitialAcquisition.observeRawRecognitionApertures(request.raw,request.proof,last.raw,last.proof,
+                    journal.publicKey(),journal.spans,maximum,signed.raw,signed.proof)
+                signal.throwIfCanceled()
+                JSONObject(reply.toString(Charsets.UTF_8)).also{
+                    require(it.getString("schema")=="asterion.e08-raw-aperture-concepts/1"&&it.getString("rawRequestSha256")==sha(request.raw)&&
+                        it.getString("rawCheckpointSha256")==sha(last.raw)&&it.getString("sourcePayloadSha256")==sha(wire)&&
+                        it.getBoolean("reviewOnly")&&!it.getBoolean("calibrated")&&!it.getBoolean("canonicalWrite")&&
+                        !it.getBoolean("automaticFilingAuthority")&&(!paged||it.getInt("jointPagedOriginalCount")==checkNotNull(pages).size))
+                }
+            }finally{
+                // Failed/cancelled fits never replace the prior model.
+                // A failed cleanup is recoverable on the next exact job.
+                staged.forEach{runCatching{it.delete()}}
             }
         }
     }

@@ -150,6 +150,28 @@ fn summarize_policy(context:&Value,branches_enabled:bool,bound:bool,b:&mut Budge
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn unconditional_exact_source_method_exposes_actual_owned_planner()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let source="Method inspect prepare";let root=format!("{:x}",Sha256::digest(source.as_bytes()));
+        let span=|s:&str|{let a=source.find(s).unwrap();json!([a,a+s.len()])};
+        let report=json!({"schema":"asterion.creator-authored-procedure-synthesis/3","sourceRoot":root,
+            "canonicalTruth":false,"independentlyAccepted":false,"procedures":[{"procedure":"Method","procedureSourceSpan":span("Method"),
+            "ordering":{"strictEdges":[{"before":"inspect","after":"prepare","sourceWitness":{"sourceRoot":root,
+                "procedureSpan":span("Method"),"beforeSpan":span("inspect"),"afterSpan":span("prepare")}}]},
+            "conditionalOrdering":[]}]});
+        let mut candidate=json!({"derivative":"K02","data":{"methodology":{"writtenPolicy":{"source":source}}},"mechanisms":[],"operations":{},"exports":{}});
+        let context=json!({"ownerExportPolicy":{},"task":{"authoredProcedureSynthesis":report}});
+        assert!(enact(&mut candidate.clone(),&context,&mut b,&c)?.is_null());
+        let installed=enact_transfer(&mut candidate,&context,&mut b,&c)?;
+        assert_eq!(installed["operation"],"methodology.plan-procedure");
+        assert!(candidate["exports"]["methodology.plan-procedure"].is_object());
+        let mut meter=crate::operative::Budget::new(crate::operative::Limits::default(),&c);
+        let actual=crate::native_program::methodology_procedure::plan(source,&candidate["data"]["authoredProcedureIntent"],
+            &json!({}),&json!([{"procedureSourceSpan":span("Method"),"step":"inspect"}]),&mut meter)?;
+        assert_eq!(actual["procedures"][0]["readyUnderKnownFacts"],json!(["prepare"]));
+        assert_eq!(actual["procedures"][0]["executionEstablished"],false);
+        Ok(())
+    }
     #[test]fn independent_edges_compose_without_implying_sibling_order_and_cycles_remain_unresolved()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
         let edge=|a:&str,z:&str|Edge{before:a.into(),after:z.into(),witness:Value::Null};
@@ -222,10 +244,56 @@ fn summarize_policy(context:&Value,branches_enabled:bool,bound:bool,b:&mut Budge
 /// Install the actual source-owned procedure task operation, not a new
 /// learned success claim. The live signed profile is reopened each time.
 pub(super) fn enact(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    enact_policy(candidate,context,false,b,c)
+}
+/// Newly authored Methodologies expose their actual executable capabilities
+/// even if they contain no conditional clause. If the learned, source-
+/// anchored policy already explicitly addresses the new scoped event-order
+/// operand, bind that exact policy to the evaluator edition which supports
+/// it; no invented author rule, scope, step, or source text.
+pub(super) fn enact_transfer(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if candidate["derivative"]!="K02"{return Ok(Value::Null)}
+    let policy=&candidate["data"]["methodology"]["writtenPolicy"];
+    let mut upgraded=false;
+    fn uses_event_order(v:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        b.charge(1,c)?;
+        let p=&v["procedure"]["trace"];
+        if p["from"]=="native"&&p["path"].as_str().is_some_and(|s|s.starts_with("/writing/semantic/eventOrder/")&&s.len()>"/writing/semantic/eventOrder/".len()){return Ok(true)}
+        match v{
+            Value::Object(m)=>for child in m.values(){if uses_event_order(child,b,c)?{return Ok(true)}},
+            Value::Array(a)=>for child in a{if uses_event_order(child,b,c)?{return Ok(true)}},
+            _=>{}
+        }Ok(false)
+    }
+    if policy["schema"]=="asterion.written-method-rules/6"&&uses_event_order(&policy["rules"],b,c)?{
+        if let Some(source)=policy["source"].as_str(){
+            b.charge(source.len()as u64,c)?;
+            let digest=format!("{:x}",Sha256::digest(source.as_bytes()));
+            let goals=&context["task"]["objective"]["goals"];
+            let originals=context["task"]["evidence"].as_array().into_iter().flatten().filter(|r|r["root"]==digest&&r["sha256"]==digest)
+                .filter(|r|r["native"]["authoredWriting"]["schema"]=="asterion.authored-methodology-source/1"&&r["native"]["authoredWriting"]["sha256"]==digest)
+                .filter(|r|r["native"]["observations"].as_array().into_iter().flatten().any(|o|o["selection"]["text"]==source)).count();
+            if goals["writtenMethodology"]==true&&goals["authoredDocumentSha256"]==digest&&originals==1{
+                candidate["data"]["methodology"]["writtenPolicy"]["schema"]=json!("asterion.written-method-rules/7");
+                upgraded=true;
+            }
+        }
+    }
+    let mut receipt=enact_policy(candidate,context,true,b,c)?;
+    if upgraded{
+        if !receipt.is_object(){receipt=json!({"schema":"asterion.creator-authored-procedure-operation/1",
+            "state":"source-derived-operational-methodology-interface","independentlyAccepted":false,"canonicalTruth":false});}
+        receipt["writtenRuleEvaluator"]="asterion.written-method-rules/7".into();
+        receipt["authorRulesAndLiteralUnchanged"]=json!(true);
+    }
+    Ok(receipt)
+}
+fn enact_policy(candidate:&mut Value,context:&Value,transfer:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if candidate["derivative"]!="K02"{return Ok(Value::Null)}
     let report=&context["task"]["authoredProcedureSynthesis"];
     if report["schema"]!="asterion.creator-authored-procedure-synthesis/3"||
         report["procedures"].as_array().is_none_or(|rows|!rows.iter().any(|r|
+            (transfer&&r["ordering"]["strictEdges"].as_array().is_some_and(|edges|!edges.is_empty()))||
             r["conditionalOrdering"].as_array().is_some_and(|cases|cases.iter().any(|c|c["conditionBinding"].is_object())))){return Ok(Value::Null)}
     let Some(source)=candidate["data"]["methodology"]["writtenPolicy"]["source"].as_str()else{return Ok(Value::Null)};
     b.charge(source.len()as u64,c)?;

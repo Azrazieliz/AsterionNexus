@@ -284,7 +284,7 @@ impl Channel{
 }
 
 struct PortableTrack{track:Track,scheme:&'static str,qualified:bool}
-fn portable_sample(t:&Track,scheme:&str,time:f64)->Result<Vec<f32>>{
+pub(super) fn portable_sample(t:&Track,scheme:&str,time:f64)->Result<Vec<f32>>{
     if t.times.is_empty()||t.values.len()!=t.width*t.times.len(){return Err("E_SHAPE: actual editable curve keys".into());}
     let upper=t.times.partition_point(|v|f64::from(*v)<=time);
     let at=|i:usize|&t.values[i*t.width..(i+1)*t.width];
@@ -310,7 +310,7 @@ fn source_at(ch:&Channel,a:&Rig,z:&Rig,lo:f64,hi:f64,duration:f64,time:f64)->Res
     ch.value(a.animated[a.joints[ch.source]].unwrap(),z.animated[z.joints[ch.target]].unwrap(),
         lo+(hi-lo)*(time/duration).clamp(0.,1.))
 }
-fn clock_portable(exact:f64,ceil:bool)->f32{
+pub(super) fn clock_portable(exact:f64,ceil:bool)->f32{
     let mut t=exact as f32;
     if ceil&&f64::from(t)<exact{t=f32::from_bits(t.to_bits()+1);}
     if !ceil&&f64::from(t)>exact{t=f32::from_bits(t.to_bits()-1);}
@@ -366,7 +366,7 @@ fn apply_sample(z:&Rig,posed:&mut Rig,pose:&mut [Quat],ch:&Channel,values:&[f32]
         posed.animated[z.joints[ch.target]]=Some(local);
     }Ok(())
 }
-fn continuous_skin(accepted:&[(Channel,Vec<[f32;4]>)],chosen:&[PortableTrack],a:&Rig,z:&Rig,bank:&skin_quality::SkinQuality,lo:f64,hi:f64,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize)>>{
+fn continuous_skin(accepted:&[(Channel,Vec<[f32;4]>)],morphs:&[morph_transfer::Motion],catalog:Option<&morph_transfer::Catalog>,chosen:&[PortableTrack],a:&Rig,z:&Rig,bank:Option<&skin_quality::SkinQuality>,lo:f64,hi:f64,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize,usize)>>{
     let duration=(frames-1)as f64/fps as f64;
     let count=chosen.iter().filter(|v|v.qualified).try_fold(frames-1,|sum,v|sum.checked_add(v.track.times.len().saturating_mul(2)).ok_or("E_LIMIT: actual editable motion comparison clock"))?;
     b.reserve((count as u64).checked_mul(8).and_then(|v|v.checked_add(z.locals.len()as u64*3072)).ok_or("E_LIMIT: continuous actual rig workset")?)?;
@@ -377,7 +377,7 @@ fn continuous_skin(accepted:&[(Channel,Vec<[f32;4]>)],chosen:&[PortableTrack],a:
         for p in v.track.times.windows(2){probes.push((f64::from(p[0])+f64::from(p[1]))*0.5);}
     }
     probes.sort_by(f64::total_cmp);probes.dedup();
-    let mut checked=0usize;let mut vertices=0usize;
+    let mut checked=0usize;let mut vertices=0usize;let mut morph_vertices=0usize;
     for time in probes{
         if time<=0.||time>=duration{continue;}
         b.charge(128,c)?;let mut source=z.clone();let mut emitted=z.clone();let mut source_pose=vec![QID;z.joints.len()];let mut actual_pose=source_pose.clone();
@@ -387,13 +387,35 @@ fn continuous_skin(accepted:&[(Channel,Vec<[f32;4]>)],chosen:&[PortableTrack],a:
             if !same_values(ch,&actual,&expected){return Ok(None);}
             apply_sample(z,&mut source,&mut source_pose,ch,&expected)?;apply_sample(z,&mut emitted,&mut actual_pose,ch,&actual)?;
         }
-        let Some(n)=bank.same_transfer(&source,&source_pose,&emitted,&actual_pose,b,c)?else{return Ok(None)};
-        // Do not certify a newly collapsing pose just because the authored
-        // source itself and the candidate agree at that sub-frame time.
-        if !bank.nonworse(z,&vec![QID;z.joints.len()],&emitted,&actual_pose,b,c)?{return Ok(None);}
-        checked+=1;vertices=vertices.checked_add(n).ok_or("E_LIMIT: actual sub-frame skin witness incidence")?;
+        if let Some(bank)=bank{
+            let Some(n)=bank.same_transfer(&source,&source_pose,&emitted,&actual_pose,b,c)?else{return Ok(None)};
+            // Do not certify a newly collapsing pose just because the
+            // authored source itself and candidate agree at sub-frame time.
+            if !bank.nonworse(z,&vec![QID;z.joints.len()],&emitted,&actual_pose,b,c)?{return Ok(None);}
+            vertices=vertices.checked_add(n).ok_or("E_LIMIT: actual sub-frame skin witness incidence")?;
+        }
+        if !morphs.is_empty(){
+            let catalog=catalog.ok_or("E_INTEGRITY: original morph continuity catalog")?;
+            let Some(n)=b.with_live_scope(|b|->Result<Option<usize>>{
+                b.reserve(z.locals.len()as u64*256)?;
+                let source_world=skin_quality::portable_world(&source,&source_pose,b,c)?;
+                let emitted_world=skin_quality::portable_world(&emitted,&actual_pose,b,c)?;
+                let mut vertices=0usize;
+                for (m,track)in morphs.iter().zip(&chosen[accepted.len()..]){
+                    b.charge(m.track.width as u64*64,c)?;
+                    let actual=portable_sample(&track.track,track.scheme,time)?;
+                    let expected=if track.qualified{m.values(lo+(hi-lo)*(time/duration).clamp(0.,1.))?}else{actual.clone()};
+                    if !m.agrees(&actual,&expected){return Ok(None);}
+                    let Some(n)=m.same_transfer(catalog,&source_world,&emitted_world,&expected,&actual,b,c)?else{return Ok(None)};
+                    vertices=vertices.checked_add(n).ok_or("E_LIMIT: actual original morph witness incidence")?;
+                }
+                Ok(Some(vertices))
+            })?else{return Ok(None)};
+            morph_vertices=morph_vertices.checked_add(n).ok_or("E_LIMIT: actual morph sub-frame incidence")?;
+        }
+        checked+=1;
     }
-    Ok((checked>0&&vertices>0).then_some((checked,vertices)))
+    Ok((checked>0&&(vertices>0||morph_vertices>0)).then_some((checked,vertices,morph_vertices)))
 }
 fn verify_curve_readback(doc:&gltf::Document,bin:&[u8],chosen:&[PortableTrack],b:&mut Numeric,c:&AtomicBool)->Result<()>{
     let animation=doc.animations().last().ok_or("E_INTEGRITY: actual exported source motion")?;
@@ -401,7 +423,7 @@ fn verify_curve_readback(doc:&gltf::Document,bin:&[u8],chosen:&[PortableTrack],b
     for (channel,expected)in animation.channels().zip(chosen){
         b.charge(128,c)?;let track=&expected.track;
         let scheme=match channel.sampler().interpolation(){gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::Step=>"STEP",_=>"CUBICSPLINE"};
-        let path=match channel.target().property(){gltf::animation::Property::Rotation=>"rotation",gltf::animation::Property::Translation=>"translation",gltf::animation::Property::Scale=>"scale",_=>"unsupported"};
+        let path=match channel.target().property(){gltf::animation::Property::Rotation=>"rotation",gltf::animation::Property::Translation=>"translation",gltf::animation::Property::Scale=>"scale",gltf::animation::Property::MorphTargetWeights=>"weights",_=>"unsupported"};
         if scheme!=expected.scheme||channel.target().node().index()!=track.node||path!=track.path{return Err("E_INTEGRITY: exact serialized source curve binding".into());}
         let reader=channel.reader(|v|if v.index()==0{Some(bin)}else{None});
         let times=reader.read_inputs().ok_or("E_INTEGRITY: original emitted curve keys")?;
@@ -413,7 +435,8 @@ fn verify_curve_readback(doc:&gltf::Document,bin:&[u8],chosen:&[PortableTrack],b
         let equivalent=match reader.read_outputs(){
             Some(gltf::animation::util::ReadOutputs::Rotations(v))=>check(&mut v.into_f32().flatten()),
             Some(gltf::animation::util::ReadOutputs::Translations(v))=>check(&mut v.flatten()),
-            Some(gltf::animation::util::ReadOutputs::Scales(v))=>check(&mut v.flatten()),_=>false,
+            Some(gltf::animation::util::ReadOutputs::Scales(v))=>check(&mut v.flatten()),
+            Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(v))=>check(&mut v.into_f32()),_=>false,
         };
         if !equivalent{return Err("E_INTEGRITY: serialized source curve values changed".into());}
         // All earlier interior probes and deformed-surface evaluations now
@@ -458,7 +481,8 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
     let (tdoc,tjson,_)=crate::scene_asset::reopen_editable_glb_document(raw,&tg.json,target_bin,None,b,c)?;
     let (sdoc,sjson,_)=crate::scene_asset::reopen_editable_glb_document(donor,&sg.json,donor_bin,None,b,c)?;
     let a=Rig::read(&sdoc,&sjson,donor_bin,b,c)?;
-    if tdoc.nodes().all(|n|n.skin().is_none()){
+    let target_has_morph=tdoc.nodes().any(|n|n.mesh().is_some_and(|m|m.primitives().any(|p|p.morph_targets().any(|t|t.positions().is_some()))));
+    if tdoc.nodes().all(|n|n.skin().is_none())&&!target_has_morph{
         // Enrollment preserves all target original geometry and adds only
         // actual donor-supported skin fields. Never pretend a static mesh
         // determines its own independent anatomy.
@@ -466,16 +490,18 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         return Ok(Stage::Enrolled(enrolled,proof));
     }
     let z=Rig::read(&tdoc,&tjson,target_bin,b,c)?;
-    if a.joints.is_empty()||z.joints.is_empty(){return Err("E_CAPABILITY: actual source and target skeletons required for joint retarget".into());}
     let source=Topology::build(&a,&sdoc,b,c)?;let target=Topology::build(&z,&tdoc,b,c)?;
     let map=correspondence(&source,&target,same,b,c)?;
-    if map.slots.is_empty(){return Err("E_EVIDENCE: no unambiguous original source/target rig correspondence".into());}
     // Select the exact authored animation ordinal, not a clip guessed from
     // its filename or a convenient later sequence.
-    let clips=sdoc.animations().filter(|clip|clip.channels().any(|ch|a.joint_index[ch.target().node().index()].is_some())).collect::<Vec<_>>();
+    let clips=sdoc.animations().filter(|clip|clip.channels().any(|ch|a.joint_index[ch.target().node().index()].is_some()||morph_transfer::actual_channel(&a,&ch))).collect::<Vec<_>>();
     let clip=if let Some(i)=requested_clip{clips.iter().find(|r|r.index()==i).ok_or("E_SCOPE: selected original motion clip ordinal")?}
         else if clips.len()==1{&clips[0]}else{return Err("E_SCOPE: choose one actual motion source clip".into());};
     let mut lo=f64::INFINITY;let mut hi=f64::NEG_INFINITY;let mut channels=Vec::new();let mut omitted=Vec::new();
+    let catalogs=if clip.channels().any(|v|morph_transfer::actual_channel(&a,&v)){
+        Some((morph_transfer::Catalog::read(&a,&sdoc,donor_bin,b,c)?,morph_transfer::Catalog::read(&z,&tdoc,target_bin,b,c)?))
+    }else{None};
+    let mut morphs=Vec::<morph_transfer::Motion>::new();let mut morph_nodes=BTreeSet::new();
     let mut seen=BTreeSet::new();
     let src_metric=travel::metric_scales(&sdoc,&a.order.iter().copied().collect(),b,c)?;
     let dst_metric=travel::metric_scales(&tdoc,&z.order.iter().copied().collect(),b,c)?;
@@ -491,6 +517,18 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         let prop=ch.target().property();let path=match prop{gltf::animation::Property::Rotation=>"rotation",gltf::animation::Property::Translation=>"translation",
             gltf::animation::Property::Scale=>"scale",gltf::animation::Property::MorphTargetWeights=>"weights"};
         let omit=|reason:&str|json!({"sourceNode":node,"path":path,"reason":reason});
+        if path=="weights"{
+            if let Some((source,target))=&catalogs{
+                let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(output))=reader.read_outputs()else{return Err("E_TYPE: actual original morph weight output".into())};
+                let output=output.into_f32();b.reserve((ch.sampler().output().count()as u64).checked_mul(4).ok_or("E_LIMIT: actual source morph coefficient keys")?)?;
+                let scheme=match ch.sampler().interpolation(){gltf::animation::Interpolation::Step=>"STEP",gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::CubicSpline=>"CUBICSPLINE"};
+                if let Some(motion)=morph_transfer::Motion::new(source,target,node,times,output.collect(),scheme,&z.rest,b,c)?{
+                    if !morph_nodes.insert(motion.target_node()){return Err("E_BINDING: overlapping source morph transfer target".into());}
+                    morphs.push(motion);continue;
+                }
+            }
+            omitted.push(omit("no-unique-physically-corresponding-original-morph-basis"));continue;
+        }
         let Some(s)=a.joint_index[node]else{omitted.push(omit("not-an-active-skin-joint"));continue};
         let Some(&t)=map.slots.get(&s)else{omitted.push(omit("source-joint-correspondence-unresolved"));continue};
         if !matches!(path,"rotation"|"translation"|"scale"){omitted.push(omit("no-independent-transfer-law-for-channel"));continue;}
@@ -550,11 +588,21 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         }
         accepted.push((ch,sampled));
     }
-    if accepted.is_empty(){return Err("E_EVIDENCE: no actual original motion channels with supported rest-frame transfer".into());}
+    if accepted.is_empty()&&morphs.is_empty(){return Err("E_EVIDENCE: no actual original motion channels with supported rest-frame or morph-basis transfer".into());}
     b.reserve((accepted.len()as u64).checked_mul(frames as u64).and_then(|n|n.checked_mul(40)).ok_or("E_LIMIT: actual retarget key workset")?)?;
     let bank=skin_quality::SkinQuality::read(&z,&tdoc,target_bin,b,c)?;
     let rest=vec![QID;z.joints.len()];b.reserve((z.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: actual retarget pose hierarchy")?)?;
     let mut posed=z.clone();let mut checked=0usize;let mut moved=false;let mut first_values=BTreeMap::<(usize,&str),Vec<f32>>::new();
+    let mut morph_checks=0usize;let mut morph_faces=0usize;
+    for m in &morphs{
+        b.reserve((m.track.width as u64+1).checked_mul(frames as u64).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: original target morph frame workset")?)?;
+        if closed{
+            let a=m.values(lo)?;let z=m.values(hi)?;
+            if a.iter().zip(&z).any(|(&a,&z)|(f64::from(a)-f64::from(z)).abs()>AXIS_EPS*f64::from(a.abs().max(z.abs())).max(f64::MIN_POSITIVE)){
+                return Err("E_EVIDENCE: selected original morph track is not closed; choose finite playback".into());
+            }
+        }
+    }
     for frame in 0..frames{
         let sample=if closed&&frame==frames-1{0}else{frame};
         let mut pose=rest.clone();
@@ -571,14 +619,36 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
             if !bank.nonworse(&z,&rest,&posed,&pose,b,c)?{return Err("E_EVIDENCE: original motion transfer introduced an independently checked skinned-face collapse".into());}
             checked+=1;
         }
+        if !morphs.is_empty(){
+            let (_,target)=catalogs.as_ref().ok_or("E_INTEGRITY: original morph correspondence catalog")?;
+            b.with_live_scope(|b|->Result<()>{
+                b.reserve(z.locals.len()as u64*128)?;
+                let world=skin_quality::portable_world(&posed,&pose,b,c)?;
+                let time=lo+(hi-lo)*sample as f64/(frames-1)as f64;
+                for m in &mut morphs{
+                    b.charge(m.track.width as u64*64,c)?;
+                    let values=m.values(time)?;
+                    let first=first_values.entry((m.target_node(),"weights")).or_insert_with(||values.clone());
+                    moved|=first!=&values;
+                    let Some(faces)=m.verify(target,&world,&values,b,c)?else{return Err("E_EVIDENCE: original morph transfer introduced a collapsed actual target surface".into())};
+                    morph_checks+=1;morph_faces=morph_faces.checked_add(faces).ok_or("E_LIMIT: actual morph surface evidence incidence")?;
+                    m.track.push(frame,fps,&values,frame+1==frames)?;
+                }Ok(())
+            })?;
+        }
     }
     if !moved{return Err("E_EVIDENCE: actual transferred channels contain no changing motion".into());}
     // Continuous editing is optional evidence-driven qualification, never
     // a requirement to disable the already-verified exact frame result.
     let full_work=b.max_work;
     b.max_work=b.work.saturating_add(full_work.saturating_sub(b.work)/2);
-    let alternative=b.with_live_scope(|b|->Result<Option<(Vec<PortableTrack>,usize,usize)>>{
-        let Some(bank)=bank.as_ref()else{return Ok(None)};
+    let alternative=b.with_live_scope(|b|->Result<Option<(Vec<PortableTrack>,usize,usize,usize)>>{
+        let bank=bank.as_ref();
+        let catalog=catalogs.as_ref().map(|(_,target)|target);
+        if !accepted.is_empty(){
+            if morphs.is_empty()&&bank.is_none(){return Ok(None);}
+            if !morphs.is_empty()&&!catalog.is_some_and(|v|v.covers_combined_skin(&z,&tdoc,&morphs,bank.is_some())){return Ok(None);}
+        }
         let mut chosen=Vec::new();
         for (ch,sampled)in &accepted{
             let portable=preserved_curve(ch,sampled,&a,&z,lo,hi,frames,fps,closed,b,c)?;
@@ -587,9 +657,17 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
                 chosen.push(PortableTrack{track:ch.track.clone(),scheme:"STEP",qualified:false});
             }
         }
+        for m in &morphs{
+            if let Some((track,scheme))=m.preserved_curve(lo,hi,frames,fps,closed,b,c)?{
+                chosen.push(PortableTrack{track,scheme,qualified:true});
+            }else{
+                b.reserve((m.track.times.len()+m.track.values.len())as u64*4+128)?;
+                chosen.push(PortableTrack{track:m.track.clone(),scheme:"STEP",qualified:false});
+            }
+        }
         if !chosen.iter().any(|v|v.qualified){return Ok(None);}
-        let Some((midpoints,vertices))=continuous_skin(&accepted,&chosen,&a,&z,bank,lo,hi,frames,fps,b,c)?else{return Ok(None)};
-        Ok(Some((chosen,midpoints,vertices)))
+        let Some((midpoints,vertices,morph_vertices))=continuous_skin(&accepted,&morphs,catalog,&chosen,&a,&z,bank,lo,hi,frames,fps,b,c)?else{return Ok(None)};
+        Ok(Some((chosen,midpoints,vertices,morph_vertices)))
     });
     b.max_work=full_work;
     let alternative=match alternative{
@@ -597,14 +675,18 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         Err(e) if e.to_string().contains("E_BUDGET:")=>None,
         Err(e)=>return Err(e),
     };
-    let applied=accepted.iter().enumerate().map(|(i,(ch,_))|{
+    let mut applied=accepted.iter().enumerate().map(|(i,(ch,_))|{
         let qualified=alternative.as_ref().map(|v|&v.0[i]);
         json!({"sourceNode":a.joints[ch.source],"targetNode":z.joints[ch.target],"path":ch.track.path,
             "frameBasis":ch.axes.label(),"originalInterpolation":ch.scheme,"originalKeyCount":ch.times.len(),
             "exportedInterpolation":qualified.map_or("STEP",|v|v.scheme),
             "originalCurveClockQualified":qualified.is_some_and(|v|v.qualified)})
     }).collect::<Vec<_>>();
-    let (output,continuous)=if let Some((chosen,midpoints,vertices))=alternative{
+    applied.extend(morphs.iter().enumerate().map(|(i,m)|{
+        let actual=alternative.as_ref().map(|v|&v.0[accepted.len()+i]);
+        m.evidence(actual.map_or("STEP",|v|v.scheme),actual.is_some_and(|v|v.qualified))
+    }));
+    let (output,continuous)=if let Some((chosen,midpoints,vertices,morph_vertices))=alternative{
         let bytes=chosen.iter().try_fold(0u64,|sum,v|sum.checked_add((v.track.times.len()+v.track.values.len())as u64*4+128).ok_or("E_LIMIT: qualified source curve retention"))?;
         b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: serialized source curve retention")?)?;
         let linear=chosen.iter().filter(|v|v.scheme=="LINEAR").map(|v|(v.track.node,v.track.path)).collect::<BTreeSet<_>>();
@@ -613,10 +695,11 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
             |actual,bin,b,c|verify_curve_readback(actual,bin,&chosen,b,c))?;
         let events=chosen.iter().filter(|v|v.qualified&&v.scheme=="STEP").count();
         (output,json!({"schema":"asterion.e04-source-curve-continuity/1","linearTracks":linear.len(),"exactDiscreteTracks":events,
-            "actualSubFrameChecks":midpoints,"actualSkinnedVertexChecks":vertices,"serializedKeysAndInterpolationVerified":true,
+            "actualSubFrameChecks":midpoints,"actualSkinnedVertexChecks":vertices,"actualMorphVertexChecks":morph_vertices,"serializedKeysAndInterpolationVerified":true,
             "sourceCurveAndSkinCompared":true,"sampledFallbackTracks":chosen.iter().filter(|v|!v.qualified).count()}))
     }else{
-        let tracks=accepted.into_iter().map(|(ch,_)|ch.track).collect::<Vec<_>>();
+        let mut tracks=accepted.into_iter().map(|(ch,_)|ch.track).collect::<Vec<_>>();
+        tracks.extend(morphs.into_iter().map(|m|m.track));
         (append_tracks(raw,&tdoc,&tjson,target_bin,&z,tracks,b,c)?,json!({"schema":"asterion.e04-source-curve-continuity/1",
             "linearTracks":0,"exactDiscreteTracks":0,"actualSubFrameChecks":0,"actualSkinnedVertexChecks":0,
             "serializedKeysAndInterpolationVerified":false,"sourceCurveAndSkinCompared":false,"exactSampledFrameFallback":true}))
@@ -625,7 +708,7 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
     Ok(Stage::Complete(output,json!({"rig":z.description(),"motion":{"schema":SCHEMA,"targetSha256":target_sha,"donorSha256":donor_sha,"originalClipOrdinal":clip.index(),
         "originalClipName":clip.name(),"originalSeconds":[lo,hi],"sourceJointCount":source.parents.len(),"targetJointCount":target.parents.len(),
         "jointCorrespondences":pairs,"transferredChannels":applied,"unresolvedOriginalChannels":omitted,"actualCheckedSkinSamples":checked,
-        "editableContinuity":continuous,
+        "editableContinuity":continuous,"actualMorphPresentationChecks":morph_checks,"actualMorphFaceChecks":morph_faces,
         "unmappedTargetJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"rasterIkUsed":false,
         "sourceAuthoredMotion":true,"independentCaptureClaimed":false,"independentMotionQualityVerified":false}})))
 }

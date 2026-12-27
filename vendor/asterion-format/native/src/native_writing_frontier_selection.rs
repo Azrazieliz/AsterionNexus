@@ -8,12 +8,13 @@ pub(super) fn choose(q:&Value,result:&Value,guidance:&Value,b:&mut Budget<'_>)->
         "selectedOrdinal":0,"examined":[],"independentAcceptance":false,"qualityAccepted":false});
     let Some(rows)=result["values"].as_array().filter(|v|result["complete"]==true&&v.len()>1)else{return Ok((0,None,receipt))};
     let first=text(&rows[0]["value"],"text")?;
-    let original=methodology::evaluate_output(q,first,guidance.clone(),b)?;
+    let original=methodology::evaluate_candidate(q,first,&rows[0]["semanticReadback"],guidance.clone(),b)?;
     if methodology::revision_feedback(q,first,&original,b)?.is_none(){
         receipt["state"]=json!("no-definite-owner-constraint-failure");
         return Ok((0,Some(original),receipt))
     }
     let mut selected=0usize;let mut evidence=original;
+    let original_evidence=if q["methodologyAdaptiveRevision"]=="native-verified/7"{Some(evidence.clone())}else{None};
     let mut examined=Vec::new();let mut retained_bytes=0u64;
     let initial_readback=compact_narrative_observation(first,&rows[0]["semanticReadback"],b)?;
     let mut current_readback=initial_readback.clone();
@@ -21,7 +22,7 @@ pub(super) fn choose(q:&Value,result:&Value,guidance:&Value,b:&mut Budget<'_>)->
         b.branch()?;
         let literal=text(&row["value"],"text")?;
         // Reuse the exact already-generated candidate. No added inference.
-        let alternate=methodology::evaluate_output(q,literal,guidance.clone(),b)?;
+        let alternate=methodology::evaluate_candidate(q,literal,&row["semanticReadback"],guidance.clone(),b)?;
         let comparison=methodology::compare_revision_version(&evidence,&alternate,true,b)?;
         let mut preservation=Value::Null;
         let mut baseline_preservation=Value::Null;
@@ -30,9 +31,9 @@ pub(super) fn choose(q:&Value,result:&Value,guidance:&Value,b:&mut Budget<'_>)->
         if comparison["improved"]==true{
             readback=compact_narrative_observation(literal,&row["semanticReadback"],b)?;
             let incumbent=text(&rows[selected]["value"],"text")?;
-            preservation=revision::preserve(incumbent,literal,current_readback.as_ref(),readback.as_ref(),b)?;
+            preservation=methodology_semantic::preserve(q,incumbent,literal,current_readback.as_ref(),readback.as_ref(),&evidence,&alternate,b)?;
             baseline_preservation=if selected==0{preservation.clone()}else{
-                revision::preserve(first,literal,initial_readback.as_ref(),readback.as_ref(),b)?
+                methodology_semantic::preserve(q,first,literal,initial_readback.as_ref(),readback.as_ref(),original_evidence.as_ref().unwrap_or(&evidence),&alternate,b)?
             };
             accepted=preservation["preserved"]==true&&baseline_preservation["preserved"]==true;
         }
@@ -58,6 +59,43 @@ pub(super) fn choose(q:&Value,result:&Value,guidance:&Value,b:&mut Budget<'_>)->
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn actual_acquired_methodology_order_selects_only_semantically_corrected_frontier()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source="In chapter, departure occurs before arrival.";
+        let policy=json!({"schema":"asterion.written-method-rules/7","source":source,"rules":[{
+            "id":"order","kind":"constraint","span":{"startByte":0,"endByte":source.len()},
+            "condition":{"procedure":{"trace":{"from":"native","path":"/writing/semantic/eventOrder/chapter"},
+                "before":"departure","after":"arrival"}}}]});
+        let q=json!({"mode":"open","methodologyAdaptiveRevision":"native-verified/7",
+            "writingContext":{"kind":"light-novel","phase":"production"},"knowledge":[{
+            "profile":"K02","namespace":"native-K02","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64),
+            "writtenSourceSha256":sha_text(source),"writtenPolicy":policy}]});
+        let event=|a:&str,z:&str|json!({"predicate":"before","scope":"chapter","negative":false,
+            "arguments":[{"type":"event","entity":a},{"type":"event","entity":z}]});
+        let row=|literal:&str,atom:Value,kept:bool,quoted:bool|{
+            let claim=|atom:Value,speaker:Value|json!({"claim":atom,"literal":{"commitment":if speaker.is_null(){"asserted"}else{"quoted"},"speaker":speaker,
+                "span":{"start":0,"end":literal.chars().count(),"text":literal}}});
+            let mut claims=vec![claim(atom,if quoted{json!("witness")}else{Value::Null})];
+            if kept{claims.push(claim(json!({"predicate":"shines","scope":"chapter","negative":false,
+                "arguments":[{"type":"object","entity":"lamp"}]}),Value::Null));}
+            json!({"value":{"text":literal},"semanticReadback":{"observerExecuted":true,"literalSha256":sha_text(literal),
+                "parserProgramDigest":"d".repeat(64),"boundedSearch":{"truncated":false},
+                "readings":[{"check":{"completeLiteralCoverage":true,"claims":claims}}]}})
+        };
+        let wrong=row("Arrival preceded departure. A lamp shone.",event("arrival","departure"),true,false);
+        let dropped=row("Departure preceded arrival.",event("departure","arrival"),false,false);
+        let corrected=row("Departure preceded arrival. A lamp shone.",event("departure","arrival"),true,false);
+        let quote=row("The witness said that departure preceded arrival.",event("departure","arrival"),true,true);
+        let output=json!({"complete":true,"values":[wrong,dropped,quote,corrected]});
+        let(index,evidence,receipt)=choose(&q,&output,&Value::Null,&mut b)?;
+        assert_eq!(index,3);
+        assert_eq!(receipt["examined"][0]["selected"],false);
+        assert_eq!(receipt["examined"][1]["selected"],false);
+        assert_eq!(receipt["examined"][2]["selected"],true);
+        assert_eq!(receipt["examined"][2]["narrativePreservation"]["ownerAuthorizedTemporalCorrections"].as_array().unwrap().len(),1);
+        assert_eq!(evidence.unwrap()["policies"][0]["evaluation"]["trace"][0]["status"],"satisfied");
+        Ok(())
+    }
     #[test]fn actual_native_frontier_repairs_owner_lines_without_altering_words()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
         let source="Two lines. Keep two words.";

@@ -15,21 +15,39 @@ import kotlin.math.sqrt
  * source recording enters this bridge: only this run's performed voice. */
 internal object NexusOriginalSongClock {
     const val POLICY="asterion.original-song-performed-voice-clock/1"
+    const val HARMONY="asterion.original-song-measured-harmonic-retake/1"
     private val p=NexusCorpusProtocol
     fun project(frame:Long,sourceRate:Int,targetRate:Int):Long{
         require(frame>=0&&sourceRate>0&&targetRate>0)
         return Math.addExact(Math.multiplyExact(frame,targetRate.toLong()),sourceRate-1L)/sourceRate
     }
-    data class Clock(val ends:LongArray,val rate:Int,val evidence:JSONObject){
+    data class HarmonicNote(val start:Long,val end:Long,val center:Long,val pitchClass:Int,val digest:String){
+        fun wire()=JSONObject().put("start",start).put("end",end).put("center",center).put("pitchClass",pitchClass).put("observationDigest",digest)
+    }
+    class HarmonicCourse(private val notes:List<HarmonicNote>,source:JSONObject){
+        val sourceDigest=p.digest(JSONObject().put("policy",HARMONY).put("source",source).put("notes",JSONArray(notes.map{it.wire()})))
+        fun witness(origin:Long,remaining:Int,window:Int):JSONObject?{
+            val through=Math.addExact(origin,minOf(remaining,window).toLong())
+            var lo=0;var hi=notes.size
+            while(lo<hi){val mid=(lo+hi)/2;if(notes[mid].center<origin)lo=mid+1 else hi=mid}
+            val selected=JSONArray()
+            while(lo<notes.size&&notes[lo].center<through)selected.put(notes[lo++].wire())
+            if(selected.length()==0)return null
+            return JSONObject().put("policy",HARMONY).put("origin",origin).put("through",through).put("sourceDigest",sourceDigest)
+                .put("notes",selected).apply{put("evidenceDigest",p.digest(this))}
+        }
+    }
+    data class Clock(val ends:LongArray,val rate:Int,val evidence:JSONObject,val harmony:HarmonicCourse?=null){
         init{require(ends.isNotEmpty()&&ends.first()>0&&ends.asList().zipWithNext().all{it.first<it.second})}
         val frames get()=ends.last()
         val micros:Long get()=Math.addExact(Math.multiplyExact(frames,1_000_000L),rate/2L)/rate
         fun wire()=JSONObject().put("policy",POLICY).put("sampleRate",rate).put("ends",JSONArray(ends.toList())).put("vocal",evidence)
+            .apply{harmony?.let{put("measuredHarmonyPolicy",HARMONY).put("measuredHarmonySourceDigest",it.sourceDigest)}}
     }
     data class Performance(val saved:NexusIntegratedResults.Saved,val sound:E04Sound,val clock:Clock,
                            val sections:JSONArray,val trajectory:JSONObject)
     fun produce(c:Context,voice:NexusPrivateReviewSource.Binding,lyrics:String,artist:JSONObject?,owned:Boolean,
-                seed:String,project:String,targetRate:Int,signal:CancellationSignal,progress:(String)->Unit):Performance{
+                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,progress:(String)->Unit):Performance{
         require(voice.profile=="E06"&&voice.kind=="integrated"&&lyrics.isNotBlank())
         fun current(){signal.throwIfCanceled();require(NexusControlAssetWork.general(c,"E06")==voice){"The selected Voice edition changed."}}
         current()
@@ -65,7 +83,7 @@ internal object NexusOriginalSongClock {
             native.getString("revision")==voice.revision&&native.getInt("sampleRate")==sound.rate&&native.getLong("frames")==sound.samples.toLong())
         val timeline=NexusVoiceTimeline.open(c,native,signal::throwIfCanceled)
         require(timeline.size==plan.rows.size)
-        val originalEnds=ArrayList<Long>();var cursor=0L
+        val originalEnds=ArrayList<Long>();val performed=ArrayList<HarmonicNote>();var cursor=0L
         for(i in 0 until timeline.size){
             signal.throwIfCanceled()
             val row=timeline.row(i)
@@ -74,6 +92,35 @@ internal object NexusOriginalSongClock {
             val start=row.getLong("startFrame")
             require(p.same(row.getJSONObject("originalSingingPlan"),plan.evidence[i])&&
                 row.getJSONObject("timeline").getLong("end")==frames&&start==Math.addExact(cursor,plan.pause(i,0)))
+            if(harmonic){
+                val segments=row.getJSONObject("timeline").getJSONArray("segments")
+                val observed=row.optJSONArray("noteObservations")
+                if(observed!=null&&observed.length()>0){
+                    require(observed.length()==notes.length()&&segments.length()==notes.length())
+                    val phraseDigest=p.digest(row)
+                    for(j in 0 until observed.length()){
+                        val actual=observed.getJSONObject(j);val note=notes.getJSONObject(j);val segment=segments.getJSONObject(j)
+                        if(actual.optString("state")!="periodic"||actual.isNull("observedHz"))continue
+                        val hz=actual.getDouble("observedHz");val target=note.getDouble("frequency_hz")
+                        if(!hz.isFinite()||hz<=0.0||actual.getDouble("targetHz")!=target)continue
+                        val semitones=12.0*kotlin.math.log2(hz/440.0);val nearest=kotlin.math.round(semitones)
+                        // A genuinely periodic but microtonal or uncertain
+                        // center does not justify a tempered consonance prior.
+                        if(kotlin.math.abs(semitones-nearest)>0.35)continue
+                        val a=segment.getLong("start");val z=segment.getLong("end")
+                        val x=actual.getLong("start");val n=actual.getLong("frames")
+                        require(a>=0&&z>a&&z<=frames&&x>=a&&n>0&&Math.addExact(x,n)<=z)
+                        val first=NexusOriginalSongClock.project(Math.addExact(start,a),sound.rate,targetRate)
+                        val last=NexusOriginalSongClock.project(Math.addExact(start,z),sound.rate,targetRate)
+                        val center=NexusOriginalSongClock.project(Math.addExact(start,Math.addExact(x,n/2)),sound.rate,targetRate)
+                        if(center !in first until last)continue
+                        val pitch=Math.floorMod(nearest.toInt(),12)
+                        val proof=p.digest(JSONObject().put("phraseReceipt",phraseDigest).put("plan",plan.digest)
+                            .put("segment",segment).put("actual",actual))
+                        performed+=HarmonicNote(first,last,center,pitch,proof)
+                    }
+                }
+            }
             if(i>0&&plan.phraseBoundary[i])originalEnds+=cursor
             cursor=Math.addExact(start,frames)
         }
@@ -85,7 +132,17 @@ internal object NexusOriginalSongClock {
         val evidence=JSONObject().put("source",sound.json()).put("sourcePlanDigest",plan.digest)
             .put("timeline",native.getJSONObject("phraseTimeline")).put("sourcePhraseEnds",JSONArray(originalEnds))
             .put("sourceFrames",cursor).put("claimsMusicalQuality",false)
-        val clock=Clock(ends,targetRate,evidence)
+        // Merge contiguous measured same-class phone segments belonging to a
+        // sustained pitch. The central observed anchor stays an actual witness.
+        val sustained=ArrayList<HarmonicNote>()
+        for(note in performed){
+            val old=sustained.lastOrNull()
+            if(old!=null&&old.end==note.start&&old.pitchClass==note.pitchClass){
+                val center=if(note.end-note.center>=old.center-old.start)note.center else old.center
+                sustained[sustained.lastIndex]=old.copy(end=note.end,center=center,digest=p.digest(old.digest+note.digest))
+            }else{sustained+=note}
+        }
+        val clock=Clock(ends,targetRate,evidence,if(harmonic&&sustained.isNotEmpty())HarmonicCourse(sustained,evidence)else null)
         require(NexusSampleClock.elapsedEnds(targetRate,1,clock.micros).last()==clock.frames)
         val observations=AtomicFile(File(dir,"activity-"+p.digest(clock.wire())+".signed"))
         NexusPhoneReview.load(observations,Int.MAX_VALUE.toLong(),true)?.let{cached->
@@ -140,4 +197,28 @@ internal object NexusOriginalSongClock {
         NexusPhoneReview.save(observations,retainedActivity,Math.addExact(Math.multiplyExact(extent,2),4096))
         return Performance(saved,sound,clock,sections,measured)
     }
+    fun verifyHarmony(row:JSONObject,witness:JSONObject,position:Long,frames:Int,sha:String):Boolean{
+        require(row.getString("policy")==HARMONY&&row.getString("sourceDigest")==witness.getString("sourceDigest")&&
+            row.getString("evidenceDigest")==witness.getString("evidenceDigest")&&row.getLong("observedThrough")==position&&
+            row.getString("pcmSha256")==sha&&p.sha.matches(sha)&&row.getBoolean("sameLearnedContextAndClock")&&
+            row.getBoolean("comparedQuantizedInterior")&&!row.getBoolean("rawAudioReused")&&!row.getBoolean("independentMusicalQualityAccepted"))
+        val offset=row.getLong("deliveryOffset");val n=row.getLong("comparedFrames")
+        require(offset>=0&&n>0&&Math.addExact(offset,n)<=frames)
+        val a=row.getDouble("baselineTension");val z=row.getDouble("candidateTension");val level=row.getDouble("relativeLevelChange")
+        val focus=row.getDouble("concentrationChange");val rhythm=row.getDouble("relativeEnvelopeChange")
+        val ac=row.getDouble("baselineHarmonicCoverage");val zc=row.getDouble("candidateHarmonicCoverage")
+        require(a in 0.0..1.000000001&&z in 0.0..1.000000001&&level.isFinite()&&level>=0&&focus in 0.0..1.000000001&&rhythm in 0.0..1.000000001&&
+            ac in 0.5..1.0&&zc in 0.5..1.0&&row.getInt("supportedBaselineNotes")>0&&row.getInt("supportedCandidateNotes")>0)
+        require(row.isNull("ownBaselineDistance")==row.isNull("ownCandidateDistance"))
+        val ownImproved=if(row.isNull("ownBaselineDistance"))false else {
+            val x=row.getDouble("ownBaselineDistance");val y=row.getDouble("ownCandidateDistance")
+            require(x in 0.0..1.000000001&&y in 0.0..1.000000001&&row.getBoolean("ownContinuityNonregressive")== (y<=x+1e-8))
+            x>0.30&&x-y>0.08
+        }
+        val chosen=((a>0.25&&a-z>0.08)||ownImproved)&&row.getBoolean("sameNoteSupport")&&row.getBoolean("everyNoteNonregressive")&&
+            row.getBoolean("ownContinuityNonregressive")&&level<=0.20&&focus<=0.12&&rhythm<=0.18&&zc+1e-9>=ac&&row.getBoolean("focusGoalNonregressive")
+        require(row.getBoolean("selectedAlternative")==chosen)
+        return chosen
+    }
+
 }

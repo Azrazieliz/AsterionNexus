@@ -954,6 +954,10 @@ pub(crate) fn structure_motion_phase(context:Value,b:&mut Budget,c:&AtomicBool)-
 pub(crate) fn enact_method_procedure(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     method_source::enact(candidate,context,b,c)
 }
+pub(crate) fn enact_method_transfer(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    method_source::enact_transfer(candidate,context,b,c)
+}
+
 pub(crate) fn structure_method_source(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     structure_method_source_policy(context,false,false,b,c)
 }
@@ -962,6 +966,19 @@ pub(crate) fn structure_method_branch(context:Value,b:&mut Budget,c:&AtomicBool)
 }
 pub(crate) fn structure_method_bound(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     structure_method_source_policy(context,true,true,b,c)
+}
+pub(crate) fn structure_method_transfer(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut out=structure_method_bound(context,b,c)?;
+    // The acquired constructor receives the actual available operative
+    // consumer contract, not an instruction to manufacture rules.
+    let capability=json!({"consumer":"E07","authoredRuleSchema":"asterion.written-method-rules/7",
+        "procedureTrace":{"from":"native","pathPrefix":"/writing/semantic/eventOrder/","pathTail":"exact acquired narrative scope (JSON pointer escaped)",
+        "selection":"Only for explicitly authored chronology of named events; do not map generic creative steps or presentation order to event chronology.",
+        "observation":"Same acquired parser, complete unanimous asserted before/after event relations; partial-order paths, no arbitrary ordering.",
+        "unknownWhen":"Unobserved, ambiguous or conflicting event relations remain unknown."}});
+    b.reserve(crate::native_program::value_bytes(&capability,b.max_bytes,0)?.checked_add(128).ok_or("E_LIMIT: exact Methodology consumer contract")?)?;
+    out["task"]["availableMethodologyConsumerOperations"]=capability;
+    Ok(out)
 }
 fn structure_method_source_policy(context:Value,branches:bool,bound:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_multimodal(context,b,c)?;

@@ -5,6 +5,7 @@ use super::*;
 use sha2::{Digest as _,Sha256};
 use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_methodology.rs"]mod methodology;
+#[path="native_writing_methodology_semantic.rs"]mod methodology_semantic;
 #[path="native_writing_revision.rs"]mod revision;
 #[path="native_writing_agenda.rs"]mod agenda;
 #[path="native_writing_future_outline.rs"]mod future_outline;
@@ -380,11 +381,12 @@ impl NativeSession{
     fn methodology_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,guidance:&Value,
         b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,String,Option<Value>,Option<Value>)>{
         let mut captured=sha_text(base_capture);
-        let frontier=q["methodologyAdaptiveRevision"]=="native-verified/6";
+        let semantic=q["methodologyAdaptiveRevision"]=="native-verified/7";
+        let frontier=semantic||q["methodologyAdaptiveRevision"]=="native-verified/6";
         let intent=frontier||matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/3"|"native-verified/4"|"native-verified/5"));
         let strict=intent||q["methodologyAdaptiveRevision"]=="native-verified/2";
         if (!strict&&q["methodologyAdaptiveRevision"]!="native-verified/1")||guidance.is_null(){return Ok((observed,captured,None,None))}
-        let receipt_schema=if frontier{"asterion.writing-methodology-revision/6"}else if intent{"asterion.writing-methodology-revision/3"}else if strict{"asterion.writing-methodology-revision/2"}else{"asterion.writing-methodology-revision/1"};
+        let receipt_schema=if semantic{"asterion.writing-methodology-revision/7"}else if frontier{"asterion.writing-methodology-revision/6"}else if intent{"asterion.writing-methodology-revision/3"}else if strict{"asterion.writing-methodology-revision/2"}else{"asterion.writing-methodology-revision/1"};
         let resource=|error:&str|["E_RESOURCE_EXHAUSTED:","E_BUDGET:","E_CAPACITY:","E_LIMIT:"].iter().any(|prefix|error.starts_with(*prefix));
         let replay=q.get("methodologyAdaptiveReplay");
         if let Some(replay)=replay{
@@ -440,7 +442,7 @@ impl NativeSession{
             let current=observed["result"]["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: selected Writing candidate")?;
             let literal=text(&current["value"],"text")?;
             if selected_evidence.is_none(){
-                match methodology::evaluate_output(q,literal,guidance.clone(),b){
+                match methodology::evaluate_candidate(q,literal,&current["semanticReadback"],guidance.clone(),b){
                     Ok(evidence)=>selected_evidence=Some(evidence),
                     Err(error)if resource(&error.to_string())&&replay.is_none()=>{stop="resource-pending";break},
                     Err(error)=>return Err(error)
@@ -511,11 +513,11 @@ Complete draft to revise:
                 if !q["textSpecialistRoute"].is_null(){crate::native_session::text_specialists::writing_receipt(&q["textSpecialistRoute"],&result["textSpecialistRouting"])?;}
                 let first=result["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: no corrected Writing candidate")?;
                 let alternate_literal=text(&first["value"],"text")?;
-                let alternate_evidence=methodology::evaluate_output(q,alternate_literal,guidance.clone(),b)?;
+                let alternate_evidence=methodology::evaluate_candidate(q,alternate_literal,&first["semanticReadback"],guidance.clone(),b)?;
                 let comparison=methodology::compare_revision_version(evidence,&alternate_evidence,strict,b)?;
                 let old_observation=compact_narrative_observation(literal,&current["semanticReadback"],b)?;
                 let new_observation=compact_narrative_observation(alternate_literal,&first["semanticReadback"],b)?;
-                let preservation=revision::preserve(literal,alternate_literal,old_observation.as_ref(),new_observation.as_ref(),b)?;
+                let preservation=methodology_semantic::preserve(q,literal,alternate_literal,old_observation.as_ref(),new_observation.as_ref(),evidence,&alternate_evidence,b)?;
                 let candidate_digest=operative::digest_metered("production-probe",result,&mut|n|b.charge(n,0))?;
                 let eligible=result["complete"]==true&&comparison["improved"]==true&&preservation["preserved"]==true;
                 let receipt=json!({"priorLiteralSha256":sha_text(literal),"correctionCaptureSha256":correction_digest,"candidateLiteralSha256":sha_text(alternate_literal),
@@ -595,7 +597,7 @@ Complete draft to revise:
                 Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
             };
             if !guidance.is_null()&&method_evidence.is_none(){
-                match methodology::evaluate_output(q,literal,guidance.clone(),b){
+                match methodology::evaluate_candidate(q,literal,&current["semanticReadback"],guidance.clone(),b){
                     Ok(v)=>method_evidence=Some(v),
                     Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="methodology-observation-pending";break},Err(e)=>return Err(e)
                 }
@@ -660,7 +662,7 @@ Complete draft:
                         let comparison=causal_retake::compare(&diagnosis,row,b)?;
                         let mut evidence=None;let mut policy=Value::Null;let mut preserves_method=guidance.is_null();
                         if comparison["improved"]==true&&!guidance.is_null(){
-                            let next=methodology::evaluate_output(q,literal,guidance.clone(),b)?;
+                            let next=methodology::evaluate_candidate(q,literal,&row["semanticReadback"],guidance.clone(),b)?;
                             if let Some(old)=&method_evidence{
                                 policy=methodology::compare_revision_version(old,&next,true,b)?;
                                 preserves_method=policy["lostOrObscuredRules"].as_array().is_some_and(Vec::is_empty)&&
@@ -727,7 +729,11 @@ Complete draft:
         let literal=text(q,"literal")?;
         let sha=sha_text(literal);
         if q["literalSha256"]!=sha{return Err("E_INTEGRITY: exact downstream literal bytes".into())}
-        let (inputs,facts)=methodology::retained_literal_arguments(q,literal,b)?;
+        let (mut inputs,facts)=methodology::retained_literal_arguments(q,literal,b)?;
+        let retained_semantic=if q["semanticObservationPolicy"]=="exact-retained-parser-claims/1"{
+            let value=methodology_semantic::reopen(literal,&q["narrativeObservation"],&q["semanticScopes"],b)?;
+            inputs["native"]["writing"]["semantic"]=value.clone();Some(value)
+        }else{None};
         let case=inputs["context"].clone();
         let operation="methodology.evaluate-written";
         let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual K02 written evaluator export")?;
@@ -736,9 +742,14 @@ Complete draft:
             output["mechanism"]!=export.object.to_string()||output["result"]["schema"]!="asterion.written-method-evaluation/1"||
             output["validatedPure"]!=true||output["acquisitionGranted"]!=false{return Err("E_INTEGRITY: actual read-only K02 evaluator result".into())}
         self.check_output_retention(&output["dependencies"],"local",&cancel)?;
-        let result=json!({"schema":"asterion.retained-written-methodology-use/1","namespace":self.source.namespace(),
+        let mut result=json!({"schema":"asterion.retained-written-methodology-use/1","namespace":self.source.namespace(),
             "revision":self.source.revision(),"operation":operation,"mechanism":output["mechanism"],"contractChunk":export.contract.to_string(),
             "literalSha256":sha,"case":case,"observedFacts":facts,"evaluation":output["result"],"qualityAccepted":false,"canonicalWrite":false});
+        if let Some(value)=retained_semantic{
+            result["actualAcquiredSemanticOperands"]=value;
+            result["conditionalOnSameAcquiredSemanticReadback"]=json!(true);
+            result["independentSemanticInterpretationEstablished"]=json!(false);
+        }
         b.output(&result)?;Ok(result)
     }
 
@@ -905,7 +916,7 @@ Complete draft:
             if !methodology_guidance.is_null(){
                 let pending=||json!({"schema":"asterion.writing-methodology-observation/1","state":"resource-pending",
                     "literalSha256":answer["literalSha256"],"qualityAccepted":false,"canonicalWrite":false,"outputVetoed":false});
-                let evaluation=if let Some(evidence)=retake_evidence{Ok(evidence)}else{methodology::evaluate_output(q,literal,methodology_guidance,b)};
+                let evaluation=if let Some(evidence)=retake_evidence{Ok(evidence)}else{methodology::evaluate_candidate(q,literal,&first["semanticReadback"],methodology_guidance,b)};
                 let evidence=match evaluation{
                     Ok(evidence)=>{
                         let remaining=b.limits.output_bytes.saturating_sub(b.output_bytes);

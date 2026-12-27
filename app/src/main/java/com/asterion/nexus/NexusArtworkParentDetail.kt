@@ -1,0 +1,260 @@
+package com.asterion.nexus
+
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.min
+
+/** The exact five-pass raster is the base of one original-resolution
+ * learned detail field. Encode overlapping source windows once, solve both
+ * shared Heun stages on a common lattice, then apply the same learned
+ * centered highband to the very same parent cells. No codec reconstruction
+ * of the accepted scene and no averaging incompatible local detail paths. */
+internal object NexusArtworkParentDetail {
+    const val SCHEMA="asterion.artwork-parent-shared-detail/1"
+    private const val SHARED="asterion.artwork-shared-independent-detail/1"
+    private val p=NexusCorpusProtocol
+    private fun decode(wire:String):ByteArray{
+        require(wire.length%2==0&&wire.all{it in '0'..'9'||it in 'a'..'f'})
+        return ByteArray(wire.length/2){i->((wire[i*2].digitToInt(16) shl 4) or wire[i*2+1].digitToInt(16)).toByte()}
+    }
+    private fun wire(bytes:ByteArray):String{
+        val digits="0123456789abcdef"
+        return buildString(bytes.size*2){for(b in bytes){
+            append(digits[(b.toInt() ushr 4) and 15]);append(digits[b.toInt() and 15])
+        }}
+    }
+    private fun hash(bytes:ByteArray)=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+    private fun readFloats(bytes:ByteArray,count:Int):FloatArray{
+        require(bytes.size==Math.multiplyExact(count,4))
+        val data=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        return FloatArray(count){data.float.also{require(it.isFinite())}}
+    }
+
+    /** Source windows retain actual one-to-one pixels, including transparent
+     * source samples. Beyond the requested frame is padded zero coverage,
+     * not replicated edge pixels or a stretched parent. */
+    internal fun tile(parent:RandomAccessFile,width:Int,height:Int,x:Int,y:Int,tw:Int,th:Int,cancel:()->Unit):ByteArray{
+        require(width>0&&height>0&&x>=0&&y>=0&&tw>0&&th>0)
+        val out=ByteArray(Math.multiplyExact(Math.multiplyExact(tw,th),4))
+        val columns=(width-x).coerceIn(0,tw);val rows=(height-y).coerceIn(0,th)
+        if(columns==0||rows==0)return out
+        for(j in 0 until rows){
+            cancel()
+            parent.seek(((y+j).toLong()*width+x)*4)
+            parent.readFully(out,j*tw*4,columns*4)
+        }
+        return out
+    }
+
+    internal fun fullGeometry(width:Int,height:Int,tw:Int,th:Int,lw:Int,lh:Int,channels:Int):NexusArtworkLattice.Geometry?{
+        if(listOf(width,height,tw,th,lw,lh,channels).any{it<=0}||tw%lw!=0||th%lh!=0)return null
+        val sx=tw/lw;val sy=th/lh
+        return try{
+            val w=((width.toLong()+sx-1)/sx).coerceAtLeast(lw.toLong())
+            val h=((height.toLong()+sy-1)/sy).coerceAtLeast(lh.toLong())
+            if(w>Int.MAX_VALUE||h>Int.MAX_VALUE)null
+            else NexusArtworkLattice.Geometry(w.toInt(),h.toInt(),channels,lw,lh,sx,sy,expanded=true)
+        }catch(_:ArithmeticException){null}
+    }
+
+    /** Stream each acquired tile into the target. An aligned detail cell and
+     * exact parent pixels must produce identical overlap bytes, independent
+     * of window position. Verify all already written overlaps instead of
+     * hiding inconsistent learned details in an average. */
+    internal fun writeTile(out:RandomAccessFile,width:Int,height:Int,x:Int,y:Int,tw:Int,th:Int,
+                           previousRowEnd:Int,previousColumnEnd:Int,rgba:ByteArray,cancel:()->Unit):Long{
+        require(rgba.size==Math.multiplyExact(Math.multiplyExact(tw,th),4))
+        val columns=(width-x).coerceIn(0,tw);val rows=(height-y).coerceIn(0,th)
+        if(columns==0||rows==0)return 0
+        val old=ByteArray(columns*4);var compared=0L
+        for(j in 0 until rows){
+            cancel()
+            val already=(if(y+j<previousRowEnd)columns else (previousColumnEnd-x).coerceIn(0,columns))
+            val position=((y+j).toLong()*width+x)*4
+            if(already>0){
+                out.seek(position);out.readFully(old,0,already*4)
+                val from=j*tw*4
+                for(i in 0 until already*4)require(old[i]==rgba[from+i]){"E_INCONCLUSIVE: shared learned detail disagrees in the same original global cell"}
+                compared=Math.addExact(compared,already.toLong())
+            }
+            if(already<columns){
+                out.seek(position+already*4L)
+                out.write(rgba,(j*tw+already)*4,(columns-already)*4)
+            }
+        }
+        return compared
+    }
+
+    /** Optional existing enhancement arm. The signed scope and durable
+     * state never outlive their exact parent/producer/seed. All large media
+     * stays row-streamed and no raster-sized accumulators are allocated. */
+    fun render(native:NativePackage,dir:File,parent:File,target:File,width:Int,height:Int,pin:NexusPrivateReviewSource.Binding,
+               spec:JSONObject,construction:JSONObject,seed:String,parentSha:String,steps:Int,workId:String,jniBytes:Long,
+               signal:CancellationSignal,request:()->JSONObject,progress:(String)->Unit):JSONObject?{
+        if(spec.optString("artworkParentDetail")!=SCHEMA)return null
+        val field=spec.optJSONObject("artworkIndependentDetailFlow")?:return null
+        val latent=spec.getJSONArray("latent");val shape=field.getJSONArray("state")
+        if(shape.length()!=4||shape.getInt(0)!=1||shape.getInt(2)!=latent.getInt(1)||shape.getInt(3)!=latent.getInt(0))return null
+        val tw=spec.getInt("width");val th=spec.getInt("height")
+        val base=fullGeometry(width,height,tw,th,latent.getInt(0),latent.getInt(1),spec.getJSONObject("artworkLattice").getInt("latentChannels"))?:return null
+        if(base.tiles.size<2||base.px!=base.py||field.getInt("pixelCell")!=base.px)return null
+        val detail=try{base.copy(channels=shape.getInt(1))}catch(_:ArithmeticException){return null}
+        require(steps>0&&p.sha.matches(parentSha)&&parent.length()==width.toLong()*height*4)
+        val scope=JSONObject().put("schema",SCHEMA).put("work",workId).put("producer",pin.revision).put("head",spec.getString("artworkHead"))
+            .put("parent",parentSha).put("construction",p.digest(construction)).put("seed",seed).put("steps",steps)
+            .put("visibleFrame",JSONArray(listOf(width,height))).put("frame",JSONArray(listOf(base.frameW,base.frameH)))
+            .put("base",JSONArray(listOf(base.channels,base.h,base.w))).put("field",field)
+        val key=p.digest(scope)
+        val planFile=AtomicFile(File(dir,"artwork-parent-detail-plan.signed"))
+        val previous=NexusPhoneReview.load(planFile)?.takeIf{it.optString("key")==key}
+        previous?.let{require(p.same(it.getJSONObject("scope"),scope)&&it.getString("route") in setOf("shared","ordinary"))}
+        if(previous?.optString("route")=="ordinary")return null
+        fun saveRoute(route:String){
+            NexusPhoneReview.save(planFile,JSONObject().put("key",key).put("scope",scope).put("route",route))
+        }
+        val vm=Runtime.getRuntime();val available=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+        val memory=detail.count.toLong()*32+base.count.toLong()*12+detail.nativeCount.toLong()*72+base.nativeCount.toLong()*24+tw.toLong()*th*16+(2L shl 20)
+        val disk=detail.count.toLong()*8+base.count.toLong()*8+base.tiles.size.toLong()*(base.nativeCount.toLong()*4+32)+8192
+        val wireAllowance=maxOf(detail.nativeCount.toLong()*8+base.nativeCount.toLong()*8+p.utf8(construction.toString()).size,
+            detail.nativeCount.toLong()*8+tw.toLong()*th*8)+131072L
+        if(memory>available/3||disk>NexusPhoneBudget.spendable(dir)||wireAllowance>jniBytes){
+            if(previous?.optString("route")=="shared")throw NexusResidentBudget.MemoryPressure()
+            saveRoute("ordinary");return null
+        }
+        val baseFile=File(dir,"artwork-parent-detail-base.bin");val baseKey=p.digest("$key/actual-parent-latent")
+        val detailFile=File(dir,"artwork-parent-detail-field.bin")
+        val cache=File(dir,"artwork-parent-detail-source-tiles-$baseKey.bin")
+        fun scopeRow(kind:String)=JSONObject().put("schema",SCHEMA).put("kind",kind).put("parentRasterSha256",parentSha)
+            .put("visibleFrame",scope.getJSONArray("visibleFrame"))
+        fun baseRequest(tile:NexusArtworkLattice.Tile,kind:String):JSONObject=request().apply{
+            remove("artworkSpecialists")
+            put("width",base.frameW).put("height",base.frameH).put("x",tile.x*base.px).put("y",tile.y*base.py)
+            put("seed",seed).put("artworkPhase","fine-construction").put("artworkCompositor","coverage-native/2")
+            put("artworkSteps",steps).put("artworkIndependentDetailFlow",field.getString("schema"))
+            put("progressiveFrame",JSONObject().put("schema","asterion.progressive-frame/1").put("window",JSONArray(listOf(tw,th)))
+                .put("revision",pin.revision).put("width",base.frameW).put("height",base.frameH))
+            put("artworkParentDetail",scopeRow(kind))
+        }
+        fun call(q:JSONObject,tile:NexusArtworkLattice.Tile,kind:String):Pair<JSONObject,JSONObject>{
+            signal.throwIfCanceled()
+            val raw=q.toString();require(p.utf8(raw).size.toLong()<=jniBytes){"E_RESOURCE_EXHAUSTED: exact parent detail transport"}
+            val answer=JSONObject(native.request(raw));val proof=answer.getJSONObject("artworkParentDetail")
+            require(answer.getString("revision")==pin.revision&&answer.getString("artworkHead")==spec.getString("artworkHead")&&
+                proof.getString("schema")==SCHEMA&&proof.getString("kind")==kind&&proof.getString("parentRasterSha256")==parentSha&&
+                p.canonical(proof.getJSONArray("visibleFrame"))==p.canonical(scope.getJSONArray("visibleFrame"))&&
+                p.canonical(proof.getJSONArray("frame"))==p.canonical(scope.getJSONArray("frame"))&&
+                p.canonical(proof.getJSONArray("globalCell"))==p.canonical(JSONArray(listOf(tile.x,tile.y)))&&
+                !proof.getBoolean("claimsCanonicalTruth")&&!answer.getBoolean("qualityAccepted"))
+            return answer to proof
+        }
+        try{
+            RandomAccessFile(parent,"r").use{input->
+                var encoded=0L
+                val stored=NexusArtworkLattice.read(baseFile,baseKey,base,0)
+                val baseState=stored?.values?:run{
+                    progress("Texturifier · encoding the actual full-resolution parent once")
+                    val values=RandomAccessFile(cache,"rw").use{backing->
+                        val cacheLimit=base.tiles.size.toLong()*(base.nativeCount.toLong()*4+32)
+                        val journal=NexusCanvasWindowJournal(backing,Math.multiplyExact(base.nativeCount,4),baseKey,signal::throwIfCanceled){i->
+                            require(i<base.tiles.size.toLong()&&backing.length()<=cacheLimit)
+                        }
+                        // Zero initial state is never passed to the source
+                        // encoder. field's weighted partition reconciles
+                        // actual source features on the common cell grid.
+                        NexusArtworkLattice.field(base,FloatArray(base.count),0f,signal::throwIfCanceled){at,_,_->
+                            val rgba=tile(input,width,height,at.x*base.px,at.y*base.py,tw,th,signal::throwIfCanceled)
+                            val sha=hash(rgba)
+                            val q=baseRequest(at,"encode").put("rgba",wire(rgba))
+                            q.getJSONObject("artworkParentDetail").put("sourceTileSha256",sha)
+                            val data=journal.next(q.toString()){
+                                val (_,proof)=call(q,at,"encode");val wire=proof.getString("latent")
+                                require(proof.getString("sourceTileSha256")==sha&&proof.getBoolean("actualOriginalResolution")&&proof.getString("latentWireSha256")==p.digest(wire))
+                                encoded++;decode(wire)
+                            }
+                            readFloats(data,base.nativeCount)
+                        }
+                    }
+                    NexusArtworkLattice.save(baseFile,baseKey,NexusArtworkLattice.State(0,values));cache.delete()
+                    values
+                }
+                val baseDigest=NexusArtworkLattice.digest(baseState)
+                val detailKey=p.digest("$key/$baseDigest")
+                val state=NexusArtworkLattice.read(detailFile,detailKey,detail,steps)
+                    ?:NexusArtworkLattice.State(0,NexusArtworkLattice.noise(detail,p.digest("$seed/$SCHEMA/$parentSha"),signal::throwIfCanceled))
+                var velocityCalls=0L;var semanticCells=0L
+                val final=NexusArtworkLattice.solve(detail,steps,state,signal::throwIfCanceled,{checkpoint->
+                    NexusArtworkLattice.save(detailFile,detailKey,checkpoint)
+                    progress("Texturifier · coherent fine appearance "+checkpoint.step+"/"+steps)
+                }){at,values,time->
+                    val baseWire=NexusArtworkLattice.wire(base.slice(baseState,at))
+                    val detailWire=NexusArtworkLattice.wire(values)
+                    val q=baseRequest(at,"velocity").put("instruction","Original artwork fine detail")
+                        .put("artworkConstruction",construction)
+                        .put("artworkLattice",JSONObject().put("schema","asterion.artwork-shared-heun/1").put("kind","decode")
+                            .put("shape",JSONArray(listOf(1,base.channels,base.th,base.tw))).put("state",baseWire))
+                        .put("artworkSharedDetail",JSONObject().put("schema",SHARED).put("kind","velocity")
+                            .put("shape",shape).put("state",detailWire).put("time",time.toDouble()))
+                    q.getJSONObject("artworkParentDetail").put("baseLatticeSha256",baseDigest)
+                    val (answer,binding)=call(q,at,"velocity");val proof=answer.getJSONObject("artworkSharedDetail")
+                    require(binding.getString("baseLatticeSha256")==baseDigest&&proof.getString("schema")==SHARED&&proof.getString("kind")=="velocity"&&
+                        proof.getDouble("time").toFloat()==time&&p.canonical(proof.getJSONArray("shape"))==p.canonical(shape)&&
+                        proof.getString("inputWireSha256")==p.digest(detailWire)&&proof.getString("latentWireSha256")==p.digest(baseWire)&&
+                        p.canonical(proof.getJSONArray("globalCell"))==p.canonical(JSONArray(listOf(at.x,at.y))))
+                    velocityCalls++;semanticCells=Math.addExact(semanticCells,proof.getLong("semanticContextCells"))
+                    NexusArtworkLattice.parse(proof.getString("velocity"),detail.nativeCount)
+                }
+                val fieldDigest=NexusArtworkLattice.digest(final.values)
+                var compared=0L;var changed=0L;var previousY=-1;var previousRowEnd=0;var previousColumnEnd=0
+                progress("Texturifier · applying coherent learned detail to exact parent pixels")
+                RandomAccessFile(target,"rw").use{out->
+                    out.setLength(width.toLong()*height*4)
+                    for(at in base.tiles){
+                        signal.throwIfCanceled()
+                        val x=at.x*base.px;val y=at.y*base.py
+                        if(y!=previousY){if(previousY>=0)previousRowEnd=min(height,previousY+th);previousY=y;previousColumnEnd=0}
+                        val rgba=tile(input,width,height,x,y,tw,th,signal::throwIfCanceled);val sha=hash(rgba)
+                        val detailWire=NexusArtworkLattice.wire(detail.slice(final.values,at))
+                        val q=baseRequest(at,"apply").put("rgba",wire(rgba))
+                        q.getJSONObject("artworkParentDetail").put("sourceTileSha256",sha).put("baseLatticeSha256",baseDigest)
+                            .put("fieldLatticeSha256",fieldDigest).put("detailState",detailWire)
+                        val (_,proof)=call(q,at,"apply");val pixels=decode(proof.getString("rgba"))
+                        require(proof.getString("sourceTileSha256")==sha&&proof.getString("detailWireSha256")==p.digest(detailWire)&&
+                            proof.getString("baseLatticeSha256")==baseDigest&&proof.getString("fieldLatticeSha256")==fieldDigest&&
+                            proof.getString("outputSha256")==hash(pixels)&&pixels.size==rgba.size&&proof.getBoolean("actualParentAlphaPreserved")&&
+                            proof.getBoolean("parentCellMeanConstrained")&&!proof.getBoolean("baseCodecRedecoded"))
+                        // Independently verify alpha/hidden source custody of
+                        // the actual native output; not just a receipt claim.
+                        for(i in 0 until rgba.size step 4){
+                            require(pixels[i+3]==rgba[i+3])
+                            if(rgba[i+3].toInt()!=0){
+                                for(c in 0..2)if(pixels[i+c]!=rgba[i+c])changed++
+                            }else for(c in 0..2)require(pixels[i+c]==rgba[i+c])
+                        }
+                        compared=Math.addExact(compared,writeTile(out,width,height,x,y,tw,th,previousRowEnd,previousColumnEnd,pixels,signal::throwIfCanceled))
+                        previousColumnEnd=min(width,x+tw)
+                    }
+                    out.fd.sync()
+                }
+                if(previous==null)saveRoute("shared")
+                return JSONObject().put("schema",SCHEMA).put("parentRasterSha256",parentSha).put("baseLatticeSha256",baseDigest)
+                    .put("fieldLatticeSha256",fieldDigest).put("visibleFrame",scope.getJSONArray("visibleFrame")).put("frame",scope.getJSONArray("frame"))
+                    .put("originalSourceWindows",base.tiles.size).put("newEncodedWindowsThisRun",encoded).put("sharedVelocityCallsThisRun",velocityCalls)
+                    .put("semanticCellObservationsThisRun",semanticCells).put("identicalOverlapSamples",compared).put("changedColorSamplesIncludingOverlap",changed)
+                    .put("actualParentAlphaPreserved",true).put("baseCodecRedecoded",false).put("artisticAcceptance","unreviewed")
+            }
+        }catch(error:Exception){
+            signal.throwIfCanceled()
+            target.delete()
+            if(previous?.optString("route")=="shared"||listOf("E_RESOURCE","E_BUDGET","E_INCONCLUSIVE","E_PENDING","E_UNAVAILABLE","memory","workspace","resident","allocation").none{error.message.orEmpty().contains(it)})throw error
+            saveRoute("ordinary")
+            return null
+        }
+    }
+}

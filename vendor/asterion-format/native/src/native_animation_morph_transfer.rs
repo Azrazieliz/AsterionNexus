@@ -1,0 +1,287 @@
+//! Original morph coefficient transfer from physically corresponding
+//! POSITION displacement fields. Names are secondary disambiguation only;
+//! no face, expression, muscle, or other semantic morph basis is invented.
+use super::*;
+
+const EPS:f64=32.*f32::EPSILON as f64;
+fn point(m:Matrix,p:Vec3)->Vec3{std::array::from_fn(|r|m[r][3]+(0..3).map(|k|m[r][k]*p[k]).sum::<f64>())}
+fn vector(m:Matrix,p:Vec3)->Vec3{std::array::from_fn(|r|(0..3).map(|k|m[r][k]*p[k]).sum::<f64>())}
+fn area(p:[Vec3;3])->f64{norm(cross(sub(p[1],p[0]),sub(p[2],p[0])))}
+struct Part{base:Vec<Vec3>,world:Matrix,faces:Vec<[usize;3]>,deltas:Vec<Option<Vec<Vec3>>>,
+    palette:Vec<(usize,Matrix)>,influences:Vec<Vec<(usize,f64)>>}
+struct Shape{node:usize,name:Option<String>,default:Vec<f32>,parts:Vec<Part>,center:Vec3,span:f64}
+pub(super) struct Catalog{shapes:Vec<Shape>}
+pub(super) fn actual_channel(rig:&Rig,ch:&gltf::animation::Channel<'_>)->bool{
+    let n=ch.target().node();rig.order.contains(&n.index())&&ch.target().property()==gltf::animation::Property::MorphTargetWeights&&
+        n.mesh().is_some_and(|m|m.primitives().any(|p|p.morph_targets().any(|t|t.positions().is_some())))
+}
+fn read_shape(n:gltf::Node<'_>,rig:&Rig,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Option<Shape>>{
+    let Some(mesh)=n.mesh()else{return Ok(None)};
+    let width=mesh.primitives().next().map_or(0,|p|p.morph_targets().len());
+    if width==0{return Ok(None);}
+    let default=n.weights().or_else(||mesh.weights()).map(|v|v.to_vec()).unwrap_or_else(||vec![0.;width]);
+    if default.len()!=width||default.iter().any(|v|!v.is_finite()){return Ok(None);}
+    let world=rig.rest[n.index()];let mut low=[f64::INFINITY;3];let mut high=[f64::NEG_INFINITY;3];
+    let palette=if let Some(skin)=n.skin(){
+        let joints=skin.joints().map(|n|n.index()).collect::<Vec<_>>();
+        let inv=skin.reader(|v|if v.index()==0{Some(bin)}else{None}).read_inverse_bind_matrices()
+            .map(|r|r.map(ordinary_matrix).collect::<Vec<_>>()).unwrap_or_else(||vec![identity();joints.len()]);
+        if joints.len()!=inv.len(){return Ok(None);}joints.into_iter().zip(inv).collect::<Vec<_>>()
+    }else{Vec::new()};
+    let mut parts=Vec::new();
+    for primitive in mesh.primitives(){
+        if primitive.mode()!=gltf::mesh::Mode::Triangles||primitive.morph_targets().len()!=width{return Ok(None);}
+        let reader=primitive.reader(|v|if v.index()==0{Some(bin)}else{None});
+        let Some(positions)=reader.read_positions()else{return Ok(None)};let count=positions.len();
+        b.reserve((count as u64).checked_mul(96).ok_or("E_LIMIT: actual morph correspondence vertices")?)?;
+        let base=positions.map(|v|v.map(f64::from)).collect::<Vec<_>>();
+        for &p in &base{b.charge(32,c)?;let w=point(world,p);
+            if w.iter().any(|v|!v.is_finite()){return Ok(None);}
+            for i in 0..3{low[i]=low[i].min(w[i]);high[i]=high[i].max(w[i]);}
+        }
+        let indices=reader.read_indices().map(|v|v.into_u32().map(|x|x as usize).collect::<Vec<_>>()).unwrap_or_else(||(0..count).collect());
+        if indices.len()%3!=0||indices.iter().any(|&v|v>=count){return Ok(None);}
+        b.reserve(indices.len()as u64*24)?;
+        let faces=indices.chunks_exact(3).map(|r|[r[0],r[1],r[2]]).collect::<Vec<_>>();
+        let mut deltas=Vec::new();
+        for (positions,_,_)in reader.read_morph_targets(){
+            if let Some(v)=positions{
+                if v.len()!=count{return Ok(None);}
+                b.reserve(count as u64*24)?;b.charge(count as u64*12,c)?;
+                let v=v.map(|v|v.map(f64::from)).collect::<Vec<_>>();
+                if v.iter().flatten().any(|v|!v.is_finite()){return Ok(None);}deltas.push(Some(v));
+            }else{deltas.push(None);}
+        }
+        if deltas.len()!=width{return Ok(None);}
+        let mut influences=vec![Vec::<(usize,f64)>::new();count];
+        if !palette.is_empty(){
+            let sets=primitive.attributes().filter_map(|(k,_)|if let gltf::Semantic::Joints(i)=k{Some(i)}else{None}).collect::<BTreeSet<_>>();
+            let weights=primitive.attributes().filter_map(|(k,_)|if let gltf::Semantic::Weights(i)=k{Some(i)}else{None}).collect::<BTreeSet<_>>();
+            if sets.is_empty()||sets!=weights{return Ok(None);}
+            b.reserve((count as u64).checked_mul(sets.len()as u64*128).ok_or("E_LIMIT: actual morph influence sets")?)?;
+            for set in sets{let(Some(j),Some(w))=(reader.read_joints(set),reader.read_weights(set))else{return Ok(None)};
+                let j=j.into_u16();let w=w.into_f32();if j.len()!=count||w.len()!=count{return Ok(None);}
+                for(i,(j,w))in j.zip(w).enumerate(){b.charge(64,c)?;for k in 0..4{
+                    let joint=j[k]as usize;let mass=f64::from(w[k]);if joint>=palette.len()||!mass.is_finite()||mass<0.{return Ok(None);}
+                    if mass>0.{influences[i].push((joint,mass));}
+                }}
+            }
+            if influences.iter().any(|v|(v.iter().map(|v|v.1).sum::<f64>()-1.).abs()>1e-5){return Ok(None);}
+        }
+        parts.push(Part{base,world,faces,deltas,palette:palette.clone(),influences});
+    }
+    let span=norm(sub(high,low));
+    if parts.is_empty()||!span.is_finite()||span<=0.{return Ok(None);}
+    Ok(Some(Shape{node:n.index(),name:n.name().map(str::to_owned),default,parts,center:scale(add(low,high),0.5),span}))
+}
+impl Catalog{
+    pub(super) fn read(rig:&Rig,doc:&gltf::Document,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Self>{
+        let mut shapes=Vec::new();
+        for n in doc.nodes().filter(|n|rig.order.contains(&n.index())){if let Some(s)=read_shape(n,rig,bin,b,c)?{shapes.push(s);}}
+        Ok(Self{shapes})
+    }
+    /// Every active skinned morph-bearing mesh affected by the new joint
+    /// curves must have an independently checked retained morph surface.
+    /// If there is no separate skin bank, these surfaces must cover all
+    /// active skinned geometry instead of certifying only a convenient part.
+    pub(super) fn covers_combined_skin(&self,rig:&Rig,doc:&gltf::Document,motions:&[Motion],separate_skin:bool)->bool{
+        doc.nodes().filter(|n|rig.order.contains(&n.index())&&n.skin().is_some()&&n.mesh().is_some()).all(|n|{
+            let mesh=n.mesh().unwrap();let morph=mesh.primitives().any(|p|p.morph_targets().len()>0);
+            if separate_skin&&!morph{return true;}
+            motions.iter().any(|m|m.target_node()==n.index()&&self.shapes[m.target].parts.len()==mesh.primitives().len())
+        })
+    }
+}
+fn same_surface(a:&Shape,z:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+    if a.parts.len()!=z.parts.len(){return Ok(false);}
+    for (a_part,z_part)in a.parts.iter().zip(&z.parts){
+        if a_part.base.len()!=z_part.base.len()||a_part.faces!=z_part.faces{return Ok(false);}
+        for (&p,&q)in a_part.base.iter().zip(&z_part.base){
+            b.charge(96,c)?;
+            let p=scale(sub(point(a_part.world,p),a.center),1./a.span);
+            let q=scale(sub(point(z_part.world,q),z.center),1./z.span);
+            if norm(sub(p,q))>EPS{return Ok(false);}
+        }
+    }Ok(true)
+}
+fn coefficient(a:&Shape,z:&Shape,s:usize,t:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<f64>>{
+    // Discover scalar equivalence of complete original displacement fields
+    // in the actual aligned physical frame. All primitive/vertex rows must
+    // agree; a label or a nearest vertex is never enough.
+    let mut numerator=0.;let mut denominator=0.;let mut observed=0.;
+    let sample=|part:&Part,index:usize,i:usize,span:f64|->Vec3{
+        part.deltas[index].as_ref().map_or(ZERO,|v|scale(vector(part.world,v[i]),1./span))
+    };
+    for (p,q)in a.parts.iter().zip(&z.parts){for i in 0..p.base.len(){b.charge(96,c)?;
+        let x=sample(p,s,i,a.span);let y=sample(q,t,i,z.span);numerator+=dot(x,y);denominator+=dot(y,y);observed+=dot(x,x);
+    }}
+    if denominator<=0.||observed<=0.||!denominator.is_finite()||!observed.is_finite(){return Ok(None);}
+    let factor=numerator/denominator;if !factor.is_finite()||factor==0.{return Ok(None);}
+    for (p,q)in a.parts.iter().zip(&z.parts){for i in 0..p.base.len(){b.charge(96,c)?;
+        let x=sample(p,s,i,a.span);let y=scale(sample(q,t,i,z.span),factor);
+        if norm(sub(x,y))>EPS*norm(x).max(norm(y)).max(f64::MIN_POSITIVE){return Ok(None);}
+    }}
+    Ok(Some(factor))
+}
+fn sample_vector(times:&[f32],values:&[f32],width:usize,scheme:&str,time:f64)->Vec<f64>{
+    let factor=if scheme=="CUBICSPLINE"{3}else{1};let at=|i:usize,k:usize|f64::from(values[(i*factor+usize::from(factor==3))*width+k]);
+    let upper=times.partition_point(|v|f64::from(*v)<=time);
+    if upper==0{return (0..width).map(|k|at(0,k)).collect();}
+    if upper==times.len()||scheme=="STEP"{return (0..width).map(|k|at(upper-1,k)).collect();}
+    let i=upper-1;let dt=f64::from(times[upper])-f64::from(times[i]);let u=(time-f64::from(times[i]))/dt;
+    (0..width).map(|k|{
+        let a=at(i,k);let z=at(upper,k);
+        if scheme=="LINEAR"{a*(1.-u)+z*u}else{
+            let m=f64::from(values[(i*3+2)*width+k]);let n=f64::from(values[upper*3*width+k]);let u2=u*u;let u3=u2*u;
+            a*(2.*u3-3.*u2+1.)+m*dt*(u3-2.*u2+u)+z*(-2.*u3+3.*u2)+n*dt*(u3-u2)
+        }
+    }).collect()
+}
+pub(super) struct Motion{
+    source:usize,target:usize,source_default:Vec<f32>,target_default:Vec<f32>,mapping:Vec<(usize,usize,f64)>,
+    times:Vec<f32>,values:Vec<f32>,scheme:&'static str,baseline:Vec<Vec<f64>>,pub(super) track:Track,
+}
+impl Motion{
+    pub(super) fn new(source:&Catalog,target:&Catalog,source_node:usize,times:Vec<f32>,values:Vec<f32>,scheme:&'static str,world:&[Matrix],b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
+        let Some(a)=source.shapes.iter().find(|v|v.node==source_node)else{return Ok(None)};
+        let width=a.default.len();let factor=if scheme=="CUBICSPLINE"{3}else{1};
+        if times.len().checked_mul(width).and_then(|v|v.checked_mul(factor))!=Some(values.len())||values.iter().any(|v|!v.is_finite()){return Err("E_SHAPE: actual source morph key incidence".into());}
+        let mut active=BTreeSet::new();
+        for (i,key)in values.chunks_exact(width).enumerate(){
+            b.charge(width as u64*8,c)?;
+            let tangent=factor==3&&i%3!=1;
+            for k in 0..width{if key[k]!=(if tangent{0.}else{a.default[k]}){active.insert(k);}}
+        }
+        if active.is_empty(){return Ok(None);}
+        let mut possible=Vec::new();
+        for (index,z)in target.shapes.iter().enumerate(){
+            if !same_surface(a,z,b,c)?{continue;}
+            let mut rows=Vec::new();let mut used=BTreeSet::new();let mut valid=true;
+            for &s in &active{let mut choices=Vec::new();for t in 0..z.default.len(){
+                if let Some(ratio)=coefficient(a,z,s,t,b,c)?{choices.push((t,ratio));}
+            }
+                if choices.len()!=1||!used.insert(choices[0].0){valid=false;break;}
+                rows.push((s,choices[0].0,choices[0].1));
+            }
+            if valid{possible.push((index,rows));}
+        }
+        if possible.len()>1{
+            // Name may resolve duplicate physical instances only after each
+            // candidate independently proves its vertex and basis law.
+            possible.retain(|(i,_)|a.name.is_some()&&a.name==target.shapes[*i].name);
+        }
+        if possible.len()!=1{return Ok(None);}
+        let (target_index,mapping)=possible.pop().unwrap();let z=&target.shapes[target_index];
+        let mut baseline=Vec::new();
+        for part in &z.parts{
+            let faces=b.with_live_scope(|b|->Result<Vec<f64>>{
+                let posed=part.pose(world,z.node,&z.default,b,c)?;
+                b.reserve(part.faces.len()as u64*8)?;
+                Ok(part.faces.iter().map(|&f|area(f.map(|i|posed[i]))).collect())
+            })?;
+            if faces.iter().any(|v|!v.is_finite()){return Ok(None);}
+            b.reserve(faces.len()as u64*8)?;baseline.push(faces);
+        }
+        Ok(Some(Self{source:source_node,target:target_index,source_default:a.default.clone(),target_default:z.default.clone(),
+            mapping,times,values,scheme,baseline,track:Track{node:z.node,path:"weights",times:vec![],values:vec![],width:z.default.len()}}))
+    }
+    pub(super) fn target_node(&self)->usize{self.track.node}
+    pub(super) fn agrees(&self,a:&[f32],z:&[f32])->bool{
+        a.len()==z.len()&&a.iter().zip(z).all(|(&x,&y)|x.is_finite()&&y.is_finite()&&
+            (f64::from(x)-f64::from(y)).abs()<=EPS*(1.+f64::from(x.abs().max(y.abs()))))
+    }
+    pub(super) fn preserved_curve(&self,lo:f64,hi:f64,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Track,&'static str)>>{
+        if !matches!(self.scheme,"LINEAR"|"STEP"){return Ok(None);}
+        let duration=(frames-1)as f64/fps as f64;
+        let mut keys=vec![lo];keys.extend(self.times.iter().map(|&v|f64::from(v)).filter(|&v|v>lo&&v<hi));keys.push(hi);
+        b.reserve((keys.len()as u64).checked_mul((self.track.width as u64+1)*8).ok_or("E_LIMIT: actual editable morph key retention")?)?;
+        let mut track=Track{node:self.track.node,path:"weights",times:vec![],values:vec![],width:self.track.width};
+        for &t in &keys{
+            b.charge(self.track.width as u64*64,c)?;
+            let clock=retarget::clock_portable((t-lo)/(hi-lo)*duration,self.scheme=="STEP"&&t<hi);
+            if !clock.is_finite()||track.times.last().is_some_and(|&v|clock<=v){return Ok(None);}
+            let mut values=self.values(t)?;
+            if closed&&t==hi{
+                let first=self.values(lo)?;if !self.agrees(&values,&first){return Ok(None);}values=first;
+            }
+            track.times.push(clock);track.values.extend(values);
+        }
+        let source=|time:f64|self.values(lo+(hi-lo)*(time/duration).clamp(0.,1.));
+        for frame in 0..frames{
+            b.charge(self.track.width as u64*64,c)?;let time=frame as f64/fps as f64;
+            let expected=if closed&&frame==frames-1{self.values(lo)?}else{source(time)?};
+            if !self.agrees(&retarget::portable_sample(&track,self.scheme,time)?,&expected){return Ok(None);}
+        }
+        for pair in track.times.windows(2){
+            b.charge(self.track.width as u64*64,c)?;let time=(f64::from(pair[0])+f64::from(pair[1]))*0.5;
+            if !self.agrees(&retarget::portable_sample(&track,self.scheme,time)?,&source(time)?){return Ok(None);}
+        }
+        Ok(Some((track,self.scheme)))
+    }
+    pub(super) fn values(&self,time:f64)->Result<Vec<f32>>{
+        let source=sample_vector(&self.times,&self.values,self.source_default.len(),self.scheme,time);
+        let mut out=self.target_default.clone();
+        for &(s,t,r)in &self.mapping{
+            out[t]=(f64::from(self.target_default[t])+r*(source[s]-f64::from(self.source_default[s])))as f32;
+            if !out[t].is_finite(){return Err("E_NUMERIC: original transformed morph weight".into());}
+        }Ok(out)
+    }
+    pub(super) fn verify(&self,catalog:&Catalog,world:&[Matrix],weights:&[f32],b:&mut Numeric,c:&AtomicBool)->Result<Option<usize>>{
+        let shape=&catalog.shapes[self.target];let mut checked=0;
+        for (part,base)in shape.parts.iter().zip(&self.baseline){
+            let result=b.with_live_scope(|b|->Result<Option<usize>>{
+                let points=part.pose(world,shape.node,weights,b,c)?;let mut checked=0;
+                for (&face,&initial)in part.faces.iter().zip(base){
+                    b.charge(64,c)?;let posed=area(face.map(|i|points[i]));
+                    if !posed.is_finite()||initial>0.&&posed/initial<=f64::EPSILON.sqrt(){return Ok(None);}
+                    if initial>0.{checked+=1;}
+                }Ok(Some(checked))
+            })?;
+            let Some(result)=result else{return Ok(None)};checked+=result;
+        }Ok((checked>0).then_some(checked))
+    }
+    /// Re-evaluate the exact combined skeletal and positional morph
+    /// deformation under the independently sampled original source laws
+    /// and the candidate serialized clock. Verify every original target
+    /// vertex and all originally nondegenerate faces in both worlds.
+    pub(super) fn same_transfer(&self,catalog:&Catalog,source_world:&[Matrix],emitted_world:&[Matrix],expected:&[f32],actual:&[f32],b:&mut Numeric,c:&AtomicBool)->Result<Option<usize>>{
+        let shape=&catalog.shapes[self.target];let mut vertices=0usize;
+        for (part,base)in shape.parts.iter().zip(&self.baseline){
+            let result=b.with_live_scope(|b|->Result<Option<usize>>{
+                let source=part.pose(source_world,shape.node,expected,b,c)?;
+                let emitted=part.pose(emitted_world,shape.node,actual,b,c)?;
+                for (&a,&z)in source.iter().zip(&emitted){
+                    b.charge(64,c)?;
+                    if norm(sub(a,z))>2.*EPS*shape.span.max(norm(a)).max(norm(z)){return Ok(None);}
+                }
+                for (&face,&initial)in part.faces.iter().zip(base){
+                    b.charge(96,c)?;let a=area(face.map(|i|source[i]));let z=area(face.map(|i|emitted[i]));
+                    if !a.is_finite()||!z.is_finite()||initial>0.&&(a/initial<=f64::EPSILON.sqrt()||z/initial<=f64::EPSILON.sqrt()){return Ok(None);}
+                }
+                Ok(Some(source.len()))
+            })?;
+            let Some(result)=result else{return Ok(None)};vertices=vertices.checked_add(result).ok_or("E_LIMIT: actual morph vertex checks")?;
+        }Ok((vertices>0).then_some(vertices))
+    }
+    pub(super) fn evidence(&self,scheme:&str,qualified:bool)->Value{
+        json!({"sourceNode":self.source,"targetNode":self.track.node,"path":"weights",
+            "originalInterpolation":self.scheme,"exportedInterpolation":scheme,"originalCurveClockQualified":qualified,"originalKeyCount":self.times.len(),
+            "actualMorphBasisCorrespondence":self.mapping.iter().map(|(s,t,r)|json!({"sourceBasis":s,"targetBasis":t,"coefficientScale":r})).collect::<Vec<_>>(),
+            "relativeToOriginalTargetRestWeights":true,"independentUnseenMorphMeaningClaimed":false})
+    }
+}
+impl Part{
+    fn pose(&self,world:&[Matrix],node:usize,weights:&[f32],b:&mut Numeric,c:&AtomicBool)->Result<Vec<Vec3>>{
+        b.reserve((self.palette.len()as u64).checked_mul(128).and_then(|v|v.checked_add(self.base.len()as u64*24)).ok_or("E_LIMIT: actual morph pose scratch")?)?;
+        let palettes=self.palette.iter().map(|(i,m)|mul(world[*i],*m)).collect::<Vec<_>>();
+        b.charge(palettes.len()as u64*128,c)?;
+        let mut out=Vec::new();
+        for (i,&p)in self.base.iter().enumerate(){
+            b.charge((self.deltas.len()as u64).checked_mul(32).and_then(|v|v.checked_add(self.influences[i].len()as u64*96+64)).ok_or("E_LIMIT: actual morph posed surface work")?,c)?;
+            let p=self.deltas.iter().zip(weights).fold(p,|p,(d,w)|d.as_ref().map_or(p,|v|add(p,scale(v[i],f64::from(*w)))));
+            let p=if palettes.is_empty(){point(world[node],p)}else{self.influences[i].iter().fold(ZERO,|sum,&(j,w)|add(sum,scale(point(palettes[j],p),w)))};
+            if p.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual posed morph surface".into());}
+            out.push(p);
+        }Ok(out)
+    }
+}

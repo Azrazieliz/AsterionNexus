@@ -8,7 +8,7 @@ use crate::owned_artwork_corpus::reviewed_regions::decode_observed_runs;
 #[path="initial_raw_aperture_spatial.rs"]mod spatial;
 use std::sync::Arc;
 #[path="initial_raw_aperture_cache.rs"]mod cache;
-use cache::{encode_field,decode_field};
+use cache::{encode_field,decode_field,read_original_page};
 
 const BASIS:&str="asterion.e08-raw-aperture-feature/1";
 fn digest(v:&Value)->Result<&str>{
@@ -208,6 +208,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
         b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
     }
     let query=payload["schema"]=="asterion.e08-raw-aperture-query/1";
+    let paged=payload["schema"]=="asterion.e08-raw-aperture-paged-fit/1";
     let mut seen=BTreeSet::new();let mut groups=BTreeMap::<String,String>::new();
     let mut study=Vec::new();let mut held=Vec::new();let mut seen_in_encoder=BTreeSet::new();
     let mut retained=0u64;
@@ -215,10 +216,23 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
     let mut spatial_enabled=!query||payload["model"]["spatialContrast"].is_object();
     let mut spatial_originals=Vec::<spatial::Original>::new();
     let mut spatial_queries=Vec::<(String,String,Tensor,[u64;2])>::new();
-    for original in originals{
+    for descriptor in originals{
         b.check()?;
+        let before_page=b.limits.memory_bytes;
+        let page=if paged{
+            let read=b.with_memory_cap(before_page.saturating_sub(retained).saturating_sub(spatial_bytes),|b|read_original_page(&work.root,descriptor,b));
+            Some(match read{
+                Err(e) if spatial_bytes>0&&e.to_string().starts_with("E_RESOURCE")=>{
+                    spatial_enabled=false;spatial_bytes=0;spatial_originals.clear();
+                    b.with_memory_cap(before_page.saturating_sub(retained),|b|read_original_page(&work.root,descriptor,b))?
+                },result=>result?,
+            })
+        }else{None};
+        let page_bytes=if let Some(row)=&page{value_bytes(row,before_page.saturating_sub(retained).saturating_sub(spatial_bytes),0)?}else{0};
+        b.limits.memory_bytes=before_page.checked_sub(page_bytes).ok_or("E_RESOURCE_EXHAUSTED: reviewed source page memory")?;
+        let original=page.as_ref().unwrap_or(descriptor);
         let sha=digest(&original["source"])?;let group=digest(&original["qualificationGroup"])?;
-        if group>sha||!seen.insert(sha){return Err("E_EVIDENCE: unique canonical source group member".into());}
+        if group>sha||!seen.insert(sha.to_owned()){return Err("E_EVIDENCE: unique canonical source group member".into());}
         let split=operative::field(original,"partition")?;
         if !matches!((query,split),(true,"query")|(false,"study"|"held")){return Err("E_SCOPE: explicit raw semantic population partition".into());}
         if groups.insert(group.to_owned(),split.to_owned()).is_some_and(|s|s!=split){return Err("E_EVIDENCE: group overlaps raw semantic partitions".into());}
@@ -304,6 +318,9 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             spatial_bytes=spatial_bytes.checked_add(local_bytes).ok_or("E_LIMIT: retained local reviewed course")?;
             spatial_originals.push(spatial::Original{sha:sha.to_owned(),group:group.to_owned(),held:split=="held",field,reviews:local_reviews});
         }
+        // Per-original control page is released before the next page; only
+        // actual feature/evidence needed by the unchanged joint fit survives.
+        b.limits.memory_bytes=before_page;
     }
     let (mut model,results)=if query{
         let m=&payload["model"];
@@ -349,6 +366,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
         "automaticFilingAuthority":false,"heldLabelsConsumedByFit":false,"heldEncoderPreviouslyStudied":seen_in_encoder,
         "semanticCoverage":"explicit-aperture-labels-only","subjectSegmentationQualified":false});
     if query{reply.as_object_mut().unwrap().remove("model");}
+    if paged{reply["jointPagedOriginalCount"]=json!(originals.len());}
     if !query{reply["spatialContrastAttempted"]=json!(true);reply["spatialContrastEdition"]=json!("group-modes/1");}
     if !spatial_result.is_null(){reply["tentativeSpatialReview"]=spatial_result;}
     if let Err(e)=b.output(&reply){

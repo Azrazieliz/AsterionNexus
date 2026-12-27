@@ -5,6 +5,7 @@ use super::*;
 use super::causal_moments::{VoiceMoments,VoiceTail,TAIL_POLICY};
 pub(super) const POLICY:&str="asterion.voice-causal-continuity/1";
 pub(super) const PAUSE_POLICY:&str="asterion.voice-observed-pause-conditioning/1";
+pub(super) const DIALOGUE_JOIN:&str="asterion.voice-global-dialogue-boundary/1";
 const DOMAIN:&str="native-voice-causal-history";
 fn bits(v:f64)->String{format!("{:016x}",v.to_bits())}
 fn number(v:&Value)->Result<f64>{
@@ -14,8 +15,41 @@ fn number(v:&Value)->Result<f64>{
     if !n.is_finite(){return Err("E_NUMERIC: Voice continuity moment".into());}Ok(n)
 }
 fn sha(s:&str)->bool{s.len()==64&&s.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))}
+/// The immediately adjacent *delivered* dialogue phrase may belong to a
+/// different actor. Only its endpoint moments participate in this comparison;
+/// the actor's independent voice conditioning remains unchanged.
+fn global_join(q:&Value,stream:&Value,root:&str,revision:&str,rate:u32)->Result<Option<(u64,Option<super::phrase_join::Tail>,Value)>>{
+    let Some(row)=stream.get("dialogueJoin")else{return Ok(None)};
+    let context=&q["dialogueContext"];
+    let ordinal=context["ordinal"].as_u64().ok_or("E_CLOCK: global dialogue join ordinal")?;
+    let pause=row["pauseFrames"].as_u64().ok_or("E_CLOCK: actual global dialogue pause")?;
+    let dialogue=operative::field(context,"root")?;
+    if row["policy"]!=DIALOGUE_JOIN||stream.get("join").is_some()||context["policy"]!=super::lexical::DIALOGUE_POLICY||
+        context["speakerRoot"]!=root||context["speakerOrdinal"]!=stream["phrase"]||!sha(dialogue)||!sha(operative::field(context,"previousChain")?)||
+        row.as_object().is_none_or(|v|v.len()!=if ordinal==0{2}else{3}){return Err("E_SCOPE: exact global dialogue join".into())}
+    let mut stamp=json!({"policy":DIALOGUE_JOIN,"dialogueRoot":dialogue,"ordinal":ordinal,"entryChain":context["previousChain"],"pauseFrames":pause});
+    if ordinal==0{
+        if pause!=0||row.get("previous").is_some()||stream.get("previous").is_some(){return Err("E_CLOCK: first global dialogue boundary".into())}
+        return Ok(Some((0,None,stamp)))
+    }
+    let prior=row.get("previous").ok_or("E_CLOCK: actual adjacent dialogue phrase")?;
+    let body=&prior["body"];let previous=&body["dialogueBoundary"];
+    if prior["digest"]!=operative::digest(DOMAIN,body)?||body["schema"]!=POLICY||body["revision"]!=revision||body["rate"]!=rate||
+        previous["policy"]!=DIALOGUE_JOIN||previous["dialogueRoot"]!=dialogue||
+        previous["ordinal"].as_u64().and_then(|v|v.checked_add(1))!=Some(ordinal)||
+        body["root"].as_str().is_none_or(|s|!sha(s))||body["lastPcmSha256"].as_str().is_none_or(|s|!sha(s)){
+        return Err("E_INTEGRITY: immediately preceding delivered dialogue endpoint".into())
+    }
+    if body["root"]==root&&stream.get("previous")!=Some(prior){return Err("E_INTEGRITY: same actor adjacent endpoint differs".into())}
+    let recent=&body["recentPhrase"];
+    let frames=recent["frames"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: previous dialogue phrase frames")?;
+    if recent["pcmSha256"]!=body["lastPcmSha256"]{return Err("E_INTEGRITY: previous dialogue PCM endpoint".into())}
+    let tail=super::phrase_join::restore(&body["joinTail"],rate,frames,operative::field(body,"lastPcmSha256")?)?;
+    stamp["previousStateDigest"]=prior["digest"].clone();
+    Ok(Some((pause,Some(tail),stamp)))
+}
 pub(super) struct State{
-    moments:VoiceMoments,recent:Option<VoiceMoments>,tail:Option<VoiceTail>,tail_enabled:bool,root:String,revision:String,ordinal:u64,digest:Option<String>,knowledge_digest:Option<String>,lexical_history:Option<(String,String)>,join_pause:Option<u64>,join_tail:Option<super::phrase_join::Tail>,acoustic_pause:Option<u64>,
+    moments:VoiceMoments,recent:Option<VoiceMoments>,tail:Option<VoiceTail>,tail_enabled:bool,root:String,revision:String,ordinal:u64,digest:Option<String>,knowledge_digest:Option<String>,lexical_history:Option<(String,String)>,join_pause:Option<u64>,join_tail:Option<super::phrase_join::Tail>,acoustic_pause:Option<u64>,dialogue_join:Option<Value>,
 }
 impl State{
     pub(super) fn open(q:&Value,revision:&str,rate:u32,tail_enabled:bool)->Result<Option<Self>>{
@@ -24,7 +58,8 @@ impl State{
         let root=operative::field(stream,"root")?;
         if !sha(root)||!sha(revision){return Err("E_TYPE: Voice continuity work binding".into());}
         let ordinal=stream["phrase"].as_u64().ok_or("E_CLOCK: Voice phrase continuity ordinal")?;
-        let join_pause=if let Some(join)=stream.get("join"){
+        let global=global_join(q,stream,root,revision,rate)?;
+        let join_pause=if let Some((pause,_,_))=&global{Some(*pause)}else if let Some(join)=stream.get("join"){
             if join["policy"]!=super::phrase_join::POLICY||join.as_object().is_none_or(|v|v.len()!=2){return Err("E_SCOPE: exact Voice join policy".into())}
             let pause=join["pauseFrames"].as_u64().ok_or("E_CLOCK: actual Voice join pause")?;
             if ordinal==0&&pause!=0{return Err("E_CLOCK: first Voice phrase has no preceding pause".into())}
@@ -33,7 +68,7 @@ impl State{
         let acoustic_pause=if let Some(row)=stream.get("acousticPause"){
             if row["policy"]!=PAUSE_POLICY||row.as_object().is_none_or(|v|v.len()!=2){return Err("E_SCOPE: exact Voice observed pause policy".into())}
             let n=row["frames"].as_u64().ok_or("E_CLOCK: exact delivered Voice pause")?;
-            if join_pause.is_some_and(|v|v!=n){return Err("E_CLOCK: Voice join and acoustic pause disagree".into())}
+            if global.is_none()&&join_pause.is_some_and(|v|v!=n){return Err("E_CLOCK: Voice join and acoustic pause disagree".into())}
             Some(n)
         }else{None};
         let knowledge_digest=if q.get("knowledgeContinuityPolicy").is_some(){
@@ -48,7 +83,8 @@ impl State{
         let Some(previous)=stream.get("previous")else{
             if lexical.is_some_and(|v|v["previousText"]!=""){return Err("E_EVIDENCE: first phrase has no previous text".into())}
             if ordinal!=0{return Err("E_CLOCK: missing actual preceding Voice state".into());}
-            return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,tail:None,tail_enabled,root:root.into(),revision:revision.into(),ordinal,digest:None,knowledge_digest,lexical_history,join_pause,join_tail:None,acoustic_pause}));
+            let (join_tail,dialogue_join)=if let Some((_,tail,stamp))=global{(tail,Some(stamp))}else{(None,None)};
+            return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,tail:None,tail_enabled,root:root.into(),revision:revision.into(),ordinal,digest:None,knowledge_digest,lexical_history,join_pause,join_tail,acoustic_pause,dialogue_join}));
         };
         let body=&previous["body"];
         if acoustic_pause.is_some()!=(body["pauseConditioningPolicy"]==PAUSE_POLICY)||
@@ -103,15 +139,19 @@ impl State{
         }else{
             if body.get("recentTail").is_some(){return Err("E_SCOPE: historical Voice continuity contains a new tail".into())}None
         };
-        let join_tail=if join_pause.is_some(){
+        if global.is_some()!=body.get("dialogueBoundary").is_some(){return Err("E_SCOPE: retained dialogue boundary route changed".into())}
+        if let Some((_,_,stamp))=&global{let old=&body["dialogueBoundary"];if old["dialogueRoot"]!=stamp["dialogueRoot"]||
+            old["ordinal"].as_u64().zip(stamp["ordinal"].as_u64()).is_none_or(|(a,z)|a>=z){return Err("E_INTEGRITY: independent prior actor dialogue boundary".into())}}
+        let own_join_tail=if join_pause.is_some(){
             let recent=recent.as_ref().ok_or("E_INCOMPLETE: actual previous Voice join phrase")?;
             Some(super::phrase_join::restore(&body["joinTail"],rate,recent.frames,operative::field(body,"lastPcmSha256")?)?)
         }else{if body.get("joinTail").is_some(){return Err("E_SCOPE: retained Voice join route changed".into())}None};
+        let (join_tail,dialogue_join)=if let Some((_,tail,stamp))=global{(tail,Some(stamp))}else{(own_join_tail,None)};
         if let Some(n)=acoustic_pause{
             recent.as_mut().ok_or("E_INCOMPLETE: actual preceding Voice phrase for pause")?.silence(n,tail.as_mut())?;
         }
         Ok(Some(Self{moments:VoiceMoments::restore(rate,frames,moments)?,recent,tail,tail_enabled,root:root.into(),revision:revision.into(),ordinal,
-            digest:Some(operative::field(previous,"digest")?.into()),knowledge_digest,lexical_history,join_pause,join_tail,acoustic_pause}))
+            digest:Some(operative::field(previous,"digest")?.into()),knowledge_digest,lexical_history,join_pause,join_tail,acoustic_pause,dialogue_join}))
     }
     pub(super) fn features(&self)->Option<Value>{
         // Training's real observed prefix has the temporal extent of an
@@ -182,6 +222,7 @@ impl State{
             "moments":self.moments.values().map(bits),"lastWavSha256":wav,"lastPcmSha256":last_hash,
             "recentPhrase":{"frames":recent.frames,"moments":recent.values().map(bits),"pcmSha256":last_hash},
             "claimsCanonicalIdentity":false});
+        if let Some(stamp)=self.dialogue_join{body["dialogueBoundary"]=stamp;}
         if let Some(pause)=self.acoustic_pause{body["pauseConditioningPolicy"]=json!(PAUSE_POLICY);body["pauseBeforeFrames"]=json!(pause);}
         if let Some(digest)=&self.knowledge_digest{body["selectedKnowledgeDigest"]=json!(digest);}
         if let Some(lexical)=result.get("lexicalContinuation"){
@@ -286,4 +327,28 @@ mod history_tests{
         assert!(super::super::lexical::instruction(&limited,"", &Value::Null,66)?==limited);
         Ok(())
     }
+    #[test]fn global_dialogue_boundary_is_actual_adjacent_actor_not_voice_condition()->Result<()>{
+        let stop=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let revision="b".repeat(64);let first="a".repeat(64);let second="c".repeat(64);let dialogue="d".repeat(64);
+        let wav="e".repeat(64);let chain="f".repeat(64);
+        let q=json!({"dialogueContext":{"policy":super::super::lexical::DIALOGUE_POLICY,"root":dialogue,"ordinal":0,"speakerRoot":first,"speakerOrdinal":0,"previousChain":dialogue},
+            "continuity":{"policy":POLICY,"root":first,"phrase":0,"dialogueJoin":{"policy":DIALOGUE_JOIN,"pauseFrames":0}}});
+        let state=State::open(&q,&revision,16000,false)?.unwrap();
+        let pcm=vec![2_000_000i32;120];let fit=state.join_fit(&pcm,1,&wav,&mut b)?.unwrap();
+        let prior=state.delivered(&json!({"channels":1,"sampleRate":16000,"timeline":{"end":120},"pcm24":pcm,"wavSha256":wav,"phraseJoinFit":fit}),&mut b)?;
+        let mut q=json!({"dialogueContext":{"policy":super::super::lexical::DIALOGUE_POLICY,"root":dialogue,"ordinal":1,"speakerRoot":second,"speakerOrdinal":0,"previousChain":chain},
+            "continuity":{"policy":POLICY,"root":second,"phrase":0,"dialogueJoin":{"policy":DIALOGUE_JOIN,"pauseFrames":0,"previous":prior}}});
+        let state=State::open(&q,&revision,16000,false)?.unwrap();
+        assert!(state.features().is_none(),"adjacent actor must never condition a new voice");
+        let zero=vec![0i32;120];let bad=state.join_fit(&zero,1,&wav,&mut b)?.unwrap();let good=state.join_fit(&pcm,1,&wav,&mut b)?.unwrap();
+        assert_eq!(good["mode"],"direct");assert_eq!(good["priorPcmSha256"],prior["body"]["lastPcmSha256"]);
+        assert_eq!(super::super::phrase_join::comparison(Some(&bad),Some(&good)),(true,true));
+        q["continuity"]["dialogueJoin"]["pauseFrames"]=json!(100);
+        let after=State::open(&q,&revision,16000,false)?.unwrap().join_fit(&zero,1,&wav,&mut b)?.unwrap();
+        assert_eq!(after["mode"],"after-pause");assert_eq!(after["error"],0.);
+        q["dialogueContext"]["ordinal"]=json!(2);assert!(State::open(&q,&revision,16000,false).is_err());
+        Ok(())
+    }
+
 }

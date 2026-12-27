@@ -226,7 +226,7 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
     let case=case(q)?;
     let mut capture=base;let mut receipts=Vec::new();let mut added=BTreeSet::<(&str,usize,usize)>::new();
     let outline=case["writing"]["phase"]=="outline";
-    let source_intent=matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/5"|"native-verified/6"));
+    let source_intent=matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/5"|"native-verified/6"|"native-verified/7"));
     let compose=source_intent||q["methodologyAdaptiveRevision"]=="native-verified/4";
     let intent=compose||q["methodologyAdaptiveRevision"]=="native-verified/3";
     let mut shared_edges=BTreeMap::new();
@@ -356,6 +356,15 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
 /// the host. This is the same native evaluator used by its ordinary
 /// written Laboratory operation, not a second learned interpretation.
 pub(super) fn evaluate_output(q:&Value,literal:&str,guidance:Value,b:&mut Budget<'_>)->Result<Value>{
+    evaluate_with_semantic(q,literal,guidance,None,b)
+}
+pub(super) fn evaluate_candidate(q:&Value,literal:&str,readback:&Value,guidance:Value,b:&mut Budget<'_>)->Result<Value>{
+    let scopes=super::methodology_semantic::requested(q,b)?;
+    if scopes.is_empty(){return evaluate_output(q,literal,guidance,b)}
+    let semantic=super::compact_narrative_observation(literal,readback,b)?.map(|obs|super::methodology_semantic::project(&obs,&scopes,b)).transpose()?;
+    evaluate_with_semantic(q,literal,guidance,semantic,b)
+}
+fn evaluate_with_semantic(q:&Value,literal:&str,guidance:Value,semantic:Option<Value>,b:&mut Budget<'_>)->Result<Value>{
     let policies=policies(q,b)?;if policies.is_empty(){return Ok(Value::Null);}
     let case=case(q)?;
     if case["writing"]["phase"]=="outline"{return Ok(json!({"schema":"asterion.writing-methodology-observation/1",
@@ -365,6 +374,8 @@ pub(super) fn evaluate_output(q:&Value,literal:&str,guidance:Value,b:&mut Budget
     let facts=metrics(literal,b)?;
     let native=json!({"writing":{"text":literal,"metrics":facts},"text":literal,
         "wordCount":facts["wordCount"],"lineCount":facts["lineCount"],"paragraphCount":facts["paragraphCount"]});
+    let mut native=native;
+    if let Some(value)=&semantic{native["writing"]["semantic"]=value.clone();}
     let mut results=Vec::new();
     for policy in policies{
         b.branch()?;
@@ -374,9 +385,11 @@ pub(super) fn evaluate_output(q:&Value,literal:&str,guidance:Value,b:&mut Budget
             "policyDigest":operative::digest_metered("writing-authored-methodology-policy/1",policy.policy,&mut|n|b.charge(n,0))?,
             "evaluation":evaluated}));
     }
-    Ok(json!({"schema":"asterion.writing-methodology-observation/1","literalSha256":digest(literal),"case":case,
+    let mut evidence=json!({"schema":"asterion.writing-methodology-observation/1","literalSha256":digest(literal),"case":case,
         "observedFacts":facts,"wordBoundary":"unicode-segmentation","scope":"actual literal and selected owner context, not inferred narrative semantics",
-        "guidance":guidance,"policies":results,"qualityAccepted":false,"canonicalWrite":false,"outputVetoed":false}))
+        "guidance":guidance,"policies":results,"qualityAccepted":false,"canonicalWrite":false,"outputVetoed":false});
+    if let Some(value)=semantic{evidence["actualAcquiredSemanticOperands"]=value;}
+    Ok(evidence)
 }
 
 #[cfg(test)]mod tests{
@@ -535,8 +548,11 @@ pub(super) fn revision_feedback(q:&Value,literal:&str,evidence:&Value,b:&mut Bud
                 "spanSha256":digest(source),"condition":rule["condition"]}));
         }
     }
-    Ok((!failed.is_empty()).then_some(json!({"failedConstraints":failed,"actualLiteralFacts":evidence["observedFacts"],
-        "ownerContext":evidence["case"],"meaningOrQualityIndependentlyEstablished":false})))
+    if failed.is_empty(){return Ok(None)}
+    let mut feedback=json!({"failedConstraints":failed,"actualLiteralFacts":evidence["observedFacts"],
+        "ownerContext":evidence["case"],"meaningOrQualityIndependentlyEstablished":false});
+    if let Some(semantic)=evidence.get("actualAcquiredSemanticOperands"){feedback["actualAcquiredSemanticOperands"]=semantic.clone();}
+    Ok(Some(feedback))
 }
 /// Strict partial order over independently observed immutable policy traces.
 /// No aggregate numerical quality score; no newly failed/unresolved

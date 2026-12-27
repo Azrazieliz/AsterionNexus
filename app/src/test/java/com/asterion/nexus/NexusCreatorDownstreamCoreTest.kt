@@ -52,6 +52,25 @@ class NexusCreatorDownstreamCoreTest{
         assertEquals(1,disagree.getInt("evaluatorDisagreements"));assertTrue(disagree.getBoolean("diagnosticFailure"))
         assertFalse(disagree.getBoolean("verifiedPositiveUse"))
     }
+    @Test fun sharedAcquiredSemanticReadbackCannotBecomeIndependentPositiveUse(){
+        val semantic=JSONObject().put("eventOrder",JSONObject().put("chapter",JSONObject().put("edges",JSONArray())))
+        val own=JSONObject(policy.toString())
+        own.getJSONArray("rules").getJSONObject(0).put("condition",JSONObject().put("procedure",JSONObject()
+            .put("trace",JSONObject().put("from","native").put("path","/writing/semantic/eventOrder/chapter"))
+            .put("before","departure").put("after","arrival")))
+        val producer=producer("satisfied").put("actualAcquiredSemanticOperands",semantic)
+        fun repeat(independent:JSONObject)=NexusCreatorDownstreamCore.compare(JSONObject().put("literalSha256",literal),
+            producer,independent,own,ns,revision,sha)
+        assertNull(repeat(independent("insufficient-observation")))
+        val conditional=independent("satisfied").put("actualAcquiredSemanticOperands",semantic)
+            .put("conditionalOnSameAcquiredSemanticReadback",true).put("independentSemanticInterpretationEstablished",false)
+        val matched=checkNotNull(repeat(conditional))
+        assertEquals(1,matched.getJSONArray("conditionallyRepeatedSemanticConstraints").length())
+        assertEquals(0,matched.getJSONArray("verifiedConditionedConstraints").length())
+        val summary=NexusCreatorDownstreamCore.summarize(listOf(matched))
+        assertFalse(summary.getBoolean("verifiedPositiveUse"))
+        assertFalse(summary.getBoolean("diagnosticFailure"))
+    }
     @Test fun contextIsBoundToActualRetainedSectionAndCreativePlan(){
         val section=JSONObject().put("literalSha256",literal).put("writtenMethodologyEvidence",producer("satisfied"))
         val native=JSONObject().put("sections",JSONArray().put(section)).put("creative",JSONObject()

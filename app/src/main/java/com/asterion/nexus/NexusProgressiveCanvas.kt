@@ -516,6 +516,8 @@ internal object NexusProgressiveCanvas {
             if(artwork.latentDetailDecode)record.put("artworkLatentDetailProtocol",LATENT_DETAIL)
             if(artwork.independentDetailFlow)record.put("artworkIndependentDetailFlowProtocol",INDEPENDENT_DETAIL_FLOW)
             if(artwork.sharedIndependentDetail)record.put("artworkSharedIndependentDetailProtocol",SHARED_INDEPENDENT_DETAIL)
+            if(artwork.parentSharedDetail&&artwork.sharedIndependentDetail&&artwork.independentDetailFlow&&artwork.renderingProtocol=="coverage-native/2")
+                record.put("artworkParentDetailProtocol",NexusArtworkParentDetail.SCHEMA)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -585,6 +587,8 @@ internal object NexusProgressiveCanvas {
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
+                    dir.listFiles()?.filter{it.name.matches(Regex("artwork-parent-detail-(?:base\\.bin|field\\.bin|plan\\.signed|source-tiles-[0-9a-f]{64}\\.bin)(?:\\.new|\\.bak)?"))}
+                        ?.forEach{if(it.canonicalFile==it&&it.isFile)it.delete()}
                     dir.listFiles()?.filter{it.name.matches(Regex("(?:artwork-specialist-[0-9a-f]{64}|artwork-packed-route|artwork-k01-reference-[0-9a-f]{64}|artwork-k01-feedback-[0-9a-f]{64}|artwork-physical-detail-route-[0-9a-f]{64}|artwork-k01-fine-route-[0-9a-f]{64}|artwork-physical-feedback-[0-9a-f]{64})\\.signed(?:\\.new|\\.bak)?"))}
                         ?.forEach{if(it.canonicalFile==it&&it.isFile)it.delete()}
                 }
@@ -2300,7 +2304,12 @@ internal object NexusProgressiveCanvas {
                             layoutSeed=p.digest(record.getString("seed")+"/enhancement/"+rawSha)
                             progress("Comparing native texture enhancement with the raw artwork")
                             styleWindows=0;resetStyleDetail()
-                            refine(raw,enhanced,tw,th,journal,null,signal,progress,artwork.renderingProtocol=="coverage-native/2"){x,y,data,view->
+                            val coherentDetail=if(record.optString("artworkParentDetailProtocol")==NexusArtworkParentDetail.SCHEMA)
+                                NexusArtworkParentDetail.render(native,dir,raw.file,enhanced.file,width,height,pin,spec,
+                                    checkNotNull(nativeArtwork).construction,layoutSeed,rawAudit.getString("rgbaSha256"),
+                                    artwork.steps?:spec.getInt("artworkDefaultSteps"),workId,JNI_REQUEST_BYTES,signal,{request("refine")},progress)
+                            else null
+                            if(coherentDetail==null)refine(raw,enhanced,tw,th,journal,null,signal,progress,artwork.renderingProtocol=="coverage-native/2"){x,y,data,view->
                                 generate(journal,"refine",width,height,x,y,data,view)
                             }
                             val refined=observe(enhanced,rawObservation)
@@ -2317,7 +2326,7 @@ internal object NexusProgressiveCanvas {
                             val accepted=enhancedOtherwiseAcceptable&&!enhancedPhysicalRegression
                             record.put("artworkEnhancement",JSONObject().put("rawSha256",rawSha).put("observation",refined)
                                 .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted)
-                                .also{row->styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};enhancedFeedback?.let{row.put("k01ObservedAppearance",it)};enhancedPhysical?.let{row.put("physicalObservedAppearance",it)}})
+                                .also{row->coherentDetail?.let{row.put("sharedParentDetail",it)};if(coherentDetail==null){styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)}};enhancedFeedback?.let{row.put("k01ObservedAppearance",it)};enhancedPhysical?.let{row.put("physicalObservedAppearance",it)}})
                             if(accepted){layer=enhanced;observation=refined;retainedIdentityFeedback=enhancedFeedback;retainedPhysicalFeedback=enhancedPhysical}else enhanced.file.delete()
                             var selectedAudit=if(accepted)enhancedAudit else rawAudit
                             if(artwork.textureCodecAlternative&&artwork.renderingProtocol=="coverage-native/2"&&spec.optBoolean("artworkTextureCodec")){

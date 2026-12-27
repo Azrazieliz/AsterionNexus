@@ -1,7 +1,7 @@
-//! The reverse of an injective structural view has at most one incoming
-//! contribution per destination. Produce immutable result spans directly,
-//! instead of allocating a complete mutable gradient and rewriting it.
-//! Aliased graph arguments remain on the existing ordered scatter path.
+//! Exact adjoints of structural views and additive/broadcast graph edges.
+//! Produce immutable result spans directly instead of allocating mutable
+//! full-tensor gradients, including ordered multi-axis broadcast reductions.
+//! Aliased arguments remain on the existing ordered scatter path.
 use super::*;
 
 struct View {
@@ -69,6 +69,56 @@ impl View {
     }
 }
 
+/// A broadcast adjoint is a reduction over precisely those output axes
+/// absent from the source or expanded from one. Each destination stripe
+/// accumulates in increasing original output ordinal, without a mutable
+/// full gradient, and shares the actual contiguous upstream page windows.
+struct Broadcast {
+    shape:Vec<usize>, output_step:Vec<usize>, broadcast:Vec<(usize,usize)>, combinations:usize, identity:bool,
+}
+impl Broadcast {
+    fn compile(shape:&[usize],out:&[usize])->Result<Self>{
+        let rank=out.len().checked_sub(shape.len()).ok_or("E_MODEL: broadcast adjoint rank")?;
+        let step=strides(out);let mut broadcast=Vec::new();let mut combinations=1usize;
+        for (axis,&size) in out.iter().enumerate(){
+            let input=if axis<rank{1}else{shape[axis-rank]};
+            if input!=size&&input!=1{return Err("E_MODEL: broadcast adjoint extent".into());}
+            if input==1&&size>1{broadcast.push((size,step[axis]));combinations=combinations.checked_mul(size).ok_or("E_LIMIT: broadcast adjoint reduction")?;}
+        }
+        Ok(Self{shape:shape.to_vec(),output_step:step[rank..].to_vec(),broadcast,combinations,identity:combinations==1})
+    }
+    fn stripe(&self,mut index:usize,count:usize)->Result<(usize,usize)>{
+        if self.shape.is_empty(){return Ok((1,0));}
+        let last=self.shape.len()-1;let lane=if self.output_step[last]==1{count.min(self.shape[last]-index%self.shape[last]).min(8192)}else{1};
+        let mut base=0usize;
+        for axis in (0..self.shape.len()).rev(){let pos=index%self.shape[axis];index/=self.shape[axis];
+            base=base.checked_add(pos.checked_mul(self.output_step[axis]).ok_or("E_LIMIT: broadcast adjoint source")?).ok_or("E_LIMIT: broadcast adjoint base")?;}
+        Ok((lane,base))
+    }
+    fn ordinal(&self,mut cell:usize,base:usize)->Result<usize>{
+        let mut index=base;
+        for &(size,step) in self.broadcast.iter().rev(){let coordinate=cell%size;cell/=size;
+            index=index.checked_add(coordinate.checked_mul(step).ok_or("E_LIMIT: broadcast adjoint offset")?).ok_or("E_LIMIT: broadcast adjoint source ordinal")?;}
+        if cell!=0{return Err("E_INVARIANT: broadcast reduction coverage".into());}Ok(index)
+    }
+    fn accumulate(&self,start:usize,values:&mut [f64],negative:bool,pages:&mut Pages<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let mut pos=0;while pos<values.len(){let (lane,base)=self.stripe(start+pos,values.len()-pos)?;
+            if lane==0{return Err("E_INVARIANT: broadcast adjoint progress".into());}
+            // Every lane observes the same contribution order as the scalar
+            // scatter even when several independent broadcast axes expand.
+            for k in 0..self.combinations{b.charge(0,c)?;let mut source=self.ordinal(k,base)?;let mut done=0;
+                count_work(lane,2,b,c)?;
+                while done<lane{let page=pages.window(0,source,b,c)?;let take=page.len().min(lane-done).min(8192);
+                    for i in 0..take{let v=if negative{-page[i]}else{page[i]};values[pos+done+i]+=v;
+                        if !values[pos+done+i].is_finite(){return Err("E_NUMERIC: broadcast adjoint accumulation overflow".into());}}
+                    done+=take;if done<lane{source=source.checked_add(take).ok_or("E_LIMIT: broadcast adjoint stripe")?;}
+                }
+            }
+            pos+=lane;
+        }Ok(())
+    }
+}
+
 /// The exact ordered reference initializes a fresh destination to positive
 /// zero, then adds every incoming value once. A reshape can share immutable
 /// spans, but only after verifying all bytes and excluding negative zero
@@ -91,12 +141,16 @@ fn identity_reuse(store:&dyn CheckpointStorage,g:&Value,out:&[usize],view:&View,
 
 pub(super) fn reverse(store:&dyn CheckpointStorage,op:&str,records:&[Value],s:&[Vec<usize>],out:&[usize],g:&Value,attrs:&Value,
     groups:&[(Vec<usize>,Option<&Value>)],mapping:&[Option<usize>],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Value>>>{
-    if !matches!(op,"reshape"|"transpose"|"concat"|"slice"|"pad")||b.acceleration.has_device_route(op,"backward")||b.acceleration.requires_device(op,"backward"){return Ok(None);}
+    let reducing=matches!(op,"expand"|"add"|"sub");
+    if !(reducing||matches!(op,"reshape"|"transpose"|"concat"|"slice"|"pad"))||b.acceleration.requires_device(op,"backward"){return Ok(None);}
     // Nonselected differentiable arguments are allowed only by the actual
     // selective training policy; older jobs retain their original semantics.
     if !b.acceleration.selective_training()&&mapping.iter().any(Option::is_none){return Ok(None);}
     let mut seen=BTreeSet::new();if mapping.iter().flatten().any(|i|!seen.insert(*i)){return Ok(None);}
     if seen.len()!=groups.len()||seen.iter().copied().ne(0..groups.len()){return Err("E_INVARIANT: structural adjoint group mapping".into());}
+    // Paged additive proposals were always discarded before publication.
+    // Keep actual qualification and mandatory backend paths unchanged.
+    if b.acceleration.has_device_route(op,"backward")&&!b.acceleration.skip_discarded_paged_route(op,"backward"){return Ok(None);}
     // Shape-only differentiation never reads a parameter value, but retain
     // the same full signed record authentication as the original paged path.
     for record in records{store.validate_record(record,false,b,c)?;}
@@ -105,15 +159,18 @@ pub(super) fn reverse(store:&dyn CheckpointStorage,op:&str,records:&[Value],s:&[
         let arg=mapping.iter().position(|v|*v==Some(group)).ok_or("E_INVARIANT: structural adjoint group")?;
         if &s[arg]!=shape{return Err("E_MODEL: structural adjoint destination shape".into());}
         if let Some(prior)=prior{if prior["dtype"]!="f64le"||integers(&prior["shape"])?!=*shape{return Err("E_INTEGRITY: structural adjoint prior topology".into());}}
-        let view=View::compile(op,arg,s,out,attrs)?;
+        let broadcast=if reducing{Some(Broadcast::compile(shape,out)?)}else{None};
+        let negative=op=="sub"&&arg==1;
+        let view=if let Some(reduction)=&broadcast{View{shape:shape.clone(),lower:vec![],upper:vec![],step:vec![],base:0,identity:reduction.identity}}else{View::compile(op,arg,s,out,attrs)?};
         let record=b.with_live_scope(|b|{
-            if prior.is_none(){
+            if prior.is_none()&&!negative{
                 if let Some(record)=b.with_live_scope(|b|identity_reuse(store,g,out,&view,b,c))?{return Ok(record);}
             }
             let mut refs=vec![g];if let Some(previous)=prior{refs.push(previous);}
             let mut pages=Pages::new(store,&refs,b,c)?;
             store.write_f64_blocks(shape,&mut |start,n,b,c|{
                 let mut values=vec![0.0;n];if prior.is_some(){pages.copy_range(1,start,&mut values,b,c)?;}
+                if let Some(reduction)=&broadcast{reduction.accumulate(start,&mut values,negative,&mut pages,b,c)?;return Ok(values);}
                 let mut pos=0;while pos<n{
                     b.charge(0,c)?;
                     let (count,source)=view.run(start+pos,n-pos)?;

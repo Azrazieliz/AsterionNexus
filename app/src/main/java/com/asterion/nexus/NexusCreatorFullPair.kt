@@ -132,6 +132,20 @@ internal object NexusCreatorFullPair {
             excludedSealedSources=source,excludedSealedWorks=work)}
         return if(training.has("pairs"))bundle(next) else next.single()
     }
+    /** A diagnosed final-curriculum weakness can be addressed by a new
+     * isolated numerical course using independent authored construction
+     * exercises. It is not a request to repeat the exhausted overall bank,
+     * nor to promote old generated outputs into supervision. The diagnostic
+     * sealed work is independently excluded by correctiveHeldout(). */
+    fun correctiveReplay(c:Context,id:String,s:CancellationSignal,learned:Set<String>,fits:(JSONObject)->Boolean):JSONObject{
+        s.throwIfCanceled()
+        val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
+        val course=curriculum(bank,id,false,learned)
+        // If a six-domain bundle cannot fit, retain a genuine authored
+        // pair under the same isolated role and independent holdout.
+        return fitCourse(course,false,null,learned,fits)
+    }
+
     internal fun authoredSources(bank:JsonObject):Set<String> =
         bank.getValue("construction").jsonArray.map{p.digest(it.jsonObject.getValue("pair").toString())}.toSet()
 
