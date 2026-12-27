@@ -326,8 +326,17 @@ def comparison_functions(plan):
     # support this exact candidate at the owner's confidence threshold, with
     # no explicit closed relation disagreement. It never changes probability,
     # open-set decisions, the margin or the complete catalog traversal.
-    actual_view=branch({"op":"and","items":[supported,
-        compare("ge",probability,const(policy["minimum_identity_probability"])),
+    # The old above-threshold route remains intact. A separately
+    # qualified exact-region reviewed identity can also justify reading
+    # an independent K01 appearance atlas when a settled graph was unable
+    # to be calibrated, e.g. a changed silhouette or an unfamiliar pose.
+    # It cannot override explicit graph disagreement or a scored result.
+    priority_review=call("candidate.reviewed-corroboration",var("subject"),get(var("candidate"),"/identity"))
+    fallback_view={"op":"and","items":[compare("eq",supported,const(False)),
+        get(var("match"),"/globalOptimumWithinTolerance",False),
+        compare("ne",var("view_review"),const(None))]}
+    actual_view=branch({"op":"and","items":[
+        {"op":"or","items":[branch(supported,compare("ge",probability,const(policy["minimum_identity_probability"])),const(False)),fallback_view]},
         compare("ne",get(var("subject"),"/appearanceLandmarks",None),const(None)),
         all_(get(var("match"),"/relations",[]),"relation",
             compare("ne",get(var("relation"),"/state"),const("closed-graph-disagreement")))]},
@@ -353,12 +362,15 @@ def comparison_functions(plan):
         ("owned_operation",get(var("profile"),"/operations/character.graph-match",None)),
         ("match",branch(compare("eq",var("owned_operation"),const(None)),{"op":"native.query","request":graph_request},
             get({"op":"native.invoke","request":scoped_request(handle,operation=var("owned_operation"),inputs=owned_inputs)},"/result"))),
+        ("view_review",branch({"op":"and","items":[get(var("match"),"/globalOptimumWithinTolerance",False),
+            compare("ne",get(var("subject"),"/appearanceLandmarks",None),const(None)),
+            branch(supported,compare("ge",probability,const(policy["minimum_identity_probability"])),const(True))]},priority_review,const(None))),
         ("view_attempt",actual_view),
     ],merge(var("candidate"),record(graph=var("match"),probability=branch(supported,probability,const(None)),
         measuredQuantityCount=comparable,projection=projected,
-        alternateViewEvidence=branch(corroborated,record(state=const("corroborated-review-priority"),
+        alternateViewEvidence=branch(corroborated,record(state=branch(supported,const("corroborated-review-priority"),const("unscored-reference-review-priority")),
             geometry=get(var("view_attempt"),"/value"),
-            reviewedCorroboration=call("candidate.reviewed-corroboration",var("subject"),get(var("candidate"),"/identity")),
+            reviewedCorroboration=var("view_review"),
             canonicalWrite=const(False),calibrated=const(False),identityClaim=const(False)),const(None)),
         status=branch(supported,const("compared-inferred"),branch(projection_supported,
             branch(get(var("match"),"/globalOptimumWithinTolerance",False),const("insufficient-comparable-evidence"),const("partial-graph-comparison")),
@@ -523,6 +535,13 @@ def comparison_functions(plan):
             compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/identity",None),get(var("item"),"/identity")),
             compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/independentProbabilities",None),const(False)),
             compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/canonicalWrite",None),const(False))]})),
+        ("reference_candidates",filter_(var("candidates"),"item",{"op":"and","items":[
+            compare("eq",probability_,const(None)),
+            compare("eq",get(var("item"),"/alternateViewEvidence/state",None),const("unscored-reference-review-priority")),
+            compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/scope",None),const("reviewed-retrieval-priority-not-probability")),
+            compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/identity",None),get(var("item"),"/identity")),
+            compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/independentProbabilities",None),const(False)),
+            compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/canonicalWrite",None),const(False))]})),
         ("best",{"op":"fold","value":var("known"),"initial":const(None),"body":branch(compare("eq",var("acc"),const(None)),var("item"),
             branch(compare("gt",probability_,get(var("acc"),"/probability")),var("item"),var("acc")))}),
         ("runner",{"op":"fold","value":var("known"),"initial":const(0),"body":branch(compare("eq",get(var("item"),"/identity"),get(var("best"),"/identity")),var("acc"),arithmetic("max",var("acc"),probability_))}),
@@ -541,7 +560,13 @@ def comparison_functions(plan):
                 branch({"op":"and","items":[compare("gt",length(var("view_candidates")),const(1)),
                     compare("eq",length(var("reviewed_view_candidates")),const(1))]},
                     record(identity=get(at(var("reviewed_view_candidates"),const(0)),"/identity"),basis=const("geometry-and-reviewed-retrieval"),
-                        scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),const(None)),
+                        scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),
+            branch({"op":"and","items":[get(var("state"),"/complete"),compare("eq",var("fully_compared"),const(False)),
+                get(var("subject"),"/knownness/permitsIdentity"),compare("eq",length(var("reference_candidates")),const(1)),
+                branch(compare("eq",var("best"),const(None)),const(True),
+                    compare("lt",get(var("best"),"/probability"),const(policy["minimum_identity_probability"]))) ]},
+                record(identity=get(at(var("reference_candidates"),const(0)),"/identity"),basis=const("unscored-reference-and-reviewed-retrieval"),
+                    scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),
         candidates=var("candidates"),trace=get(var("state"),"/trace"),complete=var("fully_compared"),pageScanComplete=get(var("state"),"/complete"),
         continuation=get(var("state"),"/cursor"),taxonomy=var("taxonomy"),calibration=const(policy["revision"]),knownness=get(var("subject"),"/knownness"),
         openSetHypothesis=open_set_term(var("fully_compared"),get(var("subject"),"/knownness"),var("accepted"),var("unknown"),

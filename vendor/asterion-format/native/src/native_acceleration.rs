@@ -168,7 +168,7 @@ impl State {
     /// admits the sparse exact route and resource-sized windows unless a real
     /// qualification or mandatory dispatch is requested.
     pub(crate) fn optimizer_device_proposal_needed(&self)->bool{
-        self.rules.get("adamw/update").is_some_and(|rule|!redundant_optimizer_proposal(
+        self.has_device_route("adamw","update")&&self.rules.get("adamw/update").is_some_and(|rule|!redundant_optimizer_proposal(
             self.consume_complete_paged_adjoint,rule.required,self.qualifications.observing()))
     }
     /// A signed owned program selects fidelity separately for each operation

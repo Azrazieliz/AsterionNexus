@@ -203,9 +203,14 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             else{
                 heading("Identity hypothesis")
                 value.optJSONObject("alternateViewReview")?.takeIf{it.optString("scope")=="review-first-not-identity"&&!it.optBoolean("canonicalWrite")}?.let{
-                    val basis=if(it.optString("basis")=="geometry-and-reviewed-retrieval")
-                        "alternate viewpoint and reviewed identity evidence" else "corroborated alternate viewpoint"
+                    val basis=when(it.optString("basis")){
+                        "geometry-and-reviewed-retrieval"->"alternate viewpoint and reviewed identity evidence"
+                        "unscored-reference-and-reviewed-retrieval"->"reference geometry and reviewed evidence; calibrated comparison unavailable"
+                        else->"corroborated alternate viewpoint"
+                    }
                     text("Review first · "+it.getString("identity")+" · "+basis+"; identity remains undecided")
+                    val hint=it
+                    button("Review suggested candidate"){reviewSuggestedCandidate(d,hint)}
                 }
                 summary(value,listOf("identity","status","complete","knownness","calibration","probability","rankSummary","missing_comparison_knowledge","continuation"))
                 button("Decision evidence"){details("Retained decision",value)}
@@ -315,6 +320,27 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             button("Return to decision"){renderDecision(d)}
         }
     }
+
+    private fun reviewSuggestedCandidate(d:NexusNativeRecognitionReview.Decision,hint:JSONObject):Unit=
+        job("Opening exact suggested candidate evidence…",{
+            val identity=hint.getString("identity")
+            val evidence=hint.optJSONObject("evidence")
+            if(evidence!=null){
+                require(evidence.getString("field")=="candidates")
+                val pages=checkNotNull(d.value?.optJSONArray("candidatePages"))
+                val page=(0 until pages.length()).single{pages.getJSONObject(it).getString("resource")==evidence.getString("resource")}
+                review.candidates(d,page).single{it.index==evidence.getInt("row")&&it.row.optString("identity")==identity}
+            }else review.candidates(d,null).single{it.row.optString("identity")==identity}
+        }){candidate->
+            clear();heading("Suggested candidate · "+candidate.row.getString("identity"))
+            text("Review only. The native identity decision is unchanged.")
+            summary(candidate.row,listOf("identity","status","probability","character","alternateViewEvidence"))
+            button("Inspect exact candidate evidence"){details("Candidate evidence",candidate.row)}
+            button("Propose "+candidate.row.getString("identity")){save(d,"propose-candidate",candidate)}
+            val identity=candidate.row.getString("identity")
+            if(identity.matches(Regex("CH[0-9]+")))button("Not this Character · "+identity){save(d,"reject",candidate)}
+            button("Back to native decision"){renderDecision(d)}
+        }
 
     private fun candidatePage(d:NexusNativeRecognitionReview.Decision,page:Int?):Unit=
         job("Reading actual retained candidate evidence…",{review.candidates(d,page)}){items->

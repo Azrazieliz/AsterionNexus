@@ -234,7 +234,7 @@ internal object NexusArrangement {
             }
             // Earlier occurrences always address a finished, journal-verified interval.
             val firstOccurrence=HashMap<String,Int>()
-            val recurrence=planned.mapIndexed{i,phrase->firstOccurrence.putIfAbsent(phrase,i)?:-1}
+            var recurrence=planned.mapIndexed{i,phrase->firstOccurrence.putIfAbsent(phrase,i)?:-1}
             record.put("sectionSource",JSONArray(recurrence))
             record.put("plan",JSONArray(planned)).put("alternatives",comparisons)
             // Project selection fences its journal; never adopt unassigned
@@ -270,8 +270,22 @@ internal object NexusArrangement {
             // Never change a retained ordinary macro feedback journal. New
             // repeated-section work uses measured acoustic reprise instead
             // of placing a raw earlier waveform in an untrained future pad.
-            val macroReprise=macroFeedback&&recurrence.any{it>=0}&&!retained(feedbackWork.work)
-            val selected=if(macroReprise){record.put("macroReprisePolicy",MACRO_REPRISE);select(record)}else feedbackWork
+            var macroReprise=macroFeedback&&recurrence.any{it>=0}&&!retained(feedbackWork.work)
+            var selected=if(macroReprise){record.put("macroReprisePolicy",MACRO_REPRISE);select(record)}else feedbackWork
+            // A new automatically authored long form can return to an earlier
+            // compatible gesture with different timbral/level instructions.
+            // Never reidentify an already journaled or published arrangement.
+            if(autoPartition&&macroFeedback&&!retained(selected.work)){
+                val varied=NexusSoundOriginalReturn.sources(planned,renderEnds,recurrence,macroSpan)
+                if(varied!=recurrence){
+                    recurrence=varied
+                    record.put("sectionSource",JSONArray(recurrence))
+                        .put("automaticVariedReturnPolicy",NexusSoundOriginalReturn.POLICY)
+                        .put("macroReprisePolicy",MACRO_REPRISE)
+                    macroReprise=true
+                    selected=select(record)
+                }
+            }
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work

@@ -137,11 +137,49 @@ impl Law{
             "alphaThreshold":128,"exactConsumedBankVerified":true,"parentTransportIsObservation":false,"jointIdentityIndependentlyEstablished":false,
             "jointDepthIndependentlyObserved":false,"occlusionVersusOutsideFrameDistinguished":false})))
     }
-    fn point(&self,trace:&[Option<[f64;2]>],frame:usize,frames:usize,fps:f64,closed:bool,rest:[f64;2])->Option<[f64;2]>{
-        if closed&&frame==frames-1{return Some(rest);}
-        let phase=if closed||!self.closed{self.tracks.len()as f64*frame as f64/(frames-1)as f64}else{(frame as f64*self.fps/fps)%self.tracks.len()as f64};
-        let i=phase.floor()as usize;let t=phase-i as f64;let a=trace.get(i).copied().flatten()?;if t<=1e-12{return Some(a);}
-        let z=trace.get(i+1).copied().flatten()?;Some([a[0]+(z[0]-a[0])*t,a[1]+(z[1]-a[1])*t])
+    fn endpoint(trace:&[Option<[f64;2]>])->Option<[f64;2]>{
+        let first=trace.first().copied().flatten()?;let last=trace.last().copied().flatten()?;
+        Some([last[0]-first[0],last[1]-first[1]])
+    }
+    fn cycle_travel(&self,paths:&[Vec<Option<[f64;2]>>],parents:&[Option<usize>])->Option<[f64;2]>{
+        if !self.closed{return None;}
+        let mut sum=[0.;2];let mut n=0usize;
+        for(i,trace)in paths.iter().enumerate(){if parents[i].is_none(){if let Some(d)=Self::endpoint(trace){sum[0]+=d[0];sum[1]+=d[1];n+=1;}}}
+        (n>0).then(||sum.map(|v|v/n as f64))
+    }
+    fn repeat_count(&self,frames:usize,fps:f64)->f64{
+        ((frames-1)as f64*self.fps/(fps*self.tracks.len()as f64)).round().max(1.)
+    }
+    fn point(&self,trace:&[Option<[f64;2]>],frame:usize,frames:usize,fps:f64,closed:bool,common:Option<[f64;2]>)->Option<[f64;2]>{
+        let period=self.tracks.len()as f64;
+        if !self.closed{
+            let phase=period*frame as f64/(frames-1)as f64;
+            return Self::sample(trace,phase);
+        }
+        // Source duration is not a request to slow one dance/walk cycle
+        // over the whole film. Closed playback uses whole repetitions;
+        // ordinary playback keeps the original clock and cumulative travel.
+        let elapsed=if closed{self.repeat_count(frames,fps)*period*frame as f64/(frames-1)as f64}else{frame as f64*self.fps/fps};
+        let completed=(elapsed/period).floor();let phase=elapsed-completed*period;
+        let endpoint=Self::endpoint(trace);
+        if closed&&endpoint.is_none(){return None;}
+        if closed&&frame==frames-1{return trace.first().copied().flatten();}
+        if !closed&&common.is_none(){
+            // No actual root endpoint establishes common locomotion.
+            // Retain only the first observed cycle, never repeat a guessed transform.
+            return if elapsed<=period{Self::sample(trace,elapsed)}else{None};
+        }
+        let Some(net)=endpoint else{return if completed==0.{Self::sample(trace,phase)}else{None}};
+        let actual=Self::sample(trace,phase)?;let shared=if closed{[0.;2]}else{common?};
+        let progress=phase/period;
+        // Remove only the measured relative endpoint residual. Preserve
+        // actual within-cycle shape and shared root travel across cycles.
+        Some(std::array::from_fn(|k|actual[k]-(net[k]-shared[k])*progress+completed*shared[k]))
+    }
+    fn sample(trace:&[Option<[f64;2]>],phase:f64)->Option<[f64;2]>{
+        let i=phase.floor()as usize;let t=phase-i as f64;let a=trace.get(i).copied().flatten()?;
+        if t<=1e-12{return Some(a);}let z=trace.get(i+1).copied().flatten()?;
+        Some([a[0]+(z[0]-a[0])*t,a[1]+(z[1]-a[1])*t])
     }
 }
 fn residual(point:Vec3,target:Vec3,camera:Option<&registered::Projection>,travel:Vec3)->Option<(f64,Vec3)>{
@@ -219,6 +257,7 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         let (paths,fitted,proof)=laws[0].paths_visible(&screen,&rig.joint_parents,source,b,c)?;
         (vec![(paths,fitted)],Some(proof))
     }else{(laws.iter().map(|m|m.paths(&screen,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>()?,None)};
+    let cycle_travel=laws.iter().zip(&paths).map(|(law,path)|law.cycle_travel(&path.0,&rig.joint_parents)).collect::<Vec<_>>();
     let measured_intervals=laws.iter().map(|law|law.measured.len()).sum::<usize>();
     let (refined_intervals,heldout,grid_error,measured_error)=laws.iter().flat_map(|law|law.measured.iter()).filter(|v|v.accepted).fold((0usize,0usize,0.,0.),|(f,n,a,z),v|(f+1,n+v.pairs,a+v.grid_error,z+v.measured_error));
     let actual_joint_intervals=paths.iter().try_fold(0usize,|sum,row|sum.checked_add(row.1).ok_or("E_LIMIT: actual fitted joint paths"))?;
@@ -227,7 +266,7 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
     let branch_ids=root_continuation::labels(&rig.joint_parents);let mut direct_travel=false;let mut inferred_frames=0usize;let mut inferred_branches=0usize;
     let mut inferred_samples=0usize;let mut root_baseline=0.;let mut root_withheld=0.;let mut root_applied=0.;
     let forward=if mirror{frames.div_ceil(2)}else{frames};if mirror&&(!closed||forward<2){return Err("E_CLOCK: generated reflected motion requires an actual forward interval".into());}
-    let mut history=Vec::<(Vec<Quat>,Vec3)>::new();let mut response_initial=None::<(Vec<Quat>,Vec3)>;
+    let mut history=Vec::<(Vec<Quat>,Vec3)>::new();let mut cycle_initial=None::<(Vec<Quat>,Vec3)>;
     if mirror{b.reserve(bytes)?;}
     for frame in 0..frames{b.charge(n as u64*32,c)?;
         let root_motion;
@@ -235,7 +274,7 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         else{
         let responsive_fields=responsive.as_mut().map(|bank|bank.frame(frame,b,c)).transpose()?.unwrap_or_default();
         let mut target=vec![None;n];let mut root=[0.;2];let mut registered_root=ZERO;let mut roots=0usize;
-        for i in 0..n{if projected[i].is_none(){continue;}let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k].0[i],frame,forward,fps as f64,closed&&!mirror,screen[i]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
+        for i in 0..n{if projected[i].is_none(){continue;}let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k].0[i],frame,forward,fps as f64,closed&&!mirror,cycle_travel[k]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
             for field in &responsive_fields{b.charge(32,c)?;if let Some(delta)=motion_field::grid(field,screen[i],None){for a in 0..2{sum[a]+=delta[a];}mass+=1.;}}
             if mass>0.{let delta=sum.map(|v|v/mass.max(1.));target[i]=Some(delta);observed+=1;if rig.joint_parents[i].is_none(){
                 if let Some(camera)=camera{let point=[screen[i][0]+delta[0],screen[i][1]+delta[1]];
@@ -256,13 +295,13 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
             }
         }
         if camera.is_some()&&(frame==0||closed&&!mirror&&frame==frames-1){last_registered=ZERO;}
-        if responsive.is_some()&&closed&&frame==frames-1{if let Some((_,root))=&response_initial{last_travel=[root[0]*0.8/span,-root[1]*0.8/span];}}
+        if closed&&!mirror&&frame==frames-1{if let Some((_,root))=&cycle_initial{if camera.is_some(){last_registered=*root;}else{last_travel=[root[0]*0.8/span,-root[1]*0.8/span];}}}
         root_motion=if camera.is_some(){last_registered}else{[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.]};
         let desired=target.iter().enumerate().map(|(i,v)|v.map(|d|if let Some(camera)=camera{camera.target([screen[i][0]+d[0],screen[i][1]+d[1]])}
             else{add(rest[i],[(d[0]-last_travel[0])*span/0.8,-(d[1]-last_travel[1])*span/0.8,0.])})).collect::<Vec<_>>();
-        if responsive.is_some()&&closed&&frame==frames-1{q.clone_from(&response_initial.as_ref().ok_or("E_CLOCK: actual responsive initial pose")?.0);}
+        if closed&&!mirror&&frame==frames-1{q.clone_from(&cycle_initial.as_ref().ok_or("E_CLOCK: actual closed cycle initial pose")?.0);}
         else if (frame!=0||responsive.is_some())&&!(closed&&!mirror&&frame==frames-1){let (next,a,z)=if camera.is_some(){solve_with_camera(rig,&q,&desired,span,camera,root_motion,b,c)?}else{solve(rig,&q,&desired,span,b,c)?};q=next;before+=a;after+=z;}else{q.fill(QID);}
-        if responsive.is_some()&&frame==0{response_initial=Some((q.clone(),root_motion));}
+        if (responsive.is_some()||closed&&!mirror)&&frame==0{cycle_initial=Some((q.clone(),root_motion));}
         if mirror{history.push((q.clone(),root_motion));}
         }
         for (i,&node) in rig.joints.iter().enumerate(){let local=rig.animated[node].unwrap();let mut rotation=qnormalize(qmul(q[i],local.rotation))?.map(|v|v as f32);
@@ -293,6 +332,11 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
     if camera.is_some(){witness["actualOpeningProjection"]=json!({"actualRegisteredOpening":true,"projectedOpeningJoints":projected.iter().filter(|v|v.is_some()).count(),
         "metricResidualSpace":"opening-camera-reference-depth-plane","fullPerspectiveJacobian":true,"rootDepthAssumption":"original-opening-camera-plane",
         "sourceCameraMotionIndependentlyObserved":false,"actualAuthoredRenderCameraSeparate":true,"jointVisibilityIndependentlyEstablished":false,"depthMotionIndependentlyObserved":false});}
+    let cycles=laws.iter().zip(&paths).zip(&cycle_travel).filter(|((law,_),_)|law.closed).map(|((law,path),travel)|json!({
+        "authoredPeriodSeconds":law.tracks.len()as f64/law.fps,"wholeRepeatsForClosedPlayback":if closed&&!mirror{Some(law.repeat_count(frames,fps as f64))}else{None},
+        "commonRootEndpointDisplacement":travel,"endpointSupportedJoints":path.0.iter().filter(|trace|Law::endpoint(trace).is_some()).count(),
+        "closedPlaybackInPlace":closed&&!mirror,"unknownEndpointsExtrapolated":false,"sourceCameraMotionIndependentlyObserved":false})).collect::<Vec<_>>();
+    if !cycles.is_empty(){witness["actualCycleTiming"]=json!(cycles);}
     if measured_intervals>0{witness["actualRasterAnchorFit"]=json!({"intervals":measured_intervals,"selectedIntervals":refined_intervals,"actualJointPathIntervals":actual_joint_intervals,
         "heldoutAnchorPairs":heldout,"baselineHeldoutSquaredError":grid_error,"actualPositionHeldoutSquaredError":measured_error,"heldoutSameRasterNotIndependentCapture":true,"extrapolationClaimed":false});}
     Ok((tracks,travel_values,witness))
@@ -560,6 +604,22 @@ mod tests{
             "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn true_cycle_clock_preserves_locomotion_and_closes_relative_pose(){
+        let law=Law{strength:1.,fps:4.,closed:true,tracks:vec![vec![Some([0.,0.]);16];4],measured:vec![]};
+        let root=vec![Some([0.2,0.5]),Some([0.25,0.5]),Some([0.3,0.5]),Some([0.35,0.5]),Some([0.4,0.5])];
+        let limb=vec![Some([0.2,0.2]),Some([0.28,0.1]),Some([0.33,0.2]),Some([0.41,0.3]),Some([0.44,0.2])];
+        let shared=law.cycle_travel(&[root.clone(),limb.clone()],[None,Some(0)].as_slice()).unwrap();
+        let before=law.point(&root,3,13,4.,false,Some(shared)).unwrap();let after=law.point(&root,4,13,4.,false,Some(shared)).unwrap();
+        assert!((after[0]-before[0]-0.05).abs()<1e-12);
+        let repeated=law.point(&root,8,13,4.,false,Some(shared)).unwrap();assert!((repeated[0]-0.6).abs()<1e-12);
+        let relative=law.point(&limb,8,13,4.,false,Some(shared)).unwrap();assert!((relative[0]-0.6).abs()<1e-12);
+        assert_eq!(law.repeat_count(13,4.),3.);
+        assert_eq!(law.point(&limb,12,13,4.,true,Some(shared)),limb[0]);assert_eq!(law.point(&limb,4,13,4.,true,Some(shared)),limb[0]);
+        assert!((law.point(&limb,1,13,4.,true,Some(shared)).unwrap()[1]-0.1).abs()<1e-12);
+        let mut missing=limb.clone();missing[4]=None;
+        assert!(law.point(&missing,5,13,4.,false,Some(shared)).is_none());
+        assert!(law.point(&missing,1,13,4.,true,Some(shared)).is_none());
     }
     #[test]fn exact_k06_responsive_bank_drives_full_portable_glb_without_optical_flow()->Result<()>{
         use std::{fs::OpenOptions,io::Write};

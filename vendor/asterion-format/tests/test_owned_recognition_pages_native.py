@@ -136,6 +136,34 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         self.assertIsNone(evaluate([0,1])["alternateViewReview"])
         self.assertIsNone(evaluate([1],False)["alternateViewReview"])
 
+    def test_unscored_reference_witness_prioritizes_only_a_unique_exact_review_after_catalog_scan(self):
+        from asterion.owned.resolver_native import merge
+        def evaluate(witness_count=1, complete=True, best=.75, wrong_identity=False, permits=True):
+            candidates=[{"identity":"other","probability":best,"status":"compared-inferred"}]
+            for i in range(witness_count):
+                identity=f"CH{i}"
+                candidates.append({"identity":identity,"probability":None,"status":"insufficient-comparable-evidence",
+                    "alternateViewEvidence":{"state":"unscored-reference-review-priority","reviewedCorroboration":{
+                        "scope":"reviewed-retrieval-priority-not-probability","identity":"wrong" if wrong_identity else identity,
+                        "independentProbabilities":False,"canonicalWrite":False}}})
+            summary=call("candidate.reduce-page",const(empty_scan()["summary"]),const(candidates),const({"resource":"actual-page"}))
+            scan=merge(const({**empty_scan(),"complete":complete}),record(summary=summary))
+            subject={"identity":"subject","knownness":{"permitsIdentity":permits,"openSetUnknown":False,
+                "supported":True,"probability":.99,"calibration":"fixture"}}
+            return self.invoke(call("identity.paged-decision",scan,const(subject),const({"revision":"pinned"})))
+        actual=evaluate()
+        self.assertEqual(actual["status"],"unresolved")
+        self.assertIsNone(actual["identity"])
+        self.assertFalse(actual["complete"])
+        self.assertTrue(actual["pageScanComplete"])
+        self.assertEqual(actual["rankSummary"]["best"]["probability"],.75)
+        self.assertEqual(actual["rankSummary"]["missing"],1)
+        self.assertEqual(actual["alternateViewReview"],{"identity":"CH0","evidence":{"resource":"actual-page","row":1,"field":"candidates"},
+            "basis":"unscored-reference-and-reviewed-retrieval","scope":"review-first-not-identity","canonicalWrite":False})
+        for adverse in (evaluate(witness_count=2),evaluate(complete=False),evaluate(best=.95),evaluate(wrong_identity=True),evaluate(permits=False)):
+            self.assertIsNone(adverse["alternateViewReview"])
+            self.assertIsNone(adverse["identity"])
+
     def test_reviewed_identity_corroboration_orders_only_existing_ambiguous_graph_witnesses(self):
         def evaluate(reviewed,probabilities=(.96,.94),complete=True):
             candidates=[{"identity":"leading","probability":probabilities[0],"status":"compared-inferred"},

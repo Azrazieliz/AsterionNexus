@@ -42,14 +42,19 @@ def page_functions(namespace, plan, entries):
     better = branch(compare("eq", get(summary, "/best"), const(None)), const(True),
         compare("gt", probability, get(summary, "/best/probability")))
     view_supported=compare("eq",get(var("candidate"),"/alternateViewEvidence/state",None),const("corroborated-review-priority"))
-    view_reviewed=and_(view_supported,
+    reviewed_basis=and_(
         compare("eq",get(var("candidate"),"/alternateViewEvidence/reviewedCorroboration/scope",None),const("reviewed-retrieval-priority-not-probability")),
         compare("eq",get(var("candidate"),"/alternateViewEvidence/reviewedCorroboration/identity",None),get(var("candidate"),"/identity")),
         compare("eq",get(var("candidate"),"/alternateViewEvidence/reviewedCorroboration/independentProbabilities",None),const(False)),
         compare("eq",get(var("candidate"),"/alternateViewEvidence/reviewedCorroboration/canonicalWrite",None),const(False)))
+    view_reviewed=and_(view_supported,reviewed_basis)
+    reference_review=and_(compare("eq",get(var("candidate"),"/alternateViewEvidence/state",None),const("unscored-reference-review-priority")),
+        reviewed_basis)
     functions["candidate.reduce-one"] = function(["summary", "candidate", "page", "index"], branch(
         compare("eq", probability, const(None)), merge(summary, record(count=integer("add", get(summary, "/count"), const(1)),
-            missing=integer("add", get(summary, "/missing"), const(1)))), bind([("item", compact)],
+            missing=integer("add", get(summary, "/missing"), const(1)),
+            referenceViewCount=integer("add",get(summary,"/referenceViewCount",0),branch(reference_review,const(1),const(0))),
+            referenceViewReview=branch(reference_review,compact,get(summary,"/referenceViewReview",None)))), bind([("item", compact)],
         merge(summary, record(count=integer("add", get(summary, "/count"), const(1)), scored=integer("add", get(summary, "/scored"), const(1)),
             alternateViewCount=integer("add",get(summary,"/alternateViewCount",0),branch(view_supported,const(1),const(0))),
             alternateViewReview=branch(view_supported,var("item"),get(summary,"/alternateViewReview",None)),
@@ -88,7 +93,13 @@ def page_functions(namespace, plan, entries):
                     branch(and_(compare("gt",get(summary,"/alternateViewCount",0),const(1)),
                         compare("eq",get(summary,"/reviewedViewCount",0),const(1))),
                         record(identity=get(summary,"/reviewedViewReview/identity"),evidence=get(summary,"/reviewedViewReview/evidence"),
-                            basis=const("geometry-and-reviewed-retrieval"),scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),const(None)),
+                            basis=const("geometry-and-reviewed-retrieval"),scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),
+                branch(and_(get(scan,"/complete"),compare("eq",var("complete"),const(False)),
+                    get(var("subject"),"/knownness/permitsIdentity"),compare("eq",get(summary,"/referenceViewCount",0),const(1)),
+                    branch(compare("eq",best,const(None)),const(True),
+                        compare("lt",get(best,"/probability"),const(policy["minimum_identity_probability"])))),
+                    record(identity=get(summary,"/referenceViewReview/identity"),evidence=get(summary,"/referenceViewReview/evidence"),
+                        basis=const("unscored-reference-and-reviewed-retrieval"),scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),
             candidates=const([]), candidateCount=get(summary, "/count"), candidatePages=get(scan, "/pages"),
             candidateStorage=const("actual-native-evidence-pages/1"), rankSummary=summary,
             trace=const([]), traceStorage=const("same actual candidate pages"),

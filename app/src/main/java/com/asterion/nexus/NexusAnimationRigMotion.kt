@@ -53,6 +53,21 @@ internal object NexusAnimationRigMotion {
             }
             return Trace(observed)
         }
+        fun endpoint(trace:Trace):Point?{val a=trace.observed.firstOrNull()?:return null;val z=trace.observed.lastOrNull()?:return null;return z-a}
+        fun timed(trace:Trace,frame:Int,frames:Int,outputFps:Int,loop:Boolean,common:Point?):Point?{
+            val period=tracks.size.toDouble()
+            if(!cyclic)return path(trace,period*frame/(frames-1))
+            val repeats=floor((frames-1)*fps.toDouble()/(outputFps*period)+0.5).coerceAtLeast(1.0)
+            val elapsed=if(loop)repeats*period*frame/(frames-1)else frame*fps.toDouble()/outputFps
+            val completed=floor(elapsed/period);val phase=elapsed-completed*period
+            val endpoint=endpoint(trace)
+            if(loop&&endpoint==null)return null
+            if(loop&&frame==frames-1)return trace.observed.first()
+            if(!loop&&common==null)return if(elapsed<=period)path(trace,elapsed)else null
+            val net=endpoint?:return if(completed==0.0)path(trace,phase)else null
+            val actual=path(trace,phase)?:return null;val shared=if(loop)Point(0.0,0.0)else checkNotNull(common)
+            return actual-(net-shared)*(phase/period)+shared*completed
+        }
         fun path(trace:Trace,phase:Double):Point?{
             val points=trace.observed
             if(phase<=0.0)return points.first()
@@ -289,16 +304,14 @@ internal object NexusAnimationRigMotion {
             }
             traces
         }
+        val cycleTravel=laws.mapIndexed{index,law->if(law.cyclic)law.endpoint(trajectories[index][0])else null}
         val children=List(tree.count){ArrayList<Int>()};for(i in 1 until tree.count)children[tree.parents[i]].add(i)
         // Every selected law contributes measured displacement at the rest
         // location. Work is bounded by the actual source and shot clock.
         fun targetAt(frame:Int,i:Int):Point?{
             var sum=Point(0.0,0.0);var mass=0.0
             for((mi,m) in laws.withIndex()){
-                val phase=if(loop) m.tracks.size*frame.toDouble()/(frames-1) else if(m.cyclic)
-                    (frame.toDouble()*m.fps/fps)%m.tracks.size
-                else m.tracks.size*frame.toDouble()/(frames-1)
-                val point=if(loop&&frame==frames-1)rest[i] else m.path(trajectories[mi][i],phase)?:continue
+                val point=m.timed(trajectories[mi][i],frame,frames,fps,loop,cycleTravel[mi])?:continue
                 sum+=(point-rest[i])*m.strength;mass+=m.strength
             }
             for(field in responsive){
@@ -319,6 +332,7 @@ internal object NexusAnimationRigMotion {
         val root=List(frames){frame->
             check()
             targetAt(frame,0)?.let{last=it-rest[0]}
+            if(loop&&frame==frames-1)last=targetAt(0,0)?.let{it-rest[0]}?:Point(0.0,0.0)
             listOf(last.x,last.y)
         }
         val depth=(0 until tree.count).maxOf{tree.point(it,2)}-(0 until tree.count).minOf{tree.point(it,2)}

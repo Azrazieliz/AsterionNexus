@@ -772,6 +772,24 @@ pub(crate) fn structure_artist(context:Value,b:&mut Budget,c:&AtomicBool)->Resul
         if b.reserve(size.checked_add(256).ok_or("E_LIMIT: retained Artist temporal evidence")?).is_ok(){result["task"]["artistPulseEvidence"]=report;}
     }Ok(result)
 }
+#[path="native_creator_style_sources.rs"]mod style_sources;
+pub(crate) fn structure_style(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=structure_multimodal(context,b,c)?;
+    if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("styleReferenceSynthesis");}
+    let actual=b.with_live_scope(|b|style_sources::summarize(&result,b,c));
+    let report=match actual{
+        Ok(report)=>report,
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>
+            Some(json!({"schema":"asterion.creator-style-reference-synthesis/1","state":"resource-pending","canonicalTruth":false})),
+        Err(error)=>return Err(error),
+    };
+    if let Some(report)=report{
+        let size=crate::native_program::value_bytes(&report,b.max_bytes,0)?;
+        if b.reserve(size.checked_add(256).ok_or("E_LIMIT: retained style reference synthesis")?).is_ok(){
+            result["task"]["styleReferenceSynthesis"]=report;
+        }
+    }Ok(result)
+}
 pub(crate) fn structure_physical(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut context=structure_multimodal(context,b,c)?;
     if let Some(task)=context.get_mut("task").and_then(Value::as_object_mut){task.remove("physicalSceneAcquisition");}
