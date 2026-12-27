@@ -39,7 +39,7 @@ object NexusCloudOperations {
     }
     internal fun exactFileDetails(client:FgTeraboxClient,account:String,location:String):JSONObject{
         client.requireScope(account)
-        val data=client.selectedFileDetails(path(location))
+        val data=client.selectedFileMetadata(path(location))
         client.requireScope(account)
         return data
     }
@@ -194,7 +194,7 @@ object NexusCloudOperations {
         // A large source folder may have taken many pages to check. Reopen
         // the destination before rewriting any local receipt or projection.
         client.requireScope(remote.account)
-        val fresh=client.selectedFileDetails(to)
+        val fresh=client.selectedFileMetadata(to)
         val current=observed(remote.account,to,fresh)
         check(remote.same(current)){"Destination changed during reconciliation"}
         client.requireScope(remote.account)
@@ -527,7 +527,7 @@ object NexusCloudOperations {
         fun confirm():NexusViewerOriginalPin.Bound {
             requireActive()
             if(!current())throw InterruptedIOException("Offline selection changed")
-            val row=client.selectedFileDetails(path(location))
+            val row=client.selectedFileMetadata(path(location))
             requireActive()
             val bound=pin.bind(account,location,expectedSize,requested,row)
             if(selected!=null)bound.requireRetained(selected.account,selected.path,selected.fsId,selected.length,selected.md5)
@@ -590,45 +590,48 @@ object NexusCloudOperations {
         try{
             registry.job(job,"RECEIVING",0,null)
             progress(0,remote.bytes)
-            val md5=MessageDigest.getInstance("MD5")
-            val sha=MessageDigest.getInstance("SHA-256")
             requireActive()
-            val stream=try{client.openVerificationStream(location,remote.bytes,revision)}
-                catch(prefix:FgCloudRevision.IncompleteInitialRange){
-                    confirm()
-                    client.openCompleteVerificationStream(location,revision)
-                }
-            stream.use{input->
-                if(!staged.createNewFile())throw IOException("Offline transfer area changed")
-                FileOutputStream(staged).use{out->
-                    val buffer=ByteArray(131072)
+            if(!staged.createNewFile())throw IOException("Offline transfer area changed")
+            val digest=FileOutputStream(staged).use{out->
+                fun transfer(complete:Boolean,parts:Boolean):String{
+                    requireActive()
+                    count=0L
+                    progress(0,remote.bytes)
+                    val stream=when{
+                        parts->NexusImageRead.ranges(remote.bytes,::requireActive){offset,length->
+                            client.readOriginalVerificationRange(selection.qualifiedRevision(),offset,length)
+                        }
+                        complete->client.openCompleteVerificationStream(location,selection.qualifiedRevision())
+                        else->client.openVerificationStream(location,remote.bytes,selection.qualifiedRevision())
+                    }
                     var update=android.os.SystemClock.elapsedRealtime()
                     var checked=0L
-                    while(true){
-                        requireActive()
-                        val n=input.read(buffer);if(n<0)break;if(n==0)throw IOException("Cloud pin stalled")
-                        if(stopped())throw InterruptedIOException("Offline pin stopped")
-                        check(n<=remote.bytes-count){"Remote byte count exceeded"}
-                        if(count==0L||count-checked>=4L*1024*1024){
+                    return stream.use{input->NexusCloudReadback.readSelected(input,remote.bytes,remote.md5,out,::stopped,
+                        allowMissingChecksum=remote.md5.isEmpty()){received->
+                        count=received
+                        if(count-checked>=4L*1024*1024){
                             space(remote.bytes-count);checked=count
                             if(!current())throw InterruptedIOException("Offline selection changed")
+                            requireActive()
                         }
-                        out.write(buffer,0,n);md5.update(buffer,0,n);sha.update(buffer,0,n);count+=n
                         val now=android.os.SystemClock.elapsedRealtime()
                         if(now-update>=750L){
                             registry.job(job,"RECEIVING",count,null)
                             progress(count,remote.bytes);update=now
                         }
-                    }
-                    out.flush();out.fd.sync()
+                    }}
                 }
+                val result=if(remote.md5.isNotEmpty())
+                    NexusCloudReadback.recoverStagedOriginal(out,::stopped,{confirm()},::transfer)
+                else NexusCloudReadback.retryFresh(true,::stopped,{confirm()}){complete->
+                    if(complete){out.channel.truncate(0L);out.channel.position(0L)}
+                    transfer(complete,false)
+                }
+                out.flush();out.fd.sync()
+                result
             }
-            check(count==remote.bytes){"Remote stream incomplete"}
             progress(count,remote.bytes)
             registry.job(job,"BYTES_COMPLETE",count,null)
-            val downloadedMd5=md5.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
-            check(remote.md5.isEmpty()||downloadedMd5==remote.md5){"Remote checksum mismatch"}
-            val digest=sha.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
             check(existing==null||existing.sha256==digest){"Previously verified content identity changed"}
             if(selected!=null)check(selected.sha256==digest && current())
             registry.job(job,"VERIFIED",count,null)

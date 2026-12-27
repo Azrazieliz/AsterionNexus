@@ -1545,19 +1545,24 @@ public final class FgTeraboxClient {
     }
 
     public JSONObject fileDetails(String path) throws Exception{
-        return fileDetails(path,false);
+        return fileDetails(path,false,true,true);
     }
     /** Same scoped client and request as browsing. An explicit selection
      * cannot take the first row of an ambiguous single-target response. */
     public JSONObject selectedFileDetails(String path) throws Exception{
-        return fileDetails(path,true);
+        return fileDetails(path,true,true,true);
     }
-    private JSONObject fileDetails(String path,boolean selected) throws Exception{
+    /** Metadata-only actions do not depend on a CDN being able to issue a
+     * media URL. The same account and exact file row are still required. */
+    public JSONObject selectedFileMetadata(String path)throws Exception{
+        return fileDetails(path,true,false,false);
+    }
+    private JSONObject fileDetails(String path,boolean selected,boolean link,boolean dlna) throws Exception{
         String safe=safePath(path);
         JSONArray names=new JSONArray();names.put(safe);
         Map<String,String> args=new LinkedHashMap<>();
-        args.put("target",names.toString());args.put("dlink","1");
-        args.put("origin","dlna");
+        args.put("target",names.toString());args.put("dlink",link?"1":"0");
+        if(link&&dlna)args.put("origin","dlna");
         if(selected&&fixedScope!=null)
             return FgDirectoryEvidence.currentSelectedFile(safe,()->{
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original metadata read cancelled");
@@ -1710,17 +1715,31 @@ public final class FgTeraboxClient {
         return revision==null?path:path+"\n"+revision.suffix();
     }
     private String liveLink(String path,FgCloudRevision.Selection revision,boolean refresh) throws Exception{
+        return liveLink(path,revision,refresh,false);
+    }
+    private String liveLink(String path,FgCloudRevision.Selection revision,boolean refresh,boolean originalRoute) throws Exception{
         path=safePath(path);
         if(revision!=null&&!path.equals(revision.path))throw new IOException("Cloud revision path mismatch");
         String scope=metadataScope();
         if(!scope.isEmpty())requireScope(scope);
-        String key=linkKey(path,revision);
+        String key=linkKey(path,revision)+(originalRoute?"\noriginal":"");
         Link cached=linkCache.get(key);
         long now=android.os.SystemClock.elapsedRealtime();
         if(!refresh&&cached!=null&&now-cached.timestamp<180000)return cached.url;
-        JSONObject details=revision==null?fileDetails(path):selectedFileDetails(path);
+        JSONObject details;
+        try{details=originalRoute?fileDetails(path,revision!=null,true,false):revision==null?fileDetails(path):selectedFileDetails(path);}
+        catch(MetadataFailure unavailable){
+            if(!originalRoute||unavailable.sessionExpired||unavailable.providerCode==-6||
+                unavailable.providerCode==-9||unavailable.providerCode==2)throw unavailable;
+            // Do not mistake unsupported route negotiation for file absence.
+            // Revalidate the exact file first; never switch account/object.
+            if(revision!=null)revision.requireDetails(selectedFileMetadata(path));
+            return liveLink(path,revision,true,false);
+        }
         if(revision!=null)revision.requireDetails(details);
         String link=details.optString("dlink","");
+        if(!link.startsWith("https://")&&originalRoute)
+            return liveLink(path,revision,true,false);
         if(!link.startsWith("https://"))
             throw new IOException("TeraBox has not supplied an HTTPS file stream");
         if(!scope.isEmpty())requireScope(scope);
@@ -1802,9 +1821,9 @@ public final class FgTeraboxClient {
             // Each new media stream/seek revalidates the selected version;
             // it cannot inherit a link resolved for a newer same-sized path.
             URL url=new URL(attempt==0&&initialLink!=null?initialLink:
-                liveLink(safe,revision,attempt!=0||freshLink||revision!=null));
+                liveLink(safe,revision,attempt!=0||freshLink||revision!=null,offset<0&&revision!=null));
             for(int redirect=0;redirect<7;redirect++){
-                if(!"https".equalsIgnoreCase(url.getProtocol()))
+                if(!"https".equalsIgnoreCase(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())
                     throw new IOException("Insecure TeraBox media redirect");
                 FgProviderRateGate.admit(app);
                 HttpURLConnection c=(HttpURLConnection)url.openConnection();
@@ -1845,8 +1864,13 @@ public final class FgTeraboxClient {
                         c.disconnect();
                         break;
                     }
-                    if(!(status==206&&offset>=0)&&!(status==200&&offset<=0))
+                    if(!(status==206&&offset>=0)&&!(status==200&&offset<=0)){
+                        if(revision!=null&&(status==401||status==403||status==404||status==410)){
+                            revision.requireDetails(selectedFileMetadata(safe));
+                            throw new FgCloudResponse.EdgeUnavailable();
+                        }
                         throw new IOException("TeraBox original stream HTTP "+status);
+                    }
                     String encoding=c.getHeaderField("Content-Encoding");
                     if(encoding!=null&&!encoding.equalsIgnoreCase("identity"))
                         throw new FgCloudRevision.RepresentationMismatch("Encoded cloud original response rejected");
@@ -1974,12 +1998,14 @@ public final class FgTeraboxClient {
         }
     }
 
-    /** Explicit image recovery only. Require a checksum-bearing revision
-     * and a fresh exact 206, with no reuse of the failed full-body route. */
+    /** Independently checked segmented original recovery. Only each range
+     * is bounded; the original's total size is not a decoder memory budget.
+     * The first segment refreshes its revision-bound signed link. Subsequent
+     * segments may reuse that link until expiry; the final digest and live
+     * revision still have to match before accepting any original. */
     public byte[] readOriginalVerificationRange(FgCloudRevision.Selection selected,long offset,int requested)throws Exception{
-        if(selected==null||selected.md5==null||selected.size<=0L||
-           selected.size>FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES)
-            throw new IllegalArgumentException("Expected a bounded selected image");
+        if(selected==null||selected.md5==null||selected.size<=0L)
+            throw new IllegalArgumentException("Expected a checksum-bearing selected original");
         return readRange(selected.path,offset,requested,selected.size,selected,null,true);
     }
 
@@ -2014,8 +2040,8 @@ public final class FgTeraboxClient {
             if(!scope.isEmpty())requireScope(scope);
             // Retrying a private block is not resuming its partial body.
             // Revalidate the exact selection before opening the same range.
-            boolean freshResponse=recovery||(scopedSelection&&attempt!=0);
-            URL url=indexed==null?new URL(liveLink(safe,revision,freshResponse)):indexed.live(indexed.current==null);
+            boolean freshResponse=(recovery&&offset==0L)||(scopedSelection&&attempt!=0);
+            URL url=indexed==null?new URL(liveLink(safe,revision,freshResponse,recovery)):indexed.live(indexed.current==null);
             for(int redirect=0;redirect<7;redirect++){
                 requireRangeAccess(signal);
                 if(!"https".equalsIgnoreCase(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())
@@ -2030,7 +2056,7 @@ public final class FgTeraboxClient {
                     String validator=indexed.lease.condition(indexed.origin(url));
                     if(validator!=null)c.setRequestProperty("If-Match",validator);
                 }
-                if(indexed!=null||freshResponse){
+                if(indexed!=null||recovery||freshResponse){
                     c.setUseCaches(false);
                     c.setRequestProperty("Cache-Control","no-cache, no-transform");
                 }

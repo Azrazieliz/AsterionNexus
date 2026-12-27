@@ -77,7 +77,16 @@ public final class FgRounderOriginalPreviews {
      * to two originals / 128 MiB. The lock protects cleanup, publication of the
      * complete source, and every later zoom read. Unknown lengths obey the cap. */
     public static OriginalSourceLease stageOriginal(Context context,InputStream input,long expectedSize)throws IOException{
-        if(expectedSize>MAX_ORIGINAL_PREVIEW_BYTES)throw new IOException("Original exceeds 64 MiB temporary decoder budget; ranged source unavailable");
+        return stage(context,input,expectedSize,MAX_ORIGINAL_PREVIEW_BYTES);
+    }
+    /** Explicit viewer recovery, not thumbnail acquisition. A known exact
+     * extent can use available private storage rather than the preview cap. */
+    public static OriginalSourceLease stageSelectedOriginal(Context context,InputStream input,long expectedSize)throws IOException{
+        if(expectedSize<=0)throw new IOException("Original extent unavailable");
+        return stage(context,input,expectedSize,expectedSize);
+    }
+    private static OriginalSourceLease stage(Context context,InputStream input,long expectedSize,long maximum)throws IOException{
+        if(expectedSize>maximum)throw new IOException("Original exceeds temporary preview budget");
         File directory=new File(context.getCacheDir(),"nexus-preview-source-v1");
         if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("Original staging unavailable");
         long deadline=android.os.SystemClock.elapsedRealtime()+12000L;
@@ -91,15 +100,17 @@ public final class FgRounderOriginalPreviews {
                     if(lock==null)continue;
                     staged=new File(directory,"slot-"+slot+".part");
                     if(staged.exists()&&!staged.delete())throw new IOException("Previous original staging cleanup failed");
+                    if(expectedSize>0&&expectedSize>Math.max(0L,directory.getUsableSpace()-8L*1024*1024))
+                        throw new IOException("Insufficient temporary original space");
                     byte[] buffer=new byte[64*1024];
                     long received=0;
                     try(FileOutputStream output=new FileOutputStream(staged)){
                         while(true){
                             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
-                            int n=input.read(buffer,0,(int)Math.min(buffer.length,MAX_ORIGINAL_PREVIEW_BYTES-received+1));
+                            int n=input.read(buffer,0,(int)Math.min(buffer.length,Math.min(maximum-received,buffer.length)+1));
                             if(n<0)break;
                             if(n==0)continue;
-                            if(n>MAX_ORIGINAL_PREVIEW_BYTES-received||expectedSize>=0&&n>expectedSize-received)
+                            if(n>maximum-received||expectedSize>=0&&n>expectedSize-received)
                                 throw new IOException("Original temporary byte budget or length exceeded");
                             if(directory.getUsableSpace()<8L*1024*1024+n)throw new IOException("Insufficient temporary original space");
                             output.write(buffer,0,n);received+=n;

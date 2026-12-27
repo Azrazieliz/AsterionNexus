@@ -116,12 +116,23 @@ object NexusFileDetails {
 
     private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null,
                               val boundCloud:Boolean=false,val coreUri:String?=null,val retainedManual:Int?=null,
-                              val localSource:StandaloneRuntime.NexusRatingSource?=null)
+                              val localSource:StandaloneRuntime.NexusRatingSource?=null,
+                              val cloudModified:Long=0L)
     private data class Scores(val manual:Int,val pending:Int?)
     private fun identify(activity:Activity,uri:Uri,mime:String,metadataOnly:Boolean=false):Target {
         val registry=NexusRegistry(activity)
-        val remote=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
-            NexusCloudIdentity.selected(activity,uri,requireChecksum=false) else null
+        val cloudPin=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+            val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+            val client=com.openlocal.office.core.FgTeraboxClient.forScope(activity,file.scope)
+            client.requireScope(file.scope)
+            NexusViewerOriginalPin().bind(file.scope,file.path,file.size,
+                FgTeraboxDocumentsProvider.revisionForUri(uri),client.selectedFileMetadata(file.path)).also{
+                client.requireScope(file.scope)
+            }
+        }else null
+        val remote=cloudPin?.let{NexusCloudOperations.Remote(it.account,it.revision.objectId,
+            it.revision.path,it.revision.size,it.md5)}
+        val cloudModified=cloudPin?.revision?.modified?:0L
         val stored=if(remote!=null&&mime.startsWith("image/"))
             NexusCloudIdentity.boundArtwork(activity,uri,remote) else null
         val sha=if(uri.authority==activity.packageName+".library"&&
@@ -130,7 +141,7 @@ object NexusFileDetails {
             item.sha256
         }else if(remote!=null){
             NexusCloudIdentity.knownForSelected(activity,uri,remote,
-                allowLocalRead=!metadataOnly&&stored==null)
+                allowLocalRead=false)
         }else if(!metadataOnly&&uri.authority in setOf("com.android.externalstorage.documents",
                 "com.android.providers.media.documents","media")){
             // Local authorized content only: no whole-cloud-file downloads for ratings.
@@ -139,15 +150,12 @@ object NexusFileDetails {
                 activity.contentResolver.openInputStream(uri)
             }
         }else null
-        if(stored!=null)return Target(sha,stored.imageId,remote,true,stored.uri,stored.manual)
-        if(!metadataOnly&&remote!=null&&mime.startsWith("image/")&&remote.md5.isNotEmpty()&&
-            NexusFolderPolicy.visible("Gallery",remote.path,mime,false)){
-            val admitted=NexusArtworkAnalysis.registerSelection(activity,uri,mime,remote.path.substringAfterLast('/'),null)
-            check(admitted.remote==remote){"Selected artwork changed"}
-            val verified=NexusCloudIdentity.boundArtwork(activity,uri,remote)
-            if(verified!=null&&verified.imageId==admitted.id)
-                return Target(sha,verified.imageId,remote,true,verified.uri,verified.manual)
-        }
+        if(remote!=null&&sha!=null&&!metadataOnly&&registry.cloudObjectRating(remote.account,remote.fsId,remote.bytes,cloudModified,remote.md5)!=null)registry.resolveCloudObjectRating(remote.account,remote.fsId,
+            remote.bytes,cloudModified,remote.md5,sha)
+        if(stored!=null)return Target(sha,stored.imageId,remote,true,stored.uri,stored.manual,cloudModified=cloudModified)
+        // A new cloud original may not have a Core row yet. That is not
+        // a prerequisite for personal metadata; acquisition can join it later.
+        if(remote!=null&&sha==null)return Target(null,null,remote,cloudModified=cloudModified)
         var bound=false
         val runtimeReady=com.ailm.android.startup.AppBootstrap.isRuntimeInitialized()
         val core=if(mime.startsWith("image/")&&
@@ -173,10 +181,12 @@ object NexusFileDetails {
             checkNotNull(StandaloneRuntime.nexusLocalRatingSource(core,uri.toString(),sha)){
                 "Original changed or is no longer available. Reopen details."
             } else null
-        return Target(sha,core,remote,bound,coreUri=localSource?.uri,localSource=localSource)
+        return Target(sha,core,remote,bound,coreUri=localSource?.uri,localSource=localSource,cloudModified=cloudModified)
     }
     private fun read(activity:Activity,target:Target):Scores{
-        val local=target.sha?.let{NexusRegistry(activity).fileRating(it)}?:-1
+        val registry=NexusRegistry(activity)
+        val objectRating=target.remote?.let{registry.cloudObjectRating(it.account,it.fsId,it.bytes,target.cloudModified,it.md5)}
+        val local=objectRating?:target.sha?.let{registry.fileRating(it)}?:-1
         val core=target.coreId?:return Scores(local,null)
         val rating=target.retainedManual?:StandaloneRuntime.manualArtworkRating(core)
         target.localSource?.let{check(StandaloneRuntime.nexusRatingSource(core)==it){"Rating source changed."}}
@@ -207,7 +217,7 @@ object NexusFileDetails {
      * hash an unindexed local file or start the recognition runtime. */
     internal fun ratingSummary(activity:Activity,uri:Uri,mime:String,includeEvidence:Boolean=false):String{
         val identity=identify(activity,uri,mime,metadataOnly=true)
-        val rating=if(identity.sha==null&&identity.coreId==null)"Personal rating: open rating to verify identity"
+        val rating=if(identity.sha==null&&identity.coreId==null&&identity.remote==null)"Personal rating: unavailable"
         else {
             val scores=read(activity,identity)
             val manual=if(scores.manual>=0)"${scores.manual}/100" else "Unrated"
@@ -270,9 +280,16 @@ object NexusFileDetails {
             // Do not clear a different generic score saved during a Core edit.
             if(previous>=0)target.sha?.let{registry.clearFileRatingIf(it,previous)}
         }else{
-            val sha=target.sha?:throw IllegalStateException("No verified content identity")
-            registry.setFileRating(sha,score)
-            check(registry.fileRating(sha)==score){"Content rating could not be confirmed. Reopen to check."}
+            val sha=target.sha
+            if(sha!=null){
+                registry.setFileRating(sha,score)
+                check(registry.fileRating(sha)==score){"Content rating could not be confirmed. Reopen to check."}
+            }else{
+                val remote=checkNotNull(target.remote){"Stable file identity unavailable"}
+                com.openlocal.office.core.FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
+                registry.setCloudObjectRating(remote.account,remote.fsId,remote.bytes,target.cloudModified,remote.md5,score)
+                check(registry.cloudObjectRating(remote.account,remote.fsId,remote.bytes,target.cloudModified,remote.md5)==score){"Rating could not be saved"}
+            }
         }
     }
     /** The viewer owns one in-place panel. It reuses the same live controls,
@@ -863,35 +880,18 @@ object NexusFileDetails {
                 status.text="Saving rating…"
                 worker.execute{
                     val result=runCatching{
-                        var current=identify(activity,uri,type)
-                        check(current.remote==identity.remote &&
+                        val current=identify(activity,uri,type)
+                        check(current.remote==identity.remote && current.cloudModified==identity.cloudModified &&
                             (identity.sha==null||current.sha==identity.sha) &&
                             (identity.coreId==null||current.coreId==identity.coreId) &&
                             current.localSource==identity.localSource &&
                             (!identity.boundCloud||(current.boundCloud&&current.coreUri==identity.coreUri))){
                             "File identity changed; reopen details before saving"
                         }
-                        // A selected remote object may be browsed before any SHA is
-                        // cached. Resolve it inside Save, using the existing streaming
-                        // verifier without a permanent copy or separate manual action.
-                        if(current.remote!=null&&current.sha==null&&!current.boundCloud){
-                            val expected=current.remote
-                            val verified=NexusCloudIdentity.verifySelected(activity.applicationContext,uri,
-                                title?:"File",type,expected,
-                                {cancelled.get()||activity.isFinishing||activity.isDestroyed}){received,total->
-                                activity.runOnUiThread{
-                                    if(visible()&&!cancelled.get())status.text="Verifying unregistered original · "+
-                                        android.text.format.Formatter.formatFileSize(activity,received)+" / "+
-                                        android.text.format.Formatter.formatFileSize(activity,total)
-                                }
-                            }
-                            current=identify(activity,uri,type)
-                            check(current.remote==expected&&current.sha==verified.sha256){
-                                "Selected cloud file changed during rating"
-                            }
-                        }
+                        // Personal metadata is not an acquisition job. The exact
+                        // live revision is enough to save the owner's choice.
                         check(!cancelled.get()&&!activity.isFinishing&&!activity.isDestroyed){"Rating cancelled"}
-                        check(current.sha!=null||current.coreId!=null){"Stable file identity unavailable"}
+                        check(current.sha!=null||current.coreId!=null||current.remote!=null){"Stable file identity unavailable"}
                         write(activity,uri,current,value)
                         current.copy(retainedManual=if(current.coreId!=null)value else null)
                     }
@@ -952,7 +952,6 @@ object NexusFileDetails {
                             scores.pending!=null&&scores.manual>=0&&scores.pending!=scores.manual->
                                 "Another saved rating: ${scores.pending}/100. Save your choice."
                             displayed!=null->"Saved"
-                            identity.sha==null&&identity.coreId==null->"Not rated. Saving verifies this original."
                             else->"Not rated"
                         }
                     }catch(cancelled:CancellationException){throw cancelled}

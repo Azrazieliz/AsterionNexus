@@ -1104,9 +1104,10 @@ object NexusCloudPublication {
         check(receipt.size==plan.bytes&&receipt.remoteMd5.equals(plan.md5,true)){"Original changed"}
         return readPublication(cloud,scope,receipt,stop){input->
             observe(phase,0L,plan.bytes)
-            NduBoundUpload.verifyMeasured(input,plan,{
+            val digest=NexusCloudReadback.read(input,plan.bytes,plan.md5,null,{
                 cloud.requireScope(scope);stop()
             }){bytes->observe(phase,bytes,plan.bytes)}
+            if(digest!=plan.sha256)throw NexusCloudReadback.ChecksumMismatch("Remote bytes differ from upload original")
         }
     }
 
@@ -1128,13 +1129,20 @@ object NexusCloudPublication {
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             return bound.qualifiedRevision()
         }
-        val stream=try{cloud.openPinnedReadback(receipt.path,receipt.size,false,::confirm)}
-        catch(prefix:com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange){
-            cloud.openPinnedReadback(receipt.path,receipt.size,true,::confirm)
+        val revision=confirm(cloud.selectedFileMetadata(receipt.path))
+        NexusCloudReadback.recoverStagedOriginal(null,stop,{confirm(cloud.selectedFileMetadata(receipt.path))}){complete,parts->
+            val stream=when{
+                parts->NexusImageRead.ranges(receipt.size,{
+                    if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+                    cloud.requireScope(scope)
+                }){offset,length->cloud.readOriginalVerificationRange(revision,offset,length)}
+                complete->cloud.openCompleteVerificationStream(receipt.path,revision)
+                else->cloud.openPinnedReadback(receipt.path,receipt.size,false,::confirm)
+            }
+            stream.use(verify)
         }
-        stream.use(verify)
         if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-        confirm(cloud.selectedFileDetails(receipt.path))
+        confirm(cloud.selectedFileMetadata(receipt.path))
         return System.currentTimeMillis()
     }
     /** Existing receipt recovery is a read-only operation on the current
@@ -1187,7 +1195,7 @@ object NexusCloudPublication {
                 cloud.requireScope(scope)
                 observe(TransferPhase.FINAL,read,bytes)
             }
-            check(digest==sha){"Remote bytes differ from registered original"}
+            if(digest!=sha)throw NexusCloudReadback.ChecksumMismatch("Remote bytes differ from registered original")
         }
     }
     /** Donor-owned content URIs retain the same fail-on-conflict publication

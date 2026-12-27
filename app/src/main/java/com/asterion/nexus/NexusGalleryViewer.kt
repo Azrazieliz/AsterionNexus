@@ -1220,7 +1220,7 @@ internal object NexusOriginalImage {
         fun current():NexusViewerOriginalPin.Bound{
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
             client.requireScope(scope)
-            val row=client.selectedFileDetails(path)
+            val row=client.selectedFileMetadata(path)
             client.requireScope(scope)
             return pin.bind(scope,path,hint,requested,row)
         }
@@ -1238,7 +1238,7 @@ internal object NexusOriginalImage {
             var acquired:FgRounderOriginalPreviews.OriginalSourceLease?=null
             try{
                 val lease=sourceReader.open(complete,byParts=parts,confirm=::confirm).use{checked->
-                    FgRounderOriginalPreviews.stageOriginal(context,checked,revision.size).also{acquired=it}
+                    FgRounderOriginalPreviews.stageSelectedOriginal(context,checked,revision.size).also{acquired=it}
                 }
                 val decoded=decode(lease.source(),viewport)
                 client.requireScope(scope)
@@ -1255,15 +1255,18 @@ internal object NexusOriginalImage {
         }
         val bounded=revision.size<=FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
         // A manual segmented pass never triggers another automatic full read.
-        if(recovery && bounded && selected.hasChecksum)return stage(parts=true)
+        if(recovery && selected.hasChecksum)return stage(parts=true)
         if(bounded&&selected.hasChecksum)return NexusCloudReadback.recoverBoundedOriginal(
             stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
         // The proxy reader must not use a length-only URI for the first decode
         // or later zoom requests. Legacy grants were bound by clientForUri.
         val source=ImageDecoder.createSource(context.contentResolver,pinnedUri)
         val decoded=try{decode(source,viewport)}catch(failure:IOException){
-            if(!bounded||Thread.currentThread().isInterrupted)throw failure
+            if(Thread.currentThread().isInterrupted)throw failure
             confirm()
+            if(selected.hasChecksum)return NexusCloudReadback.recoverStagedOriginal(null,
+                {Thread.currentThread().isInterrupted},::confirm,::stage)
+            if(!bounded)throw failure
             return stage()
         }
         confirm()

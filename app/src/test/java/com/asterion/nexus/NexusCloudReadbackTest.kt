@@ -207,4 +207,36 @@ class NexusCloudReadbackTest {
         assertThrows(IOException::class.java) { read(stalled) }
         assertEquals(9, calls)
     }
+
+    @Test fun failedBodiesAreRemovedFromPrivateStageBeforeIndependentRecovery(){
+        val tmp=java.io.File.createTempFile("nexus-readback-", ".part")
+        try{
+            java.io.FileOutputStream(tmp).use{out->
+                var calls=0
+                val result=NexusCloudReadback.recoverStagedOriginal(out,{false},{}){complete,parts->
+                    calls++
+                    assertEquals(0L,out.channel.position())
+                    assertEquals(0L,out.channel.size())
+                    val data=when{
+                        parts->source
+                        complete->source.copyOf(2)
+                        else->source.copyOf().also{it[0]=0}
+                    }
+                    NexusCloudReadback.read(ByteArrayInputStream(data),source.size.toLong(),digest("MD5"),out,{false}){}
+                }
+                assertEquals(3,calls)
+                assertEquals(digest("SHA-256"),result)
+            }
+            assertArrayEquals(source,tmp.readBytes())
+        }finally{tmp.delete()}
+    }
+
+    @Test fun actualChecksumMismatchCannotBeDowngradedToLengthOnly(){
+        assertThrows(IllegalArgumentException::class.java){
+            NexusCloudReadback.read(ByteArrayInputStream(source),source.size.toLong(),"",null,{false}){}
+        }
+        assertThrows(NexusCloudReadback.ChecksumMismatch::class.java){
+            NexusCloudReadback.readSelected(ByteArrayInputStream(source),source.size.toLong(),"0".repeat(32),null,{false},true){}
+        }
+    }
 }

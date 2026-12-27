@@ -31,6 +31,7 @@ public final class NexusRegistry {
                 sourceLinks=c.moveToFirst();
             }
             if(!db.isReadOnly()&&!sourceLinks)db.execSQL("CREATE TABLE IF NOT EXISTS acquisition_sources(source_key TEXT NOT NULL CHECK(length(source_key)=64),location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,sha256 TEXT NOT NULL CHECK(length(sha256)=64),PRIMARY KEY(source_key,location_id))");
+            if(!db.isReadOnly())db.execSQL("CREATE TABLE IF NOT EXISTS cloud_object_ratings(account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),updated_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id,bytes,modified,md5))");
             if(!db.isReadOnly()&&!NexusCollectionRevision.installed(db)){
                 db.beginTransactionNonExclusive();
                 try{
@@ -3406,6 +3407,54 @@ public final class NexusRegistry {
     }
     private static void requireRatingIdentity(String sha){
         if(sha==null||!sha.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Verified content identity required");
+    }
+    /** A personal rating belongs to the exact observed cloud revision even
+     * before its bytes have been acquired. It is not a content-digest proof. */
+    Integer cloudObjectRating(String account,long fsId,long bytes,long modified,String md5){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",
+            new String[]{account,Long.toString(fsId),Long.toString(bytes),Long.toString(modified),md5})){
+            return c.moveToFirst()?c.getInt(0):null;
+        }finally{helper.close();}
+    }
+    void setCloudObjectRating(String account,long fsId,long bytes,long modified,String md5,int score){
+        if(account==null||account.isEmpty()||fsId<=0||bytes<=0||modified<=0||md5==null||
+            (!md5.isEmpty()&&!md5.matches("[0-9a-f]{32}"))||score< -1||score>100)
+            throw new IllegalArgumentException("Invalid selected cloud rating");
+        Database helper=new Database(app);
+        try{
+            ContentValues row=new ContentValues();
+            row.put("account",account);row.put("fs_id",fsId);row.put("bytes",bytes);
+            row.put("modified",modified);row.put("md5",md5);row.put("score",score);
+            row.put("updated_at",System.currentTimeMillis());
+            if(helper.getWritableDatabase().insertWithOnConflict("cloud_object_ratings",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
+                throw new IllegalStateException("File rating was not stored");
+        }finally{helper.close();}
+    }
+    /** Only an independently verified digest can join this metadata to the
+     * existing content rating. Preserve a newer rating of an identical copy. */
+    void resolveCloudObjectRating(String account,long fsId,long bytes,long modified,String md5,String sha){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        SQLiteDatabase db=helper.getWritableDatabase();
+        db.beginTransaction();
+        try{
+            String[] args={account,Long.toString(fsId),Long.toString(bytes),Long.toString(modified),md5};
+            try(Cursor c=db.rawQuery("SELECT score,updated_at FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",args)){
+                if(c.moveToFirst()){
+                    int score=c.getInt(0);long stamp=c.getLong(1);
+                    if(score<0)db.delete("file_ratings","sha256=? AND updated_at<=?",new String[]{sha,Long.toString(stamp)});
+                    else{
+                        db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{sha,score,stamp});
+                        db.execSQL("UPDATE file_ratings SET score=?,updated_at=? WHERE sha256=? AND updated_at<=?",new Object[]{score,stamp,sha,stamp});
+                    }
+                    db.delete("cloud_object_ratings","account=? AND fs_id=? AND bytes=? AND modified=? AND md5=? AND updated_at=?",
+                        new String[]{args[0],args[1],args[2],args[3],args[4],Long.toString(stamp)});
+                }
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();helper.close();}
     }
     public int fileRating(String sha){
         requireRatingIdentity(sha);

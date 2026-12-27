@@ -20,8 +20,9 @@ internal object NexusCloudReadback {
         failure is com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange ||
         failure is com.openlocal.office.core.FgCloudRevision.RepresentationMismatch
 
-    /** Independently staged bounded reads can attempt an exact segmented
-     * route if neither whole-body route represents the selected original.
+    /** Independently staged reads can attempt an exact segmented route
+     * if neither whole-body route represents the selected original.
+     * The segmented stream has bounded working memory, not a file-size cap.
      * Each failed attempt must discard its own partial data. No recovery on
      * authorization, revision, cancellation, or decoding failures. */
     fun <T> recoverBoundedOriginal(stop:()->Boolean,confirm:()->Unit,
@@ -29,7 +30,8 @@ internal object NexusCloudReadback {
         try {
             return retryFresh(true,stop,confirm){complete->attempt(complete,false)}
         } catch(failure:IOException) {
-            if(!representationFailure(failure))throw failure
+            if(!representationFailure(failure)&&
+                !com.openlocal.office.core.FgCloudTransportFault.interrupted(failure))throw failure
             if(stop()||Thread.currentThread().isInterrupted)throw Stopped()
             confirm()
             if(stop()||Thread.currentThread().isInterrupted)throw Stopped()
@@ -72,6 +74,17 @@ internal object NexusCloudReadback {
         return stream.use{consume(it,whole)}
     }
 
+    /** All staged consumers own a new private FileOutputStream, so retries
+     * safely reset that stage rather than exposing or appending failed bytes. */
+    fun <T> recoverStagedOriginal(destination:java.io.FileOutputStream?,stop:()->Boolean,
+                                  confirm:()->Unit,attempt:(Boolean,Boolean)->T):T {
+        require(destination==null||destination.channel.position()==0L&&destination.channel.size()==0L)
+        return recoverBoundedOriginal(stop,confirm){complete,parts->
+            if(complete||parts)destination?.channel?.let{it.truncate(0L);it.position(0L)}
+            attempt(complete,parts)
+        }
+    }
+
     fun read(
         input: InputStream,
         extent: Long,
@@ -79,8 +92,14 @@ internal object NexusCloudReadback {
         destination: OutputStream?,
         stop: () -> Boolean,
         received: (Long) -> Unit
-    ): String {
-        require(extent > 0 && expectedMd5.matches(Regex("[0-9a-f]{32}")))
+    ): String = readSelected(input,extent,expectedMd5,destination,stop,false,received)
+
+    /** Length-only is permitted solely for offline pinning when provider
+     * metadata genuinely supplies no checksum (not a failed comparison). */
+    fun readSelected(input:InputStream,extent:Long,expectedMd5:String,destination:OutputStream?,
+                     stop:()->Boolean,allowMissingChecksum:Boolean,received:(Long)->Unit):String {
+        require(extent>0 && (expectedMd5.matches(Regex("[0-9a-f]{32}")) ||
+            allowMissingChecksum&&expectedMd5.isEmpty()))
         fun active() {
             if (Thread.currentThread().isInterrupted || stop()) throw Stopped()
         }
@@ -104,7 +123,7 @@ internal object NexusCloudReadback {
                 continue
             }
             emptyReads = 0
-            if (n > extent - count) throw IOException("Cloud stream exceeded selected size")
+            if (n > extent - count) throw com.openlocal.office.core.FgCloudRevision.RepresentationMismatch("Cloud stream exceeded selected size")
             destination?.write(buffer, 0, n)
             sha.update(buffer, 0, n)
             md5.update(buffer, 0, n)
@@ -112,7 +131,7 @@ internal object NexusCloudReadback {
             received(count)
         }
         if (count != extent) throw Incomplete(count, extent)
-        if (hex(md5.digest()) != expectedMd5) throw ChecksumMismatch()
+        if (expectedMd5.isNotEmpty() && hex(md5.digest()) != expectedMd5) throw ChecksumMismatch()
         return hex(sha.digest())
     }
 

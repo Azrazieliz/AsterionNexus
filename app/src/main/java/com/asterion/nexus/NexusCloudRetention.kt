@@ -55,7 +55,7 @@ object NexusCloudRetention{
         fun confirm():FgCloudRevision.Selection {
             if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Original read cancelled")
             client.requireScope(remote.account)
-            val row=client.selectedFileDetails(remote.path)
+            val row=client.selectedFileMetadata(remote.path)
             client.requireScope(remote.account)
             val bound=pin.bind(remote.account,remote.path,remote.length,requested,row)
             bound.requireRetained(remote.account,remote.path,remote.fsId,remote.length,remote.md5)
@@ -102,12 +102,15 @@ object NexusCloudRetention{
             remote.sha256==sha&&item.length==expected.length){"Selected surviving copy changed"}
         val binding=ReadBinding(context,remote)
         val client=binding.client
-        val bounded=remote.length<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
-        val digest=NexusCloudReadback.retryFresh(
-            allowed=bounded,
-            stop=stop,confirm={binding.confirm()}){complete->
-            val source=if(complete||!bounded)client.openCompleteVerificationStream(remote.path,binding.revision)
-                else client.openVerificationStream(remote.path,remote.length,binding.revision)
+        val digest=NexusCloudReadback.recoverStagedOriginal(null,stop,{binding.confirm()}){complete,parts->
+            val source=when{
+                parts->NexusImageRead.ranges(remote.length,{
+                    if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+                    client.requireScope(remote.account)
+                }){offset,length->client.readOriginalVerificationRange(binding.revision,offset,length)}
+                complete->client.openCompleteVerificationStream(remote.path,binding.revision)
+                else->client.openVerificationStream(remote.path,remote.length,binding.revision)
+            }
             source.use{input->
                 NexusCloudReadback.read(input,remote.length,remote.md5,null,stop){client.requireScope(remote.account)}
             }

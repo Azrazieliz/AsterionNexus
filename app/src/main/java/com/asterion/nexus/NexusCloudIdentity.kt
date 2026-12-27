@@ -74,7 +74,7 @@ object NexusCloudIdentity{
         fun current():NexusViewerOriginalPin.Bound{
             if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Analysis interrupted")
             client.requireScope(scope)
-            val row=analysisRead { client.selectedFileDetails(path) }
+            val row=analysisRead { client.selectedFileMetadata(path) }
             client.requireScope(scope)
             return pin.bind(scope,path,hinted,requested,row)
         }
@@ -179,7 +179,7 @@ object NexusCloudIdentity{
     // its private temporary working file during the same integrity pass.
     // Other callers continue to verify without retaining the original.
     internal fun verifySelectedTo(context:Context,uri:Uri,title:String,mime:String,
-        expected:NexusCloudOperations.Remote?,destination:java.io.OutputStream?,
+        expected:NexusCloudOperations.Remote?,destination:java.io.FileOutputStream?,
         stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item{
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         val client=FgTeraboxClient.forScope(context,file.scope)
@@ -188,7 +188,7 @@ object NexusCloudIdentity{
         fun current():NexusViewerOriginalPin.Bound{
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             client.requireScope(file.scope)
-            val row=client.selectedFileDetails(file.path)
+            val row=client.selectedFileMetadata(file.path)
             client.requireScope(file.scope)
             return pin.bind(file.scope,file.path,file.size,requested,row)
         }
@@ -218,24 +218,23 @@ object NexusCloudIdentity{
                     }
                 }
             }
-            val fingerprint=if(destination==null&&
-                remote.bytes<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES){
-                NexusCloudReadback.recoverBoundedOriginal(stop,{current()}){complete,parts->
-                    val input=if(parts)NexusImageRead.ranges(remote.bytes,{
-                        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-                        client.requireScope(remote.account)
-                    }){offset,length->client.readOriginalVerificationRange(revision,offset,length)}
-                    else open(complete)
-                    input.use{consume(it,complete||parts)}
-                }
-            }else NexusCloudReadback.withExactStream(
-                replayAfterRead=destination==null,stop=stop,confirm={current()},open=::open,consume=::consume)
+            val fingerprint=NexusCloudReadback.recoverStagedOriginal(destination,stop,{current()}){complete,parts->
+                val input=if(parts)NexusImageRead.ranges(remote.bytes,{
+                    if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+                    client.requireScope(remote.account)
+                }){offset,length->client.readOriginalVerificationRange(revision,offset,length)}
+                else open(complete)
+                input.use{consume(it,complete||parts)}
+            }
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             current()
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             client.requireScope(remote.account)
             registry.job(key,"BYTES_COMPLETE",count,null)
             val item=registry.registerVerifiedRemote(fingerprint,remote.account,remote.fsId,remote.path,count,remote.md5,mime,title)
+            try{registry.resolveCloudObjectRating(remote.account,remote.fsId,remote.bytes,revision.modified,remote.md5,fingerprint)}catch(failure:RuntimeException){
+                android.util.Log.w("NexusCloudIdentity","Deferred rating reconciliation",failure)
+            }
             registry.job(key,"INDEXED",count,null)
             progress(count,count)
             return item

@@ -76,14 +76,21 @@ internal object NexusCanonicalNaming{
         val same=remote.path.substringBeforeLast('/').ifEmpty{"/"}==folder
         var sawSource=false
         return reduce(i,remote.path.substringAfterLast('/'),same){accept->
-            NexusOrganizationListing.walk(c,cloud,remote.account,folder,stop){_,row->
+            NexusOrganizationListing.walk(c,cloud,remote.account,folder,stop,refresh=true){_,row->
                 if(row.path==remote.path){
                     check(!row.folder&&row.id==remote.fsId){"Source changed during naming"}
                     sawSource=true
                 }
                 accept(row.name)
             }
-            check(!same||sawSource){"Original not found during naming"}
+            if(same&&!sawSource){
+                val live=NexusCloudOperations.inspect(c,remote.account,remote.path)
+                check(live==remote){"Selected source changed during naming"}
+                // A missing listing row is not a missing file. Include its
+                // actual name in the reduction; the mover still independently
+                // checks the exact source and vacant destination.
+                accept(remote.path.substringAfterLast('/'))
+            }
         }
     }
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_confirmed_media_identity_v1",Context.MODE_PRIVATE)

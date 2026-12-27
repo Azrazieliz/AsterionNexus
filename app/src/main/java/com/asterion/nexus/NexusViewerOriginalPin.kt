@@ -3,7 +3,6 @@ package com.asterion.nexus
 import com.openlocal.office.core.FgCloudRevision
 import org.json.JSONObject
 import java.io.IOException
-import java.util.Locale
 
 /** One viewer selection, not a path cache. A legacy document may acquire a
  * revision on its first authorized lookup. A retry may never replace it. */
@@ -63,10 +62,7 @@ internal class NexusViewerOriginalPin {
             (hint >= 0 && size != hint))
             throw IOException("Selected original has no matching file revision")
 
-        val checksum = if (row.isNull("md5")) "" else (row.opt("md5") as? String)?.lowercase(Locale.ROOT)
-            ?: throw IOException("Original image checksum is invalid")
-        if (checksum.isNotEmpty() && !checksum.matches(Regex("[0-9a-f]{32}")))
-            throw IOException("Original image checksum is invalid")
+        val checksum = FgCloudRevision.checksum(row.opt("md5") as? String).orEmpty()
 
         // Never replace an explicit URI pin with today's same-length file.
         requested?.requireDetails(row)

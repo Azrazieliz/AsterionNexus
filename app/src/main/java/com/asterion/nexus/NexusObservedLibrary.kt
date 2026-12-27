@@ -54,7 +54,7 @@ internal object NexusObservedLibrary{
         P.require(s.kind=="terabox"&&P.inside(s.root,e.path),"PERMISSION","Source is outside Nexus Library")
         val client=FgTeraboxClient.forScope(c,s.account)
         client.requireScope(s.account)
-        val details=client.selectedFileDetails(e.path)
+        val details=client.selectedFileMetadata(e.path)
         val pin=NexusCloudObservation.pin(e,details,verification)
         P.require(!verification||pin!=null,"UNAVAILABLE","TeraBox original revision clock unavailable")
         client.requireScope(s.account)
@@ -244,6 +244,12 @@ internal object NexusObservedLibrary{
             }
             NexusObservedProofPolicy.Action.RESOLVE_EPHEMERAL->sha=digest(c,selected,source)
             else->Unit
+        }
+        if(sha!=null&&source.cloud!=null&&source.cloudRevision!=null){
+            val revision=source.cloudRevision
+            val registry=NexusRegistry(c)
+            if(registry.cloudObjectRating(s.account,e.fsId,e.bytes,revision.modified,e.md5)!=null)
+                registry.resolveCloudObjectRating(s.account,e.fsId,e.bytes,revision.modified,e.md5,sha)
         }
         if(fusionAvailable&&sha!=null){
             SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
