@@ -72,7 +72,7 @@ fn triangle_fields(part:&Value,quad:[usize;4],plane:[[f64;2];4],b:&mut Budget,c:
     let morphs=part.get("morphTargets").or_else(||part.get("morph_targets"));
     let weights=part.get("morphWeights").or_else(||part.get("morph_weights"));
     if let Some(targets)=morphs{
-        let targets=targets.as_array().filter(|v|v.len()<=256).ok_or("E_TYPE: complete native morph catalog")?;
+        let targets=targets.as_array().ok_or("E_TYPE: complete native morph catalog")?;
         if weights.is_some_and(|w|w.as_array().is_none_or(|rows|rows.len()!=targets.len()||
             rows.iter().any(|v|v.as_f64().is_none_or(|x|!x.is_finite())))){
             return Err("E_TYPE: actual native morph weight extent".into());

@@ -667,7 +667,7 @@ def full_file_program(namespace, plan, operations):
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"], derivative=derivative)}
     direct_references=plan.get("direct_reference_custody") is True
     if direct_references:
-        if derivative not in ("K01","K04","K05"):
+        if derivative not in ("K01","K03","K04","K05"):
             raise OwnedFault("invalid_derivative","Direct media reference custody is only enrolled for the actual reference profiles")
         functions.update(direct_reference_custody_functions())
         binder=functions["closure.bind-marker"]

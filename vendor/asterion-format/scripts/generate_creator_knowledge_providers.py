@@ -17,7 +17,7 @@ def build(profile):
         "entries": {"construction": "decoder"},
         "construction_asset_catalog": {},
         "mechanism_max_input_bytes": 64 << 20,
-        "direct_reference_custody": profile in ("K01","K04","K05"),
+        "direct_reference_custody": profile in ("K01","K03","K04","K05"),
         "direct_context_projection": True,
     }, {"decoder": "@direct-construction-decoder"})
     # The acquired decoder proposes a typed connected record tree. Nothing

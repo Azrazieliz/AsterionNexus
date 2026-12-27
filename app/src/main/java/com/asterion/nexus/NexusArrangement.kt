@@ -233,7 +233,7 @@ internal object NexusArrangement {
             val artistMacro=artistModel?.optString("macroAccentPolicy")=="asterion.artist-macro-accent-relation/1"||
                 artistModel?.optString("macroTransitionPolicy")=="asterion.artist-acoustic-transition-grammar/1"
             val macroRecordMaximum=Math.addExact(
-                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(ensembleTrajectory!=null)512 else 0)+(if(songClock?.harmony!=null)2048 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1792 else 0)+(if(timbreVocabulary)1024 else 0)+(if(globalForm)512 else 0),
+                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(ensembleTrajectory!=null)512 else 0)+(if(songClock?.harmony!=null)2048 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1792 else 0)+(if(timbreVocabulary)2048 else 0)+(if(globalForm)512 else 0),
                     if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
                 learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
@@ -429,6 +429,8 @@ internal object NexusArrangement {
             val harmonicContinuity=autoGoal&&harmonicVocabulary&&globalForm&&sectionRelation&&!barMemory&&
                 route==null&&approvedTask==null&&!retained(selected.work)
             if(harmonicContinuity){record.put("harmonicContinuityPolicy",NexusSoundHarmonicContinuity.POLICY);selected=select(record)}
+            val timbreRetake=timbreVocabulary&&autoGoal&&globalForm&&!barMemory&&route==null&&approvedTask==null&&!retained(selected.work)
+            if(timbreRetake){record.put("timbreRetakePolicy",NexusSoundTimbreRetake.POLICY);selected=select(record)}
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -476,6 +478,14 @@ internal object NexusArrangement {
                         var wholeFormWindows=0L
                         var harmonicWindows=0L;var harmonicObserved=0L;var harmonicMatches=0L
                         var timbreObserved=0L;var timbreMatches=0L
+                        var timbreRetakeCompared=0L;var timbreRetakeSelected=0L;var timbreRetakeChain=p.digest(key+"/"+NexusSoundTimbreRetake.POLICY)
+                        fun timbreRetakeReceipt(receipt:JSONObject?,position:Int,frames:Int,sha:String){
+                            if(receipt==null)return
+                            require(timbreRetake)
+                            timbreRetakeCompared++
+                            if(NexusSoundTimbreRetake.verify(receipt,position.toLong(),frames,sha))timbreRetakeSelected++
+                            timbreRetakeChain=p.digest("$timbreRetakeChain/${p.digest(receipt)}/$sha")
+                        }
                         var harmonicRetakeCompared=0L;var harmonicRetakeSelected=0L
                         var harmonicBefore=0.0;var harmonicAfter=0.0;var harmonicRetakeChain=""
                         fun harmonicRetake(receipt:JSONObject?,position:Int,frames:Int,sha:String){
@@ -712,6 +722,7 @@ internal object NexusArrangement {
                                 recordReceipts(macroRow?.optJSONObject("receipts"))
                                 harmonicReceipt(macroRow?.optJSONObject("harmonicGoal"),n,macroPcmSha.orEmpty())
                                 harmonicRetake(macroRow?.optJSONObject("harmonicContinuityRetake"),position,n,macroPcmSha.orEmpty())
+                                timbreRetakeReceipt(macroRow?.optJSONObject("timbreRetake"),position,n,macroPcmSha.orEmpty())
                                 songHarmonyReceipt(macroRow?.optJSONObject("songHarmonyRetake"),position,n,macroPcmSha.orEmpty())
                                 if(wholeClockReceipt(macroRow?.optJSONObject("wholeFormClock"),position.toLong()))wholeFormWindows++
                                 sectionFeedback?.append(position.toLong(),data,signal::throwIfCanceled)
@@ -768,6 +779,7 @@ internal object NexusArrangement {
                                     if(harmonicJoin)put("harmonicJoinPolicy",HARMONIC_JOIN)
                                     if(harmonicVocabulary)put("harmonicGoalPolicy",HARMONIC_GOAL)
                                     if(timbreVocabulary)put("timbreGoalPolicy",TIMBRE_GOAL)
+                                    if(timbreRetake)put("timbreRetakePolicy",NexusSoundTimbreRetake.POLICY)
                                     if(harmonicContinuity)put("harmonicContinuityPolicy",NexusSoundHarmonicContinuity.POLICY)
                                     if(globalForm)put("wholeForm",wholeClock(position.toLong()))
                                     if(headroomBridge)put("headroomBridgePolicy",HEADROOM_BRIDGE)
@@ -871,6 +883,8 @@ internal object NexusArrangement {
                                 harmonicReceipt(harmonicProof,n,if(harmonicProof!=null)r.getJSONObject("delivery").getString("sha256") else "")
                                 val retuneProof=r.optJSONObject("harmonicContinuityRetake")
                                 harmonicRetake(retuneProof,position,n,if(retuneProof!=null)r.getJSONObject("delivery").getString("sha256") else "")
+                                val timbreProof=r.optJSONObject("timbreRetake")
+                                timbreRetakeReceipt(timbreProof,position,n,if(timbreProof!=null)r.getJSONObject("delivery").getString("sha256") else "")
                                 val songProof=r.optJSONObject("songHarmonyRetake")
                                 songHarmonyReceipt(songProof,position,n,if(songProof!=null)r.getJSONObject("delivery").getString("sha256") else "",q.optJSONObject("songHarmonyWitness"))
                                 if(causalHistory){
@@ -893,6 +907,7 @@ internal object NexusArrangement {
                                     if(sectionProof!=null)row.put("sectionRelation",sectionProof)
                                     if(harmonicProof!=null)row.put("harmonicGoal",harmonicProof)
                                     if(retuneProof!=null)row.put("harmonicContinuityRetake",retuneProof)
+                                    if(timbreProof!=null)row.put("timbreRetake",timbreProof)
                                     if(songProof!=null)row.put("songHarmonyRetake",songProof)
                                     if(wholeProof!=null)row.put("wholeFormClock",wholeProof)
                                     val witness=actualReprise(history,section)
@@ -969,6 +984,10 @@ internal object NexusArrangement {
                             .put("selectedAlternativeWindows",harmonicRetakeSelected)
                             .put("selectedBaselineDistanceSum",harmonicBefore).put("selectedCandidateDistanceSum",harmonicAfter)
                             .put("comparisonChain",harmonicRetakeChain).put("independentMusicalQualityAccepted",false))
+                        if(timbreRetake)record.put("actualTimbreRetake",JSONObject()
+                            .put("policy",NexusSoundTimbreRetake.POLICY).put("comparedWindows",timbreRetakeCompared)
+                            .put("selectedAlternativeWindows",timbreRetakeSelected).put("comparisonChain",timbreRetakeChain)
+                            .put("claimsInstrumentIdentity",false).put("independentMusicalQualityAccepted",false))
                         if(harmonicVocabulary)record.put("actualHarmonicGoalConditioning",JSONObject()
                             .put("policy",HARMONIC_GOAL).put("deliveredWindows",harmonicWindows)
                             .put("observedRequestedAxes",harmonicObserved).put("matchedObservedAxes",harmonicMatches)

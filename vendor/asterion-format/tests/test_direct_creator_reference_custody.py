@@ -13,10 +13,11 @@ from scripts.generate_creator_knowledge_providers import build
 class ReferenceProviderPackaging(unittest.TestCase):
     def test_observation_transport_is_not_given_complete_file_constraints(self):
         schema=file_candidate_schema("E09")
-        self.assertEqual(schema["properties"]["root"]["type"],"integer")
+        self.assertEqual(schema["properties"]["root"], {"const": 0})
         self.assertEqual(schema["properties"]["nodes"]["minItems"],1)
         self.assertNotIn("prefixItems",schema["properties"]["nodes"])
-        self.assertNotIn("nativeTree",schema)
+        self.assertTrue(schema["nativeTree"])
+        self.assertNotIn("semanticBlueprintTree",schema)
 
     def test_exact_provider_generation(self):
         root=Path(__file__).resolve().parents[1]/"native/src"
@@ -25,8 +26,8 @@ class ReferenceProviderPackaging(unittest.TestCase):
                 bundle=json.loads(gzip.decompress((root/f"creator_provider_{profile.lower()}.json.gz").read_bytes()))
                 self.assertEqual(bundle,build(profile))
                 functions=bundle["compiler"]["functions"]
-                self.assertEqual("closure.direct-references" in functions,profile in ("K01","K04","K05"))
-                self.assertEqual("closure.direct-reference-object" in functions,profile in ("K01","K04","K05"))
+                self.assertEqual("closure.direct-references" in functions,profile in ("K01","K03","K04","K05"))
+                self.assertEqual("closure.direct-reference-object" in functions,profile in ("K01","K03","K04","K05"))
                 self.assertIn("closure.direct-context",functions)
                 self.assertTrue(bundle["value_schema"]["compactNativeTree"])
                 self.assertNotIn("root",bundle["value_schema"]["properties"])

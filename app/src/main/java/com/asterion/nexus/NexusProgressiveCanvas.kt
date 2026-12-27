@@ -501,7 +501,10 @@ internal object NexusProgressiveCanvas {
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
         if(artwork!=null){
-            localizer?.let{record.put("artworkSubjectLocalizerDigest",it.artifact.getString("digest"))}
+            localizer?.let{
+                record.put("artworkSubjectLocalizerDigest",it.artifact.getString("digest"))
+                if(artwork.localizerAreaProjection)record.put("artworkLocalizerAreaProjectionProtocol",NexusArtworkGlobalField.LOCALIZER_AREA_PROJECTION)
+            }
             globalStyleRule?.let{record.put("artworkStyleTransportProtocol",NexusArtworkStyleRank.SCHEMA).put("artworkStyleTransportSource",NexusArtworkStyleRank.pin(it))}
             record.put("artworkPlan",artwork.wire())
             if(artwork.coarseMatchedStyleDetail&&artwork.renderingProtocol=="coverage-native/2"&&
@@ -887,6 +890,14 @@ internal object NexusProgressiveCanvas {
                             if(cap.optString("transferPolicy")!=NexusArtworkSubjectLocalization.TRANSFER_POLICY||
                                 identities.size!=retained.artifact.getInt("queryCount")||(0 until excluded.length()).any{excluded.getString(it) in identities})return null
                         }else if(!available.containsAll(identities))return null
+                        // A whole-raster area integral preserves tiny observed
+                        // details and aspect. Older work and parents smaller
+                        // than the fitted native source retain their exact prior
+                        // sampling route, never silently enlarge a reference.
+                        val areaFit=if(record.has("artworkLocalizerAreaProjectionProtocol")&&
+                            cap.optString("areaProjectionPolicy")==NexusArtworkGlobalField.LOCALIZER_AREA_PROJECTION)
+                            NexusArtworkGlobalField.fit(parent.w,parent.h,tw,th).takeIf{it[2]<=parent.w&&it[3]<=parent.h}
+                        else null
                         val artifact=retained.artifact.getString("digest")
                         val key=p.digest(parentSha+"/"+artifact)
                         val stored=AtomicFile(File(dir,"artwork-tentative-support-$key.signed"))
@@ -899,6 +910,12 @@ internal object NexusProgressiveCanvas {
                                 p.sha.matches(result.getString("digest"))&&p.sha.matches(result.getString("projectionSha256"))&&
                                 p.canonical(result.getJSONArray("canvas"))==p.canonical(JSONArray(listOf(parent.w,parent.h)))&&
                                 p.canonical(result.getJSONArray("identities"))==p.canonical(JSONArray(identities)))
+                            if(areaFit!=null){
+                                val geometry=result.getJSONObject("projectionFrame")
+                                require(geometry.getString("schema")==NexusArtworkGlobalField.LOCALIZER_AREA_PROJECTION&&
+                                    p.canonical(geometry.getJSONArray("resolution"))==p.canonical(JSONArray(listOf(tw,th)))&&
+                                    p.canonical(geometry.getJSONArray("fitted"))==p.canonical(JSONArray(areaFit.toList())))
+                            }else require(!result.has("projectionFrame"))
                             if(transfer){
                                 require(result.getBoolean("referenceConditionedTransfer"))
                                 val refs=result.getJSONArray("referenceOriginals")
@@ -923,15 +940,22 @@ internal object NexusProgressiveCanvas {
                             require(saved.getString("work")==workId&&saved.getString("parent")==parentSha&&saved.getString("artifact")==artifact)
                             return saved.optJSONObject("support")?.let(::verify)
                         }
-                        val rgba=RandomAccessFile(parent.file,"r").use{file->
-                            NexusCanvasProjection.projectRegion(file,parent.w,parent.h,0.0,0.0,parent.w.toDouble(),parent.h.toDouble(),
-                                tw,th,parent.w,parent.h,true,signal::throwIfCanceled)
+                        val candidate=if(areaFit!=null){
+                            NexusArtworkGlobalField.project(parent.file,parent.w,parent.h,tw,th,parentSha,signal::throwIfCanceled)
+                                .put("projectionPolicy",NexusArtworkGlobalField.LOCALIZER_AREA_PROJECTION)
+                                .put("canvas",JSONArray(listOf(parent.w,parent.h)))
+                        }else{
+                            val rgba=RandomAccessFile(parent.file,"r").use{file->
+                                NexusCanvasProjection.projectRegion(file,parent.w,parent.h,0.0,0.0,parent.w.toDouble(),parent.h.toDouble(),
+                                    tw,th,parent.w,parent.h,true,signal::throwIfCanceled)
+                            }
+                            JSONObject().put("parentRasterSha256",parentSha)
+                                .put("projectionSha256",p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(rgba)))
+                                .put("canvas",JSONArray(listOf(parent.w,parent.h))).put("width",tw).put("height",th).put("rgba",p.hex(rgba))
                         }
-                        val projection=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(rgba))
+                        val projection=candidate.getString("projectionSha256")
                         val q=request("artworkSubjectLocalizer").put("artifact",retained.raw)
-                            .put("artworkConstruction",construction).put("candidate",JSONObject().put("parentRasterSha256",parentSha)
-                                .put("projectionSha256",projection).put("canvas",JSONArray(listOf(parent.w,parent.h))).put("width",tw)
-                                .put("height",th).put("rgba",p.hex(rgba)))
+                            .put("artworkConstruction",construction).put("candidate",candidate)
                         if(hybrid)q.put("artworkHybridSubjectContext",NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
                         if(transfer){
                             if(!localizerReferencesAttempted){
@@ -2244,7 +2268,11 @@ internal object NexusProgressiveCanvas {
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
                                             tentativeSupport?.let{support->row.put("tentativeSubjectLocalization",JSONObject()
                                                 .put("supportDigest",support.getString("digest")).put("parentSha256",parentSha)
-                                                .put("actualNativeWindowsThisRun",tentativeWindows).put("canonicalIdentityEstablished",false))}
+                                                .put("actualNativeWindowsThisRun",tentativeWindows).put("canonicalIdentityEstablished",false)
+                                                .also{proof->
+                                                    support.optJSONObject("projectionFrame")?.let{proof.put("projectionFrame",it)}
+                                                    support.optJSONArray("hybridAuthoredApertures")?.let{proof.put("protectedAuthoredApertures",it)}
+                                                })}
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))
                                                 .also{proof->if(jointFine)proof.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)
                                                     if(record.has("artworkPhysicalVisibilityProtocol"))proof.put("firstSurfaceVisibility",JSONObject().put("schema",NexusArtworkPhysicalReference.VISIBILITY)

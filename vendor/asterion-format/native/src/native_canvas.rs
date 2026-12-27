@@ -654,7 +654,7 @@ impl NativeSession{
             if q["mode"]=="inspect"&&q["artworkSubjectLocalizer"]==true{
                 if let Ok(encoder)=self.canvas_program(&op("source-encode"),b){
                     if let Ok(codec)=crate::owned_artwork_corpus::subject_localizer::serving_codec(&encoder,b){
-                        config["artworkSubjectLocalizer"]=json!({"policy":crate::owned_artwork_corpus::subject_localizer::POLICY,"transferPolicy":crate::owned_artwork_corpus::subject_localizer::TRANSFER_POLICY,"codec":codec,"requiresQualifiedArtifact":true});
+                        config["artworkSubjectLocalizer"]=json!({"policy":crate::owned_artwork_corpus::subject_localizer::POLICY,"transferPolicy":crate::owned_artwork_corpus::subject_localizer::TRANSFER_POLICY,"areaProjectionPolicy":scoped_context::AREA_PROJECTION,"codec":codec,"requiresQualifiedArtifact":true});
                     }
                 }
             }
@@ -820,6 +820,17 @@ impl NativeSession{
             let raw=bytes(operative::field(source,"rgba")?,w*h*4)?;
             let projection=format!("{:x}",Sha256::digest(&raw));
             if source["projectionSha256"]!=projection{return Err("E_INTEGRITY: actual localizer candidate bytes".into());}
+            let projection_frame=if source.get("projectionPolicy").is_some(){
+                if source["projectionPolicy"]!=scoped_context::AREA_PROJECTION||source["schema"]!=global_reference::SCHEMA{
+                    return Err("E_SCOPE: exact original-area subject localizer projection".into());
+                }
+                b.charge((w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(6)).ok_or("E_LIMIT: actual area-localizer projection verification")?,0)?;
+                let observation=global_reference::Observation::parse(source,&raw,frame[0],frame[1],w,h,self.source.revision(),label)?;
+                if observation.fitted[2]>frame[0]||observation.fitted[3]>frame[1]||observation.parent!=parent{
+                    return Err("E_EVIDENCE: non-enlarging parent-area localizer projection".into());
+                }
+                Some(json!({"schema":scoped_context::AREA_PROJECTION,"resolution":[w,h],"fitted":observation.fitted}))
+            }else{None};
             let codec=crate::owned_artwork_corpus::subject_localizer::serving_codec(&self.canvas_program(&op("source-encode"),b)?,b)?;
             let media=artwork_overview_pixels(&raw,w,h,w,h,channels,b)?;
             let mut actual=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":media}}),b,cancel.clone())?;
@@ -838,7 +849,8 @@ impl NativeSession{
             for y in 0..lh{b.check()?;for x in 0..lw{
                 if !(y*dy..(y+1)*dy).any(|j|(x*dx..(x+1)*dx).any(|i|raw[(j*w+i)*4+3]>0)){cells[y*lw+x]=Value::Null;}
             }}
-            if hybrid_subjects{scoped_context::protect_candidate_support(&mut result,&authored,frame,[lw,lh],b)?;}
+            if let Some(projection_frame)=projection_frame{result["projectionFrame"]=projection_frame;}
+            if hybrid_subjects||result.get("projectionFrame").is_some(){scoped_context::protect_candidate_support(&mut result,&authored,frame,[lw,lh],b)?;}
             result["projectionSha256"]=json!(projection);result["canvas"]=json!(frame);result["producerRevision"]=json!(self.source.revision());
             result["artworkHead"]=json!(label);result["digest"]=json!(operative::digest_metered("artwork-tentative-subject-support/1",&result,&mut |n|b.charge(n,0))?);
             b.output(&result)?;return Ok(result);

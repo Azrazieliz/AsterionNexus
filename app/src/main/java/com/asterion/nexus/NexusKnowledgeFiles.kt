@@ -1070,18 +1070,19 @@ internal object NexusKnowledgeFiles {
             require(p.digest(conceptSource.text)==conceptSource.sha)
         }
         if(referenceSources!=null){
-            require(profile==referenceSources.profile&&profile in setOf("K01","K04","K05")&&
+            require(profile==referenceSources.profile&&profile in setOf("K01","K03","K04","K05")&&
                 writtenSource==null&&conceptSource==null&&!independent&&parents==null&&route==null&&
                 signedCreator==null&&proposal==null&&artist==null)
             val exports=candidate.getJSONObject("exports")
             val payload=actual.getJSONObject("payload")
-            val kind=when(profile){"K01"->"character";"K04"->"style";else->"artist"}
+            val kind=when(profile){"K01"->"character";"K03"->"theme";"K04"->"style";else->"artist"}
             require(payload.getJSONObject("data").has(kind))
             when(profile){
                 "K01"->{
                     val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity")
                     require(identity.getString("canonicalForm")==referenceSources.identity){"The constructed Character identity differs from the selected identity"}
                 }
+                "K03"->require(exports.has("theme.construct")){"The constructed Theme has no executable scene realization."}
                 "K04"->require(listOf("style.apply","style.construct-passes","style.study").all{exports.has(it)})
                 "K05"->require(listOf("artist.compose","artist.develop","artist.articulate","artist.audition","artist.voice").all{exports.has(it)})
             }

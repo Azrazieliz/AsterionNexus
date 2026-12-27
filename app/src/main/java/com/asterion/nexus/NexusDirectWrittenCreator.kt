@@ -30,6 +30,18 @@ internal object NexusDirectWrittenCreator {
             .put("preconditions",JSONArray()).put("postconditions",JSONArray()).put("numeric_policy","strict-reference-v1")
             .put("fidelity",JSONObject()).put("reference_checks",JSONArray()).put("applicability","owned-$code-profile")
     }
+    /** The same actual-raster contract guides concept-only and exact
+     * image-reference Themes; neither path fabricates source-bound regions. */
+    internal fun themeArtworkObservation():JSONObject=
+        JSONObject()
+            .put("schema","asterion.theme-raster-observation/1")
+            .put("location","actual solved native scene artworkObservation")
+            .put("regions","exact IDs/normalized image-plane bounds from actual construction; optionally actual visible swatch and authored tolerance, or explicit image-plane scope for lighting/focus")
+            .put("relations","exact authored region endpoint IDs; left, above, larger, touch, inside-bounds, focus and light-ratio are independently observable in supported raster evidence")
+            .put("lightRatio","actual intended raster luminance ratio interval; do not confuse with physical scene illuminance")
+            .put("swatchInvariant","true only if the authored color is itself part of the Theme meaning across styles")
+            .put("styleRegion","Optional exact authored rolePath and regionLabel from a compatible Style region vocabulary, only if explicit source supplies them. Do not infer a binding from a title.")
+            .put("deriveFromActualConstructionOnly",true)
     private fun hash(raw:ByteArray)=NexusCreatorIntake.hash(raw)
     internal fun chunkHash(raw:ByteArray):String{
         val domain=p.utf8("chunk/v1/")+byteArrayOf(6,0)
@@ -233,15 +245,7 @@ internal object NexusDirectWrittenCreator {
                     .put("roles","target, frame, units, effect, interpolation, time, x, y; acquire only explicit jointly anchored source keyframes.")
                     .put("supportedLaw","Explicit finite linear displacement in normalised-screen-xy-down, frame-fraction units and an exact screen/row/column target; no invented movement, wrap or extrapolation. Time values in s or ms.")
                     .put("operation","Preserve the exact supported finite source keys; a source-bound native timeline is distinct from observed physical motion and earns independent review."))
-                if(profile=="K03")goals.put("optionalArtworkObservation",JSONObject()
-                    .put("schema","asterion.theme-raster-observation/1")
-                    .put("location","actual solved native scene artworkObservation")
-                    .put("regions","exact IDs/normalized image-plane bounds from actual construction; optionally actual visible swatch and authored tolerance, or explicit image-plane scope for lighting/focus")
-                    .put("relations","exact authored region endpoint IDs; left, above, larger, touch, inside-bounds, focus and light-ratio are independently observable in supported raster evidence")
-                    .put("lightRatio","actual intended raster luminance ratio interval; do not confuse with physical scene illuminance")
-                    .put("swatchInvariant","true only if the authored color is itself part of the Theme meaning across styles")
-                    .put("styleRegion","Optional exact authored rolePath and regionLabel from a compatible Style region vocabulary, only if explicit source supplies them. Do not infer a binding from a title.")
-                    .put("deriveFromActualConstructionOnly",true))
+                if(profile=="K03")goals.put("optionalArtworkObservation",themeArtworkObservation())
                 themePlan?.let{plan->
                     goals.put("themeCreation",p.copy(plan))
                     plan.optJSONObject("interpretation")?.optJSONObject("sceneRealization")?.let{

@@ -27,6 +27,16 @@ pub(super) fn portable_world(rig:&Rig,pose:&[Quat],b:&mut Numeric,c:&AtomicBool)
 }
 impl SkinQuality{
     pub(super) fn read(rig:&Rig,doc:&gltf::Document,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
+        Self::read_impl(rig,doc,bin,None,b,c)
+    }
+    /// When no new weight curve owns a node, its actual glTF node/mesh
+    /// defaults are part of the skinned surface at every pose. Do not
+    /// silently skip that geometry merely because it has editable morphs.
+    pub(super) fn read_with_static_morphs(rig:&Rig,doc:&gltf::Document,bin:&[u8],
+        animated_morph_nodes:&BTreeSet<usize>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
+        Self::read_impl(rig,doc,bin,Some(animated_morph_nodes),b,c)
+    }
+    fn read_impl(rig:&Rig,doc:&gltf::Document,bin:&[u8],static_morphs:Option<&BTreeSet<usize>>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
         let estimate=doc.nodes().filter(|v|rig.order.contains(&v.index())&&v.skin().is_some()).try_fold(0u64,|sum,node|->Result<u64>{
             let Some(mesh)=node.mesh()else{return Ok(sum)};let joints=node.skin().unwrap().joints().len()as u64;
             let m=mesh.primitives().try_fold(0u64,|sum,p|->Result<u64>{
@@ -45,9 +55,29 @@ impl SkinQuality{
                 let joint_nodes=skin.joints().map(|n|n.index()).collect::<Vec<_>>();
                 let inverse=skin.reader(|buf|if buf.index()==0{Some(bin)}else{None}).read_inverse_bind_matrices().map(|m|m.map(ordinary_matrix).collect::<Vec<_>>()).unwrap_or_else(||vec![identity();joint_nodes.len()]);
                 if inverse.len()!=joint_nodes.len(){continue;}let palette=joint_nodes.into_iter().zip(inverse).collect::<Vec<_>>();
-                for primitive in mesh.primitives(){if primitive.mode()!=gltf::mesh::Mode::Triangles||primitive.morph_targets().len()>0{continue;}
+                for primitive in mesh.primitives(){if primitive.mode()!=gltf::mesh::Mode::Triangles{continue;}
+                    let morph_count=primitive.morph_targets().len();
+                    if morph_count>0&&static_morphs.is_none_or(|dynamic|dynamic.contains(&node.index())){continue;}
                     let reader=primitive.reader(|buf|if buf.index()==0{Some(bin)}else{None});
-                    let Some(raw)=reader.read_positions()else{continue};let positions=raw.map(|p|p.map(f64::from)).collect::<Vec<_>>();let n=positions.len();
+                    let Some(raw)=reader.read_positions()else{continue};let mut positions=raw.collect::<Vec<_>>();let n=positions.len();
+                    if morph_count>0{
+                        let controls=node.weights().or_else(||mesh.weights());
+                        if controls.is_some_and(|v|v.len()!=morph_count||v.iter().any(|w|!w.is_finite())){continue;}
+                        let mut valid=true;let mut observed=0usize;
+                        for (i,(delta,_,_))in reader.read_morph_targets().enumerate(){
+                            b.charge(32,c)?;observed+=1;
+                            let weight=controls.map_or(0.,|w|w.get(i).copied().unwrap_or(f32::NAN));
+                            if !weight.is_finite(){valid=false;break;}
+                            if let Some(delta)=delta{if delta.len()!=n{valid=false;break;}
+                                if weight!=0.{for (p,d)in positions.iter_mut().zip(delta){
+                                    b.charge(24,c)?;for k in 0..3{p[k]+=d[k]*weight;}
+                                }}
+                            }
+                        }
+                        if !valid||observed!=morph_count{continue;}
+                    }
+                    if positions.iter().flatten().any(|v|!v.is_finite()){continue;}
+                    let positions=positions.into_iter().map(|p|p.map(f64::from)).collect::<Vec<_>>();
                     let sets=primitive.attributes().filter_map(|(semantic,_)|if let gltf::Semantic::Joints(set)=semantic{Some(set)}else{None}).collect::<BTreeSet<_>>();
                     if sets.is_empty(){continue;}
                     let mut influences=vec![BTreeMap::<usize,f64>::new();n];let mut complete=true;

@@ -168,6 +168,8 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             Text("Draw independent atoms, develop textual themes, then save the selected construction.")
             OutlinedButton(enabled=idle,onClick={concept="K03"}){Text("Create a Theme from a concept")}
             Text("Start with the meaning and intended artistic circumstances.")
+            OutlinedButton(enabled=idle,onClick={referenceType="K03"}){Text("Create a Theme with references")}
+            Text("Combine the intended meaning with original illustrations and measured visual relationships.")
             OutlinedButton(enabled=idle,onClick={concept="K06"}){Text("Create a Motion from a description")}
             Text("Describe a cycle, finite action or dynamic behavior.")
             OutlinedButton(enabled=idle,onClick={referenceType="K04"}){Text("Create an Art Style")}

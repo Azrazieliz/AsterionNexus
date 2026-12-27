@@ -731,7 +731,7 @@ fn produce_direct(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mu
     let count=(rotation_keys.len()+translation_keys.len())as u64;
     if count==0{return Err("E_EVIDENCE: no actual learned local motion tracks".into());}
     b.reserve(count.checked_mul(frames as u64).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: actual direct local tracks")?)?;
-    let bank=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
+    let bank=skin_quality::SkinQuality::read_with_static_morphs(&rig,&doc,bin,&BTreeSet::new(),b,c)?;
     let rest=vec![QID;rig.joints.len()];b.reserve((rig.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: actual translated rig working set")?)?;let mut posed_rig=rig.clone();
     let mut rotations=rotation_keys.keys().map(|&slot|Track{node:rig.joints[slot],path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
     let mut translations=translation_keys.keys().map(|&slot|Track{node:rig.joints[slot],path:"translation",times:Vec::new(),values:Vec::new(),width:3}).collect::<Vec<_>>();
@@ -1259,6 +1259,7 @@ mod tests{
         let target_shape=crate::owned_codec::pack_glb(&shape,&shape_bin,&mut b,&cancel)?;
         let (output,proof)=retarget::produce(&target_shape,&donor,Some(0),2,24,false,&mut b,&cancel)?;
         assert_eq!(proof["motion"]["sourceSurfaceRigEnrollment"]["originalMorphBasisRetained"],true);
+        assert_eq!(proof["motion"]["actualCheckedSkinSamples"],2);
         let glb=gltf::binary::Glb::from_slice(&output)?;assert!(glb.bin.as_ref().unwrap().starts_with(&shape_bin));
         let j:Value=serde_json::from_slice(&glb.json)?;let mesh=j["nodes"][0]["mesh"].as_u64().unwrap()as usize;
         assert_eq!(j["meshes"][mesh]["weights"],shape["meshes"][0]["weights"]);

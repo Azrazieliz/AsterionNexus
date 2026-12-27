@@ -14,6 +14,7 @@ use super::*;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
 #[path="sound_harmonic_continuity.rs"]mod harmonic_continuity;
 #[path="sound_headroom_bridge.rs"]mod headroom_bridge;
+#[path="sound_timbre_retake.rs"]mod timbre_retake;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -803,10 +804,18 @@ impl NativeSession{
         }else{None};
         let bridge_radius=(rate as usize*3/1000).min(prefix/4).min((frames-prefix-2)/2);
         let bridge_taper=(rate as usize*3/1000).max(1).min(frames-prefix-bridge_radius);
-        let interior_start=prefix.saturating_add(bridge_radius).saturating_add(bridge_taper);
-        let interior_end=frames.min(prefix.saturating_sub(bridge_radius).saturating_add(remaining));
+        if q.get("timbreRetakePolicy").is_some()&&q["timbreRetakePolicy"]!=timbre_retake::POLICY{
+            return Err("E_SCOPE: exact acquired Sound timbre retake policy".into())
+        }
+        // A separate tonal continuity or vocal consonance comparison has
+        // priority. Otherwise an intended instrumental spectral role can
+        // actively choose another original draw, including the first window.
+        let possible_timbre=q["timbreRetakePolicy"]==timbre_retake::POLICY&&timbre&&!possible_retune&&song_witness.is_none()&&
+            !recalled&&guide.is_none()&&timbre_retake::wanted(phrase);
+        let interior_start=if continued{prefix.saturating_add(bridge_radius).saturating_add(bridge_taper)}else{0};
+        let interior_end=if continued{frames.min(prefix.saturating_sub(bridge_radius).saturating_add(remaining))}else{frames.min(remaining)};
         let mut alternative_args=None;let mut _alternative_hold=None;
-        if (possible_retune||song_witness.is_some())&&interior_end>interior_start&&interior_end-interior_start>=rate as usize/16{
+        if (possible_retune||song_witness.is_some()||possible_timbre)&&interior_end>interior_start&&interior_end-interior_start>=rate as usize/16{
             // Retain identical acquired conditioning only when the live
             // physical resource authority grants room for the extra arm.
             if let Ok(bytes)=crate::native_program::value_bytes(&args,b.limits.memory_bytes,0){
@@ -844,7 +853,7 @@ impl NativeSession{
             Err(e)=>return Err(e)
         };
         let native_work=b.work.saturating_sub(baseline_work);let native_wire=b.output_bytes.saturating_sub(baseline_wire);
-        let mut continuity_retake=None;let mut song_retake=None;
+        let mut continuity_retake=None;let mut song_retake=None;let mut timbre_receipt=None;
         if let Some(mut alternate)=alternative_args{
             let limits=b.limits.clone();
             // Keep the mandatory splice, output, and causal-history grant
@@ -857,6 +866,28 @@ impl NativeSession{
                 b.limits.work=limits.work-reserved_work;
                 b.limits.output_bytes=limits.output_bytes-reserved_wire;
                 let checked=(||->Result<Option<(Vec<Vec<f64>>,Value)>>{
+                    if possible_timbre{
+                        let measure=|pcm:&[Vec<f64>],b:&mut Budget<'_>|->Result<Option<timbre_retake::Observation>>{
+                            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work)/4;
+                            let observation=timbre_retake::observe(pcm,interior_start,interior_end,rate as usize,b.limits.memory_bytes/8,&|n|{
+                                b.check()?;let k=used.get().checked_add(n).ok_or("E_LIMIT: actual Sound timbre observation")?;
+                                if k>remaining{return Err("E_RESOURCE_EXHAUSTED: optional Sound timbre observation".into())}used.set(k);Ok(())
+                            });b.charge(used.get(),0)?;observation
+                        };
+                        let Some(base)=measure(&pcm,b)?else{return Ok(None)};
+                        if !timbre_retake::needs_alternative(&base,phrase)||native_work>b.limits.work.saturating_sub(b.work)||
+                            native_wire>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(None)}
+                        let mut seed=Sha256::new();seed.update(timbre_retake::POLICY.as_bytes());seed.update(controls::seed(q)?);
+                        let mut noise=Vec::new();noise.try_reserve_exact(latent)?;
+                        for ch in 0..latent_channels{for i in 0..latent_frames{b.charge(32,0)?;noise.push(super::canvas::gaussian(&seed,ch,i,0)as f32);}}
+                        alternate["state"]=json!({"shape":[1,latent_channels,latent_frames],"values":noise});
+                        let candidate=render(alternate,b)?;
+                        let Some(observed)=measure(&candidate,b)?else{return Ok(None)};
+                        let (selected,mut proof)=timbre_retake::compare(&base,&observed,phrase);
+                        proof["observedThrough"]=json!(at);proof["comparedFrames"]=json!(interior_end-interior_start);
+                        proof["decodedOffset"]=json!(interior_start);
+                        return if selected{Ok(Some((candidate,proof)))}else{Ok(Some((Vec::new(),proof)))}
+                    }
                     let used=std::cell::Cell::new(0u64);let budget=b.limits.work.saturating_sub(b.work)/4;
                     let observe=|n:u64|->Result<()>{b.check()?;let k=used.get().checked_add(n).ok_or("E_LIMIT: Sound harmonic continuity work")?;
                         if k>budget{return Err("E_RESOURCE_EXHAUSTED: optional Sound harmonic observation".into())}used.set(k);Ok(())};
@@ -907,7 +938,8 @@ impl NativeSession{
                 b.limits=limits;
                 match checked{
                     Ok(Some((candidate,proof)))=>{if !candidate.is_empty(){pcm=candidate;}
-                        if proof["policy"]==harmonic_continuity::SONG_POLICY{song_retake=Some(proof)}else{continuity_retake=Some(proof)}}
+                        if proof["policy"]==timbre_retake::POLICY{timbre_receipt=Some(proof)}
+                        else if proof["policy"]==harmonic_continuity::SONG_POLICY{song_retake=Some(proof)}else{continuity_retake=Some(proof)}}
                     Ok(None)=>{},
                     Err(_)=>{b.check()?;}
                 }
@@ -1022,6 +1054,13 @@ impl NativeSession{
             if offset.checked_add(interior_end-interior_start).is_none_or(|z|z>delivered){return Err("E_CLOCK: exact compared original song interior not delivered".into())}
             proof["deliveryOffset"]=json!(offset);proof["pcmSha256"]=result["delivery"]["sha256"].clone();
             result["songHarmonyRetake"]=proof;
+        }
+        if let Some(mut proof)=timbre_receipt{
+            let offset=interior_start.checked_sub(start).ok_or("E_CLOCK: compared original timbre interior")?;
+            let delivered=dimension(&result["delivery"]["frames"])?;
+            if offset.checked_add(interior_end-interior_start).is_none_or(|z|z>delivered){return Err("E_CLOCK: exact compared original timbre interior not delivered".into())}
+            proof["deliveryOffset"]=json!(offset);proof["pcmSha256"]=result["delivery"]["sha256"].clone();
+            result["timbreRetake"]=proof;
         }
         if harmonic&&result["harmonicGoalConditioning"].get("readback").is_some(){
             if let Some(sha)=result["delivery"]["sha256"].as_str().map(str::to_owned){

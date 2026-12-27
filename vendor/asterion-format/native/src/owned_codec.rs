@@ -1186,9 +1186,11 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
                 ||part.get("finalWorldDeformation").is_some(){
                 return Err("E_CONFLICT: incompatible conventional native morph authorities".into());
             }
-            let morphs=morphs.as_array().filter(|v|v.len()<=256).ok_or("E_LIMIT: actual native morph target extent")?;
+            let morphs=morphs.as_array().ok_or("E_TYPE: actual native morph target roster")?;
             if !morphs.is_empty(){
-                let mut targets=Vec::new();
+                let roster=u64::try_from(morphs.len())?.checked_mul(256).ok_or("E_LIMIT: portable morph roster memory")?;
+                b.reserve(roster)?;b.charge(u64::try_from(morphs.len())?.checked_mul(32).ok_or("E_LIMIT: portable morph roster work")?,c)?;
+                let mut targets=Vec::new();targets.try_reserve_exact(morphs.len())?;
                 for target in morphs{
                     let mut access=serde_json::Map::new();
                     for (field,semantic) in [("positions","POSITION"),("normals","NORMAL"),("tangents","TANGENT")]{
@@ -1220,7 +1222,11 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
                 let weights=part.get("morphWeights").or_else(||part.get("morph_weights"));
                 geometry_morph_weights=Some(if let Some(weights)=weights{
                     let weights=weights.as_array().filter(|weights|weights.len()==morphs.len()).ok_or("E_SHAPE: actual native morph weights")?;
-                    let weights=native_array(&json!([weights]),morphs.len())?;json!(weights)
+                    let mut controls=Vec::new();controls.try_reserve_exact(weights.len())?;
+                    for value in weights{b.charge(4,c)?;let v=number(value)?;
+                        if v.abs()>f32::MAX as f64{return Err("E_RANGE: native morph control f32".into());}
+                        controls.push(v as f32);}
+                    json!(controls)
                 }else{json!(vec![0.0;morphs.len()])});
                 primitive["targets"]=Value::Array(targets);
             }else if part.get("morphWeights").or_else(||part.get("morph_weights")).is_some_and(|v|v.as_array().is_none_or(|v|!v.is_empty())){
@@ -1381,7 +1387,7 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
                     let(index,part)=matches.next().ok_or("E_NOT_FOUND: actual animated morph component")?;
                     if matches.next().is_some()||!part["finalWorldDeformation"].is_null(){return Err("E_CONFLICT: explicit morph track must own one actual non-final component".into());}
                     let width=part.get("morphTargets").or_else(||part.get("morph_targets")).and_then(Value::as_array).map(Vec::len)
-                        .filter(|n|(1..=256).contains(n)).ok_or("E_SCOPE: explicit morph track needs an actual bounded morph basis")?;
+                        .filter(|n|*n>0).ok_or("E_SCOPE: explicit morph track needs an actual morph basis")?;
                     if meshes[index]["weights"].as_array().is_none_or(|v|v.len()!=width){return Err("E_BINDING: encoded morph target width".into());}
                     (index,width,"SCALAR")
                 },
@@ -1389,13 +1395,23 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             };
             b.reserve(96)?;
             if !targets.insert((node,path)){return Err("E_CONFLICT: duplicate native animation target".into());}
-            let times=glb_times(channel.get("times").unwrap_or(&timeline["times"]))?;
+            let raw_clock=channel.get("times").unwrap_or(&timeline["times"]);
+            let clock_count=raw_clock.as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual animation clock")?.len();
             let interpolation=channel["interpolation"].as_str().ok_or("E_TYPE: explicit native interpolation")?;
             let factor=match interpolation{"LINEAR"|"STEP"=>1,"CUBICSPLINE"=>3,_=>return Err("E_TYPE: GLB interpolation mode".into())};
-            let source=channel["samples"].as_array().ok_or("E_TYPE: actual native animation samples")?;
-            let source=if factor==3{json!(source.iter().map(|key|key.as_array().filter(|triplet|triplet.len()==3).cloned().ok_or("E_TYPE: native cubic in/value/out triplet")).collect::<std::result::Result<Vec<_>,_>>()?.into_iter().flatten().collect::<Vec<_>>())}else{channel["samples"].clone()};
-            let values=native_array(&source,columns)?;
-            if values.len()!=byte_extent(&[times.len(),columns,factor])?{return Err("E_TYPE: actual animation sample clock extent".into());}
+            let source=channel["samples"].as_array().filter(|v|v.len()==clock_count).ok_or("E_TYPE: actual animation sample clock extent")?;
+            let scalars=byte_extent(&[clock_count,columns,factor])?;
+            let scratch=u64::try_from(scalars.checked_add(clock_count).and_then(|n|n.checked_mul(8)).ok_or("E_LIMIT: actual animation scalar workset")?)?;
+            let binary_bytes=scratch/2;
+            b.reserve(scratch.checked_add(binary_bytes).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: actual timeline retention")?)?;
+            let times=glb_times(raw_clock)?;let mut values=Vec::new();values.try_reserve_exact(scalars)?;
+            for key in source{b.charge(u64::try_from(columns)?.checked_mul(factor as u64).ok_or("E_LIMIT: actual channel decode work")?,c)?;
+                let vectors=if factor==3{key.as_array().filter(|triplet|triplet.len()==3).ok_or("E_TYPE: native cubic in/value/out triplet")?.as_slice()}
+                    else{std::slice::from_ref(key)};
+                for vector in vectors{let row=vector.as_array().filter(|r|r.len()==columns).ok_or("E_TYPE: native animation row")?;
+                    for scalar in row{let value=number(scalar)?;if value.abs()>f32::MAX as f64{return Err("E_RANGE: native animation f32".into());}values.push(value as f32);}}
+            }
+            if values.len()!=scalars{return Err("E_TYPE: actual animation sample clock extent".into());}
             for key in values.chunks_exact(columns*factor){let row=&key[if factor==3{columns}else{0}..if factor==3{columns*2}else{columns}];
                 if path=="rotation"&&(row.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-5{return Err("E_TYPE: actual animated unit quaternion".into());}
                 if path=="scale"&&channel["target"]["kind"]=="joint"&&row.iter().any(|x|*x<=0.){
@@ -1420,6 +1436,7 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             let output_count=if path=="weights"{values.len()}else{times.len()*factor};
             let samples=append(&values.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,kind,output_count,None,None)?;
             let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":interpolation}));channels.push(json!({"sampler":sampler,"target":{"node":node,"path":path}}));
+            drop(values);drop(times);b.release(scratch);
         }
         for(index,part)in parts.iter().enumerate(){if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let times=glb_times(&timeline["times"])?;if times.len()!=frames.len(){return Err("E_TYPE: cloth exact clock/frame extent".into());}
@@ -3074,6 +3091,34 @@ mod wp04_glb_source_tests {
             let inverse=skin.reader(|_|Some(blob)).read_inverse_bind_matrices().unwrap().collect::<Vec<_>>();
             assert_eq!(inverse[1][3],[-2.,-3.,-4.,1.]);
         }
+    }
+
+    #[test]
+    fn portable_morph_roster_uses_actual_resource_grant_not_256_targets(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let width=257usize;
+        let targets=(0..width).map(|i|json!({"positions":[[0.,0.,0.],[0.,0.,0.],[0.,(i+1)as f32/1024.,0.]]})).collect::<Vec<_>>();
+        let mut final_weights=vec![0f32;width];final_weights[width-1]=0.75;
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let source=json!({"components":[{
+            "id":"surface","vertices":[[-0.75,-0.75,0.],[0.75,-0.75,0.],[0.,0.75,0.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0,
+            "morphTargets":targets,"morphWeights":vec![0f32;width]}],
+            "joints":[],"materials":[{"id":"paint","base_color":[0.25,0.5,0.75,1.],"doubleSided":true}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[{"target":{"kind":"component","id":"surface"},"path":"weights","interpolation":"LINEAR","samples":[vec![0f32;width],final_weights]}]}});
+        let (bytes,_)=glb(&source,&mut b,&c).unwrap();
+        let opened=gltf::Gltf::from_slice(&bytes).unwrap();let blob=opened.blob.as_deref().unwrap();
+        let mesh=opened.document.meshes().next().unwrap();
+        assert_eq!(mesh.weights().unwrap().len(),width);
+        let primitive=mesh.primitives().next().unwrap();let reader=primitive.reader(|_|Some(blob));
+        assert_eq!(reader.read_morph_targets().len(),width);
+        assert_eq!(reader.read_morph_targets().last().unwrap().0.unwrap().last(),Some([0.,257./1024.,0.]));
+        let ch=opened.document.animations().next().unwrap().channels().next().unwrap();
+        let weights=match ch.reader(|_|Some(blob)).read_outputs().unwrap(){
+            gltf::animation::util::ReadOutputs::MorphTargetWeights(w)=>w.into_f32().collect::<Vec<_>>(),
+            _=>panic!("expected complete morph weights")};
+        assert_eq!(weights.len(),2*width);assert_eq!(weights[2*width-1],0.75);
     }
 
     #[test]

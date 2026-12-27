@@ -30,7 +30,8 @@ internal object NexusDirectReferenceCreator {
         fun resourceIds(candidate:JSONObject):Map<String,String>{
             val records=candidate.getJSONObject("records").getJSONObject("objects")
             val profileId=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
-            val roster=records.getJSONObject(profileId).getJSONObject("payload").getJSONObject("data").getJSONArray("referenceCustody")
+            val roster=records.getJSONObject(profileId).getJSONObject("payload").getJSONObject("data").optJSONArray("referenceCustody")
+                ?:error("This signed Creator edition does not retain references for the requested Knowledge profile. Select a current acquired Creator edition; originals were not changed.")
             require(roster.length()==evidence.size)
             val actual=linkedMapOf<String,String>()
             for(i in 0 until roster.length()){
@@ -230,7 +231,7 @@ internal object NexusDirectReferenceCreator {
             originals:List<Uri>,character:NexusDirectCharacterLookup.Member?,selected:NexusPrivateReviewSource.Binding?,
             project:String,signal:CancellationSignal):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
         NexusPhoneBudget.exclusive(c,signal){
-            require(profile in setOf("K01","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()))
+            require(profile in setOf("K01","K03","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()))
             require(profile!="K01"||!series.isNullOrBlank()&&!identity.isNullOrBlank())
             val pin=NexusApprovedCreateEdition.open(c,"E09",selected,signal)
             val admission=NexusIntegratedExecutables.retained(c,pin).admission
@@ -313,7 +314,10 @@ internal object NexusDirectReferenceCreator {
                         JSONObject().put("epistemic","attributed-public-source").put("observations",JSONArray().put(source.json))))
                 }
                 val goals=JSONObject().put("referenceConstruction",true).put("referenceRoots",JSONArray(uniqueRefs.map{it.sha}))
-                    .put("selectedIdentity",identity?:title).put("artistVoiceRequired",profile=="K05")
+                    .put("artistVoiceRequired",profile=="K05")
+                if(profile=="K03")goals.put("textualTheme",true).put("authoredConceptSha256",NexusCreatorIntake.hash(author))
+                    .put("optionalArtworkObservation",NexusDirectWrittenCreator.themeArtworkObservation())
+                else goals.put("selectedIdentity",identity?:title)
                 if(series!=null)goals.put("series",series)
                 val objective=JSONObject().put("namespace",target).put("identity",if(profile=="K01")checkNotNull(identity) else title)
                     .put("profile_contract",NexusDirectWrittenCreator.contract(profile)).put("goals",goals)
@@ -336,15 +340,16 @@ internal object NexusDirectReferenceCreator {
                     specialistRoute?.let{inputs.put("textSpecialistRoute",it)}
                     NexusDirectCreatorPerception.open(c,pin,signal,reader,specialistRoute)?.let{perception->
                         // Reference observations take priority over the brief in a reference construction.
+                        val themeObservations=if(profile=="K03")perception.themeEvidence(NexusCreatorIntake.hash(author),sourceText,uniqueRefs)else null
                         val characterObservations=if(profile=="K01")perception.characterImages(uniqueRefs)else null
                         val artistObservations=if(profile=="K05")perception.artistAudio(uniqueRefs)else null
                         for((i,ref) in uniqueRefs.withIndex()){
                             signal.throwIfCanceled()
-                            val acquired=characterObservations?.get(i)?:artistObservations?.get(i)?:perception.image(ref)
+                            val acquired=themeObservations?.second?.get(i)?:characterObservations?.get(i)?:artistObservations?.get(i)?:perception.image(ref)
                             evidence.getJSONObject(i+1).getJSONObject("native").put("learnedInterpretation",acquired)
                         }
                         evidence.getJSONObject(0).getJSONObject("native").put("learnedInterpretation",
-                            perception.text(NexusCreatorIntake.hash(author),sourceText))
+                            themeObservations?.first?:perception.text(NexusCreatorIntake.hash(author),sourceText))
                     }
                     reader.request(JSONObject().put("method","nativeInvoke")
                     .put("operation","construct/file/$profile/main").put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())

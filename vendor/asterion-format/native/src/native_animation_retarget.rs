@@ -595,7 +595,7 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
     }
     if accepted.is_empty()&&morphs.is_empty(){return Err("E_EVIDENCE: no actual original motion channels with supported rest-frame or morph-basis transfer".into());}
     b.reserve((accepted.len()as u64).checked_mul(frames as u64).and_then(|n|n.checked_mul(40)).ok_or("E_LIMIT: actual retarget key workset")?)?;
-    let bank=skin_quality::SkinQuality::read(&z,&tdoc,target_bin,b,c)?;
+    let bank=skin_quality::SkinQuality::read_with_static_morphs(&z,&tdoc,target_bin,&morph_nodes,b,c)?;
     let rest=vec![QID;z.joints.len()];b.reserve((z.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: actual retarget pose hierarchy")?)?;
     let mut posed=z.clone();let mut checked=0usize;let mut moved=false;let mut first_values=BTreeMap::<(usize,&str),Vec<f32>>::new();
     let mut morph_checks=0usize;let mut morph_faces=0usize;

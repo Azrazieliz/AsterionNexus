@@ -379,14 +379,18 @@ fn distinct_label<'a>(candidates:&'a[VisualLabel],b:&mut Budget,c:&AtomicBool)->
 }
 fn projection_comparison(predicate:&str,a:[u64;4],z:[u64;4])->Option<bool>{
     let disjoint=|a:[u64;4],z:[u64;4]|a[2]<=z[0]||z[2]<=a[0]||a[3]<=z[1]||z[3]<=a[1];
-    let inclusive=|a:[u64;4],z:[u64;4]|a[0]<=z[0]&&a[1]<=z[1]&&a[2]>=z[2]&&a[3]>=z[3];
+    let area=|r:[u64;4]|(r[2]-r[0])as u128*(r[3]-r[1])as u128;
     match predicate{
         "left-of"=>if a[2]<=z[0]{Some(true)}else if z[2]<=a[0]{Some(false)}else{None},
         "right-of"=>if z[2]<=a[0]{Some(true)}else if a[2]<=z[0]{Some(false)}else{None},
         "above"=>if a[3]<=z[1]{Some(true)}else if z[3]<=a[1]{Some(false)}else{None},
         "below"=>if z[3]<=a[1]{Some(true)}else if a[3]<=z[1]{Some(false)}else{None},
-        "inside"=>if inclusive(z,a){Some(true)}else if disjoint(a,z){Some(false)}else{None},
-        "contains"=>if inclusive(a,z){Some(true)}else if disjoint(a,z){Some(false)}else{None},
+        "inside"=>if contains(z,a){Some(true)}else if contains(a,z)||disjoint(a,z){Some(false)}else{None},
+        "contains"=>if contains(a,z){Some(true)}else if contains(z,a)||disjoint(a,z){Some(false)}else{None},
+        // These are projected acquired apertures, not physical object area
+        // or a verified segmentation. Equal extents do not establish order.
+        "larger-than"|"larger-in-frame-than"=>match area(a).cmp(&area(z)){std::cmp::Ordering::Greater=>Some(true),std::cmp::Ordering::Less=>Some(false),_=>None},
+        "smaller-than"|"smaller-in-frame-than"=>match area(a).cmp(&area(z)){std::cmp::Ordering::Less=>Some(true),std::cmp::Ordering::Greater=>Some(false),_=>None},
         "disjoint"=>if disjoint(a,z){Some(true)}else{None},
         _=>None
     }
@@ -399,7 +403,7 @@ fn spatial_record(root:&str,index:usize,record:&Value)->Option<TextualSpatial>{
     // compared. Unknown predicates, aliases and creative descriptions
     // remain in their exact original context, not lexical classifications.
     let p=["predicate","relationship","relation"].iter().find_map(|k|fields.get(*k).and_then(Value::as_str))?;
-    if !matches!(p,"left-of"|"right-of"|"above"|"below"|"inside"|"contains"|"disjoint"){return None}
+    if !matches!(p,"left-of"|"right-of"|"above"|"below"|"inside"|"contains"|"disjoint"|"larger-than"|"smaller-than"|"larger-in-frame-than"|"smaller-in-frame-than"){return None}
     let role=|keys:&[&str]|{
         let mut values=keys.iter().filter_map(|k|anchors.get(*k).and_then(Value::as_array).filter(|a|!a.is_empty())
             .and_then(|_|fields.get(*k).and_then(Value::as_str)).map(|v|((*k).to_owned(),v.to_owned())));
@@ -997,6 +1001,15 @@ fn structure_method_source_policy(context:Value,branches:bool,bound:bool,b:&mut 
 }
 pub(crate) fn structure_theme_elaboration(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut out=structure_physical(context,b,c)?;
+    if out["task"]["objective"]["goals"]["referenceConstruction"]==true&&
+        out["task"]["objective"]["goals"]["textualTheme"]==true{
+        let contract=json!({"field":"relations","placement":"data.theme.versions/<version>/relations",
+            "source":"actual multimodalSpatialHypotheses and exact original role windows",
+            "roleRecord":{"subject":"exact acquired role","predicate":"left-of | right-of | above | below | inside | contains | larger-in-frame-than | smaller-in-frame-than","object":"exact acquired role"},
+            "effect":"Conditional original-bound relative projection evidence can support center separation, containment and visual dominance. The achieved native scene must already support the source law. Never invent absent roles or treat a raster aperture as physical area."});
+        b.reserve(crate::native_program::value_bytes(&contract,b.max_bytes,0)?.checked_add(128).ok_or("E_LIMIT: exact Theme source layout contract")?)?;
+        out["task"]["availableAcquiredReferenceRelations"]=contract;
+    }
     let draft=&out["task"]["objective"]["goals"]["themeCreation"];
     if draft["schema"]=="asterion.theme-creation-draft/1"&&draft["interpretationTask"]["objective"]=="distinct-coherent-inter-atom-relationships/2"{
         let contract=json!({"field":"learnedSceneEffects","placement":"on actual learned molecule relations",

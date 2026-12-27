@@ -1,6 +1,6 @@
 //! E09 source-relative layout competence. Actual typed text hypotheses and
-//! disjoint original image apertures establish a conditional measured
-//! separation law, not a shared character identity, depth, or scene truth.
+//! separately grouped original image apertures establish conditional measured
+//! separation, containment and area-order laws, not a shared character identity, depth, or scene truth.
 //! Enact only against the learned version's exact existing role relation and
 //! solved visible artwork anchors. Never rewrite frozen molecular guidance.
 use super::*;
@@ -11,10 +11,12 @@ fn roles(row:&Value)->Option<Key>{
     let (a,z)=if let Some(roles)=row["roles"].as_array().filter(|a|a.len()==2){(roles[0].as_str()?,roles[1].as_str()?)}else{
         (row.get("subject").or_else(||row.get("from"))?.as_str()?,row.get("object").or_else(||row.get("to"))?.as_str()?)};
     if a==z||a.is_empty()||z.is_empty(){return None}
-    let(a,z,axis)=match p{"left-of"=>(a,z,"left"),"right-of"=>(z,a,"left"),"above"=>(a,z,"above"),"below"=>(z,a,"above"),_=>return None};
+    let(a,z,axis)=match p{"left-of"=>(a,z,"left"),"right-of"=>(z,a,"left"),"above"=>(a,z,"above"),"below"=>(z,a,"above"),
+        "inside"=>(a,z,"inside-bounds"),"contains"=>(z,a,"inside-bounds"),
+        "larger-than"|"larger-in-frame-than"=>(a,z,"larger"),"smaller-than"|"smaller-in-frame-than"=>(z,a,"larger"),_=>return None};
     Some((a.into(),z.into(),axis.into()))
 }
-fn measured(root:&str,image:&Value,rows:&BTreeMap<&str,&Value>,inverse:bool,axis:usize)->Option<Value>{
+fn measured(root:&str,image:&Value,rows:&BTreeMap<&str,&Value>,inverse:bool,kind:&str)->Option<Value>{
     if image["comparison"]!="compatible-projection"||image["imageSourceRoot"]!=root{return None}
     let row=rows.get(root)?;let report=&row["native"]["learnedInterpretation"];
     if row["sha256"]!=root||report["sourceSha256"]!=root||report["producerRevision"]!=row["provenance"]["receipt"]["revision"]||report["producerRevision"].as_str().is_none_or(str::is_empty){return None}
@@ -31,10 +33,83 @@ fn measured(root:&str,image:&Value,rows:&BTreeMap<&str,&Value>,inverse:bool,axis
     };
     let (left,right)=if inverse{(&image["rightRegion"],&image["leftRegion"])}else{(&image["leftRegion"],&image["rightRegion"])};
     let (a,extent)=actual(left)?;let (z,other)=actual(right)?;
-    if extent!=other||a[axis+2]>z[axis]{return None}
-    let gap=((z[axis]as f64+z[axis+2]as f64)-(a[axis]as f64+a[axis+2]as f64))*0.5/extent[axis]as f64;
-    if !gap.is_finite()||gap<=0.||gap>1.{return None}
-    Some(json!({"sourceRoot":root,"first":left,"second":right,"sourceExtent":extent,"normalizedCenterSeparation":gap}))
+    if extent!=other||left["region"]==right["region"]{return None}
+    let mut witness=json!({"sourceRoot":root,"first":left,"second":right,"sourceExtent":extent});
+    let value=match kind{
+        "left"|"above"=>{
+            let axis=usize::from(kind=="above");
+            if a[axis+2]>z[axis]{return None}
+            let gap=((z[axis]as f64+z[axis+2]as f64)-(a[axis]as f64+a[axis+2]as f64))*0.5/extent[axis]as f64;
+            if !gap.is_finite()||gap<=0.||gap>1.{return None}
+            witness["normalizedCenterSeparation"]=json!(gap);gap
+        },
+        "inside-bounds"=>{
+            if !super::contains(z,a){return None}
+            witness["strictProjectedContainment"]=json!(true);0.
+        },
+        "larger"=>{
+            let area=|r:[u64;4]|(r[2]-r[0])as u128*(r[3]-r[1])as u128;
+            if area(a)<=area(z){return None}
+            let ratio=area(a)as f64/area(z)as f64;
+            if !ratio.is_finite()||ratio<=1.{return None}
+            witness["projectedApertureAreaRatio"]=json!(ratio);ratio
+        },
+        _=>return None,
+    };
+    witness["measuredValue"]=json!(value);
+    Some(witness)
+}
+/// Group declared source/work lineage and identical retained image
+/// projections transitively. Neither two URI names nor two hashes of a
+/// reencoded but numerically identical projection form a held reference.
+/// Work identity is not inferred when provenance does not establish it.
+fn groups(root:&str,row:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<BTreeSet<String>>>{
+    let Some(values)=row["groups"].as_array().filter(|v|!v.is_empty())else{return Ok(None)};
+    let mut result=BTreeSet::new();
+    for v in values{
+        b.charge(1,c)?;let Some(group)=v.as_str().filter(|s|!s.is_empty())else{return Ok(None)};
+        b.reserve(group.len()as u64+64)?;result.insert(group.to_owned());
+    }
+    if !result.contains(root){return Ok(None)}
+    for name in ["source_group","work_group","sourceWork"]{
+        if let Some(group)=row["provenance"][name].as_str().filter(|s|!s.is_empty()){
+            b.reserve(group.len()as u64+64)?;result.insert(group.to_owned());
+        }
+    }
+    for observation in row["native"]["observations"].as_array().into_iter().flatten(){
+        if observation.get("sha256").is_some_and(|sha|sha!=root){continue}
+        for name in ["rgba","detailRgba"]{
+            let Some(projection)=observation[name].as_str().filter(|s|!s.is_empty())else{continue};
+            b.charge(projection.len()as u64/8+1,c)?;
+            let mut hash=Sha256::new();hash.update(b"creator-theme-observed-projection/1");hash.update(name.as_bytes());hash.update(projection.as_bytes());
+            let digest=format!("{:x}",hash.finalize());
+            b.reserve(digest.len()as u64+96)?;result.insert(format!("acquired-image-projection:{digest}"));
+        }
+    }
+    Ok(Some(result))
+}
+/// Select one representative from every declared connected acquisition
+/// group before looking at geometric measurements or compatibility.
+fn partition<'a>(rows:&BTreeMap<&'a str,&BTreeSet<String>>,b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<&'a str>,&'a str)>>{
+    let roots=rows.keys().copied().collect::<Vec<_>>();
+    let mut parent=(0..roots.len()).collect::<Vec<_>>();
+    b.reserve((roots.len()as u64).checked_mul(64).ok_or("E_LIMIT: Theme grouped references")?)?;
+    fn find(parents:&mut[usize],mut i:usize)->usize{
+        while parents[i]!=i{parents[i]=parents[parents[i]];i=parents[i];}i
+    }
+    let mut seen=BTreeMap::<&str,usize>::new();
+    for (i,&root) in roots.iter().enumerate(){for group in rows[root]{
+        b.charge(1,c)?;
+        if let Some(&j)=seen.get(group.as_str()){
+            let a=find(&mut parent,i);let z=find(&mut parent,j);parent[a]=z;
+        }else{seen.insert(group,j);}
+    }}
+    let mut partitions=BTreeMap::<usize,Vec<&str>>::new();
+    for(i,&root)in roots.iter().enumerate(){b.charge(1,c)?;partitions.entry(find(&mut parent,i)).or_default().push(root);}
+    let Some(&held)=roots.last()else{return Ok(None)};
+    let held_group=find(&mut parent,roots.len()-1);
+    let fit=partitions.into_iter().filter(|(i,_)|*i!=held_group).filter_map(|(_,members)|members.first().copied()).collect::<Vec<_>>();
+    Ok((!fit.is_empty()).then_some((fit,held)))
 }
 pub(super) fn source_laws(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<Key,Value>>{
     let Some(evidence)=context["task"]["evidence"].as_array()else{return Ok(BTreeMap::new())};
@@ -42,6 +117,11 @@ pub(super) fn source_laws(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<BT
     for row in evidence{b.charge(1,c)?;if let Some(root)=row["root"].as_str(){if rows.insert(root,row).is_some(){duplicates.insert(root);}}}
     rows.retain(|root,_|!duplicates.contains(root));
     let graph=multimodal_graph(evidence,true,None,b,c)?;
+    let mut source_groups=BTreeMap::new();
+    for (&root,row) in &rows{
+        b.charge(1,c)?;
+        if let Some(cohorts)=groups(root,row,b,c)?{source_groups.insert(root,cohorts);}
+    }
     let mut text_graphs=BTreeMap::<&str,Value>::new();let mut results=BTreeMap::<Key,Value>::new();let mut conflicts=BTreeSet::new();
     for relation in graph["relations"].as_array().into_iter().flatten(){
         b.charge(1,c)?;
@@ -59,24 +139,34 @@ pub(super) fn source_laws(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<BT
             motion_clock::exact_agreed(record,r,raw,source_graph,b,c)?,motion_clock::exact_agreed(record,p,raw,source_graph,b,c)?)else{continue};
         let mut spans=[aspan,zspan,pspan];spans.sort_unstable();if spans.windows(2).any(|p|p[0].1>p[1].0){continue}
         let Some(key)=roles(&json!({"predicate":predicate,"subject":a,"object":z}))else{continue};
-        let inverse=matches!(predicate,"right-of"|"below");let axis=usize::from(key.2=="above");
-        let mut by_root=BTreeMap::new();let mut opposition=false;
+        let inverse=matches!(predicate,"right-of"|"below"|"contains"|"smaller-than"|"smaller-in-frame-than");
+        let mut by_root=BTreeMap::new();let mut comparisons=BTreeMap::new();let mut opposition=false;
         for image in relation["imageComparisons"].as_array().into_iter().flatten(){
             b.charge(1,c)?;
             if image["comparison"]=="opposite-projection"{opposition=true;continue}
             let Some(image_root)=image["imageSourceRoot"].as_str().filter(|s|*s!=root)else{continue};
-            if let Some(witness)=measured(image_root,image,&rows,inverse,axis){by_root.insert(image_root,witness);}
+            let Some(cohorts)=source_groups.get(image_root)else{continue};
+            by_root.insert(image_root,cohorts);comparisons.insert(image_root,image);
         }
         if opposition{conflicts.insert(key);continue}
-        if by_root.len()<2{continue}
-        // Stable holdout chosen by original digest, never best residual.
-        let (_,held)=by_root.pop_last().unwrap();let fit=by_root.into_values().collect::<Vec<_>>();
-        let minimum=fit.iter().filter_map(|r|r["normalizedCenterSeparation"].as_f64()).fold(f64::INFINITY,f64::min);
-        if held["normalizedCenterSeparation"].as_f64().is_none_or(|v|v<minimum){continue}
+        let Some((fit_roots,held_root))=partition(&by_root,b,c)?else{continue};
+        let Some(held)=measured(held_root,comparisons[held_root],&rows,inverse,&key.2)else{continue};
+        let mut fit=Vec::new();
+        for r in fit_roots{
+            if let Some(mut witness)=measured(r,comparisons[r],&rows,inverse,&key.2){
+                witness["sourceGroups"]=json!(by_root[r]);fit.push(witness);
+            }
+        }
+        if fit.is_empty(){continue}
+        let minimum=fit.iter().filter_map(|r|r["measuredValue"].as_f64()).fold(f64::INFINITY,f64::min);
+        if !minimum.is_finite()||held["measuredValue"].as_f64().is_none_or(|v|v<minimum){continue}
+        let mut held=held;held["sourceGroups"]=json!(by_root[held_root]);
         let law=json!({"from":key.0,"to":key.1,"kind":key.2,"minimum":minimum,
             "textSourceRoot":root,"exactTextRoleSpans":{"subject":aspan,"predicate":pspan,"object":zspan},
             "fitOriginalWitnesses":fit,"heldOriginalWitness":held,"heldExcludedFromFit":true,
-            "conditionalAcquiredRoles":true,"sameIdentityEstablished":false,"physicalDepthEstablished":false});
+            "sourceGroupingPolicy":"declared-lineage-and-identical-projection-components-v1",
+            "conditionalAcquiredRoles":true,"sameIdentityEstablished":false,"physicalDepthEstablished":false,
+            "physicalAreaEstablished":false});
         if let Some(prior)=results.get(&key){
             // Same semantic directional relation from another text may
             // support different source scope; don't union numerical laws.
@@ -174,11 +264,24 @@ pub(super) fn apply(mut native:Value,layout:&Value,b:&mut Budget,c:&AtomicBool)-
     for law in layout["relations"].as_array().into_iter().flatten(){
         b.charge(1,c)?;
         let (Some(a),Some(z),Some(kind),Some(minimum))=(law["from"].as_str(),law["to"].as_str(),law["kind"].as_str(),law["minimum"].as_f64())else{continue};
-        if a==z||!minimum.is_finite()||!(0. ..=1.).contains(&minimum)||law["heldExcludedFromFit"]!=true{continue}
-        let axis=match kind{"left"=>0,"above"=>1,_=>continue};
+        if a==z||!minimum.is_finite()||law["heldExcludedFromFit"]!=true{continue}
         let (Some(first),Some(second))=(anchors.get(a),anchors.get(z))else{continue};
-        let center=|r:&[f64;4]|(r[axis]+r[axis+2])*0.5;
-        if center(second)-center(first)<minimum{continue}
+        let compatible=match kind{
+            "left"|"above" if (0. ..=1.).contains(&minimum)=>{
+                let axis=usize::from(kind=="above");
+                let center=|r:&[f64;4]|(r[axis]+r[axis+2])*0.5;
+                center(second)-center(first)>=minimum
+            },
+            "inside-bounds" if minimum==0.=>{
+                first!=second&&first[0]>=second[0]&&first[1]>=second[1]&&first[2]<=second[2]&&first[3]<=second[3]
+            },
+            "larger" if minimum>1.=>{
+                let area=|r:&[f64;4]|(r[2]-r[0])*(r[3]-r[1]);
+                area(first)>=minimum*area(second)
+            },
+            _=>false,
+        };
+        if !compatible{continue}
         if existing.iter().chain(added.iter()).any(|e:&Value|e["kind"]==kind&&((e["from"]==a&&e["to"]==z)||(e["from"]==z&&e["to"]==a))){continue}
         let id=crate::operative::digest_metered("theme-acquired-source-spatial-relation/1",law,&mut|n|b.charge(n,c))?;
         let projected=json!({"id":id,"kind":kind,"from":a,"to":z,"minimum":minimum,
@@ -193,6 +296,72 @@ pub(super) fn apply(mut native:Value,layout:&Value,b:&mut Budget,c:&AtomicBool)-
 #[cfg(test)]
 mod tests{
     use super::*;
+    fn exact_text(subject:&str,predicate:&str,object:&str)->Value{
+        let text=format!("{subject} {predicate} {object}");
+        let root=format!("{:x}",Sha256::digest(text.as_bytes()));
+        let span=|path:&str,literal:&str|{let a=text.find(literal).unwrap();json!({"path":path,"startByte":a,"endByte":a+literal.len()})};
+        json!({"root":root,"sha256":root,"bytes":text.len(),"groups":[root],"native":{"observations":[{"selection":{"text":text}}],
+            "learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"text","independentlyAccepted":false,
+                "windows":[{"complete":true,"scope":{"startByte":0,"endByte":text.len()},"alternatives":[
+                    {"value":{"subject":subject,"predicate":predicate,"object":object},
+                     "literalSupport":[span("/subject",subject),span("/predicate",predicate),span("/object",object)],
+                     "searchComplete":true,"independentlyAccepted":false}]}]}}})
+    }
+    fn exact_image(root:&str,cohort:&str,projection:&str,inner:[u64;4],outer:[u64;4])->Value{
+        let region=|id:&str,rect:[u64;4],label:&str|json!({"complete":true,"scope":{"regionId":id,"encodedRasterRect":rect,"sourceWidth":100,"sourceHeight":100},
+            "alternatives":[{"value":{"entity":label},"searchComplete":true,"independentlyAccepted":false}]});
+        json!({"root":root,"sha256":root,"bytes":100,"groups":[root,cohort],
+            "provenance":{"receipt":{"revision":"exact-producer"},"sourceWork":cohort},
+            "native":{"observations":[{"sha256":root,"width":100,"height":100,"rgba":projection}],
+                "learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1","sourceSha256":root,"modality":"image",
+                    "producerRevision":"exact-producer","independentlyAccepted":false,
+                    "windows":[region("inner",inner,"vessel"),region("outer",outer,"arch")]}}})
+    }
+    #[test]fn source_layout_retains_exact_containment_and_area_order_only_across_disjoint_groups()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let text=exact_text("vessel","inside","arch");
+        let dominance=exact_text("arch","larger-in-frame-than","vessel");
+        let fit=exact_image("a","first-work","first",[20,20,40,40],[5,5,85,85]);
+        let held=exact_image("z","second-work","second",[30,30,45,45],[8,8,90,90]);
+        let context=json!({"task":{"evidence":[text,dominance,fit,held]}});
+        let laws=source_laws(&context,&mut b,&cancel)?;
+        let containment=("vessel".into(),"arch".into(),"inside-bounds".into());
+        let larger=("arch".into(),"vessel".into(),"larger".into());
+        assert_eq!(laws[&containment]["minimum"],0.);
+        assert_eq!(laws[&larger]["minimum"],16.);
+        assert_eq!(laws[&larger]["fitOriginalWitnesses"][0]["sourceRoot"],"a");
+        assert_eq!(laws[&larger]["heldOriginalWitness"]["sourceRoot"],"z");
+        assert_eq!(laws[&larger]["physicalAreaEstablished"],false);
+        let mut duplicate=context.clone();
+        duplicate["task"]["evidence"][3]["groups"][1]=json!("first-work");
+        duplicate["task"]["evidence"][3]["provenance"]["sourceWork"]=json!("first-work");
+        assert!(source_laws(&duplicate,&mut Budget::new(64<<20,10_000_000),&cancel)?.is_empty());
+        let mut projection_alias=context.clone();projection_alias["task"]["evidence"][3]["native"]["observations"][0]["rgba"]=json!("first");
+        assert!(source_laws(&projection_alias,&mut Budget::new(64<<20,10_000_000),&cancel)?.is_empty());
+        let mut weaker=context.clone();weaker["task"]["evidence"][3]=exact_image("z","second-work","second",[15,15,70,70],[8,8,90,90]);
+        let measured=source_laws(&weaker,&mut Budget::new(64<<20,10_000_000),&cancel)?;
+        assert!(measured.contains_key(&containment));assert!(!measured.contains_key(&larger));
+        Ok(())
+    }
+    #[test]fn containment_and_scale_enter_live_scene_without_replacing_authored_regions()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let native=json!({"artworkObservation":{"schema":"asterion.theme-raster-observation/1","regions":[
+            {"id":"vessel","scope":"visible-region","bounds":[0.3,0.3,0.5,0.5],"swatch":"#200040"},
+            {"id":"arch","scope":"visible-region","bounds":[0.1,0.1,0.9,0.9],"swatch":"#9999aa"}],"relations":[]}});
+        let law=json!({"schema":"asterion.theme-acquired-reference-spatial-layout/1","canonicalTruth":false,"relations":[
+            {"from":"vessel","to":"arch","kind":"inside-bounds","minimum":0.,"heldExcludedFromFit":true},
+            {"from":"arch","to":"vessel","kind":"larger","minimum":12.,"heldExcludedFromFit":true}]});
+        let actual=apply(native.clone(),&law,&mut b,&cancel)?;
+        assert_eq!(actual["artworkObservation"]["regions"],native["artworkObservation"]["regions"]);
+        assert_eq!(actual["artworkObservation"]["relations"].as_array().unwrap().len(),2);
+        let mut conflicting=native.clone();
+        conflicting["artworkObservation"]["relations"]=json!([{"id":"owner","kind":"larger","from":"arch","to":"vessel","minimum":1.}]);
+        let result=apply(conflicting,&law,&mut b,&cancel)?;
+        assert_eq!(result["artworkObservation"]["relations"][0]["id"],"owner");
+        assert_eq!(result["artworkObservation"]["relations"].as_array().unwrap().len(),2);
+        Ok(())
+    }
+
     #[test]fn actual_scene_only_enacts_measured_layout_on_existing_disjoint_visible_roles()->Result<()>{
         let cancel=AtomicBool::new(false);
         let mut budget=Budget::new(1<<20,1<<20);

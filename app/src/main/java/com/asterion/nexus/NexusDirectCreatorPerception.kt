@@ -55,14 +55,17 @@ internal class NexusDirectCreatorPerception private constructor(
         catch(e:Exception){signal.throwIfCanceled();if(e.message?.contains("E_INTEGRITY: Creator acquired specialist execution receipt")==true)throw e
             effort.record(0);row.put("complete",false).put("technicalState","acquired-observation-unavailable");return false}
     }
-    fun text(sha:String,text:String):JSONObject{
+    fun text(sha:String,text:String):JSONObject=textPass(sha,text,null)
+    private fun textPass(sha:String,text:String,share:Long?):JSONObject{
+        val before=effort.spent()
+        fun admitted()=if(share==null)effort.next()else effort.nextWithin(before,share)
         val result=report(sha,"text")
         var attempted=0L
         var completed=0L
         val bytes=text.toByteArray(Charsets.UTF_8).size
         val extent=card.context-2
         for(span in NexusCreatorPerceptionCore.spans(text,extent)){
-            if(!effort.next()||!card.operations.containsKey("text"))break
+            if(!admitted()||!card.operations.containsKey("text"))break
             attempted+=(span.end-span.start)
             if(invoke(result,JSONObject().put("startByte",span.start).put("endByte",span.end)
                 .put("windowKind","primary").put("leftBoundaryCandidate",span.leftBoundaryCandidate).put("rightBoundaryCandidate",span.rightBoundaryCandidate),span.text))completed+=(span.end-span.start)
@@ -71,10 +74,10 @@ internal class NexusDirectCreatorPerception private constructor(
         // boundary. Bridge windows use only remaining real execution work;
         // they do not inflate the primary unique source-byte coverage.
         var bridgesAttempted=0;var bridgesCompleted=0
-        if(attempted==bytes.toLong()&&effort.next()){
+        if(attempted==bytes.toLong()&&admitted()){
             var previous:NexusCreatorPerceptionCore.Span?=null
             for(span in NexusCreatorPerceptionCore.spans(text,extent)){
-                if(!effort.next())break
+                if(!admitted())break
                 previous?.let{prior->NexusCreatorPerceptionCore.bridge(prior,span,extent)?.let{bridge->
                     bridgesAttempted++
                     if(invoke(result,JSONObject().put("startByte",bridge.start).put("endByte",bridge.end)
@@ -152,6 +155,21 @@ internal class NexusDirectCreatorPerception private constructor(
         }
         return reports
     }
+    /** Theme meaning is jointly acquired from the brief and exact selected
+     * illustrations. Allow the text head and each whole original to consume
+     * real work before native-detail regions refine the independent sources.
+     * The old image-only order could exhaust the entire budget before ever
+     * interpreting the authored relation. */
+    fun themeEvidence(sha:String,text:String,refs:List<NexusDirectReferenceCreator.Source>):Pair<JSONObject,List<JSONObject>>{
+        val authored=textPass(sha,text,effort.fairShare(refs.size+1))
+        val reports=refs.mapIndexed{i,ref->imagePass(ref,report(ref.sha,"image"),true,effort.fairShare(refs.size-i))}
+        for((i,ref) in refs.withIndex()){
+            signal.throwIfCanceled()
+            imagePass(ref,reports[i],false,effort.fairShare(refs.size-i))
+        }
+        return authored to reports
+    }
+
     private fun imagePass(ref:NexusDirectReferenceCreator.Source,result:JSONObject,coarseOnly:Boolean,share:Long?):JSONObject{
         val start=effort.spent()
         fun admitted()=if(share==null)effort.next()else effort.nextWithin(start,share)

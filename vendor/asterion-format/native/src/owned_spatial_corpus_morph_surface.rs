@@ -8,7 +8,6 @@ fn actual_weight(v:&Value)->Result<f64>{let x=n(v)?;if x.abs()>f64::from(f32::MA
 pub(crate) fn extent(part:&Value,node:&Value)->Option<Extent>{
     let vertices=part["vertices"].as_array()?.len();
     let targets=part["morphTargets"].as_array()?;
-    if targets.len()>256{return None;} // actual existing native GLB morph exporter extent
     if targets.is_empty(){return (node["weights"].is_null()&&part["morphWeights"].is_null()).then_some(Extent{targets:0,fields:0,tangent:false});}
     for key in [&node["weights"],&part["morphWeights"]]{if !key.is_null()&&key.as_array().is_none_or(|v|v.len()!=targets.len()){return None;}}
     let mut field_count=0usize;let mut tangent=false;

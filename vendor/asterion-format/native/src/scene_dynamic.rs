@@ -5,10 +5,11 @@ use crate::owned_mechanics::interval::Range as DirectedArc;
 #[path="scene_dynamic_world_sweep.rs"]pub(super) mod world_sweep;
 #[path="scene_coordinate.rs"]mod coordinate;
 
+type MorphDeltas=(Option<Vec<V3>>,Option<Vec<V3>>,Option<Vec<V3>>);
 #[derive(Clone,Default)]
 pub(super) struct Deformation{
     influences:Vec<(Vec<[u16;4]>,Vec<[f32;4]>)>,
-    morphs:Vec<(Option<Vec<V3>>,Option<Vec<V3>>,Option<Vec<V3>>)>,
+    morphs:Vec<MorphDeltas>,
 }
 impl Deformation{
     pub(super) fn has_skin(&self)->bool{!self.influences.is_empty()}
@@ -18,8 +19,10 @@ impl Deformation{
         Ok(retained.0)
     }
     pub fn bytes(&self)->usize{
-        self.influences.iter().map(|(j,w)|j.len()*8+w.len()*16).sum::<usize>()+
-            self.morphs.iter().map(|(p,n,t)|p.as_ref().map_or(0,|v|v.len()*12)+n.as_ref().map_or(0,|v|v.len()*12)+t.as_ref().map_or(0,|v|v.len()*12)).sum::<usize>()
+        let roster=self.morphs.len().saturating_mul(std::mem::size_of::<MorphDeltas>());
+        self.influences.iter().map(|(j,w)|j.len()*8+w.len()*16).sum::<usize>()
+            .saturating_add(roster)
+            .saturating_add(self.morphs.iter().map(|(p,n,t)|p.as_ref().map_or(0,|v|v.len()*12)+n.as_ref().map_or(0,|v|v.len()*12)+t.as_ref().map_or(0,|v|v.len()*12)).sum::<usize>())
     }
 }
 pub(super) fn deformation(p:&gltf::Primitive,blob:&[u8],count:usize,limit:usize,c:&AtomicBool)->Result<Deformation>{
@@ -39,8 +42,13 @@ pub(super) fn deformation(p:&gltf::Primitive,blob:&[u8],count:usize,limit:usize,
         let sum=result.influences.iter().flat_map(|(_,w)|w[i]).sum::<f32>();
         if !sum.is_finite()||(sum-1.).abs()>0.01{return Err("E_INTEGRITY: skin weights do not sum to one".into());}
     }}
-    if p.morph_targets().len()>256{return Err("E_LIMIT: morph targets".into());}
-    for target in p.morph_targets(){
+    // Every actual coefficient and roster entry consumes admitted
+    // resident bytes; a fixed target count is not a GLB format limit.
+    let morph_count=p.morph_targets().len();
+    bytes=bytes.checked_add(morph_count.checked_mul(std::mem::size_of::<MorphDeltas>()).ok_or("E_LIMIT: morph roster bytes")?)
+        .filter(|n|*n<=limit).ok_or("E_LIMIT: morph roster bytes")?;
+    result.morphs.try_reserve_exact(morph_count)?;
+    for target in p.morph_targets(){check(c)?;
         for accessor in [target.positions(),target.normals(),target.tangents()].into_iter().flatten(){
             if accessor.count()!=count{return Err("E_INTEGRITY: morph target extent".into());}
             bytes=bytes.checked_add(count.checked_mul(12).ok_or("E_LIMIT: morph bytes")?).filter(|n|*n<=limit).ok_or("E_LIMIT: morph bytes")?;
@@ -91,8 +99,10 @@ pub(super) fn native_deformation(value:&Value,count:usize,limit:usize,c:&AtomicB
         }
     }
     if let Some(targets)=value["morphTargets"].as_array().or_else(||value["morph_targets"].as_array()){
-        if targets.len()>256{return Err("E_LIMIT: native morph targets".into());}
-        for target in targets{
+        bytes=bytes.checked_add(targets.len().checked_mul(std::mem::size_of::<MorphDeltas>()).ok_or("E_LIMIT: native morph roster bytes")?)
+            .filter(|n|*n<=limit).ok_or("E_LIMIT: native morph roster bytes")?;
+        result.morphs.try_reserve_exact(targets.len())?;
+        for target in targets{check(c)?;
             let mut arrays=Vec::with_capacity(3);
             for key in ["positions","normals","tangents"]{
                 if let Some(v)=target.get(key){if v.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: native morph target extent".into());}
@@ -211,7 +221,7 @@ fn native_timeline(value:&Value,scene:&Value,parts:&[&Value],instances:&[Instanc
                     if part["id"]!=id{continue;}
                     let n=instance.node;
                     let width=nodes.get(n).ok_or("E_SCOPE: retained morph node")?.weights.len();
-                    if !(1..=256).contains(&width)||instance.geometry.deformation.morphs.len()!=width{
+                    if width==0||instance.geometry.deformation.morphs.len()!=width{
                         return Err("E_BINDING: actual native morph target extent".into());
                     }
                     if selected.is_some_and(|p|p!=(n,width)){return Err("E_CONFLICT: ambiguous retained morph component".into());}
@@ -249,7 +259,7 @@ fn native_timeline(value:&Value,scene:&Value,parts:&[&Value],instances:&[Instanc
                 sample.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: cubic in tangent, value, out tangent")?.as_slice()
             }else{std::slice::from_ref(sample)};
             for(slot,vector)in vectors.iter().enumerate(){
-                admit((components as u64)*32)?;
+                admit((components as u64).checked_mul(32).ok_or("E_LIMIT: actual retained channel scalar work")?)?;
                 let vector=vector.as_array().filter(|v|v.len()==components).ok_or("E_SHAPE: retained channel vector")?;
                 let offset=values.len();for scalar in vector{values.push(scalar.as_f64().filter(|v|v.is_finite()&&v.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite retained channel scalar")?as f32);}
                 if property==Property::Rotation&&(interpolation!=Interpolation::Cubic||slot==1){

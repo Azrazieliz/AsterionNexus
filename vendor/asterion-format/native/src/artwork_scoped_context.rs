@@ -2,12 +2,13 @@
 //! and global/cross-subject pages remain unchanged. Authored regions and
 //! independently qualified candidate support are exclusive; unplaced
 //! appearance remains contextual outside already supported regions.
-use super::{Budget,Result,Value,scene_review};
+use super::{Budget,Result,Value,scene_review,global_reference};
 use serde_json::json;
 use std::collections::BTreeMap;
 use sha2::{Digest,Sha256};
 pub(super) const SCHEMA:&str="asterion.artwork-local-appearance-pages/1";
 pub(super) const HYBRID:&str="asterion.artwork-hybrid-subject-context/1";
+pub(super) const AREA_PROJECTION:&str="asterion.artwork-localizer-area-projection/1";
 pub(super) const FOUNDATION:&str="asterion.artwork-foundation-subject-pages/1";
 /// The source-free authored arrangement is conditioned in the same crop
 /// which will actually become the visible output, never a guessed fit.
@@ -98,19 +99,25 @@ pub(super) fn authored_apertures(construction:&Value,b:&mut Budget<'_>)->Result<
 /// projecting support into each local render window. No authored geometry
 /// is synthesized from a learned mask.
 pub(super) fn protect_candidate_support(support:&mut Value,bounds:&[Option<[f64;4]>],canvas:[usize;2],grid:[usize;2],b:&mut Budget<'_>)->Result<()>{
-    if !bounds.iter().any(Option::is_some){return Ok(());}
+    let has_authored=bounds.iter().any(Option::is_some);
+    if !has_authored&&support.get("projectionFrame").is_none(){return Ok(());}
     let [lw,lh]=grid;
-    let protected=bounds.iter().flatten().copied().collect::<Vec<_>>();
-    let residual=mask([0.,0.,1.,1.],&protected,[0,0,canvas[0],canvas[1]],canvas,grid,b)?;
+    if support["grid"]!=json!(grid){return Err("E_SHAPE: actual protected localizer grid".into());}
+    let protected=bounds.iter().flatten().map(|v|pixel_bounds(*v,canvas)).collect::<Vec<_>>();
+    let geometry=TentativeGrid::parse(support,canvas)?.geometry(canvas);
+    let [ox,oy,sx,sy]=geometry;
     let cells=support["cells"].as_array_mut().filter(|v|lw.checked_mul(lh)==Some(v.len())).ok_or("E_SHAPE: exact candidate support grid")?;
     for (i,cell) in cells.iter_mut().enumerate(){
         b.check()?;
         if let Some(index)=cell.as_u64().and_then(|v|usize::try_from(v).ok()){
             if index>=bounds.len(){return Err("E_EVIDENCE: actual tentative subject index".into());}
-            if bounds[index].is_some()||residual[i]==0.{*cell=Value::Null;}
+            let x=i%lw;let y=i/lw;
+            let rect=[(ox+x as f64*sx).max(0.),(oy+y as f64*sy).max(0.),
+                (ox+(x+1)as f64*sx).min(canvas[0]as f64),(oy+(y+1)as f64*sy).min(canvas[1]as f64)];
+            if bounds[index].is_some()||uncovered_area(rect,&protected,b)?==0.{*cell=Value::Null;}
         }
     }
-    support["hybridAuthoredApertures"]=json!(bounds);
+    if has_authored{support["hybridAuthoredApertures"]=json!(bounds);}
     Ok(())
 }
 pub(super) fn route(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usize;2],grid:[usize;2],hybrid:bool,b:&mut Budget<'_>)->Result<(Vec<Value>,Value,Value)>{
@@ -131,16 +138,41 @@ pub(super) fn route_tentative(pages:Vec<Value>,construction:&Value,window:[usize
     }
     route_mode(pages,construction,window,canvas,grid,None,Some(support),hybrid,b)
 }
-struct TentativeGrid<'a>{width:usize,height:usize,cells:&'a [Value]}
+struct TentativeGrid<'a>{
+    width:usize,height:usize,cells:&'a [Value],
+    frame:Option<([usize;2],[usize;4])>,
+}
 impl<'a> TentativeGrid<'a>{
-    fn parse(support:&'a Value)->Result<Self>{
+    fn parse(support:&'a Value,canvas:[usize;2])->Result<Self>{
         let [width,height]:[usize;2]=serde_json::from_value(support["grid"].clone())?;
         let cells=support["cells"].as_array().filter(|v|width.checked_mul(height)==Some(v.len())).ok_or("E_SHAPE: exact tentative subject support grid")?;
         let count=support["identities"].as_array().ok_or("E_EVIDENCE: actual tentative subject identities")?.len();
         if [width,height].contains(&0)||cells.iter().any(|v|!v.is_null()&&v.as_u64().is_none_or(|j|j>=count as u64)){
             return Err("E_EVIDENCE: actual tentative subject labels".into());
         }
-        Ok(Self{width,height,cells})
+        let frame=if let Some(row)=support.get("projectionFrame"){
+            if row["schema"]!=AREA_PROJECTION{return Err("E_EVIDENCE: exact area-localizer projection schema".into());}
+            let resolution:[usize;2]=serde_json::from_value(row["resolution"].clone())?;
+            let [u,v]=resolution;
+            let fitted:[usize;4]=serde_json::from_value(row["fitted"].clone())?;
+            if u%width!=0||v%height!=0||fitted!=global_reference::fit(canvas[0],canvas[1],u,v)?||
+                fitted[2]>canvas[0]||fitted[3]>canvas[1]{
+                return Err("E_EVIDENCE: exact non-enlarging localizer aspect placement".into());
+            }
+            Some((resolution,fitted))
+        }else{None};
+        Ok(Self{width,height,cells,frame})
+    }
+    /// Inverse area-projection coordinates, before any canvas window clipping.
+    /// Letterbox cells have no independent support outside the real canvas.
+    fn geometry(&self,canvas:[usize;2])->[f64;4]{
+        let [cw,ch]=canvas;
+        if let Some(([u,v],[left,top,fw,fh]))=self.frame{
+            let ax=cw as f64/fw as f64;let ay=ch as f64/fh as f64;
+            [-(left as f64)*ax,-(top as f64)*ay,u as f64*ax/self.width as f64,v as f64*ay/self.height as f64]
+        }else{
+            [0.,0.,cw as f64/self.width as f64,ch as f64/self.height as f64]
+        }
     }
     fn covers(&self,index:usize)->bool{self.cells.iter().any(|v|v.as_u64()==Some(index as u64))}
     /// target=None means unassigned residual, shared by unresolved pages but
@@ -150,18 +182,18 @@ impl<'a> TentativeGrid<'a>{
         let [x,y,w,h]=window;let [cw,ch]=canvas;let [lw,lh]=grid;
         if [w,h,cw,ch,lw,lh].contains(&0){return Err("E_SHAPE: actual tentative local feature grid".into());}
         let (sw,sh)=(self.width,self.height);
-        let sx=cw as f64/sw as f64;let sy=ch as f64/sh as f64;let dx=w as f64/lw as f64;let dy=h as f64/lh as f64;
+        let [ox,oy,sx,sy]=self.geometry(canvas);let dx=w as f64/lw as f64;let dy=h as f64/lh as f64;
         let others=protected.iter().map(|v|pixel_bounds(*v,canvas)).collect::<Vec<_>>();
         let mut out=Vec::with_capacity(lw.checked_mul(lh).ok_or("E_LIMIT: tentative mask grid")?);
         for j in 0..lh{b.check()?;for i in 0..lw{
             let left=x as f64+i as f64*dx;let right=(left+dx).min(cw as f64);
             let top=y as f64+j as f64*dy;let bottom=(top+dy).min(ch as f64);
             let mut observed=0.;
-            for yy in ((top/sy).floor()as usize).min(sh)..((bottom/sy).ceil()as usize).min(sh){
-                for xx in ((left/sx).floor()as usize).min(sw)..((right/sx).ceil()as usize).min(sw){b.charge(12,0)?;
+            for yy in (((top-oy)/sy).floor()as usize).min(sh)..(((bottom-oy)/sy).ceil()as usize).min(sh){
+                for xx in (((left-ox)/sx).floor()as usize).min(sw)..(((right-ox)/sx).ceil()as usize).min(sw){b.charge(12,0)?;
                     let cell=&self.cells[yy*sw+xx];
                     if !target.map_or(cell.is_null(),|index|cell.as_u64()==Some(index as u64)){continue;}
-                    observed+=uncovered_area([left.max(xx as f64*sx),top.max(yy as f64*sy),right.min((xx+1)as f64*sx),bottom.min((yy+1)as f64*sy)],&others,b)?;
+                    observed+=uncovered_area([left.max(ox+xx as f64*sx),top.max(oy+yy as f64*sy),right.min(ox+(xx+1)as f64*sx),bottom.min(oy+(yy+1)as f64*sy)],&others,b)?;
                 }
             }
             out.push((observed/(dx*dy)).clamp(0.,1.)as f32);
@@ -179,7 +211,7 @@ fn route_mode(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usiz
             return Err("E_SCOPE: tentative support cannot replace or alter authored apertures or selected roster".into());
         }
     }
-    let predicted=tentative.map(TentativeGrid::parse).transpose()?;
+    let predicted=tentative.map(|v|TentativeGrid::parse(v,canvas)).transpose()?;
     if let Some(p)=predicted.as_ref(){
         if p.cells.iter().any(|cell|cell.as_u64().is_some_and(|i|bounds[i as usize].is_some())){
             return Err("E_EVIDENCE: tentative support may not assert an authored identity".into());
@@ -343,6 +375,35 @@ fn route_mode(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usiz
         assert_eq!(w["masks"],json!([[0.,1.,0.,0.],[0.,0.,1.,0.]]));
         assert_eq!(proof["unassignedAppearancePages"],1);
         assert_eq!(proof["schema"],FOUNDATION);
+        Ok(())
+    }
+
+    #[test]fn wide_area_projection_maps_only_real_letterboxed_canvas_support_into_local_windows()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let source=json!({"characters":[{"id":"A"},{"id":"B"}],"scene":{"subjects":[{"characterIdentity":"A","bounds":[0.,0.,0.375,1.]}]}});
+        let pages=vec![json!({"native":"A","appearanceSubjectIndex":0}),json!({"native":"B","appearanceSubjectIndex":1}),
+            json!({"native":"global relation"})];
+        let (bounds,_)=authored_apertures(&source,&mut b)?;
+        // 8x4 actual scene is preserved in the center rows of an 8x8
+        // area observation. A coarse 4x4 feature grid has two real rows.
+        // Deliberately place spurious B values in the transparent margins.
+        let mut support=json!({"schema":"asterion.artwork-tentative-subject-support/1","canvas":[8,4],"grid":[4,4],
+            "cells":[1,1,1,1, 0,1,1,1, 0,1,1,1, 1,1,1,1],"identities":["A","B"],
+            "projectionFrame":{"schema":AREA_PROJECTION,"resolution":[8,8],"fitted":[0,2,8,4]},
+            "authoredBounds":false,"claimsCanonicalTruth":false,"backgroundAccuracyEstablished":false});
+        protect_candidate_support(&mut support,&bounds,[8,4],[4,4],&mut b)?;
+        assert_eq!(support["cells"],json!([null,null,null,null, null,1,1,1, null,1,1,1, null,null,null,null]));
+        let digest=crate::operative::digest_metered("artwork-tentative-subject-support/1",&support,&mut |n|b.charge(n,0))?;
+        support["digest"]=json!(digest);
+        let (_,w,_)=route_tentative(pages.clone(),&source,[0,0,8,4],[8,4],[4,2],&support,true,&mut b)?;
+        assert_eq!(w["masks"],json!([[1.,0.5,0.,0.,1.,0.5,0.,0.],[0.,0.5,1.,1.,0.,0.5,1.,1.]]));
+        let (_,w,_)=route_tentative(pages.clone(),&source,[4,2,4,2],[8,4],[2,1],&support,true,&mut b)?;
+        assert_eq!(w["masks"],json!([[1.,1.]]));
+        support["projectionFrame"]["fitted"]=json!([0,0,8,4]);
+        support.as_object_mut().unwrap().remove("digest");
+        let digest=crate::operative::digest_metered("artwork-tentative-subject-support/1",&support,&mut |n|b.charge(n,0))?;
+        support["digest"]=json!(digest);
+        assert!(route_tentative(pages,&source,[0,0,8,4],[8,4],[4,2],&support,true,&mut b).is_err());
         Ok(())
     }
 

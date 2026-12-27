@@ -21,8 +21,8 @@ import org.json.JSONObject
  * is optional for an identified Character when attributed public media exists. */
 @Composable internal fun NexusDirectReferenceCreatorScreen(activity:NexusKnowledgeCreationActivity,profile:String,
     pin:NexusPrivateReviewSource.Binding?,project:String,character:NexusDirectCharacterLookup.Member?=null,onBack:()->Unit){
-    require(profile in setOf("K01","K04","K05")&&(profile=="K01")== (character!=null))
-    val type=when(profile){"K01"->"Character";"K04"->"Art Style";else->"Artist"}
+    require(profile in setOf("K01","K03","K04","K05")&&(profile=="K01")== (character!=null))
+    val type=when(profile){"K01"->"Character";"K03"->"Theme";"K04"->"Art Style";else->"Artist"}
     var title by rememberSaveable{mutableStateOf(character?.name.orEmpty())}
     var brief by rememberSaveable{mutableStateOf("")}
     var sources by rememberSaveable{mutableStateOf(arrayListOf<String>())}
@@ -52,10 +52,13 @@ import org.json.JSONObject
                 Text("Creator looks up the selected identity's attributed public evidence. Add your own references if you have them.")
             }else{
                 OutlinedTextField(title,{title=it;saved=null},label={Text("$type name")},enabled=running==null,modifier=Modifier.fillMaxWidth(),singleLine=true)
-                Text(if(profile=="K05")"Select complete recordings of the artist, including vocal performances for the voice package." else
-                    "Select original illustrations that demonstrate the style across different works.")
+                Text(when(profile){
+                    "K05"->"Select complete recordings of the artist, including vocal performances for the voice package."
+                    "K03"->"Select original illustrations of the desired idea, staging or visual relationships. Use different works when possible."
+                    else->"Select original illustrations that demonstrate the style across different works."
+                })
             }
-            OutlinedTextField(brief,{brief=it},label={Text("Optional context")},enabled=running==null,modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(brief,{brief=it},label={Text(if(profile=="K03")"Theme meaning and artistic intention" else "Optional context")},enabled=running==null,modifier=Modifier.fillMaxWidth())
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 OutlinedButton(enabled=running==null,onClick={chooser.launch(arrayOf(if(profile=="K05")"audio/*" else "image/*"))}){Text("Add references")}
                 OutlinedButton(enabled=running==null,onClick={openingLibrary=true}){Text("Library")}
