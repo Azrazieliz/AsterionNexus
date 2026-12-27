@@ -400,20 +400,21 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     intakePreview?.let{review->
                         Text(when(review.optString("state")){
                             "ready"->{val selection=review.getJSONObject("selection");"${selection.getString("name")} · ${selection.getString("series")} · "+(if(selection.isNull("candidate"))"Allocate new CH" else selection.getString("candidate"))}
+                            "ready-series"->"Register the exact signed local series “${review.getJSONObject("selection").getString("series")}”, then resolve its Character."
                             "already-associated"->"Already associated with ${review.optString("canonicalId")}"
                             else->review.optString("state")
                         })
-                        if(review.optString("state")=="ready")Button(enabled=!busy,onClick={run{signal->
+                        if(review.optString("state") in setOf("ready","ready-series"))Button(enabled=!busy,onClick={run{signal->
                             val f=checkNotNull(local);val g=checkNotNull(grant);val k=checkNotNull(key)
                             val result=withContext(Dispatchers.IO){
-                                NexusK07Transfer.independentIntake(applicationContext,f,g,k,source,intakeSeries,review.getString("preview"),signal).also{
+                                NexusK07Transfer.completeIndependentIntake(applicationContext,f,g,k,source,intakeSeries,signal,review).also{
                                     require(NexusK07Transfer.associated(applicationContext,source,signal)){"Association not yet verified in the canonical head"}
                                 }
                             }
-                            message="Canonical registration verified: "+result.optJSONObject("canonicalMaintenance")?.optString("canonicalId").orEmpty()
+                            message="Canonical registration verified: "+(result.optJSONObject("canonicalMaintenance")?.optString("canonicalId")?:result.optString("canonicalId"))
                             characterIntake=withContext(Dispatchers.IO){NexusK01IdentificationIntake.pending(applicationContext,signal)}
                             intakePosition=0;verifiedIntake=null;intakePreview=null;intakeSeries=""
-                        }}){Text("Register exact Character")}
+                        }}){Text(if(review.optString("state")=="ready-series")"Register signed Series and Character" else "Register exact Character")}
                     }
                     TextButton(enabled=!busy,onClick={run{signal->
                         val opening=withContext(Dispatchers.IO){
@@ -432,9 +433,8 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     var done=0;val unresolved=ArrayList<String>()
                     for(source in characterIntake){signal.throwIfCanceled()
                         try{
-                            val preview=NexusK07Transfer.independentIntake(applicationContext,f,g,k,source,null,null,signal)
-                            if(preview.optString("state")=="ready")NexusK07Transfer.independentIntake(applicationContext,f,g,k,source,null,preview.getString("preview"),signal)
-                            if(NexusK07Transfer.associated(applicationContext,source,signal))done++ else unresolved.add(source.optString("title")+": "+preview.optString("state"))
+                            val outcome=NexusK07Transfer.completeIndependentIntake(applicationContext,f,g,k,source,null,signal)
+                            if(NexusK07Transfer.associated(applicationContext,source,signal))done++ else unresolved.add(source.optString("title")+": "+outcome.optString("state"))
                         }catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){unresolved.add(source.optString("title")+": "+e.message)}
                     }
                     done to unresolved

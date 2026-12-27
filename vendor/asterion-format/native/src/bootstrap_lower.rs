@@ -1790,9 +1790,13 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     let tier=q.get("soundCapacityEdition").and_then(Value::as_str);
     let (source,required_storage,required_memory)=match tier{
         None=>(include_bytes!("sound_training_seed.json.gz").as_slice(),0,0),
+        Some("nexus.sound.orchestral.v10")=>(include_bytes!("sound_training_seed_orchestral_v10.json.gz").as_slice(),40u64*9_087_993_602,2u64<<30),
         Some("nexus.sound.orchestral.v9")=>(include_bytes!("sound_training_seed_orchestral_v9.json.gz").as_slice(),40u64*9_087_993_602,2u64<<30),
+        Some("nexus.sound.studio.v10")=>(include_bytes!("sound_training_seed_studio_v10.json.gz").as_slice(),0,0),
         Some("nexus.sound.studio.v9")=>(include_bytes!("sound_training_seed_studio_v9.json.gz").as_slice(),0,0),
+        Some("nexus.sound.concert.v10")=>(include_bytes!("sound_training_seed_concert_v10.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
         Some("nexus.sound.concert.v9")=>(include_bytes!("sound_training_seed_concert_v9.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
+        Some("nexus.sound.symphonic.v10")=>(include_bytes!("sound_training_seed_symphonic_v10.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),
         Some("nexus.sound.symphonic.v9")=>(include_bytes!("sound_training_seed_symphonic_v9.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),
         Some("nexus.sound.orchestral.v8")=>(include_bytes!("sound_training_seed_orchestral_v8.json.gz").as_slice(),40u64*9_087_993_602,2u64<<30),
         Some("nexus.sound.studio.v8")=>(include_bytes!("sound_training_seed_studio_v8.json.gz").as_slice(),0,0),

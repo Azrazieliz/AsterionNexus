@@ -19,6 +19,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_pose_bridges.rs"]mod pose_bridges;
 #[path="native_animation_terminal_motion.rs"]mod terminal_motion;
 #[path="native_animation_morph_motion.rs"]mod morph_motion;
+#[path="native_animation_direct_actions.rs"]pub(super) mod direct_actions;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -677,13 +678,18 @@ fn translation_metrics(rig:&Rig,doc:&gltf::Document,b:&mut Numeric,c:&AtomicBool
 }
 fn produce_direct(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     use crate::{owned_spatial_rotation as learned,owned_spatial_translation as travel};
-    if frames<2||fps==0||plan["schema"]!=learned::MARKER{return Err("E_CLOCK: actual learned spatial action".into());}
+    if frames<2||fps==0||!matches!(plan["schema"].as_str(),Some(learned::MARKER|direct_actions::SCHEMA)){return Err("E_CLOCK: actual learned spatial action".into());}
     let actual_sha=format!("{:x}",Sha256::digest(raw));if plan["sourceSha256"]!=actual_sha{return Err("E_BINDING: direct learned animation source changed".into());}
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: original portable rig buffer")?;
     let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
     let rig=Rig::read(&doc,&j,bin,b,c)?;let contexts=direct_joint_contexts(&rig,&doc);
     let digest=crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?;
     if plan["rigDigest"]!=digest{return Err("E_BINDING: actual learned motion target rig changed".into());}
+    let joined=if plan["schema"]==direct_actions::SCHEMA{
+        let roots=rig.joints.iter().enumerate().filter(|(slot,_)|rig.joint_parents[*slot].is_none()).map(|(_,node)|*node).collect::<BTreeSet<_>>();
+        Some(direct_actions::join(plan,frames,fps,&roots,b,c)?)
+    }else{None};
+    let plan=joined.as_ref().map_or(plan,|(value,_)|value);
     let candidates=rows(&plan["tracks"])?;let mut rotation_keys=BTreeMap::new();let mut translation_keys=BTreeMap::new();
     let metrics=if candidates.iter().any(|r|r["kind"]=="translation"){
         let metrics=translation_metrics(&rig,&doc,b,c)?;
@@ -744,10 +750,12 @@ fn produce_direct(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mu
     if !moving{return Err("E_EVIDENCE: direct learned local tracks produce no actual motion".into());}
     rotations.extend(translations);
     let output=append_tracks(raw,&doc,&j,bin,&rig,rotations,b,c)?;
-    Ok((output,json!({"rig":rig.description(),"motion":{"schema":learned::MARKER,"sourceBoundDirectLearnedLocalRotations":!rotation_keys.is_empty(),
+    let mut witness=json!({"rig":rig.description(),"motion":{"schema":learned::MARKER,"sourceBoundDirectLearnedLocalRotations":!rotation_keys.is_empty(),
         "sourceBoundDirectLearnedLocalTranslations":!translation_keys.is_empty(),"learnedTrackCount":count,"actualCheckedSkinSamples":checked,
         "rootTravelChannelChanged":travelled,"independentCaptureClaimed":false,"rasterIkUsed":false,
-        "untargetedJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}})))
+        "untargetedJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}});
+    if let Some((_,clock))=joined{witness["motion"]["authoredActionClock"]=clock;}
+    Ok((output,witness))
 }
 fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     produce_with_visibility(raw,rules,frames,fps,closed,mirror,None,b,c)

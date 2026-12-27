@@ -15,9 +15,13 @@ pub(crate) fn observe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:
 }
 pub(crate) fn observe_harmonic(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize,rate:usize,room:usize,visit:u64,memory:u64,
     charge:&dyn Fn(u64)->Result<()>)->Result<Option<Observation>>{
-    observe_inner(raw,valid,channels,extent,count,rate,room,visit,Some(memory),charge)
+    observe_inner(raw,valid,channels,extent,count,rate,room,visit,Some((memory,false)),charge)
 }
-fn observe_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize,rate:usize,room:usize,visit:u64, harmonic:Option<u64>,
+pub(crate) fn observe_timbre(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize,rate:usize,room:usize,visit:u64,memory:u64,
+    charge:&dyn Fn(u64)->Result<()>)->Result<Option<Observation>>{
+    observe_inner(raw,valid,channels,extent,count,rate,room,visit,Some((memory,true)),charge)
+}
+fn observe_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize,rate:usize,room:usize,visit:u64, harmonic:Option<(u64,bool)>,
     charge:&dyn Fn(u64)->Result<()>)->Result<Option<Observation>>{
     if !(1..=2).contains(&channels)||extent<count||count==0||rate==0||extent.checked_mul(channels).is_none_or(|n|n>raw.len()||n>valid.len()){
         return Err("E_SHAPE: observed arrangement source clock".into());
@@ -32,7 +36,14 @@ fn observe_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize
     for i in 0..spans{
         let start=(count as u128*i as u128/spans as u128)as usize;
         let end=(count as u128*(i+1)as u128/spans as u128)as usize;
-        let (row,rms)=describe(raw,valid,channels,extent,start,end,rate,previous,harmonic,charge)?;
+        let (mut row,rms)=describe(raw,valid,channels,extent,start,end,rate,previous,harmonic,charge)?;
+        if harmonic.is_some_and(|(_,timbre)|timbre){
+            let allowance=(room.saturating_sub(2)/spans).saturating_sub(1);
+            // Existing observation grammar orders actual timbre and harmonic
+            // descriptors before optional tail descriptions, so retain whole
+            // clauses only and preserve at least two observed sections.
+            while row.len()>allowance{if let Some(i)=row.rfind(", "){row.truncate(i);}else{return Err("E_CAPACITY: complete observed timbre phrase".into())}}
+        }
         previous=Some(rms);
         if !text.is_empty(){text.push('\n')}text.push_str(&row);boundaries.push(end);
     }
@@ -42,7 +53,7 @@ fn observe_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize
 /// Explicit target-goal lessons and lexical form acquisition share the same
 /// observable vocabulary. This helper never supplies the target to an ordinary
 /// continuation: the caller explicitly marks such rows as supervised controls.
-fn describe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,previous:Option<f64>,harmonic:Option<u64>,charge:&dyn Fn(u64)->Result<()>)->Result<(String,f64)>{
+fn describe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,previous:Option<f64>,harmonic:Option<(u64,bool)>,charge:&dyn Fn(u64)->Result<()>)->Result<(String,f64)>{
     let step=(rate/50).max(1);let mut cells=Vec::new();let(mut sum,mut variation,mut pairs,mut stereo,mut joint)=(0f64,0f64,0usize,0f64,0f64);
     for at in (start..end).step_by(step){
         let stop=at.saturating_add(step).min(end);let mut local=0.;
@@ -74,8 +85,10 @@ fn describe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:
         if r>0.35{", rapid sample variation"}else if r<0.08{", smooth sample variation"}else{""}
     }else{""};
     let side=if joint>1e-12{let ratio=stereo/(2.*joint);if ratio<0.08{", narrow stereo difference"}else if ratio>0.35{", broad stereo difference"}else{""}}else{""};
-    let harmonic=if let Some(memory)=harmonic{
-        crate::owned_sound_corpus::harmonic_language::clauses(raw,valid,channels,extent,start,end,rate,memory,charge)?.iter().map(|v|format!(", {v}")).collect::<String>()
+    let harmonic=if let Some((memory,timbre))=harmonic{
+        let (mut harmony,texture)=crate::owned_sound_corpus::harmonic_language::combined(raw,valid,channels,extent,start,end,rate,memory,timbre,charge)?;
+        harmony.extend(texture);
+        harmony.iter().map(|v|format!(", {v}")).collect::<String>()
     }else{String::new()};
     let row=format!("Sound, {levels}, {dynamic}{change}{harmonic}{contrast}{accent}{rough}{side}");
     Ok((row,rms))
@@ -98,9 +111,12 @@ pub(crate) fn goal(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usi
     goal_inner(raw,valid,channels,extent,start,end,rate,None,charge)
 }
 pub(crate) fn goal_harmonic(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,memory:u64,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
-    goal_inner(raw,valid,channels,extent,start,end,rate,Some(memory),charge)
+    goal_inner(raw,valid,channels,extent,start,end,rate,Some((memory,false)),charge)
 }
-fn goal_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,harmonic:Option<u64>,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
+pub(crate) fn goal_timbre(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,memory:u64,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
+    goal_inner(raw,valid,channels,extent,start,end,rate,Some((memory,true)),charge)
+}
+fn goal_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,harmonic:Option<(u64,bool)>,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
     if !(1..=2).contains(&channels)||extent.checked_mul(channels).is_none_or(|n|n>raw.len()||n>valid.len())||end>extent||rate==0{return Err("E_SHAPE: observed arrangement goal clock".into())}
     if end<=start||end-start<(rate/20).max(2){return Ok(None)}
     let prior=(start>=end-start).then(||start-(end-start));
@@ -120,6 +136,23 @@ fn goal_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,en
     assert_ne!(one.text,two.text);
     assert_eq!(goal(&a,&valid,1,a.len(),600,1200,rate,&|_|Ok(()))?,one.text.lines().nth(1).map(str::to_owned));
     assert!(observe(&a,&valid,1,a.len(),200,rate,512,0,&|_|Ok(()))?.is_none());Ok(())
+ }
+ #[test]fn timbre_edition_reuses_actual_transform_and_retains_ordered_roles()->Result<()>{
+    let rate=8192;let count=8192;
+    // Generic stationary test tones, not a musical score or recording.
+    let a=(0..count).map(|i|{
+        let hz=if i<count/2{150.}else{3000.};
+        (0.3*libm::sin(std::f64::consts::TAU*hz*i as f64/rate as f64))as f32
+    }).collect::<Vec<_>>();
+    let valid=vec![1.;count];let charge=|_|Ok(());
+    let fresh=observe_timbre(&a,&valid,1,count,count,rate,512,0,1<<20,&charge)?.unwrap();
+    assert_eq!(fresh.boundaries,vec![0,count/2,count]);
+    let lines=fresh.text.lines().collect::<Vec<_>>();assert!(lines[0].contains("low-band energy")&&lines[1].contains("high-band energy"));
+    let old=observe_harmonic(&a,&valid,1,count,count,rate,512,0,1<<20,&charge)?.unwrap();
+    assert!(!old.text.contains("band energy"));
+    let old_h=crate::owned_sound_corpus::harmonic_language::clauses(&a,&valid,1,count,0,count,rate,1<<20,&charge)?;
+    let (shared,timbre)=crate::owned_sound_corpus::harmonic_language::combined(&a,&valid,1,count,0,count,rate,1<<20,true,&charge)?;
+    assert_eq!(shared,old_h);assert!(!timbre.is_empty());Ok(())
  }
  #[test]fn harmonic_vocabulary_is_only_in_explicit_new_source_observations()->Result<()>{
     let rate=8192;let count=8192;

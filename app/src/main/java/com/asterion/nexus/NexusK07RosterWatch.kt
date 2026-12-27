@@ -275,6 +275,11 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                             "No structured roster found for this series; source coverage incomplete"
                             else "$added registered · $known known · $ambiguous unresolved"
                         NexusK07RosterWatch.state(c,id,detail)
+                        // One downstream reconciliation per completed watch,
+                        // including a resumed partial roster commit. Do not
+                        // enqueue another K01 scan for each 32-row batch.
+                        runCatching{NexusK07IntakeQueue.wake(c)}
+
                     }
                 }
             }

@@ -306,6 +306,9 @@ fn multimodal_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool
         b.reserve(n.checked_add(256).ok_or("E_LIMIT: multimodal Creator grounding receipt")?)?;result.push(row);
     }Ok(result)
 }
+pub(crate) fn reopen_cross_source_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let mut claims=cross_claims(candidate,context,b,c)?;claims.extend(multimodal_claims(candidate,context,b,c)?);Ok(claims)
+}
 fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,cross_original:bool,multimodal:bool,methodology_witness:bool,relational_witness:bool,branch_witness:bool,proportional_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
     scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
@@ -635,6 +638,11 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
             out["values"][i]["value"]=tree;
         }
         let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,methodology_witness,relational_witness,branch_witness,proportional_witness,b,c)?;
+        if out["values"][i]["composition"]["state"]=="compact-cross-source-learned-recovery"{
+            if let Some(proof)=crate::native_program::creator_cross_source_teaching::acquire(&out["values"][i],&candidate,context,&report,b,c)?{
+                out["values"][i]["compactCrossSourceTeaching"]["reopen"]=proof;
+            }
+        }
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);
     }
@@ -841,6 +849,7 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         let left=json!({"sourceRoot":one["root"],"recordIndex":0,"anchorField":"object"});let right=json!({"sourceRoot":two["root"],"recordIndex":0,"anchorField":"subject"});
         let mut b=Budget::new(64*1024*1024,10_000_000);
         let mut context=crate::native_program::creator_semantics::structure_cross_original(json!({"task":{"evidence":[one,two]}}),&mut b,&cancel)?;
+        let actual_context=context.clone();
         // A forged cached bridge graph cannot trick source readback.
         context["task"]["crossOriginalRelationHypotheses"]["bridgeGroups"]=json!([{"literal":"fiction"}]);
         let make=|literal:&str|json!({"data":{"witness":{"basis":"same-exact-literal-in-separate-acquired-joint-records","leftRecord":left,"rightRecord":right,"literal":literal}}});
@@ -848,6 +857,27 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         assert_eq!(wrong[0]["state"],"contradicted");assert_eq!(wrong[0]["exactSourceContradiction"],true);
         let right=cross_claims(&make("gate"),&context,&mut b,&cancel)?;
         assert_eq!(right[0]["state"],"supported");assert_eq!(right[0]["observations"][0]["sameEntityEstablished"],false);
+        // Compact reconciliation learns only the independently measured
+        // disputed literal. Unrelated learned fields remain unsupervised.
+        let mut raw=json!({"assertions":[],"content":{},"data":make("gate")["data"],"derivative":"K03","discovery":{},
+            "exports":{},"mechanisms":[],"objects":[],"operations":{},"relations":[],"uncertainty":[]});
+        raw["data"]["unrelated"]=json!("unqualified model value");
+        let mut final_value=raw.clone();final_value["data"]["unrelated"]=json!("retained owner value");
+        let mut compact=actual_context.clone();
+        for source in compact["task"]["evidence"].as_array_mut().unwrap(){source["native"]=json!({"projectionOnly":true});}
+        let tree=creator_tree::type_proposal(&raw)?;
+        let row=json!({"compactCrossSourceTeaching":{"tree":tree,"context":compact},
+            "composition":{"state":"compact-cross-source-learned-recovery","coherentSourceContentPreserved":true,
+                "fullOriginalGroundingRequired":true,"allDisputedGroupsCovered":true,"resolvedDisputedPaths":["/data/witness/literal"],
+                "actualLearnedContextDigest":crate::operative::digest("creator-cross-view-context/1",&compact)?}});
+        let mut budget=Budget::new(64<<20,30_000_000);
+        let reopen=crate::native_program::creator_cross_source_teaching::acquire(&row,&final_value,&actual_context,&json!({"claims":right}),&mut budget,&cancel)?.unwrap();
+        assert_eq!(reopen["confirmed"],json!({"/data/witness/literal":"gate"}));
+        assert_eq!(reopen["originalRows"].as_array().unwrap().len(),2);
+        let admitted=crate::native_program::creator_cross_source_teaching::verify(&tree,&compact,&reopen,&mut budget,&cancel)?;
+        assert_eq!(admitted,BTreeSet::from(["/data/witness/literal".to_owned()]));
+        let mut changed=reopen;changed["originalRows"][0]["native"]["observations"][0]["selection"]["text"]=json!("forged original");
+        assert!(crate::native_program::creator_cross_source_teaching::verify(&tree,&compact,&changed,&mut budget,&cancel).is_err());
         let report=|claims:Vec<Value>,bad:u64|json!({"complete":true,"values":[{"value":{}}],"bounded_search":{"sourceGrounding":{"claims":claims,"recoverableContradicted":bad,"conflicting":0}}});
         assert_eq!(choose(&report(wrong,1),&report(right,0),&mut b,&cancel)?["values"][0]["composition"]["repairedClaims"],1);
         Ok(())

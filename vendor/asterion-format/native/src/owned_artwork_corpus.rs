@@ -591,8 +591,9 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             additions.insert(stochastic_detail::TIME,record(&[1],vec![t])?);
             additions.insert(stochastic_detail::TARGET,record(&velocity.shape,velocity.values)?);
 
+            let visible_samples=support.values.iter().filter(|v|**v>0.).count();
             row["artworkIndependentDetailObservation"]=json!({"schema":stochastic_detail::POLICY,"originalSha256":hash,
-                "stateIsIndependentOriginalHighbandBridge":true,"allObservedSubcellPixelsUsed":true,"generatedTeacher":false});
+                "stateIsIndependentOriginalHighbandBridge":true,"allObservedSubcellPixelsUsed":true,"generatedTeacher":false,"actualVisibleHighbandSamples":visible_samples});
             if !radiance.is_empty(){
                 for (name,values) in radiance{additions.insert(name,record(&values.shape,values.values)?);}
                 row["artworkIndependentDetailObservation"]["radianceEndpoint"]=json!({"schema":stochastic_detail::RADIANCE_POLICY,

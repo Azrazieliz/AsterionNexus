@@ -178,7 +178,8 @@ internal object NexusAnimationStudioPlan {
             fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),
             studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=if(authoredMotion)resolution?:references.single().let{it.width to it.height}else resolution,studioRigGuidance=rigGuidance,studioRigTimeline=mode==Mode.RIG&&surface?.generalRigClip!=null&&sections.size>1,
             studioMotionTimeline=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=!authoredMotion,studioAuthoredMotion=authoredMotion,
-            studioPlateContinuations=if(mode==Mode.PLANNED)plateContinuations(shots)else emptyList())
+            studioPlateContinuations=if(mode==Mode.PLANNED)plateContinuations(shots)else emptyList(),
+            studioAppearanceHistory=!authoredMotion&&mode!=Mode.RIG)
         require(take.check()==total);return take
     }
 }

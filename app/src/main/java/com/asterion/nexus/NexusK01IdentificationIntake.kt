@@ -10,15 +10,17 @@ import org.json.JSONObject
  * the source. Its existing canonical identity, vocabulary and publication
  * checks are performed by its authorized writer when available. */
 internal object NexusK01IdentificationIntake {
-    fun pending(c:Context,signal:CancellationSignal)=NexusKnowledgeFiles.pendingIdentification(c,signal).filterNot{source->
-        signal.throwIfCanceled()
-        try{NexusK07Transfer.associated(c,source,signal)}catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){false}
+    fun pending(c:Context,signal:CancellationSignal):List<JSONObject>{
+        val selected=NexusKnowledgeFiles.pendingIdentification(c,signal)
+        val associated=try{NexusK07Transfer.associatedSources(c,selected,signal)}
+            catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){emptySet()}
+        return selected.filterNot{source->signal.throwIfCanceled();source.getString("sha256") in associated}
     }
 
     fun read(c:Context,reference:JSONObject,signal:CancellationSignal):JSONObject{
         require(reference.getString("state")=="pending-k07-association")
         val row=NexusKnowledgeFiles.resolve(c,reference.getString("namespace"),reference.getString("sha256"))
-        val pin=NexusKnowledgeFiles.binding(row)
+        val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
         val actual=row.getJSONObject("identificationRegistration")
         require(pin.profile=="K01"&&pin.revision==reference.getString("revision")&&
             row.optBoolean("independentCreatorAdmitted")&&actual.getString("state")=="pending-k07-association")

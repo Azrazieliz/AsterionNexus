@@ -69,21 +69,24 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
             val pending = NexusK01IdentificationIntake.pending(c, signal)
             var registered = 0
             var unresolved = 0
+            var retryPending=false
             for (source in pending) {
                 signal.throwIfCanceled()
                 if (NexusK07IntakeQueue.current(c)?.toString() != row.toString()) return Result.success()
                 try {
-                    val preview = NexusK07Transfer.independentIntake(c, file, g, key, source, null, null, signal)
-                    if (preview.optString("state") == "ready") NexusK07Transfer.independentIntake(c, file, g, key, source, null, preview.getString("preview"), signal)
+                    NexusK07Transfer.completeIndependentIntake(c,file,g,key,source,null,signal,current={
+                        if(NexusK07IntakeQueue.current(c)?.toString()!=row.toString()||isStopped)throw android.os.OperationCanceledException()
+                    })
                     if (NexusK07Transfer.associated(c, source, signal)) registered++ else unresolved++
                 } catch (e: android.os.OperationCanceledException) {
                     throw e
                 } catch (e: Exception) {
                     unresolved++
+                    retryPending=retryPending||NexusK07IntakePlan.retryable(e)
                 }
             }
             NexusK07IntakeQueue.report(c, "$registered registered · $unresolved need identity or writer review")
-            return Result.success()
+            return if(retryPending)Result.retry() else Result.success()
         } catch (e: android.os.OperationCanceledException) {
             return Result.retry()
         } catch (e: Exception) {

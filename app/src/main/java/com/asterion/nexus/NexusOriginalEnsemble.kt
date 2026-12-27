@@ -39,7 +39,7 @@ internal object NexusOriginalEnsemble{
         require(witnesses.isNotEmpty()&&ends.isNotEmpty())
         return JSONArray(ends.indices.map{i->
             val first=if(i==0)0L else ends[i-1]
-            var energy=0.0;var direction=0.0
+            var energy=0.0;var direction=0.0;val occupancy=DoubleArray(3)
             val evidence=JSONArray()
             for(w in witnesses){
                 val row=w.sections.getJSONObject(i)
@@ -49,12 +49,20 @@ internal object NexusOriginalEnsemble{
                 require(rms.isFinite()&&rms in 0.0..1.0&&dynamics.isFinite()&&dynamics in -1.0..1.0&&w.gain.isFinite()&&w.gain>=0)
                 val weight=rms*rms*w.gain*w.gain
                 energy+=weight;direction+=weight*dynamics
+                row.optJSONArray("observedTimbreBandFrames")?.let{a->
+                    require(a.length()==4)
+                    val observed=LongArray(4){j->a.getLong(j).also{require(it>=0)}}
+                    val total=observed.fold(0L){sum,value->Math.addExact(sum,value)};require(total<=ends[i]-first)
+                    for(j in 0..2)occupancy[j]+=weight*(observed[j]+observed[3]/3.0)/(ends[i]-first).toDouble()
+                }
                 evidence.put(JSONObject().put("sound",w.sound.json()).put("section",row).put("gain",w.gain))
             }
             require(energy.isFinite())
             JSONObject().put("policy",POLICY).put("section",i).put("occupiedEnergy",energy)
                 .put("relativeDynamics",if(energy>0) (direction/energy).coerceIn(-1.0,1.0) else 0.0)
-                .put("evidenceDigest",p.digest(JSONObject().put("sources",evidence))).put("precedingStems",witnesses.size)
+                .put("evidenceDigest",p.digest(JSONObject().put("sources",evidence))).put("precedingStems",witnesses.size).apply{
+                    val mass=occupancy.sum();if(mass>0)put("bandOccupancy",JSONArray(occupancy.map{it/mass}))
+                }
         })
     }
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
@@ -85,7 +93,7 @@ internal object NexusOriginalEnsemble{
             val support=if(i==0)null else companion(observations,ends)
             val saved=NexusArrangement.run(c,pin,briefs[i],listOf("Original acoustic ensemble part"),plan.bpm,plan.beats,plan.bars,
                 p.digest("$identity/role/$i"),artist,signal,maximumWave=maximum,project=project,autoGoal=true,
-                sharedRhythmOrigin=0,harmonicGoal=true,wholeForm=true,ensembleCompanions=support){status->
+                sharedRhythmOrigin=0,harmonicGoal=true,wholeForm=true,ensembleCompanions=support,timbreGoal=layout.timbreGoal){status->
                     progress("Part ${i+1}/${plan.roles.size} · $status")
                 }
             val sound=E04Sound.approve(c,saved,signal,project)

@@ -4,16 +4,22 @@
 use crate::Result;
 use serde_json::{json,Value};
 pub(super) const POLICY:&str="asterion.sound-original-ensemble-context/1";
-#[derive(Debug)]pub(super) struct Companion<'a>{row:&'a Value,energy:f64,direction:f64}
+#[derive(Debug)]pub(super) struct Companion<'a>{row:&'a Value,energy:f64,direction:f64,bands:Option<[f64;3]>}
 impl<'a> Companion<'a>{
  pub(super) fn open(q:&'a Value,section:usize)->Result<Option<Self>>{
     let Some(row)=q.get("ensembleCompanion")else{return Ok(None)};
     let sha=|s:&Value|s.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
     let energy=row["occupiedEnergy"].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_NUMERIC: ensemble energy")?;
     let direction=row["relativeDynamics"].as_f64().filter(|v|v.is_finite()&&v.abs()<=1.).ok_or("E_NUMERIC: ensemble dynamics")?;
-    if row.as_object().is_none_or(|r|r.len()!=6)||row["policy"]!=POLICY||row["section"]!=section||!sha(&row["evidenceDigest"])||row["precedingStems"].as_u64().is_none_or(|v|v==0){return Err("E_INTEGRITY: original ensemble companion".into())}
-    Ok(Some(Self{row,energy,direction}))
+    if row.as_object().is_none_or(|r|r.len()!=if row.get("bandOccupancy").is_some(){7}else{6})||row["policy"]!=POLICY||row["section"]!=section||!sha(&row["evidenceDigest"])||row["precedingStems"].as_u64().is_none_or(|v|v==0){return Err("E_INTEGRITY: original ensemble companion".into())}
+    let bands=if let Some(values)=row.get("bandOccupancy"){
+        let a=values.as_array().filter(|a|a.len()==3).ok_or("E_SHAPE: actual ensemble band occupancy")?;
+        let mut bands=[0.;3];for(i,v)in a.iter().enumerate(){bands[i]=v.as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v)).ok_or("E_NUMERIC: actual occupied Sound band")?;}
+        if (bands.iter().sum::<f64>()-1.).abs()>1e-8{return Err("E_NUMERIC: normalized ensemble band occupancy".into())}Some(bands)
+    }else{None};
+    Ok(Some(Self{row,energy,direction,bands}))
  }
+ pub(super) fn has_bands(&self)->bool{self.bands.is_some()}
  pub(super) fn adjust(&self,options:&[&str],candidates:&[(usize,f64)])->Result<(Vec<(usize,f64)>,Option<Value>)>{
     if options.len()!=candidates.len(){return Err("E_SHAPE: ensemble goal branches".into())}
     let levels=["very quiet","quiet","moderate level","high level"];
@@ -27,6 +33,8 @@ impl<'a> Companion<'a>{
         // A very strong existing rise/fall makes opposing or steady motion
         // more useful for an independently audible accompaniment.
         vec![self.direction.max(0.)*0.8,(-self.direction).max(0.)*0.8,0.]
+    }else if options==crate::owned_sound_corpus::timbre_language::BANDS&&self.bands.is_some(){
+        let occupancy=self.bands.unwrap();vec![occupancy[0],occupancy[1],occupancy[2],1./3.].into_iter().map(|v|1.5*v*self.energy.sqrt().min(1.)).collect()
     }else{return Ok((candidates.to_vec(),None))};
     let adjusted=candidates.iter().zip(&costs).map(|((i,v),cost)|(*i,*v-cost)).collect();
     Ok((adjusted,Some(json!({"policy":POLICY,"costs":costs,"companion":self.row,"claimsInstrumentIdentity":false}))))

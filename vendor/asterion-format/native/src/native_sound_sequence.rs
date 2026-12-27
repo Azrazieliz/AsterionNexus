@@ -191,7 +191,7 @@ impl NativeSession{
     fn sound_specialist_plan(&self,layout:&Layout,b:&mut Budget<'_>)->Result<Option<Value>>{
         let mut heads=BTreeMap::new();
         for key in ["context","structure","long-form","score-context","source-audio-context","flow","flow-continuation","decode",
-            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast","rhythmic-clock-score-context","acoustic-macro-language-forecast","harmonic-goal-score-context","whole-form-context"]{
+            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast","rhythmic-clock-score-context","acoustic-macro-language-forecast","harmonic-goal-score-context","timbre-goal-score-context","whole-form-context"]{
             let op=format!("owned/{}/{key}",layout.label);
             if !self.source.reader.manifest().manifest.exports.contains_key(&op){continue}
             let graph=self.sound_sequence_program(&op,b)?;
@@ -336,6 +336,9 @@ impl NativeSession{
             if q["describeHarmonicGoals"]==true&&self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/harmonic-goal-score-context",layout.label)){
                 result["harmonicGoalPolicy"]=json!(crate::owned_sound_corpus::harmonic_language::GOAL_POLICY);
             }
+            if q["describeTimbreGoals"]==true&&self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/timbre-goal-score-context",layout.label)){
+                result["timbreGoalPolicy"]=json!(crate::owned_sound_corpus::timbre_language::GOAL_POLICY);
+            }
             if q["describeWholeForm"]==true&&self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/whole-form-context",layout.label)){
                 result["wholeFormPolicy"]=json!(crate::owned_sound_corpus::whole_form::POLICY);
             }
@@ -389,7 +392,9 @@ impl NativeSession{
                 return Err("E_SCOPE: acquired acoustic goal vocabulary unavailable".into())
             }
             let previous=q["previous"].as_array().ok_or("E_TYPE: previous acoustic goals")?.iter().map(|v|v.as_str().filter(|v|!v.is_empty()&&v.len()+2<=layout.score).map(str::to_owned).ok_or("E_CAPACITY: previous acoustic goal")).collect::<std::result::Result<Vec<_>,_>>()?;
-            let harmonic=q["goalVocabularyPolicy"]==crate::owned_sound_corpus::harmonic_language::GOAL_POLICY;
+            let timbre=q["goalVocabularyPolicy"]==crate::owned_sound_corpus::timbre_language::GOAL_POLICY;
+            if timbre&&!self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/timbre-goal-score-context",layout.label)){return Err("E_SCOPE: acquired Sound timbre language unavailable".into())}
+            let harmonic=timbre||q["goalVocabularyPolicy"]==crate::owned_sound_corpus::harmonic_language::GOAL_POLICY;
             if harmonic&&!self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/harmonic-goal-score-context",layout.label)){
                 return Err("E_SCOPE: acquired original harmonic goal unavailable".into())
             }
@@ -457,7 +462,27 @@ impl NativeSession{
                     Err(error)=>Err(error),
                 }
             };
-            let mut result=if harmonic{acoustic_goal::compose_harmonic(&previous,layout.form,layout.score,&mut choice)?}else if expressive{acoustic_goal::compose_extended(&previous,layout.form,layout.score,&mut choice)?}else{acoustic_goal::compose(&previous,layout.form,layout.score,&mut choice)?};
+            let mut result=if timbre{acoustic_goal::compose_timbre(&previous,layout.form,layout.score,&mut choice)?}else if harmonic{acoustic_goal::compose_harmonic(&previous,layout.form,layout.score,&mut choice)?}else if expressive{acoustic_goal::compose_extended(&previous,layout.form,layout.score,&mut choice)?}else{acoustic_goal::compose(&previous,layout.form,layout.score,&mut choice)?};
+            // If the learned grammar actually chose a timbral band, compare
+            // all native lexical band alternatives at that exact accrued
+            // prefix with the independently observed preceding ensemble
+            // occupancy. No mandatory band or fabricated instrument role.
+            if timbre&&companion.as_ref().is_some_and(|v|v.has_bands()){
+                let goal=operative::field(&result,"goal")?.to_owned();let bands=crate::owned_sound_corpus::timbre_language::BANDS;
+                if let Some(selected)=bands.iter().find(|v|goal.split(", ").any(|clause|clause==**v)){
+                    if let Some(at)=goal.find(*selected){
+                        let retained=result["retainedPreviousSections"].as_u64().unwrap_or(0)as usize;
+                        let history=previous[previous.len().saturating_sub(retained)..].join("\n");
+                        let prefix=if history.is_empty(){goal[..at].to_owned()}else{format!("{history}\n{}",&goal[..at])};
+                        match choice(&prefix,bands){
+                            Ok((next,proof))=>{
+                                let candidate=format!("{}{}{}",&goal[..at],bands[next],&goal[at+selected.len()..]);
+                                if candidate.len()+2+35<=layout.score{result["goal"]=json!(candidate);result["ensembleTimbreDecision"]=proof;}
+                            },Err(e) if e.to_string().contains("E_BUDGET: optional expressive Sound goal")=>{},Err(e)=>return Err(e)
+                        }
+                    }
+                }
+            }
             drop(choice);
             if let Some(draw)=&original_draw{result["goalSampling"]=draw.receipt();}
             if let Some(companion)=&companion{result["ensembleCompanion"]=companion.receipt();}
@@ -711,7 +736,11 @@ impl NativeSession{
         // The trained score context receives the complete chosen original
         // goal along with any causal history/clock already retained. No
         // future source descriptor is supplied to this ordinary synthesis.
-        let head=if harmonic{"harmonic-goal-score-context"}else if requested_clock.is_some(){"rhythmic-clock-score-context"}else if history_receipt.is_some(){"causal-history-score-context"}else{"score-context"};
+        let timbre=q["timbreGoalPolicy"]==crate::owned_sound_corpus::timbre_language::GOAL_POLICY;
+        if q.get("timbreGoalPolicy").is_some()&&(!timbre||!harmonic||!self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/timbre-goal-score-context",layout.label))){
+            return Err("E_SCOPE: acquired timbre score context unavailable".into())
+        }
+        let head=if timbre{"timbre-goal-score-context"}else if harmonic{"harmonic-goal-score-context"}else if requested_clock.is_some(){"rhythmic-clock-score-context"}else if history_receipt.is_some(){"causal-history-score-context"}else{"score-context"};
         let mut condition=call(head,ctx,b)?;
         let mut args=json!({"native":condition["outputs"]["context"].take(),"native_mask":condition["outputs"]["mask"].take(),
             "time":{"shape":[1],"values":[0]}});
@@ -918,10 +947,13 @@ impl NativeSession{
             // Independent readback of the exact emitted PCM, never the flow
             // prediction, and never a future conditioning input.
             let wanted=music::FOCUS.iter().chain(music::CHANGE).copied().filter(|v|phrase.split(", ").any(|clause|clause==*v)).collect::<Vec<_>>();
+            use crate::owned_sound_corpus::timbre_language as texture;
+            let timbre_wanted=if timbre{texture::BANDS.iter().chain(texture::DENSITY).copied().filter(|v|phrase.split(", ").any(|clause|clause==*v)).collect::<Vec<_>>()}else{vec![]};
+            if timbre{proof["timbrePolicy"]=json!(texture::GOAL_POLICY);}
             let delivered=(frames-start).min(q["stream"]["remaining"].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(frames-start));
             let count=delivered.checked_mul(channels).ok_or("E_LIMIT: harmonic delivery samples")?;
             let workspace=music::workspace(rate as usize)?.saturating_add(count as u64*8);
-            if !wanted.is_empty()&&delivered>0&&workspace<=b.limits.memory_bytes&&
+            if (!wanted.is_empty()||timbre)&&delivered>0&&workspace<=b.limits.memory_bytes&&
                 music::work_bound(rate as usize,delivered,channels)?.saturating_add(count as u64*8)<=b.limits.work.saturating_sub(b.work){
                 let raw=result["pcm24"].as_array().ok_or("E_SHAPE: actual harmonic delivery PCM")?;
                 let mut planar=Vec::with_capacity(count);
@@ -929,12 +961,14 @@ impl NativeSession{
                     b.charge(8,0)?;planar.push(raw[i*channels+ch].as_i64().ok_or("E_RANGE: actual harmonic delivery PCM")? as f32/8388608.);
                 }}
                 let mask=vec![1f32;count];let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
-                let observed=music::clauses(&planar,&mask,channels,delivered,0,delivered,rate as usize,b.limits.memory_bytes.saturating_sub(count as u64*8),&|work|{
+                let (observed,timbral)=music::combined(&planar,&mask,channels,delivered,0,delivered,rate as usize,b.limits.memory_bytes.saturating_sub(count as u64*8),timbre,&|work|{
                     b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: harmonic delivery work")?;
                     if next>remaining{return Err("E_RESOURCE_EXHAUSTED: actual harmonic delivery evidence".into());}used.set(next);Ok(())
                 })?;b.charge(used.get(),0)?;
-                proof["readback"]=json!({"wanted":wanted,"observed":observed,"frames":delivered,"source":"delivered-quantized-pcm24",
-                    "matched":wanted.iter().filter(|x|observed.contains(x)).count()});
+                if !wanted.is_empty(){proof["readback"]=json!({"wanted":wanted,"observed":observed,"frames":delivered,"source":"delivered-quantized-pcm24",
+                    "matched":wanted.iter().filter(|x|observed.contains(x)).count()});}
+                if timbre{proof["timbreReadback"]=json!({"wanted":timbre_wanted,"observed":timbral,"frames":delivered,"source":"delivered-quantized-pcm24",
+                    "matched":timbre_wanted.iter().filter(|x|timbral.contains(x)).count(),"claimsInstrumentIdentity":false});}
             }
             result["harmonicGoalConditioning"]=proof;
         }
@@ -958,6 +992,11 @@ impl NativeSession{
         if harmonic&&result["harmonicGoalConditioning"].get("readback").is_some(){
             if let Some(sha)=result["delivery"]["sha256"].as_str().map(str::to_owned){
                 result["harmonicGoalConditioning"]["readback"]["pcmSha256"]=json!(sha);
+            }
+        }
+        if timbre&&result["harmonicGoalConditioning"].get("timbreReadback").is_some(){
+            if let Some(sha)=result["delivery"]["sha256"].as_str().map(str::to_owned){
+                result["harmonicGoalConditioning"]["timbreReadback"]["pcmSha256"]=json!(sha);
             }
         }
         if let Some((_,receipt))=requested_clock{

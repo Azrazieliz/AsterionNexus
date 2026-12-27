@@ -109,7 +109,10 @@ internal object NexusSelfTraining {
         val row=status(c,profile)?:return
         if(profile=="E09")row.put("creatorFutureEnabled",false)
         if(row.optString("phase") !in active){
-            if(profile=="E09"){row.put("message","Future Creator learning paused. The retained edition remains available.");save(c,profile,row)}
+            if(profile=="E09"){
+                if(row.optString("phase")=="complete")row.put("message","Future Creator learning paused. The retained edition remains available.")
+                save(c,profile,row)
+            }
             return
         }
         row.put("phase","paused").put("message","Paused. Exact source population and checkpoints retained.")

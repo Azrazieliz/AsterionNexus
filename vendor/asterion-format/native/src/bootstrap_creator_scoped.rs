@@ -10,17 +10,30 @@ fn identity(claim:&Value,b:&mut Numeric,c:&std::sync::atomic::AtomicBool)->Resul
         "path":claim["path"],"sourceRoot":claim["sourceRoot"],"left":claim["left"],"right":claim["right"],"metric":claim["metric"],
         "association":claim["observations"][0]["association"]}),&mut|n|b.charge(n,c))
 }
+fn independent_test(test:&Value)->Result<()>{
+    if test["operationalTestPassed"]!=true{return Err("E_EVIDENCE: actual independent operation test".into())}
+    for key in ["fileSha256","observationSha256","workSha256"]{
+        let value:Digest=nonempty(test,key)?.parse()?;
+        if value==Digest::default(){return Err("E_EVIDENCE: actual independently tested scoped source identity".into())}
+    }
+    Ok(())
+}
 fn confirmed_paths(context:&Value,target:&Value,scope:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    if scope["schema"]=="asterion.creator-scoped-cross-source-repair/1"{
+        exact(scope,&["schema","reopen","independentTest"])?;
+        independent_test(&scope["independentTest"])?;
+        let mut numeric=Numeric::new(b.limits.memory_bytes.saturating_sub(16<<20),b.limits.work.saturating_sub(b.work));
+        let result=crate::native_program::creator_cross_source_teaching::verify(target,context,&scope["reopen"],&mut numeric,b.cancellation());
+        b.record_observed(numeric.work,0,false)?;
+        return result
+    }
     exact(scope,&["schema","repair","sourceClaim","confirmed","independentTest"])?;
     if scope["schema"]!="asterion.creator-scoped-source-repair/1"||
         scope["sourceClaim"]["state"]!="supported"||scope["repair"]["unrelatedOriginalStructurePreserved"]!=true||
         scope["repair"]["independentlyAccepted"]!=false||scope["independentTest"]["operationalTestPassed"]!=true{
         return Err("E_EVIDENCE: actual scoped Creator repair witness".into())
     }
-    for key in ["fileSha256","observationSha256","workSha256"]{
-        let value:Digest=nonempty(&scope["independentTest"],key)?.parse()?;
-        if value==Digest::default(){return Err("E_EVIDENCE: exact independently tested scoped source".into())}
-    }
+    independent_test(&scope["independentTest"])?;
     let repair=&scope["repair"];let claim=&scope["sourceClaim"];
     let diagnosis=&context["task"]["sourceGroundingDiagnostics"]["observation"];
     if diagnosis["state"]!="contradicted"||diagnosis["exactSourceContradiction"]!=true{

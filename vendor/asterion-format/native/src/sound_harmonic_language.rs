@@ -52,12 +52,18 @@ pub(crate) fn spectrum(power:&[f64],rate:usize,size:usize,charge:&dyn Fn(u64)->R
 }
 pub(crate) fn clauses(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,memory:u64,
     charge:&dyn Fn(u64)->Result<()>)->Result<Vec<&'static str>>{
+    combined(raw,valid,channels,extent,start,end,rate,memory,false,charge).map(|v|v.0)
+}
+/// New edition shares the same actual transform with harmonic evidence.
+pub(crate) fn combined(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,memory:u64,timbre:bool,
+    charge:&dyn Fn(u64)->Result<()>)->Result<(Vec<&'static str>,Vec<&'static str>)>{
     if !(1..=2).contains(&channels)||rate==0||start>=end||end>extent||extent.checked_mul(channels).is_none_or(|n|n>raw.len()||n>valid.len()){
         return Err("E_CLOCK: observed harmonic distribution extent".into());
     }
     let size=(rate/8).max(2).checked_next_power_of_two().ok_or("E_LIMIT: harmonic FFT extent")?;
-    if end-start<size||workspace(rate)?>memory{return Ok(vec![])}
+    if end-start<size||workspace(rate)?>memory{return Ok((vec![],vec![]))}
     let mut plan=AcousticSpectrum::new(size,charge)?;
+    let mut timbral=crate::owned_sound_corpus::timbre_language::Accumulator::default();
     let mut focus=0.;let mut changes=0.;let mut observed=0usize;let mut pairs=0usize;let mut prior:Option<[f64;12]>=None;
     let mut possible=0usize;
     for at in (start..=end-size).step_by(size){
@@ -69,6 +75,7 @@ pub(crate) fn clauses(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:
             if source.iter().zip(mask).any(|(x,m)|*m!=1.||!x.is_finite()||x.abs()>1.){return Err("E_EVIDENCE: actual harmonic language support".into())}
             let values=source.iter().map(|x|*x as f64).collect::<Vec<_>>();
             let power=plan.powers(&values,u32::try_from(rate)?,charge)?;
+            if timbre{timbral.push(&power,rate,size,charge)?;}
             if let Some(hist)=spectrum(&power,rate,size,charge)?{
                 for(i,x)in hist.iter().enumerate(){aggregate[i]+=x;}
                 contributing+=1;
@@ -82,13 +89,13 @@ pub(crate) fn clauses(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:
         if let Some(old)=prior{changes+=aggregate.iter().zip(old).map(|(a,z)|(a-z).abs()).sum::<f64>()*0.5;pairs+=1;}
         prior=Some(aggregate);
     }
-    if observed==0||observed*2<possible{return Ok(vec![])}
+    if observed==0||observed*2<possible{return Ok((vec![],timbral.clauses()))}
     let mut result=Vec::new();let concentration=focus/observed as f64;
     if concentration>0.45{result.push(FOCUS[0]);}else if concentration<0.25{result.push(FOCUS[1]);}
     if pairs>0{let movement=changes/pairs as f64;
         if movement>0.40{result.push(CHANGE[1]);}else if movement<0.18{result.push(CHANGE[0]);}
     }
-    Ok(result)
+    Ok((result,timbral.clauses()))
 }
 #[cfg(test)]mod tests{
  use super::*;

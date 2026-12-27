@@ -43,13 +43,17 @@ pub(crate) fn compose(previous:&[String],form:usize,score:usize,
 /// genre label, imposed accent or borrowed musical pattern.
 pub(crate) fn compose_extended(previous:&[String],form:usize,score:usize,
     choose:&mut dyn FnMut(&str,&[&str])->Result<(usize,Value)>)->Result<Value>{
-    compose_vocabulary(previous,form,score,false,choose)
+    compose_vocabulary(previous,form,score,false,false,choose)
 }
 pub(crate) fn compose_harmonic(previous:&[String],form:usize,score:usize,
     choose:&mut dyn FnMut(&str,&[&str])->Result<(usize,Value)>)->Result<Value>{
-    compose_vocabulary(previous,form,score,true,choose)
+    compose_vocabulary(previous,form,score,true,false,choose)
 }
-fn compose_vocabulary(previous:&[String],form:usize,score:usize,harmonic:bool,
+pub(crate) fn compose_timbre(previous:&[String],form:usize,score:usize,
+    choose:&mut dyn FnMut(&str,&[&str])->Result<(usize,Value)>)->Result<Value>{
+    compose_vocabulary(previous,form,score,true,true,choose)
+}
+fn compose_vocabulary(previous:&[String],form:usize,score:usize,harmonic:bool,timbre:bool,
     choose:&mut dyn FnMut(&str,&[&str])->Result<(usize,Value)>)->Result<Value>{
     use crate::owned_sound_corpus::harmonic_language as music;
     const GROUPS:&[&[&str]]=&[
@@ -58,6 +62,7 @@ fn compose_vocabulary(previous:&[String],form:usize,score:usize,harmonic:bool,
     ];
     let mut groups=Vec::new();
     if harmonic{groups.push(music::FOCUS);groups.push(music::CHANGE);}
+    if timbre{groups.push(crate::owned_sound_corpus::timbre_language::BANDS);groups.push(crate::owned_sound_corpus::timbre_language::DENSITY);}
     groups.extend_from_slice(GROUPS);
     let mandatory="Sound, moderate level, falling dynamics, similar level to preceding".len();
     let maximum=mandatory+groups.iter().map(|g|g.iter().map(|s|s.len()+2).max().unwrap_or(0)).sum::<usize>();
@@ -110,7 +115,7 @@ fn compose_vocabulary(previous:&[String],form:usize,score:usize,harmonic:bool,
         let (index,clause)=candidates[0];
         goal.push_str(", ");goal.push_str(clause);group=index+1;
     }
-    Ok(json!({"policy":POLICY,"expressiveVocabularyPolicy":if harmonic{music::GOAL_POLICY}else{EXTENDED_POLICY},"goal":goal,"retainedPreviousSections":previous.len()-first,
+    Ok(json!({"policy":POLICY,"expressiveVocabularyPolicy":if timbre{crate::owned_sound_corpus::timbre_language::GOAL_POLICY}else if harmonic{music::GOAL_POLICY}else{EXTENDED_POLICY},"goal":goal,"retainedPreviousSections":previous.len()-first,
         "levelDecision":level_proof,"dynamicDecision":dynamic_proof,"expressiveDecisions":proofs,
         "claimsObservedFuture":false,"independentMusicalQualityAccepted":false}))
 }

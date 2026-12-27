@@ -936,27 +936,32 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             // Actual context-less native originals are valid base imagery,
             // but they do not teach the optional semantic residual. Removing
             // its exact suffix also avoids Adam decay/momentum on zero labels.
-            let semantic_absent=graph["inputs"].get(crate::owned_artwork_corpus::stochastic_detail::SEMANTIC_SUPPORT).is_some()&&
-                crate::owned_artwork_corpus::stochastic_detail::source_cells(sample)?==0;
-            let base_detail=if semantic_absent{Some(crate::owned_artwork_corpus::stochastic_detail::base_detail_graph(graph)?)}else{None};
-            let base_stage=if semantic_absent{Some(crate::owned_artwork_corpus::stochastic_detail::base_detail_stage(stage)?)}else{None};
-            let graph=base_detail.as_ref().unwrap_or(graph);let stage=base_stage.as_ref().unwrap_or(stage);
+            use crate::owned_artwork_corpus::stochastic_detail as detail;
+            let highband_absent=graph["inputs"].get(detail::STATE).is_some()&&!detail::visible_source(sample)?;
+            let semantic_absent=!highband_absent&&graph["inputs"].get(detail::SEMANTIC_SUPPORT).is_some()&&detail::source_cells(sample)?==0;
+            let pruned=if highband_absent{Some(detail::without_highband(graph,stage)?)}else if semantic_absent{
+                Some((detail::base_detail_graph(graph)?,detail::base_detail_stage(stage)?))}else{None};
+            let (graph,stage)=pruned.as_ref().map(|(g,s)|(g,s)).unwrap_or((graph,stage));
             let frozen=!focused.is_empty()&&if let Some(graphs)=recipe.get("refinementGraphs"){
                 !graphs.as_array().is_some_and(|rows|rows.contains(&stage["graph"]))
             }else{stage["corpus"]!=recipe["refinementFocus"]&&
                 !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]))};
             let none=BTreeSet::new();
             let active=if frozen{&none}else{stage_update_rosters.get(name).unwrap_or(updates)};
-            let semantic_filtered=if semantic_absent{Some(active.iter().filter(|key|!crate::owned_artwork_corpus::stochastic_detail::semantic_slot(key)).cloned().collect::<BTreeSet<_>>())}else{None};
-            if semantic_absent&&!active.is_empty()&&semantic_filtered.as_ref().is_some_and(BTreeSet::is_empty){
-                // A real consumed original, not a completed semantic lesson.
-                // No forward, backward, optimizer or acquired-root assertion.
+            let filtered=if highband_absent{Some(active.iter().filter(|key|!detail::highband_slot(key)).cloned().collect::<BTreeSet<_>>())}
+                else if semantic_absent{Some(active.iter().filter(|key|!detail::semantic_slot(key)).cloned().collect::<BTreeSet<_>>())}else{None};
+            if (highband_absent||semantic_absent)&&((!active.is_empty()&&filtered.as_ref().is_some_and(BTreeSet::is_empty))||
+                stage["objectives"].as_array().is_some_and(Vec::is_empty)){
+                // A real consumed original, not a completed appearance
+                // lesson. No forward, backward, decay, moment update or
+                // acquired-root assertion for unsupported RGB or context.
                 last=json!({"step":step+1,"stage":name,"sample":ordinal,"evidence":sample["evidence"],
-                    "optimizerSkipped":true,"semanticDetailTeachingDeferred":true,"loss":Value::Null,"gradientNorm":0.0,
+                    "optimizerSkipped":true,"semanticDetailTeachingDeferred":semantic_absent,"highbandTeachingDeferred":highband_absent,
+                    "loss":Value::Null,"gradientNorm":0.0,
                     "objective":hash_value("native-acquisition-objectives",&objective_identity(stage,transfer),b,c)?});
                 cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
             }
-            let active=semantic_filtered.as_ref().unwrap_or(active);
+            let active=filtered.as_ref().unwrap_or(active);
             if let Some(disk)=disk.as_mut(){
                 let mut policy=[rate,decay,beta1,beta2,epsilon,clipping];
                 let mut consulted=None;

@@ -15,6 +15,7 @@ internal object NexusAnimationGeneralRig {
     private val p=NexusCorpusProtocol
     private val store=NexusAnimationTakes
     internal const val SCHEMA="asterion.e04-general-rig-clip/1"
+    internal const val ACTION_CLOCK="asterion.e04-direct-learned-action-clock/1"
     data class Clip(val key:String,val file:File,val sha:String,val bytes:Long,val receipt:JSONObject)
     data class Opening(val rgba:ByteArray,val registration:JSONObject)
     private fun folder(c:Context,pin:NexusPrivateReviewSource.Binding)=store.directory(store.base(c,pin),"general-rig-clips")
@@ -56,12 +57,34 @@ internal object NexusAnimationGeneralRig {
         return Opening(rgba,registration)
     }
     fun directLearned(c:Context,pin:NexusPrivateReviewSource.Binding,source:NexusIntegratedResults.Saved,project:String,instruction:String,
-                      loop:Boolean,signal:CancellationSignal):JSONObject?{
+                      loop:Boolean,signal:CancellationSignal,directions:List<NexusAnimationStudioPlan.Direction>?=null,
+                      frames:Int=0,fps:Int=0):JSONObject?{
         val file=owner(c,source,project,signal)
-        return invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-learned-motion")
-            .put("instruction",instruction).put("loop",loop)).also{
-            require(it.getString("schema")=="actual-authored-local-quaternion-motion/2"&&it.getString("sourceSha256")==source.sha&&
-                it.getJSONArray("tracks").length()>0&&!it.getBoolean("rasterIkUsed"))
+        val request=JSONObject().put("mode","general-rig-learned-motion").put("instruction",instruction).put("loop",loop)
+        if(directions!=null){
+            require(frames>0&&fps>0&&directions.first().first==0&&directions.last().end==frames&&directions.zipWithNext().all{it.first.end==it.second.first})
+            request.put("actionClock",JSONObject().put("schema",ACTION_CLOCK).put("frames",frames).put("fps",fps)
+                .put("directions",JSONArray(directions.map{JSONObject().put("first",it.first).put("end",it.end).put("text",it.text)})))
+        }
+        return invoke(c,pin,signal,file,source.sha,source.bytes,request).also{answer->
+            require(answer.getString("sourceSha256")==source.sha&&!answer.getBoolean("rasterIkUsed"))
+            if(directions==null)require(answer.getString("schema")=="actual-authored-local-quaternion-motion/2"&&answer.getJSONArray("tracks").length()>0)
+            else{
+                require(answer.getString("schema")==ACTION_CLOCK&&answer.getInt("frames")==frames&&answer.getInt("fps")==fps)
+                val actions=answer.getJSONArray("actions");var cursor=0
+                // Native subdivision may fit an actual joint-specific
+                // context but may never drop an authored glyph or clock span.
+                for(direction in directions){
+                    val text=StringBuilder();var start=direction.first
+                    while(start<direction.end){
+                        require(cursor<actions.length());val action=actions.getJSONObject(cursor++)
+                        require(action.getInt("first")==start&&action.getInt("end") in start+1..direction.end&&action.getJSONArray("tracks").length()>0)
+                        text.append(action.getString("instruction"));start=action.getInt("end")
+                    }
+                    require(text.toString()==direction.text)
+                }
+                require(cursor==actions.length())
+            }
         }
     }
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,source:NexusIntegratedResults.Saved,project:String,knowledge:List<JSONObject>,
@@ -108,7 +131,14 @@ internal object NexusAnimationGeneralRig {
                         .put("loop",loop).put("laws",JSONArray(responsive.map(NexusResponsiveMotion::pin))).put("bytes",responseBank.length()).put("sha256",p.hex(digest.digest())))
                 }
                 val body=invoke(c,pin,signal,file,source.sha,source.bytes,q,stage,visibility,responseBank.takeIf{responsive.isNotEmpty()})
-                if(direct!=null){val motion=body.getJSONObject("witness").getJSONObject("motion");require(motion.optBoolean("sourceBoundDirectLearnedLocalRotations")||motion.optBoolean("sourceBoundDirectLearnedLocalTranslations"))}
+                if(direct!=null){val motion=body.getJSONObject("witness").getJSONObject("motion");require(motion.optBoolean("sourceBoundDirectLearnedLocalRotations")||motion.optBoolean("sourceBoundDirectLearnedLocalTranslations"))
+                    if(direct.optString("schema")==ACTION_CLOCK){
+                        val clock=motion.getJSONObject("authoredActionClock")
+                        require(clock.getString("schema")==ACTION_CLOCK&&clock.getInt("frames")==frames&&clock.getInt("fps")==fps)
+                        val actual=clock.getJSONArray("actions");val learned=direct.getJSONArray("actions");require(actual.length()==learned.length())
+                        repeat(actual.length()){i->val a=actual.getJSONObject(i);val z=learned.getJSONObject(i)
+                            require(a.getInt("first")==z.getInt("first")&&a.getInt("end")==z.getInt("end")&&a.getInt("acquiredChannels")==z.getJSONArray("tracks").length())}
+                    }}
                 if(responsive.isNotEmpty())require(body.getJSONObject("witness").getJSONObject("motion").getJSONObject("responsiveK06").getString("bankSha256")==q.getJSONObject("responsiveBank").getString("sha256"))
                 require(body.getString("schema")==SCHEMA&&body.getBoolean("sourceUnchanged")&&!body.getBoolean("qualityAccepted")&&body.getInt("frames")==frames&&body.getInt("fps")==fps)
                 if(visibility!=null){

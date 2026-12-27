@@ -192,7 +192,7 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
     // already migrated v8 numerical lineage on the following course.
     if a["profile"]=="E05"&&["soundCapacityEdition","soundHarmonicLanguage","soundObservedMacroLanguage",
         "soundArrangementLanguage","soundRhythmicClock","soundCausalProductionCurriculum",
-        "soundAcousticMacroForecast","soundAcousticForecast","soundWholeForm"].iter().any(|key|a["source"].get(*key)!=z["source"].get(*key)){
+        "soundAcousticMacroForecast","soundAcousticForecast","soundWholeForm","soundTimbreLanguage"].iter().any(|key|a["source"].get(*key)!=z["source"].get(*key)){
         return Err("E_MODEL: Sound curriculum changed; exact native semantic successor required".into());
     }
     let stage_semantics=|q:&Value|{let mut rows=q["acquisition"]["stages"].clone();
@@ -252,29 +252,30 @@ fn incremental_base(previous:&Value,provider:&Value,image:bool,b:&mut Budget<'_>
         "previousParameters":declared_parameters(previous)?,"candidateParameters":declared_parameters(provider)?});
     Ok((base,Some(receipt),BTreeSet::new()))
 }
-/// Native source semantics can advance without reallocating or forgetting
-/// the actual inherited Sound tensors. The proven v7/v8/v9 editions share
-/// the same four graph families and ledger; retain older signed transitions
-/// but teach both missing languages in one current ordinary course.
+/// Exact Sound source language editions share the actual four numerical
+/// graph families and optimizer ledger. Retain historic signed migration
+/// identities and teach the missing original-derived languages directly.
 fn sound_curriculum_successor(base:&Value,recorded:Option<&str>,b:&mut Budget<'_>)->Result<Option<Value>>{
     if !crate::owned_sound_corpus::enabled(&base["architecture"]){return Ok(None);}
     let source=&base["architecture"]["source"];
     let Some(edition)=source["soundCapacityEdition"].as_str()else{return Ok(None);};
     let (family,version)=if let Some(family)=edition.strip_suffix(".v7"){(family,7)}
-        else if let Some(family)=edition.strip_suffix(".v8"){(family,8)}else{return Ok(None);};
+        else if let Some(family)=edition.strip_suffix(".v8"){(family,8)}
+        else if let Some(family)=edition.strip_suffix(".v9"){(family,9)}else{return Ok(None);};
     if !matches!(family,"nexus.sound.studio"|"nexus.sound.concert"|"nexus.sound.symphonic"|"nexus.sound.orchestral"){return Ok(None);}
-    let latest=format!("{family}.v9");let historic=format!("{family}.v8");
+    let latest=format!("{family}.v10");
     let next_edition=recorded.unwrap_or(&latest);
-    let whole=next_edition==latest;
-    if !whole&&(version!=7||next_edition!=historic){
-        return Err("E_INTEGRITY: exact forward-only Sound curriculum identity".into());
-    }
-    if source.get("soundWholeForm").is_some()||
+    let next_version=if next_edition==format!("{family}.v8"){8}
+        else if next_edition==format!("{family}.v9"){9}
+        else if next_edition==latest{10}else{0};
+    if next_version<=version{return Err("E_INTEGRITY: exact forward-only Sound curriculum identity".into());}
+    if source.get("soundTimbreLanguage").is_some()||
+        (if version<9{source.get("soundWholeForm").is_some()}else{source["soundWholeForm"]!=crate::owned_sound_corpus::whole_form::POLICY})||
         (if version==7{source.get("soundHarmonicLanguage").is_some()}else{source["soundHarmonicLanguage"]!=crate::owned_sound_corpus::harmonic_language::POLICY})||
         source["soundObservedMacroLanguage"]!=crate::owned_sound_corpus::macro_language::POLICY||
         source["soundRhythmicClock"]!=crate::owned_sound_corpus::rhythmic_clock::POLICY||
         source["soundArrangementLanguage"]!=crate::owned_sound_corpus::arrangement_language::POLICY{
-        return Err("E_INTEGRITY: exact previous Sound macro and harmonic curriculum".into());
+        return Err("E_INTEGRITY: exact previous Sound macro, harmonic and timbral curriculum".into());
     }
     let bytes=crate::native_program::value_bytes(base,b.limits.memory_bytes,0)?;
     if bytes.checked_mul(3).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact Sound curriculum migration metadata".into());}
@@ -282,7 +283,8 @@ fn sound_curriculum_successor(base:&Value,recorded:Option<&str>,b:&mut Budget<'_
     let mut next=base.clone();
     next["architecture"]["source"]["soundCapacityEdition"]=json!(next_edition);
     next["architecture"]["source"]["soundHarmonicLanguage"]=json!(crate::owned_sound_corpus::harmonic_language::POLICY);
-    if whole{next["architecture"]["source"]["soundWholeForm"]=json!(crate::owned_sound_corpus::whole_form::POLICY);}
+    if next_version>=9{next["architecture"]["source"]["soundWholeForm"]=json!(crate::owned_sound_corpus::whole_form::POLICY);}
+    if next_version>=10{next["architecture"]["source"]["soundTimbreLanguage"]=json!("asterion.sound-observed-timbre-language/1");}
     Ok(Some(next))
 }
 /// Retain the already approved visits of the actual new teaching graphs.

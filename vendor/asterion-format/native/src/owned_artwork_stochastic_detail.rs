@@ -482,6 +482,57 @@ pub(crate) fn radiance_capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
     Ok(json!({"schema":RADIANCE_POLICY,"newParameters":0,"masterAndAdamBytes":0,"retainedAndRollbackBytes":0,"sumOfNewNodeF32Bytes":bytes,
         "largestNewNodeF32Bytes":largest,"newForwardDenseMultiplyAccumulates":0,"derivedStateTargetSupportBytes":target,"qualityVerified":false}))
 }
+/// Native source support for independent high-band losses. Alpha remains
+/// a valid original observation even when no RGB pixel is visible.
+pub(crate) fn visible_source(sample:&Value)->Result<bool>{
+    let receipt=&sample["artworkIndependentDetailObservation"];
+    if receipt["schema"]!=POLICY||receipt["generatedTeacher"]!=false||receipt["allObservedSubcellPixelsUsed"]!=true{
+        return Err("E_EVIDENCE: actual independent original detail support".into());
+    }
+    let count=receipt["actualVisibleHighbandSamples"].as_u64().ok_or("E_EVIDENCE: actual original highband sample count")?;
+    if count>0{return Ok(true)}
+    // The exceptional zero-support path validates the actual source-derived
+    // tensor, not just a metadata flag. Ordinary nonempty windows do not
+    // incur another large tensor decode.
+    let weights=crate::native_kernels::tensor_for(&sample["fields"][VALIDITY],&Value::Null)?;
+    if weights.values.iter().any(|v|*v!=0.){return Err("E_EVIDENCE: claimed absent highband support disagrees with original samples".into())}
+    if let Some(record)=sample["fields"].get(RADIANCE_VALID){
+        let weights=crate::native_kernels::tensor_for(record,&Value::Null)?;
+        if weights.values.iter().any(|v|*v!=0.){return Err("E_EVIDENCE: highband radiance cannot observe unsupported original RGB".into())}
+    }
+    Ok(false)
+}
+pub(crate) fn highband_slot(name:&str)->bool{
+    matches!(name.strip_prefix(PREFIX),Some("lift.weight"|"horizontal.weight"|"vertical.weight"|"project.weight"))||semantic_slot(name)
+}
+/// Remove just the exact independent highband course from an admitted
+/// checked graph for an empty RGB aperture. Preserve all earlier codec,
+/// alpha, texture and spatial losses; this is never a published architecture.
+pub(crate) fn without_highband(graph:&Value,stage:&Value)->Result<(Value,Value)>{
+    let rows=rows(graph)?;let(clock,_,_,_)=serving_cut(graph)?;
+    let(_,latent)=grid(graph)?;
+    let start=if graph["inputs"].get(CONDITION_GAIN).is_some(){
+        rows[..clock].iter().rposition(|r|r["op"]=="pad"&&r["inputs"]==json!([latent]))
+            .ok_or("E_MODEL: actual original detail conditioning prefix")?
+    }else{clock};
+    let output_roster=graph["outputs"].as_object().ok_or("E_MODEL: actual detail codec outputs")?;
+    // No other output may depend on a removed suffix. All old codec
+    // output identities precede the independent teacher course.
+    for (port,wire) in output_roster{
+        if detail_objective(port){continue;}
+        if !rows[..start].iter().any(|r|r["id"]==*wire){return Err("E_MODEL: unrelated acquired output cannot be pruned".into());}
+    }
+    let mut graph=graph.clone();graph["nodes"].as_array_mut().unwrap().truncate(start);
+    graph["outputs"].as_object_mut().unwrap().retain(|k,_|!detail_objective(k));
+    let mut stage=stage.clone();stage["objectives"].as_array_mut().ok_or("E_MODEL: actual detail course objectives")?
+        .retain(|v|!v["output"].as_str().is_some_and(detail_objective));
+    for key in [STATE,TIME,CONDITION_GAIN,SEMANTIC,SEMANTIC_SUPPORT,RADIANCE_ANCHOR,RADIANCE_LINEAR]{
+        graph["inputs"].as_object_mut().ok_or("E_MODEL: actual codec input roster")?.remove(key);
+        stage["inputs"].as_object_mut().ok_or("E_MODEL: actual codec teaching input roster")?.remove(key);
+    }
+    graph["parameters"].as_object_mut().ok_or("E_MODEL: actual codec parameter roster")?.retain(|k,_|!highband_slot(k));
+    Ok((graph,stage))
+}
 /// The optional semantic bank is exactly three independently owned slots.
 pub(crate) fn semantic_slot(name:&str)->bool{
     matches!(name.strip_prefix(SEMANTIC_PREFIX),Some("lift.weight"|"join.weight"|"project.weight"))
@@ -719,6 +770,13 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
             assert_eq!(radiance_base,base_teacher["architecture"]);
             let semantic_after=construct_semantic(&base_teacher,&mut b)?.unwrap();
             assert_eq!(radiance["architecture"],semantic_after["architecture"]);
+            let full=&radiance["architecture"]["programs"]["codec"];
+            let full_stage=radiance["acquisition"]["stages"].as_array().unwrap().iter().find(|row|row["entry"]=="codec").unwrap();
+            let (without,without_stage)=without_highband(full,full_stage)?;
+            let earlier_stage=old["acquisition"]["stages"].as_array().unwrap().iter().find(|row|row["entry"]=="codec").unwrap();
+            assert_eq!(&without,prior);
+            assert_eq!(&without_stage,earlier_stage);
+
             let retained=&robust["architecture"]["programs"]["codec"];
             assert_eq!(rows(retained)?.get(..rows(prior)?.len()),Some(rows(prior)?.as_slice()));
             let mut corrupt=robust.clone();let cut=serving_cut(retained)?;
@@ -827,6 +885,18 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
         // Equal-magnitude opposite encoded contrasts do not have equal
         // linear-light energy. The actual teacher differentiates them.
         assert!(actual.values[4].abs()>actual.values[8].abs());
+        Ok(())
+    }
+    #[test]fn true_empty_rgb_aperture_never_becomes_highband_training_evidence()->Result<()>{
+        let mut row=json!({"artworkIndependentDetailObservation":{"schema":POLICY,"generatedTeacher":false,"allObservedSubcellPixelsUsed":true,
+            "actualVisibleHighbandSamples":0},"fields":{(VALIDITY):{"shape":[1,1,1,2],"dtype":"f32le","values":[0.,0.]},
+            (RADIANCE_VALID):{"shape":[1,1,1,2],"dtype":"f32le","values":[0.,0.]}}});
+        assert!(!visible_source(&row)?);
+        row["fields"][RADIANCE_VALID]["values"]=json!([1.,0.]);assert!(visible_source(&row).is_err());
+        row["fields"][RADIANCE_VALID]["values"]=json!([0.,0.]);row["fields"][VALIDITY]["values"]=json!([1.,0.]);
+        assert!(visible_source(&row).is_err());
+        row["artworkIndependentDetailObservation"]["actualVisibleHighbandSamples"]=json!(1);
+        assert!(visible_source(&row)?);
         Ok(())
     }
 }

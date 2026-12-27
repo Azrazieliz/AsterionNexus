@@ -53,6 +53,40 @@ pub(crate) fn conflicting_roster_source(row:&Value,work:&str,character:&str)->bo
     let key=roster_source_key(work,character);
     roster_bindings(row).iter().any(|value|value.starts_with(&format!("wikidata-roster:{work}:"))&&value!=&key)
 }
+/// An authored, signed K01 may introduce a local series that has no
+/// external public roster. Only its actual declared title can found a new
+/// SE; a caller guess, unknown canonical code, existing spelling/retired
+/// entry or already-associated Character cannot create a second series.
+pub(crate) fn declared_series(identity:&Value)->Result<Option<String>>{
+    let text=[&identity["series"],&identity["series"]["name"],&identity["series"]["canonicalId"],&identity["series"]["code"]]
+        .into_iter().find_map(|v|v.as_str().filter(|s|!s.trim().is_empty()));
+    text.map(|s|label(&json!({"series":s}),"series")).transpose()
+}
+fn series_code(value:&str)->bool{
+    value.strip_prefix("SE").is_some_and(|v|!v.is_empty()&&v.split('-').all(|p|!p.is_empty()&&p.bytes().all(|x|x.is_ascii_digit())))
+}
+pub(crate) fn bound_series(reverse:&[Value],namespace:&str,local:&str)->Option<String>{
+    if reverse.len()!=1{return None}
+    let row=&reverse[0];let target=&row["character"];
+    if row["lifecycle"]=="retired"||row["associationStatus"]!="associated"||
+        target["namespace"]!=namespace||target["localIdentity"]!=local{return None}
+    let mut codes=std::collections::BTreeSet::new();
+    for v in [&row["scope"],&row["series_code"],&row["series"]]{
+        if let Some(s)=v.as_str().filter(|s|series_code(s)){codes.insert(s.to_owned());}
+    }
+    for relation in row["relationships"].as_array().into_iter().flatten(){
+        if relation["target"]["canonicalNamespace"]=="SE"{
+            if let Some(s)=relation["target"]["canonicalId"].as_str().filter(|s|series_code(s)){codes.insert(s.to_owned());}
+        }
+    }
+    (codes.len()==1).then(||codes.into_iter().next().unwrap())
+}
+pub(crate) fn source_declared_series(recorded:Option<&str>,selected:&str,existing:&[Value],reverse:&[Value])->bool{
+    recorded.is_some_and(|name|name==selected&&!name.is_empty()&&!series_code(name)&&
+        !name.strip_prefix("SE").is_some_and(|v|v.as_bytes().first().is_some_and(u8::is_ascii_digit)))
+        &&existing.is_empty()&&reverse.is_empty()
+}
+
 /// A selected, already signed K01 provider identity is not a label. A
 /// witnessed roster record survives localization or a changed display name.
 /// No source authority is manufactured for an unmatched identifier.
@@ -434,6 +468,28 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn new_local_series_needs_exact_signed_declaration_and_no_current_owner()->Result<()>{
+        let title=declared_series(&json!({"series":{"name":"  Original Universe  "}}))?.unwrap();
+        assert_eq!(title,"Original Universe");
+        assert!(source_declared_series(Some(&title),&title,&[],&[]));
+        assert!(!source_declared_series(Some(&title),"Different Universe",&[],&[]));
+        assert!(!source_declared_series(None,&title,&[],&[]));
+        assert!(!source_declared_series(Some("SE123"),"SE123",&[],&[]));
+        assert!(!source_declared_series(Some("SE123-bad"),"SE123-bad",&[],&[]));
+        assert!(!source_declared_series(Some(&title),&title,&[json!({"lifecycle":"retired"})],&[]));
+        assert!(!source_declared_series(Some(&title),&title,&[],&[json!({"canonicalId":"CH1"})]));
+        assert_eq!(declared_series(&json!({"series":{"name":"","canonicalId":"SE123"}}))?,Some("SE123".into()));
+        assert_eq!(declared_series(&json!({"series":""}))?,None);
+        let row=json!({"canonicalId":"CH1","lifecycle":"active","associationStatus":"associated","scope":"SE123",
+            "relationships":[{"target":{"canonicalNamespace":"SE","canonicalId":"SE123"}}],
+            "character":{"namespace":"owner-k01","localIdentity":"local-char"}});
+        assert_eq!(bound_series(&[row.clone()],"owner-k01","local-char"),Some("SE123".into()));
+        assert_eq!(bound_series(&[row.clone()],"owner-k01","another-char"),None);
+        assert_eq!(bound_series(&[row.clone(),row.clone()],"owner-k01","local-char"),None);
+        let mut conflict=row;conflict["series_code"]=json!("SE999");
+        assert_eq!(bound_series(&[conflict],"owner-k01","local-char"),None);
+        Ok(())
+    }
     #[test]fn work_source_observation_preserves_exact_binding_and_requires_actual_revision()->Result<()>{
         let mut source=json!({"provider":"wikidata","work":"Q100","workRevision":12,"workLabel":"New source label","responseSha256":"a".repeat(64)});
         assert_eq!(living_work_source(&source)?,("Q100".into(),12));

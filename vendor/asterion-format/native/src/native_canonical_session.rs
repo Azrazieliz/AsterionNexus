@@ -99,22 +99,52 @@ impl NativeSession{
         let local=operative::field(identity,"canonicalForm")?;
         if local!=reference["localIdentity"]{return Err("E_IDENTITY: retained K01 identity changed".into());}
         let name=identity["name"].as_str().filter(|s|!s.trim().is_empty()).unwrap_or(local);
-        let series=q["series"].as_str().filter(|v|!v.trim().is_empty()).or_else(||identity["series"].as_str()).or_else(||identity["series"]["name"].as_str()).ok_or("E_INCOMPLETE: actual Character series is unknown; select its canonical series")?;
+        let recorded=crate::native_session::k07_evolution::declared_series(identity)?;
         let signed_query=|this:&Self,code:&str,mode:&str,key:&str,value:&str,b:&mut Budget<'_>|{
             crate::canonical_catalog::query(&this.source.reader,&json!({"revision":expected,"canonicalNamespace":code,"mode":mode,(key):value,"locale":"*","scope":"*"}),&this.lease(),this.now,b)
         };
-        let series_result=if series.starts_with("SE")&&series.as_bytes().get(2).is_some_and(u8::is_ascii_digit){signed_query(self,"SE","get","canonicalId",series,b)?}else{signed_query(self,"SE","resolve","name",series,b)?};
-        let series_rows=series_result["entries"].as_array().ok_or("E_TYPE: canonical series results")?;
-        if series_rows.len()!=1||series_rows[0]["lifecycle"]=="retired"{return Ok(json!({"state":"series-review-required","seriesCandidates":series_rows,"published":false}));}
-        let series_row=&series_rows[0];let code=operative::field(series_row,"canonicalId")?;
-        // If the K01 recorded a series, a selected SE must agree with the
-        // actual signed identity or its resolved aliases, not an arbitrary label.
-        if let Some(recorded)=identity["series"].as_str().or_else(||identity["series"]["name"].as_str()){
-            let known=if recorded.starts_with("SE")&&recorded.as_bytes().get(2).is_some_and(u8::is_ascii_digit){signed_query(self,"SE","get","canonicalId",recorded,b)?}else{signed_query(self,"SE","resolve","name",recorded,b)?};
-            if !known["entries"].as_array().is_some_and(|rows|rows.iter().any(|r|r["canonicalId"]==code)){return Err("E_IDENTITY: selected series conflicts with signed K01 identity".into());}
-        }
         let bound=signed_query(self,"CH","character-source","characterNamespace",namespace,b)?;
         let reverse=bound["entries"].as_array().ok_or("E_TYPE: canonical Character reverse association")?;
+        let bound_series=crate::native_session::k07_evolution::bound_series(reverse,namespace,local);
+        let series=q["series"].as_str().filter(|v|!v.trim().is_empty()).map(str::trim).map(str::to_owned)
+            .or_else(||recorded.clone()).or(bound_series)
+            .ok_or("E_INCOMPLETE: actual Character series is unknown; select its canonical series")?;
+        let series_query=|this:&Self,value:&str,b:&mut Budget<'_>|{
+            if value.starts_with("SE")&&value.as_bytes().get(2).is_some_and(u8::is_ascii_digit){signed_query(this,"SE","get","canonicalId",value,b)}else{signed_query(this,"SE","resolve","name",value,b)}
+        };
+        let series_result=series_query(self,&series,b)?;
+        if series_result["complete"]!=true||series_result["revision"]!=expected||
+            series_result["namespace"]!=self.source.namespace()||series_result["canonicalAuthority"]!="pinned-signed-K07"{
+            return Err("E_EVIDENCE: exact complete signed series resolution".into());
+        }
+        let series_rows=series_result["entries"].as_array().ok_or("E_TYPE: canonical series results")?;
+        if series_rows.is_empty()&&crate::native_session::k07_evolution::source_declared_series(recorded.as_deref(),&series,series_rows,reverse){
+            // Exact reviewed signed K01 identity is the authority for a
+            // locally authored new series. It supplies no public work ID,
+            // crawling permission, inferred alias or new external claim.
+            crate::native_construct::deny_clinical_publication(&self.source_at(namespace,revision)?.manifest().manifest)?;
+            let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile")?.object;
+            let root=self.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: K07 taxonomy")?;
+            crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;
+            let selection=json!({"operation":"register-source-declared-series","source":reference,"series":series,"name":name});
+            let preview=operative::digest("independent-k01-series-intake/v1",&selection)?;
+            if q["operation"]=="preview"{return Ok(json!({"state":"ready-series","preview":preview,"selection":selection,"published":false}));}
+            if q["operation"]!="commit"||grant["commit"]!=true||q["preview"]!=preview{return Err("E_STALE: exact signed series intake preview required".into());}
+            let evidence=format!("signed-k01-series:{}:{}",reference["manifestChunk"].as_str().ok_or("E_TYPE: K01 manifest")?,revision);
+            let action=json!({"operation":"add","canonicalNamespace":"SE","intent":"Register the actual owner-selected signed K01 series",
+                "evidence":[reference["sha256"],evidence],"entry":{"canonicalName":series,"aliases":[]}});
+            let memory=b.limits.memory_bytes;
+            let result=self.maintain_canonical_inner(&expected,&action,b);b.limits.memory_bytes=memory;let mut result=result?;
+            result["intakeStage"]=json!("series-admitted");return Ok(result);
+        }
+        if series_rows.len()!=1||series_rows[0]["lifecycle"]=="retired"{return Ok(json!({"state":"series-review-required","seriesCandidates":series_rows,"published":false}));}
+        let series_row=&series_rows[0];let code=operative::field(series_row,"canonicalId")?;
+        // A signed explicit series remains controlling. Only an absent
+        // declaration can reuse a previously associated exact K01 link.
+        if let Some(recorded)=recorded.as_deref(){
+            let known=series_query(self,recorded,b)?;
+            if !known["entries"].as_array().is_some_and(|rows|rows.iter().any(|r|r["canonicalId"]==code)){return Err("E_IDENTITY: selected series conflicts with signed K01 identity".into());}
+        }
         let provider=crate::native_session::k07_evolution::intake_roster_key(series_row,local)?;
         let exact=if let Some((work,id))=&provider{
             let key=crate::native_session::k07_evolution::roster_source_key(work,id);

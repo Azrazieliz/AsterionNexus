@@ -267,10 +267,11 @@ internal object NexusArtworkTrainingSetup {
     internal fun soundCurriculumNeedsUpgrade(c:Context,prior:Prior):Boolean{
         val selected=prior.soundCurriculum?:NexusIndependentSoundSeed.declaredTier(c)
         return selected in setOf("nexus.sound.studio.v7","nexus.sound.concert.v7","nexus.sound.symphonic.v7","nexus.sound.orchestral.v7",
-            "nexus.sound.studio.v8","nexus.sound.concert.v8","nexus.sound.symphonic.v8","nexus.sound.orchestral.v8")
+            "nexus.sound.studio.v8","nexus.sound.concert.v8","nexus.sound.symphonic.v8","nexus.sound.orchestral.v8",
+            "nexus.sound.studio.v9","nexus.sound.concert.v9","nexus.sound.symphonic.v9","nexus.sound.orchestral.v9")
     }
     internal fun soundAutomaticReplayCount(c:Context,prior:Prior,count:Long,group:String?=null):Long?=
-        if(soundCurriculumNeedsUpgrade(c,prior))NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count,allowTiedDiagnostic=false)
+        if(soundCurriculumNeedsUpgrade(c,prior))NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count)
         else NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,count,!prior.targetedCourse,soundGroup=group)
     internal fun exactPreparedParent(c:Context,choice:NexusLibraryPreparedTraining.Choice,prior:Prior?,signal:CancellationSignal):Boolean{
         val row=NexusLibraryPreparedTraining.read(c,choice.id)?:return false

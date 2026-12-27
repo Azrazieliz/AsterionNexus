@@ -18,6 +18,14 @@ internal class NexusSoundSectionFeedback(private val ends:LongArray,private val 
     private var cell=0L;private var first=0.0;private var second=0.0
     private var digest=MessageDigest.getInstance("SHA-256")
     private val rows=JSONArray()
+    private val bandLabels=listOf("low-band energy","mid-band energy","high-band energy","balanced-band energy")
+    private val bands=LongArray(4)
+    fun timbre(labels:Set<String>,frames:Int){
+        require(frames>0&&position+frames<=ends[section])
+        val selected=bandLabels.indices.filter{bandLabels[it] in labels}
+        require(selected.size<=1)
+        selected.singleOrNull()?.let{i->bands[i]=Math.addExact(bands[i],frames.toLong())}
+    }
     private fun start()=if(section==0)0L else ends[section-1]
     private fun cells()=(ends[section]-start()+step-1)/step
     fun append(at:Long,bytes:ByteArray,check:()->Unit){
@@ -45,10 +53,12 @@ internal class NexusSoundSectionFeedback(private val ends:LongArray,private val 
             val observedLevel=when{rms<0.05->"very quiet";rms<0.2->"quiet";rms<0.5->"moderate level";else->"high level"}
             val observedDynamics=when{relative>0.15->"rising dynamics";relative< -0.15->"falling dynamics";else->"steady dynamics"}
             val expected=goals[section].split(", ");require(expected.size>=3&&expected[0]=="Sound")
-            rows.put(JSONObject().put("section",section).put("start",start()).put("end",position)
+            val row=JSONObject().put("section",section).put("start",start()).put("end",position)
                 .put("goal",goals[section]).put("pcmSha256",NexusCorpusProtocol.hex(digest.digest()))
                 .put("rms",rms).put("relativeDynamics",relative).put("observedLevel",observedLevel).put("observedDynamics",observedDynamics)
-                .put("levelMatched",observedLevel==expected[1]).put("dynamicsMatched",observedDynamics==expected[2]))
+                .put("levelMatched",observedLevel==expected[1]).put("dynamicsMatched",observedDynamics==expected[2])
+            if(bands.any{it>0L})row.put("observedTimbreBandFrames",JSONArray(bands.toList()))
+            rows.put(row);bands.fill(0)
             section++;samples=0;sum=0.0;first=0.0;second=0.0;cell=0;digest=MessageDigest.getInstance("SHA-256")
         }
     }

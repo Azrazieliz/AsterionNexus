@@ -40,6 +40,7 @@ use sha2::{Digest,Sha256};
 #[path="native_creator_composition.rs"]mod creator_composition;
 #[path="native_creator_taxonomy_draft.rs"]mod creator_taxonomy_draft;
 #[path="native_creator_grounding.rs"]pub(crate) mod creator_grounding;
+#[path="native_creator_cross_source_teaching.rs"]pub(crate) mod creator_cross_source_teaching;
 #[path="native_creator_local_repair.rs"]mod creator_local_repair;
 #[path="native_creator_semantics.rs"]pub(crate) mod creator_semantics;
 #[path="native_methodology_procedure.rs"]pub(crate) mod methodology_procedure;

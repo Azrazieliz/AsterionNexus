@@ -65,7 +65,7 @@ internal object NexusAnimationStudioJobs {
             // exact selected rig and authored request before durable worker
             // admission. The worker can pause and resume the same guide.
             val model=requireNotNull(rigModel);require(model.profile=="E03")
-            val pending=JSONObject().put("authoredRigClock","e04.authored-rig-clock/1").put("model",NexusIntegratedResults.uri(c,model).toString()).put("modelSha256",model.sha)
+            val pending=JSONObject().put("authoredRigClock","e04.authored-rig-clock/1").put("directLearnedActionClock",NexusAnimationGeneralRig.ACTION_CLOCK).put("model",NexusIntegratedResults.uri(c,model).toString()).put("modelSha256",model.sha)
                 .put("plan",plan).put("references",JSONArray(references.map{it.json()})).put("seconds",seconds).put("fps",fps).put("loop",loop)
                 .put("sounds",JSONArray(sounds.map{it.json()})).put("steps",steps).put("resolution",detail?.let{JSONArray(listOf(it.first,it.second))})
             q.put("pendingRig",pending)
@@ -165,7 +165,9 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     layout.optString("directSpatialMotion")=="actual-authored-local-quaternion-motion/2"){
                     try{
                         progress("Constructing direct learned local 3D motion")
-                        val motion=NexusAnimationGeneralRig.directLearned(c,pin,model,project,plan,loop,signal)
+                        val directions=if(request.optString("directLearnedActionClock")==NexusAnimationGeneralRig.ACTION_CLOCK)
+                            NexusAnimationStudioPlan.rigDirections(plan,selected,refs,total,loop,layout.getInt("contextCapacity"),true) else null
+                        val motion=NexusAnimationGeneralRig.directLearned(c,pin,model,project,plan,loop,signal,directions,total,fps)
                         motion?.let{NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,null,total,fps,loop,signal,it)}
                     }catch(e:Exception){if(!recoverableDirect(e))throw e;null}
                 }else null

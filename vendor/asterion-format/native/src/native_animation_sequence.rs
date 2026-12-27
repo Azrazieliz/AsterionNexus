@@ -334,24 +334,43 @@ impl NativeSession{
             let slots=capacity.checked_add(nodes).ok_or("E_LIMIT: direct motion context")?;
             let profile=json!({"nodes":nodes,"label_tokens":tokens,"maximum_depth":8});
             let rows=rig["directJointContexts"].as_array().ok_or("E_MODEL: actual direct joint scope")?;
-            let mut tracks=Vec::new();let closed=q["loop"]==true;
+            let action_clock=q.get("actionClock");
+            let actions=if let Some(clock)=action_clock{
+                if clock["schema"]!=general_rig::direct_actions::SCHEMA{return Err("E_TYPE: actual direct action clock schema".into());}
+                let frames=positive(&clock["frames"])?;positive(&clock["fps"])?;
+                let mut prefix=0;
+                for row in rows{
+                    let name=operative::field(&row["joint"],"joint")?;
+                    if rotations{prefix=prefix.max(learned::prompt("",name).len());}
+                    if translations{prefix=prefix.max(crate::owned_spatial_translation::prompt("",name).len());}
+                }
+                general_rig::direct_actions::clock(&clock["directions"],frames,capacity,prefix)?
+            }else{vec![general_rig::direct_actions::Action{first:0,end:0,text:instruction.to_owned()}]};
+            let mut all_tracks=vec![Vec::<Value>::new();actions.len()];
+            let mut track_holds=Vec::new();
+            let closed=q["loop"]==true&&action_clock.is_none();
             let invoke=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
                 let mut reply=self.invoke_metered(&json!({"operation":op(key),"inputs":inputs}),b,cancel.clone())?;
                 if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){return Err("E_STALE: direct learned motion revision".into());}
                 self.check_output_retention(&reply["dependencies"],"export",&cancel)?;Ok(reply["result"].take())
             };
             for row in rows{
+                let mut joint_context:Option<Value>=None;
                 for (kind,available) in [("rotation",rotations),("translation",translations)]{
                 if !available{continue;}
                 if kind=="translation"&&!rig["directTranslationMetrics"].as_array().is_some_and(|r|r.iter().any(|v|v["node"]==row["node"])){continue;}
+                for (action_index,action)in actions.iter().enumerate(){
                 b.check()?;
                 let joint=&row["joint"];let name=operative::field(joint,"joint")?;
-                let prompt=if kind=="translation"{crate::owned_spatial_translation::prompt(instruction,name)}else{learned::prompt(instruction,name)};
+                let prompt=if kind=="translation"{crate::owned_spatial_translation::prompt(&action.text,name)}else{learned::prompt(&action.text,name)};
                 let mut text=match invoke("context",json!({"text":prompt}),b){
                     Ok(v)=>v,Err(e)if e.to_string().starts_with("E_BUDGET:")||e.to_string().starts_with("E_LIMIT:")=>continue,Err(e)=>return Err(e)};
                 if text["context"]["shape"]!=json!([1,capacity,width])||text["mask"]["shape"]!=json!([1,1,1,capacity]){return Err("E_SHAPE: actual direct motion context".into());}
-                let fields=crate::native_session::typed_geometry(joint,&profile,&lex["merges"],b)?;
-                let typed=invoke("native-construction",fields,b)?;
+                let typed=if let Some(cached)=&joint_context{cached.clone()}else{
+                    let fields=crate::native_session::typed_geometry(joint,&profile,&lex["merges"],b)?;
+                    let v=invoke("native-construction",fields,b)?;
+                    if action_clock.is_some(){joint_context=Some(v.clone());}v
+                };
                 if typed["outputs"]["context"]["shape"]!=json!([1,nodes,width])||typed["outputs"]["mask"]["shape"]!=json!([1,1,1,nodes]){
                     return Err("E_SHAPE: actual learned spatial joint features".into());
                 }
@@ -370,12 +389,20 @@ impl NativeSession{
                         !closed||(0..4).map(|i|a[i]*z[i]).sum::<f64>().abs()>=0.99999
                     }else{false}
                 })else{continue;};
-                tracks.push(json!({"node":row["node"],"joint":joint,"kind":kind,"curve":selected["value"],"decodePolicy":answer["decode_policy"]}));
+                let track=json!({"node":row["node"],"joint":joint,"kind":kind,"curve":selected["value"],"decodePolicy":answer["decode_policy"]});
+                if action_clock.is_some(){track_holds.push(self.reserve_external(crate::native_program::value_bytes(&track,b.limits.memory_bytes,0)?)?);}
+                all_tracks[action_index].push(track);
+                }
                 }
             }
-            if tracks.is_empty(){return Err("E_EVIDENCE: no complete native learned quaternion curves".into());}
-            let out=json!({"schema":learned::MARKER,"sourceSha256":rig["sourceSha256"],"rigDigest":rig["directRigDigest"],
-                "revision":self.source.revision(),"namespace":self.source.namespace(),"tracks":tracks,"travelMetricDigest":rig["directTranslationMetricDigest"],"rasterIkUsed":false,"independentMotionQualityVerified":false});
+            if all_tracks.iter().any(Vec::is_empty){return Err("E_EVIDENCE: an actual authored action has no complete native learned local curves".into());}
+            let mut out=json!({"schema":learned::MARKER,"sourceSha256":rig["sourceSha256"],"rigDigest":rig["directRigDigest"],
+                "revision":self.source.revision(),"namespace":self.source.namespace(),"travelMetricDigest":rig["directTranslationMetricDigest"],"rasterIkUsed":false,"independentMotionQualityVerified":false});
+            if let Some(clock)=action_clock{
+                out["schema"]=json!(general_rig::direct_actions::SCHEMA);out["frames"]=clock["frames"].clone();out["fps"]=clock["fps"].clone();
+                out["actions"]=json!(actions.into_iter().zip(all_tracks).map(|(action,tracks)|json!({
+                    "first":action.first,"end":action.end,"instruction":action.text,"tracks":tracks})).collect::<Vec<_>>());
+            }else{out["tracks"]=json!(all_tracks.remove(0));}
             b.output(&out)?;return Ok(out);
         }
         if matches!(q["mode"].as_str(),Some("general-rig-inspect"|"general-rig-build"|"general-rig-render")){
@@ -762,6 +789,7 @@ impl NativeSession{
         // Multiple exact K01 references remain distinct acquired context
         // pages. They must all belong to the selected Knowledge closure.
         let character_rows=q.get("characterAnchors").map(|v|v.as_array().ok_or("E_TYPE: actual E04 character source roster")).transpose()?;
+        if q.get("appearanceHistory").is_some()&&!appearance_trained{return Err("E_CAPABILITY: historical appearance requires the actual acquired E04 appearance head".into());}
         if character_rows.is_some()&&!appearance_trained{return Err("E_CAPABILITY: character appearance pages require the acquired E04 appearance head".into());}
         let mut character_sources=Vec::new();let mut _character_memory=None;
         if let Some(rows)=character_rows{
@@ -799,24 +827,54 @@ impl NativeSession{
                 // consumed opening; the ordinary source-conditioned latent
                 // and explicit authored shot direction remain authoritative.
                 let mut sources=Vec::new();
-                if let Some((first,next))=current{sources.push(("current-known",first,next,None));
-                    if let Some(identity)=anchor.as_deref(){if identity!=first&&next.is_none_or(|v|v!=identity){sources.push(("sequence-opening",identity,None,None));}}}
-                for (character,resource,projection,data) in &character_sources{sources.push(("character-reference",data.as_slice(),None,Some((*character,*resource,*projection))));}
+                if let Some((first,next))=current{sources.push(("current-known",first,next,None,None));
+                    if let Some(identity)=anchor.as_deref(){if identity!=first&&next.is_none_or(|v|v!=identity){sources.push(("sequence-opening",identity,None,None,None));}}}
+                for (character,resource,projection,data) in &character_sources{sources.push(("character-reference",data.as_slice(),None,Some((*character,*resource,*projection)),None));}
+                // Historical pages use the very same acquired
+                // appearance encoder as observed opening samples.
+                let mut history=Vec::<(u64,String,Vec<u8>)>::new();let mut history_holds=Vec::new();
+                if let Some(request)=q.get("appearanceHistory"){
+                    if request["schema"]!="e04.observed-source-plane-appearance-history/1"{return Err("E_TYPE: actual causal appearance history schema".into());}
+                    let before=request["consumedBefore"].as_u64().filter(|v|*v>0).ok_or("E_EVIDENCE: actual consumed source-plane clock")?;
+                    if q["motionClock"]["schema"]=="e04.film-motion/1"&&q["motionClock"]["offset"]!=before{return Err("E_BINDING: observed appearance and actual film clock disagree".into());}
+                    let rows=request["frames"].as_array().ok_or("E_TYPE: actual source-plane history rows")?;
+                    let mut seen_frames=std::collections::BTreeSet::new();
+                    let mut seen=std::collections::BTreeSet::new();
+                    let available=(b.limits.memory_bytes.saturating_sub(reserve)/3).min(self.available_memory()?);
+                    let mandatory=per_page.checked_mul(sources.len()as u64).ok_or("E_LIMIT: actual context pages")?;
+                    let per_history=per_page.checked_add(stride as u64).ok_or("E_LIMIT: actual historical context and source bytes")?;
+                    let mut room=available.saturating_sub(mandatory);
+                    for row in rows{
+                        let frame=row["sourceFrame"].as_u64().filter(|v|*v<before).ok_or("E_EVIDENCE: future source-plane appearance is not a causal lesson")?;
+                        let sha=operative::field(row,"sha256")?;
+                        if sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_hexdigit())||!seen.insert(sha)||!seen_frames.insert(frame){return Err("E_BINDING: unique observed historical appearance pins".into());}
+                        if room<per_history{continue;}
+                        let Ok(held)=self.reserve_external(stride as u64)else{continue};
+                        let data=super::canvas::bytes(operative::field(row,"rgba")?,stride)?;
+                        b.charge(stride as u64,0)?;
+                        if format!("{:x}",Sha256::digest(&data))!=sha{return Err("E_INTEGRITY: actual prior source-plane appearance bytes".into());}
+                        if sources.iter().any(|(_,a,z,_,_)|*a==data.as_slice()||z.is_some_and(|v|v==data.as_slice())){continue;}
+                        room-=per_history;history_holds.push(held);history.push((frame,sha.to_owned(),data));
+                    }
+                }
+                for (frame,_,data) in &history{sources.push(("historical-source-plane",data.as_slice(),None,None,Some(*frame)));}
                 // Context cache stores the complete stable independent
                 // source roster, not whichever character was processed last.
-                let multi_key=if !character_sources.is_empty(){Some(operative::digest_metered("e04-independent-character-appearance/1",&json!({
+                let multi_key=if !character_sources.is_empty()||!history.is_empty(){let mut scope=json!({
                     "revision":self.source.revision(),"extent":[w,h,nodes,tokens],"specialistRoute":requested,
                     "characters":character_sources.iter().map(|(c,r,p,_)|json!([c,r,p])).collect::<Vec<_>>(),
-                    "opening":anchor.as_deref().map(|a|format!("{:x}",Sha256::digest(a)))}),&mut |n|b.charge(n,0))?)}else{None};
+                    "opening":anchor.as_deref().map(|a|format!("{:x}",Sha256::digest(a)))});
+                    if !history.is_empty(){scope["historicalSourcePlanes"]=json!(history.iter().map(|(frame,sha,_)|json!([frame,sha])).collect::<Vec<_>>());}
+                    Some(operative::digest_metered("e04-independent-character-appearance/1",&scope,&mut |n|b.charge(n,0))?)}else{None};
                 let mut multi_retained=serde_json::Map::new();
                 let multi_cached=multi_key.as_ref().and_then(|key|self.e04_opening_appearance_cache.borrow().as_ref().filter(|row|&row.key==key).map(|row|row.primary.clone()));
                 let needed=per_page.checked_mul(sources.len()as u64).ok_or("E_LIMIT: causal appearance context pages")?;
                 let available=b.limits.memory_bytes.saturating_sub(reserve)/3;
                 if needed>available{return Err("E_RESOURCE_EXHAUSTED: actual E04 causal appearance context pages".into());}
                 let _appearance_hold=self.reserve_external(needed)?;
-                for (role,first,next,character) in sources{
+                for (role,first,next,character,history_frame) in sources{
                     let first_sha=format!("{:x}",Sha256::digest(first));
-                    let stable=next.is_none()&&(anchor.as_deref()==Some(first)||character.is_some());
+                    let stable=next.is_none()&&(anchor.as_deref()==Some(first)||character.is_some()||history_frame.is_some());
                     let cache_key=if stable&&multi_key.is_none(){Some(operative::digest_metered("e04-actual-opening-appearance/1",&json!({"revision":self.source.revision(),"source":first_sha,
                         "extent":[w,h,nodes,tokens],"specialistRoute":requested}),&mut |n|b.charge(n,0))?)}else{None};
                     let cached=if stable&&multi_key.is_some(){multi_cached.as_ref().and_then(|cache|cache.get(&first_sha).cloned())}else{cache_key.as_ref().and_then(|key|self.e04_opening_appearance_cache.borrow().as_ref().filter(|row|&row.key==key).map(|row|row.primary.clone()))};
@@ -845,6 +903,7 @@ impl NativeSession{
                     let mut receipt=json!({"role":role,"firstSha256":first_sha,
                         "secondSha256":next.map(|z|format!("{:x}",Sha256::digest(z))),"knownFrames":1+usize::from(next.is_some()),"reusedExactOpeningContext":reused});
                     if let Some((identity,resource,_))=character{receipt["characterSha256"]=json!(identity);receipt["canonicalResourceSha256"]=json!(resource);}
+                    if let Some(frame)=history_frame{receipt["sourceFrame"]=json!(frame);receipt["priorGeneratedOrAuthoredSourcePlane"]=json!(true);receipt["reusedExactObservedAppearanceContext"]=json!(reused);}
                     receipts.push(receipt);
                 }
                 if let Some(key)=multi_key.filter(|_|multi_cached.is_none()){

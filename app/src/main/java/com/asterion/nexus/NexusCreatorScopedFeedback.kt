@@ -73,7 +73,10 @@ internal object NexusCreatorScopedFeedback {
             a["observations"]?.jsonArray?.firstOrNull()?.jsonObject?.get("association")==
             z["observations"]?.jsonArray?.firstOrNull()?.jsonObject?.get("association")
 
-    fun retain(proposal:JsonObject,proof:JsonObject):JsonObject?=runCatching{
+    fun retain(proposal:JsonObject,proof:JsonObject):JsonObject?=
+        retainLocal(proposal,proof)?:retainCrossSource(proposal,proof)
+
+    private fun retainLocal(proposal:JsonObject,proof:JsonObject):JsonObject?=runCatching{
         val teaching=proof["sourceRepairTeaching"] as? JsonObject?:return null
         if(teaching["fullEquivalent"]?.jsonPrimitive?.booleanOrNull!=false)return null
         val tree=teaching["tree"] as? JsonObject?:return null
@@ -102,14 +105,48 @@ internal object NexusCreatorScopedFeedback {
         }
     }.getOrNull()
 
+    private fun retainCrossSource(proposal:JsonObject,proof:JsonObject):JsonObject?=runCatching{
+        val teaching=proof["compactCrossSourceTeaching"] as? JsonObject?:return null
+        val reopen=teaching["reopen"] as? JsonObject?:return null
+        if(reopen["schema"]?.jsonPrimitive?.content!="asterion.creator-scoped-cross-source-reopening/1"||
+            reopen["coherentSourceContentPreserved"]?.jsonPrimitive?.booleanOrNull!=true)return null
+        val composition=proof["composition"] as? JsonObject?:return null
+        if(composition["state"]?.jsonPrimitive?.content!="compact-cross-source-learned-recovery"||
+            composition["resolvedDisputedPaths"]!=reopen["exactDisputedPaths"]||
+            composition["actualLearnedContextDigest"]!=reopen["compactContextDigest"])return null
+        val tree=teaching["tree"] as? JsonObject?:return null
+        val context=teaching["context"] as? JsonObject?:return null
+        val claims=proof["sourceGrounding"]?.jsonObject?.get("claims")?.jsonArray?:return null
+        val requested=reopen.getValue("sourceClaims").jsonArray
+        if(requested.isEmpty()||requested.any{item->
+                val claim=item.jsonObject.getValue("finalClaim").jsonObject
+                claims.none{it==claim}||claim["state"]?.jsonPrimitive?.content!="supported"
+            })return null
+        val confirmed=reopen.getValue("confirmed").jsonObject
+        val finalPaths=reopen.getValue("finalPaths").jsonObject
+        if(confirmed.isEmpty()||confirmed.keys!=finalPaths.keys||confirmed.any{(rawPath,value)->
+            val finalPath=finalPaths.getValue(rawPath).jsonPrimitive.content
+            actual(proposal,finalPath)!=value||!sameScopedTree(tree,rawPath,value)
+        })return null
+        buildJsonObject{
+            put("schema",PAIR);put("tree",tree);put("context",context)
+            put("scope",buildJsonObject{put("schema","asterion.creator-scoped-cross-source-repair/1");put("reopen",reopen)})
+        }
+    }.getOrNull()
+
     fun tested(raw:String,proposal:JsonObject,pin:NexusPrivateReviewSource.Binding,test:JSONObject,checkedDomain:Boolean):String?=runCatching{
         if(!checkedDomain||!NexusCreatorDomainTrials.matchesTestedSource(pin.profile,JSONObject(proposal.toString()),test))return null
         val pair=Json.parseToJsonElement(raw).jsonObject
         if(pair["schema"]?.jsonPrimitive?.content!=PAIR)return null
         val tree=pair.getValue("tree").jsonObject;val scope=pair.getValue("scope").jsonObject
         if(tree.getValue("derivative").jsonPrimitive.content!=pin.profile)return null
-        val confirmed=scope.getValue("confirmed").jsonObject
-        if(confirmed.isEmpty()||confirmed.any{(path,value)->actual(proposal,path)!=value||!sameScopedTree(tree,path,value)})return null
+        val reopen=scope["reopen"] as? JsonObject
+        val confirmed=(reopen?:scope).getValue("confirmed").jsonObject
+        val finalPaths=reopen?.get("finalPaths") as? JsonObject
+        if(confirmed.isEmpty()||confirmed.any{(path,value)->
+                val finalPath=finalPaths?.get(path)?.jsonPrimitive?.content?:path
+                actual(proposal,finalPath)!=value||!sameScopedTree(tree,path,value)
+            })return null
         val independent=buildJsonObject{
             put("fileSha256",pin.sha);put("workSha256",NexusCorpusProtocol.digest(pin.namespace))
             put("observationSha256",NexusCorpusProtocol.digest(test));put("operationalTestPassed",true)

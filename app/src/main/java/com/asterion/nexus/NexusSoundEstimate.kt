@@ -12,7 +12,7 @@ internal object NexusSoundEstimate {
     private const val MIB=1L shl 20
     private val p=NexusCorpusProtocol
     data class Edition(val rate:Int,val channels:Int,val window:Int,val prefix:Int,
-                       val score:Int,val form:Int,val briefFloor:Int?,val merges:Boolean,val acousticGoal:Boolean=false,val sharedRhythm:Boolean=false,val harmonicGoal:Boolean=false,val wholeForm:Boolean=false){
+                       val score:Int,val form:Int,val briefFloor:Int?,val merges:Boolean,val acousticGoal:Boolean=false,val sharedRhythm:Boolean=false,val harmonicGoal:Boolean=false,val wholeForm:Boolean=false,val timbreGoal:Boolean=false){
         init{
             require(rate>0&&channels in 1..(Short.MAX_VALUE/3)&&rate<=Int.MAX_VALUE/(3*channels)&&
                 prefix>=2&&prefix<=window/2&&window-prefix>=4&&score>2&&form>1&&
@@ -39,7 +39,8 @@ internal object NexusSoundEstimate {
             row.optString("acousticMacroLanguagePolicy")=="asterion.sound-acoustic-macro-language/1",
             row.optString("sharedRhythmPolicy")=="asterion.sound-shared-master-rhythm/1",
             row.optString("harmonicGoalPolicy")=="asterion.sound-acquired-harmonic-goal/1",
-            row.optString("wholeFormPolicy")=="asterion.sound-whole-form-clock/1")
+            row.optString("wholeFormPolicy")=="asterion.sound-whole-form-clock/1",
+            row.optString("timbreGoalPolicy")=="asterion.sound-acquired-timbre-goal/1")
     }
     fun lines(score:String):List<String>{
         if(score.isNotEmpty())require(NexusJournalWire.admitLocal(score.length.toLong(),16))
@@ -120,7 +121,7 @@ internal object NexusSoundEstimate {
         val route=NexusMeasuredProduction.current(c,pin,permit)
         val layout=NexusVisualKnowledge.read(c,pin,signal){native->
             val q=JSONObject().put("method","nativeSoundSequence").put("mode","inspect")
-                .put("describePrompt",true).put("describeSharedRhythm",true).put("describeHarmonicGoals",true).put("describeWholeForm",true).put("expected",pin.revision)
+                .put("describePrompt",true).put("describeSharedRhythm",true).put("describeHarmonicGoals",true).put("describeWholeForm",true).put("describeTimbreGoals",true).put("expected",pin.revision)
             edition(JSONObject(native.request(q.toString())),pin.revision)
         }
         signal.throwIfCanceled()

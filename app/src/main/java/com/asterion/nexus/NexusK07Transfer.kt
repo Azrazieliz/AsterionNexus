@@ -238,6 +238,16 @@ internal object NexusK07Transfer {
         }
         result
     }
+    /** A new source-declared local series is signed first, then Character
+     * intake is resolved again against that actual current head. The two
+     * existing native CAS operations remain individually recoverable; a
+     * cancelled partial success is never mistaken for a completed CH. */
+    fun completeIndependentIntake(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,source:JSONObject,
+                                  series:String?,s:CancellationSignal,approvedPreview:JSONObject?=null,
+                                  current:()->Unit={}):JSONObject=NexusK07IntakePlan.complete(approvedPreview,
+        preview={independentIntake(c,file,g,key,source,series,null,s)},
+        commit={preview->independentIntake(c,file,g,key,source,series,preview,s)},
+        current={s.throwIfCanceled();current()})
     /** Direct tag and roster maintenance reuses the active K07 writer, never
      * an E09 research setup. Every published native revision refreshes the
      * E08 catalog locator while earlier exact references remain readable. */
@@ -251,6 +261,8 @@ internal object NexusK07Transfer {
             NexusK07Catalog.remember(c,saved,prior);NexusK07Catalog.remember(c,saved,current)
             write(c,saved.put("catalog",current).put("head",current.getString("revision")))
             NexusPhoneBudget.changed("K07")
+            if(request.optString("operation") in setOf("add-series","register-character","add-tag"))
+                runCatching{NexusK07IntakeQueue.wake(c)}
         }
         result
     }
@@ -285,9 +297,16 @@ internal object NexusK07Transfer {
     }
     /** Consume the current signed reverse association rather than rewriting the
      * immutable K01 receipt or treating a local queue flag as canonical fact. */
-    fun associated(c:Context,source:JSONObject,s:CancellationSignal):Boolean=exclusive(c){
-        val saved=read(c)?:return@exclusive false
-        if(saved.optString("phase")!="local-k07")return@exclusive false
+    fun associated(c:Context,source:JSONObject,s:CancellationSignal):Boolean=associatedSources(c,listOf(source),s).contains(source.getString("sha256"))
+
+    /** Reopen the one exact signed head for the selected K01 source roster.
+     * When a formerly unresolved exact taxonomy term is admitted, that
+     * existing Character needs a new projection even though K01 bytes are
+     * unchanged. Only those sources are re-intaken; no image work occurs. */
+    fun associatedSources(c:Context,sources:List<JSONObject>,s:CancellationSignal):Set<String> = exclusive(c){
+        if(sources.isEmpty())return@exclusive emptySet()
+        val saved=read(c)?:return@exclusive emptySet()
+        if(saved.optString("phase")!="local-k07")return@exclusive emptySet()
         val file=retainedFile(c,saved,s);val prior=saved.getJSONObject("catalog")
         val fresh=if(file.length()!=prior.getLong("bytes"))NexusK07Catalog.latest(c,file,saved,prior,s) else prior
         val admission=NexusNativeTaskOptions.parse(fresh.getJSONObject("opening").toString())
@@ -298,12 +317,47 @@ internal object NexusK07Transfer {
         org.asterion.runtime.NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reader->
             s.setOnCancelListener(reader::cancel)
             try{
-                val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","character-source")
-                    .put("canonicalNamespace","CH").put("namespace",fresh.getString("namespace")).put("revision",fresh.getString("revision"))
-                    .put("characterNamespace",source.getString("namespace"))
-                val rows=JSONObject(reader.request(q.toString())).getJSONArray("entries")
-                (0 until rows.length()).any{i->val row=rows.getJSONObject(i);val target=row.optJSONObject("character")
-                    row.optString("associationStatus")=="associated"&&target!=null&&listOf("namespace","revision","object","manifestChunk","localIdentity").all{target.optString(it)==source.optString(it)}}
+                val revision=fresh.getString("revision");val namespace=fresh.getString("namespace")
+                fun query(mode:String,family:String?=null,field:String?=null,value:String?=null):org.json.JSONArray{
+                    s.throwIfCanceled()
+                    val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode",mode)
+                        .put("namespace",namespace).put("revision",revision)
+                    if(family!=null)q.put("canonicalNamespace",family)
+                    if(field!=null)q.put(field,value)
+                    val reply=JSONObject(reader.request(q.toString()))
+                    require(reply.getBoolean("complete")&&reply.getString("revision")==revision&&reply.getString("namespace")==namespace&&
+                        reply.getString("canonicalAuthority")=="pinned-signed-K07"&&reply.get("ownerWrite")==false)
+                    return reply.getJSONArray("entries")
+                }
+                val definitions by lazy{
+                    val rows=query("creator-study-families")
+                    (0 until rows.length()).map{rows.getJSONObject(it)}.filter{it.optString("state")=="active"}
+                        .associate{it.getString("canonicalNamespace") to it.getJSONObject("definition")}
+                }
+                val activeTags=hashMapOf<String,Boolean>()
+                fun registered(term:String):Boolean=activeTags.getOrPut(term){
+                    val family=Regex("^[A-Za-z]+").find(term)?.value?:return@getOrPut false
+                    val definition=definitions[family]?:return@getOrPut false
+                    val ordinals=term.removePrefix(family).split('-')
+                    if(definition.optString("kind")!="tag"||ordinals.first().length<definition.getInt("minimumDigits")||
+                        ordinals.size-1>definition.getInt("maxDepth")||ordinals.any{part->part.isEmpty()||
+                            part.any{it !in '0'..'9'}||part.toULongOrNull()==null})return@getOrPut false
+                    // Point semantic lookup skips a full canonical population
+                    // verification and revalidates the actual signed term.
+                    val rows=query("creator-study-term",family,"canonicalId",term)
+                    rows.length()==1&&rows.getJSONObject(0).let{row->
+                        row.optString("canonicalNamespace")==family&&row.optString("canonicalId")==term&&
+                            row.optString("taxonomyScope") in setOf("subject","image")
+                    }
+                }
+                val exact=hashSetOf<String>()
+                for(source in sources){
+                    s.throwIfCanceled()
+                    val rows=query("character-source","CH","characterNamespace",source.getString("namespace"))
+                    if(!NexusK07IntakePlan.currentAssociation(source,rows,::registered))continue
+                    exact.add(source.getString("sha256"))
+                }
+                exact
             }finally{s.setOnCancelListener(null)}
         }
     }
