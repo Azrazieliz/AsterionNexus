@@ -839,6 +839,21 @@ pub(crate) fn structure_motion(context:Value,b:&mut Budget,c:&AtomicBool)->Resul
     }
     Ok(result)
 }
+pub(crate) fn structure_motion_phase(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=structure_motion(context,b,c)?;
+    if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("motionPhaseSynthesis");}
+    let actual=b.with_live_scope(|b|motion_clock::phase_synthesis(&result,b,c));
+    let report=match actual{
+        Ok(report)=>report,
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>
+            Some(json!({"schema":"asterion.creator-motion-phase-synthesis/1","state":"resource-pending","canonicalTruth":false})),
+        Err(error)=>return Err(error)
+    };
+    if let Some(report)=report{
+        let n=crate::native_program::value_bytes(&report,b.max_bytes,0)?;
+        if b.reserve(n.checked_add(256).ok_or("E_LIMIT: retained Motion phase synthesis")?).is_ok(){result["task"]["motionPhaseSynthesis"]=report;}
+    }Ok(result)
+}
 #[path="native_creator_method_source.rs"]mod method_source;
 pub(crate) fn structure_method_source(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     structure_method_source_policy(context,false,b,c)

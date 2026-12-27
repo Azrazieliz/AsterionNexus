@@ -903,8 +903,9 @@ impl NativeSession{
                 if k.offset>at||k.duration-k.offset>left{return Err("E_CLOCK: drawing outside E04 Motion".into())}
                 visible=visible.min(k.duration-k.offset);
             }
-            crate::knowledge_media::retime_window(&mut rgba[start*stride..(start+visible)*stride],
+            let direction=crate::knowledge_media::retime_window(&mut rgba[start*stride..(start+visible)*stride],
                 w,h,&q["knowledge"],clock,b)?;
+            if !direction.is_null(){result["directionalMotionAlignment"]=direction;}
             result["motionClock"]=clock.clone();
         }
         if let Some(keys)=&keys{

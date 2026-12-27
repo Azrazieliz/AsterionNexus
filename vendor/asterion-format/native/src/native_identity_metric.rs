@@ -4,7 +4,7 @@
 //! ranking on held-out reviewed originals decides whether the alternative
 //! geometry improves retrieval. Neither rankings nor empirical frontiers
 //! are calibrated identity probabilities or exclusion authority.
-use super::{Budget,Result,Value,json,normalize,adapt,retain_mode,Mode,vector};
+use super::{Budget,Result,Value,json,normalize,adapt,retain_weighted_mode,Mode,vector};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
@@ -71,9 +71,23 @@ pub(super) fn activated(model:&Value,dimension:usize)->Result<Option<Active<'_>>
     Ok(Some(Active{weights,frontier,bank}))
 }
 
+// Distinct reviewed views remain available to retrieval; a prolific
+// source group is not a larger vote in the learned identity geometry.
+fn source_counts<'a>(samples:&[&Sample<'a>],b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<&'a str,u64>>{
+    let mut counts=BTreeMap::<&str,u64>::new();
+    for row in samples{
+        b.charge(1,c)?;
+        if !counts.contains_key(row.source){b.reserve(128)?;}
+        let n=counts.entry(row.source).or_default();
+        *n=n.checked_add(1).ok_or("E_LIMIT: identity source views")?;
+    }
+    Ok(counts)
+}
 fn basis(samples:&[&Sample<'_>],b:&mut Budget,c:&AtomicBool)->Result<Vec<Mode>>{
+    let counts=source_counts(samples,b,c)?;
     let mut modes=Vec::new();
-    for row in samples{retain_mode(&mut modes,row.embedding,b,c)?;}
+    for row in samples{retain_weighted_mode(&mut modes,row.embedding,1./counts[row.source]as f64,b,c)?;}
+    b.release(counts.len()as u64*128);
     Ok(modes)
 }
 fn rank(query:&Sample<'_>,bank:&BTreeMap<&str,Vec<Mode>>,weights:Option<&[f64]>,population:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
@@ -168,15 +182,20 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
         let mut within=vec![0.;d];
         for group in train.values().filter(|v|independent(v)){
             b.reserve((d as u64).checked_mul(8).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: identity class means")?)?;
+            let counts=source_counts(group,b,c)?;
+            let n=counts.len()as f64;
             let mut mean=vec![0.;d];
             for row in group{
                 b.charge(d as u64,c)?;
-                for (m,x) in mean.iter_mut().zip(row.embedding){*m+=x/group.len()as f64;}
+                let weight=1./(counts[row.source]as f64*n);
+                for (m,x) in mean.iter_mut().zip(row.embedding){*m+=x*weight;}
             }
             for row in group{
                 b.charge(d as u64,c)?;
-                for ((w,x),m) in within.iter_mut().zip(row.embedding).zip(&mean){*w+=(x-m).powi(2)/group.len()as f64/multi as f64;}
+                let weight=1./(counts[row.source]as f64*n*multi as f64);
+                for ((w,x),m) in within.iter_mut().zip(row.embedding).zip(&mean){*w+=(x-m).powi(2)*weight;}
             }
+            b.release(counts.len()as u64*128);
             means.push(mean);
         }
         let mut center=vec![0.;d];let mut between=vec![0.;d];
@@ -257,6 +276,7 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             "regressedOriginals":regressed,"exactFeatureDuplicatesExcluded":duplicates,"unseenFitIdentityExcluded":unseen,
             "heldOutRecallFrontier":max_rank,"sourceDisjoint":true,"partition":"reviewed-source-group-first-hex-nibble-mod4/1",
             "assessment":"local-reviewed-source-group-rank-not-independent-work-or-open-set-calibration",
+            "sourceViewWeighting":"one-vote-per-reviewed-source-group-and-identity",
             "fitModePreparation":if bank_prepared{"immutable-transformed-banks"}else{"streaming-exact-transformation"},
             "confidenceCalibrated":false,"qualityAccepted":false,"canonicalWrite":false,"exclusionAuthority":false});
         // Independently fit and assess the expanded descriptor. The base
@@ -294,6 +314,21 @@ mod tests{
     }
     fn references(rows:&[Fixture])->Vec<Sample<'_>>{rows.iter().map(|r|Sample{
         identity:&r.identity,source:&r.source,embedding:&r.embedding}).collect()}
+    #[test]fn identity_mode_fit_preserves_views_without_correlated_repeat_bias(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let mut rows=vec![sample("CH1","1",vec![1.,0.,0.]),sample("CH1","2",vec![0.8,0.6,0.])];
+        let base=references(&rows);
+        let base_modes=basis(&base.iter().collect::<Vec<_>>(),&mut b,&c).unwrap();
+        drop(base);
+        // A related source can provide distinct views but its aggregate
+        // contribution is still exactly one independent source vote.
+        rows.extend((0..4).map(|_|sample("CH1","1",vec![1.,0.,0.])));
+        let linked=references(&rows);
+        let modes=basis(&linked.iter().collect::<Vec<_>>(),&mut b,&c).unwrap();
+        assert_eq!(modes.len(),1);
+        assert_eq!(modes[0].originals,6);
+        for (x,y) in base_modes[0].direction.iter().zip(&modes[0].direction){assert!((x-y).abs()<1e-12);}
+    }
     #[test]fn changes_in_style_axes_learn_from_same_identity_views_and_improve_held_out_retrieval(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
         let rows=vec![

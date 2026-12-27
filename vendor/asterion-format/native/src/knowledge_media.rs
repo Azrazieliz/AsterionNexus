@@ -315,6 +315,9 @@ fn premultiplied(s:&warp::Surface<'_>,at:usize,plane:usize)->[f64;4]{
     [rgb(0),rgb(1),rgb(2),alpha]
 }
 fn displacement(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,b:&mut Budget<'_>)->Result<Vec<FlowCell>>{
+    displacement_with_regions(s,plane,w,h,lo,None,b)
+}
+fn displacement_with_regions(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,retained:Option<&directional::Observed>,b:&mut Budget<'_>)->Result<Vec<FlowCell>>{
     if w<7||h<7{return Ok(Vec::new())}
     let nx=(w+7)/8;let ny=(h+7)/8;let pixels=w*h;
     let read=|t:usize,i:usize|{
@@ -323,7 +326,7 @@ fn displacement(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,b:&mut
         if alpha<0.{return None;}
         Some(std::array::from_fn(|c|s.at(c*plane+at,plane)as f32))
     };
-    let coarse=crate::owned_animation_corpus::borrowed_motion_regions(w,h,&read,b)?;
+    let coarse=if let Some(p)=retained{*p}else{crate::owned_animation_corpus::borrowed_motion_regions(w,h,&read,b)?};
     let find=|a:usize,z:usize,x:i32,y:i32,guess:[i32;2],b:&mut Budget<'_>|->Result<Option<([i32;2],f64)>>{
         let mut best=f64::INFINITY;let mut next=best;
         let mut delta=[0,0];let mut same=f64::INFINITY;
@@ -390,6 +393,7 @@ fn bilinear(x:f64,y:f64,w:usize,h:usize,value:impl Fn(usize)->f64)->f64{
 }
 
 #[path="knowledge_motion_warp.rs"]mod warp;
+#[path="knowledge_motion_directional.rs"]mod directional;
 
 // Coalesce evidence before retiming. Sequential warps would change the
 // second study's input and silently let the order of selection win. The

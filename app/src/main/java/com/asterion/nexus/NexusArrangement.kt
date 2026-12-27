@@ -90,6 +90,11 @@ internal object NexusArrangement {
         val autoPartition=autoGoal&&sections.size==1&&formerAutoBasis!=null&&
             !NexusSoundGoalPin.has(c,formerAutoBasis)&&NexusSoundArrangementLookup.read(c,formerAutoBasis)==null
         if(autoPartition)record.put("automaticSectionClockPolicy",NexusSoundAutoSections.POLICY)
+        val originalVocabulary="asterion.sound-acquired-expressive-goal/1"
+        val previousVocabularyBasis=if(autoGoal)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
+        val expressiveVocabulary=previousVocabularyBasis!=null&&!NexusSoundGoalPin.has(c,previousVocabularyBasis)&&
+            NexusSoundArrangementLookup.read(c,previousVocabularyBasis)==null
+        if(expressiveVocabulary)record.put("automaticGoalVocabularyPolicy",originalVocabulary)
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val inputs=p.copy(record)
         val basis=NexusSoundWorkIdentity.lookup(inputs,project,search)
@@ -210,7 +215,9 @@ internal object NexusArrangement {
                 require(macroLanguageAvailable){"This edition has no acquired original acoustic goal vocabulary."}
                 val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal){previous->
                     progress("Composing original acoustic direction · section ${previous.size+1} of ${renderCount}")
-                    invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)))
+                    invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)).apply{
+                        if(expressiveVocabulary)put("goalVocabularyPolicy",originalVocabulary)
+                    })
                 }
                 val rows=acquired.getJSONArray("goals")
                 for(i in 0 until rows.length())planned.add(rows.getJSONObject(i).getString("goal"))

@@ -373,10 +373,10 @@ internal object NexusWritingSequence {
                 .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
             if(retained!=null){
-                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3"))}
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4"))}
                 require(p.same(retained,expected(version)));"native-verified/$version"
             }
-            else if(!olderPlan){current();NexusPhoneReview.save(file,expected("3"));"native-verified/3"}else null
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected("4"));"native-verified/4"}else null
         }else null
         val narrativeTrajectories=if(signed==null&&route==null&&plan.creative!=null){
             val file=AtomicFile(File(base,"$id.narrative-trajectory-policy"))

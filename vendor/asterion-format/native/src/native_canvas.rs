@@ -45,6 +45,17 @@ impl ArtworkPhase {
             _=>return Err("E_TYPE: Artwork phase".into()),
         }))
     }
+    fn global_context_weight(self,late:bool)->Option<f32>{
+        match (self,late){
+            (Self::IdentityGeometry,false)=>Some(0.30),
+            (Self::MaterialLight,false)=>Some(0.20),
+            // Fine construction keeps local acquired detail dominant;
+            // final coherence has more whole-scene contextual influence.
+            (Self::FineConstruction,true)=>Some(0.125),
+            (Self::FinalCoherence,true)=>Some(0.25),
+            _=>None,
+        }
+    }
     /// A source-conditioned proposal can modify middle-scale forms/illumination
     /// in the first two continuation passes. Pixel-scale detail is kept distinct.
     /// All later passes retain the low-frequency geometry and coverage of the
@@ -832,13 +843,15 @@ impl NativeSession{
             artwork!=Some(ArtworkPhase::IdentityGeometry)||q["artworkOverview"]["schema"]!=global_reference::SCHEMA){return Err("E_SCOPE: actual Theme whole-parent scene registration".into());}
         if light_registration.is_some()&&(light_registration.and_then(Value::as_str)!=Some(theme_raster::LIGHT_FIELD)||scene_registration.is_some()||
             artwork!=Some(ArtworkPhase::MaterialLight)||q["artworkOverview"]["schema"]!=global_reference::SCHEMA){return Err("E_SCOPE: actual authored Theme light field".into());}
+        let late_global=q.get("artworkLateGlobalRefinement");
+        if late_global.is_some()&&(late_global.and_then(Value::as_str)!=Some("asterion.artwork-late-global-field/1")||
+            q["artworkOverview"]["schema"]!=global_reference::SCHEMA||q["artworkOverview"]["lateGlobalRefinement"]!="asterion.artwork-late-global-field/1"||
+            !matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::FinalCoherence))||scene_registration.is_some()||light_registration.is_some()){
+            return Err("E_SCOPE: actual late whole-parent Artwork context".into());
+        }
         let global_weight=if q.get("artworkOverview").is_some(){
             if !studio||stage!="refine"||!creative_coverage{return Err("E_SCOPE: Artwork wider parent context needs a creative refinement".into());}
-            Some(match artwork{
-                Some(ArtworkPhase::IdentityGeometry)=>0.30f32,
-                Some(ArtworkPhase::MaterialLight)=>0.20f32,
-                _=>return Err("E_SCOPE: wider context is only an early spatial/material proposal".into()),
-            })
+            Some(artwork.and_then(|p|p.global_context_weight(late_global.is_some())).ok_or("E_SCOPE: wider context requires spatial/material or versioned late phase")?)
         }else{None};
         if !matches!(q["artworkOverview"]["schema"].as_str(),Some(global_reference::SCHEMA|physical_reference::VIEW)){*self.artwork_global_reference_cache.borrow_mut()=None;}
         let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut physical_foundation_receipt=None;let mut _global_latent_copy=None;
@@ -1412,6 +1425,7 @@ impl NativeSession{
         if let Some(weight)=global_weight{let aligned=matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"));
             answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true,
                 "coordinateAligned":aligned,"exteriorState":if aligned{"deterministic-parent-conditioned-bridge"}else{"legacy-same-index"}});
+            if late_global.is_some(){answer["artworkContextFusion"]["lateGlobalRefinement"]=json!("asterion.artwork-late-global-field/1");}
             if let Some(receipt)=global_reference_receipt{answer["artworkContextFusion"]["wholeParent"]=receipt;}
             if let Some(receipt)=physical_reference_receipt{answer["artworkContextFusion"]["physicalReference"]=json!({"schema":physical_reference::RECEIPT,"source":receipt["source"],"projectionSha256":receipt["projectionSha256"],"physicalReceiptSha256":q["artworkOverview"]["physicalReceiptSha256"],"samplingComplete":true,"artisticAcceptance":"unreviewed"});}}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
@@ -1427,6 +1441,18 @@ impl NativeSession{
 
 #[cfg(test)]
 mod coverage_tests{
+    #[test]fn late_global_context_is_explicit_and_retains_local_dominance(){
+        use super::ArtworkPhase::*;
+        assert_eq!(IdentityGeometry.global_context_weight(false),Some(0.30));
+        assert_eq!(MaterialLight.global_context_weight(false),Some(0.20));
+        assert_eq!(FineConstruction.global_context_weight(false),None);
+        assert_eq!(FinalCoherence.global_context_weight(false),None);
+        assert_eq!(FineConstruction.global_context_weight(true),Some(0.125));
+        assert_eq!(FinalCoherence.global_context_weight(true),Some(0.25));
+        assert_eq!(IdentityGeometry.global_context_weight(true),None);
+        assert_eq!(Enhancement.global_context_weight(true),None);
+    }
+
     #[test]fn actual_canvas_reconciles_exclusive_overlapping_character_regions_without_touching_intersection()->Result<()>{
         let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:1_000_000_000,memory_bytes:128<<20,..Default::default()},&c);
         let reference=|right:bool|(0..1024).map(|i|{

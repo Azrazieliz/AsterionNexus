@@ -320,7 +320,22 @@ impl NativeSession{
                 return Err("E_SCOPE: acquired acoustic goal vocabulary unavailable".into())
             }
             let previous=q["previous"].as_array().ok_or("E_TYPE: previous acoustic goals")?.iter().map(|v|v.as_str().filter(|v|!v.is_empty()&&v.len()+2<=layout.score).map(str::to_owned).ok_or("E_CAPACITY: previous acoustic goal")).collect::<std::result::Result<Vec<_>,_>>()?;
+            let expressive=q["goalVocabularyPolicy"]==acoustic_goal::EXTENDED_POLICY;
+            if q.get("goalVocabularyPolicy").is_some()&&!expressive{return Err("E_SCOPE: exact acquired expressive Sound goal vocabulary".into())}
+            let mut branch_calls=0usize;let mut observed_branch_work=0u64;let mut observed_branch_wire=0u64;
             let mut choice=|prefix:&str,options:&[&str]|->Result<(usize,Value)>{
+                let optional=expressive&&branch_calls>=2;
+                if optional&&(observed_branch_work.saturating_mul(3)>b.limits.work.saturating_sub(b.work)||
+                    observed_branch_wire.saturating_mul(3).saturating_add(4096)>b.limits.output_bytes.saturating_sub(b.output_bytes)){
+                    return Err("E_BUDGET: optional expressive Sound goal".into())
+                }
+                let limits=b.limits.clone();
+                if optional{
+                    b.limits.work=limits.work.saturating_sub(observed_branch_work);
+                    b.limits.output_bytes=limits.output_bytes.saturating_sub(observed_branch_wire.saturating_add(4096));
+                }
+                let before=b.work;let before_wire=b.output_bytes;
+                let outcome=(||->Result<(usize,Value)>{
                 let encoded=self.sound_sequence_tokens(layout,prefix,layout.form,false,b)?;
                 let row=encoded.targets.len().checked_sub(1).ok_or("E_MODEL: learned acoustic goal prefix")?;
                 let mut inputs=ctx.clone();inputs["tokens"]=encoded.input;
@@ -331,17 +346,36 @@ impl NativeSession{
                 let values=logits["values"].as_array().and_then(|v|v.get(start..end)).filter(|_|logits["shape"]==json!([1,layout.form,classes])).ok_or("E_MODEL: exact learned acoustic goal logits")?;
                 let mut candidates=Vec::new();let mut tokens=std::collections::BTreeSet::new();
                 for (i,option)in options.iter().enumerate(){
-                    let first=option.chars().next().ok_or("E_MODEL: acoustic goal alternative")?;
-                    let next=self.sound_sequence_tokens(layout,&format!("{prefix}{first}"),layout.form,false,b)?;
-                    if next.targets.len()!=encoded.targets.len()+1||next.targets[..row]!=encoded.targets[..row]{return Err("E_INTEGRITY: learned goal branch tokenizer prefix changed".into())}
-                    let id=next.targets[row];if !tokens.insert(id){return Err("E_MODEL: acoustic goal branches share next token".into())}
+                    let id=if option.is_empty()&&expressive{encoded.targets[row]}else{
+                        let first=option.chars().next().ok_or("E_MODEL: acoustic goal alternative")?;
+                        let next=self.sound_sequence_tokens(layout,&format!("{prefix}{first}"),layout.form,false,b)?;
+                        if next.targets.len()!=encoded.targets.len()+1||next.targets[..row]!=encoded.targets[..row]{return Err("E_INTEGRITY: learned goal branch tokenizer prefix changed".into())}
+                        next.targets[row]
+                    };
+                    if !tokens.insert(id){return Err("E_MODEL: acoustic goal branches share next token".into())}
                     let logit=values.get(id).and_then(Value::as_f64).filter(|v|v.is_finite()).ok_or("E_NUMERIC: learned acoustic goal branch score")?;
                     candidates.push((i,logit));
                 }
-                let selected=candidates.iter().max_by(|a,z|a.1.total_cmp(&z.1).then_with(||z.0.cmp(&a.0))).ok_or("E_INCOMPLETE: learned acoustic goal candidate")?.0;
-                Ok((selected,json!({"prefixDigest":operative::digest("acoustic-goal-branch",&json!(prefix))?,"logits":candidates,"selected":selected})))
+                let mut proof=json!({"prefixDigest":operative::digest("acoustic-goal-branch",&json!(prefix))?,"logits":candidates});
+                let selected=if expressive&&options==["","\n",","]{
+                    let (end,new,more)=(candidates[0].1,candidates[1].1,candidates[2].1);
+                    let high=end.max(new);let stop=high+libm::log(libm::exp(end-high)+libm::exp(new-high));
+                    proof["terminationLogMass"]=json!(stop);
+                    if stop>=more{0}else{2}
+                }else{candidates.iter().max_by(|a,z|a.1.total_cmp(&z.1).then_with(||z.0.cmp(&a.0))).ok_or("E_INCOMPLETE: learned acoustic goal candidate")?.0};
+                proof["selected"]=json!(selected);
+                Ok((selected,proof))
+                })();
+                if optional{b.limits=limits;}
+                match outcome{
+                    Ok(value)=>{branch_calls+=1;observed_branch_work=observed_branch_work.max(b.work.saturating_sub(before));
+                        observed_branch_wire=observed_branch_wire.max(b.output_bytes.saturating_sub(before_wire));Ok(value)},
+                    Err(error) if optional&&[ "E_RESOURCE_EXHAUSTED","E_BUDGET","E_CAPACITY" ].iter().any(|v|error.to_string().contains(v))=>
+                        Err("E_BUDGET: optional expressive Sound goal".into()),
+                    Err(error)=>Err(error),
+                }
             };
-            let mut result=acoustic_goal::compose(&previous,layout.form,layout.score,&mut choice)?;
+            let mut result=if expressive{acoustic_goal::compose_extended(&previous,layout.form,layout.score,&mut choice)?}else{acoustic_goal::compose(&previous,layout.form,layout.score,&mut choice)?};
             drop(choice);
             let tokens=self.sound_sequence_tokens(layout,operative::field(&result,"goal")?,layout.score,false,b)?;
             ctx["tokens"]=tokens.input;

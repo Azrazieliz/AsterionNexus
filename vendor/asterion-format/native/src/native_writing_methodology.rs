@@ -126,7 +126,7 @@ fn procedure_edges(condition:&Value,rule:&str,edges:&mut BTreeMap<String,BTreeSe
         edges.entry(path.to_owned()).or_default().insert((before.to_owned(),after.to_owned(),rule.to_owned()));
     }Ok(())
 }
-fn procedure_plan(edges:BTreeMap<String,BTreeSet<(String,String,String)>>,b:&mut Budget<'_>)->Result<Vec<Value>>{
+fn procedure_plan(edges:BTreeMap<String,BTreeSet<(String,String,String)>>,composition:bool,b:&mut Budget<'_>)->Result<Vec<Value>>{
     let mut plans=Vec::new();
     for(path,rows)in edges{
         let mut incoming=BTreeMap::<String,usize>::new();let mut outgoing=BTreeMap::<String,BTreeSet<String>>::new();
@@ -144,9 +144,18 @@ fn procedure_plan(edges:BTreeMap<String,BTreeSet<(String,String,String)>>,b:&mut
             layers.push(stage);
         }
         // A cyclic or contradictory author graph does not establish order.
-        if covered==incoming.len(){plans.push(json!({"tracePath":path,"parallelFrontiers":layers,
-            "strictEdges":rows.into_iter().map(|(a,z,r)|json!({"before":a,"after":z,"rule":r})).collect::<Vec<_>>(),
-            "independentAcceptance":false}));}
+        let coherent=covered==incoming.len();
+        if coherent||composition{
+            let mut result=json!({"tracePath":path,"parallelFrontiers":if coherent{json!(layers)}else{Value::Null},
+                "strictEdges":rows.into_iter().map(|(a,z,r)|json!({"before":a,"after":z,"rule":r})).collect::<Vec<_>>(),
+                "independentAcceptance":false});
+            if composition{
+                result["state"]=json!(if coherent{"coherent-composed-authored-order"}else{"unresolved-composed-authored-order"});
+                result["cycleOrBlockedSteps"]=json!(incoming.into_iter().filter(|(_,n)|*n>0).map(|(id,_)|id).collect::<Vec<_>>());
+                result["noPolicyPrecedenceInferred"]=json!(true);
+            }
+            plans.push(result);
+        }
     }Ok(plans)
 }
 /// Actual complete source spans only. Preserve the owner's full brief and
@@ -158,7 +167,9 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
     let case=case(q)?;
     let mut capture=base;let mut receipts=Vec::new();let mut added=BTreeSet::<(&str,usize,usize)>::new();
     let outline=case["writing"]["phase"]=="outline";
-    let intent=q["methodologyAdaptiveRevision"]=="native-verified/3";
+    let compose=q["methodologyAdaptiveRevision"]=="native-verified/4";
+    let intent=compose||q["methodologyAdaptiveRevision"]=="native-verified/3";
+    let mut shared_edges=BTreeMap::new();
     for policy in policies{
         // Re-use the exact authored byte-span evaluator with only known
         // case observations. Case exemptions are not instructions.
@@ -195,13 +206,19 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
                 }
             }
             if intent&&state.contains("conditioned")&&row["kind"]=="constraint"&&row.get("exceptions").is_none(){
-                procedure_edges(&row["condition"],rule,&mut edges,b)?;
+                if compose{
+                    // The exact native trace path is the common operative
+                    // interface. Retain distinct signed law owners even when
+                    // independently authored steps share the same names.
+                    let source=serde_json::to_string(&json!({"namespace":policy.row["namespace"],"revision":policy.row["revision"],"rule":rule}))?;
+                    procedure_edges(&row["condition"],&source,&mut shared_edges,b)?;
+                }else{procedure_edges(&row["condition"],rule,&mut edges,b)?;}
             }
             receipts.push(json!({"namespace":policy.row["namespace"],"revision":policy.row["revision"],"sha256":policy.row["sha256"],
                 "sourceSha256":policy.row["writtenSourceSha256"],"rule":rule,"span":row["span"],"spanSha256":digest(span),"state":state}));
         }
-        if intent{
-            let plan=procedure_plan(edges,b)?;
+        if intent&&!compose{
+            let plan=procedure_plan(edges,false,b)?;
             if !plan.is_empty(){
                 let wire=serde_json::to_string(&plan)?;
                 let separator="\nAuthored writing procedure (only strictEdges prescribe order; frontiers are scheduling groups):\n";
@@ -209,6 +226,17 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
                     let candidate=format!("{capture}{separator}{wire}");
                     if fits(&candidate,b)?{capture=candidate;}
                 }
+            }
+        }
+    }
+    if compose{
+        let plan=procedure_plan(shared_edges,true,b)?;
+        if !plan.is_empty(){
+            let wire=serde_json::to_string(&plan)?;
+            let separator="\nCombined selected Methodology procedures on the same exact native trace path. Only strictEdges prescribe order; unresolved-composed-authored-order is a conflict to clarify or handle narratively, never an invented priority or mandatory sequence:\n";
+            if capture.len().checked_add(separator.len()).and_then(|n|n.checked_add(wire.len())).is_some_and(|n|n as u64<=b.limits.memory_bytes){
+                let candidate=format!("{capture}{separator}{wire}");
+                if fits(&candidate,b)?{capture=candidate;}
             }
         }
     }
@@ -279,6 +307,27 @@ pub(super) fn evaluate_output(q:&Value,literal:&str,guidance:Value,b:&mut Budget
         q["knowledge"][0]["writtenPolicy"]["rules"][2]["condition"]=edge("reckoning","cause");
         let (conflict,_)=condition_capture(&q,"Owner brief".into(),&mut b,|_,_|Ok(true))?;
         assert!(!conflict.contains("strictEdges"));Ok(())
+    }
+    #[test]fn selected_distinct_methodologies_compose_real_steps_and_localize_conflict()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let mut q=request();q["methodologyAdaptiveRevision"]=json!("native-verified/4");
+        let row=|namespace:&str,before:&str,after:&str|{
+            let source=format!("{before} precedes {after}.");
+            let mut r=request()["knowledge"][0].clone();r["namespace"]=json!(namespace);r["writtenSourceSha256"]=json!(digest(&source));
+            r["writtenPolicy"]=json!({"schema":"asterion.written-method-rules/6","source":source,"rules":[{
+                "id":"shared-name","kind":"constraint","span":{"startByte":0,"endByte":source.len()},
+                "condition":{"procedure":{"trace":{"from":"native","path":"/writing/steps"},"before":before,"after":after}}}]});r
+        };
+        q["knowledge"]=json!([row("method-A","setup","action"),row("method-B","action","consequence")]);
+        let(capture,_)=condition_capture(&q,"Owner brief".into(),&mut b,|_,_|Ok(true))?;
+        assert!(capture.contains(r#"[["setup"],["action"],["consequence"]]"#));
+        assert!(capture.contains("coherent-composed-authored-order"));
+        assert!(capture.contains("method-A")&&capture.contains("method-B"));
+        q["knowledge"].as_array_mut().unwrap().push(row("method-C","consequence","setup"));
+        let(capture,_)=condition_capture(&q,"Owner brief".into(),&mut b,|_,_|Ok(true))?;
+        assert!(capture.contains("unresolved-composed-authored-order"));
+        assert!(capture.contains(r#""parallelFrontiers":null"#));assert!(capture.contains("noPolicyPrecedenceInferred"));
+        Ok(())
     }
     #[test]fn retained_literal_arguments_recompute_exact_unicode_facts_and_writer_context()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);

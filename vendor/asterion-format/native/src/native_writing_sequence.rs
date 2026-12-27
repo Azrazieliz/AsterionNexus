@@ -341,7 +341,7 @@ impl NativeSession{
     fn methodology_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,guidance:&Value,
         b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,String,Option<Value>,Option<Value>)>{
         let mut captured=sha_text(base_capture);
-        let intent=q["methodologyAdaptiveRevision"]=="native-verified/3";
+        let intent=matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/3"|"native-verified/4"));
         let strict=intent||q["methodologyAdaptiveRevision"]=="native-verified/2";
         if (!strict&&q["methodologyAdaptiveRevision"]!="native-verified/1")||guidance.is_null(){return Ok((observed,captured,None,None))}
         let receipt_schema=if intent{"asterion.writing-methodology-revision/3"}else if strict{"asterion.writing-methodology-revision/2"}else{"asterion.writing-methodology-revision/1"};

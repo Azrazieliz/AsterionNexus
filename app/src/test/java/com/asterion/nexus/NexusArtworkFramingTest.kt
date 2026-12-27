@@ -35,6 +35,7 @@ class NexusArtworkFramingTest {
         assertFalse(NexusArtworkJobs.plan(legacy).textureCodecAlternative)
         assertFalse(NexusArtworkJobs.plan(legacy).sharedFoundationLattice)
         assertFalse(NexusArtworkJobs.plan(legacy).analyticFoundation)
+        assertFalse(NexusArtworkJobs.plan(legacy).lateGlobalRefinement)
         val current=NexusArtworkPlan().wire()
         assertEquals("aspect-native/1",NexusArtworkJobs.plan(current).frameFit)
         assertTrue(NexusArtworkJobs.plan(current).subjectReconciliation)
@@ -44,6 +45,7 @@ class NexusArtworkFramingTest {
         assertTrue(NexusArtworkJobs.plan(current).textureCodecAlternative)
         assertTrue(NexusArtworkJobs.plan(current).sharedFoundationLattice)
         assertTrue(NexusArtworkJobs.plan(current).analyticFoundation)
+        assertTrue(NexusArtworkJobs.plan(current).lateGlobalRefinement)
     }
     @Test fun noCharacterCanTradeItsIdentityForAnotherAndMissingEvidenceIsNotAGain(){
         fun review(a:Double,b:Double?=null,contrast:Double=0.1)=JSONObject()

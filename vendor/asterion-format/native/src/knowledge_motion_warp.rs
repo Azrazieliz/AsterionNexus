@@ -174,7 +174,10 @@ fn frame(source:&Surface<'_>,out:&mut Vec<[f32;4]>,pos:Position,plane:usize,w:us
     frame_registered(source,out,pos,plane,w,h,&field,b)
 }
 
-pub(super) fn retime(mut source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,b:&mut Budget<'_>)->Result<()>{
+pub(super) fn retime(source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,b:&mut Budget<'_>)->Result<()>{
+    retime_directional(source,w,h,t,m,gain,None,b).map(|_|())
+}
+pub(super) fn retime_directional(mut source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,directions:Option<&[directional::Desired]>,b:&mut Budget<'_>)->Result<Value>{
     let axis=usize::min(i32::MAX as usize-8,usize::MAX/4);
     if w==0||h==0||w>axis||h>axis||t<3{return Err("E_SHAPE: Motion frame geometry".into())}
     let pixels=w.checked_mul(h).ok_or("E_LIMIT: Motion frame")?;
@@ -215,10 +218,51 @@ pub(super) fn retime(mut source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,ga
         map[f]=Position{lo,frac:at-lo as f64};
     }
     drop(travel);drop(local);
-    render(&mut source,&map,plane,w,h,available,b)
+    let mut bank=Vec::new();let mut proof=Value::Null;let mut bank_bytes=0u64;
+    let room_for=|map:&[Position],available:u64,b:&mut Budget<'_>|->Result<bool>{
+        let planned=plan(map,b)?;
+        let pending=(pixels as u64).checked_mul(planned.peak as u64).and_then(|v|v.checked_mul(16)).ok_or("E_LIMIT: actual directional pending frames")?;
+        let field=(w.div_ceil(8)as u64).checked_mul(h.div_ceil(8)as u64).and_then(|v|v.checked_mul(std::mem::size_of::<FlowCell>()as u64)).ok_or("E_LIMIT: actual directional interpolation field")?;
+        Ok(pending.checked_add(field).is_some_and(|need|need<=available))
+    };
+    if let Some(target)=directions.filter(|rows|rows.len()==t-1&&directional::informative(rows)){
+        // Conservative current native correspondence search bound: the
+        // actual coarse grid, up to three fine hypotheses, reciprocal
+        // checks, and one alternate textured anchor per region. Enroll
+        // only within the available task grant; the ordinary retimer's
+        // rendering work remains separately available.
+        let levels=(w.max(h).div_ceil(32).next_power_of_two()).ilog2()as u64;
+        let coarse_work=(t as u64-1).saturating_mul(16*4*768).saturating_mul(1156+levels*243).saturating_add(t as u64*32000);
+        let render_work=(pixels as u64).saturating_mul(t as u64).saturating_mul(2000);
+        let bytes=(t as u64-1).checked_mul(std::mem::size_of::<directional::Observed>()as u64).ok_or("E_LIMIT: retained reciprocal directional source facts")?;
+        if bytes<available&&coarse_work.saturating_add(render_work)<b.limits.work.saturating_sub(b.work)&&room_for(&map,available-bytes,b)?{
+            bank.try_reserve_exact(t-1)?;
+            for f in 0..t-1{b.check()?;
+                let read=|i:usize,p:usize|{let at=(f+i)*pixels+p;if source.at(3*plane+at,plane)<0.{return None;}
+                    Some(std::array::from_fn(|c|source.at(c*plane+at,plane)as f32))};
+                bank.push(crate::owned_animation_corpus::borrowed_motion_regions(w,h,&read,b)?);
+            }
+            bank_bytes=bytes;
+            let baseline=(0..t).map(|f|if f==0{0.}else if f==t-1{(t-1)as f64}else{map[f].lo as f64+map[f].frac}).collect::<Vec<_>>();
+            if let Some((times,witness))=b.with_memory_cap(available-bank_bytes,|b|directional::choose(target,&bank,&baseline,gain,b))?{
+                let mut candidate=map.clone();
+                for f in 1..t-1{let at=times[f];let lo=(at.floor()as usize).min(t-2);candidate[f]=Position{lo,frac:at-lo as f64};}
+                if room_for(&candidate,available-bank_bytes,b)?{map=candidate;proof=witness;}
+            }
+            // Bank is reused even if the directional candidate did not
+            // pass the heldout regions. Never repeat the same coarse
+            // source observations in the registered interpolation.
+        }
+    }
+    render_with_regions(&mut source,&map,plane,w,h,available-bank_bytes,(!bank.is_empty()).then_some(bank.as_slice()),b)?;
+    Ok(proof)
 }
 
+#[cfg(test)]
 fn render(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usize,h:usize,available:u64,b:&mut Budget<'_>)->Result<()>{
+    render_with_regions(source,map,plane,w,h,available,None,b)
+}
+fn render_with_regions(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usize,h:usize,available:u64,coarse:Option<&[directional::Observed]>,b:&mut Budget<'_>)->Result<()>{
     let Plan{order,last,peak}=plan(map,b)?;
     let grid=(w.div_ceil(8)as u64).checked_mul(h.div_ceil(8)as u64).ok_or("E_LIMIT: Motion tile grid")?;
     let pending=(w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(peak as u64))
@@ -245,7 +289,7 @@ fn render(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usize,h:usize,av
                 fields.remove(index).ok_or("E_INTEGRITY: retained Motion pair field")?.1
             }else{
                 if fields.len()>=cache_slots{fields.pop_front();}
-                displacement(source,plane,w,h,pos.lo,b)?
+                displacement_with_regions(source,plane,w,h,pos.lo,coarse.and_then(|rows|rows.get(pos.lo)),b)?
             };
             frame_registered(source,&mut plate,pos,plane,w,h,&field,b)?;
             if final_pair_use[pos.lo]>i{fields.push_back((pos.lo,field));}

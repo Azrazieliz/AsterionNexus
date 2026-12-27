@@ -172,20 +172,20 @@ struct Mode {
     originals: u64,
 }
 impl Mode {
-    fn new(observation:&[f64], b:&mut Budget)->Result<Self>{
+    fn new(observation:&[f64], weight:f64, b:&mut Budget)->Result<Self>{
         b.reserve((observation.len()as u64).checked_mul(16).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: concept mode")?)?;
-        Ok(Self{sum:observation.to_vec(),direction:observation.to_vec(),originals:1})
+        Ok(Self{sum:observation.iter().map(|v|v*weight).collect(),direction:observation.to_vec(),originals:1})
     }
-    fn update(&mut self, observation:&[f64], b:&mut Budget,c:&AtomicBool)->Result<()> {
+    fn update(&mut self, observation:&[f64], weight:f64, b:&mut Budget,c:&AtomicBool)->Result<()> {
         b.charge(observation.len()as u64,c)?;
-        for (sum,&v) in self.sum.iter_mut().zip(observation){*sum+=v;}
+        for (sum,&v) in self.sum.iter_mut().zip(observation){*sum+=v*weight;}
         self.originals=self.originals.checked_add(1).ok_or("E_LIMIT: learned concept originals")?;
         self.direction.copy_from_slice(&self.sum);
         if !normalize(&mut self.direction){return Err("E_NUMERIC: coherent concept mode".into());}
         Ok(())
     }
 }
-fn retain_mode(modes:&mut Vec<Mode>,observation:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn retain_weighted_mode(modes:&mut Vec<Mode>,observation:&[f64],weight:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
     // This is a geometric compression rule, not a recognition threshold.
     // No maximum number of modes is imposed. Merge only angularly coherent
     // inputs (within 45 degrees), and preserve the distinct modes otherwise.
@@ -196,10 +196,13 @@ fn retain_mode(modes:&mut Vec<Mode>,observation:&[f64],b:&mut Budget,c:&AtomicBo
         if best.is_none_or(|(_,score)|cosine>score){best=Some((i,cosine));}
     }
     if let Some((i,_))=best.filter(|(_,score)|*score>=std::f64::consts::FRAC_1_SQRT_2){
-        modes[i].update(observation,b,c)
+        modes[i].update(observation,weight,b,c)
     }else{
-        modes.push(Mode::new(observation,b)?);Ok(())
+        modes.push(Mode::new(observation,weight,b)?);Ok(())
     }
+}
+fn retain_mode(modes:&mut Vec<Mode>,observation:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    retain_weighted_mode(modes,observation,1.,b,c)
 }
 fn mode_rows(modes:Vec<Mode>)->Vec<Value>{
     modes.into_iter().map(|m|json!({"direction":m.direction,"distinctOriginals":m.originals})).collect()
@@ -299,14 +302,14 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
     }
     fit_cache::wire(&mut identity_hash,&population["subject"],b,c)?;
-    fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v1");
+    fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v2-group-balanced-metric");
     fit_cache::field(&mut identity_hash,&fit_cache::finish(aperture_hash));
     let identity_digest=fit_cache::finish(identity_hash);
     for (key,hash) in attribute_aperture_hashes {
         fit_cache::field(class_hashes.entry(key).or_default(),&fit_cache::finish(hash));
     }
     let digests=class_hashes.into_iter().map(|(key,mut h)|{
-        fit_cache::field(&mut h,"attribute-projection-and-apertures/v2");
+        fit_cache::field(&mut h,"attribute-projection-and-apertures/v3-group-balanced");
         if key.0=="subject"&&identity_metric::identity(&key.1){fit_cache::field(&mut h,"identity-reviewed-contrast/v1");}
         (key,fit_cache::finish(h))
     }).collect::<BTreeMap<_,_>>();
@@ -333,16 +336,33 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             }else if let Err(e)=accepted{if !e.to_string().starts_with("E_BUDGET"){return Err(e);}}
         }
     }
+    // One linked original group has one vote per polarity and class. Keep
+    // all distinct visual modes, but repeated re-encodings/correlated
+    // versions must not outweigh a different independent depiction.
+    let mut group_counts=BTreeMap::<(&str,&str,&str,bool),u64>::new();
+    for ((sc,term,source,positive),(_,count)) in &grouped{
+        if *count==0{continue;}
+        b.charge(1,c)?;
+        let group=qualification_groups[source].as_str();
+        let key=(sc.as_str(),term.as_str(),group,*positive);
+        if !group_counts.contains_key(&key){b.reserve(128)?;}
+        let count=group_counts.entry(key).or_default();
+        *count=count.checked_add(1).ok_or("E_LIMIT: correlated concept sources")?;
+    }
     for ((sc,term,source,positive),(embedding,count)) in &grouped{
         if *count==0||reused.contains_key(&(sc.clone(),term.clone())){continue;}
         let class=bank.entry((sc.clone(),term.clone())).or_default();
         let(sum,sources,modes)=if *positive{(&mut class.positive,&mut class.pos,&mut class.positive_modes)}
             else{(&mut class.negative,&mut class.neg,&mut class.negative_modes)};
-        retain_mode(modes,embedding,b,c)?;
+        let group=qualification_groups[source].as_str();
+        let weight=1.0/group_counts[&(sc.as_str(),term.as_str(),group,*positive)]as f64;
+        retain_weighted_mode(modes,embedding,weight,b,c)?;
         if sum.is_empty(){b.reserve((embedding.len() as u64).checked_mul(8).ok_or("E_LIMIT: concept weights")?)?;sum.resize(embedding.len(),0.0);}
-        for(s,x)in sum.iter_mut().zip(embedding.iter()){*s+=x;}
+        for(s,x)in sum.iter_mut().zip(embedding.iter()){*s+=x*weight;}
         b.reserve((source.len()+256) as u64)?;sources.insert(source.clone());
     }
+    let group_count_bytes=(group_counts.len()as u64).checked_mul(128).ok_or("E_LIMIT: correlated concept groups")?;
+    drop(group_counts);b.release(group_count_bytes);
     // Borrow actual normalized original groups; do not duplicate every
     // embedding just to evaluate a possible specialized retrieval metric.
     // The established concept bank is already fitted. The optional
@@ -591,7 +611,13 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         Err(e)=>return Err(e),
     };
     let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"||row["identityContrastState"]=="resource-pending");
+    let mut source_aliases=serde_json::Map::new();
+    for (source,group) in &qualification_groups{
+        b.charge(1,c)?;
+        if source!=group{b.reserve(256)?;source_aliases.insert(source.clone(),json!(group));}
+    }
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
+        "reviewSourceGroupAliases":source_aliases,
         "identityContrastSourceGroups":contrast_groups,
         "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
         "attributeProjectionPending":attribute_pending,"associationPending":association_pending||attribute_association_pending,"reviewedAssociations":associations,"reviewedAttributeAssociations":attribute_associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
@@ -648,6 +674,13 @@ pub(crate) fn predict_batch(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>
     }
     Ok(json!(result))
 }
+fn familiar_class(model:&Value,row:&Value,source:&str)->bool{
+    let aliases=&model["reviewSourceGroupAliases"];
+    let group=aliases[source].as_str().unwrap_or(source);
+    ["positiveSources","negativeSources"].into_iter().any(|key|
+        row[key].as_array().is_some_and(|sources|sources.iter().filter_map(Value::as_str).any(|prior|
+            prior==source||aliases[prior].as_str().unwrap_or(prior)==group)))
+}
 fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&q["edition"])?;let sc=scope(&q["scope"])?;let source=sha(&q["source"])?;
     if model["schema"]!="asterion.e08-concept-retrieval/1"||model["edition"]!=edition||model["calibrated"]!=false||
@@ -677,9 +710,8 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
     for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
         b.charge(x.len() as u64,c)?;
         if row["scope"]!=sc{continue;}
-        let sources=|k:&str|row[k].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)));
         // A familiar exact original does not constitute generalization.
-        if sources("positiveSources")||sources("negativeSources")||
+        if familiar_class(model,row,source)||
             row["attributeAperture"]["reviewedExactSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))){continue;}
         let term=text(&row["term"])?;
         if sc=="subject"&&identity_metric::identity(term){
@@ -765,8 +797,7 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
         if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
             row["descriptorPrioritySimilarity"]=json!(score);
         }else if model["concepts"].as_array().is_some_and(|rows|rows.iter().any(|r|r["term"]==term&&r["scope"]==sc
-            &&!r["positiveSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)))
-            &&!r["negativeSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))))){
+            &&!familiar_class(model,r,source))){
             proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
                 "margin":null,"status":"learned-positive-retrieval","calibrated":false,
                 "retrievalBasis":"held-out-reviewed-original-expanded-descriptor","descriptorPrioritySimilarity":score,"exclusionAuthority":false}));
@@ -776,8 +807,7 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
         if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
             row["aperturePrioritySimilarity"]=json!(score);
         }else if model["concepts"].as_array().is_some_and(|rows|rows.iter().any(|r|r["term"]==term&&r["scope"]==sc
-            &&!r["positiveSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source)))
-            &&!r["negativeSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))))){
+            &&!familiar_class(model,r,source))){
             proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
                 "margin":null,"status":"learned-positive-retrieval","calibrated":false,
                 "retrievalBasis":"held-out-reviewed-aperture-multi-original-support","aperturePrioritySimilarity":score,"exclusionAuthority":false}));
@@ -948,6 +978,37 @@ mod tests{
         assert!(found[0]["margin"].as_f64().unwrap()<0.);
         let mut familiar=q;familiar["source"]=json!("1".repeat(64));
         assert_eq!(predict(&familiar,&mut b,&c).unwrap(),json!([]));
+    }
+    #[test]fn linked_copies_cannot_overweight_independent_visual_modes(){
+        let c=AtomicBool::new(false);let edition="a".repeat(64);
+        let row=|source:&str,group:&str,term:&str,v:[f64;3]|json!({"scope":"subject","term":term,
+            "source":source.repeat(64),"qualificationGroup":group.repeat(64),"positive":true,"embedding":v});
+        let originals=vec![row("1","1","SA01",[1.,0.,0.]),row("2","2","SA01",[0.8,0.6,0.])];
+        let fit_model=|examples:&[Value]|fit(&json!({"edition":edition,"examples":examples}),
+            &mut Budget::new(1<<24,1<<24),&c).unwrap();
+        let base=fit_model(&originals);
+        let mut linked=originals.clone();
+        for source in ["3","4","5","6"]{linked.push(row(source,"1","SA01",[1.,0.,0.]));}
+        // A second label is reviewed on a correlated source which has not
+        // itself supplied a term SA01 observation.
+        linked.push(row("7","1","SA02",[1.,0.,0.]));
+        let model=fit_model(&linked);
+        let a=&base["concepts"][0];let b=&model["concepts"][0];
+        assert_eq!(b["positiveSources"].as_array().unwrap().len(),6);
+        assert_eq!(b["positiveModes"].as_array().unwrap().len(),1);
+        for key in ["positive","positiveModes"]{
+            let a=if key=="positive"{&a[key]}else{&a[key][0]["direction"]};
+            let b=if key=="positive"{&b[key]}else{&b[key][0]["direction"]};
+            for (x,y) in vector(a).unwrap().iter().zip(vector(b).unwrap()){
+                assert!((x-y).abs()<1e-12);
+            }
+        }
+        let q=json!({"edition":edition,"scope":"subject","source":"7".repeat(64),"embedding":[0.95,0.31,0.],"model":model});
+        let result=predict(&q,&mut Budget::new(1<<24,1<<24),&c).unwrap();
+        assert!(!result.as_array().unwrap().iter().any(|row|row["term"]=="SA01"));
+        let mut unseen=q;unseen["source"]=json!("9".repeat(64));
+        assert!(predict(&unseen,&mut Budget::new(1<<24,1<<24),&c).unwrap().as_array().unwrap()
+            .iter().any(|row|row["term"]=="SA01"));
     }
     #[test]fn linked_location_revisions_cannot_supply_independent_attribute_holdout(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);let edition="a".repeat(64);

@@ -70,7 +70,11 @@ impl Clock{
 // point normalization. This retains brief actions at a lower project rate,
 // and does not lose phase precision near the end of a long shot. Finite
 // studies span the shot once; closed studies keep their recorded period.
+#[cfg(test)]
 fn slice(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<Motion>>{
+    Ok(slice_direction(m,c,n,b)?.map(|(m,_)|m))
+}
+fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<(Motion,Vec<directional::Desired>)>>{
     let count=m.tracks.len()as u64;
     let (num,den)=if m.cycle==Some(true)&&c.closed{
         // A closed authored film uses whole observed cycles. Round the
@@ -82,14 +86,14 @@ fn slice(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<Motion>>{
         (count.checked_mul(repeats.max(1)).ok_or("E_LIMIT: closed Motion source interval count")?,c.frames-1)
     }else if m.cycle==Some(true){(m.fps as u64,c.fps)}else{(count,c.frames-1)};
     let mut phase=Vec::new();phase.try_reserve_exact(n)?;phase.push(0.);
-    let mut tracks=Vec::new();tracks.try_reserve_exact(n-1)?;
+    let mut tracks=Vec::new();tracks.try_reserve_exact(n-1)?;let mut direction=Vec::new();direction.try_reserve_exact(n-1)?;
     let mut total=0.;
     for i in 1..n{
         let t=c.first+i as u64;
         let lo=(t-1).checked_mul(num).ok_or("E_LIMIT: Motion timeline")?;
         let hi=t.checked_mul(num).ok_or("E_LIMIT: Motion timeline")?;
         let mut cursor=lo;
-        let mut activity=vec![Some([0.,0.]);16];
+        let mut activity=vec![Some([0.,0.]);16];let mut directed=[Some([0.,0.]);16];
         while cursor<hi{
             b.charge(1024,0)?;
             let cell=cursor/den;
@@ -101,24 +105,25 @@ fn slice(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<Motion>>{
             // A clock uses travel, not net displacement. Opposed motions
             // within a project frame can have zero net delta but nonzero
             // activity. Partial unsupported intervals remain unknown.
-            for (slot,delta) in activity.iter_mut().zip(&m.tracks[index]){
+            for ((slot,vector),delta) in activity.iter_mut().zip(&mut directed).zip(&m.tracks[index]){
                 *slot=match (*slot,*delta){
                     (Some([s,_]),Some([x,y]))=>Some([s+overlap*libm::sqrt(x*x+y*y),0.]),
                     _=>None,
                 };
+                *vector=match(*vector,*delta){(Some([u,v]),Some([x,y]))=>Some([u+overlap*x,v+overlap*y]),_=>None};
             }
             cursor=edge;
         }
-        tracks.push(activity);phase.push(total);
+        tracks.push(activity);direction.push(directed);phase.push(total);
     }
     if total==0.{return Ok(None)}
     if !total.is_finite(){return Err("E_NUMERIC: Motion timeline".into())}
     for t in &mut phase{*t/=total;}
     // This transient clock never leaves the renderer or becomes a study.
-    Ok(Some(Motion{kind:"Motion".into(),fps:m.fps,tracks,phase,correspondence:m.correspondence,cycle:None}))
+    Ok(Some((Motion{kind:"Motion".into(),fps:m.fps,tracks,phase,correspondence:m.correspondence,cycle:None},direction)))
 }
 
-pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&Value,b:&mut Budget<'_>)->Result<()>{
+pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&Value,b:&mut Budget<'_>)->Result<Value>{
     let pixels=w.checked_mul(h).filter(|&v|v>0).ok_or("E_SHAPE: Motion frame extent")?;
     let stride=pixels.checked_mul(4).ok_or("E_LIMIT: Motion stride")?;
     if rgba.len()%stride!=0{return Err("E_SHAPE: incomplete Motion frame".into())}
@@ -130,14 +135,14 @@ pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&
     let (law,gain)=compose(&motion,b)?;
     // One or two emitted frames have no interior samples. Still check
     // clock, revisions, conflicts and shape before preserving the anchors.
-    if n<=2||gain==0.{return Ok(())}
+    if n<=2||gain==0.{return Ok(Value::Null)}
     // The host already owns the packed plates. Hold the pinned laws and
     // the sliced clock separately from the warp's actual peak workspace.
-    let held=(n as u64).checked_mul(512).and_then(|v|v.checked_add(extent.checked_mul(4)?))
+    let held=(n as u64).checked_mul(1024).and_then(|v|v.checked_add(extent.checked_mul(4)?))
         .and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: emitted Motion clock")?;
     let available=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: emitted Motion clock")?;
     b.charge((rgba.len()as u64).checked_mul(112).ok_or("E_LIMIT: Motion pixels")?,0)?;
-    let Some(local)=slice(&law,&c,n,b)?else{
+    let Some((local,direction))=slice_direction(&law,&c,n,b)?else{
         // A declared hold uses the actual incoming plate, not fabricated
         // travel or a zero-filled replacement. Key constraints run later.
         for f in 1..n{
@@ -148,9 +153,9 @@ pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&
                 rgba[k+i]=(gain*rgba[i]as f64+(1.-gain)*rgba[k+i]as f64).round()as u8;
             }
         }
-        return Ok(())
+        return Ok(Value::Null)
     };
-    b.with_memory_cap(available,|b|warp::retime(warp::Surface::Packed(rgba),w,h,n,&local,gain,b))
+    b.with_memory_cap(available,|b|warp::retime_directional(warp::Surface::Packed(rgba),w,h,n,&local,gain,(clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),b))
 }
 
 #[cfg(test)]

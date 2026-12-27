@@ -1385,6 +1385,67 @@ impl CheckpointStorage for Storage{
     }
     fn update_adamw(&self,row:&Value,gradient:&Value,coefficients:[f64;9],b:&mut NumericBudget,c:&AtomicBool)->Result<[Value;3]>{
         let shape=integers(&row["tensor"]["shape"])?;let n=extent(&shape)?;
+        // A completely inactive parameter with identical actual positive-
+        // zero moments and gradient has no numerical update when decay is
+        // zero. Keep the existing immutable master and optimizer record
+        // verbatim, with the outer AdamW clock/lineage still advancing. The
+        // descriptor agreement only nominates this exact path; authenticate
+        // the real bytes and finiteness before returning any retained record.
+        if b.acceleration.consume_complete_paged_adjoint()&&
+            !b.acceleration.optimizer_device_proposal_needed()&&
+            crate::native_acceleration::exact_zero_controls(coefficients)&&coefficients[1].to_bits()==0&&
+            row["first"]["sha256"]==gradient["sha256"]&&row["second"]["sha256"]==gradient["sha256"]{
+            let started=std::time::Instant::now();
+            let fixed_layout=|record:&Value,expected:u64,b:&mut NumericBudget|->Result<bool>{
+                let spans=record["nativeSpans"].as_array().ok_or("E_INTEGRITY: inactive optimizer spans")?;
+                b.charge((spans.len()as u64).checked_mul(128).ok_or("E_LIMIT: identical optimizer descriptor checks")?,c)?;
+                if record.as_object().is_none_or(|object|object.len()!=5)||
+                    record["bytes"].as_u64()!=Some(expected)||spans.len()as u64!=expected.div_ceil(1<<20){return Ok(false);}
+                let mut remaining=expected;
+                for span in spans{
+                    let len=remaining.min(1<<20);
+                    if size(span)?!=len{return Ok(false);}
+                    remaining-=len;
+                }
+                Ok(remaining==0)
+            };
+            let weights=(n as u64).checked_mul(4).ok_or("E_LIMIT: inactive master extent")?;
+            let moments=(n as u64).checked_mul(8).ok_or("E_LIMIT: inactive moment extent")?;
+            if fixed_layout(&row["tensor"],weights,b)?&&fixed_layout(gradient,moments,b)?&&
+                row["first"]==*gradient&&row["second"]==*gradient{
+                // This ordered cursor authenticates the content and complete
+                // logical digest while reusing consecutive identical pages.
+                let mut cursor=Cursor::new(self,gradient,&shape,8,"f64le")?;
+                let window=cursor.window(b,c)?;
+                b.reserve(window.checked_add(65536).ok_or("E_LIMIT: inactive optimizer window")?)?;
+                let zero=(||->Result<bool>{
+                    cursor.buffer.try_reserve_exact(usize::try_from(window)?)?;
+                    let mut all=true;
+                    for start in (0..n).step_by(4096){
+                        let raw=cursor.take((n-start).min(4096),b,c)?;
+                        b.charge(raw.len()as u64,c)?;
+                        if raw.iter().any(|byte|*byte!=0){all=false;}
+                    }
+                    cursor.finish()?;Ok(all)
+                })();
+                b.release(window+65536);
+                if zero?{
+                    self.validate_record(&row["tensor"],false,b,c)?;
+                    // Preserve fixed historical output geometry and charge
+                    // retained descriptor copies as real live metadata.
+                    let mut metadata=0u64;
+                    for key in ["tensor","first","second"]{
+                        metadata=metadata.checked_add(crate::native_program::value_bytes(&row[key],b.max_bytes,0)?)
+                            .ok_or("E_LIMIT: inactive retained optimizer metadata")?;
+                    }
+                    b.reserve(metadata)?;
+                    b.acceleration.record_zero_optimizer_scalars(n as u64);
+                    b.acceleration.record_reference("adamw","update",started.elapsed().as_nanos().min(u64::MAX as u128)as u64,
+                        (n as u64).checked_mul(32).ok_or("E_LIMIT: inactive optimizer work")?);
+                    return Ok([row["tensor"].clone(),row["first"].clone(),row["second"].clone()]);
+                }
+            }
+        }
         // Publication geometry stays fixed across interruptions. A scalar
         // block is only scratch; its extent cannot change AdamW operation
         // order, clocks, or the immutable 1 MiB output boundaries.
@@ -1928,6 +1989,33 @@ mod tests{
             let target=if index==shape[0]-1{-0.0f64}else if index==1{0.5*controls[2]}else{0.0f64};
             assert_eq!(f64::from_le_bytes(word.try_into()?).to_bits(),target.to_bits());index+=1;Ok(())
         }).unwrap();
+    }
+    #[test]
+    fn inactive_zero_decay_update_retains_bit_exact_master_and_moments_with_less_readback()->Result<()>{
+        let root=tempfile::tempdir()?;let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);let storage=Storage::open(root.path(),48<<20,None,&mut host)?;
+        storage.admit_metadata(2<<20)?;let reads=Arc::new(operative::ReadMeter::new(128<<20));
+        storage.grant(reads.clone(),24<<20)?;
+        let mut exact=NumericBudget::new(32<<20,2_000_000_000);
+        let mut fast=NumericBudget::new(32<<20,2_000_000_000);
+        let mode=crate::native_acceleration::TRAINING_MODE;
+        let policy=crate::native_acceleration::training_policy(&json!(mode))?;
+        fast.acceleration.configure(&json!({"policy":{"trainingAcceleration":mode,"acceleration":policy}}))?;
+        let shape=[(1usize<<18)+23];
+        let weights=exact.with_live_scope(|b|storage.generate_f32(&shape,1,&mut |i|
+            Ok(if i%3==0{-0.0f32}else if i%3==1{0.125}else{-0.25}),b,&c))?;
+        let zero=exact.with_live_scope(|b|storage.zero_f64(&shape,b,&c))?;
+        let row=json!({"tensor":weights,"first":zero,"second":zero});
+        let controls=[0.001,0.0,0.9,0.999,1e-8,0.0,0.5,0.1,0.001];
+        let before=reads.used();let original=exact.with_live_scope(|b|storage.update_adamw(&row,&zero,controls,b,&c))?;
+        let reference_reads=reads.used()-before;
+        let before=reads.used();let retained=fast.with_live_scope(|b|storage.update_adamw(&row,&zero,controls,b,&c))?;
+        assert_eq!(original,retained);assert_eq!(retained[0],weights);assert_eq!(retained[1],zero);
+        assert!(reads.used()-before<reference_reads);
+        let mut decay=controls;decay[1]=0.01;
+        let moved=fast.with_live_scope(|b|storage.update_adamw(&row,&zero,decay,b,&c))?;
+        assert_ne!(moved[0],weights);
+        Ok(())
     }
     #[test]
     fn staged_adamw_retains_exact_slots_under_smaller_than_all_active_grant(){

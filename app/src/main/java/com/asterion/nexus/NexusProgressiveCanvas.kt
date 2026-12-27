@@ -492,6 +492,7 @@ internal object NexusProgressiveCanvas {
                     rule.optString("profile")=="K04"&&(field?.optJSONObject("lift")!=null||field?.optJSONObject("chroma_lift")!=null)})
                 record.put("artworkMatchedStyleDetailProtocol","asterion.k04-coarse-matched-detail/1")
             if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
+            if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
             record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
@@ -1017,6 +1018,7 @@ internal object NexusProgressiveCanvas {
                             val view=overview.wire()
                             if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration")==NexusArtworkGlobalField.REGISTRATION||view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD)160 else 64)<=JNI_REQUEST_BYTES){
                                 q.put("artworkOverview",view)
+                                if(view.optString("lateGlobalRefinement")=="asterion.artwork-late-global-field/1")q.put("artworkLateGlobalRefinement","asterion.artwork-late-global-field/1")
                                 if(view.optString("sceneRegistration")==NexusArtworkGlobalField.REGISTRATION)q.put("artworkSceneRegistration",NexusArtworkGlobalField.REGISTRATION)
                                 if(view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD)q.put("artworkLightRegistration",NexusArtworkGlobalField.LIGHT_FIELD)
                             }
@@ -1099,6 +1101,8 @@ internal object NexusProgressiveCanvas {
                                 val actual=r.getJSONObject("artworkContextFusion")
                                 require(actual.getString("schema")=="asterion.artwork-local-global-field/1"&&actual.getBoolean("sameStateAndTime")&&actual.getBoolean("coordinateAligned"))
                                 val view=q.getJSONObject("artworkOverview")
+                                if(q.has("artworkLateGlobalRefinement"))require(actual.getString("lateGlobalRefinement")=="asterion.artwork-late-global-field/1"&&actual.getDouble("globalWeight")== (if(q.getString("artworkPhase")=="fine-construction")0.125 else 0.25))
+                                else require(!actual.has("lateGlobalRefinement"))
                                 if(view.getString("schema") in setOf(NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW)){
                                     if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)NexusArtworkPhysicalReference.verifyApplied(view,actual.getJSONObject("physicalReference"),checkNotNull(nativeArtwork).construction.getJSONObject("themePhysicalAuthority"))
                                     val proof=actual.getJSONObject("wholeParent")
@@ -1173,7 +1177,7 @@ internal object NexusProgressiveCanvas {
                                 deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent")
                             }else{
                                 if(!q.has("artworkOverview")||!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
-                                q.remove("artworkOverview");q.remove("artworkSceneRegistration");q.remove("artworkLightRegistration")
+                                q.remove("artworkOverview");q.remove("artworkSceneRegistration");q.remove("artworkLightRegistration");q.remove("artworkLateGlobalRefinement")
                             }
                         }}
                         if(q.has("artworkOverview")){contextWindows++;if(q.getJSONObject("artworkOverview").getString("schema") in setOf(NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW))wholeRequests++}
@@ -1654,13 +1658,21 @@ internal object NexusProgressiveCanvas {
                                     val physical=if(contextScale!=null&&phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&attempt==1)materialPhysical else null
                                     val registerScene=phase==NexusArtworkPlan.Phase.IDENTITY_GEOMETRY&&record.has("artworkSceneRegistrationProtocol")
                                     val registerLight=phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&record.has("artworkLightRegistrationProtocol")
-                                    val whole=physical?:if(contextScale!=null&&attempt==2&&(width>tw||height>th||registerScene||registerLight)&&parent.w==width&&parent.h==height){
+                                    // Use the otherwise uncommitted third alternative in late passes.
+                                    // No additional candidate, and no replacement of actual regional
+                                    // Character or physical source hypotheses. The full parent is
+                                    // encoded once, then the acquired field sees its coordinates
+                                    // and the same integration state/time as every local window.
+                                    val lateGlobal=record.has("artworkLateGlobalProtocol")&&attempt==2&&identityPlans==null&&physicalFine==null&&
+                                        phase in setOf(NexusArtworkPlan.Phase.FINE_CONSTRUCTION,NexusArtworkPlan.Phase.FINAL_COHERENCE)&&(width>tw||height>th)
+                                    val whole=physical?:if((contextScale!=null||lateGlobal)&&attempt==2&&(width>tw||height>th||registerScene||registerLight)&&parent.w==width&&parent.h==height){
                                         val ow=(tw/4).coerceAtLeast(1);val oh=(th/4).coerceAtLeast(1)
                                         val fitted=NexusArtworkGlobalField.fit(width,height,ow,oh)
                                         if(fitted[2]<=width&&fitted[3]<=height){
                                             val view=NexusArtworkGlobalField.project(parent.file,width,height,ow,oh,parentSha,signal::throwIfCanceled)
                                             if(registerScene)view.put("sceneRegistration",NexusArtworkGlobalField.REGISTRATION)
                                             if(registerLight)view.put("lightRegistration",NexusArtworkGlobalField.LIGHT_FIELD)
+                                            if(lateGlobal)view.put("lateGlobalRefinement","asterion.artwork-late-global-field/1")
                                             WiderView(ow,oh,0.0,0.0,width.toDouble(),height.toDouble(),ByteArray(0),view)
                                         }else null
                                     }else null

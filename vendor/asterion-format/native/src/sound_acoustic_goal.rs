@@ -3,6 +3,7 @@
 //! from the same observation vocabulary used for enrolled acoustic goals.
 use crate::Result;
 use serde_json::{json,Value};
+pub(crate) const EXTENDED_POLICY:&str="asterion.sound-acquired-expressive-goal/1";
 pub(crate) const POLICY:&str="asterion.sound-acquired-acoustic-goal/1";
 const LEVELS:&[&str]=&["very quiet","quiet","moderate level","high level"];
 const DYNAMICS:&[&str]=&["rising dynamics","falling dynamics","steady dynamics"];
@@ -35,8 +36,94 @@ pub(crate) fn compose(previous:&[String],form:usize,score:usize,
         "levelDecision":level_proof,"dynamicDecision":dynamic_proof,"claimsObservedFuture":false,
         "independentMusicalQualityAccepted":false}))
 }
+/// The enrolled language includes texture, accent, contrast and space,
+/// yet earlier ordinary composition never asked the actual learned decoder
+/// for these clauses. Select a grammatical continuation from real next-token
+/// logits (including EOS). Every optional clause is learned, not a fixed
+/// genre label, imposed accent or borrowed musical pattern.
+pub(crate) fn compose_extended(previous:&[String],form:usize,score:usize,
+    choose:&mut dyn FnMut(&str,&[&str])->Result<(usize,Value)>)->Result<Value>{
+    const GROUPS:&[&[&str]]=&[
+        &["strong level contrast"],&["frequent level rises","occasional level rises"],
+        &["rapid sample variation","smooth sample variation"],&["narrow stereo difference","broad stereo difference"],
+    ];
+    let mandatory="Sound, moderate level, falling dynamics, similar level to preceding".len();
+    let maximum=mandatory+GROUPS.iter().map(|g|g.iter().map(|s|s.len()+2).max().unwrap_or(0)).sum::<usize>();
+    // Retain room for the actual causal hierarchy input, rather than
+    // spending the whole score tensor on adjectives.
+    let capacity=score.saturating_sub(2+31+4).min(form.saturating_sub(2)).min(maximum);
+    if capacity<mandatory{return compose(previous,form,score,choose)}
+    let mut first=previous.len();let mut used=capacity;
+    while first>0{
+        let n=previous[first-1].len().checked_add(1).ok_or("E_LIMIT: expressive goal context")?;
+        if used.checked_add(n).is_none_or(|v|v+2>form){break}
+        used+=n;first-=1;
+    }
+    let history=previous[first..].join("\n");let base=if history.is_empty(){String::new()}else{format!("{history}\n")};
+    let prefix=format!("{base}Sound, ");
+    let (a,level_proof)=choose(&prefix,LEVELS)?;
+    let level=*LEVELS.get(a).ok_or("E_MODEL: acquired expressive level")?;
+    let (z,dynamic_proof)=choose(&format!("{prefix}{level}, "),DYNAMICS)?;
+    let dynamic=*DYNAMICS.get(z).ok_or("E_MODEL: acquired expressive dynamics")?;
+    let prior=previous.last().and_then(|v|LEVELS.iter().position(|l|v.starts_with(&format!("Sound, {l}, "))));
+    let relation=prior.map(|p|if a>p{", higher level than preceding"}else if a<p{", lower level than preceding"}else{", similar level to preceding"}).unwrap_or("");
+    let mut goal=format!("Sound, {level}, {dynamic}{relation}");
+    let mut proofs=Vec::new();let mut group=0usize;
+    'clauses: loop{
+        let options=GROUPS.iter().enumerate().skip(group).flat_map(|(i,g)|g.iter().map(move|&s|(i,s)))
+            .filter(|(_,s)|goal.len()+2+s.len()<=capacity).collect::<Vec<_>>();
+        if options.is_empty(){break}
+        // Compare EOS/new section with comma at the learned next-token row.
+        // An absent clause is legitimate; no mandatory texture or rhythm.
+        let (continuation,proof)=match choose(&format!("{base}{goal}"),&["","\n",","]){
+            Ok(v)=>v,Err(e) if e.to_string().contains("E_BUDGET: optional expressive Sound goal")=>break 'clauses,Err(e)=>return Err(e)
+        };
+        proofs.push(proof);
+        if continuation<=1{break}if continuation!=2{return Err("E_MODEL: acquired goal continuation".into())}
+        let mut candidates=options;let mut common=String::new();
+        while candidates.len()>1{
+            let mut chars=candidates.iter().map(|(_,s)|s.as_bytes()[common.len()]as char).collect::<Vec<_>>();
+            chars.sort_unstable();chars.dedup();
+            let alternatives=chars.iter().map(char::to_string).collect::<Vec<_>>();
+            let refs=alternatives.iter().map(String::as_str).collect::<Vec<_>>();
+            let selected=if refs.len()==1{0}else{
+                let (index,proof)=match choose(&format!("{base}{goal}, {common}"),&refs){
+                    Ok(v)=>v,Err(e) if e.to_string().contains("E_BUDGET: optional expressive Sound goal")=>break 'clauses,Err(e)=>return Err(e)
+                };
+                proofs.push(proof);index
+            };
+            let c=*chars.get(selected).ok_or("E_MODEL: acquired expressive clause branch")?;
+            common.push(c);candidates.retain(|(_,s)|s.starts_with(&common));
+        }
+        let (index,clause)=candidates[0];
+        goal.push_str(", ");goal.push_str(clause);group=index+1;
+    }
+    Ok(json!({"policy":POLICY,"expressiveVocabularyPolicy":EXTENDED_POLICY,"goal":goal,"retainedPreviousSections":previous.len()-first,
+        "levelDecision":level_proof,"dynamicDecision":dynamic_proof,"expressiveDecisions":proofs,
+        "claimsObservedFuture":false,"independentMusicalQualityAccepted":false}))
+}
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn expressive_goal_uses_real_optional_grammar_and_termination()->Result<()>{
+    let mut calls=0usize;
+    let out=compose_extended(&[],512,384,&mut|prefix,choices|{
+        calls+=1;
+        let selected=if choices==LEVELS{1}else if choices==DYNAMICS{0}
+            else if choices==["","\n",","]{if prefix.contains("rapid sample variation"){0}else{2}}
+            else if choices.contains(&"f"){choices.iter().position(|v|*v=="f").unwrap()}
+            else if choices.contains(&"r"){choices.iter().position(|v|*v=="r").unwrap()}
+            else{0};
+        Ok((selected,json!({"selected":selected})))
+    })?;
+    assert_eq!(out["goal"],"Sound, quiet, rising dynamics, frequent level rises, rapid sample variation");
+    assert!(calls>=6);
+    let quiet=compose_extended(&[],512,384,&mut|_,_|Ok((0,json!({}))))?;
+    assert_eq!(quiet["goal"],"Sound, very quiet, rising dynamics");
+    let bounded=compose_extended(&[],512,384,&mut|_,options|{
+        if options==["","\n",","]{Err("E_BUDGET: optional expressive Sound goal".into())}else{Ok((0,json!({})))}
+    })?;
+    assert_eq!(bounded["goal"],quiet["goal"]);Ok(())
+ }
  #[test]fn learned_branches_keep_literal_previous_context_and_distinct_goal_choices()->Result<()>{
     let previous=vec!["Sound, quiet, steady dynamics".to_owned()];
     let mut prefixes=Vec::new();let out=compose(&previous,512,384,&mut|prefix,choices|{
