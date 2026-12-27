@@ -530,11 +530,12 @@ internal object NexusIntegratedExecutables {
             row.getString("manifestChunk"),row.optString("evaluationState")=="pending-independent-comparison"&&
                 snapshot.getJSONArray("revisions").let{list->(0 until list.length()).none{list.getString(it)==sha}},publication)
     }
-    fun file(c: Context, pin: NexusPrivateReviewSource.Binding): File {
+    fun file(c: Context, pin: NexusPrivateReviewSource.Binding,signal:CancellationSignal=CancellationSignal()): File {
         require(pin.kind == "integrated" && pin.key == pin.sha && pin.profile in profiles)
         val directory = slot(c, pin.profile)
         require(revision(directory, pin.sha, pin.profile).binding == pin)
         return File(directory, pin.sha + ".asterion").also {
+            if(!Files.exists(it.toPath(),LinkOption.NOFOLLOW_LINKS))NexusLearningCloudArchive.restore(c,pin,it,signal)
             require(it.canonicalFile == it && it.isFile && it.length() == pin.bytes)
         }
     }
@@ -624,8 +625,10 @@ internal object NexusIntegratedExecutables {
     }
     private fun inspect(c: Context, file: File, selected: Revision, signal: CancellationSignal) {
         val pin = selected.binding
+        val restored=if(file==File(slot(c,pin.profile),pin.sha+".asterion")&&!Files.exists(file.toPath(),LinkOption.NOFOLLOW_LINKS))
+            NexusLearningCloudArchive.restore(c,pin,file,signal)else false
         require(file.canonicalFile == file && file.isFile && file.length() == pin.bytes &&
-            digest(file, signal) == pin.sha) { "The retained learned state changed" }
+            (restored||digest(file, signal) == pin.sha)) { "The retained learned state changed" }
         NexusNativeHost.initialize(c)
         val options = p.copy(selected.admission.trust).put("revision", pin.revision)
             .put("preservedBaselineSha256", pin.sha).put("compute", false).put("edit", false)
@@ -717,6 +720,26 @@ internal object NexusIntegratedExecutables {
         else require(p.digest(pins)==link.getString("jointKnowledgeDigest"))
         return pins
     }
+
+    /** Exact accepted current combination and its comparison predecessor.
+     * Candidate or chronological unvalidated files never become cloud
+     * archive obligations; independently needed specialty routes survive. */
+    internal fun archiveTargets(c:Context,profile:String):List<NexusPrivateReviewSource.Binding> =
+        locked(c,profile){dir->
+            val snapshot=state(dir,profile);val list=snapshot.getJSONArray("revisions")
+            if(list.length()==0)return@locked emptyList()
+            val head=list.getString(list.length()-1)
+            val actual=routing(dir,snapshot,profile)?:return@locked emptyList()
+            val required=linkedSetOf(head,actual.general.binding.sha)
+            actual.allMeasured.forEach{required.add(it.pin.sha)}
+            snapshot.optJSONObject("activation")?.takeIf{it.optString("candidate")==head}?.let{
+                val report=activation(dir,snapshot,head)
+                required.add(report.getString("baseline"))
+            }
+            val accepted=(0 until list.length()).map(list::getString).toSet()
+            require(required.all{it in accepted})
+            required.map{sha->revision(dir,sha,profile,snapshot).also{require(!it.candidate)}.binding}
+        }
 
     private data class Routing(val general:Revision,val approved:JSONObject?,val limited:NexusMeasuredProduction.Route?,
                                val unchangedExternalOperators:Boolean=true,val allMeasured:List<NexusMeasuredProduction.Route> = emptyList())
@@ -1224,6 +1247,7 @@ internal object NexusIntegratedExecutables {
         identity.put("security",JSONObject().put("revokedKeys",opening.trust.optJSONArray("revokedKeys")?:JSONArray())
             .put("minimumEpochs",opening.trust.optJSONObject("minimumEpochs")?:JSONObject()))
         commitIdentity()
+        NexusLearningCloudArchive.schedule(c,profile)
         selected
     }
     internal fun expireCreatorReservation(c:Context,campaign:JSONObject,signal:CancellationSignal)=locked(c,"E09"){dir->
@@ -1663,6 +1687,7 @@ internal object NexusIntegratedExecutables {
         signal.throwIfCanceled()
         write(File(dir,pin.sha+".comparison.json"),report)
         write(File(dir,"identity.json"),identity,requireScopedContinuity=decision=="beneficial")
+        if(decision=="beneficial")NexusLearningCloudArchive.schedule(c,pin.profile)
     }
     fun retryFocus(c:Context,pin:NexusPrivateReviewSource.Binding,report:JSONObject,signal:CancellationSignal)=
         learningLease(c,pin.profile){

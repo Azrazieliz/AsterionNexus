@@ -47,7 +47,7 @@ impl Rng{
     }
 }
 #[derive(Clone,Copy)]struct Ray{origin:V,direction:V}
-#[derive(Clone,Copy)]struct Triangle{points:[V;3],normal:V,area:f64,material:usize,object:usize}
+#[derive(Clone,Copy)]struct Triangle{points:[V;3],normal:V,vertex_normals:Option<[V;3]>,area:f64,material:usize,object:usize}
 struct Material{kind:String,reflectance:Vec<f64>,eta:Vec<f64>,k:Vec<f64>,emission:Vec<f64>,roughness:f64,two_sided:bool,medium:Option<usize>,fields:fields::Fields}
 struct Medium{absorption:Vec<f64>,scattering:Vec<f64>,g:Vec<f64>,eta:Vec<f64>,emission:Vec<f64>,grid:Option<volume::Grid>}
 struct Point{position:V,intensity:Vec<f64>,motion:Option<motion::Track<1>>}
@@ -71,7 +71,12 @@ impl Scene{
         let reflectance=sample(m.fields.albedo,m.reflectance[w])?;let eta=sample(m.fields.eta,m.eta[w])?;let k=sample(m.fields.extinction,m.k[w])?;
         let emission=sample(m.fields.emission,m.emission[w])?;let roughness=sample(m.fields.roughness,m.roughness)?;
         if !(0. ..=1.).contains(&reflectance)||!(0. ..=1.).contains(&roughness)||eta<=0.||k<0.||emission<0.{return Err("E_NUMERIC: interpolated actual material field left its declared domain".into());}
-        let normal=if let Some(field)=m.fields.normal{let n=field.normal(&self.textures,uv,triangle.points,hit.barycentric,triangle.normal,b,c)?;if hit.front{n}else{n.scale(-1.)}}else{hit.normal};
+        let normal=if let Some(vertices)=triangle.vertex_normals{
+            let n=vertices[0].scale(hit.barycentric[0]).add(vertices[1].scale(hit.barycentric[1])).add(vertices[2].scale(hit.barycentric[2])).unit()?;
+            let n=if let Some(field)=m.fields.normal{field.normal(&self.textures,uv,triangle.points,hit.barycentric,n,b,c)?}else{n};
+            if n.dot(triangle.normal)<=0.{return Err("E_NUMERIC: actual smooth Character normal crossed its physical hemisphere".into());}
+            if hit.front{n}else{n.scale(-1.)}
+        }else if let Some(field)=m.fields.normal{let n=field.normal(&self.textures,uv,triangle.points,hit.barycentric,triangle.normal,b,c)?;if hit.front{n}else{n.scale(-1.)}}else{hit.normal};
         Ok(Surface{kind:&m.kind,reflectance,eta,k,emission,roughness,normal})
     }
     fn set_time(&mut self,time:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -413,11 +418,20 @@ fn prepare(program:&Value,native:&Value,camera:&Value,b:&mut Budget,c:&AtomicBoo
     for source in triangles{b.charge(1,c)?;let rows=source["vertices"].as_array().filter(|a|a.len()==3).ok_or("E_TYPE: triangle native vertices")?;let points=[vec3(&rows[0])?,vec3(&rows[1])?,vec3(&rows[2])?];let cross=points[1].sub(points[0]).cross(points[2].sub(points[0]));let area=cross.norm()*0.5;let normal=cross.unit()?;
         let material=count(&source["material"])?;if material>=scene.materials.len(){return Err("E_TYPE: triangle references an absent material".into());}let object=count(&source["object"])?;
         if !area.is_finite()||area<=0.{return Err("E_GEOMETRY: finite positive physical triangle area".into());}
-        let uv=fields::uv_sets(source,b,c)?;scene.materials[material].fields.validate_uv(&uv,b,c)?;scene.uv.push(uv);scene.motion.push(motion::triangle(source,program,&mut motion_keys,b,c)?);
+        let uv=fields::uv_sets(source,b,c)?;scene.materials[material].fields.validate_uv(&uv,b,c)?;scene.uv.push(uv);
+        let movement=motion::triangle(source,program,&mut motion_keys,b,c)?;
+        let vertex_normals=if let Some(raw)=source.get("vertexNormals").filter(|_|program["characterInstanceNormals"]=="asterion.artwork-physical-character-instances/1"){
+            if movement.is_some(){return Err("E_SCOPE: actual moving triangle requires time-bound normal fields".into());}
+            let rows=raw.as_array().filter(|r|r.len()==3).ok_or("E_SHAPE: actual vertex-normal incidence")?;
+            let values=[vec3(&rows[0])?.unit()?,vec3(&rows[1])?.unit()?,vec3(&rows[2])?.unit()?];
+            if values.iter().any(|v|v.dot(normal)<=0.){return Err("E_GEOMETRY: actual smooth normal contradicts triangle orientation".into());}
+            Some(values)
+        }else{None};
+        scene.motion.push(movement);
         // A declared emission texture remains a light-selection candidate even
         // when its base value is zero. Its actual sampled spectrum decides its
         // contribution, so no textured emitter is silently missed.
-        if scene.materials[material].emission.iter().any(|x|*x>0.)||scene.materials[material].fields.emission.is_some(){scene.emitters.push(scene.triangles.len());}scene.triangles.push(Triangle{points,normal,area,material,object});}
+        if scene.materials[material].emission.iter().any(|x|*x>0.)||scene.materials[material].fields.emission.is_some(){scene.emitters.push(scene.triangles.len());}scene.triangles.push(Triangle{points,normal,vertex_normals,area,material,object});}
     for point in native["pointLights"].as_array().ok_or("E_TYPE: actual point light list")?{scene.points.push(Point{position:vec3(&point["position"])?,intensity:spectrum(&point["spectralIntensity"],n,None,b,c)?,motion:motion::point(point,program,&mut motion_keys,b,c)?});}
     scene.geometry=Some(crate::native_geometry::Bvh::build(scene.triangles.len(),leaf,|index|Ok(scene.triangles[index].points.map(|point|point.0)),b,c)?);
     let camera_motion=motion::camera(camera,program,&mut motion_keys,b,c)?;let shutter=motion::shutter(camera,motion_keys!=0)?;

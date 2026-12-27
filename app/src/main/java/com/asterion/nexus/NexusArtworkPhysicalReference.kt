@@ -8,6 +8,8 @@ import java.security.MessageDigest
  * spectral sensor and display law can contribute this material hypothesis. */
 internal object NexusArtworkPhysicalReference {
     const val SOURCE="asterion.theme-radiometric-scene/1"
+    const val CHARACTER_INSTANCES="asterion.artwork-physical-character-instances/1"
+    fun authored(source:JSONObject):JSONObject{val wire=JSONObject(source.getString("wire"));return if(wire.optString("schema")==CHARACTER_INSTANCES)JSONObject(wire.getString("authoredWire"))else wire}
     const val VIEW="asterion.artwork-physical-reference/1"
     const val RECEIPT="asterion.artwork-authored-radiometric-observation/1"
     const val PACKED_RESIDUAL="asterion.artwork-physical-packed-residual/1"
@@ -27,7 +29,7 @@ internal object NexusArtworkPhysicalReference {
         return JSONObject().put("authority",pin).put("wire",wire)
     }
     private fun expectedVisibility(source:JSONObject,field:String):String=source.optString(field).ifBlank{
-        JSONObject(source.getString("wire")).getJSONObject("transport").optString(field)
+        authored(source).getJSONObject("transport").optString(field)
     }
     private fun verifyPlanarEvidence(row:JSONObject){
         if(row.optString("planarPointRefraction")==PLANAR_REFRACTION){
@@ -36,9 +38,19 @@ internal object NexusArtworkPhysicalReference {
             require(evidence.getBoolean("countsIncludeExecutedPilotAndProduction")&&evidence.getLong("coursePilotPaths")>=0L)
         }
     }
+    private fun verifyCharacterGeometry(source:JSONObject,row:JSONObject){
+        val authority=source.getJSONObject("authority")
+        if(authority.has("physicalGeometryWireSha256")){
+            val evidence=row.getJSONObject("characterInstances")
+            require(evidence.getString("schema")==CHARACTER_INSTANCES&&evidence.getString("geometryWireSha256")==authority.getString("physicalGeometryWireSha256")&&
+                evidence.getInt("instances")==authority.getJSONArray("geometrySources").length()&&evidence.getLong("materializedTriangles")>0L&&
+                Math.addExact(evidence.getLong("authoredVertexNormalTriangles"),evidence.getLong("unresolvedAuthoredNormalTriangles")) in 0L..evidence.getLong("materializedTriangles")&&evidence.getLong("actualUvCorners")>=0L&&
+                evidence.getBoolean("exactSourceGeometry")&&!evidence.getBoolean("canonicalMutation"))
+        }else require(!row.has("characterInstances"))
+    }
     fun unchanged(source:JSONObject,scene:JSONObject)=scene.optJSONObject("physicalScene")?.let{p.digest(p.canonical(it))==source.getJSONObject("authority").getString("physicalSourceSha256")}==true
     fun summary(source:JSONObject):JSONObject{
-        val physical=JSONObject(source.getString("wire"));val scene=physical.getJSONObject("scene");val camera=physical.getJSONObject("camera")
+        val physical=authored(source);val scene=physical.getJSONObject("scene");val camera=physical.getJSONObject("camera")
         val materials=scene.optJSONArray("materials")?:JSONArray()
         val kinds=(0 until materials.length()).mapNotNull{materials.optJSONObject(it)?.optString("kind")?.takeIf(String::isNotBlank)}.distinct().sorted()
         return JSONObject().put("schema","asterion.artwork-authored-physical-scene-summary/1").put("sourceSha256",source.getJSONObject("authority").getString("physicalSourceSha256"))
@@ -46,6 +58,7 @@ internal object NexusArtworkPhysicalReference {
             .put("triangles",scene.optJSONArray("triangles")?.length()?:0).put("materials",materials.length()).put("materialKinds",JSONArray(kinds))
             .put("media",scene.optJSONArray("media")?.length()?:0).put("pointLights",scene.optJSONArray("pointLights")?.length()?:0)
             .put("camera",JSONObject().also{j->for(key in listOf("position","forward","up","focalLength","sensorWidth","sensorHeight","focusDistance","apertureRadius"))camera.opt(key)?.let{j.put(key,it)}})
+            .also{row->source.getJSONObject("authority").optJSONArray("geometrySources")?.let{row.put("characterGeometryState","bound-native-source").put("characterGeometrySources",it.length())}}
     }
     private fun bytes(hex:String):ByteArray{
         require(hex.length%2==0&&hex.all{it in '0'..'9'||it in 'a'..'f'})
@@ -57,7 +70,7 @@ internal object NexusArtworkPhysicalReference {
         val wire=result.getString("physicalReceiptWire")
         require(p.digest(wire)==result.getString("physicalReceiptSha256"))
         val receipt=JSONObject(wire)
-        verifyPlanarEvidence(receipt)
+        verifyPlanarEvidence(receipt);verifyCharacterGeometry(source,receipt)
         require(receipt.optString("pointLightVisibility")==expectedVisibility(source,"pointLightVisibility")&&receipt.optString("areaLightVisibility")==expectedVisibility(source,"areaLightVisibility")&&receipt.optString("planarPointRefraction")==expectedVisibility(source,"planarPointRefraction"))
         require(receipt.getString("schema")==RECEIPT&&p.same(receipt.getJSONObject("source"),auth)&&receipt.getString("producerRevision")==revision&&receipt.getString("artworkHead")==head&&
             receipt.getJSONArray("canvas").toString()==JSONArray(listOf(w,h)).toString()&&receipt.getString("projectionSha256")==result.getString("projectionSha256")&&
@@ -71,7 +84,7 @@ internal object NexusArtworkPhysicalReference {
      * is attempted only with its actual independently authored full aperture
      * grant, not by manufacturing permission from the current device size. */
     fun fitted(source:JSONObject,w:Int,h:Int):List<Int>{
-        val camera=JSONObject(source.getString("wire")).getJSONObject("camera")
+        val camera=authored(source).getJSONObject("camera")
         val ratio=camera.getDouble("sensorWidth")/camera.getDouble("sensorHeight")
         require(w>0&&h>0&&ratio.isFinite()&&ratio>0)
         val fw=if(w.toDouble()/h>ratio)kotlin.math.floor(h*ratio).coerceIn(1.0,w.toDouble()).toInt()else w
@@ -79,13 +92,14 @@ internal object NexusArtworkPhysicalReference {
         return listOf((w-fw)/2,(h-fh)/2,fw,fh)
     }
     fun detailAdmitted(source:JSONObject,w:Int,h:Int):Boolean=runCatching{
-        val transport=JSONObject(source.getString("wire")).getJSONObject("transport");val fit=fitted(source,w,h)
+        val transport=authored(source).getJSONObject("transport");val fit=fitted(source,w,h)
         val max=transport.getJSONArray("maximumExtent");val mw=max.getLong(0);val mh=max.getLong(1)
         require(mw>0&&mh>0)
         if(transport.has("maximumRasterPixels"))Math.multiplyExact(fit[2].toLong(),fit[3].toLong())<=transport.getLong("maximumRasterPixels")
         else fit[2].toLong()<=mw&&fit[3].toLong()<=mh
     }.getOrDefault(false)
     fun verifyDetail(source:JSONObject,actual:JSONObject,revision:String,head:String,seed:String,w:Int,h:Int,x:Int,y:Int,tw:Int,th:Int):JSONObject{
+        verifyCharacterGeometry(source,actual)
         require(actual.optString("pointLightVisibility")==expectedVisibility(source,"pointLightVisibility")&&actual.optString("areaLightVisibility")==expectedVisibility(source,"areaLightVisibility")&&actual.optString("planarPointRefraction")==expectedVisibility(source,"planarPointRefraction"))
         val fit=fitted(source,w,h);val ox=maxOf(x,fit[0]);val oy=maxOf(y,fit[1]);val rx=minOf(x.toLong()+tw,fit[0].toLong()+fit[2],w.toLong());val ry=minOf(y.toLong()+th,fit[1].toLong()+fit[3],h.toLong())
         val covered=if(rx>ox&&ry>oy)Math.multiplyExact(rx-ox,ry-oy) else 0L

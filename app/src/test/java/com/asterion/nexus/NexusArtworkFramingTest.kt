@@ -43,6 +43,7 @@ class NexusArtworkFramingTest {
         assertFalse(NexusArtworkJobs.plan(legacy).sceneAxisLayout)
         assertFalse(NexusArtworkJobs.plan(legacy).physicalPackedResidual)
         assertFalse(NexusArtworkJobs.plan(legacy).physicalPlanarRefraction)
+        assertFalse(NexusArtworkJobs.plan(legacy).physicalCharacterInstances)
         val current=NexusArtworkPlan().wire()
         assertEquals("aspect-native/1",NexusArtworkJobs.plan(current).frameFit)
         assertTrue(NexusArtworkJobs.plan(current).subjectReconciliation)
@@ -60,6 +61,7 @@ class NexusArtworkFramingTest {
         assertTrue(NexusArtworkJobs.plan(current).sceneAxisLayout)
         assertTrue(NexusArtworkJobs.plan(current).physicalPackedResidual)
         assertTrue(NexusArtworkJobs.plan(current).physicalPlanarRefraction)
+        assertTrue(NexusArtworkJobs.plan(current).physicalCharacterInstances)
     }
     @Test fun noCharacterCanTradeItsIdentityForAnotherAndMissingEvidenceIsNotAGain(){
         fun review(a:Double,b:Double?=null,contrast:Double=0.1)=JSONObject()

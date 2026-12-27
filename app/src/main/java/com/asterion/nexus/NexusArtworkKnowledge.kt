@@ -71,6 +71,10 @@ internal object NexusArtworkKnowledge {
         }
         val subject=JSONObject().put("id",canonical).put("name",NexusCharacterReceipt.name(source.row))
             .put("features",features)
+        NexusCharacterLocalAppearanceEvidence.context(source.data.optJSONObject("characterLocalAppearanceEvidence"),
+            features,source.data.optJSONArray("referenceCustody"),source.pin)?.let{
+            subject.put("localReferenceAppearance",it)
+        }
         // If a file owns a measured appearance graph, its actual stable
         // components remain distinct per Character, including contrast cues.
         if("character.appearance" in source.exports){
@@ -79,6 +83,85 @@ internal object NexusArtworkKnowledge {
             subject.put("appearance",appearance)
         }
         return subject
+    }
+    /** Acquire actual selected K01 mesh buffers or its own authored pose
+     * operation. No fabricated mesh, pose, material or geometry feature.
+     * The compact wire stays outside learned construction text/context. */
+    private fun physicalCharacterInstances(c:Context,physical:JSONObject,sources:List<Source>,signal:CancellationSignal,wireBudget:Long):JSONObject{
+        val original=physical.getString("wire")
+        val declarations=JSONObject(original).getJSONArray("characterInstances")
+        if(declarations.length()==0)return physical
+        val bindings=JSONArray();val authorities=JSONArray();val ids=mutableSetOf<String>()
+        fun compact(part:JSONObject,id:String):JSONObject{
+            val vertices=part.getJSONArray("vertices");val faces=part.getJSONArray("faces")
+            require(vertices.length()>0&&faces.length()>0){"E_INCONCLUSIVE: actual Character native triangle buffers"}
+            val result=JSONObject().put("id",id).put("vertices",vertices).put("faces",faces)
+            part.optJSONArray("normals")?.let{require(it.length()==vertices.length());result.put("normals",it)}
+            val primary=part.optJSONObject("uvSets");val alternate=part.optJSONObject("texcoords")
+            require(primary==null||alternate==null||p.same(primary,alternate)){"E_EVIDENCE: actual Character UV aliases differ"}
+            val uv=p.copy(primary?:alternate?:JSONObject())
+            (part.optJSONArray("uvs")?:part.optJSONArray("uv"))?.let{flat->
+                require(!uv.has("0")||p.canonical(uv.getJSONArray("0"))==p.canonical(flat)){"E_EVIDENCE: actual Character UV zero-set alias differs"}
+                uv.put("0",flat)
+            }
+            if(uv.length()>0)result.put("uvSets",uv)
+            return result
+        }
+        for(index in 0 until declarations.length()){
+            signal.throwIfCanceled()
+            val instance=declarations.getJSONObject(index);val instanceId=instance.getString("id");val identity=instance.getString("characterIdentity")
+            require(ids.add(instanceId)){"E_EVIDENCE: repeated authored Character instance"}
+            val selected=sources.singleOrNull{it.pin.getString("profile")=="K01"&&it.data.optJSONObject("character")?.optJSONObject("identity")?.optString("canonicalForm")==identity}
+                ?:error("E_INCONCLUSIVE: select the exact Character required by the authored physical scene")
+            require(!instance.has("knowledgeNamespace")||instance.getString("knowledgeNamespace")==selected.pin.getString("namespace"))
+            require(!instance.has("knowledgeRevision")||instance.getString("knowledgeRevision")==selected.pin.getString("revision"))
+            val representations=selected.data.getJSONObject("character").getJSONObject("representations")
+            val model=instance.optString("representation").ifBlank{representations.getString("model")}
+            require(representations.keys().asSequence().any{representations.opt(it)==model}){"E_EVIDENCE: authored Character representation does not belong to selected K01"}
+            val base=invoke(c,selected,"character.geometry",JSONObject().put("mesh",model),signal).getJSONObject("result")
+            val owner=base.getJSONObject("source")
+            require(base.getString("mesh")==model&&!base.getBoolean("canonicalMutation")&&owner.getString("object")==model&&
+                owner.getString("namespace")==selected.pin.getString("namespace")&&owner.getString("revision")==selected.pin.getString("revision")){"E_EVIDENCE: actual selected Character mesh source"}
+            val native=base.getJSONObject("native")
+            val frame=native.getString("frame");val units=native.getString("units")
+            require(frame==instance.getString("sourceFrame")&&units==instance.getString("sourceUnits")){"E_BINDING: authored Character placement frame/units"}
+            var operation="character.geometry";val parts=JSONArray()
+            if(native.optJSONArray("vertices")!=null){
+                require(!instance.has("pose")){"E_TYPE: native buffer uses authored skin transforms"}
+                val actual=if(instance.has("nativeTransforms")){
+                    operation="character.deform"
+                    val deformed=invoke(c,selected,operation,JSONObject().put("mesh",model).put("frame",frame).put("transforms",instance.getJSONArray("nativeTransforms")),signal).getJSONObject("result")
+                    require(deformed.getString("mesh")==model&&!deformed.getBoolean("receiverModified")&&deformed.getString("scope")=="task-state")
+                    deformed.getJSONObject("native")
+                }else native
+                require(actual.getString("frame")==frame&&actual.getString("units")==units)
+                parts.put(compact(actual,"native"))
+            }else{
+                require(!instance.has("nativeTransforms")){"E_TYPE: GLB uses its actual owned scene pose"}
+                operation="character.pose-glb"
+                val pose=instance.optJSONObject("pose")?:run{
+                    val document=native.getJSONObject("document")
+                    require(!document.isNull("scene")||document.getJSONArray("scenes").length()==1){"E_INCONCLUSIVE: actual GLB source scene requires explicit selection"}
+                    JSONObject().put("frame",frame).put("nodes",JSONArray()).put("animation",JSONObject.NULL).put("time",0.0).put("loop",false)
+                        .put("scene",document.optInt("scene",0))
+                }
+                require(pose.getString("frame")==frame)
+                val posed=invoke(c,selected,operation,JSONObject().put("mesh",model).put("pose",pose),signal).getJSONObject("result")
+                require(posed.getString("mesh")==model&&posed.getBoolean("valid")&&!posed.getBoolean("canonicalMutation")&&posed.getString("scope")=="task-state"&&p.same(posed.getJSONObject("source"),owner))
+                val actual=posed.getJSONObject("native");require(actual.getString("frame")==frame)
+                val rows=actual.getJSONArray("parts");require(rows.length()>0)
+                for(i in 0 until rows.length()){val part=rows.getJSONObject(i);parts.put(compact(part,listOf(part.getInt("node"),part.getInt("mesh"),part.getInt("primitive")).joinToString("/")))}
+            }
+            val geometryWire=p.canonical(JSONObject().put("frame",frame).put("units",units).put("parts",parts))
+            val authority=JSONObject().put("id",instanceId).put("characterIdentity",identity).put("knowledge",selected.pin).put("representation",model)
+                .put("operation",operation).put("geometrySha256",p.digest(geometryWire))
+            authorities.put(authority);bindings.put(JSONObject().put("authority",authority).put("geometryWire",geometryWire))
+        }
+        val wrapper=p.canonical(JSONObject().put("schema",NexusArtworkPhysicalReference.CHARACTER_INSTANCES).put("authoredWire",original).put("instances",bindings))
+        if(wireBudget>0)require(wrapper.toByteArray(Charsets.UTF_8).size.toLong()<=wireBudget){"E_RESOURCE_EXHAUSTED: exact authored Character geometry source transport"}
+        val result=p.copy(physical);result.put("wire",wrapper)
+        result.getJSONObject("authority").put("physicalGeometryWireSha256",p.digest(wrapper)).put("geometrySources",authorities)
+        return result
     }
     data class Score(val path:String,val label:String,val default:Double,val integer:Boolean,val minimum:Double?,val maximum:Double?)
     data class Version(val id:String,val title:String,val scores:List<Score>,val default:Boolean)
@@ -255,6 +338,18 @@ internal object NexusArtworkKnowledge {
         }
         if(scene!=null){
             physicalReference=physicalReference?.takeIf{NexusArtworkPhysicalReference.unchanged(it,checkNotNull(scene))}
+            if(profile in setOf("E01","E02")&&plan.physicalCharacterInstances){
+                physicalReference?.takeIf{NexusArtworkPhysicalReference.authored(it).optJSONArray("characterInstances")?.length()?.let{n->n>0}==true}?.let{reference->
+                    try{physicalReference=physicalCharacterInstances(c,reference,sources,signal,referenceWireBytes)}
+                    catch(e:Exception){signal.throwIfCanceled()
+                        // This optional source cannot depict an unresolved
+                        // Character as though geometry had been observed.
+                        val reason=e.message.orEmpty().take(240)
+                        scene=p.copy(checkNotNull(scene)).apply{remove("physicalScene");put("physicalSceneEvidence",NexusArtworkPhysicalReference.summary(reference).put("characterGeometryState","unavailable").put("reason",reason))}
+                        physicalReference=null
+                    }
+                }
+            }
             physicalReference?.let{source->
                 // The exact authored geometry is consumed once by the
                 // physical renderer. Repeated learned construction pages

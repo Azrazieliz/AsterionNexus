@@ -16,19 +16,20 @@ import kotlin.math.sqrt
 internal object NexusTrainingEvidencePriority {
     const val FIELD="replayOrdering"
     const val POLICY="observed-exact-view-learning-progress/3"
+    const val DIRECTION_POLICY="observed-signed-view-resource-time-yield/6"
     const val TIME_POLICY="observed-exact-view-resource-time-yield/5"
     const val RESOURCE_POLICY="observed-exact-view-resource-yield/4"
     const val PREVIOUS_POLICY="observed-objective-learning-progress/2"
     const val LEGACY_POLICY="observed-objective-difficulty/1"
-    fun exact(policy:String)=policy==POLICY||policy==RESOURCE_POLICY||policy==TIME_POLICY
+    fun exact(policy:String)=policy==POLICY||policy==RESOURCE_POLICY||policy==TIME_POLICY||policy==DIRECTION_POLICY
     fun supports(policy:String)=exact(policy)||policy==PREVIOUS_POLICY||policy==LEGACY_POLICY
     private val protocol=NexusCorpusProtocol
-    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,4){
+    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,5){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE stage(job TEXT NOT NULL,name TEXT NOT NULL,mean REAL NOT NULL,observations INTEGER NOT NULL,last_step INTEGER NOT NULL,PRIMARY KEY(job,name))")
             db.execSQL("CREATE TABLE evidence(job TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,score REAL NOT NULL,observations INTEGER NOT NULL,PRIMARY KEY(job,sha,name))")
             db.execSQL("CREATE INDEX evidence_job_sha ON evidence(job,sha)")
-            createAdaptive(db);createExactViews(db);createResources(db)
+            createAdaptive(db);createExactViews(db);createResources(db);createDirectional(db)
         }
         private fun createAdaptive(db:SQLiteDatabase){
             // The bank is an independently acquired lineage, never a global
@@ -48,8 +49,11 @@ internal object NexusTrainingEvidencePriority {
             db.execSQL("CREATE TABLE resource_stage(bank TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,mean_work REAL NOT NULL,mean_ns REAL NOT NULL,observations INTEGER NOT NULL,PRIMARY KEY(bank,name,objective))")
             db.execSQL("CREATE TABLE resource_evidence(bank TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,mean_work REAL NOT NULL,mean_ns REAL NOT NULL,observations INTEGER NOT NULL,PRIMARY KEY(bank,sha,name,objective))")
         }
+        private fun createDirectional(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE directional_evidence(bank TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,net_gain REAL NOT NULL,regression REAL NOT NULL,paired INTEGER NOT NULL,priority REAL NOT NULL,PRIMARY KEY(bank,sha,name,objective))")
+        }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..3&&new==4)
+            require(old in 1..4&&new==5)
             if(old==1)createAdaptive(db)
             if(old<=2){
                 createExactViews(db)
@@ -57,7 +61,10 @@ internal object NexusTrainingEvidencePriority {
                 db.execSQL("INSERT INTO exact_view_evidence(bank,sha,name,objective,difficulty,paired_change,priority,observations,paired,views) SELECT bank,sha,name,objective,difficulty,0,difficulty,observations,0,0 FROM objective_evidence")
             }
             // Historical unmetered steps are not assigned invented costs.
-            createResources(db)
+            if(old<=3)createResources(db)
+            // Historical absolute loss changes carry no direction, so no
+            // old oscillation is retroactively labelled improvement.
+            createDirectional(db)
         }
     }
     private val resourceJoin=" LEFT JOIN resource_evidence r ON r.bank=e.bank AND r.sha=e.sha AND r.name=e.name AND r.objective=e.objective LEFT JOIN resource_stage w ON w.bank=e.bank AND w.name=e.name AND w.objective=e.objective"
@@ -70,6 +77,9 @@ internal object NexusTrainingEvidencePriority {
     // independent denominator; the adjustment is advisory, never an
     // eligibility filter or a claim of quality. Legacy /4 keeps its wire.
     private val timeScore="CASE WHEN r.mean_work>0 AND w.mean_work>0 AND r.mean_ns>0 AND w.mean_ns>0 THEN e.priority*(0.5+0.5*(w.mean_work/(w.mean_work+r.mean_work)+w.mean_ns/(w.mean_ns+r.mean_ns))) ELSE ($resourceScore) END"
+    private val directionJoin=" LEFT JOIN directional_evidence d ON d.bank=e.bank AND d.sha=e.sha AND d.name=e.name AND d.objective=e.objective"
+    private val directionalTimeScore=timeScore.replace("e.priority","(CASE WHEN d.paired>0 THEN d.priority ELSE e.priority END)")
+    private fun hasDirectional(db:SQLiteDatabase,bank:String)=db.rawQuery("SELECT 1 FROM directional_evidence WHERE bank=? AND paired>0 LIMIT 1",arrayOf(bank)).use{it.moveToFirst()}
     internal fun timePriority(priority:Double,baselineWork:Double?,actualWork:Double?,baselineNs:Double?,actualNs:Double?):Double{
         require(priority.isFinite()&&priority>=0)
         fun ratio(a:Double?,z:Double?):Double?{
@@ -119,6 +129,21 @@ internal object NexusTrainingEvidencePriority {
         val scale=maxOf(loss,previousLoss,java.lang.Double.MIN_NORMAL)
         val before=previousLoss/scale;val now=loss/scale
         return abs(now-before)/(abs(now)+abs(before)+1e-12)
+    }
+    internal fun signedPairedChange(previousView:String?,currentView:String?,previousLoss:Double?,loss:Double):Double?{
+        if(previousView==null||currentView==null||previousView!=currentView||previousLoss==null)return null
+        require(previousLoss.isFinite()&&previousLoss>=0&&loss.isFinite()&&loss>=0)
+        val scale=maxOf(loss,previousLoss,java.lang.Double.MIN_NORMAL)
+        val before=previousLoss/scale;val now=loss/scale
+        return (before-now)/(abs(now)+abs(before)+1e-12)
+    }
+    /** Actual improvement, not absolute movement. Regressing/oscillating
+     * evidence remains eligible for diagnosis but cannot masquerade as
+     * sustained competence gained. This only changes advisory replay order. */
+    internal fun directionalPriority(difficulty:Double,netGain:Double,regression:Double,observations:Long):Double{
+        require(netGain.isFinite()&&netGain in -1.0..1.0&&regression.isFinite()&&regression in 0.0..1.0)
+        return progressPriority(difficulty,netGain.coerceAtLeast(0.0),observations)+
+            0.25*difficulty*regression/sqrt(observations.toDouble())
     }
     /** New numerical slices publish the exact committed optimizer steps,
      * not merely their final sample. Older signed progress keeps its original
@@ -235,6 +260,19 @@ internal object NexusTrainingEvidencePriority {
                         val exactPriority=progressPriority(exactDifficulty,pairSignal,exactN)+if(newView)ln1p(1.0)/sqrt(viewN.toDouble()) else 0.0
                         db.execSQL("INSERT OR REPLACE INTO exact_view_evidence(bank,sha,name,objective,difficulty,paired_change,priority,observations,paired,views) VALUES(?,?,?,?,?,?,?,?,?,?)",
                             arrayOf(inherited,sha,stage,objective,exactDifficulty,pairSignal,exactPriority,exactN,pairN,viewN))
+                        val signed=signedPairedChange(actualView.takeIf{beforeView!=null},actualView,beforeView,loss)
+                        val direction=db.rawQuery("SELECT net_gain,regression,paired FROM directional_evidence WHERE bank=? AND sha=? AND name=? AND objective=?",
+                            arrayOf(inherited,sha,stage,objective)).use{if(it.moveToFirst())Triple(it.getDouble(0),it.getDouble(1),it.getLong(2))else null}
+                        if(signed!=null||direction!=null){
+                            val pairs=Math.addExact(direction?.third?:0L,if(signed!=null)1L else 0L)
+                            val oldGain=direction?.first?:0.0;val oldRegression=direction?.second?:0.0
+                            val divisor=minOf(pairs.coerceAtLeast(1L),8L)
+                            val gain=if(signed==null)oldGain else (oldGain+(signed-oldGain)/divisor).coerceIn(-1.0,1.0)
+                            val regression=if(signed==null)oldRegression else (oldRegression+((-signed).coerceAtLeast(0.0)-oldRegression)/divisor).coerceIn(0.0,1.0)
+                            val directed=directionalPriority(exactDifficulty,gain,regression,exactN)+if(newView)ln1p(1.0)/sqrt(viewN.toDouble()) else 0.0
+                            db.execSQL("INSERT OR REPLACE INTO directional_evidence(bank,sha,name,objective,net_gain,regression,paired,priority) VALUES(?,?,?,?,?,?,?,?)",
+                                arrayOf(inherited,sha,stage,objective,gain,regression,pairs,directed))
+                        }
                     }
                 }
                 }
@@ -249,7 +287,8 @@ internal object NexusTrainingEvidencePriority {
             val lineage=bank(db,prior.job)
             val exact=lineage?.let{db.rawQuery("SELECT 1 FROM exact_view_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
             val adaptive=lineage?.let{db.rawQuery("SELECT 1 FROM objective_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
-            if(exact&&lineage!=null&&hasResource(db,lineage))TIME_POLICY else if(exact)POLICY else if(adaptive)PREVIOUS_POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
+            if(exact&&lineage!=null&&hasDirectional(db,lineage))DIRECTION_POLICY
+            else if(exact&&lineage!=null&&hasResource(db,lineage))TIME_POLICY else if(exact)POLICY else if(adaptive)PREVIOUS_POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
         }}.getOrNull()
         return if(policy!=null)JSONObject(base.toString()).put(FIELD,policy)else base
     }
@@ -272,17 +311,19 @@ internal object NexusTrainingEvidencePriority {
      * no automatic repeated exhaustive passes. */
     fun targetedReplayCount(c:Context,job:String,available:Long,soundGroup:String?=null,animationGroup:String?=null):Long?{
         if(available<=0)return null
-        NexusArtworkLocalizedReplay.targetCount(c,job,available)?.let{return it}
+        val localizedTarget=NexusArtworkLocalizedReplay.targetCount(c,job,available)
         return runCatching{Database(c).use{h->
-            val db=h.readableDatabase;val lineage=bank(db,job)?:return@use null
+            val db=h.readableDatabase;val lineage=bank(db,job)?:return@use localizedTarget
+            if(!hasDirectional(db,lineage)&&localizedTarget!=null)return@use localizedTarget
             require(soundGroup==null||animationGroup==null)
             val roles=soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty()
             require((soundGroup==null&&animationGroup==null)||roles.isNotEmpty())
             val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
             val args=(listOf(lineage)+roles).toTypedArray()
-            val metered=hasResource(db,lineage)
-            val score=if(metered)resourceScore else "e.priority"
-            val population="SELECT e.sha,MAX($score) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+(if(metered)resourceJoin else "")+" WHERE e.bank=?$clause GROUP BY e.sha"
+            val directed=hasDirectional(db,lineage);val metered=directed||hasResource(db,lineage)
+            val score=if(directed)directionalTimeScore else if(metered)timeScore else "e.priority"
+            val population="SELECT e.sha,MAX($score) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+
+                (if(metered)resourceJoin else "")+(if(directed)directionJoin else "")+" WHERE e.bank=?$clause GROUP BY e.sha"
             val baseline=db.rawQuery("SELECT COUNT(*),AVG(priority) FROM ($population)",args).use{
                 if(!it.moveToFirst()||it.getLong(0)==0L||it.isNull(1))return@use null
                 it.getLong(0) to it.getDouble(1)
@@ -294,7 +335,7 @@ internal object NexusTrainingEvidencePriority {
             // Even a tied observed slate permits one explicitly requested
             // fresh viewpoint. The exact signed ordering breaks ties.
             minOf(available,priority.coerceAtLeast(1L))
-        }}.getOrNull()
+        }}.getOrNull()?:localizedTarget
     }
     class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY,private val soundGroup:String?=null,private val animationGroup:String?=null):java.io.Closeable {
         private val helper=Database(c)
@@ -302,7 +343,18 @@ internal object NexusTrainingEvidencePriority {
         private val adaptiveBank=if(exact(policy)||policy==PREVIOUS_POLICY)bank(helper.readableDatabase,job)else null
         fun score(asset:JSONObject):Double {
             val sha=asset.getString("originalSha256")
-            if(localized.available){localized.priority(sha)?.let{return 1.0+it/(1.0+it)};return genericScore(asset).let{it/(1.0+it)}}
+            if(localized.available){
+                val local=localized.priority(sha)
+                if(policy==DIRECTION_POLICY){
+                    // Actual hard fine-detail windows still deserve a
+                    // bounded preference; their raw residual cannot erase
+                    // recurrent useful learning or reward stalled replay
+                    // regardless of its measured yield.
+                    val gain=genericScore(asset).let{it/(1.0+it)}
+                    return gain+(local?.let{0.5+0.5*it/(1.0+it)}?:0.0)
+                }
+                local?.let{return 1.0+it/(1.0+it)};return genericScore(asset).let{it/(1.0+it)}
+            }
             return genericScore(asset)
         }
         private fun genericScore(asset:JSONObject):Double {
@@ -311,9 +363,11 @@ internal object NexusTrainingEvidencePriority {
                 val table=if(exact(policy))"exact_view_evidence" else "objective_evidence"
                 val roles=if(exact(policy))(soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty())else emptyList()
                 val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
-                val metered=policy==RESOURCE_POLICY||policy==TIME_POLICY
-                val score=when(policy){TIME_POLICY->timeScore;RESOURCE_POLICY->resourceScore;else->"e.priority"}
-                val query="SELECT MAX($score) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+(if(metered)resourceJoin else "")+" WHERE e.bank=? AND e.sha=?$clause"
+                val directed=policy==DIRECTION_POLICY
+                val metered=directed||policy==RESOURCE_POLICY||policy==TIME_POLICY
+                val score=when(policy){DIRECTION_POLICY->directionalTimeScore;TIME_POLICY->timeScore;RESOURCE_POLICY->resourceScore;else->"e.priority"}
+                val query="SELECT MAX($score) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+
+                    (if(metered)resourceJoin else "")+(if(directed)directionJoin else "")+" WHERE e.bank=? AND e.sha=?$clause"
                 val observed=helper.readableDatabase.rawQuery(query,(listOf(lineage,sha)+roles).toTypedArray()).use{
                     if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else null
                 }

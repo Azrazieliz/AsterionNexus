@@ -759,13 +759,22 @@ pub(crate) fn structure_character(context:Value,b:&mut Budget,c:&AtomicBool)->Re
 }
 #[path="native_creator_character_regions.rs"]mod character_regions;
 pub(crate) fn structure_character_regions(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    structure_character_regions_policy(context,false,b,c)
+}
+pub(crate) fn character_region_set_reference(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    character_regions::summarize_keyed(context,b,c)
+}
+pub(crate) fn structure_character_region_sets(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    structure_character_regions_policy(context,true,b,c)
+}
+fn structure_character_regions_policy(context:Value,keyed:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_character(context,b,c)?;
     if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("characterLocalAppearance");}
-    let actual=b.with_live_scope(|b|character_regions::summarize(&result,b,c));
+    let actual=b.with_live_scope(|b|if keyed{character_regions::summarize_keyed(&result,b,c)}else{character_regions::summarize(&result,b,c)});
     let report=match actual{
         Ok(report)=>report,
         Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>
-            Some(json!({"schema":"asterion.creator-character-local-appearance/1","state":"resource-pending","canonicalTruth":false})),
+            Some(json!({"schema":if keyed{"asterion.creator-character-local-appearance/2"}else{"asterion.creator-character-local-appearance/1"},"state":"resource-pending","canonicalTruth":false})),
         Err(error)=>return Err(error)
     };
     if let Some(report)=report{

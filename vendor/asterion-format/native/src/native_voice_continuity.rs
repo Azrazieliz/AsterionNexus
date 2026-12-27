@@ -14,7 +14,7 @@ fn number(v:&Value)->Result<f64>{
 }
 fn sha(s:&str)->bool{s.len()==64&&s.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))}
 pub(super) struct State{
-    moments:VoiceMoments,recent:Option<VoiceMoments>,tail:Option<VoiceTail>,tail_enabled:bool,root:String,revision:String,ordinal:u64,digest:Option<String>,knowledge_digest:Option<String>,
+    moments:VoiceMoments,recent:Option<VoiceMoments>,tail:Option<VoiceTail>,tail_enabled:bool,root:String,revision:String,ordinal:u64,digest:Option<String>,knowledge_digest:Option<String>,lexical_history:Option<(String,String)>,join_pause:Option<u64>,join_tail:Option<super::phrase_join::Tail>,
 }
 impl State{
     pub(super) fn open(q:&Value,revision:&str,rate:u32,tail_enabled:bool)->Result<Option<Self>>{
@@ -23,17 +23,25 @@ impl State{
         let root=operative::field(stream,"root")?;
         if !sha(root)||!sha(revision){return Err("E_TYPE: Voice continuity work binding".into());}
         let ordinal=stream["phrase"].as_u64().ok_or("E_CLOCK: Voice phrase continuity ordinal")?;
+        let join_pause=if let Some(join)=stream.get("join"){
+            if join["policy"]!=super::phrase_join::POLICY||join.as_object().is_none_or(|v|v.len()!=2){return Err("E_SCOPE: exact Voice join policy".into())}
+            let pause=join["pauseFrames"].as_u64().ok_or("E_CLOCK: actual Voice join pause")?;
+            if ordinal==0&&pause!=0{return Err("E_CLOCK: first Voice phrase has no preceding pause".into())}
+            Some(pause)
+        }else{None};
         let knowledge_digest=if q.get("knowledgeContinuityPolicy").is_some(){
             Some(operative::digest("voice-causal-selected-knowledge",&json!([q["requiredVocalSource"],q["knowledge"]]))?)
         }else{None};
         let lexical=q.get("lexicalContinuation");
+        let history=lexical.is_some_and(|row|row["policy"]==super::lexical::HISTORY_POLICY);
         if let Some(row)=lexical{
-            if row["policy"]!=super::lexical::POLICY||row.as_object().is_none_or(|v|v.len()!=2)||!row["previousText"].is_string(){return Err("E_SCOPE: exact prior-only lexical Voice context".into())}
+            if !matches!(row["policy"].as_str(),Some(super::lexical::POLICY|super::lexical::HISTORY_POLICY))||row.as_object().is_none_or(|v|v.len()!=2)||!row["previousText"].is_string(){return Err("E_SCOPE: exact prior-only lexical Voice context".into())}
         }
+        let lexical_history=if history{Some((operative::field(lexical.unwrap(),"previousText")?.to_owned(),operative::field(q,"text")?.to_owned()))}else{None};
         let Some(previous)=stream.get("previous")else{
             if lexical.is_some_and(|v|v["previousText"]!=""){return Err("E_EVIDENCE: first phrase has no previous text".into())}
             if ordinal!=0{return Err("E_CLOCK: missing actual preceding Voice state".into());}
-            return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,tail:None,tail_enabled,root:root.into(),revision:revision.into(),ordinal,digest:None,knowledge_digest}));
+            return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,tail:None,tail_enabled,root:root.into(),revision:revision.into(),ordinal,digest:None,knowledge_digest,lexical_history,join_pause,join_tail:None}));
         };
         let body=&previous["body"];
         if ordinal==0||body["schema"]!=POLICY||body["revision"]!=revision||body["root"]!=root||
@@ -45,10 +53,18 @@ impl State{
             return Err("E_INTEGRITY: exact preceding selected Voice Knowledge changed".into())
         }
         if let Some(row)=lexical{
-            if body["lexicalContinuationPolicy"]!=super::lexical::POLICY||body["lastTextDigest"]!=operative::digest("voice-lexical-text",&row["previousText"])?{
+            if body["lexicalContinuationPolicy"]!=row["policy"]{return Err("E_SCOPE: retained lexical Voice route changed".into())}
+            if history{
+                let prior=&body["lexicalHistory"];
+                if prior["policy"]!=super::lexical::HISTORY_POLICY||prior["through"]!=ordinal||prior["text"]!=row["previousText"]||
+                    prior["digest"]!=operative::digest("voice-lexical-history",&row["previousText"])?||
+                    prior["capacity"].as_u64().is_none_or(|n|n==0)||prior.as_object().is_none_or(|v|v.len()!=5){
+                    return Err("E_INTEGRITY: previous exact delivered lexical history changed".into())
+                }
+            }else if body.get("lexicalHistory").is_some()||body["lastTextDigest"]!=operative::digest("voice-lexical-text",&row["previousText"])?{
                 return Err("E_INTEGRITY: previous exact delivered lexical context changed".into())
             }
-        }else if body.get("lexicalContinuationPolicy").is_some(){return Err("E_SCOPE: retained lexical Voice route changed".into())}
+        }else if body.get("lexicalContinuationPolicy").is_some()||body.get("lexicalHistory").is_some(){return Err("E_SCOPE: retained lexical Voice route changed".into())}
         let frames=body["observedFrames"].as_u64().filter(|n|*n>0).ok_or("E_CLOCK: actual preceding Voice samples")?;
         let values=body["moments"].as_array().filter(|a|a.len()==10).ok_or("E_TYPE: Voice moment extent")?;
         let mut moments=[0.;10];for(i,v)in values.iter().enumerate(){moments[i]=number(v)?;}
@@ -76,8 +92,12 @@ impl State{
         }else{
             if body.get("recentTail").is_some(){return Err("E_SCOPE: historical Voice continuity contains a new tail".into())}None
         };
+        let join_tail=if join_pause.is_some(){
+            let recent=recent.as_ref().ok_or("E_INCOMPLETE: actual previous Voice join phrase")?;
+            Some(super::phrase_join::restore(&body["joinTail"],rate,recent.frames,operative::field(body,"lastPcmSha256")?)?)
+        }else{if body.get("joinTail").is_some(){return Err("E_SCOPE: retained Voice join route changed".into())}None};
         Ok(Some(Self{moments:VoiceMoments::restore(rate,frames,moments)?,recent,tail,tail_enabled,root:root.into(),revision:revision.into(),ordinal,
-            digest:Some(operative::field(previous,"digest")?.into()),knowledge_digest}))
+            digest:Some(operative::field(previous,"digest")?.into()),knowledge_digest,lexical_history,join_pause,join_tail}))
     }
     pub(super) fn features(&self)->Option<Value>{
         // Training's real observed prefix has the temporal extent of an
@@ -99,6 +119,12 @@ impl State{
         if self.tail_enabled{receipt["tailPolicy"]=json!(TAIL_POLICY);}
         if let Some(digest)=&self.knowledge_digest{receipt["selectedKnowledgeDigest"]=json!(digest);}
         Ok(Some(receipt))
+    }
+    pub(super) fn join_fit(&self,pcm:&[i32],channels:usize,wav:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let Some(pause)=self.join_pause else{return Ok(None)};
+        if channels==0||pcm.len()%channels!=0{return Err("E_SHAPE: actual Voice join samples".into())}
+        Ok(Some(super::phrase_join::score(self.join_tail.as_ref(),pause,self.moments.rate,pcm.len()/channels,channels,wav,
+            |i|Ok(i64::from(*pcm.get(i).ok_or("E_SHAPE: voice join sample")?)),b)?))
     }
     pub(super) fn delivered(mut self,result:&Value,b:&mut Budget<'_>)->Result<Value>{
         let channels=usize::try_from(result["channels"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: causal Voice channels")?)?;
@@ -139,10 +165,83 @@ impl State{
             "claimsCanonicalIdentity":false});
         if let Some(digest)=&self.knowledge_digest{body["selectedKnowledgeDigest"]=json!(digest);}
         if let Some(lexical)=result.get("lexicalContinuation"){
-            if lexical["policy"]!=super::lexical::POLICY||lexical["currentTextDigest"].as_str().is_none_or(|v|!sha(v))||lexical["usesFutureTarget"]!=false{return Err("E_INTEGRITY: selected delivered lexical receipt".into())}
-            body["lexicalContinuationPolicy"]=json!(super::lexical::POLICY);body["lastTextDigest"]=lexical["currentTextDigest"].clone();
-        }
+            if lexical["currentTextDigest"].as_str().is_none_or(|v|!sha(v))||lexical["usesFutureTarget"]!=false{return Err("E_INTEGRITY: selected delivered lexical receipt".into())}
+            if let Some((prior,current))=&self.lexical_history{
+                let capacity=usize::try_from(lexical["historyCapacity"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: delivered Voice history capacity")?)?;
+                let digest=operative::digest("voice-lexical-history",&json!(prior))?;
+                let next=super::lexical::retain_history(prior,current,capacity)?;
+                let next_digest=operative::digest("voice-lexical-history",&json!(next))?;
+                if lexical["policy"]!=super::lexical::HISTORY_POLICY||lexical["previousTextDigest"]!=digest||
+                    lexical["currentTextDigest"]!=operative::digest("voice-lexical-text",&json!(current))?||
+                    lexical["nextHistoryDigest"]!=next_digest||lexical["nextHistoryBytes"]!=next.len(){
+                    return Err("E_INTEGRITY: selected exact delivered lexical history".into())
+                }
+                body["lexicalHistory"]=json!({"policy":super::lexical::HISTORY_POLICY,"through":self.ordinal.checked_add(1).ok_or("E_LIMIT: Voice lexical history ordinal")?,
+                    "capacity":capacity,"text":next,"digest":next_digest});
+            }else if lexical["policy"]!=super::lexical::POLICY{return Err("E_SCOPE: original Voice lexical continuation".into())}
+            body["lexicalContinuationPolicy"]=lexical["policy"].clone();body["lastTextDigest"]=lexical["currentTextDigest"].clone();
+        }else if self.lexical_history.is_some(){return Err("E_INTEGRITY: missing selected lexical history receipt".into())}
         if let Some(state)=tail{body["recentTail"]=json!({"policy":TAIL_POLICY,"frames":state.frames,"values":state.values().map(bits),"pcmSha256":last_hash});}
+        if let Some(pause)=self.join_pause{
+            let sample=|i:usize|pcm.get(i).and_then(Value::as_i64).ok_or_else(||"E_TYPE: delivered Voice join PCM24".into());
+            let fit=super::phrase_join::score(self.join_tail.as_ref(),pause,self.moments.rate,frames,channels,wav,sample,b)?;
+            if result["phraseJoinFit"]!=fit{return Err("E_INTEGRITY: selected Voice phrase join readback".into())}
+            body["joinTail"]=super::phrase_join::tail(self.moments.rate,frames,channels,&last_hash,sample,b)?;
+        }
         Ok(json!({"digest":operative::digest(DOMAIN,&body)?,"body":body}))
+    }
+}
+#[cfg(test)]
+mod history_tests{
+    use super::*;
+    #[test]fn join_uses_only_selected_delivered_pcm_and_restores_exact_endpoint()->Result<()>{
+        let stop=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let revision="b".repeat(64);let root="a".repeat(64);let wav="c".repeat(64);
+        let q=json!({"continuity":{"policy":POLICY,"root":root,"phrase":0,"join":{"policy":super::super::phrase_join::POLICY,"pauseFrames":0}}});
+        let state=State::open(&q,&revision,16_000,false)?.unwrap();
+        let pcm=vec![2_000_000i32;120];
+        let fit=state.join_fit(&pcm,1,&wav,&mut b)?.unwrap();
+        let result=json!({"channels":1,"sampleRate":16000,"timeline":{"end":120},"pcm24":pcm,"wavSha256":wav,"phraseJoinFit":fit});
+        let mut changed=result.clone();changed["phraseJoinFit"]["error"]=json!(99.);
+        assert!(State::open(&q,&revision,16000,false)?.unwrap().delivered(&changed,&mut b).is_err());
+        let prior=state.delivered(&result,&mut b)?;
+        let mut second=json!({"continuity":{"policy":POLICY,"root":root,"phrase":1,"previous":prior,"join":{"policy":super::super::phrase_join::POLICY,"pauseFrames":0}}});
+        let state=State::open(&second,&revision,16000,false)?.unwrap();
+        let fit=state.join_fit(&pcm,1,&wav,&mut b)?.unwrap();
+        assert_eq!(fit["error"],0.);assert_eq!(fit["mode"],"direct");
+        second["continuity"].as_object_mut().unwrap().remove("join");
+        assert!(State::open(&second,&revision,16000,false).is_err());Ok(())
+    }
+    #[test]fn real_delivered_lexical_suffix_survives_multiple_phrases_and_rejects_changed_context()->Result<()>{
+        let stop=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let revision="b".repeat(64);let root="a".repeat(64);let capacity=128;let mut prior=String::new();let mut retained:Option<Value>=None;
+        for (ordinal,text) in ["First original phrase.","Second original phrase.","Final original phrase."].iter().enumerate(){
+            let mut q=json!({"text":text,"continuity":{"policy":POLICY,"root":root,"phrase":ordinal},
+                "lexicalContinuation":{"policy":super::super::lexical::HISTORY_POLICY,"previousText":prior}});
+            if let Some(previous)=&retained{q["continuity"]["previous"]=previous.clone();}
+            let state=State::open(&q,&revision,16_000,false)?.unwrap();
+            let next=super::super::lexical::retain_history(&prior,text,capacity)?;
+            let result=json!({"channels":1,"sampleRate":16000,"timeline":{"end":3},"pcm24":[100,200,-100],
+                "wavSha256":"d".repeat(64),"lexicalContinuation":{
+                    "policy":super::super::lexical::HISTORY_POLICY,"historyCapacity":capacity,"usesFutureTarget":false,
+                    "currentTextDigest":operative::digest("voice-lexical-text",&json!(text))?,
+                    "previousTextDigest":operative::digest("voice-lexical-history",&json!(prior))?,
+                    "nextHistoryDigest":operative::digest("voice-lexical-history",&json!(next))?,"nextHistoryBytes":next.len()
+                }});
+            retained=Some(state.delivered(&result,&mut b)?);
+            let history=&retained.as_ref().unwrap()["body"]["lexicalHistory"];
+            assert_eq!(history["text"],next);assert_eq!(history["through"],ordinal+1);
+            prior=next;
+        }
+        assert!(prior.contains("First original phrase."));assert!(prior.contains("Second original phrase."));
+        let q=json!({"text":"Another","continuity":{"policy":POLICY,"root":root,"phrase":3,"previous":retained},
+            "lexicalContinuation":{"policy":super::super::lexical::HISTORY_POLICY,"previousText":"unobserved"}});
+        assert!(State::open(&q,&revision,16000,false).is_err());
+        let limited=super::super::lexical::retain_history("earlier words","été fin",66)?;
+        assert!("earlier words\nété fin".ends_with(&limited));
+        assert!(super::super::lexical::instruction(&limited,"", &Value::Null,66)?==limited);
+        Ok(())
     }
 }

@@ -425,6 +425,65 @@ pub(crate) fn ground_character(decoded:&Value,context:&Value,b:&mut Budget,c:&At
     }
     Ok(result)
 }
+/// Conditional readback of the actual generated Character object. Distinct
+/// source appearances are not canonical claims; retain matched alternatives
+/// and withheld differences rather than forcing a generated feature to match.
+fn local_character_evaluation(candidate:&Value,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if candidate["derivative"]!="K01"||source["schema"]!="asterion.creator-character-local-appearance/2"{return Ok(Value::Null)}
+    let Some(features)=candidate["data"]["character"]["features"].as_object()else{return Ok(Value::Null)};
+    let mut named=BTreeMap::<&str,Vec<(&str,&Value)>>::new();
+    for(id,feature)in features{b.charge(1,c)?;
+        if let Some(label)=feature["canonicalLabel"].as_str().filter(|s|!s.is_empty()){named.entry(label).or_default().push((id,feature));}
+    }
+    let(mut compared,mut unresolved,mut fit_matches,mut held_matches)=(Vec::new(),0usize,0usize,0usize);
+    for region in source["regions"].as_array().into_iter().flatten(){
+        let Some(label)=region["regionLabel"].as_str()else{continue};
+        for observation in region["observations"].as_array().into_iter().flatten(){
+            b.charge(1,c)?;
+            let Some(matches)=named.get(label).filter(|v|v.len()==1)else{unresolved+=1;continue};
+            let (id,feature)=matches[0];
+            let Some(role)=observation["role"].as_str()else{continue};
+            let values=[feature.get(role),feature["properties"].get(role),feature["nativeProperties"].get(role)].into_iter().flatten()
+                .filter(|v|matches!(v,Value::Bool(_)|Value::String(_)|Value::Number(_))).collect::<Vec<_>>();
+            let Some(value)=values.first().copied().filter(|v|values.iter().all(|z|*z==*v))else{unresolved+=1;continue};
+            let fit=observation["fitAlternatives"].as_array().is_some_and(|a|a.iter().any(|v|v["value"]==*value));
+            let held=(!observation["heldValue"].is_null()).then(||observation["heldValue"]==*value);
+            fit_matches+=usize::from(fit);held_matches+=usize::from(held==Some(true));
+            let row=json!({"featureId":id,"regionLabel":label,"role":role,"candidateValue":value,
+                "fitAlternativeMatch":fit,"withheldAppearanceMatch":held,"identityInvariantEstablished":false});
+            b.reserve(crate::native_program::value_bytes(&row,b.max_bytes,0)?.checked_add(256).ok_or("E_LIMIT: actual local Character feature readback")?)?;
+            compared.push(row);
+        }
+    }
+    Ok(json!({"schema":"asterion.creator-character-local-appearance-readback/1","comparisons":compared,"unresolvedMappings":unresolved,
+        "fitAlternativeMatches":fit_matches,"withheldAppearanceMatches":held_matches,"fullDecoderHadAllOriginals":true,
+        "canonicalTruth":false,"independentLearnedConstructionVerified":false}))
+}
+pub(crate) fn ground_character_region_sets(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=ground_character(decoded,context,b,c)?;
+    if context["task"]["characterLocalAppearance"].is_null(){return Ok(result)}
+    let source=match b.with_live_scope(|b|crate::native_program::creator_semantics::character_region_set_reference(context,b,c)){
+        Ok(Some(source))=>source,Ok(None)=>return Ok(result),
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p))=>return Ok(result),
+        Err(error)=>return Err(error)
+    };
+    let extent=crate::native_program::value_bytes(&source,b.max_bytes,0)?;
+    if b.reserve(extent).is_err(){return Ok(result)}
+    let Some(rows)=result["values"].as_array_mut()else{return Ok(result)};
+    for row in rows{
+        if let Ok(candidate)=creator_tree::materialize_proposal(&row["value"]){
+            let receipt=match b.with_live_scope(|b|local_character_evaluation(&candidate,&source,b,c)){
+                Ok(receipt)=>receipt,
+                Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p))=>continue,
+                Err(error)=>return Err(error)
+            };
+            if receipt.is_object(){
+                let size=crate::native_program::value_bytes(&receipt,b.max_bytes,0)?;
+                if b.reserve(size.checked_add(256).ok_or("E_LIMIT: retained local Character eval")?).is_ok(){row["sourceGrounding"]["characterLocalAppearanceEvaluation"]=receipt;}
+            }
+        }
+    }Ok(result)
+}
 pub(crate) fn ground_artist(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=ground_methodology(decoded,context,b,c)?;
     if context["task"]["artistPulseEvidence"].is_null(){return Ok(result)}

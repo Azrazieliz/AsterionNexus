@@ -12,7 +12,7 @@ type Camera=[[f64;4];3];
 #[path="native_surface_fit_coupled.rs"]mod coupled;
 #[path="native_surface_fit_contact.rs"]mod contact;
 #[derive(Clone,Copy)]
-struct Observation{vertex:usize,view:usize,image:[f64;2],sigma:[f64;2]}
+struct Observation{vertex:usize,view:usize,image:[f64;2],sigma:[f64;2],normal:Option<[f64;2]>}
 #[derive(Clone,Copy)]
 struct Face{vertices:[usize;3],normal:V3}
 struct Policy{iterations:usize,backtracking:usize,regularization:f64,prior:f64,huber:f64,depth:f64,area:f64,
@@ -44,16 +44,21 @@ fn project(p:V3,c:&Camera,minimum:f64)->Option<([f64;2],[V3;2])>{
 }
 fn evaluation(p:&[V3],original:&[V3],observations:&[Observation],cameras:&[Camera],edges:&[[usize;2]],policy:&Policy,
     mut derivatives:Option<(&mut [V3],&mut [Mat3])>,budget:&mut Budget,cancel:&AtomicBool)->Result<Option<(f64,f64,f64)>>{
-    let mut energy=0.;let mut sum=0.;let mut max_residual=0f64;
+    let mut energy=0.;let mut sum=0.;let mut max_residual=0f64;let mut dimensions=0usize;
     for o in observations{
         budget.charge(if derivatives.is_some(){192}else{96},cancel)?;let Some((image,jac))=project(p[o.vertex],&cameras[o.view],policy.depth)else{return Ok(None)};
         let mut squared=0.;
-        for k in 0..2{
-            let r=(image[k]-o.image[k])/o.sigma[k];let a=r.abs();squared+=r*r;
+        let count=if o.normal.is_some(){1}else{2};dimensions+=count;
+        for k in 0..count{
+            let (r,gradient)=if let Some(n)=o.normal{
+                ((n[0]*(image[0]-o.image[0])+n[1]*(image[1]-o.image[1]))/o.sigma[0],
+                 std::array::from_fn(|i|(n[0]*jac[0][i]+n[1]*jac[1][i])/o.sigma[0]))
+            }else{((image[k]-o.image[k])/o.sigma[k],jac[k].map(|v|v/o.sigma[k]))};
+            let a=r.abs();squared+=r*r;
             let w=if a>policy.huber{policy.huber/a}else{1.};
             energy+=if a>policy.huber{policy.huber*(a-0.5*policy.huber)}else{0.5*r*r};
             if let Some((g,h))=derivatives.as_mut(){
-                let row=jac[k].map(|v|v/o.sigma[k]);
+                let row=gradient;
                 for j in 0..3{
                     g[o.vertex][j]+=w*r*row[j];
                     for l in j..3{
@@ -79,7 +84,7 @@ fn evaluation(p:&[V3],original:&[V3],observations:&[Observation],cameras:&[Camer
         let r=sub(p[i],original[i]);energy+=0.5*policy.prior*dot(r,r);
         if let Some((g,h))=derivatives.as_mut(){for k in 0..3{g[i][k]+=policy.prior*r[k];h[i][k][k]+=policy.prior;}}
     }
-    let rms=(sum/(2.*observations.len().max(1)as f64)).sqrt();
+    let rms=(sum/dimensions.max(1)as f64).sqrt();
     if !energy.is_finite()||!rms.is_finite()||!max_residual.is_finite(){return Ok(None);}
     Ok(Some((energy,rms,max_residual)))
 }
@@ -102,7 +107,7 @@ fn local_support(p:&[V3],fit:&[Observation],heldout:&[Observation],cameras:&[Cam
     let mut support=vec![Support::default();p.len()];
     for (measured,independent) in [(fit,false),(heldout,true)]{
         for o in measured{
-            b.charge(96,c)?;
+            b.charge(96,c)?;if o.normal.is_some(){continue;}
             let Some((image,jac))=project(p[o.vertex],&cameras[o.view],depth)else{continue;};
             let row=&mut support[o.vertex];
             let error=((image[0]-o.image[0])/o.sigma[0]).hypot((image[1]-o.image[1])/o.sigma[1]);
@@ -182,11 +187,11 @@ fn bundle_step(points:&[V3],original:&[V3],fit:&[Observation],cameras:&mut [Came
     for &view in &mode.views{
         b.charge(1,c)?;
         let mut count=0usize;
-        for row in fit{b.charge(1,c)?;if row.view==view{count+=1;}}
+        for row in fit{b.charge(1,c)?;if row.view==view&&row.normal.is_none(){count+=1;}}
         if count<6||count>mode.maximum_anchors{continue;}
         let candidate=b.with_live_scope(|b|->Result<Option<Camera>>{
             b.reserve(u64::try_from(count)?.checked_mul(1024).ok_or("E_LIMIT: actual fitting-only bundle anchors")?)?;
-            let anchors=Value::Array(fit.iter().filter(|row|row.view==view).map(|row|{
+            let anchors=Value::Array(fit.iter().filter(|row|row.view==view&&row.normal.is_none()).map(|row|{
                 json!({"point":points[row.vertex],"image":row.image,"sigma":row.sigma})
             }).collect());
             let proposal=super::camera_fit::estimate(&anchors,"perspective",mode.policy,b,c)?;
@@ -195,7 +200,7 @@ fn bundle_step(points:&[V3],original:&[V3],fit:&[Observation],cameras:&mut [Came
             if array.len()!=3{return Err("E_NUMERIC: actual estimated camera matrix extent".into());}
             let candidate=[fixed(&array[0])?,fixed(&array[1])?,fixed(&array[2])?];
             if camera_origin(&candidate).is_none(){return Ok(None);}
-            for sample in fit.iter().filter(|row|row.view==view){
+            for sample in fit.iter().filter(|row|row.view==view&&row.normal.is_none()){
                 b.charge(96,c)?;
                 let position=points[sample.vertex];
                 let Some((a,_))=project(position,&seed_cameras[view],policy.depth)else{return Ok(None);};
@@ -349,11 +354,11 @@ fn triangulated_seed(original:&[V3],fit:&[Observation],cameras:&[Camera],edges:&
         }
         let mut rows=vec![SeedNormal::default();groups];
         for o in fit{
-            b.charge(4,c)?;
+            b.charge(4,c)?;if o.normal.is_some(){continue;}
             if let Some(i)=group[o.vertex]{rows[i].sigma=rows[i].sigma.min(o.sigma[0]).min(o.sigma[1]);}
         }
         for o in fit{
-            b.charge(128,c)?;
+            b.charge(128,c)?;if o.normal.is_some(){continue;}
             let Some(i)=group[o.vertex]else{continue;};
             let camera=cameras[o.view];let row=&mut rows[i];let mut used=false;
             for axis in 0..2{
@@ -632,7 +637,11 @@ fn fit_inner(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,cor
         let vertex=endpoint(row,&offsets)?;let view=count(&row["view"])?;
         if view>=cameras.len()||!keys.insert((vertex,view)){return Err("E_SCOPE: duplicate or unknown vertex-view correspondence".into());}
         let sigma=fixed::<2>(&row["sigma"])?;if sigma.iter().any(|x|*x<=0.){return Err("E_RANGE: observation uncertainty".into());}
-        let o=Observation{vertex,view,image:fixed(&row["image"])?,sigma};
+        let normal=row.get("normal").filter(|v|!v.is_null()).map(fixed::<2>).transpose()?;
+        if normal.is_some_and(|n|(n[0].hypot(n[1])-1.).abs()>1e-8)||normal.is_some()&&row["partition"]!="fit"{
+            return Err("E_SCOPE: finite unit fitting-only silhouette contour normal".into());
+        }
+        let o=Observation{vertex,view,image:fixed(&row["image"])?,sigma,normal};
         match row["partition"].as_str(){
             Some("fit")=>{fit_views.insert(view);fit.push(o);},
             Some("heldout")=>{held_views.insert(view);heldout.push(o);},
@@ -812,7 +821,7 @@ mod local_geometric_support{
         let cameras=[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,0.,1.]],
             [[1.,0.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]],
             [[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]];
-        let witness=|vertex,view,image|Observation{vertex,view,image,sigma:[1.,1.]};
+        let witness=|vertex,view,image|Observation{vertex,view,image,sigma:[1.,1.],normal:None};
         let fit=[witness(0,0,[1.,2.]),witness(0,1,[1.,3.]),
             witness(1,0,[1.,2.]),witness(1,1,[1.,3.]),witness(2,0,[1.,2.])];
         let held=[witness(0,2,[2.,3.]),witness(1,2,[12.,3.]),witness(2,2,[2.,3.])];
@@ -847,7 +856,7 @@ mod future_joint_camera_fixture{
                 "eigenSweeps":120,"eigenTolerance":1.0e-12,"rankTolerance":1.0e-10,"iterations":8,"huberSigma":2.0}}});
         let mut fit=Vec::new();
         for view in 0..3{for (vertex,point) in source.iter().copied().enumerate(){
-            fit.push(Observation{vertex,view,image:project(point,&truth[view],0.01).unwrap().0,sigma:[1.,1.]});
+            fit.push(Observation{vertex,view,image:project(point,&truth[view],0.01).unwrap().0,sigma:[1.,1.],normal:None});
         }}
         let policy=Policy{iterations:1,backtracking:2,regularization:0.1,prior:0.1,huber:2.,depth:0.01,
             area:1.0e-12,step:0.1,displacement:0.1,gradient:1.0e-6,fit_rms:1.,held_rms:1.};
@@ -912,9 +921,9 @@ mod coupled_fit_regression{
         let mut fit=Vec::new();
         // The middle vertex has no fit observation in either camera.
         for(view,camera)in cameras[..2].iter().enumerate(){for vertex in 1..5{
-            fit.push(Observation{vertex,view,image:project(truth[vertex],camera,0.01).unwrap().0,sigma:[0.02,0.02]});
+            fit.push(Observation{vertex,view,image:project(truth[vertex],camera,0.01).unwrap().0,sigma:[0.02,0.02],normal:None});
         }}
-        let independent=[Observation{vertex:0,view:2,image:project(truth[0],&cameras[2],0.01).unwrap().0,sigma:[0.02,0.02]}];
+        let independent=[Observation{vertex:0,view:2,image:project(truth[0],&cameras[2],0.01).unwrap().0,sigma:[0.02,0.02],normal:None}];
         let before=evaluation(&base,&base,&independent,&cameras,&[],&policy,None,&mut b,&cancel).unwrap().unwrap().1;
         let mut points=base.to_vec();
         let receipt=triangulated_seed(&base,&fit,&cameras,&edges,&faces,&[false;5],&[],&mut points,&policy,1e-9,&mut b,&cancel).unwrap();
@@ -946,7 +955,7 @@ mod coupled_fit_regression{
         let edges=[[0,1],[0,2],[1,2],[3,4],[3,5],[4,5]];
         let mut fit=Vec::new();let mut independent=Vec::new();
         for (i,camera) in cameras.iter().enumerate(){for (vertex,&point) in truth.iter().enumerate(){
-            let o=Observation{vertex,view:i,image:project(point,camera,0.01).unwrap().0,sigma:[0.02,0.02]};
+            let o=Observation{vertex,view:i,image:project(point,camera,0.01).unwrap().0,sigma:[0.02,0.02],normal:None};
             if i<2{fit.push(o);}else{independent.push(o);}
         }}
         let mut points=base.to_vec();

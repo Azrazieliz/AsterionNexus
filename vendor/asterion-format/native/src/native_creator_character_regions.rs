@@ -6,7 +6,48 @@ use super::*;
 #[derive(Clone)]
 struct Local{bounds:[u64;4],window:usize,id:String,fields:BTreeMap<String,Value>}
 type Key=(String,String);
-fn locals(native:&Value,report:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<Key,Local>>{
+// Explicit keyed object alignment across complete acquired alternatives.
+// Collection indices are presentation order, not a stable semantic region
+// identifier. A repeated key in any reading is unresolved, never first wins.
+fn keyed_local_values(value:&Value,path:&str,out:&mut BTreeMap<Key,BTreeMap<String,Value>>,duplicate:&mut BTreeSet<Key>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(path.len()as u64+1,c)?;
+    match value{
+        Value::Object(fields)=>{
+            let labels=fields.iter().filter(|(k,v)|matches!(k.as_str(),"regionLabel"|"region")&&v.as_str().is_some_and(|s|!s.is_empty())).collect::<Vec<_>>();
+            if labels.len()==1{
+                let(key,label)=labels[0];let identity=(pointer(path,key),label.as_str().unwrap().to_owned());
+                let appearance=fields.iter().filter(|(k,v)|!matches!(k.as_str(),"region"|"regionLabel"|"id"|"identity"|"canonicalIdentity"|"name"|"coordinates"|"bounds"|"position")&&matches!(v,Value::Number(_)|Value::String(_)|Value::Bool(_)))
+                    .map(|(k,v)|(k.clone(),v.clone())).collect::<BTreeMap<_,_>>();
+                if !appearance.is_empty(){
+                    let size=crate::native_program::value_bytes(&json!(appearance),b.max_bytes,0)?;
+                    b.reserve(size.checked_add((identity.0.len()+identity.1.len())as u64+256).ok_or("E_LIMIT: acquired keyed region fields")?)?;
+                    if out.insert(identity.clone(),appearance).is_some(){duplicate.insert(identity);}
+                }
+            }
+            for(k,v)in fields{if v.is_array()||v.is_object(){keyed_local_values(v,&pointer(path,k),out,duplicate,b,c)?;}}
+        },
+        Value::Array(rows)=>for v in rows{keyed_local_values(v,&format!("{path}/*"),out,duplicate,b,c)?;},
+        _=>{}
+    }Ok(())
+}
+fn keyed_agreement(window:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<Key,BTreeMap<String,Value>>>{
+    if window["complete"]!=true{return Ok(BTreeMap::new())}
+    let Some(rows)=window["alternatives"].as_array().filter(|a|!a.is_empty())else{return Ok(BTreeMap::new())};
+    let mut agreed=None::<BTreeMap<Key,BTreeMap<String,Value>>>;
+    for row in rows{
+        if row["searchComplete"]!=true||row["independentlyAccepted"]!=false{return Ok(BTreeMap::new())}
+        let mut current=BTreeMap::new();let mut ambiguous=BTreeSet::new();
+        keyed_local_values(&row["value"],"",&mut current,&mut ambiguous,b,c)?;
+        current.retain(|key,_|!ambiguous.contains(key));
+        if let Some(prior)=agreed.as_mut(){
+            prior.retain(|key,fields|{
+                let Some(other)=current.get(key)else{return false};
+                fields.retain(|k,v|other.get(k)==Some(v));!fields.is_empty()
+            });
+        }else{agreed=Some(current)}
+    }Ok(agreed.unwrap_or_default())
+}
+fn locals(native:&Value,report:&Value,keyed:bool,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<Key,Local>>{
     let mut candidates=BTreeMap::<Key,Vec<Local>>::new();let mut ids=BTreeSet::new();let mut duplicates=BTreeSet::new();
     for(i,row)in report["windows"].as_array().into_iter().flatten().enumerate(){
         b.charge(1,c)?;
@@ -17,6 +58,14 @@ fn locals(native:&Value,report:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTree
             row["inputSha256"].as_str().is_none_or(|v|v.len()!=64)||row["outputSha256"].as_str().is_none_or(|v|v.len()!=64)
             ||bounds[0]>=bounds[2]||bounds[1]>=bounds[3]||bounds[2]>w||bounds[3]>h||
             native["observations"].as_array().is_none_or(|a|!a.iter().any(|o|o["width"]==w&&o["height"]==h)){continue}
+        if keyed{
+            for(key,fields)in keyed_agreement(row,b,c)?{
+                let extent=crate::native_program::value_bytes(&json!(fields),b.max_bytes,0)?;
+                b.reserve(extent.checked_add((key.0.len()+key.1.len()+id.len())as u64+512).ok_or("E_LIMIT: actual keyed local Character region")?)?;
+                candidates.entry(key).or_default().push(Local{bounds,window:i,id:id.to_owned(),fields});
+            }
+            continue
+        }
         let fields=agreement(row,b,c)?;
         // Require one explicit region role on a common object. Array order
         // is not a region identity, and unnamed or multi-labelled windows
@@ -51,6 +100,12 @@ fn locals(native:&Value,report:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTree
     Ok(result)
 }
 pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    summarize_policy(context,false,b,c)
+}
+pub(super) fn summarize_keyed(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    summarize_policy(context,true,b,c)
+}
+fn summarize_policy(context:&Value,keyed:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let goals=&context["task"]["objective"]["goals"];
     if goals["referenceConstruction"]!=true||!goals["selectedIdentity"].is_string()||
         context["task"]["objective"]["identity"]!=goals["selectedIdentity"]{return Ok(None)}
@@ -77,7 +132,7 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
     let mut by_region=BTreeMap::<Key,BTreeMap<String,BTreeMap<String,(Value,Vec<Value>)>>>::new();
     let roots=fit.iter().map(|v|v.0).collect::<Vec<_>>();
     for(root,index,native,report)in fit{
-        for(label,local)in locals(native,report,b,c)?{
+        for(label,local)in locals(native,report,keyed,b,c)?{
             for(role,value)in local.fields{
                 b.charge(1,c)?;
                 let key=crate::operative::digest_metered("creator-local-character-role/1",&value,&mut|n|b.charge(n,c))?;
@@ -89,7 +144,7 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
             }
         }
     }
-    let held_locals=locals(held_native,held_report,b,c)?;
+    let held_locals=locals(held_native,held_report,keyed,b,c)?;
     let mut regions=Vec::new();
     for((label_role,label),roles)in by_region{
         let held_local=held_locals.get(&(label_role.clone(),label.clone()));
@@ -112,9 +167,11 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
                 "evidencePointer":format!("/task/evidence/{held_index}/native/learnedInterpretation/windows/{}/alternatives",local.window)}))}));
     }
     if regions.is_empty(){return Ok(None)}
-    Ok(Some(json!({"schema":"asterion.creator-character-local-appearance/1","fitOriginals":roots,"withheldOriginal":held,
+    let mut report=json!({"schema":if keyed{"asterion.creator-character-local-appearance/2"}else{"asterion.creator-character-local-appearance/1"},"fitOriginals":roots,"withheldOriginal":held,
         "regions":regions,"fitPredictionsExcludeHoldout":true,"scope":"exact acquired local label role, not physical region identity",
-        "sameIdentityEstablished":false,"canonicalTruth":false,"independentLearnedConstructionVerified":false})))
+        "sameIdentityEstablished":false,"canonicalTruth":false,"independentLearnedConstructionVerified":false});
+    if keyed{report["keyedObjectsIndependentOfArrayOrder"]=json!(true);}
+    Ok(Some(report))
 }
 
 #[cfg(test)]mod tests{
@@ -145,4 +202,21 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
         assert!(actual["regions"][0]["heldSourceAperture"].is_null());
         assert_eq!(actual["regions"][0]["observations"][1]["state"],"held-unobserved");Ok(())
     }
+    #[test]fn complete_alternative_region_sets_ignore_array_order_and_reject_ambiguous_keys()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let pendant=json!({"regionLabel":"pendant","color":"silver","material":"metal"});
+        let cloak=json!({"regionLabel":"cloak","color":"blue"});
+        let mut window=json!({"complete":true,"alternatives":[
+            {"value":{"details":[pendant,cloak]},"searchComplete":true,"independentlyAccepted":false},
+            {"value":{"details":[cloak,pendant]},"searchComplete":true,"independentlyAccepted":false}]});
+        let actual=keyed_agreement(&window,&mut b,&c)?;
+        assert_eq!(actual.len(),2);
+        assert_eq!(actual[&("/details/*/regionLabel".into(),"pendant".into())]["material"],"metal");
+        let duplicate=window["alternatives"][1]["value"]["details"][1].clone();
+        window["alternatives"][1]["value"]["details"].as_array_mut().unwrap().push(duplicate);
+        let remaining=keyed_agreement(&window,&mut b,&c)?;
+        assert_eq!(remaining.len(),1);
+        assert!(remaining.contains_key(&("/details/*/regionLabel".into(),"cloak".into())));Ok(())
+    }
+
 }

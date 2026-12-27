@@ -17,7 +17,7 @@ internal object NexusLearningRecovery {
             .put("revision",current.binding.revision).put("preservedBaselineSha256",current.binding.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,current.admission)
         NexusResidentBudget.requireOpening(c,options)
-        return NativePackage.openEmbedded(NexusIntegratedExecutables.file(c,current.binding),options.toString(),
+        return NativePackage.openEmbedded(NexusIntegratedExecutables.file(c,current.binding,signal),options.toString(),
             NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)
             try {
@@ -87,7 +87,7 @@ internal object NexusLearningRecovery {
         }
         NexusNativeTaskOptions.applyOpeningGrant(options,current.admission)
         NexusResidentBudget.requireOpening(c,options)
-        return NativePackage.openEmbedded(NexusIntegratedExecutables.file(c,current.binding),options.toString(),
+        return NativePackage.openEmbedded(NexusIntegratedExecutables.file(c,current.binding,signal),options.toString(),
             NexusNativeHost.workspaceLibrary(c)).use{native->
             signal.setOnCancelListener(native::cancel)
             try{

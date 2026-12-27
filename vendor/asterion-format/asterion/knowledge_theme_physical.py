@@ -72,6 +72,42 @@ def physical_controls(version, identity, authority):
         vector(f'/scene/materials/{index}/emissionRadiance',f'Material {index+1} spectral emission',row.get('emissionRadiance'),len(wavelengths),'per-nm',0)
         # Coupled surface/medium optical index is not exposed as an independent
         # scalar. It remains exactly as the authored optical source specifies.
+    # Optional task-state Character placements own a complete explicit
+    # camera-scene relationship. They reference actual selected K01 geometry,
+    # never materialize guessed anatomy during Theme publication.
+    instances = physical.get('characterInstances', [])
+    need(isinstance(instances, list), 'Actual authored Character instance roster')
+    object_ids = {row.get('object') for row in scene['triangles'] if isinstance(row, dict) and type(row.get('object')) is int}
+    instance_ids = set()
+    for index, row in enumerate(instances):
+        need(isinstance(row, dict), 'Actual Character placement record')
+        identity_key, character, obj = (row.get(k) for k in ('id','characterIdentity','object'))
+        need(isinstance(identity_key,str) and identity_key and identity_key not in instance_ids and isinstance(character,str) and character, 'Distinct authored Character placement identity')
+        need(type(obj) is int and obj>=0 and obj not in object_ids, 'Distinct physical Character object identity')
+        instance_ids.add(identity_key); object_ids.add(obj)
+        need(all(isinstance(row.get(k),str) and row[k] for k in ('sourceFrame','sourceUnits')), 'Actual K01 coordinate frame and units')
+        rotation=row.get('rotation')
+        need(isinstance(rotation,list) and len(rotation)==9 and all(numeric(v) for v in rotation),'Explicit Character placement rotation')
+        for i in range(3):
+            for j in range(3):
+                value=sum(rotation[3*i+k]*rotation[3*j+k] for k in range(3))
+                need(isfinite(value) and abs(value-(1 if i==j else 0))<=1e-9,'Rigid Character placement rotation')
+        a,b,c,d,e,f,g,h,i=rotation
+        determinant=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g)
+        need(abs(determinant-1)<=1e-9,'Nonreflecting Character placement rotation')
+        scale=row.get('scaleMetersPerUnit')
+        need(numeric(scale) and scale>0,'Positive actual Character placement scale')
+        vector(f'/characterInstances/{index}/translationMeters',f'{character} world placement',row.get('translationMeters'),3,'m')
+        field(f'/characterInstances/{index}/scaleMetersPerUnit',f'{character} placement scale',scale,scalar(positive=True),'m/source-unit')
+        def material(value):return type(value) is int and 0<=value<len(scene['materials'])
+        part_materials=row.get('partMaterials')
+        need((part_materials is None and material(row.get('material'))) or
+             (isinstance(part_materials, dict) and part_materials and row.get('material') is None and all(isinstance(k,str) and k and material(v) for k,v in part_materials.items())),
+             'Explicit authored Character material or complete part-material map')
+        need(not ('pose' in row and 'nativeTransforms' in row) and ('pose' not in row or isinstance(row['pose'],dict)) and
+             ('nativeTransforms' not in row or isinstance(row['nativeTransforms'],list)),'Exactly one optional owned Character pose representation')
+        for key in ('knowledgeNamespace','knowledgeRevision','representation'):
+            need(key not in row or isinstance(row[key],str) and row[key], 'Exact optional Character source binding')
     return controls
 
 

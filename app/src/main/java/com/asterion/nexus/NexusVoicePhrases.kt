@@ -166,10 +166,11 @@ internal object NexusVoicePhrases {
         val knowledgeContinuity=knowledgeInfo?.optString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy&&
             knowledgeInfo?.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"
         if(knowledgeContinuity)identity.put("knowledgeContinuityPolicy",knowledgeContinuityPolicy)
-        val lexicalEnabled=lines.size>1&&route==null&&(requiredVoice==null||knowledgeContinuity)&&approvedTask==null&&originalSinging==null&&
-            (knowledgeInfo?:NexusVisualKnowledge.read(c,pin,signal){native->
+        val lexicalInfo=if(lines.size>1&&route==null&&(requiredVoice==null||knowledgeContinuity)&&approvedTask==null&&originalSinging==null)
+            knowledgeInfo?:NexusVisualKnowledge.read(c,pin,signal){native->
                 JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision)}
-            }).let{info->info.optString("lexicalContinuationPolicy")==lexicalPolicy&&info.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"}
+            } else null
+        val lexicalEnabled=lexicalInfo?.optString("lexicalContinuationPolicy")==lexicalPolicy&&lexicalInfo?.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"
         if(lexicalEnabled)identity.put("voiceLexicalContinuationPolicy",lexicalPolicy)
         val knowledgeArticulationPolicy="asterion.voice-knowledge-articulation-correction/1"
         val oldArticulation=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
@@ -195,6 +196,26 @@ internal object NexusVoicePhrases {
                 }
             }
         if(knowledgeArticulation)identity.put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
+        val lexicalHistoryPolicy="asterion.voice-delivered-lexical-history/1"
+        val legacyLexical=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val priorLexicalRetained=if(lexicalEnabled&&legacyLexical.isDirectory){
+            require(legacyLexical.canonicalFile==legacyLexical)
+            File(legacyLexical,"0.json").isFile||File(legacyLexical,"0.json.bak").isFile||
+                File(legacyLexical,"phrases.wav").length()>44L||File(legacyLexical,"audio-publication.signed").isFile||
+                File(legacyLexical,"audio-publication.signed.bak").isFile
+        }else false
+        val lexicalHistoryEnabled=lexicalEnabled&&!priorLexicalRetained&&lexicalInfo?.optString("lexicalHistoryPolicy")==lexicalHistoryPolicy
+        if(lexicalHistoryEnabled)identity.put("voiceLexicalHistoryPolicy",lexicalHistoryPolicy)
+        val activeLexicalPolicy=if(lexicalHistoryEnabled)lexicalHistoryPolicy else lexicalPolicy
+        val formerJoin=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val formerJoinRetained=if(lexicalHistoryEnabled&&formerJoin.isDirectory){
+            require(formerJoin.canonicalFile==formerJoin)
+            File(formerJoin,"0.json").isFile||File(formerJoin,"0.json.bak").isFile||
+                File(formerJoin,"phrases.wav").length()>44L||File(formerJoin,"audio-publication.signed").isFile||
+                File(formerJoin,"audio-publication.signed.bak").isFile
+        }else false
+        val joinEnabled=lexicalHistoryEnabled&&!formerJoinRetained&&lexicalInfo?.optString("phraseJoinPolicy")==NexusVoiceJoin.POLICY
+        if(joinEnabled)identity.put("voicePhraseJoinPolicy",NexusVoiceJoin.POLICY)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -219,6 +240,17 @@ internal object NexusVoicePhrases {
                         if(knowledgeContinuity)require(phrase.getString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy)
                         if(knowledgeArticulation)require(phrase.getString("knowledgeArticulationPolicy")==knowledgeArticulationPolicy)
                         delivery?.let{require(p.same(it.wire(),phrase.getJSONObject("voiceDelivery")))}
+                        if(joinEnabled){
+                            val fit=phrase.getJSONObject("phraseJoinFit")
+                            NexusVoiceJoin.verify(fit,phrase.getString("wavSha256"))
+                            val body=phrase.getJSONObject("voiceContinuity").getJSONObject("body")
+                            require(body.getJSONObject("joinTail").getString("pcmSha256")==body.getString("lastPcmSha256"))
+                        }
+                        if(lexicalHistoryEnabled){
+                            val history=phrase.getJSONObject("voiceContinuity").getJSONObject("body").getJSONObject("lexicalHistory")
+                            require(history.getString("policy")==lexicalHistoryPolicy&&history.getInt("through")==i+1&&
+                                history.getString("digest")==phrase.getJSONObject("lexicalContinuation").getString("nextHistoryDigest"))
+                        }
                     }
                 }
             }){
@@ -280,6 +312,7 @@ internal object NexusVoicePhrases {
                         articulationFit(fit);require(fit.getString("wavSha256")==it.getString("wavSha256"))
                     }
                     it.optJSONObject("scoreDynamicsFit")?.let{fit->NexusVoiceScoreDynamics.verify(fit,it.getString("wavSha256"))}
+                    it.optJSONObject("phraseJoinFit")?.let{fit->NexusVoiceJoin.verify(fit,it.getString("wavSha256"))}
                     it.optJSONObject("performanceRetake")?.let{proof->
                         require(proof.getString("policy")=="asterion.voice-measured-performance/1"&&
                             !proof.getBoolean("claimsIndependentAcceptance"))
@@ -321,6 +354,17 @@ internal object NexusVoicePhrases {
                                 if(selected)require(nonregressive&&(if(z==null)!it.has("scoreDynamicsFit") else p.same(z,it.getJSONObject("scoreDynamicsFit"))))
                                 else require(p.same(a,it.getJSONObject("scoreDynamicsFit")))
                             }
+                            var joinImprovement=false
+                            proof.optJSONObject("phraseJoin")?.let{comparison->
+                                require(comparison.getString("policy")==NexusVoiceJoin.POLICY)
+                                val a=comparison.getJSONObject("baseline");NexusVoiceJoin.verify(a,baseline)
+                                val z=comparison.optJSONObject("candidate");z?.let{NexusVoiceJoin.verify(it,candidate)}
+                                val (nonregressive,improved)=NexusVoiceJoin.compare(a,z)
+                                require(comparison.getBoolean("nonregressive")==nonregressive&&comparison.getBoolean("improved")==improved)
+                                joinImprovement=improved
+                                if(selected)require(nonregressive&&p.same(checkNotNull(z),it.getJSONObject("phraseJoinFit")))
+                                else require(p.same(a,it.getJSONObject("phraseJoinFit")))
+                            }
                             proof.optJSONObject("causalRefinement")?.let{causal->
                                 require(causal.getString("policy")=="asterion.voice-intra-phrase-causal-refinement/1"&&
                                     causal.getString("sourceWavSha256")==baseline&&causal.getString("candidateWavSha256")==candidate&&
@@ -334,7 +378,7 @@ internal object NexusVoicePhrases {
                                     it.getString("intraPhraseConditioningDigest")==causal.getString("conditioningDigest"))
                                 else require(!it.has("intraPhraseConditioningDigest"))
                             }
-                            if(selected)require(candidate!=baseline&&(acousticImprovement||(articulatedImprovement||dynamicImprovement)&&
+                            if(selected)require(candidate!=baseline&&(acousticImprovement||(articulatedImprovement||dynamicImprovement||joinImprovement)&&
                                 proof.getDouble("candidateError")<=proof.getDouble("baselineError")+1e-6))
                         }
                     }
@@ -355,6 +399,8 @@ internal object NexusVoicePhrases {
             // already-retained work produced without causal state.
             val continuityEnabled=continuityAvailable&&(existingFirst==null||existingFirst.has("voiceContinuity"))
             require(!lexicalEnabled||continuityEnabled&&limits.optString("lexicalContinuationPolicy")==lexicalPolicy)
+            require(!lexicalHistoryEnabled||limits.optString("lexicalHistoryPolicy")==lexicalHistoryPolicy)
+            require(!joinEnabled||limits.optString("phraseJoinPolicy")==NexusVoiceJoin.POLICY)
             val tailEnabled=continuityEnabled&&limits.optString("causalTailProjection")=="asterion.voice-acoustic-short-tail/1"
             var continuityState:JSONObject?=null
             var observedVoiceFrames=0L
@@ -387,10 +433,14 @@ internal object NexusVoicePhrases {
                     if(continuityEnabled){
                         val continuity=JSONObject().put("policy","asterion.voice-causal-continuity/1").put("root",key).put("phrase",index)
                         if(index>0)continuity.put("previous",checkNotNull(continuityState){"The verified prior Voice continuity state is missing."})
+                        if(joinEnabled)continuity.put("join",JSONObject().put("policy",NexusVoiceJoin.POLICY)
+                            .put("pauseFrames",if(index==0)0L else gap))
                         request.put("continuity",continuity)
                     }
-                    if(lexicalEnabled)request.put("lexicalContinuation",JSONObject().put("policy",lexicalPolicy)
-                        .put("previousText",if(index==0)"" else lines[index-1].getString("text")))
+                    if(lexicalEnabled)request.put("lexicalContinuation",JSONObject().put("policy",activeLexicalPolicy)
+                        .put("previousText",if(index==0)"" else if(lexicalHistoryEnabled)
+                            checkNotNull(continuityState).getJSONObject("body").getJSONObject("lexicalHistory").getString("text")
+                        else lines[index-1].getString("text")))
                     val requestId=p.digest(request)
                     val prior=try{
                         checkpoint.openRead().use{
@@ -505,13 +555,27 @@ internal object NexusVoicePhrases {
                                 tail.getLong("frames")==n.toLong()&&tail.getString("pcmSha256")==body.getString("lastPcmSha256")&&tail.getJSONArray("values").length()==8)
                             for(j in 0 until 8)require(tail.getJSONArray("values").getString(j).matches(Regex("[0-9a-f]{16}")))
                         }else require(!body.has("recentTail"))
+                        if(joinEnabled)NexusVoiceJoin.requireDelivered(record,body,continuityState,pause.toLong(),rate,channels,n)
+                        else require(!body.has("joinTail"))
                         if(lexicalEnabled){
                             val lexical=record.getJSONObject("lexicalContinuation")
-                            require(lexical.getString("policy")==lexicalPolicy&&body.getString("lexicalContinuationPolicy")==lexicalPolicy&&
+                            require(lexical.getString("policy")==activeLexicalPolicy&&body.getString("lexicalContinuationPolicy")==activeLexicalPolicy&&
                                 body.getString("lastTextDigest")==lexical.getString("currentTextDigest")&&p.sha.matches(lexical.getString("currentTextDigest"))&&
                                 p.sha.matches(lexical.getString("instructionDigest"))&&!lexical.getBoolean("usesFutureTarget")&&!lexical.getBoolean("claimsIdentity"))
+                            if(lexicalHistoryEnabled){
+                                val history=body.getJSONObject("lexicalHistory")
+                                require(history.getString("policy")==lexicalHistoryPolicy&&history.getInt("through")==index+1&&
+                                    history.getInt("capacity")==lexical.getInt("historyCapacity")&&history.getInt("capacity")>0&&
+                                    p.utf8(history.getString("text")).size==lexical.getInt("nextHistoryBytes")&&
+                                    lexical.getInt("nextHistoryBytes")<=history.getInt("capacity")&&
+                                    history.getString("digest")==lexical.getString("nextHistoryDigest")&&
+                                    p.sha.matches(history.getString("digest")))
+                                if(index>0)require(lexical.getString("previousTextDigest")==checkNotNull(continuityState).getJSONObject("body").getJSONObject("lexicalHistory").getString("digest"))
+                            }else{
+                                require(!body.has("lexicalHistory"))
+                                if(index>0)require(lexical.getString("previousTextDigest")==checkNotNull(continuityState).getJSONObject("body").getString("lastTextDigest"))
+                            }
                             if(index==0)require(lexical.getInt("instructionBytes")==0)
-                            else require(lexical.getString("previousTextDigest")==checkNotNull(continuityState).getJSONObject("body").getString("lastTextDigest"))
                         }
                         if(index==0)require(!record.has("continuityConditioning"))
                         else{

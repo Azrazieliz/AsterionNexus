@@ -9,6 +9,8 @@ use sha2::{Digest,Sha256};
 #[path="native_geometry_reference_material.rs"]mod reference_material;
 #[path="native_geometry_reference_rig.rs"]mod reference_rig;
 #[path="native_geometry_reference_texture.rs"]pub(super) mod reference_texture;
+#[path="native_geometry_silhouette.rs"]mod silhouette;
+#[path="native_geometry_reference_detail.rs"]mod reference_detail;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual reference rows".into())}
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual reference ordinal")?)?)}
@@ -158,8 +160,11 @@ fn project_error(asset:&Value,cameras:&[Value],observations:&[Value],partition:&
         let matrix=&cameras[count(&row["view"])?]["matrix"];let m=[vector::<4>(&matrix[0])?,vector::<4>(&matrix[1])?,vector::<4>(&matrix[2])?];
         let h=m.map(|r|r[3]+(0..3).map(|i|r[i]*p[i]).sum::<f64>());if !h[2].is_finite()||h[2]<=1e-8{return Ok(None);}
         let measured=vector::<2>(&row["image"])?;let sigma=vector::<2>(&row["sigma"])?;
-        error+=(0..2).map(|i|((h[i]/h[2]-measured[i])/sigma[i]).powi(2)).sum::<f64>();n+=1;
-    }Ok((n>0&&error.is_finite()).then(||(error/(2.*n as f64)).sqrt()))
+        if let Some(normal)=row.get("normal"){
+            let normal=vector::<2>(normal)?;
+            error+=((normal[0]*(h[0]/h[2]-measured[0])+normal[1]*(h[1]/h[2]-measured[1]))/sigma[0]).powi(2);n+=1;
+        }else{error+=(0..2).map(|i|((h[i]/h[2]-measured[i])/sigma[i]).powi(2)).sum::<f64>();n+=2;}
+    }Ok((n>0&&error.is_finite()).then(||(error/n as f64).sqrt()))
 }
 type PositionKey=[u64;3];
 fn position_key(p:[f64;3])->PositionKey{p.map(|x|if x==0.{0}else{x.to_bits()})}
@@ -260,7 +265,7 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         if refs.iter().any(|v|v["source"]["characterSha256"]!=group){return Ok(unresolved("mixed-character-reference-groups-not-one-camera-subject",asset,json!([])));}
         let Some(proposal)=decoded["values"].as_array().and_then(|rows|rows.first()).map(|r|&r["value"])else{return Ok(unresolved("acquired-correspondence-did-not-decode",asset,json!([])));};
         let views=rows(&proposal["views"])?;if views.len()!=refs.len(){return Ok(unresolved("incomplete-acquired-view-roster",asset,json!([])));}
-        let vertices=points(asset)?;let mut unique_views=BTreeSet::new();let mut unique_sources=BTreeSet::new();let mut measurements=Vec::new();
+        let vertices=points(asset)?;let mut unique_views=BTreeSet::new();let mut unique_sources=BTreeSet::new();let mut measurements=Vec::new();let mut occupied_anchors=BTreeMap::<usize,BTreeSet<(String,usize)>>::new();
         for view in views{let index=count(&view["view"])?;if index>=refs.len()||!unique_views.insert(index){return Ok(unresolved("invalid-acquired-view-identity",asset,json!([])));}
             let image=Image::open(&refs[index],b,c)?;if !unique_sources.insert(image.digest.clone()){return Ok(unresolved("repeated-signed-original-reference",asset,json!([])));}
             let mut unique=BTreeSet::new();let mut supported=Vec::new();
@@ -272,6 +277,7 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
             // confidence/output order: camera-fit, camera-check and shape
             // evidence are mutually exclusive inside every source view.
             supported.sort_by(|a,z|a["component"].as_str().cmp(&z["component"].as_str()).then(a["vertex"].as_u64().cmp(&z["vertex"].as_u64())));
+            occupied_anchors.insert(index,supported.iter().map(|v|Ok((v["component"].as_str().ok_or("E_TYPE: actual occupied reference anchor")?.to_owned(),count(&v["vertex"])?))).collect::<Result<BTreeSet<_>>>()?);
             let mut camera_fit=Vec::new();let mut camera_check=Vec::new();let mut shape_rows=Vec::new();
             for (i,row) in supported.into_iter().enumerate(){match i%4{0=>camera_check.push(row),1=>shape_rows.push(row),_=>camera_fit.push(row)}}
             // No gradient planes survive the actual per-view sampling.
@@ -286,15 +292,71 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         if usable<3{return Ok(unresolved("insufficient-measured-and-independently-checked-camera-views",asset,json!(summary)));}
         // Hold out one whole resolved view, fixed before the shape solve.
         // No camera-fitting/checking anchor enters its shape evidence.
-        let mut cameras=Vec::new();let mut sources=Vec::new();let mut observations=Vec::new();
-        for (_,handle,digest,camera,shape,_,_) in measurements.into_iter().filter(|row|row.3["state"]=="fitted"&&!row.4.is_empty()){
+        let mut cameras=Vec::new();let mut sources=Vec::new();let mut observations=Vec::new();let mut source_indices=Vec::new();
+        for (original_view,handle,digest,camera,shape,_,_) in measurements.into_iter().filter(|row|row.3["state"]=="fitted"&&!row.4.is_empty()){
             let index=cameras.len();let mut camera=camera;camera["source"]=handle.clone();camera["origin"]=json!("acquired-image-proposed-camera");
-            cameras.push(camera);sources.push(json!({"handle":handle,"sha256":digest}));
+            cameras.push(camera);sources.push(json!({"handle":handle,"sha256":digest}));source_indices.push(original_view);
             for mut row in shape{row["view"]=json!(index);row["partition"]=json!(if index==usable-1{"heldout"}else{"fit"});observations.push(row);}
         }
-        let (Some(prior_fit),Some(prior_held))=(project_error(asset,&cameras,&observations,"fit",b,c)?,project_error(asset,&cameras,&observations,"heldout",b,c)?)else{return Ok(unresolved("original-learned-proposal-has-no-finite-checked-projection",asset,json!(summary)));};
-        let request=fit_policy(asset,observations,b,c)?;
-        let fitted=match b.with_live_scope(|b|super::surface_fit::fit_reference_contact(asset,&json!(cameras),&json!(sources),&request,b,c)){
+        let (Some(prior_point_fit),Some(prior_held))=(project_error(asset,&cameras,&observations,"fit",b,c)?,project_error(asset,&cameras,&observations,"heldout",b,c)?)else{return Ok(unresolved("original-learned-proposal-has-no-finite-checked-projection",asset,json!(summary)));};
+        // The camera/shape anchor partition is frozen before deriving
+        // additional actual cutout constraints. Never use a heldout image
+        // to propose contour rows or reuse any camera anchor vertex.
+        let mut silhouettes=Vec::new();let mut silhouette_memory=0u64;
+        let work_limit=b.max_work;b.max_work=b.work.saturating_add(work_limit.saturating_sub(b.work)/4);
+        let silhouette_result=(||->Result<()>{
+            for(view,&original)in source_indices.iter().enumerate(){
+                if let Some(evidence)=silhouette::measure(asset,&refs[original],&cameras[view],view,view+1==usable,&occupied_anchors[&original],b,c)?{
+                    let held=evidence.rows.iter().try_fold(0u64,|sum,row|->Result<u64>{Ok(sum.checked_add(crate::native_program::value_bytes(row,b.max_bytes,0)?).ok_or("E_LIMIT: actual contour observation memory")?)})?;
+                    let held=held.checked_add((evidence.edges.capacity()as u64).checked_mul(std::mem::size_of::<silhouette::EdgeObservation>()as u64).ok_or("E_LIMIT: actual retained edge evidence")?).ok_or("E_LIMIT: retained silhouette evidence")?;
+                    if held>b.max_bytes.saturating_sub(b.live_bytes){break;}
+                    b.reserve(held)?;silhouette_memory=silhouette_memory.checked_add(held).ok_or("E_LIMIT: retained silhouette observations")?;silhouettes.push(evidence);
+                }
+            }Ok(())
+        })();b.max_work=work_limit;
+        match silhouette_result{Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE"].iter().any(|code|e.to_string().contains(code))=>{silhouettes.clear();b.release(silhouette_memory);silhouette_memory=0;},Err(e)=>return Err(e),Ok(())=>{}}
+        let contour_enabled=silhouettes.iter().any(|s|s.view+1==usable)&&silhouettes.iter().filter(|s|s.view+1!=usable&&!s.rows.is_empty()).count()>=2;
+        // A separate fit-only source topology proposal can introduce
+        // additional geometric degrees of freedom along an actual coarse
+        // edge when multiple independent originals disagree with its
+        // interpolated contour. The initial bind surface remains identical.
+        let mut detail=None;
+        if contour_enabled{
+            let work_limit=b.max_work;b.max_work=b.work.saturating_add(work_limit.saturating_sub(b.work)/4);
+            let proposed=b.with_live_scope(|b|reference_detail::refine(asset,&silhouettes,b,c));b.max_work=work_limit;
+            match proposed{
+                Ok(Some(value))=>{
+                    let memory=crate::native_program::value_bytes(&value.asset,b.max_bytes,0)?;
+                    let extra=value.rows.iter().try_fold(0u64,|sum,row|->Result<u64>{sum.checked_add(crate::native_program::value_bytes(row,b.max_bytes,0)?).ok_or_else(||"E_LIMIT: actual retained fine geometry rows".into())})?;
+                    if memory.checked_add(extra.saturating_mul(2)).is_some_and(|n|n<=b.max_bytes.saturating_sub(b.live_bytes)){b.reserve(memory+extra*2)?;detail=Some(value);}
+                },
+                Ok(None)=>{},
+                Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE"].iter().any(|code|e.to_string().contains(code))=>{},
+                Err(e)=>return Err(e),
+            }
+        }
+        let fit_asset=detail.as_ref().map_or(asset,|d|&d.asset);
+        let point_observations=if contour_enabled{
+            let memory=observations.iter().try_fold(0u64,|sum,row|->Result<u64>{Ok(sum.checked_add(crate::native_program::value_bytes(row,b.max_bytes,0)?).ok_or("E_LIMIT: retained independent point observations")?)})?;
+            b.reserve(memory.checked_add(silhouette_memory).ok_or("E_LIMIT: actual combined contour observations")?)?;
+            let prior=observations.clone();
+            for evidence in &silhouettes{
+                // Normalize density of the actual silhouette contour bank
+                // against this source's independently acquired point rows.
+                // Mesh tessellation alone must not overwhelm point evidence.
+                let point_rows=prior.iter().filter(|r|r["view"]==evidence.view&&r["partition"]=="fit").count().max(1);
+                let detail_rows=detail.as_ref().map_or(0,|d|d.rows.iter().filter(|r|r["view"]==evidence.view).count());
+                let sigma=((evidence.rows.len()+detail_rows)as f64/point_rows as f64).sqrt().max(1.);
+                for row in &evidence.rows{let mut row=row.clone();row["sigma"]=json!([sigma,sigma]);observations.push(row);}
+                if let Some(detail)=&detail{for row in detail.rows.iter().filter(|r|r["view"]==evidence.view){
+                    let mut row=row.clone();row["sigma"]=json!([sigma,sigma]);observations.push(row);
+                }}
+            }
+            Some(prior)
+        }else{silhouettes.clear();b.release(silhouette_memory);None};
+        let Some(prior_fit)=project_error(fit_asset,&cameras,&observations,"fit",b,c)?else{return Ok(unresolved("unresolved-original-contour-projection",asset,json!(summary)));};
+        let request=fit_policy(fit_asset,observations,b,c)?;
+        let fitted=match b.with_live_scope(|b|super::surface_fit::fit_reference_contact(fit_asset,&json!(cameras),&json!(sources),&request,b,c)){
             Ok(value)=>value,Err(e) if e.to_string().starts_with("E_GEOMETRY:")||e.to_string().starts_with("E_TOPOLOGY:")=>return Ok(unresolved("numerical-shape-fit-unresolved",asset,json!(summary))),Err(e)=>return Err(e)};
         b.reserve(crate::native_program::value_bytes(&fitted,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         let improvement=fitted["state"]=="fitted"&&fitted["fitRmsSigma"].as_f64().is_some_and(|x|x<prior_fit)&&fitted["heldoutRmsSigma"].as_f64().is_some_and(|x|x<prior_held)&&
@@ -302,17 +364,47 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         if !improvement{let mut result=unresolved("independent-shape-error-did-not-improve",asset,json!(summary));
             if let Some(proof)=fitted.get("contactCorrection"){result["contactCorrection"]=proof.clone();}return Ok(result); }
         let candidate=&fitted["asset"];
+        if let Some(point_observations)=point_observations{
+            let point_fit=project_error(candidate,&cameras,&point_observations,"fit",b,c)?;
+            if !point_fit.is_some_and(|value|value<prior_point_fit){return Ok(unresolved("source-contour-proposal-did-not-improve-existing-point-fit",asset,json!(summary)));}
+        }
+        let mut silhouette_rows=Vec::new();
+        if contour_enabled{
+            // Strictly independent whole-source comparison. The heldout
+            // original never proposed a contour normal or modified cameras.
+            let work_limit=b.max_work;b.max_work=b.work.saturating_add(work_limit.saturating_sub(b.work)/3);
+            let checked=(||->Result<bool>{
+                for evidence in &silhouettes{
+                    let Some(mut row)=silhouette::evaluate(evidence,candidate,&refs[source_indices[evidence.view]],&cameras[evidence.view],b,c)?else{return Ok(false)};
+                    row["heldout"]=json!(evidence.view+1==usable);
+                    let a=scalar(&row["originalRelativeSilhouetteError"])?;let z=scalar(&row["refinedRelativeSilhouetteError"])?;
+                    silhouette_rows.push(row);
+                    if z>a{return Ok(false);}
+                }
+                Ok(true)
+            })();b.max_work=work_limit;
+            let passed=match checked{Ok(v)=>v,Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE"].iter().any(|code|e.to_string().contains(code))=>false,Err(e)=>return Err(e)};
+            if !passed{let mut result=unresolved("whole-original-alpha-silhouette-did-not-preserve-observed-shape",asset,json!(summary));result["wholeObjectSilhouette"]=json!({"views":silhouette_rows,"heldoutExcludedFromFitting":true});return Ok(result);}
+        }
         if !intersection_free(candidate,b,c)?{return Ok(unresolved("proposed-shape-refinement-has-self-intersection",asset,json!(summary)));}
         // The contact guard already checked the exact final vertex bank
         // before heldout evaluation. Final shading transport changes no
         // vertices, so reuse the actual independent contact receipt.
-        let contacts=if let Some(proof)=fitted.get("contactCorrection"){proof["finalDelta"].clone()}else{contact_delta(asset,candidate,b,c)?};
+        let contacts=if let Some(proof)=fitted.get("contactCorrection"){proof["finalDelta"].clone()}else{contact_delta(fit_asset,candidate,b,c)?};
         if contacts["sameExactFaceContactIncidence"]!=true{let mut result=unresolved("reference-refit-changed-exact-cross-component-contact-incidence",asset,json!(summary));result["crossComponentContactDelta"]=contacts;return Ok(result);}
         let mut result=fitted;
         let point_support=result.as_object_mut().unwrap().remove("pointSupport").unwrap_or(Value::Null);
-        let rig=reference_rig::refine(asset,&mut result["asset"],&point_support,b,c)?;
+        let rig=reference_rig::refine(fit_asset,&mut result["asset"],&point_support,b,c)?;
         result["pointSupport"]=point_support;
         if !rig.is_null(){result["sourceRigTransport"]=rig;}
+        if let Some(detail)=&detail{
+            let improved=silhouette_rows.iter().any(|r|r["heldout"]==true&&r["refinedRelativeSilhouetteError"].as_f64().zip(r["originalRelativeSilhouetteError"].as_f64()).is_some_and(|(z,a)|z<a));
+            let moved=detail.inserted.iter().filter(|&&(component,vertex)|result["asset"]["components"][component]["vertices"][vertex]!=detail.asset["components"][component]["vertices"][vertex]).count();
+            let protected=if improved{reference_detail::protect(&mut result["asset"],detail)?}else{0};
+            let mut receipt=detail.receipt.clone();receipt["movedDetailVertices"]=json!(moved);receipt["preservedDuringLaterRemeshing"]=json!(protected);
+            receipt["heldoutWholeSilhouetteImproved"]=json!(improved);receipt["independentPointMetricDepthEstablished"]=json!(false);
+            result["sourceFineGeometrySubdivision"]=receipt;
+        }
         // The accepted fitted surface and its existing camera/evidence
         // partitions also nominate actual material context. No new source
         // projection or camera inference is needed.
@@ -321,6 +413,10 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         let texture_cameras=if result["effectiveCameras"].is_array(){result["effectiveCameras"].clone()}else{json!(cameras)};
         result["textureSources"]=json!({"schema":"asterion.e03-reference-texture-sources/1","cameras":texture_cameras,"sources":sources});
         result["state"]=json!("reference-reprojection-improved-candidate");result["views"]=json!(summary);
+        if contour_enabled{result["wholeObjectSilhouette"]=json!({"schema":"asterion.e03-whole-object-alpha-contour/1","views":silhouette_rows,
+            "heldoutExcludedFromFitting":true,"cameraAnchorsReusedAsContourRows":false,"contourNormalOnly":true,
+            "wholeProjectedTriangleUnionMeasured":true,"unknownOpaqueBackgroundSegmented":false,"metricDepthOrCanonicalGeometryEstablished":false});}
+        if contour_enabled{result["originalPointFitRmsSigma"]=json!(prior_point_fit);}
         result["originalFitRmsSigma"]=json!(prior_fit);result["originalHeldoutRmsSigma"]=json!(prior_held);result["worldCalibrationEstablished"]=json!(false);
         result["independentGeometryVerified"]=json!(false);result["pointSupportScope"]=json!("heldout inferred-camera image geometry; no metric calibration, surface visibility or canonical truth established");
         result["withinComponentSelfIntersectionChecked"]=json!(true);result["crossComponentContactPreservationVerified"]=json!(false);result["exactCrossComponentFaceContactIncidencePreserved"]=json!(true);result["crossComponentContactDelta"]=contacts;result["disjointCameraAndShapeRows"]=json!(true);result["heldoutViewExcludedFromShapeFit"]=json!(true);Ok(result)

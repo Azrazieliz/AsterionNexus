@@ -5,6 +5,7 @@ use crate::{Result,owned_inference::Budget};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
+#[path="artwork_physical_instances.rs"]mod instances;
 pub(super) const SOURCE:&str="asterion.theme-radiometric-scene/1";
 pub(super) const VIEW:&str="asterion.artwork-physical-reference/1";
 pub(super) const RECEIPT:&str="asterion.artwork-authored-radiometric-observation/1";
@@ -22,14 +23,16 @@ fn authority(construction:&Value)->Result<&Value>{
         return Err("E_EVIDENCE: exact selected Theme physical scene authority".into());}
     Ok(p)
 }
-fn source(construction:&Value,wire:&str)->Result<Value>{
-    let auth=authority(construction)?;if auth["physicalSourceSha256"]!=sha(wire.as_bytes()){return Err("E_INTEGRITY: exact authored physical construction changed".into());}
-    let physical:Value=serde_json::from_str(wire)?;
+fn source(construction:&Value,wire:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,u64)>{
+    let auth=authority(construction)?;let wrapper=instances::original_wire(wire,auth)?;
+    let original=wrapper.as_ref().and_then(|v|v["authoredWire"].as_str()).unwrap_or(wire);
+    let mut physical:Value=serde_json::from_str(original)?;
     if physical["schema"]!=SOURCE||physical["scene"]["lengthUnit"]!="m"||physical["scene"]["spectralUnit"]!="per-nm"||
         physical["transport"]["schema"]!="asterion.transport/1"||physical["transport"]["numericPolicy"]!="strict-reference-v1"||
         physical["display"]["encoding"]!="sRGB"||!matches!(physical["display"]["toneMapping"].as_str(),Some("linear"|"reinhard")){
         return Err("E_EVIDENCE: actual authored scene, spectral transport and display law required".into());}
-    Ok(physical)
+    let materialized=if let Some(wrapper)=wrapper{instances::materialize(&mut physical,&wrapper,auth,construction,b,c)?}else{physical.as_object_mut().ok_or("E_TYPE: actual authored physical reference")?.remove("characterInstanceEvidence");0};
+    Ok((physical,materialized))
 }
 const LIGHT_POLICIES:[(&str,&str,&str);3]=[
     ("physicalPointVisibility","pointLightVisibility",crate::owned_transport::POINT_NULL_VISIBILITY),
@@ -93,10 +96,11 @@ pub(super) fn render(construction:&Value,wire:&str,cw:usize,ch:usize,w:usize,h:u
     // The complete authored source and the actual transport input clone
     // coexist. Account for their bounded JSON structure before parsing.
     b.reserve((wire.len()as u64).checked_mul(32).ok_or("E_LIMIT: actual physical reference source representation")?)?;
-    let physical=source(construction,wire)?;
+    let (physical,_materialized)=source(construction,wire,b,c)?;
     let auth=authority(construction)?;
     if seed.len()!=32||[cw,ch,w,h].contains(&0){return Err("E_SHAPE: actual physical observation frame".into());}
     let mut program=physical["transport"].clone();
+    if physical.get("characterInstanceEvidence").is_some(){program["characterInstanceNormals"]=json!(instances::COMPOUND);}
     let light_visibility=light_policies(construction,&mut program)?;
     let max_w=integer(&program["maximumExtent"][0])?;let max_h=integer(&program["maximumExtent"][1])?;
     // Use the ordinary global-conditioning overview resolution (not a final
@@ -133,6 +137,7 @@ pub(super) fn render(construction:&Value,wire:&str,cw:usize,ch:usize,w:usize,h:u
         "samplingComplete":true,"finiteDepthBiasPresent":observation["transport"]["finiteDepthBiasPresent"],
         "geometry":"actual-authored-triangles","display":physical["display"],"empiricalAcceptance":"pending","artisticAcceptance":"unreviewed"});
     light_receipt(&mut receipt,Some(&observation),light_visibility)?;
+    if let Some(evidence)=physical.get("characterInstanceEvidence"){receipt["characterInstances"]=evidence.clone();}
     // The host retains this exact wire with the private work receipt; every
     // production window revalidates its digest and original Theme authority.
     let wire=serde_json::to_string(&receipt)?;
@@ -147,13 +152,13 @@ pub(super) struct Detail{pub rgba:Vec<u8>,pub support:Vec<f32>,pub receipt:Value
 /// requests. Numeric memory admission is retained by the owning session.
 pub(super) struct PreparedDetail{
     authority:Value,revision:String,head:String,canvas:[usize;2],fit:[usize;4],maximum:[usize;2],exposure:f64,tone:String,
-    owned:crate::owned_transport::PreparedWindow,bytes:u64,work:u64,light_visibility:[bool;3],bridge_light_visibility:[bool;3],
+    owned:crate::owned_transport::PreparedWindow,bytes:u64,work:u64,light_visibility:[bool;3],bridge_light_visibility:[bool;3],character_instances:Value,
 }
 impl PreparedDetail{
     pub(super) fn matches(&self,construction:&Value,wire:&str,canvas:[usize;2],revision:&str,head:&str)->Result<bool>{
         let authority=authority(construction)?;
         let bridge_visibility=bridge_light_policies(construction)?;
-        if authority["physicalSourceSha256"]!=sha(wire.as_bytes()){return Err("E_INTEGRITY: exact authored physical construction changed".into());}
+        if !authority.get("physicalGeometryWireSha256").unwrap_or(&authority["physicalSourceSha256"]).as_str().is_some_and(|s|s==sha(wire.as_bytes())){return Err("E_INTEGRITY: exact authored physical construction changed".into());}
         Ok(self.authority==*authority&&self.canvas==canvas&&self.revision==revision&&self.head==head&&self.bridge_light_visibility==bridge_visibility)
     }
     pub(super) fn retained_bytes(&self)->u64{self.bytes}
@@ -162,9 +167,10 @@ impl PreparedDetail{
 pub(super) fn prepare_detail(construction:&Value,wire:&str,canvas:[usize;2],revision:&str,head:&str,b:&mut Budget,c:&AtomicBool)->Result<PreparedDetail>{
     let source_bytes=(wire.len()as u64).checked_mul(32).ok_or("E_LIMIT: actual physical reference detail source")?;
     b.reserve(source_bytes)?;
-    let start=b.work;let mut physical=source(construction,wire)?;let auth=authority(construction)?;
+    let start=b.work;let (mut physical,materialized)=source(construction,wire,b,c)?;let auth=authority(construction)?;
     let [cw,ch]=canvas;let fit=camera_fit(positive(&physical["camera"]["sensorWidth"])?,positive(&physical["camera"]["sensorHeight"])?,cw,ch)?;
     let mut policy=physical["transport"].take();
+    if physical.get("characterInstanceEvidence").is_some(){policy["characterInstanceNormals"]=json!(instances::COMPOUND);}
     let light_visibility=light_policies(construction,&mut policy)?;
     let max_w=integer(&policy["maximumExtent"][0])?;let max_h=integer(&policy["maximumExtent"][1])?;
     let sensor=fit[2].checked_mul(fit[3]).ok_or("E_LIMIT: actual physical full sensor area")?;
@@ -179,13 +185,14 @@ pub(super) fn prepare_detail(construction:&Value,wire:&str,canvas:[usize;2],revi
     map.insert("rasterWindowInput".into(),json!("detailWindow"));map.insert("maximumRasterPixels".into(),json!(grant));
     let exposure=positive(&physical["display"]["exposure"])?;let tone=physical["display"]["toneMapping"].as_str().ok_or("E_TYPE: display policy")?.to_owned();
     let camera=physical["camera"].take();let owned=crate::owned_transport::PreparedWindow::new(policy,&physical["scene"],camera,b,c)?;
-    let metadata=crate::native_program::value_bytes(auth,b.max_bytes,0)?.checked_add((revision.len()+head.len()+tone.len()+std::mem::size_of::<PreparedDetail>())as u64).ok_or("E_LIMIT: physical detail source authority retention")?;
+    let character_instances=physical["characterInstanceEvidence"].take();
+    let metadata=crate::native_program::value_bytes(auth,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&character_instances,b.max_bytes,0)?).ok_or("E_LIMIT: retained Character scene evidence")?.checked_add((revision.len()+head.len()+tone.len()+std::mem::size_of::<PreparedDetail>())as u64).ok_or("E_LIMIT: physical detail source authority retention")?;
     b.reserve(metadata)?;
     let bytes=owned.retained_bytes().checked_add(metadata).ok_or("E_LIMIT: actual retained physical detail source")?;
     // The full authored JSON scene is not part of the retained native bank;
     // the actual validated numeric arrays, camera and BVH are retained.
-    drop(physical);b.release(source_bytes);
-    Ok(PreparedDetail{authority:auth.clone(),revision:revision.into(),head:head.into(),canvas,fit,maximum:[max_w,max_h],exposure,tone,owned,bytes,work:b.work-start,light_visibility,bridge_light_visibility:bridge_light_policies(construction)?})
+    drop(physical);b.release(source_bytes);b.release(materialized);
+    Ok(PreparedDetail{authority:auth.clone(),revision:revision.into(),head:head.into(),canvas,fit,maximum:[max_w,max_h],exposure,tone,owned,bytes,work:b.work-start,light_visibility,bridge_light_visibility:bridge_light_policies(construction)?,character_instances})
 }
 /// Render the actual authored camera at the final canvas's sensor lattice,
 /// limited only by the independently signed optical source grant and the
@@ -209,6 +216,7 @@ pub(super) fn render_detail_prepared_mode(prepared:&mut PreparedDetail,window:[u
         "actualPreparedSceneReuse":reused,"preparedSceneBytes":prepared.bytes,"scenePreparationWork":if reused{0}else{prepared.work},
         "establishedMaterialIdentity":false,"artisticAcceptance":"unreviewed"});
     light_receipt(&mut receipt,None,prepared.light_visibility)?;
+    if !prepared.character_instances.is_null(){receipt["characterInstances"]=prepared.character_instances.clone();}
     if rx>ox&&ry>oy{
         let rw=rx-ox;let rh=ry-oy;let pixels=rw.checked_mul(rh).ok_or("E_LIMIT: actual fitted physical detail area")?;
         if rw>prepared.maximum[0]||rh>prepared.maximum[1]{return Err("E_UNAVAILABLE: authored physical source tile extent grant".into());}
@@ -330,6 +338,13 @@ pub(super) fn verify(construction:&Value,overview:&Value,revision:&str,head:&str
     let wire=overview["physicalReceiptWire"].as_str().ok_or("E_EVIDENCE: actual authored transport receipt")?;
     if overview["physicalReceiptSha256"]!=sha(wire.as_bytes()){return Err("E_INTEGRITY: exact authored transport receipt changed".into());}
     let receipt:Value=serde_json::from_str(wire)?;
+    if let Some(expected)=auth.get("physicalGeometryWireSha256"){
+        let actual=&receipt["characterInstances"];
+        if actual["schema"]!=instances::COMPOUND||actual["geometryWireSha256"]!=*expected||actual["exactSourceGeometry"]!=true||actual["canonicalMutation"]!=false||
+            actual["instances"].as_u64()!=auth["geometrySources"].as_array().map(|v|v.len()as u64)||actual["materializedTriangles"].as_u64().is_none_or(|v|v==0){
+            return Err("E_EVIDENCE: actual rendered Character scene geometry source".into());
+        }
+    }
     for (bridge,field,_) in LIGHT_POLICIES{if construction.get(bridge).is_some()&&receipt[field]!=construction[bridge]{return Err("E_INTEGRITY: actual physical light policy changed".into());}}
     if receipt["schema"]!=RECEIPT||receipt["source"]!=*auth||receipt["producerRevision"]!=revision||receipt["artworkHead"]!=head||
         receipt["projectionSha256"]!=overview["projectionSha256"]||receipt["projectionResolution"]!=json!([overview["width"],overview["height"]])||

@@ -7,6 +7,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_prosody_hierarchy.rs"]pub(super) mod prosody;
 #[path="voice_causal_moments.rs"]pub(super) mod causal_moments;
 #[path="native_voice_continuity.rs"]mod continuity;
+#[path="voice_phrase_join.rs"]mod phrase_join;
 #[path="voice_articulation_readback.rs"]mod articulation;
 #[path="voice_intra_phrase.rs"]mod intra;
 #[path="voice_singing_plan.rs"]mod singing;
@@ -219,8 +220,9 @@ fn comparable_retake(a:&Value,z:&Value)->bool{
     }else{true};
     let (phones_ok,phones_improved)=articulation::comparison(a.get("articulationFit"),z.get("articulationFit"));
     let (dynamics_ok,dynamics_improved)=score_dynamics::comparison(a.get("scoreDynamicsFit"),z.get("scoreDynamicsFit"));
-    note_ok&&extra_ok&&pitch_ok&&spectrum_ok&&phones_ok&&dynamics_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|
-        z+1e-6<a||((phones_improved||dynamics_improved)&&z<=a+1e-6))&&
+    let (join_ok,join_improved)=phrase_join::comparison(a.get("phraseJoinFit"),z.get("phraseJoinFit"));
+    note_ok&&extra_ok&&pitch_ok&&spectrum_ok&&phones_ok&&dynamics_ok&&join_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|
+        z+1e-6<a||((phones_improved||dynamics_improved||join_improved)&&z<=a+1e-6))&&
         // No measured acoustic axis can get worse to lower an aggregate.
         x["errors"].as_array().zip(y["errors"].as_array()).is_some_and(|(a,z)|a.len()==z.len()&&a.iter().zip(z).all(|(x,y)|{
             match(x.as_f64(),y.as_f64()){(Some(x),Some(y))=>y<=x+1e-6,(None,None)=>true,_=>false}
@@ -382,9 +384,10 @@ impl NativeSession{
         let tail_enabled=baseline["causalTailProjection"]==causal_moments::TAIL_POLICY;
         let refinement_capacity=baseline["intraPhraseCausalCapacity"].as_u64().and_then(|n|usize::try_from(n).ok())
             .filter(|_|baseline["intraPhraseCausalPolicy"]==intra::POLICY&&baseline["timeline"]["segments"].as_array().is_some_and(|v|v.len()>1));
+        let join_retry=baseline["phraseJoinFit"]["error"].as_f64().is_some_and(|v|v>1e-9);
         let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04||refinement_capacity.is_some()||
             baseline["articulationFit"]["phoneEditDistance"].as_u64().is_some_and(|n|n>0)||
-            baseline["scoreDynamicsFit"]["error"].as_f64().is_some_and(|v|v>0.))
+            baseline["scoreDynamicsFit"]["error"].as_f64().is_some_and(|v|v>0.)||join_retry)
             &&q["reviewTransition"]!=true&&(q.get("requiredVocalSource").is_none()||
                 baseline["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION&&baseline.get("articulationFit").is_some());
         if retry{
@@ -397,7 +400,8 @@ impl NativeSession{
             let continuity_work=if baseline["continuityPolicy"]==continuity::POLICY{
                 baseline["timeline"]["end"].as_u64().unwrap_or(0).saturating_mul((if tail_enabled{112}else{64})+baseline["channels"].as_u64().unwrap_or(1)*4)
             }else{0};
-            let work_reserve=reserve.div_ceil(64).saturating_add(continuity_work);
+            let join_work=if baseline.get("phraseJoinFit").is_some(){baseline["sampleRate"].as_u64().unwrap_or(0)/100*baseline["channels"].as_u64().unwrap_or(1)*48}else{0};
+            let work_reserve=reserve.div_ceil(64).saturating_add(continuity_work).saturating_add(join_work);
             if held<=b.limits.memory_bytes/3&&b.limits.output_bytes.saturating_sub(b.output_bytes)>reserve
                 &&b.limits.work.saturating_sub(b.work)>work_reserve{
                 if let Ok(_hold)=self.reserve_external(held){
@@ -406,7 +410,12 @@ impl NativeSession{
                 b.limits.work=limits.work-work_reserve;
                 b.limits.output_bytes=limits.output_bytes-reserve;
                 let mut next=q.clone();
-                let measured_rows=if let Some(capacity)=refinement_capacity{
+                // The first phone has no earlier *current-phrase* prefix.
+                // If its actual boundary is abnormal, a deterministic new
+                // acoustic draw under the identical prior context can
+                // improve its starting phase, unlike a purely later-phone
+                // refinement. Keep one bounded alternative either way.
+                let measured_rows=if let Some(capacity)=refinement_capacity.filter(|_|!join_retry){
                     let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
                     let rows=intra::measure_tail(&baseline,capacity,tail_enabled,&|w|{b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: causal Voice refinement work")?;
                         if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal Voice refinement".into());}used.set(next);Ok(())});
@@ -447,6 +456,11 @@ impl NativeSession{
                             let (comparable,improved)=score_dynamics::comparison(baseline.get("scoreDynamicsFit"),candidate.get("scoreDynamicsFit"));
                             proof["scoreDynamics"]=json!({"policy":score_dynamics::POLICY,"baseline":baseline["scoreDynamicsFit"],
                                 "candidate":candidate["scoreDynamicsFit"],"nonregressive":comparable,"improved":improved,"claimsMusicalQuality":false});
+                        }
+                        if baseline.get("phraseJoinFit").is_some(){
+                            let (comparable,improved)=phrase_join::comparison(baseline.get("phraseJoinFit"),candidate.get("phraseJoinFit"));
+                            proof["phraseJoin"]=json!({"policy":phrase_join::POLICY,"baseline":baseline["phraseJoinFit"],
+                                "candidate":candidate["phraseJoinFit"],"nonregressive":comparable,"improved":improved});
                         }
                         if let Some(rows)=&measured_rows{
                             let source_digest=operative::digest("voice-intra-phrase-rows",&rows["rows"])?;
@@ -549,9 +563,11 @@ impl NativeSession{
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
             if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);}
-            if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){result["lexicalContinuationPolicy"]=json!(lexical::POLICY);}
+            if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){
+                result["lexicalContinuationPolicy"]=json!(lexical::POLICY);result["lexicalHistoryPolicy"]=json!(lexical::HISTORY_POLICY);
+            }
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
-            if config["causalContinuityPolicy"]==continuity::POLICY&&(condition.is_none()||knowledge_continuity){result["continuityPolicy"]=json!(continuity::POLICY);
+            if config["causalContinuityPolicy"]==continuity::POLICY&&(condition.is_none()||knowledge_continuity){result["continuityPolicy"]=json!(continuity::POLICY);result["phraseJoinPolicy"]=json!(phrase_join::POLICY);
                 if config["causalTailProjection"]==causal_moments::TAIL_POLICY{result["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}}
             if knowledge_continuity{result["knowledgeContinuityPolicy"]=json!(KNOWLEDGE_CONTINUITY);}
             if articulation_port{result["knowledgeArticulationAvailable"]=json!(true);}
@@ -691,6 +707,11 @@ impl NativeSession{
             if config["lexicalContinuationPolicy"]!=lexical::POLICY||causal.is_none()||q["reviewTransition"]==true{return Err("E_SCOPE: acquired prior-only lexical Voice continuation unavailable".into())}
             let prior=operative::field(row,"previousText")?;
             let context_capacity=positive("contextCapacity")?;
+            if row["policy"]==lexical::HISTORY_POLICY&&prior.len()>context_capacity{return Err("E_CAPACITY: exact retained Voice history exceeded its acquired context".into())}
+            if row["policy"]==lexical::HISTORY_POLICY&&q["continuity"].get("previous").is_some()&&
+                q["continuity"]["previous"]["body"]["lexicalHistory"]["capacity"]!=context_capacity{
+                return Err("E_INTEGRITY: retained lexical history capacity changed".into())
+            }
             let instruction=lexical::instruction(prior,text,actual_score.as_ref().unwrap_or(&Value::Null),context_capacity)?;
             input["voicePriorText"]=json!(instruction);Some(instruction)
         }else{None};
@@ -809,6 +830,7 @@ impl NativeSession{
                 Err(error)=>return Err(error),
             }
         }else{None};
+        let join_fit=if let Some(state)=&causal{state.join_fit(&pcm,channels,operative::field(artifact,"sha256")?,b)?}else{None};
         let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,
             "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
@@ -820,6 +842,7 @@ impl NativeSession{
         if knowledge_articulation{output["knowledgeArticulationPolicy"]=json!(KNOWLEDGE_ARTICULATION);}
         if review{output["saturated"]=json!(saturated);}
         if let Some(fit)=fit{output["performanceFit"]=fit;}
+        if let Some(fit)=join_fit{output["phraseJoinFit"]=fit;}
         if let Some(proof)=dynamics{output["scoreDynamicsFit"]=proof;}
         if let Some(observation)=articulation_fit{output["articulationFit"]=observation;}
         if tail_enabled{output["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}
@@ -827,9 +850,20 @@ impl NativeSession{
             output["intraPhraseCausalPolicy"]=json!(intra::POLICY);output["intraPhraseCausalCapacity"]=json!(capacity);
             if let Some(rows)=refinement{output["intraPhraseConditioningDigest"]=json!(operative::digest("voice-intra-phrase-rows",&rows["rows"])?) }
         }
-        if let Some(prior)=prior_text{output["lexicalContinuation"]=json!({"policy":lexical::POLICY,"currentTextDigest":operative::digest("voice-lexical-text",&json!(text))?,
-            "previousTextDigest":operative::digest("voice-lexical-text",&q["lexicalContinuation"]["previousText"])?,
-            "instructionDigest":operative::digest("voice-lexical-instruction",&json!(prior))?,"instructionBytes":prior.len(),"usesFutureTarget":false,"claimsIdentity":false});}
+        if let Some(prior)=prior_text{
+            let history=q["lexicalContinuation"]["policy"]==lexical::HISTORY_POLICY;
+            output["lexicalContinuation"]=json!({"policy":if history{lexical::HISTORY_POLICY}else{lexical::POLICY},
+                "currentTextDigest":operative::digest("voice-lexical-text",&json!(text))?,
+                "previousTextDigest":operative::digest(if history{"voice-lexical-history"}else{"voice-lexical-text"},&q["lexicalContinuation"]["previousText"])?,
+                "instructionDigest":operative::digest("voice-lexical-instruction",&json!(prior))?,"instructionBytes":prior.len(),"usesFutureTarget":false,"claimsIdentity":false});
+            if history{
+                let context_capacity=positive("contextCapacity")?;
+                let next=lexical::retain_history(operative::field(&q["lexicalContinuation"],"previousText")?,text,context_capacity)?;
+                output["lexicalContinuation"]["historyCapacity"]=json!(context_capacity);
+                output["lexicalContinuation"]["nextHistoryDigest"]=json!(operative::digest("voice-lexical-history",&json!(next))?);
+                output["lexicalContinuation"]["nextHistoryBytes"]=json!(next.len());
+            }
+        }
         if let Some(score)=actual_score{output["scoreConditioningPolicy"]=json!(score_condition::POLICY);output["scoreConditioningDigest"]=json!(operative::digest("voice-source-score",&score)?);}
         if let Some(state)=causal{
             output["continuityPolicy"]=json!(continuity::POLICY);

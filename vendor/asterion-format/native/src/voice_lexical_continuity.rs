@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use sha2::{Sha256,Digest};
 use std::collections::BTreeMap;
 pub(crate) const POLICY:&str="asterion.voice-acquired-lexical-continuation/1";
+pub(crate) const HISTORY_POLICY:&str="asterion.voice-delivered-lexical-history/1";
 fn bytes(text:&str,prior:&str,score:&Value)->Result<String>{Ok(serde_json::to_string(&json!({"instruction":prior,"sourceScore":score,"transcript":text}))?)}
 pub(crate) fn instruction(previous:&str,text:&str,score:&Value,capacity:usize)->Result<String>{
     // Keep an exact suffix of prior text, never add a future word or
@@ -20,6 +21,15 @@ pub(crate) fn instruction(previous:&str,text:&str,score:&Value,capacity:usize)->
         at+=next;
     }
     Ok(String::new())
+}
+/// Retain only a complete suffix that can fit the actual acquired byte
+/// tokenizer. A newline preserves each delivered phrase boundary without
+/// inventing a summary/word. The next phrase may need a smaller exact suffix.
+pub(crate) fn retain_history(previous:&str,current:&str,capacity:usize)->Result<String>{
+    let mut joined=String::new();
+    if !previous.is_empty(){joined.push_str(previous);joined.push('\n');}
+    joined.push_str(current);
+    instruction(&joined,"",&Value::Null,capacity)
 }
 pub(crate) fn brief(text:&str,prior:&str,score:&Value,capacity:usize)->Result<Option<Value>>{
     let instruction=instruction(prior,text,score,capacity)?;

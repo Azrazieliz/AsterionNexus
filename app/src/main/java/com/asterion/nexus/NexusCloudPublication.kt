@@ -178,6 +178,7 @@ object NexusCloudPublication {
         }
         NduUploadEngine.reconsiderUnassigned()
         NduCloudScheduler.requestImmediate(context)
+        NexusLearningCloudArchive.scheduleAll(context)
     }
     @Synchronized fun connect(context:Context,cloud:FgTeraboxClient,input:String){
         val token=NduSettings.parseNdus(input)
@@ -195,6 +196,7 @@ object NexusCloudPublication {
         NduSettings.setEnabled(context,true)
         NduUploadEngine.reconsiderUnassigned()
         NduCloudScheduler.requestImmediate(context)
+        NexusLearningCloudArchive.scheduleAll(context)
     }
     /** Reconnect is never enrollment or account selection. Verify the old
      * account and both provider views first. An expired, unbound legacy slot

@@ -33,6 +33,18 @@ class NexusTrainingEvidencePriorityTest {
         assertTrue(p.timePriority(5.0,100.0,400.0,1000.0,8000.0)>fast)
         assertEquals(p.resourcePriority(2.0,100.0,60.0),p.timePriority(2.0,100.0,60.0,null,5.0),1e-12)
     }
+    @Test fun repeatedOscillationCannotMasqueradeAsLearningGainButRemainsEligible(){
+        val p=NexusTrainingEvidencePriority
+        assertTrue(p.exact(p.DIRECTION_POLICY)&&p.supports(p.DIRECTION_POLICY))
+        val gain=checkNotNull(p.signedPairedChange("same","same",3.0,1.0))
+        val decline=checkNotNull(p.signedPairedChange("same","same",1.0,3.0))
+        assertTrue(gain>0&&decline<0);assertEquals(0.0,gain+decline,1e-12)
+        assertNull(p.signedPairedChange("different","same",3.0,1.0))
+        val learning=p.directionalPriority(2.0,gain,0.0,40)
+        val oscillation=p.directionalPriority(2.0,0.0,-decline/2,40)
+        val stalled=p.directionalPriority(2.0,0.0,0.0,40)
+        assertTrue(learning>oscillation&&oscillation>=stalled&&stalled>0.0)
+    }
     @Test fun onlyExactPreparedViewsSupplyPairedLearningChange(){
         assertNull(NexusTrainingEvidencePriority.pairedChange("view-a","view-b",5.0,1.0))
         assertNull(NexusTrainingEvidencePriority.pairedChange(null,null,5.0,1.0))

@@ -436,7 +436,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v6"}else if profile=="K03"{"creator.ground-proposals-v5"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v8"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v5"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v8"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
             let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
             let correction=creator_grounding_context(input.clone(),report.clone());
             let corrected=grounded(call("decode-one",vec![correction]),input.clone());
@@ -461,7 +461,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             let binding=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator context binding")?
                 .iter_mut().find(|row|row["name"]=="captured_context").ok_or("E_MODEL: Creator captured context")?;
             let context=binding["value"].take();
-            binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v12"}else if profile=="K03"{"creator.structure-evidence-v4"}else if profile=="K05"{"creator.structure-evidence-v11"}else if profile=="K04"{"creator.structure-evidence-v14"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v10"}else{"creator.structure-evidence-v3"},"context":context});
+            binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v15"}else if profile=="K03"{"creator.structure-evidence-v4"}else if profile=="K05"{"creator.structure-evidence-v11"}else if profile=="K04"{"creator.structure-evidence-v14"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v10"}else{"creator.structure-evidence-v3"},"context":context});
             if profile=="K06"{
                 // Preserve independently computed phase intent in the actual signed K06 data.
                 let bindings=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator Motion profile data")?;
@@ -497,6 +497,14 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 bindings[at]["value"]=json!({"op":"merge","replace":true,"args":[prior,
                     {"op":"record","fields":{"artistReferenceDynamics":{"op":"get","value":variable("captured_context"),
                         "path":"/task/artistDynamicsSynthesis","default":constant(Value::Null)}}}]});
+            }
+            if profile=="K01"{
+                let bindings=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator Character profile data")?;
+                let at=bindings.iter().rposition(|row|row["name"]=="data").ok_or("E_MODEL: Creator Character final data")?;
+                let prior=bindings[at]["value"].take();
+                bindings[at]["value"]=json!({"op":"merge","replace":true,"args":[prior,
+                    {"op":"record","fields":{"characterLocalAppearanceEvidence":{"op":"get","value":variable("captured_context"),
+                        "path":"/task/characterLocalAppearance","default":constant(Value::Null)}}}]});
             }
             // Store measured composition provenance beside, not inside, the
             // exact signed training-pair wire. Reopened downstream review can

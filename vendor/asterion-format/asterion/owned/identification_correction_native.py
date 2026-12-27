@@ -64,7 +64,8 @@ def correction_functions(namespace,plan,entries):
             all_(keys(var("quantities")),"key",measured_support)),const(True),"scene-relation-actual-source-and-port-support")),
         ("pair_evidence",map_(filter_(get(var("relational"),"/pairs"),"pair",
             all_(get(var("pair"),"/regions"),"region",compare("in",var("region"),var("regions")))),"pair",
-            record(ordinal=get(var("pair"),"/ordinal"),regions=get(var("pair"),"/regions"),state=get(var("pair"),"/state")))),
+            record(ordinal=get(var("pair"),"/ordinal"),regions=get(var("pair"),"/regions"),state=get(var("pair"),"/state"),
+                supportGeometry=get(var("pair"),"/thresholdSupportGeometry",None)))),
     ],merge(var("edge"),record(ports=var("ports"),quantities=var("quantities"),
         imagePlaneEvidence=record(inputDigest=get(var("relational"),"/inputDigest"),pairs=var("pair_evidence"),
             semanticRelationProven=const(False),hiddenDepthObserved=const(False)),canonicalWrite=const(False)))))

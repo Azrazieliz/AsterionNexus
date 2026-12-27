@@ -104,7 +104,7 @@ internal object NexusBackgroundLearningDemand {
             if(closed.get()||signal.isCanceled||foregroundPromotion!=null)return
             val delay=NexusBackgroundLearningPolicy.promotionDelayMillis(Build.VERSION.SDK_INT)
             if(delay==0L){runCatching{request()};return}
-            val scheduled=timer.schedule({
+            val scheduled=timer.schedule(Runnable {
                 if(!closed.get()&&!signal.isCanceled)runCatching{request()}
             },delay,TimeUnit.MILLISECONDS)
             foregroundPromotion=scheduled
