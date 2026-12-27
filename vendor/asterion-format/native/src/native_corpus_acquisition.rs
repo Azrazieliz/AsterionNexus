@@ -56,6 +56,11 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
                 "hierarchicalCoarseVelocity","hierarchicalFineVelocity"].into_iter()
                 .filter_map(|name|fields.get(name).map(|value|(name.to_owned(),value.clone()))).collect::<serde_json::Map<_,_>>();
             result["visualCurriculum"]=Value::Object(markers);
+            if fields.get("detailSemanticCondition").is_some(){
+                result["visualCurriculum"]["detailSemanticContextAcquired"]=json!(
+                    crate::owned_artwork_corpus::stochastic_detail::eligible(&state["consumedCorpus"]["semanticDetailTeacher"],
+                        &state["incrementalLineage"]["retainedSemanticDetailTeacher"],&state["acquisitionCheckpoint"]).is_some());
+            }
         }
     }
     if state["request"]["derivative"]=="E05"{
@@ -3225,6 +3230,12 @@ impl NativeSession{
             "parameterCount":count,"verifiedParameters":0,"prepared":false,"optimizerMomentsPreserved":true});
             let source_transition=successor.is_some();
             if let Some(receipt)=successor{state["incrementalLineage"]["enrollmentSuccessor"]=receipt;}
+            if matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){
+                if let Some(teacher)=crate::owned_artwork_corpus::stochastic_detail::eligible(
+                    &prior["consumedCorpus"]["semanticDetailTeacher"],&prior["incrementalLineage"]["retainedSemanticDetailTeacher"],checkpoint){
+                    state["incrementalLineage"]["retainedSemanticDetailTeacher"]=teacher;
+                }
+            }
             if state["request"]["derivative"]=="E03"{
                 let retained=crate::owned_geometry_hierarchy_evidence::inherited(&prior["consumedCorpus"]["geometryHierarchyTeachers"],
                     &prior["incrementalLineage"]["retainedGeometryHierarchyTeachers"],checkpoint);

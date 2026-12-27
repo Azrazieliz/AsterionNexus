@@ -376,6 +376,77 @@ pub(crate) fn semantic_capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
         "derivedStateTargetSupportBytes":(semantic_width(g)?as u64+1)*area*8,"qualityVerified":false}))
 }
 
+/// The optional semantic bank is exactly three independently owned slots.
+pub(crate) fn semantic_slot(name:&str)->bool{
+    matches!(name.strip_prefix(SEMANTIC_PREFIX),Some("lift.weight"|"join.weight"|"project.weight"))
+}
+fn semantic_names()->BTreeSet<String>{["lift.weight","join.weight","project.weight"].into_iter().map(|name|format!("{SEMANTIC_PREFIX}{name}")).collect()}
+/// Exact base projection also applies to checked graphs possessing parameter
+/// acquisition aliases. Never drop another learned head or any base node.
+pub(crate) fn base_detail_graph(graph:&Value)->Result<Value>{
+    let rows=rows(graph)?;let first=rows.iter().position(|row|row["op"]=="conv"&&row["inputs"][1]==format!("{SEMANTIC_PREFIX}lift.weight")).filter(|i|*i>0).ok_or("E_MODEL: exact semantic detail suffix")?;
+    let base=rows[first-1]["id"].as_str().ok_or("E_MODEL: actual base highband output")?;
+    if rows[first-1]["op"]!="conv"||rows[first-1]["inputs"][1]!=format!("{PREFIX}project.weight")||rows.len()!=first+9||
+        rows.last().is_none_or(|r|r["op"]!="add"||r["inputs"][0]!=base||graph["outputs"][OUTPUT]!=r["id"]){
+        return Err("E_MODEL: unrelated graph suffix is not optional semantic detail".into());
+    }
+    let names=graph["parameters"].as_object().ok_or("E_MODEL: actual detail parameter book")?.keys().filter(|name|semantic_slot(name)).cloned().collect::<BTreeSet<_>>();
+    if names!=semantic_names(){return Err("E_MODEL: exact optional semantic detail slots".into())}
+    let mut out=graph.clone();out["nodes"].as_array_mut().unwrap().truncate(first);out["outputs"][OUTPUT]=json!(base);
+    for key in [SEMANTIC,SEMANTIC_SUPPORT]{out["inputs"].as_object_mut().ok_or("E_MODEL: actual detail graph inputs")?.remove(key);}
+    for name in names{out["parameters"].as_object_mut().unwrap().remove(&name);}
+    Ok(out)
+}
+pub(crate) fn base_detail_stage(stage:&Value)->Result<Value>{
+    let mut out=stage.clone();let inputs=out["inputs"].as_object_mut().ok_or("E_MODEL: actual detail stage")?;
+    for k in [SEMANTIC,SEMANTIC_SUPPORT]{inputs.remove(k).ok_or("E_MODEL: actual semantic detail stage port")?;}
+    Ok(out)
+}
+/// The exact observation is derived from authenticated originals, not caller
+/// labels or synthetic target. The sample digest must actually be present in
+/// every selected semantic parameter's acquired update lineage.
+pub(crate) fn source_cells(sample:&Value)->Result<u64>{
+    let proof=&sample["artworkIndependentDetailObservation"];
+    let semantic=&proof["semanticCondition"];
+    if proof["schema"]!=POLICY||semantic["schema"]!=SEMANTIC_POLICY||semantic["originalTargetUnchanged"]!=true||
+        proof["generatedTeacher"]!=false{return Err("E_EVIDENCE: exact original semantic detail observation".into());}
+    let n=semantic["actualSourceCellsWithContext"].as_u64().ok_or("E_EVIDENCE: actual semantic detail source extent")?;
+    let support=crate::native_kernels::tensor_for(&sample["fields"][SEMANTIC_SUPPORT],&Value::Null)?;
+    if support.values.iter().any(|v|!matches!(*v,0.|1.))||support.values.iter().filter(|v|**v==1.).count() as u64!=n{return Err("E_EVIDENCE: semantic detail source support disagrees with actual cells".into());}
+    Ok(n)
+}
+fn actor_proof(sample:&Value,checkpoint:&Value)->bool{
+    let rows=&checkpoint["parameters"];
+    semantic_names().iter().all(|name|{let row=&rows[name];
+        row["step"].as_u64().is_some_and(|n|n>0)&&row["acquisition"]["updates"]==row["step"]&&
+        row["acquisition"]["objectives"].as_array().is_some_and(|r|!r.is_empty())&&
+        row["acquisition"]["evidence"].as_array().is_some_and(|r|r.contains(sample))})
+}
+pub(crate) fn actual_teacher(sample:&Value,graph:&str,step:u64,checkpoint:&Value)->Result<Option<Value>>{
+    if graph!="codec"||sample["artworkIndependentDetailObservation"]["semanticCondition"]["schema"]!=SEMANTIC_POLICY||source_cells(sample)?==0||
+        !actor_proof(&sample["sampleDigest"],checkpoint){return Ok(None)}
+    let proof=&sample["artworkIndependentDetailObservation"];
+    Ok(Some(json!({"schema":SEMANTIC_POLICY,"sampleDigest":sample["sampleDigest"],"originalSha256":proof["originalSha256"],
+        "teacherDigest":crate::operative::digest("actual-source-semantic-highband-teacher/1",&proof["semanticCondition"])?,
+        "actualSourceCellsWithContext":source_cells(sample)?,"step":step})))
+}
+pub(crate) fn eligible(current:&Value,retained:&Value,checkpoint:&Value)->Option<Value>{
+    [current,retained].into_iter().find(|proof|proof["schema"]==SEMANTIC_POLICY&&proof["actualSourceCellsWithContext"].as_u64().is_some_and(|n|n>0)&&
+        proof["sampleDigest"].as_str().is_some_and(|v|v.len()==64)&&actor_proof(&proof["sampleDigest"],checkpoint)).cloned()
+}
+/// Publish only the independently acquired earlier highband graph if the
+/// optional branch lacks actual contextual teacher evidence. The complete
+/// signed numerical architecture and optimizer remain privately recoverable.
+pub(crate) fn publication_base(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let p=&arch["source"]["imageProfile"];if !semantic(p){return Ok(arch.clone());}
+    verify(arch)?;crate::native_session::verify_artwork_corpus_heads(arch,b)?;
+    let mut out=arch.clone();out["programs"]["codec"]=base_detail_graph(&arch["programs"]["codec"])?;
+    for name in semantic_names(){out["parameters"].as_object_mut().unwrap().remove(&name);out["source"]["parameterNames"].as_object_mut().unwrap().remove(&name);}
+    for key in [SEMANTIC,SEMANTIC_SUPPORT]{out["boundaries"]["codec"]["inputs"].as_object_mut().unwrap().remove(key);}
+    out["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"].as_object_mut().unwrap().remove("detailSemanticCondition");
+    out["limits"]=super::packed_growth::exact_resource_limits(&out,&out["source"]["imageProfile"]["architectureLimits"],b)?;
+    verify(&out)?;crate::native_session::verify_artwork_corpus_heads(&out,b)?;Ok(out)
+}
 /// Same normalized grid for original supervision and serving projection.
 pub(crate) fn geometry(media:&[usize],state:&[usize],latent:&[usize],f:usize,sub:usize)->Result<Grid>{
     let [1,c,h,w]=media else{return Err("E_SHAPE: actual base detail raster".into());};let [1,l,lh,lw]=latent else{return Err("E_SHAPE: actual base detail latent".into());};
@@ -496,6 +567,11 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
             assert_eq!(field["inputs"][SEMANTIC]["shape"],json!([1,128,32,32]));
             assert_eq!(field["inputs"][SEMANTIC_SUPPORT]["shape"],json!([1,1,32,32]));
             assert_eq!(field["parameters"].as_object().unwrap().len(),7);
+            let base=publication_base(later,&mut b)?;
+            assert_eq!(&base,earlier);
+            let projected=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(&base,&mut b)?;
+            assert_eq!(&projected[ID]["program"],actual);
+
             let retained=&robust["architecture"]["programs"]["codec"];
             assert_eq!(rows(retained)?.get(..rows(prior)?.len()),Some(rows(prior)?.as_slice()));
             let mut corrupt=robust.clone();let cut=serving_cut(retained)?;
@@ -559,6 +635,23 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
         let (z,_,_)=semantic_field(128,1,2,&cues,[2,0,2,1],[4,1],&mut b)?;
         let z=crate::native_kernels::tensor_for(&z,&Value::Null)?;
         for c in 0..128{assert_eq!(all.values[c*4+2],z.values[c*2]);assert_eq!(all.values[c*4+3],z.values[c*2+1]);}
+        Ok(())
+    }
+    #[test]fn actual_semantic_source_requires_visible_support_and_all_acquired_rows()->Result<()>{
+        let root="a".repeat(64);let original="b".repeat(64);
+        let mut sample=json!({"sampleDigest":root,"artworkIndependentDetailObservation":{"schema":POLICY,"originalSha256":original,"generatedTeacher":false,
+            "semanticCondition":{"schema":SEMANTIC_POLICY,"actualSourceCellsWithContext":0,"originalTargetUnchanged":true}},
+            "fields":{(SEMANTIC_SUPPORT):{"shape":[1,1,1,2],"dtype":"f32le","values":[0.,0.]}}});
+        let mut checkpoint=json!({"parameters":{}});
+        for name in semantic_names(){checkpoint["parameters"][name]=json!({"step":1,"acquisition":{"updates":1,"evidence":[root],"objectives":["c".repeat(64)]}});}
+        assert_eq!(source_cells(&sample)?,0);assert!(actual_teacher(&sample,"codec",1,&checkpoint)?.is_none());
+        sample["artworkIndependentDetailObservation"]["semanticCondition"]["actualSourceCellsWithContext"]=json!(1);
+        assert!(source_cells(&sample).is_err());
+        sample["fields"][SEMANTIC_SUPPORT]["values"]=json!([1.,0.]);
+        let proof=actual_teacher(&sample,"codec",2,&checkpoint)?.expect("actual support and per-slot acquired root");
+        assert!(eligible(&proof,&Value::Null,&checkpoint).is_some());
+        checkpoint["parameters"][format!("{SEMANTIC_PREFIX}project.weight")]["step"]=json!(0);
+        assert!(eligible(&proof,&Value::Null,&checkpoint).is_none());
         Ok(())
     }
 }

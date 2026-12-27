@@ -73,6 +73,16 @@ fn patches(candidate:&Value,claim:&Value,b:&mut Budget,c:&AtomicBool)->Result<Ve
             // author atom ourselves or replace the whole composition.
             if !path.ends_with("/composition")||!value["atoms"].is_object(){return Ok(vec![])}
             let detail=&claim["observations"][0]["actual"];
+            if claim["predicate"]=="realizes-selected-K02-interpretation"&&
+                (detail["repeatsPriorRealization"]==true||detail["operationalInterpretation"]["operationalCoherent"]==false||
+                    detail["connected"]==false)&&value["molecule"]["relations"].is_array(){
+                // Correct only the independently diagnosed molecular
+                // relationship graph. Frozen atom values, scores, authored
+                // scene manifest, heavy hierarchy, other versions and
+                // mechanisms all remain the incumbent's exact values.
+                // The actual native witness rechecks every authored relation.
+                return Ok(vec![Patch{path:format!("{path}/molecule/relations"),owner:None,missing:false,remove:false}])
+            }
             let mut out=Vec::new();
             for (field,missing,remove) in [("missingAtoms",true,false),("changedAtoms",false,false),("foreignAtoms",false,true)]{
                 for id in detail[field].as_array().into_iter().flatten().filter_map(Value::as_str){
@@ -223,7 +233,22 @@ pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,b:
             if successes.get(&key).is_none_or(|old|old["values"][0]["sourceRepairTeaching"]["fullEquivalent"]!=true&&result["values"][0]["sourceRepairTeaching"]["fullEquivalent"]==true){retained(&result,b,c)?;successes.insert(key,result);}
         }
     }
-    Ok(if successes.len()==1{successes.into_values().next()}else{None})
+    if successes.len()==1{return Ok(successes.into_values().next())}
+    if successes.len()>1&&base["derivative"]=="K03"&&claim["predicate"]=="realizes-selected-K02-interpretation"{
+        let mut variants=successes.into_values();
+        let Some(mut joint)=variants.next()else{return Ok(None)};
+        for candidate in variants{
+            joint["values"].as_array_mut().expect("measured correction values").push(candidate["values"][0].clone());
+        }
+        // The same exact source-diverse frontier selector compares measured
+        // local repairs, not arbitrary generated graph names. Each row's
+        // scoped/full learned attribution survives selection unchanged.
+        let selected=super::creator_usability::select_theme_frontier(&joint,context,b,c)?;
+        if selected["values"].as_array().is_some_and(|r|r.len()==1)&&selected["bounded_search"]["completeLearnedAlternativeSelection"]==true{
+            return Ok(Some(selected))
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]mod tests{

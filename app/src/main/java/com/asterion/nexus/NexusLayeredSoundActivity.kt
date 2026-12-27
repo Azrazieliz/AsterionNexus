@@ -37,6 +37,7 @@ class NexusLayeredSoundActivity:ComponentActivity(){
         val app=applicationContext
         val scope=rememberCoroutineScope()
         var available by remember{mutableStateOf(emptyList<NexusSoundDirectionStore.Direction>())}
+        var originalEnsemble by remember{mutableStateOf(false)}
         var choices by remember{mutableStateOf(emptyList<Choice>())}
         var voiceDirections by remember{mutableStateOf(emptyList<NexusVoiceDirections.Direction>())}
         var voices by remember{mutableStateOf(emptyList<VoiceChoice>())}
@@ -85,7 +86,12 @@ class NexusLayeredSoundActivity:ComponentActivity(){
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
+                if(originalEnsemble){
+                    NexusOriginalEnsembleEditor(app,pin,project){originalEnsemble=false}
+                    return@Column
+                }
                 TextButton(onClick={finish()}){Text("‹  Sound")}
+                Button(enabled=active==null,onClick={originalEnsemble=true}){Text("Create original ensemble from one brief")}
                 Text("Create layered sound",style=MaterialTheme.typography.headlineSmall)
                 Text("Choose authored Sound directions and, optionally, a saved Voice performance. Nexus renders the selected native Sound and Voice editions together, keeps each recording, and saves the finished master.")
                 previous?.let{plan->

@@ -339,12 +339,17 @@ impl NativeSession{
         Ok(Value::Object(media))
     }
 
-    fn acquired_descriptors(&self,work:&Work,state:&Value,parameters:&Value,b:&mut Budget<'_>)->Result<BTreeMap<String,(Value,Value)>>{
+    fn acquired_descriptors(&self,work:&Work,state:&Value,parameters:&Value,defer_semantic:bool,b:&mut Budget<'_>)->Result<BTreeMap<String,(Value,Value)>>{
         let checkpoint=&state["acquisitionCheckpoint"];
         let storage=acquisition_storage::Storage::open(&work.root,work.storage,Some(checkpoint),b)?;storage.admit_metadata(b.limits.memory_bytes/16)?;
         let mut descriptors=BTreeMap::new();let mut retained=0u64;
         for(name,source)in parameters.as_object().ok_or("E_TYPE: actual acquired topology parameters")?{
-            b.branch()?;let result=if source["trainable"]==true{
+            b.branch()?;
+            // The private checkpoint still owns every initialized/learned
+            // semantic master and Adam record. An unsupported optional bank
+            // must not leave through a trained-candidate asset descriptor.
+            if defer_semantic&&crate::owned_artwork_corpus::stochastic_detail::semantic_slot(name){continue}
+            let result=if source["trainable"]==true{
                 let saved=checkpoint["parameters"].get(name).ok_or("E_INCOMPLETE: actual completed native parameter absent")?;
                 if saved["step"].as_u64().is_none_or(|n|n==0)||saved["acquisition"]["updates"].as_u64().is_none_or(|n|n==0)||saved["acquisition"]["evidence"].as_array().is_none_or(Vec::is_empty)||saved["acquisition"]["objectives"].as_array().is_none_or(Vec::is_empty){
                     return Err("E_EVIDENCE: initialized topology is not actually acquired intelligence".into());
@@ -360,7 +365,13 @@ impl NativeSession{
         }Ok(descriptors)
     }
     fn acquired_input(&mut self,work:&Work,state:&Value,parameters:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
-        let descriptors=self.acquired_descriptors(work,state,parameters,b)?;
+        let architecture=&super::corpus_acquisition::effective_proposal(state)["architecture"];
+        use crate::owned_artwork_corpus::stochastic_detail as detail;
+        let defer_semantic=detail::semantic(&architecture["source"]["imageProfile"])&&
+            detail::eligible(&state["consumedCorpus"]["semanticDetailTeacher"],&state["incrementalLineage"]["retainedSemanticDetailTeacher"],&state["acquisitionCheckpoint"]).is_none();
+        let base=if defer_semantic{Some(detail::publication_base(architecture,b)?)}else{None};
+        let architecture=base.as_ref().unwrap_or(architecture);
+        let descriptors=self.acquired_descriptors(work,state,parameters,defer_semantic,b)?;
         let namespace=NamespaceId::from_str(operative::field(state,"inputNamespace")?)?;let owner=namespace.to_string();
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: private acquired-input signing capability")?.clone();
         let mut trust=self.trust.as_ref().clone();trust.keys.entry(namespace).or_default().insert(key.verifying_key().to_bytes());
@@ -455,7 +466,7 @@ impl NativeSession{
         book.authorize(&lease.id,self.source.namespace(),"query",self.now)?;drop(book);
         self.clips.lock().map_err(|_|"E_INTERNAL: acquired input clip table")?.insert((self.source.namespace().into(),self.source.revision().into(),owner.clone(),revision.clone()),policy);
         self.trust=Arc::new(trust);self.dependencies.insert(owner.clone(),reader.clone());self.pinned_sources.insert((owner.clone(),revision),reader);self.dependency_paths.insert(owner,path);
-        let mut graphs=serde_json::Map::new();let architecture=&super::corpus_acquisition::effective_proposal(state)["architecture"];
+        let mut graphs=serde_json::Map::new();
         for(name,source)in architecture["programs"].as_object().ok_or("E_TYPE: actual acquired graph entries")?{
             let mut program=source.clone();for(parameter,value)in program["parameters"].as_object_mut().ok_or("E_TYPE: actual acquired graph parameters")?{*value=json!({"ownedAsset":format!("{model}/{parameter}")});}
             graphs.insert(format!("{model}/{name}"),json!({"program":program,"contract":architecture["boundaries"][name],"model":model,

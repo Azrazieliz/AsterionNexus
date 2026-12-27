@@ -1,0 +1,46 @@
+//! Original concurrent arrangement: actual preceding independently generated
+//! stems supply coarse occupied energy, not notes, audio or source material.
+//! A soft role-space cost adjusts acquired logits; no branch is prohibited.
+use crate::Result;
+use serde_json::{json,Value};
+pub(super) const POLICY:&str="asterion.sound-original-ensemble-context/1";
+#[derive(Debug)]pub(super) struct Companion<'a>{row:&'a Value,energy:f64,direction:f64}
+impl<'a> Companion<'a>{
+ pub(super) fn open(q:&'a Value,section:usize)->Result<Option<Self>>{
+    let Some(row)=q.get("ensembleCompanion")else{return Ok(None)};
+    let sha=|s:&Value|s.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
+    let energy=row["occupiedEnergy"].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_NUMERIC: ensemble energy")?;
+    let direction=row["relativeDynamics"].as_f64().filter(|v|v.is_finite()&&v.abs()<=1.).ok_or("E_NUMERIC: ensemble dynamics")?;
+    if row.as_object().is_none_or(|r|r.len()!=6)||row["policy"]!=POLICY||row["section"]!=section||!sha(&row["evidenceDigest"])||row["precedingStems"].as_u64().is_none_or(|v|v==0){return Err("E_INTEGRITY: original ensemble companion".into())}
+    Ok(Some(Self{row,energy,direction}))
+ }
+ pub(super) fn adjust(&self,options:&[&str],candidates:&[(usize,f64)])->Result<(Vec<(usize,f64)>,Option<Value>)>{
+    if options.len()!=candidates.len(){return Err("E_SHAPE: ensemble goal branches".into())}
+    let levels=["very quiet","quiet","moderate level","high level"];
+    let dynamic=["rising dynamics","falling dynamics","steady dynamics"];
+    let costs=if options==levels{
+        // Energy estimates describe broad enrolled level classes; a soft cost
+        // discourages multiple already loud parts without flattening the
+        // acquired distribution or normalizing individual stems.
+        [0.025_f64,0.12,0.35,0.7].iter().map(|r|2.*self.energy.sqrt().min(1.)*r).collect::<Vec<_>>()
+    }else if options==dynamic{
+        // A very strong existing rise/fall makes opposing or steady motion
+        // more useful for an independently audible accompaniment.
+        vec![self.direction.max(0.)*0.8,(-self.direction).max(0.)*0.8,0.]
+    }else{return Ok((candidates.to_vec(),None))};
+    let adjusted=candidates.iter().zip(&costs).map(|((i,v),cost)|(*i,*v-cost)).collect();
+    Ok((adjusted,Some(json!({"policy":POLICY,"costs":costs,"companion":self.row,"claimsInstrumentIdentity":false}))))
+ }
+ pub(super) fn receipt(&self)->Value{self.row.clone()}
+}
+#[cfg(test)]mod tests{
+ use super::*;
+ #[test]fn actual_companion_changes_only_soft_concurrent_level_and_direction()->Result<()>{
+    let q=json!({"ensembleCompanion":{"policy":POLICY,"section":2,"occupiedEnergy":0.64,"relativeDynamics":0.8,"evidenceDigest":"a".repeat(64),"precedingStems":2}});
+    let companion=Companion::open(&q,2)?.unwrap();let logits=vec![(0,0.),(1,0.),(2,0.),(3,0.)];
+    let (adjusted,proof)=companion.adjust(&["very quiet","quiet","moderate level","high level"],&logits)?;
+    assert!(adjusted[3].1<adjusted[0].1&&adjusted.iter().all(|p|p.1.is_finite()));assert!(proof.is_some());
+    let (direction,_)=companion.adjust(&["rising dynamics","falling dynamics","steady dynamics"],&logits[..3])?;assert!(direction[0].1<direction[1].1);
+    assert!(Companion::open(&q,3).is_err());let (other,proof)=companion.adjust(&["a","b","c","d"],&logits)?;assert_eq!(other,logits);assert!(proof.is_none());Ok(())
+ }
+}

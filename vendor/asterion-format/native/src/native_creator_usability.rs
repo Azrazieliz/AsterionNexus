@@ -364,6 +364,112 @@ fn theme(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Ve
     }
     Ok(out)
 }
+// Actual acquired K03 frontier selection. Never generate a relationship
+// here: each retained row is a complete model decode independently
+// grounded by the same native inheritance, frozen-atom and effect resolver.
+// Choose by observed diversity from the *closest* retained interpretation,
+// not by number of relation names, extra nodes, or textual decoration.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct Distance{difference:u64,union:u64}
+impl Distance{
+    fn cmp(self,z:Self)->std::cmp::Ordering{((self.difference as u128)*(z.union as u128)).cmp(&((z.difference as u128)*(self.union as u128)))}
+}
+fn difference(a:&serde_json::Map<String,Value>,z:&serde_json::Map<String,Value>,kind:Option<&str>,b:&mut Budget,c:&AtomicBool)->Result<Distance>{
+    let mut common=0u64;let mut both=0u64;
+    for key in a.keys().filter(|v|kind.is_none_or(|k|v.starts_with(k))){
+        b.charge(1,c)?;both+=1;if z.contains_key(key){common+=1;}
+    }
+    for key in z.keys().filter(|v|kind.is_none_or(|k|v.starts_with(k))){b.charge(1,c)?;both+=1;}
+    Ok(Distance{difference:both-2*common,union:(both-common).max(1)})
+}
+#[derive(Clone)]
+struct FrontierChoice{index:usize,all:Distance,scene:Distance,unresolved:u64,likelihood:Option<f64>}
+impl FrontierChoice{
+    fn cmp(&self,z:&Self)->std::cmp::Ordering{
+        self.all.cmp(z.all).then_with(||self.scene.cmp(z.scene)).then_with(||z.unresolved.cmp(&self.unresolved))
+            .then_with(||match(self.likelihood,z.likelihood){(Some(a),Some(b))=>a.total_cmp(&b),_=>std::cmp::Ordering::Equal})
+    }
+}
+pub(crate) fn select_theme_frontier(grounded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let Some(frozen)=frozen(context,b,c)?else{return Ok(grounded.clone())};
+    let plan=frozen.plan;
+    // Only an explicitly selected diverse Theme draft opts into measured
+    // alternative choice. Ordinary deterministic Knowledge remains exact.
+    if grounded["complete"]!=true||plan["interpretationTask"]["objective"]!="distinct-coherent-inter-atom-relationships/2"||
+        plan["interpretation"]["operationalClosurePolicy"]!="strict-ordered-effects/3"{return Ok(grounded.clone())}
+    let Some(rows)=grounded["values"].as_array().filter(|r|r.len()>1)else{return Ok(grounded.clone())};
+    let mut earlier=Vec::new();
+    for prior in plan["previousRealizedInterpretations"].as_array().into_iter().flatten(){
+        if prior["operationalInterpretation"]["operationalCoherent"]!=true||prior["operationalInterpretation"]["strictOrderClosureComplete"]!=true||
+            !verify_effective_facts(prior,b,c)?{return Ok(grounded.clone())}
+        let Some(facts)=prior["operationalInterpretation"]["effectiveFacts"].as_object()else{return Ok(grounded.clone())};
+        earlier.push(facts);
+    }
+    let mut choices=Vec::new();
+    for(index,row)in rows.iter().enumerate(){
+        b.charge(1,c)?;
+        let report=&row["sourceGrounding"];
+        if report["contradicted"].as_u64()!=Some(0)||report["conflicting"].as_u64()!=Some(0){continue}
+        let Some(claims)=report["claims"].as_array()else{continue};
+        let candidate=match b.with_live_scope(|b|{
+            let bytes=crate::native_program::value_bytes(&row["value"],b.max_bytes,0)?;
+            b.reserve(bytes.checked_mul(3).ok_or("E_LIMIT: learned Theme candidate")?)?;
+            let tree=crate::owned_decode::creator_tree::materialize_proposal(&row["value"])?;
+            let theme=&tree["data"]["theme"];
+            let Some(versions)=theme["versions"].as_object().filter(|v|!v.is_empty())else{return Ok(None)};
+            let id=theme["defaultVersion"].as_str().filter(|id|versions.contains_key(*id)).unwrap_or_else(||versions.keys().next().unwrap());
+            let address=pointer("/data/theme/versions",id);
+            let composition=pointer(&address,"composition");
+            let supports=|path:&str,predicate:&str|claims.iter().find(|x|x["path"]==path&&x["predicate"]==predicate&&x["state"]=="supported"&&x["sourceRoot"]==frozen.root);
+            // Every retained version must preserve the exact owner roster,
+            // actual authored relations and independent resolver. No
+            // count-based aesthetic acceptance is substituted.
+            for key in versions.keys(){
+                let path=pointer("/data/theme/versions",key);let cmp=pointer(&path,"composition");
+                if supports(&cmp,"preserves-frozen-molecular-selection").is_none()||
+                    supports(&cmp,"realizes-selected-K02-interpretation").is_none()||
+                    supports(&path,"no-definite-native-variant-conflict").is_none(){return Ok(None)}
+            }
+            let Some(witness)=supports(&composition,"realizes-selected-K02-interpretation").map(|x|&x["observations"][0]["actual"])else{return Ok(None)};
+            if witness["connected"]!=true||witness["operationalInterpretation"]["strictOrderClosureComplete"]!=true||
+                witness["operationalInterpretation"]["operationalCoherent"]!=true||!verify_effective_facts(witness,b,c)?{return Ok(None)}
+            let Some(facts)=witness["operationalInterpretation"]["effectiveFacts"].as_object().filter(|r|!r.is_empty())else{return Ok(None)};
+            let mut nearest=None::<Distance>;let mut scene=None::<Distance>;
+            for prior in &earlier{
+                let oper=difference(facts,prior,None,b,c)?;
+                let effect=difference(facts,prior,Some("effect:"),b,c)?;
+                if oper.difference==0{return Ok(None)}
+                if nearest.is_none_or(|d|oper.cmp(d).is_lt()){nearest=Some(oper);}
+                if scene.is_none_or(|d|effect.cmp(d).is_lt()){scene=Some(effect);}
+            }
+            Ok(Some(FrontierChoice{index,all:nearest.unwrap_or(Distance{difference:0,union:1}),
+                scene:scene.unwrap_or(Distance{difference:0,union:1}),unresolved:report["unresolved"].as_u64().unwrap_or(u64::MAX),
+                likelihood:if row["likelihoodAppliesToRawLearnedTreeOnly"]==true&&row["sourceRepairTeaching"]["fullEquivalent"]!=true{None}else{row["log_probability"].as_f64().filter(|v|v.is_finite())}}))
+        }){Ok(v)=>v,Err(e)if technical(&e.to_string())=>return Ok(grounded.clone()),Err(_)=>continue};
+        if let Some(candidate)=candidate{choices.push(candidate);}
+    }
+    choices.sort_by(|a,z|z.cmp(a));
+    let Some(winner)=choices.first()else{return Ok(grounded.clone())};
+    if choices.get(1).is_some_and(|z|winner.cmp(z).is_eq()){return Ok(grounded.clone())}
+    let mut selected=rows[winner.index].clone();
+    let report=json!({"schema":"asterion.creator-learned-theme-frontier/1","completeCandidatesFromActualDecoder":rows.len(),"selectedScopedReconstruction":selected["likelihoodAppliesToRawLearnedTreeOnly"]==true&&selected["sourceRepairTeaching"]["fullEquivalent"]!=true,
+        "coherentDistinctAlternatives":choices.len(),"selectedActualDecoderIndex":winner.index,
+        "nearestOperationalDifference":[winner.all.difference,winner.all.union],"nearestSceneEffectDifference":[winner.scene.difference,winner.scene.union],
+        "priorInterpretationsCompared":earlier.len(),"actualFrozenAtomsAndScoresPreserved":true,
+        "actualInheritanceChecked":true,"measuredEffectiveRelationMeaning":true,"sceneRenderQualityVerified":false,
+        "learnedProbabilityOnlyFinalTieBreaker":true,"independentlyAccepted":false});
+    // Publishing and teaching still use the exact selected model row,
+    // including its actual original tokens, raw tree and decoder context.
+    selected["learnedThemeFrontier"]=report;
+    let mut out=grounded.clone();
+    out["bounded_search"]["sourceGrounding"]=selected["sourceGrounding"].clone();
+    out["values"]=json!([selected]);
+    out["bounded_search"]["completeLearnedAlternativeSelection"]=json!(true);
+    let bytes=crate::native_program::value_bytes(&out,b.max_bytes,0)?;
+    b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: learned Theme selected frontier")?)?;
+    Ok(out)
+}
+
 pub(crate) fn diagnose(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let mut result=bindings(candidate,context,b,c)?;
     result.extend(theme(candidate,context,b,c)?);
@@ -511,6 +617,39 @@ pub(crate) fn diagnose(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBo
         candidate["data"]["theme"]["versions"]["b"]["composition"]=composition(json!([relation("b","a"),relation("c","b")]));
         let corrected=theme(&candidate,&context,&mut b,&c)?;
         assert_eq!(corrected.iter().find(|r|r["predicate"]=="realizes-selected-K02-interpretation"&&r["left"]=="b").unwrap()["state"],"supported");
+        Ok(())
+    }
+    #[test]
+    fn complete_learned_frontier_chooses_measured_distinct_theme_not_highest_probability()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,30_000_000);
+        let mut meter=crate::operative::Budget::new(crate::operative::Limits::default(),&c);
+        let selection=json!({"methodology":"m","atoms":{"a":{"id":"a"},"b":{"id":"b"},"c":{"id":"c"}}});
+        let expected=json!({"schema":"asterion.theme-interpretation/1","state":"requires-owned-learned-construction","operationalClosurePolicy":"strict-ordered-effects/3"});
+        let relation=|a:&str,z:&str|json!({"type":"above","ports":{"above":a,"below":z}});
+        let composition=|rows:Value|json!({"atoms":selection["atoms"],"heavyAtoms":{},"scores":{"D":3},"molecule":{"components":["a","b","c"],"relations":rows}});
+        let old=composition(json!([relation("a","b"),relation("b","c")]));
+        let prior=crate::knowledge_native::theme_creation::interpretation_witness(&old,&expected,&mut meter)?;
+        let plan=json!({"schema":"asterion.theme-creation-draft/1","selection":selection,"selectionDigest":crate::operative::digest("theme-atomic-selection",&selection)?,
+            "scores":{"D":3},"interpretation":expected,"interpretationTask":{"objective":"distinct-coherent-inter-atom-relationships/2"},"previousRealizedInterpretations":[prior]});
+        let source=serde_json::to_string(&plan)?;let root=format!("{:x}",Sha256::digest(source.as_bytes()));
+        let context=json!({"task":{"objective":{"goals":{"themeCreation":plan}},"evidence":[{"root":root,"sha256":root,"bytes":source.len(),"native":{"themeCreation":plan,"observations":[{"selection":{"text":source}}]}}]}});
+        let mut values=Vec::new();
+        for (i,cmp) in [old,composition(json!([relation("c","a"),relation("a","b")])),composition(json!([relation("c","b"),relation("b","a")]))].into_iter().enumerate(){
+            let candidate=json!({"assertions":[],"content":{"theme.identity":["id"],"theme.representations":["art"],"theme.systems":["sys"],"theme.relations":[],"theme.versions":["vers"]},
+                "derivative":"K03","data":{"theme":{"shared":{"rules":{}},"versions":{"v":{"delta":{"refinements":{},"overrides":{},"additions":{}},"composition":cmp}},"systems":{},"relations":{}}},
+                "discovery":{},"exports":{},"mechanisms":[],"objects":[],"operations":{},"relations":[],"uncertainty":[]});
+            let claims=theme(&candidate,&context,&mut b,&c)?;
+            let report=json!({"contradicted":claims.iter().filter(|r|r["state"]=="contradicted").count(),"conflicting":0,
+                "unresolved":claims.iter().filter(|r|r["state"]=="unresolved").count(),"claims":claims});
+            values.push(json!({"value":crate::owned_decode::creator_tree::type_proposal(&candidate)?,"log_probability":-(i as f64)-1.,
+                "tokens":[i],"sourceGrounding":report}));
+        }
+        let frontier=json!({"complete":true,"values":values,"bounded_search":{}});
+        let selected=select_theme_frontier(&frontier,&context,&mut b,&c)?;
+        assert_eq!(selected["values"].as_array().unwrap().len(),1);
+        assert_eq!(selected["values"][0]["tokens"],json!([2]));
+        assert_eq!(selected["values"][0]["value"],frontier["values"][2]["value"]);
+        assert_eq!(selected["values"][0]["learnedThemeFrontier"]["coherentDistinctAlternatives"],2);
         Ok(())
     }
     #[test]

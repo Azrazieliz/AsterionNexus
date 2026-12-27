@@ -1,0 +1,114 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** Independent original native roles on one musical clock. The role
+ * descriptions are creative directions, not known scores or instrument
+ * identity labels. Only the exact completed preceding stems' measured
+ * noninvertible section envelopes are passed to the next acquired planner. */
+internal object NexusOriginalEnsemble{
+    const val POLICY="asterion.sound-original-ensemble-context/1"
+    private val p=NexusCorpusProtocol
+    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?){
+        init{require(brief.isNotBlank()&&roles.size>=2&&roles.distinct().size==roles.size&&roles.all{it.isNotBlank()}&&
+            bpm in 30..300&&beats in 1..16&&bars>0&&seed.isNotBlank()&&(artistSha==null||p.sha.matches(artistSha)))}
+        fun wire()=JSONObject().put("policy",POLICY).put("brief",brief).put("roles",JSONArray(roles)).put("bpm",bpm)
+            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL)
+        companion object{
+            fun read(q:JSONObject):Plan{
+                require(q.getString("policy")==POLICY)
+                val roles=q.getJSONArray("roles")
+                return Plan(q.getString("brief"),List(roles.length(),roles::getString),q.getInt("bpm"),q.getInt("beats"),
+                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")})
+            }
+        }
+    }
+    private fun prefs(c:Context,pin:NexusPrivateReviewSource.Binding,project:String)=c.getSharedPreferences(
+        "nexus-original-ensemble-"+p.digest(pin.sha+"/"+project),Context.MODE_PRIVATE)
+    fun resume(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):Plan?=
+        prefs(c,pin,project).getString("plan",null)?.let{Plan.read(JSONObject(it))}
+    data class Witness(val sound:E04Sound,val sections:JSONArray,val gain:Double)
+    /** No raw audio or pitch content used here. Every measured section
+     * belongs to an already verified generated WAV; the native branch proof
+     * binds a digest of the exact preceding source rows and gains. */
+    fun companion(witnesses:List<Witness>,ends:LongArray):JSONArray{
+        require(witnesses.isNotEmpty()&&ends.isNotEmpty())
+        return JSONArray(ends.indices.map{i->
+            val first=if(i==0)0L else ends[i-1]
+            var energy=0.0;var direction=0.0
+            val evidence=JSONArray()
+            for(w in witnesses){
+                val row=w.sections.getJSONObject(i)
+                require(w.sections.length()==ends.size&&w.sound.samples.toLong()==ends.last()&&row.getInt("section")==i&&
+                    row.getLong("start")==first&&row.getLong("end")==ends[i]&&p.sha.matches(row.getString("pcmSha256")))
+                val rms=row.getDouble("rms");val dynamics=row.getDouble("relativeDynamics")
+                require(rms.isFinite()&&rms in 0.0..1.0&&dynamics.isFinite()&&dynamics in -1.0..1.0&&w.gain.isFinite()&&w.gain>=0)
+                val weight=rms*rms*w.gain*w.gain
+                energy+=weight;direction+=weight*dynamics
+                evidence.put(JSONObject().put("sound",w.sound.json()).put("section",row).put("gain",w.gain))
+            }
+            require(energy.isFinite())
+            JSONObject().put("policy",POLICY).put("section",i).put("occupiedEnergy",energy)
+                .put("relativeDynamics",if(energy>0) (direction/energy).coerceIn(-1.0,1.0) else 0.0)
+                .put("evidenceDigest",p.digest(JSONObject().put("sources",evidence))).put("precedingStems",witnesses.size)
+        })
+    }
+    fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
+            progress:(String)->Unit):NexusLayeredSound.Result{
+        require(pin.profile=="E05"&&pin.kind=="integrated")
+        fun current(){signal.throwIfCanceled();require(NexusControlAssetWork.general(c,"E05")==pin){"Reopen current Sound edition."}}
+        current()
+        val snapshot=NexusSoundEstimate.inspect(c,pin,null,signal);val layout=snapshot.layout
+        require(layout.acousticGoal&&layout.harmonicGoal&&layout.wholeForm&&layout.sharedRhythm&&layout.channels in 1..2){
+            "This Sound edition does not yet expose acquired whole-form ensemble conditioning. Refresh the native edition."
+        }
+        val artist=plan.artistSha?.let{sha->requireNotNull(NexusVisualKnowledge.list(c,"E05",signal).singleOrNull{
+            it.optString("sha256")==sha&&it.optString("project").let{v->v.isBlank()||v==project}
+        }){"The selected Artist revision changed. Choose it again."}.also{NexusKnowledgeFiles.requireStudySelection(c,it)}}
+        val clock=NexusSoundEstimate.space(layout,1,plan.bpm,plan.beats,plan.bars,false,snapshot.oneCopy)
+        val ends=NexusSoundAutoSections.musical(clock.frames,layout.rate,plan.bpm,plan.beats,plan.bars)
+        val maximum=maxOf(1L shl 20,clock.minimumMiB shl 20)
+        val identity=p.digest(JSONObject().put("producer",pin.sha).put("revision",pin.revision).put("project",project).put("plan",plan.wire()))
+        val briefs=plan.roles.map{role->"${plan.brief}\nIndependent ensemble part: $role. Share the whole arrangement's tempo and form; leave space for the other parts."}
+        briefs.forEach{layout.checkText(it,listOf(listOf("Original acoustic ensemble part")))}
+        check(prefs(c,pin,project).edit().putString("plan",plan.wire().toString()).commit())
+        val stems=mutableListOf<NexusIntegratedResults.Saved>();val observations=mutableListOf<Witness>();val inputs=mutableListOf<NexusRetainedSoundMix.Layer>()
+        // All roles use the common sample clock. Equal base gain avoids
+        // assigning foreground priority to a particular named instrument.
+        val level=1.0/kotlin.math.sqrt(plan.roles.size.toDouble())
+        for(i in plan.roles.indices){
+            current();progress("Part ${i+1}/${plan.roles.size} · ${plan.roles[i]}")
+            val support=if(i==0)null else companion(observations,ends)
+            val saved=NexusArrangement.run(c,pin,briefs[i],listOf("Original acoustic ensemble part"),plan.bpm,plan.beats,plan.bars,
+                p.digest("$identity/role/$i"),artist,signal,maximumWave=maximum,project=project,autoGoal=true,
+                sharedRhythmOrigin=0,harmonicGoal=true,wholeForm=true,ensembleCompanions=support){status->
+                    progress("Part ${i+1}/${plan.roles.size} · $status")
+                }
+            val sound=E04Sound.approve(c,saved,signal,project)
+            require(sound.samples.toLong()==clock.frames&&sound.rate==layout.rate&&sound.channels==layout.channels&&
+                sound.producer==pin.sha&&sound.revision==pin.revision)
+            val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved)).second
+            val receipt=File(file.parentFile,"receipt.json")
+            require(receipt.canonicalFile==receipt&&receipt.isFile&&receipt.length() in 1..NexusJournalWire.residentLimit(8).toLong())
+            val result=JSONObject(receipt.readText()).getJSONObject("nativeResult")
+            require(result.getString("waveSha256")==saved.sha&&result.getString("revision")==pin.revision)
+            if(support!=null)for(j in 0 until support.length())require(p.same(
+                result.getJSONArray("ensembleCompanions").getJSONObject(j),support.getJSONObject(j)))
+            val outcome=result.getJSONObject("actualAcousticSectionOutcomes")
+            require(outcome.getString("policy")==NexusSoundSectionFeedback.POLICY&&
+                outcome.getLong("actualSampleFrames")==clock.frames&&!outcome.getBoolean("rawAudioReused"))
+            val sections=outcome.getJSONArray("sections");require(sections.length()==ends.size)
+            observations+=Witness(sound,sections,level)
+            // Validate all exact section clocks before retaining another role.
+            companion(observations,ends)
+            NexusSoundLibrary.publish(c,saved,signal)
+            stems+=saved;inputs+=NexusRetainedSoundMix.Layer(sound,0,level)
+        }
+        current();progress("Mixing all original parts on their common sample clock…")
+        return NexusLayeredSound.Result(stems,NexusRetainedSoundMix.publish(c,inputs,project,signal,automaticMaster=true))
+    }
+}

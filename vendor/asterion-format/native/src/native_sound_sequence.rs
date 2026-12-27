@@ -8,6 +8,7 @@ use super::*;
 #[path="audio_specialist_plan.rs"]pub(crate) mod specialists;
 #[path="sound_acoustic_goal.rs"]mod acoustic_goal;
 #[path="sound_goal_draw.rs"]mod goal_draw;
+#[path="sound_ensemble_goal.rs"]mod ensemble_goal;
 #[path="sound_goal_return.rs"]mod goal_return;
 #[path="sound_transition_draw.rs"]mod transition_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
@@ -395,6 +396,8 @@ impl NativeSession{
             let expressive=harmonic||q["goalVocabularyPolicy"]==acoustic_goal::EXTENDED_POLICY;
             if q.get("goalVocabularyPolicy").is_some()&&!expressive{return Err("E_SCOPE: exact acquired expressive Sound goal vocabulary".into())}
             let original_draw=goal_draw::Draw::open(q,previous.len())?;
+            let companion=ensemble_goal::Companion::open(q,previous.len())?;
+            if companion.is_some()&&(!expressive||original_draw.is_none()){return Err("E_SCOPE: ensemble companion requires seeded acquired expressive goals".into())}
             if original_draw.is_some()&&!expressive{return Err("E_SCOPE: seeded original Sound goals require expressive vocabulary".into())}
             let mut branch_calls=0usize;let mut observed_branch_work=0u64;let mut observed_branch_wire=0u64;
             let mut choice=|prefix:&str,options:&[&str]|->Result<(usize,Value)>{
@@ -431,8 +434,10 @@ impl NativeSession{
                     candidates.push((i,logit));
                 }
                 let mut proof=json!({"prefixDigest":operative::digest("acoustic-goal-branch",&json!(prefix))?,"logits":candidates});
+                let adjusted=if let Some(companion)=&companion{let (adjusted,receipt)=companion.adjust(options,&candidates)?;
+                    if let Some(receipt)=receipt{proof["ensembleCompanion"]=receipt;}adjusted}else{candidates.clone()};
                 let selected=if let Some(draw)=&original_draw{
-                    let (selected,receipt)=draw.choose(prefix,options,&candidates,expressive&&options==["","\n",","])?;
+                    let (selected,receipt)=draw.choose(prefix,options,&adjusted,expressive&&options==["","\n",","])?;
                     proof["acquiredDraw"]=receipt;selected
                 }else if expressive&&options==["","\n",","]{
                     let (end,new,more)=(candidates[0].1,candidates[1].1,candidates[2].1);
@@ -455,6 +460,7 @@ impl NativeSession{
             let mut result=if harmonic{acoustic_goal::compose_harmonic(&previous,layout.form,layout.score,&mut choice)?}else if expressive{acoustic_goal::compose_extended(&previous,layout.form,layout.score,&mut choice)?}else{acoustic_goal::compose(&previous,layout.form,layout.score,&mut choice)?};
             drop(choice);
             if let Some(draw)=&original_draw{result["goalSampling"]=draw.receipt();}
+            if let Some(companion)=&companion{result["ensembleCompanion"]=companion.receipt();}
             if let Some(request)=q.get("goalReturn"){
                 if request["policy"]!=goal_return::POLICY||!harmonic||whole_clock.is_none()||original_draw.is_none(){
                     return Err("E_SCOPE: learned original Sound return needs the acquired whole-form route".into())

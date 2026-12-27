@@ -933,12 +933,30 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 else{&samples[rows[usize::try_from(ordinal)?]]};
             let resized=crate::owned_decode::creator_windows::training_graph(graph,stage,sample,b,c)?;
             let graph=resized.as_ref().unwrap_or(graph);
+            // Actual context-less native originals are valid base imagery,
+            // but they do not teach the optional semantic residual. Removing
+            // its exact suffix also avoids Adam decay/momentum on zero labels.
+            let semantic_absent=graph["inputs"].get(crate::owned_artwork_corpus::stochastic_detail::SEMANTIC_SUPPORT).is_some()&&
+                crate::owned_artwork_corpus::stochastic_detail::source_cells(sample)?==0;
+            let base_detail=if semantic_absent{Some(crate::owned_artwork_corpus::stochastic_detail::base_detail_graph(graph)?)}else{None};
+            let base_stage=if semantic_absent{Some(crate::owned_artwork_corpus::stochastic_detail::base_detail_stage(stage)?)}else{None};
+            let graph=base_detail.as_ref().unwrap_or(graph);let stage=base_stage.as_ref().unwrap_or(stage);
             let frozen=!focused.is_empty()&&if let Some(graphs)=recipe.get("refinementGraphs"){
                 !graphs.as_array().is_some_and(|rows|rows.contains(&stage["graph"]))
             }else{stage["corpus"]!=recipe["refinementFocus"]&&
                 !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]))};
             let none=BTreeSet::new();
             let active=if frozen{&none}else{stage_update_rosters.get(name).unwrap_or(updates)};
+            let semantic_filtered=if semantic_absent{Some(active.iter().filter(|key|!crate::owned_artwork_corpus::stochastic_detail::semantic_slot(key)).cloned().collect::<BTreeSet<_>>())}else{None};
+            if semantic_absent&&!active.is_empty()&&semantic_filtered.as_ref().is_some_and(BTreeSet::is_empty){
+                // A real consumed original, not a completed semantic lesson.
+                // No forward, backward, optimizer or acquired-root assertion.
+                last=json!({"step":step+1,"stage":name,"sample":ordinal,"evidence":sample["evidence"],
+                    "optimizerSkipped":true,"semanticDetailTeachingDeferred":true,"loss":Value::Null,"gradientNorm":0.0,
+                    "objective":hash_value("native-acquisition-objectives",&objective_identity(stage,transfer),b,c)?});
+                cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
+            }
+            let active=semantic_filtered.as_ref().unwrap_or(active);
             if let Some(disk)=disk.as_mut(){
                 let mut policy=[rate,decay,beta1,beta2,epsilon,clipping];
                 let mut consulted=None;
@@ -1085,7 +1103,11 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             sum.checked_add(extent(&shape)? as u64).ok_or_else(||"E_LIMIT: actual slice updated parameters".into())
         })?;
         let complete=end==steps;
-        if complete&&trainable.iter().any(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)==0}else{parameters[name].step==0}){return Err("E_INCOMPLETE: declared acquisition never updated every selected parameter".into());}
+        let exact_optional_semantic=schedule.iter().any(|(_,stage,graph,_,_)|stage["graph"]=="codec"&&
+            graph["inputs"].get(crate::owned_artwork_corpus::stochastic_detail::SEMANTIC_SUPPORT).is_some()&&
+            crate::owned_artwork_corpus::stochastic_detail::base_detail_graph(graph).is_ok());
+        if complete&&trainable.iter().any(|name|!(exact_optional_semantic&&crate::owned_artwork_corpus::stochastic_detail::semantic_slot(name))&&
+            if let Some(disk)=disk.as_ref(){disk.step_count(name)==0}else{parameters[name].step==0}){return Err("E_INCOMPLETE: declared acquisition never updated every required parameter".into());}
         if complete{changed=trainable.iter().filter(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)>0}else{parameters[*name].step>0}).cloned().collect();}
         let deferred_optimizer_records=disk.as_ref().map(|p|p.deferred_optimizer_records()).unwrap_or(0);
         let mut saved=if let Some(disk)=disk.take(){disk.into_rows()}else{serde_json::Map::new()};

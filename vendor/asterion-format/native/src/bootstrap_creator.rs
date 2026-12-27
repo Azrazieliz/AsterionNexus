@@ -440,7 +440,9 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Actual source-local iterative learned correction: preserve
             // complete previously correct structure and re-ground each
             // replacement under the full original source and owner context.
-            decoder["body"]=json!({"op":"creator.repair-source-iteratively","original":grounded(initial,input.clone()),
+            let measured=grounded(initial,input.clone());
+            let measured=if profile=="K03"{json!({"op":"creator.select-theme-frontier","decoded":measured,"context":input.clone()})}else{measured};
+            decoder["body"]=json!({"op":"creator.repair-source-iteratively","original":measured,
                 "context":input.clone(),"tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))});
         }
         routing::bind(&mut decoder,&routed_heads,None,b)?;
@@ -519,7 +521,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             fields.insert("authoredMoleculeEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredMoleculeEnactment","default":constant(Value::Null)}));
             if profile=="K02"{fields.insert("authoredProcedureEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredProcedureEnactment","default":constant(Value::Null)}));}
             if profile=="K06"{fields.insert("authoredMotionEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredMotionEnactment","default":constant(Value::Null)}));}
-            if profile=="K03"{fields.insert("authoredPhysicalEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredPhysicalEnactment","default":constant(Value::Null)}));}
+            if profile=="K03"{fields.insert("learnedThemeFrontier".into(),json!({"op":"get","value":variable("choice"),"path":"/learnedThemeFrontier","default":constant(Value::Null)}));fields.insert("authoredPhysicalEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredPhysicalEnactment","default":constant(Value::Null)}));}
             // Preserve the actual corrected context for subsequent learning.
             // Ordinary and successfully composed candidates keep the full
             // original context; no held-out result or generated answer enters it.

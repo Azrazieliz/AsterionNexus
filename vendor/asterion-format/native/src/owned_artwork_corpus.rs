@@ -589,7 +589,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             additions.insert(stochastic_detail::STATE,record(&state.shape,state.values)?);
             additions.insert(stochastic_detail::TIME,record(&[1],vec![t])?);
             additions.insert(stochastic_detail::TARGET,record(&velocity.shape,velocity.values)?);
-            additions.insert(stochastic_detail::VALIDITY,record(&support.shape,support.values)?);
+
             row["artworkIndependentDetailObservation"]=json!({"schema":stochastic_detail::POLICY,"originalSha256":hash,
                 "stateIsIndependentOriginalHighbandBridge":true,"allObservedSubcellPixelsUsed":true,"generatedTeacher":false});
             if stochastic_detail::semantic(&architecture["source"]["imageProfile"]){
@@ -602,11 +602,18 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                     }else{true};
                     (construction,proof["wholeOriginal"]==true,local)
                 }else{(json!({}),false,false)};
-                let (features,support,active)=stochastic_detail::training_semantics(codec,&construction,whole,local,b)?;
-                additions.insert(stochastic_detail::SEMANTIC,features);additions.insert(stochastic_detail::SEMANTIC_SUPPORT,support);
+                let (features,semantic_support,_)=stochastic_detail::training_semantics(codec,&construction,whole,local,b)?;
+                let mut semantic_support=tensor_for(&semantic_support,&Value::Null)?;
+                let area=semantic_support.values.len();
+                if area==0||support.values.len()%area!=0{return Err("E_SHAPE: semantic detail exact target support".into());}
+                let mut active=0usize;
+                for i in 0..area{b.check()?;if semantic_support.values[i]>0.&&support.values.iter().skip(i).step_by(area).any(|v|*v>0.){active+=1;}
+                    else{semantic_support.values[i]=0.;}}
+                additions.insert(stochastic_detail::SEMANTIC,features);additions.insert(stochastic_detail::SEMANTIC_SUPPORT,record(&semantic_support.shape,semantic_support.values)?);
                 row["artworkIndependentDetailObservation"]["semanticCondition"]=json!({"schema":stochastic_detail::SEMANTIC_POLICY,
                     "actualSourceCellsWithContext":active,"wholeOriginalContext":whole,"unalignedLocalContextExcluded":!local,"originalTargetUnchanged":true});
             }
+            additions.insert(stochastic_detail::VALIDITY,record(&support.shape,support.values)?);
             if stochastic_detail::robust(&architecture["source"]["imageProfile"]){
                 let gain=stochastic_detail::conditioning_gain(&seed)?;
                 additions.insert(stochastic_detail::CONDITION_GAIN,record(&[1],vec![gain])?);

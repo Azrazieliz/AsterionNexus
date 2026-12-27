@@ -50,7 +50,7 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
@@ -59,6 +59,7 @@ internal object NexusArrangement {
         require(sharedRhythmOrigin==null||sharedRhythmOrigin>=0&&durationUs==null&&!barMemory&&route==null&&approvedTask==null&&permit==null)
         require(!harmonicGoal||autoGoal)
         require(!wholeForm||autoGoal&&harmonicGoal)
+        require(ensembleCompanions==null||autoGoal&&harmonicGoal&&wholeForm&&sharedRhythmOrigin!=null)
         require(!autoGoal||route==null&&approvedTask==null&&!search&&!barMemory&&sections.all{it.size==1}){"Automatic acoustic direction is only for an ordinary unarranged sound."}
         // Elapsed-time work is an ordinary native production path; signed
         // musical-task and measured review contracts keep their exact clocks.
@@ -100,6 +101,7 @@ internal object NexusArrangement {
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
         if(sharedRhythmOrigin!=null)record.put("sharedRhythmPolicy",NexusLayeredSound.SHARED_RHYTHM).put("phaseOriginFrames",sharedRhythmOrigin)
         if(autoGoal)record.put("acousticGoalPolicy",NexusSoundGoalPin.POLICY)
+        ensembleCompanions?.let{record.put("ensembleCompanions",it)}
         // Do not change any already-retained pre-partition automatic work.
         // New blank-score takes get their own exact internal clock identity.
         val formerAutoBasis=if(autoGoal)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
@@ -282,10 +284,12 @@ internal object NexusArrangement {
             val comparisons=JSONArray()
             if(autoGoal){
                 require(macroLanguageAvailable){"This edition has no acquired original acoustic goal vocabulary."}
+                ensembleCompanions?.let{require(it.length()==renderCount&&seededGoals&&harmonicVocabulary&&globalForm){"Ensemble requires the acquired complete-form and seeded harmonic goal route."}}
                 val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal,if(seededGoals)p.digest(seed)else null,learnedReturn){previous->
                     progress("Composing original acoustic direction · section ${previous.size+1} of ${renderCount}")
                     invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)).apply{
                         if(expressiveVocabulary)put("goalVocabularyPolicy",vocabulary)
+                        ensembleCompanions?.let{put("ensembleCompanion",it.getJSONObject(previous.size))}
                         if(globalForm)put("wholeForm",wholeClock(end(previous.size)))
                         if(seededGoals)put("goalSampling",JSONObject().put("policy",samplingPolicy).put("seed",p.digest(seed)).put("section",previous.size))
                         if(learnedReturn){
@@ -299,6 +303,7 @@ internal object NexusArrangement {
                 for(i in 0 until rows.length()){
                     val row=rows.getJSONObject(i)
                     if(harmonicVocabulary)require(row.getString("expressiveVocabularyPolicy")==HARMONIC_GOAL)
+                    ensembleCompanions?.let{require(p.same(row.getJSONObject("ensembleCompanion"),it.getJSONObject(i)))}
                     wholeClockReceipt(row.optJSONObject("wholeFormClock"),end(i))
                     if(learnedReturn){
                         val source=NexusSoundOriginalReturn.selected(row,planned)
