@@ -24,10 +24,10 @@ internal object NexusK07Wikidata {
     private val idPattern=Regex("Q[1-9][0-9]{0,19}")
     private val languagePattern=Regex("[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,3}")
     data class Source(val json:JSONObject,val sha:String,val raw:ByteArray?=null)
-    data class Work(val id:String,val name:String,val aliases:List<String>,val evidence:JSONObject)
+    data class Work(val id:String,val name:String,val aliases:List<String>,val evidence:JSONObject,val directMembers:List<Membership> = emptyList())
     data class Membership(val id:String,val relation:String,val sha:String)
     data class Member(val id:String,val name:String,val aliases:List<String>,val source:JSONObject)
-    data class Roster(val members:List<Member>,val ambiguous:Int,val unlabeled:Int,val alreadyKnown:Int)
+    data class Roster(val members:List<Member>,val ambiguous:Int,val unlabeled:Int,val alreadyKnown:Int,val reverseCoverageComplete:Boolean=true)
     class Ambiguous(val choices:List<Pair<String,String>>):Exception("Choose the exact series source: "+choices.joinToString { it.first+" "+it.second })
     internal fun normalized(text:String)=Normalizer.normalize(text,Normalizer.Form.NFKC).trim().replace(Regex("\\s+")," ").lowercase(Locale.ROOT)
     private fun lang(value:String)=value.takeIf{languagePattern.matches(it)}?:"en"
@@ -81,10 +81,10 @@ internal object NexusK07Wikidata {
             if(!idPattern.matches(id)||wanted.none{it==normalized(name)||it==normalized(matched)})null else id to name
         }.distinctBy{it.first}
     }
-    private fun entity(c:Context,ids:List<String>,locale:String,signal:CancellationSignal):Source{
+    private fun entity(c:Context,ids:List<String>,locale:String,signal:CancellationSignal,includeClaims:Boolean=false):Source{
         require(ids.isNotEmpty()&&ids.size<=50)
         return api(c,mapOf("action" to "wbgetentities","ids" to ids.map(::checkedId).joinToString("|"),
-            "props" to "labels|aliases|info","languages" to listOf(lang(locale),"en","ja").distinct().joinToString("|")),signal)
+            "props" to (if(includeClaims)"labels|aliases|info|claims" else "labels|aliases|info"),"languages" to listOf(lang(locale),"en","ja").distinct().joinToString("|")),signal)
     }
     internal fun names(row:JSONObject,locale:String):Pair<String,List<String>>?{
         val labels=row.optJSONObject("labels")?:return null
@@ -99,6 +99,24 @@ internal object NexusK07Wikidata {
         all.remove(name)
         return name to all.take(64)
     }
+    /** Recover the exact signed work even for older canonical roster
+     * entries which predate livingRosterSource. Never search a potentially
+     * different work merely because the owner changed a display label. */
+    internal fun signedWork(row:JSONObject):String?{
+        val current=row.optJSONObject("livingRosterSource")
+        if(current!=null){
+            require(current.optString("provider")=="wikidata")
+            return checkedId(current.getString("work"))
+        }
+        val evidence=row.optJSONObject("provenance")?.optJSONArray("evidence")?:return null
+        val ids=(0 until evidence.length()).mapNotNull{j->
+            evidence.optString(j).takeIf{it.startsWith("https://www.wikidata.org/wiki/")}
+                ?.removePrefix("https://www.wikidata.org/wiki/")?.takeIf(idPattern::matches)
+        }.distinct()
+        require(ids.size<=1){"Several signed work identities require source reconciliation"}
+        return ids.singleOrNull()
+    }
+
     fun work(c:Context,terms:Set<String>,locale:String,pinned:String?,signal:CancellationSignal):Work{
         val id=if(!pinned.isNullOrBlank())checkedId(pinned)else{
             val hits=linkedMapOf<String,String>()
@@ -113,12 +131,31 @@ internal object NexusK07Wikidata {
             if(hits.size!=1)throw Ambiguous(hits.toList())
             hits.keys.single()
         }
-        val exact=entity(c,listOf(id),locale,signal)
+        val exact=entity(c,listOf(id),locale,signal,includeClaims=true)
         val row=exact.json.getJSONObject("entities").getJSONObject(id)
         require(row.optString("id")==id&&!row.has("missing")){"Wikidata work is unavailable"}
         val (name,aliases)=checkNotNull(names(row,locale)){"Selected work has no usable source label"}
         return Work(id,name,aliases,JSONObject().put("provider","wikidata").put("work",id)
-            .put("workLabel",name).put("responseSha256",exact.sha).put("workRevision",row.optLong("lastrevid")))
+            .put("workLabel",name).put("responseSha256",exact.sha).put("workRevision",row.optLong("lastrevid")),directMemberships(row,exact.sha))
+    }
+    /** Direct first-party entity statements arrive before the asynchronous
+     * SPARQL index catches up. Preserve each exact response digest, skip
+     * deprecated/non-value statements, never infer franchise membership. */
+    internal fun directMemberships(row:JSONObject,sha:String):List<Membership>{
+        require(NexusCorpusProtocol.sha.matches(sha))
+        val claims=row.optJSONObject("claims")?.optJSONArray("P674")?:return emptyList()
+        return (0 until claims.length()).mapNotNull{j->
+            val statement=claims.optJSONObject(j)?:return@mapNotNull null
+            if(statement.optString("rank") !in setOf("normal","preferred"))return@mapNotNull null
+            val snak=statement.optJSONObject("mainsnak")?:return@mapNotNull null
+            if(snak.optString("property")!="P674"||snak.optString("snaktype")!="value")return@mapNotNull null
+            val data=snak.optJSONObject("datavalue")?:return@mapNotNull null
+            if(data.optString("type")!="wikibase-entityid")return@mapNotNull null
+            val value=data.optJSONObject("value")?:return@mapNotNull null
+            val id=value.optString("id")
+            if(value.optString("entity-type")!="item"||!idPattern.matches(id))return@mapNotNull null
+            Membership(id,"P674",sha)
+        }.distinctBy{it.id}
     }
     internal fun membershipPage(document:JSONObject,sha:String):List<Membership>{
         val rows=document.getJSONObject("results").getJSONArray("bindings")
@@ -143,7 +180,8 @@ internal object NexusK07Wikidata {
         }
         if(hits.isEmpty())return emptyList()
         val actual=linkedMapOf<String,Membership>()
-        for(batch in hits.chunked(50)){
+        work.directMembers.filter{it.id in hits}.forEach{actual[it.id]=it}
+        for(batch in hits.filter{it !in actual}.chunked(50)){
             val ids=batch.joinToString(" "){ "wd:"+checkedId(it) }
             val workId=checkedId(work.id)
             val sparql="SELECT DISTINCT ?character ?claim WHERE { VALUES ?character { $ids } { wd:$workId wdt:P674 ?character . BIND(\"P674\" AS ?claim) } UNION { ?character wdt:P1441 wd:$workId . BIND(\"P1441\" AS ?claim) } }"
@@ -218,8 +256,10 @@ internal object NexusK07Wikidata {
     fun roster(c:Context,work:Work,locale:String,signal:CancellationSignal,blocked:(String)->Boolean={false},knownRevision:(String)->Long={0L}):Roster{
         val id=checkedId(work.id)
         val actual=linkedMapOf<String,Membership>()
+        work.directMembers.forEach{actual[it.id]=it}
+        var reverseCoverageComplete=true
         var offset=0
-        while(true){
+        try{while(true){
             val sparql="""SELECT DISTINCT ?character ?claim WHERE {
                 { wd:$id wdt:P674 ?character . BIND("P674" AS ?claim) }
                 UNION { ?character wdt:P1441 wd:$id . BIND("P1441" AS ?claim) }
@@ -230,6 +270,8 @@ internal object NexusK07Wikidata {
             if(page.size<250)break
             offset=Math.addExact(offset,page.size)
         }
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(failure:Exception){signal.throwIfCanceled();if(actual.isEmpty())throw failure;reverseCoverageComplete=false}
         val newIds=ArrayList<String>()
         val unresolved=actual.keys.filter(blocked).toSet()
         val available=actual.keys.filter{it !in unresolved}
@@ -269,6 +311,6 @@ internal object NexusK07Wikidata {
         for(member in members)for(name in listOf(member.name)+member.aliases)
             collision.getOrPut(normalized(name)){linkedSetOf()}.add(member.id)
         val ambiguous=collision.values.filter{it.size>1}.flatten().toSet()
-        return Roster(members.filter{it.id !in ambiguous},ambiguous.size+unresolved.size,unlabeled,alreadyKnown)
+        return Roster(members.filter{it.id !in ambiguous},ambiguous.size+unresolved.size,unlabeled,alreadyKnown,reverseCoverageComplete)
     }
 }

@@ -34,21 +34,135 @@ internal object NexusK07RosterWatch {
     @Synchronized private fun save(c:Context,row:JSONObject){
         check(prefs(c).edit().putString(row.getString("id"),row.toString()).commit())
     }
+    private fun autoPrefs(c:Context)=c.getSharedPreferences("nexus-k07-auto-roster-v1",Context.MODE_PRIVATE)
+    private fun writerIdentity(c:Context):String?=NexusK07LivingIndex.retained(c)?.let{row->
+        p.digest(JSONObject().put("namespace",row.getString("namespace")).put("baseline",row.getString("baseline")).put("grant",row.getString("grantHash")))
+    }
+    fun automatic(c:Context):Boolean=writerIdentity(c)?.let{autoPrefs(c).getBoolean(it,true)}==true
+    fun automatic(c:Context,enable:Boolean,hours:Long){
+        require(hours>=1)
+        val writer=checkNotNull(writerIdentity(c)){"Connect the active K07 writer first"}
+        check(autoPrefs(c).edit().putBoolean(writer,enable).putLong("$writer:hours",hours).commit())
+    }
+    /** A committed canonical series triggers an independently scheduled
+     * lookup when the owner enabled this exact writer's public acquisition.
+     * A private K01 declaration alone is never permission to disclose it.
+     * Enrollment is durable before WorkManager scheduling, and never
+     * restarts a deliberately paused series. */
+    fun registered(c:Context,namespace:String,baseline:String,canonical:String,display:String?,source:String?){
+        require(canonical.matches(Regex("SE[0-9]+(?:-[0-9]+)?")))
+        val retained=NexusK07LivingIndex.retained(c)?:return
+        if(retained.optString("namespace")!=namespace||retained.optString("baseline")!=baseline)return
+        val writer=writerIdentity(c)?:return
+        if(!autoPrefs(c).getBoolean(writer,true))return
+        // A signed local-only K01 series never supplies a public lookup
+        // target. The owner-entered Add series action already has its own
+        // explicit durable watch; an exact public provider pin can enroll.
+        if(source==null||!source.matches(Regex("Q[1-9][0-9]{0,19}")))return
+        val hours=autoPrefs(c).getLong("$writer:hours",24)
+        val name=display?.takeIf{it.isNotBlank()}?:canonical
+        val row=synchronized(this){
+            val existing=rows(c).firstOrNull{r->r.optString("writer")==writer&&
+                (r.optString("canonicalSeries")==canonical||r.optString("series")==canonical||
+                    NexusK07Wikidata.normalized(r.optString("series"))==NexusK07Wikidata.normalized(name))}
+            if(existing!=null)return
+            val id=p.digest("k07-living-canonical:$writer:$canonical")
+            JSONObject().put("id",id).put("series",name).put("canonicalSeries",canonical)
+                .put("locale","en").put("writer",writer).put("sourceItem",source.orEmpty())
+                .put("hours",hours).put("enabled",true).put("state","scheduled").put("updated",System.currentTimeMillis())
+                .also{save(c,it)}
+        }
+        schedule(c,row,false)
+    }
+    private fun intents(c:Context)=c.getSharedPreferences("nexus-k07-public-series-intents-v1",Context.MODE_PRIVATE)
+    /** Persist only an already selected structured public work before a
+     * signed add-series mutation. Local K01-derived names never enter this
+     * journal. Process interruption can recover the exact committed source
+     * via signed SE provenance, without doing another public name search. */
+    fun stagePublicRegistration(c:Context,namespace:String,baseline:String,request:JSONObject){
+        if(request.optString("operation")!="add-series")return
+        val source=request.optJSONObject("source")?:return
+        val work=source.optString("work");val sha=source.optString("responseSha256")
+        if(source.optString("provider")!="wikidata"||!work.matches(Regex("Q[1-9][0-9]{0,19}"))||!p.sha.matches(sha))return
+        val retained=NexusK07LivingIndex.retained(c)?:return
+        if(retained.optString("namespace")!=namespace||retained.optString("baseline")!=baseline||!automatic(c))return
+        val writer=writerIdentity(c)?:return
+        val title=request.optString("name").takeIf{it.isNotBlank()}?:return
+        // Explicit Add series already durably schedules a recurring watch
+        // before any publication. Preserve that existing intent unchanged.
+        if(rows(c).any{it.optString("writer")==writer&&
+            (it.optString("sourceItem")==work||NexusK07Wikidata.normalized(it.optString("series"))==NexusK07Wikidata.normalized(title))})return
+        val id=p.digest("k07-public-series-intent:$writer:$work:$sha:"+p.digest(title))
+        val row=JSONObject().put("id",id).put("writer",writer).put("namespace",namespace).put("baseline",baseline)
+            .put("name",title).put("work",work).put("response",sha)
+        check(intents(c).edit().putString(id,row.toString()).commit())
+        runCatching{scheduleIntent(c,id)}
+    }
+    private fun scheduleIntent(c:Context,id:String){
+        val job=OneTimeWorkRequestBuilder<NexusK07RosterWatchWorker>().setInputData(workDataOf("registrationIntent" to id))
+            .setConstraints(constraints()).build()
+        WorkManager.getInstance(c).enqueueUniqueWork("k07-public-series-intent:$id",ExistingWorkPolicy.KEEP,job)
+    }
+    fun reconcileIntent(c:Context,id:String,signal:CancellationSignal){
+        require(p.sha.matches(id))
+        val row=intents(c).getString(id,null)?.let(::JSONObject)?:return
+        val writer=NexusK07LivingIndex.opening(c,signal)
+        if(writer.identity!=row.getString("writer")||!automatic(c))return
+        val entries=NexusK07LivingIndex.request(c,writer,JSONObject().put("operation","resolve-series").put("series",row.getString("name")),signal).getJSONArray("entries")
+        val exact=entries.optJSONObject(0)?.takeIf{entries.length()==1&&it.optString("lifecycle")=="active"}?:return
+        val proof=exact.optJSONObject("provenance")?.optJSONArray("evidence")?:return
+        if(NexusK07Wikidata.signedWork(exact)!=row.getString("work")||
+            (0 until proof.length()).none{proof.optString(it)=="sha256:"+row.getString("response")})return
+        registered(c,row.getString("namespace"),row.getString("baseline"),exact.getString("canonicalId"),
+            exact.getString("canonicalName"),row.getString("work"))
+        check(intents(c).edit().remove(id).commit())
+    }
+    private fun schedule(c:Context,row:JSONObject,wait:Boolean){
+        val id=row.getString("id")
+        val request=PeriodicWorkRequestBuilder<NexusK07RosterWatchWorker>(row.getLong("hours"),TimeUnit.HOURS)
+            .setInputData(workDataOf("watch" to id)).setConstraints(constraints()).build()
+        val scheduled=WorkManager.getInstance(c).enqueueUniquePeriodicWork(name(id),ExistingPeriodicWorkPolicy.UPDATE,request)
+        if(wait)scheduled.result.get(30,TimeUnit.SECONDS)
+        runNow(c,id)
+    }
+    /** Resume only missing schedules, not every active check, on reconnect.
+     * WorkManager's unique periodic key recovers committed enrollment after
+     * process death between preference and scheduler writes. */
+    fun recoverSchedules(c:Context){
+        val writer=writerIdentity(c)?:return
+        val manager=WorkManager.getInstance(c)
+        for((id,raw) in intents(c).all){
+            if(runCatching{JSONObject(raw as String).optString("writer")==writer}.getOrDefault(false))scheduleIntent(c,id)
+        }
+        for(row in rows(c).filter{it.optBoolean("enabled")&&it.optString("writer")==writer}){
+            val id=row.getString("id")
+            val jobs=manager.getWorkInfosForUniqueWork(name(id)).get(30,TimeUnit.SECONDS)
+            if(jobs.none{!it.state.isFinished})schedule(c,row,false)
+        }
+    }
     fun start(c:Context,series:String,locale:String,hours:Long,sourceItem:String?=null):String{
         val selected=series.trim()
         require(hours>=1&&selected.isNotEmpty()&&selected.length<=2048)
         require(sourceItem.isNullOrBlank()||sourceItem.matches(Regex("Q[1-9][0-9]{0,19}")))
         val writer=NexusK07LivingIndex.opening(c,CancellationSignal())
-        val id=p.digest("k07-living:${writer.identity}:${NexusK07Wikidata.normalized(selected)}:$locale:${sourceItem.orEmpty()}")
-        synchronized(this){
-            val old=read(c,id)?:JSONObject().put("id",id).put("series",selected).put("locale",locale)
-                .put("writer",writer.identity).put("sourceItem",sourceItem.orEmpty())
-            save(c,old.put("hours",hours).put("enabled",true).put("state","scheduled").put("updated",System.currentTimeMillis()))
+        val resolved=NexusK07LivingIndex.request(c,writer,JSONObject().put("operation","resolve-series").put("series",selected),CancellationSignal()).getJSONArray("entries")
+        val canonical=resolved.optJSONObject(0)?.takeIf{resolved.length()==1&&it.optString("lifecycle")!="retired"}
+        val code=canonical?.optString("canonicalId").orEmpty()
+        val row=synchronized(this){
+            val old=rows(c).firstOrNull{it.optString("writer")==writer.identity&&
+                ((code.isNotBlank()&&it.optString("canonicalSeries")==code)||
+                    NexusK07Wikidata.normalized(it.optString("series"))==NexusK07Wikidata.normalized(selected))&&
+                (sourceItem.isNullOrBlank()||it.optString("sourceItem").isBlank()||it.optString("sourceItem")==sourceItem)}
+            val id=old?.getString("id")?:p.digest("k07-living:${writer.identity}:${code.ifBlank{NexusK07Wikidata.normalized(selected)}}:$locale:${sourceItem.orEmpty()}")
+            val entry=old?:JSONObject().put("id",id).put("series",canonical?.optString("canonicalName")?.takeIf{it.isNotBlank()}?:selected)
+                .put("locale",locale).put("writer",writer.identity).put("sourceItem",sourceItem.orEmpty())
+            if(code.isNotBlank())entry.put("canonicalSeries",code)
+            if(!sourceItem.isNullOrBlank())entry.put("sourceItem",sourceItem)
+            entry.put("hours",hours).put("enabled",true).put("state","scheduled").put("updated",System.currentTimeMillis())
+                .also{save(c,it)}
         }
-        val request=PeriodicWorkRequestBuilder<NexusK07RosterWatchWorker>(hours,TimeUnit.HOURS)
-            .setInputData(workDataOf("watch" to id)).setConstraints(constraints()).build()
-        WorkManager.getInstance(c).enqueueUniquePeriodicWork(name(id),ExistingPeriodicWorkPolicy.UPDATE,request).result.get(30,TimeUnit.SECONDS)
-        runNow(c,id)
+        schedule(c,row,true)
+        val id=row.getString("id")
         return id
     }
     // Older E09 research UI already supplies a setup ID. It is not consumed
@@ -87,6 +201,11 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
     override fun onStopped(){signal.cancel();super.onStopped()}
     override fun doWork():Result{
         val c=applicationContext
+        inputData.getString("registrationIntent")?.let{id->
+            return try{NexusK07RosterWatch.reconcileIntent(c,id,signal);Result.success()}
+                catch(_:android.os.OperationCanceledException){Result.retry()}
+                catch(_:Exception){Result.retry()}
+        }
         val id=inputData.getString("watch")?:return Result.failure()
         val watch=NexusK07RosterWatch.read(c,id)?:return Result.success()
         if(!watch.optBoolean("enabled"))return Result.success()
@@ -133,7 +252,7 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                         val alias=a.opt(i);if(alias is String)terms.add(alias)else if(alias is JSONObject)terms.add(alias.optString("text"))
                     }}
                     NexusK07RosterWatch.state(c,id,"Looking up public series and roster")
-                    val signedSource=canonical?.optJSONObject("livingRosterSource")?.optString("work").orEmpty()
+                    val signedSource=canonical?.let(NexusK07Wikidata::signedWork).orEmpty()
                     val requestedSource=watch.optString("sourceItem")
                     if(signedSource.isNotEmpty()&&requestedSource.isNotEmpty()&&signedSource!=requestedSource){
                         NexusK07RosterWatch.state(c,id,"Watch source differs from signed series source")
@@ -273,7 +392,7 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                         }
                         val detail=if(roster.members.isEmpty()&&roster.alreadyKnown==0&&ambiguous==0)
                             "No structured roster found for this series; source coverage incomplete"
-                            else "$added registered · $known known · $ambiguous unresolved"
+                            else "$added registered · $known known · $ambiguous unresolved"+if(!roster.reverseCoverageComplete)" · reverse-source coverage incomplete; next check will retry" else ""
                         NexusK07RosterWatch.state(c,id,detail)
                         // One downstream reconciliation per completed watch,
                         // including a resumed partial roster commit. Do not

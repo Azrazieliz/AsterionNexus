@@ -47,6 +47,14 @@ interface CoreOwnerArtworkAnalysis {
      * Legacy analysis and mere observation do not grant this route. */
     fun routeCurrent(ref:Ref,route:NativeRoute):Boolean = false
     fun usesNativeRecognition(ref:Ref):Boolean = false
+    /** Digest of the actual current accepted K01/K07 roster for this exact
+     * producer. A missing/unavailable roster is not an empty catalog. */
+    fun recognitionRoster(ref:Ref):String? = null
+    data class CanonicalIdentity(val id:String,val name:String,val seriesCode:String,val seriesName:String)
+    /** Read explicit owner-selected identity names/IDs only from active
+     * signed K07, rejecting ambiguous aliases/primary-series relationships. */
+    fun reviewedIdentities(ref:Ref,values:List<String>):List<CanonicalIdentity>? = null
+    fun reviewedRating(ref:Ref,term:String):String? = null
 
 
     /** Checks the exact signed package, limits, and native role. Returns the

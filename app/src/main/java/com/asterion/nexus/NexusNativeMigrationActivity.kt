@@ -76,6 +76,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var watchedSeries by remember{mutableStateOf("")}
         var sourceItem by remember{mutableStateOf("")}
         var watchHours by remember{mutableStateOf("24")}
+        var autoRoster by remember{mutableStateOf(NexusK07RosterWatch.automatic(applicationContext))}
         var watchRows by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         val auditCorrections=remember{mutableStateMapOf<String,Uri>()}
         fun run(action:suspend(CancellationSignal)->Unit){
@@ -347,16 +348,29 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             OutlinedTextField(watchedSeries,{watchedSeries=it},label={Text("Series name or SE code")},singleLine=true)
             OutlinedTextField(watchHours,{watchHours=it.filter(Char::isDigit)},label={Text("Check every (hours)")},singleLine=true)
             OutlinedTextField(sourceItem,{sourceItem=it},label={Text("Exact Wikidata item (only if ambiguous)")},singleLine=true)
-            Text("Uses public structured Wikidata rosters; missing source coverage is reported, not guessed.",
+            Text("Uses exact public Wikidata work statements and reverse roster evidence. Signed K01 registrations remain independent; missing source coverage is reported, not guessed.",
                 style=MaterialTheme.typography.bodySmall)
+            Row{
+                Switch(checked=autoRoster,enabled=!busy&&directWriter!=null&&(watchHours.toLongOrNull()?:0)>0,onCheckedChange={enabled->run{signal->
+                    withContext(Dispatchers.IO){
+                        signal.throwIfCanceled()
+                        NexusK07RosterWatch.automatic(applicationContext,enabled,watchHours.toLong())
+                    }
+                    autoRoster=enabled
+                    message=if(enabled)"Newly registered public-source series will automatically keep their verified rosters updated." else "Automatic enrollment paused. Existing series can be paused individually."
+                }})
+                Text("Automatically watch new public-source series",style=MaterialTheme.typography.bodySmall)
+            }
             Button(enabled=!busy&&directWriter!=null&&watchedSeries.isNotBlank()&&(watchHours.toLongOrNull()?:0)>0,onClick={run{signal->
                 withContext(Dispatchers.IO){
                     signal.throwIfCanceled()
                     NexusK07RosterWatch.start(applicationContext,watchedSeries,"en",watchHours.toLong(),sourceItem.takeIf{it.isNotBlank()})
                 }
                 watchRows=NexusK07RosterWatch.rows(applicationContext);message="Series watch started. New supported entries are added automatically."
-            }}){Text("Watch series")}
-            LaunchedEffect(Unit){
+            }}){Text("Add series & keep updated")}
+            LaunchedEffect(directWriter?.optString("grantHash")){
+                if(directWriter!=null)withContext(Dispatchers.IO){runCatching{NexusK07RosterWatch.recoverSchedules(applicationContext)}}
+                autoRoster=NexusK07RosterWatch.automatic(applicationContext)
                 while(true){watchRows=withContext(Dispatchers.IO){NexusK07RosterWatch.rows(applicationContext)};kotlinx.coroutines.delay(2000)}
             }
             for(row in watchRows){

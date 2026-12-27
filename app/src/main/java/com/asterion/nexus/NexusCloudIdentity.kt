@@ -93,8 +93,7 @@ object NexusCloudIdentity{
         // after successful EOF. A fresh complete response avoids sharing a
         // truncated range route with the gallery. Never append a retry to
         // this stream or misreport an integrity error as a network outage.
-        val whole=bound.hasChecksum &&
-            revision.size<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
+        val whole=bound.hasChecksum
         if(parts){
             check(whole&&store.matchesVerifiedBoundOriginal(imageId,uri.toString(),scope,path,remote.fsId,
                 remote.bytes,remote.md5)){"Exact bounded recovery is unavailable for this selection"}

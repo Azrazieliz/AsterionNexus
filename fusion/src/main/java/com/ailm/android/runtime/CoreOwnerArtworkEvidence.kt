@@ -88,6 +88,30 @@ internal object CoreOwnerArtworkEvidence {
         // Latest exact source change per image, with monotonically increasing
         // sequence. This is a selection aid, not evidence of new learning.
         // No historical event-per-scan log or full catalog backfill.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_native_rating_decisions(
+            image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            source_sha TEXT NOT NULL,term TEXT NOT NULL,included INTEGER NOT NULL,
+            PRIMARY KEY(image_id,source_sha,term))""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_native_series_membership(
+            image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            source_revision TEXT NOT NULL,source_sha TEXT NOT NULL,subject_index INTEGER NOT NULL,
+            character_id TEXT NOT NULL,character_name TEXT NOT NULL,series_code TEXT NOT NULL,series_name TEXT NOT NULL,
+            proof TEXT NOT NULL,owner_confirmed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(image_id,subject_index))""")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS fusion_native_series_by_series
+            ON fusion_native_series_membership(series_code,character_id,image_id)""")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS fusion_native_series_by_character
+            ON fusion_native_series_membership(character_id,image_id)""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_native_series_backfill(
+            slot INTEGER PRIMARY KEY CHECK(slot=1),after_image INTEGER NOT NULL,complete INTEGER NOT NULL)""")
+        db.execSQL("INSERT OR IGNORE INTO fusion_native_series_backfill(slot,after_image,complete) VALUES(1,0,0)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_native_category_refile(
+            image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+            source_sha TEXT NOT NULL,account TEXT NOT NULL,bytes INTEGER NOT NULL,
+            route_json TEXT NOT NULL)""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_recognition_attempt_scope(
+            image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+            source_revision TEXT NOT NULL, scope TEXT NOT NULL)""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_source_changes (
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
             image_id INTEGER NOT NULL UNIQUE REFERENCES images(image_id) ON DELETE CASCADE
@@ -133,6 +157,81 @@ internal object CoreOwnerArtworkEvidence {
     }
 
     data class SourceChange(val sequence:Long,val imageId:Int,val order:Long)
+    fun correctNativeRating(db:SQLiteDatabase,imageId:Int,sourceSha:String,term:String,name:String,include:Boolean){
+        check(db.inTransaction())
+        require(term.matches(Regex("RT[0-9]+"))&&sourceSha.matches(Regex("[a-f0-9]{64}")))
+        if(include){
+            db.delete("fusion_image_canonical_tags","image_id=? AND substr(tag_id,1,2)='RT' AND tag_scope IN ('content_rating','illustration')",arrayOf(imageId.toString()))
+            db.execSQL("UPDATE fusion_native_rating_decisions SET included=0 WHERE image_id=? AND source_sha=?",arrayOf(imageId,sourceSha))
+            db.insertOrThrow("fusion_image_canonical_tags",null,ContentValues().apply{
+                put("image_id",imageId);put("tag_id",term);put("tag_name",name);put("tag_scope","content_rating")
+                put("confidence",1.0);put("source","manual");put("added_at_ms",System.currentTimeMillis())
+            })
+        }else db.delete("fusion_image_canonical_tags","image_id=? AND tag_id=? AND tag_scope IN ('content_rating','illustration')",arrayOf(imageId.toString(),term))
+        upsert(db,"fusion_native_rating_decisions",ContentValues().apply{
+            put("image_id",imageId);put("source_sha",sourceSha);put("term",term);put("included",if(include)1 else 0)
+        })
+    }
+
+    fun putSeriesMembership(db:SQLiteDatabase,imageId:Int,revision:String,sha:String,index:Int,
+                            identity:CoreOwnerArtworkAnalysis.CanonicalIdentity,proof:String,owner:Boolean){
+        check(db.inTransaction())
+        require(index>=0&&listOf(revision,sha,proof).all{it.matches(Regex("[a-f0-9]{64}"))})
+        upsert(db,"fusion_native_series_membership",ContentValues().apply{
+            put("image_id",imageId);put("source_revision",revision);put("source_sha",sha);put("subject_index",index)
+            put("character_id",identity.id);put("character_name",identity.name);put("series_code",identity.seriesCode)
+            put("series_name",identity.seriesName);put("proof",proof);put("owner_confirmed",if(owner)1 else 0)
+        })
+    }
+
+    /** The owner's actual exact retained native group, rather than a
+     * whole-image or manufactured region embedding, supplies teaching. */
+    fun teachExactNativeIdentity(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String,
+                                 evidence:CoreOwnerArtworkAnalysis.RetainedLearning,subjectIndex:Int,identity:String){
+        val body=JSONObject(evidence.evidence)
+        val slots=body.optJSONArray("nativeSubjectSlots")?:return
+        val slot=slots.optJSONObject(subjectIndex)?:return
+        if(slot.optInt("subjectIndex",-1)!=subjectIndex)return
+        val group=slot.optString("group").takeIf{it.isNotBlank()}?:return
+        val source=body.optJSONObject("original")?.optString("sha256")?:return
+        val features=(recoveredFeatures(db,ref,imageId,revision,evidence.proof)?:body.optJSONObject("learnedFeatures"))
+            ?.takeIf{it.optBoolean("learningAllowed")&&it.optInt("groupCount")==slots.length()}?:return
+        val subjects=features.optJSONArray("subjects")?:return
+        val observed=(0 until subjects.length()).map(subjects::getJSONObject).singleOrNull{
+            it.optInt("subjectIndex",-1)==subjectIndex&&it.optString("subject")==group
+        }?:return
+        val embedding=observed.optJSONArray("embedding")?.takeIf{it.length()>0}?:return
+        teachNativeRegion(db,ref,JSONObject().put("schema","nexus.e08-region-review-teaching/1")
+            .put("canonicalWrite",false).put("scope","subject").put("source",source).put("aperture",group)
+            .put("term",identity).put("reviewReceipt",evidence.proof).put("event","owner-correction")
+            .put("positive",true).put("embedding",embedding).put("decodedRasterWitness",body.optJSONObject("decodedRasterWitness")))
+        retainReviewSource(db,ref,source,"core-image:$imageId")
+    }
+    fun recognitionScope(ref:CoreOwnerArtworkAnalysis.Ref,roster:String,reviewDigest:String):String{
+        require(roster.matches(Regex("[a-f0-9]{64}"))&&(reviewDigest.isEmpty()||reviewDigest.matches(Regex("[a-f0-9]{64}"))))
+        return ref.encode()+":"+roster+":"+reviewDigest
+    }
+    /** A new open-set candidate can affect any unresolved identity, even
+     * one absent from the previous shortlist. Never revisit completed
+     * filing or a human-resolved subject merely because the roster grew. */
+    fun requeueUnresolved(db:SQLiteDatabase,scope:String):Int{
+        check(db.inTransaction())
+        return db.update("fusion_automation_state",ContentValues().apply{
+            put("state","pending");put("pipeline_complete",0);put("organization_complete",0)
+            put("needs_review",1);put("updated_at_ms",System.currentTimeMillis())
+        },"""state='review_pending' AND organization_complete=0
+            AND EXISTS (SELECT 1 FROM images i WHERE i.image_id=fusion_automation_state.image_id AND i.active=1)
+            AND EXISTS (SELECT 1 FROM fusion_native_recognition_evidence e WHERE e.image_id=fusion_automation_state.image_id)
+            AND EXISTS (SELECT 1 FROM review_items r WHERE r.image_id=fusion_automation_state.image_id AND r.status='pending'
+                AND r.review_type='owner_analysis_review' AND (r.correction_json IS NULL OR r.correction_json='{}'))
+            AND NOT EXISTS (SELECT 1 FROM review_items other WHERE other.image_id=fusion_automation_state.image_id
+                AND other.status='pending' AND other.review_type<>'owner_analysis_review')
+            AND NOT EXISTS (SELECT 1 FROM fusion_image_subjects s WHERE s.image_id=fusion_automation_state.image_id AND s.status IN ('corrected','original_character'))
+            AND NOT EXISTS (SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=fusion_automation_state.image_id AND t.source='manual')
+            AND NOT EXISTS (SELECT 1 FROM fusion_native_rating_decisions d WHERE d.image_id=fusion_automation_state.image_id)
+            AND NOT EXISTS (SELECT 1 FROM fusion_e08_recognition_attempt_scope a WHERE a.image_id=fusion_automation_state.image_id AND a.scope=?)""",
+            arrayOf(scope))
+    }
     fun sourceChanged(db:SQLiteDatabase,imageId:Int){
         check(db.inTransaction())
         db.execSQL("INSERT OR REPLACE INTO fusion_e08_source_changes(image_id) VALUES(?)",arrayOf(imageId))
@@ -581,7 +680,7 @@ internal object CoreOwnerArtworkEvidence {
         db.delete("fusion_image_canonical_tags","image_id=? AND source='e08-native'",arrayOf(imageId.toString()))
         val manual=db.rawQuery("""SELECT 1 FROM fusion_image_canonical_tags WHERE image_id=? AND source='manual' LIMIT 1""",
             arrayOf(imageId.toString())).use{it.moveToFirst()}
-        val corrected=db.rawQuery("""SELECT 1 FROM fusion_image_subjects WHERE image_id=? AND status='corrected' LIMIT 1""",
+        val corrected=db.rawQuery("""SELECT 1 FROM fusion_image_subjects WHERE image_id=? AND status IN ('corrected','original_character') LIMIT 1""",
             arrayOf(imageId.toString())).use{it.moveToFirst()}
         val groups=Array(slots.length()){JSONObject()}
         val flat=linkedMapOf<Pair<String,String>,Pair<Double,String>>()
@@ -593,13 +692,17 @@ internal object CoreOwnerArtworkEvidence {
                 val index=row.getInt("subjectIndex");require(index in groups.indices&&scope=="character_observed")
                 val obj=groups[index];obj.put(id,maxOf(confidence,obj.optDouble(id,0.0)))
             }else require(scope in setOf("illustration","content_rating"))
+            if(scope=="content_rating"&&db.rawQuery("SELECT 1 FROM fusion_native_rating_decisions WHERE image_id=? AND source_sha=? AND term=? AND included=0",
+                arrayOf(imageId.toString(),evidence.getJSONObject("original").getString("sha256"),id)).use{it.moveToFirst()})continue
             val key=id to scope;if(confidence>=(flat[key]?.first?:0.0))flat[key]=confidence to row.optString("name",id)
         }
         // Human-resolved subjects or manual tag edits might refer to older
         // region partitions. Never silently remap them to a new subject.
         if(!manual&&!corrected&&evidence.has("nativeSubjectSlots")){
             db.delete("fusion_image_subjects","image_id=?",arrayOf(imageId.toString()))
-            val recognized=evidence.optJSONArray("filingSubjects")
+            val accepted=evidence.optJSONArray("acceptedSeriesSubjects")
+            val recognized=if(accepted!=null)(0 until accepted.length()).map(accepted::getJSONObject).associateBy{it.getInt("subjectIndex")}
+                else evidence.optJSONArray("filingSubjects")?.let{a->(0 until a.length()).associateWith(a::getJSONObject)}.orEmpty()
             val native=evidence.getJSONArray("subjects")
             for(i in groups.indices){
                 val slot=slots.getJSONObject(i);require(slot.getInt("subjectIndex")==i)
@@ -612,7 +715,7 @@ internal object CoreOwnerArtworkEvidence {
                     if(probability.isFinite()&&probability in 0.0..1.0)best=maxOf(best,probability)
                     candidates.put(lead)
                 }
-                val match=recognized?.optJSONObject(i)?.optString("identity")?.takeIf{it.isNotBlank()}
+                val match=recognized[i]?.optString("identity")?.takeIf{it.isNotBlank()}
                 db.insertOrThrow("fusion_image_subjects",null,ContentValues().apply{
                     put("image_id",imageId);put("subject_index",i);put("prominence",slot.getDouble("prominence"))
                     put("observations_json",groups[i].toString());put("candidates_json",candidates.toString())
@@ -655,6 +758,13 @@ internal object CoreOwnerArtworkEvidence {
                 put("image_id",imageId);put("source_revision",sourceRevision);put("edition",ref.edition)
                 put("authority",ref.authority);put("proof",result.receiptSha);put("evidence",raw)
             })
+            val roster=evidence.optString("recognitionRosterDigest")
+            if(roster.matches(Regex("[a-f0-9]{64}"))){
+                val scope=recognitionScope(ref,roster,evidence.optString("recognitionReviewDigest"))
+                upsert(db,"fusion_e08_recognition_attempt_scope",ContentValues().apply{
+                    put("image_id",imageId);put("source_revision",sourceRevision);put("scope",scope)
+                })
+            }
             // Previously reviewed sources can acquire the exact new raster
             // witness on an ordinary reanalysis. Never add millions of
             // unreviewed Library originals to the reviewed fit grouping.
@@ -667,6 +777,30 @@ internal object CoreOwnerArtworkEvidence {
                 }
             }
             projectNative(db,imageId,evidence)
+            // Exact source bytes, not a row ID or legacy roster, hold the
+            // membership across a verified move. A different original
+            // cannot inherit the prior identity.
+            db.delete("fusion_native_series_membership","image_id=? AND source_sha<>?",arrayOf(imageId.toString(),result.sourceSha))
+            val manual=db.rawQuery("SELECT 1 FROM fusion_image_subjects WHERE image_id=? AND status IN ('corrected','original_character') LIMIT 1",arrayOf(imageId.toString())).use{it.moveToFirst()}
+            if(!manual){
+                db.delete("fusion_native_series_membership","image_id=?",arrayOf(imageId.toString()))
+                val accepted=evidence.optJSONArray("acceptedSeriesSubjects")
+                if(accepted!=null){
+                    for(i in 0 until accepted.length()){
+                        val subject=accepted.getJSONObject(i);val index=subject.getInt("subjectIndex")
+                        val actual=evidence.getJSONArray("subjects").getJSONObject(index)
+                        if(actual.optString("status")=="identified-inferred"&&actual.optString("identity")==subject.optString("identity")){
+                            putSeriesMembership(db,imageId,sourceRevision,result.sourceSha,index,
+                                CoreOwnerArtworkAnalysis.CanonicalIdentity(subject.getString("identity"),subject.getString("name"),
+                                    subject.getString("seriesCode"),subject.getString("series")),result.receiptSha,false)
+                        }
+                    }
+                }else result.nativeRoute?.subjects?.forEachIndexed{index,subject->
+                    putSeriesMembership(db,imageId,sourceRevision,result.sourceSha,index,
+                        CoreOwnerArtworkAnalysis.CanonicalIdentity(subject.identity,subject.name,subject.seriesCode,subject.seriesName),result.receiptSha,false)
+                }
+            }else db.execSQL("UPDATE fusion_native_series_membership SET source_revision=? WHERE image_id=? AND source_sha=?",
+                arrayOf(sourceRevision,imageId,result.sourceSha))
             evidence.optJSONObject("learnedFeatures")?.let{markProjection(db,ref,imageId,sourceRevision,result.receiptSha,result.sourceSha,it)}
             populationAcquired=observePopulation(db,ref,evidence)
         }

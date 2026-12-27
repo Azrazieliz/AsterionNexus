@@ -166,7 +166,9 @@ internal object NexusK07Transfer {
     }
     /** Discovery refreshes only the current selectable head. An approved
      * combination continues to resolve the exact signed bytes it qualified. */
-    fun catalogs(c:Context,signal:CancellationSignal=CancellationSignal()):List<JSONObject> = exclusive(c){
+    fun catalogs(c:Context,signal:CancellationSignal=CancellationSignal()):List<JSONObject>{
+        var advanced=false
+        val result=exclusive(c){
         val saved=read(c)
         val reserved=saved?.getJSONObject("owner")?.getString("namespace")
         val first=NexusFirstFiles.entries(c).filter{it.optString("profile")=="K07"&&it.getString("namespace")!=reserved}
@@ -179,8 +181,12 @@ internal object NexusK07Transfer {
             NexusK07Catalog.remember(c,saved,current)
             write(c,saved.put("catalog",current).put("head",current.getString("revision")))
             NexusPhoneBudget.changed("K07")
+            advanced=true
         }
         first+p.copy(saved.getJSONObject("catalog"))
+    }
+        if(advanced)notifyRecognition(c)
+        return result
     }
     internal fun resolve(c:Context,namespace:String,sha:String):JSONObject=exclusive(c){
         val saved=read(c)
@@ -225,7 +231,8 @@ internal object NexusK07Transfer {
     }
     /** Reopen the current native writer under the existing transfer lock.
      * K01 itself is never opened for writing, nor does it donate a signer. */
-    fun independentIntake(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,source:JSONObject,series:String?,preview:String?,s:CancellationSignal):JSONObject=exclusive(c){
+    fun independentIntake(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,source:JSONObject,series:String?,preview:String?,s:CancellationSignal):JSONObject{
+        val published=exclusive(c){
         val saved=reservation(c,file,g)
         require(saved.getString("phase")=="local-k07"&&retainedFile(c,saved,s)==file)
         val result=native.independentIntake(c,file,g,key,source,series,preview,s)
@@ -237,6 +244,20 @@ internal object NexusK07Transfer {
             NexusPhoneBudget.changed("K07")
         }
         result
+        }
+        if(published.optBoolean("published")){
+            notifyRecognition(c)
+        }
+        return published
+    }
+    private fun notifyRecognition(c:Context){
+        runCatching{com.ailm.android.runtime.StandaloneRuntime.ownerArtworkRecognitionKnowledgeChanged()}
+    }
+    private fun enrollSeries(c:Context,g:NexusNativeMigration.Grant,result:JSONObject,name:String?,source:String?){
+        val receipt=result.optJSONObject("canonicalMaintenance")?:result
+        val id=receipt.optString("canonicalId")
+        if(id.matches(Regex("SE[0-9]+(?:-[0-9]+)?")))
+            runCatching{NexusK07RosterWatch.registered(c,g.namespace,g.baseline,id,name,source)}
     }
     /** A new source-declared local series is signed first, then Character
      * intake is resolved again against that actual current head. The two
@@ -251,9 +272,11 @@ internal object NexusK07Transfer {
     /** Direct tag and roster maintenance reuses the active K07 writer, never
      * an E09 research setup. Every published native revision refreshes the
      * E08 catalog locator while earlier exact references remain readable. */
-    fun living(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,request:JSONObject,s:CancellationSignal):JSONObject=exclusive(c){
+    fun living(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,request:JSONObject,s:CancellationSignal):JSONObject{
+        val published=exclusive(c){
         val saved=reservation(c,file,g)
         require(saved.getString("phase")=="local-k07"&&retainedFile(c,saved,s)==file)
+        NexusK07RosterWatch.stagePublicRegistration(c,g.namespace,g.baseline,request)
         val result=native.living(c,file,g,key,request,s)
         if(result.optBoolean("published")){
             val prior=saved.getJSONObject("catalog");val current=NexusK07Catalog.latest(c,file,saved,prior,s)
@@ -274,13 +297,22 @@ internal object NexusK07Transfer {
             }
         }
         result
+        }
+        if(published.optBoolean("published")){
+            notifyRecognition(c)
+            if(request.optString("operation")=="add-series")enrollSeries(c,g,published,request.optString("name"),
+                request.optJSONObject("source")?.optString("work"))
+        }
+        return published
     }
     /** A discovered roster may contain many entries. Keep the existing
      * per-entry native CAS, but refresh and hash the signed byte prefix only
      * once after the batch (including partial success). A stopped worker
      * can resume from the durable catalog without rewriting earlier entries. */
     fun livingBatch(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,requests:List<JSONObject>,s:CancellationSignal,
-                    onResult:(JSONObject,JSONObject)->Unit)=exclusive(c){
+                    onResult:(JSONObject,JSONObject)->Unit){
+        var advanced=false
+        try{exclusive(c){
         val saved=reservation(c,file,g)
         require(saved.getString("phase")=="local-k07"&&retainedFile(c,saved,s)==file)
         try{
@@ -288,6 +320,7 @@ internal object NexusK07Transfer {
                 s.throwIfCanceled()
                 require(request.getString("operation")=="register-character")
                 val result=native.living(c,file,g,key,request,s)
+                if(result.optBoolean("published"))advanced=true
                 onResult(request,result)
             }
         }finally{
@@ -303,6 +336,8 @@ internal object NexusK07Transfer {
                 }
             }
         }
+    }
+        }finally{if(advanced)notifyRecognition(c)}
     }
     /** Consume the current signed reverse association rather than rewriting the
      * immutable K01 receipt or treating a local queue flag as canonical fact. */
@@ -457,7 +492,7 @@ internal object NexusK07Transfer {
     }
     fun recover(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,head:String)=exclusive(c){
         reopen(c,file,g,key,s,reservation(c,file,g),head)
-    }
+    }.also{notifyRecognition(c)}
     fun activate(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,
                  approval:NexusK07Review.Approval)=exclusive(c){
         val inputs=review.inputs(c,g,s,approval.statement)
@@ -470,7 +505,7 @@ internal object NexusK07Transfer {
         // expected revision in addition to the live host-side reservations.
         val head=native.publishReviewed(c,file,g,key,s,approval.ready,inputs,freeze)
         reopen(c,file,g,key,s,saved,head)
-    }
+    }.also{notifyRecognition(c)}
     /** Pause never grants resumption. Both resume and immediate reactivation
      * require a newly verified independent statement and a separate owner tap.
      * When the signed writer moves before local journaling, Recover reopens
@@ -494,7 +529,7 @@ internal object NexusK07Transfer {
         }
         val head=native.transition(c,file,g,key,s,expected,freeze,receipt,approval)
         reopen(c,file,g,key,s,saved,head)
-    }
+    }.also{notifyRecognition(c)}
     fun rollback(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,expected:String)=exclusive(c){
         val saved=reservation(c,file,g)
         val live=native.status(c,file,g,key,s)
@@ -506,5 +541,5 @@ internal object NexusK07Transfer {
         guard.verify(c,freeze,s::throwIfCanceled)
         val head=native.rollbackReviewed(c,file,g,key,s,expected,freeze)
         reopen(c,file,g,key,s,saved,head)
-    }
+    }.also{notifyRecognition(c)}
 }

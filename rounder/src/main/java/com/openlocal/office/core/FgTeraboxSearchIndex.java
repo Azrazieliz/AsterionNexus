@@ -2048,6 +2048,56 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throw new java.io.IOException("Directory catalogue generation changed");
         return new RetainedDirectoryPage(rows,more?rows.get(rows.size()-1).path:null,gen);
     }
+    /** Reuse a recently completed, non-conflicted directory observation
+     * for naming and companion discovery. Exact app moves update these
+     * same rows; this avoids enumerating a huge remote directory for each
+     * individual name. An incomplete/old snapshot is NOT absence evidence
+     * and returns false, requiring the caller's existing provider scan.
+     * The mutation still verifies actual original, destination and collision.
+     */
+    public boolean recentOrganizationNames(String expectedScope,String directory,String[] terms,
+             java.util.function.BiConsumer<String,Long> visit)throws java.io.IOException{
+        if(expectedScope==null||!expectedScope.equals(connectedScope())||terms==null||terms.length==0)
+            return false;
+        cloud.requireScope(expectedScope);
+        // API 29's old materialized search columns do not share the exact
+        // NFKC companion matching law. Fall back to the existing scan.
+        if(android.os.Build.VERSION.SDK_INT<30)return false;
+        long now=System.currentTimeMillis();
+        SQLiteDatabase db=getReadableDatabase();
+        db.beginTransactionNonExclusive();
+        try{
+            State latest=state(db,expectedScope);
+            int gen=latest.active>0?latest.active:latest.building;
+            if(gen<=0)return false;
+            String[] scopePath={expectedScope,Integer.toString(gen),directory};
+            try(Cursor baseline=db.rawQuery("SELECT MAX(checked_at,delta_at) FROM directory_checks WHERE scope=? AND path=? AND checked_at>0",
+                    new String[]{expectedScope,directory})){
+                if(!baseline.moveToFirst()||baseline.getLong(0)<now-15L*60L*1000L||baseline.getLong(0)>now)return false;
+            }
+            if(android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM pending WHERE scope=? AND generation=? AND path=?",scopePath)>0||
+                android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM suspect_locations WHERE scope=? AND generation=? AND parent=?",scopePath)>0||
+                android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM incoming_catalogue WHERE scope=? AND path=?",new String[]{expectedScope,directory})>0)
+                return false;
+            java.util.ArrayList<String> args=new java.util.ArrayList<>(java.util.Arrays.asList(scopePath));
+            java.util.ArrayList<String> predicates=new java.util.ArrayList<>();
+            for(String term:terms){
+                if(term==null||term.isEmpty())return false;
+                predicates.add(FgFilenameSearch.Field.DOCUMENT.literal(term,args));
+            }
+            try(Cursor rows=db.rawQuery("SELECT name,fs_id FROM objects WHERE scope=? AND generation=? AND parent=? AND ("+
+                    String.join(" OR ",predicates)+")",args.toArray(new String[0]))){
+                while(rows.moveToNext()){
+                    if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Organization metadata read stopped");
+                    visit.accept(rows.getString(0),rows.getLong(1));
+                }
+            }
+            cloud.requireScope(expectedScope);
+            db.setTransactionSuccessful();
+            return true;
+        }finally{db.endTransaction();}
+    }
+
     /** Whole-folder SQL order/filter over retained rows. A cursor binds the
      * query, catalogue, generation and this directory's mutation sequence.
      * Changes elsewhere in a large Library do not invalidate this view. */

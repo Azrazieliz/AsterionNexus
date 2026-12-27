@@ -879,7 +879,7 @@ private fun NexusHome(
 ){
     val activity=LocalContext.current as Activity
     val contexts=mapOf(
-        "Library" to listOf("Home","Folders"),
+        "Library" to listOf("Home","Folders","Series"),
         "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
         "Downloading" to listOf("Modules","Suggestions","Search","Transfers"),
         "Astra" to listOf("Art","Sound","Writer","Foundry","Executables")
@@ -901,6 +901,7 @@ private fun NexusHome(
         if(section.startsWith("Astra:"))astraContext=section.substringAfter(":")
         when(section){
             "Home" -> libraryContext="Home"
+            "Library:Series" -> libraryContext="Series"
             "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Folders"
             "Activity","Taxonomy","Review","Asterion Bridges" -> organisingContext=section
             "Review:files" -> organisingContext="Review"
@@ -1016,7 +1017,7 @@ private fun NexusHome(
     val compactHome=section=="Home"
     // The Library is a file picker, not an immersive viewer. Keep its basic
     // controls fixed outside the scrolling content and sized before touch.
-    val fixedLibraryChrome=cloudContent||section=="Library:DeviceFolders"
+    val fixedLibraryChrome=cloudContent||section=="Library:DeviceFolders"||section=="Library:Series"
     val immersiveChrome=!compactHome&&!fixedLibraryChrome
     val destination=NexusNavigationFrame.destination(section)
     fun workspaceLabel(target:String)=when(target){
@@ -1031,7 +1032,7 @@ private fun NexusHome(
         if(showMore&&sectionMenuTarget.ifEmpty{destination}==target)showMore=false
         else openSections(target)
     }
-    val hasSearchAction=destination=="Library"&&section!="Library:Search"||destination=="Downloading"&&section!="Search"
+    val hasSearchAction=destination=="Library"&&section!="Library:Search"&&section!="Library:Series"||destination=="Downloading"&&section!="Search"
     val context=NexusNavigationFrame.visibleChoice(section)
     var specialistOrigin by rememberSaveable{mutableStateOf("")}
     fun openSpecialist(route:String){
@@ -1050,7 +1051,7 @@ private fun NexusHome(
         when(target){
             "Library"->{
                 libraryContext=choice
-                route(if(choice=="Home")"Home" else "Library")
+                route(when(choice){"Home"->"Home";"Series"->"Library:Series";else->"Library"})
             }
             "Organising"->{
                 if(choice in contexts.getValue("Organising"))organisingContext=choice
@@ -1303,7 +1304,7 @@ private fun NexusHome(
             val menuChoices=if(target=="Library")NexusLibraryNavigationMenu.choices else contexts.getValue(target)
             menuChoices.forEach{choice->
                 val current=if(target=="Library")choice==NexusNavigationFrame.libraryChoice(section) else choice==context
-                // Only the two Library destinations belong here. Keep the durable Folders route key.
+                // Home remains separate from the two Library presentations. Keep the durable Folders route key.
                 val label=if(target=="Library")NexusLibraryNavigationMenu.label(choice) else
                     when(choice){"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
                 DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
@@ -1481,7 +1482,11 @@ private fun NexusHome(
                 NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope){specialist->
                     select("Astra",specialist)
                 }
+            }else if(section=="Library:Series"){
+                NexusLibraryModes(true,{select("Library","Folders")},{})
+                NexusSeriesLibrary(Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope,previewEnabled,onWorkspaceOpen)
             }else if(cloudContent){
+                NexusLibraryModes(false,{}, {select("Library","Series")})
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
                         handoff=homeHandoff,onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,

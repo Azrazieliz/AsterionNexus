@@ -296,7 +296,10 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val root=column()
         text(root,if(isCharacterEntry)"Find Character references" else "Series and character research").textSize=22f
         text(root,if(isCharacterEntry)"Enter a Character name and series. File Creator searches only your approved HTTPS sources and checks the actual references. Review comes before creating a signed file."
-            else "Open the genuine E09 workspace. Library browsing alone does not grant research, construction, or canonical writes.")
+            else "Series rosters are maintained independently in Identification (K07). The retained E09 workspace below is optional research or construction, not a requirement for registering or updating a series.")
+        if(!isCharacterEntry)button(root,"Add series and keep its roster updated in K07"){
+            startActivity(android.content.Intent(this,NexusNativeMigrationActivity::class.java))
+        }
         button(root,"Retained research jobs"){showJobs()}
         if(!isCharacterEntry)for(watch in NexusK07RosterWatch.rows(this).filter{it.optBoolean("enabled")}){
             text(root,"Roster watch · ${watch.optString("series")} · every ${watch.optLong("hours")} h\n${watch.optString("state")}")

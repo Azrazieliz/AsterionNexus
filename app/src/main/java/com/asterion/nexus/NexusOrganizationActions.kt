@@ -47,7 +47,7 @@ object NexusOrganizationActions{
     private fun account(a:Activity,scope:String,label:String){
         run(a,"Load organization settings",{NexusAutomaticOrganization.sources(a,scope)}){sources->
             val options=sources.map{it.name+" · "+(if(it.enabled)"Enabled" else "Paused")+(if(it.recursive)" · Nested folders" else "")}.toMutableList()
-            options.add("Run file sources now");options.add("Move history and rollback");options.add("Last file cycle");options.add("Artwork folders · "+if(NexusArtworkOrganization.settings(a,scope).enabled)"Enabled" else "Paused")
+            options.add("Run file sources now");options.add("Move history and rollback");options.add("Last file cycle");options.add("Artwork organization")
             AlertDialog.Builder(a).setTitle(literal(label))
                 .setItems(options.toTypedArray()){_,i->
                     when(i){
@@ -83,43 +83,9 @@ object NexusOrganizationActions{
     }
     private fun retained(scope:String,path:String,id:Long)=Folder(scope,path,id).takeIf{it.matches(scope,path,id)}
     internal fun artwork(a:Activity,scope:String,label:String){
-        val config=NexusArtworkOrganization.settings(a,scope)
-        var source=retained(scope,config.source,config.sourceId)
-        var destination=retained(scope,config.destination,config.destinationId)
-        val layout=editor(a)
-        val note=TextView(a).apply{
-            text=if(config.enabled&&(source==null||destination==null))"Choose both folders again to verify the saved locations."
-            else "Organise artwork moves verified matches into existing folders. Missing destinations stay for review."
-        }
-        layout.addView(note)
-        layout.addView(folderButton(a,scope,"Artwork arrives in",source){source=it})
-        layout.addView(folderButton(a,scope,"Organise into",destination){destination=it})
-        fun save(from:Folder?,to:Folder?,power:AppPower.Ticket){
-            run(a,if(from==null)"Pause artwork moves" else "Verify artwork folders",{
-                NexusArtworkOrganization.configure(a,scope,config,from,to,power)
-            }){account(a,scope,label)}
-        }
-        val builder=AlertDialog.Builder(a).setTitle("Artwork folders").setView(ScrollView(a).apply{addView(layout)})
-            .setNegativeButton("Cancel",null).setPositiveButton("Review",null)
-        if(config.enabled)builder.setNeutralButton("Pause"){_,_->save(null,null,AppPower.ticket(a))}
-        val d=builder.create()
-        d.setOnShowListener{
-            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                val src=source
-                val dest=destination
-                if(src==null||dest==null){note.text="Choose both folders before continuing.";return@setOnClickListener}
-                val checked=runCatching{NexusArtworkOrganization.validateRoots(src.path,dest.path)}
-                if(checked.isFailure){note.text=checked.exceptionOrNull()?.message;return@setOnClickListener}
-                val power=AppPower.ticket(a)
-                if(!AppPower.current(a,power)){note.text="Resume Nexus before enabling artwork moves.";return@setOnClickListener}
-                AlertDialog.Builder(a).setTitle("Enable verified artwork moves?")
-                    .setMessage(literal(label)+"\n"+literal(src.path)+"\n→ "+literal(dest.path)+
-                        "\n\nOnly when Organise artwork runs. You can undo verified moves in Move history.")
-                    .setNegativeButton("Back",null)
-                    .setPositiveButton("Enable"){_,_->d.dismiss();save(src,dest,power)}.show()
-            }
-        }
-        d.show()
+        AlertDialog.Builder(a).setTitle("Artwork organization")
+            .setMessage("Core renames verified originals in their actual folders and corrects their media category when recognition establishes a mismatch. Series and characters are virtual Library views; no extra copies or folders are required. Control processing from Organising Activity and undo physical moves in Move history.")
+            .setPositiveButton("Close",null).show()
     }
     private fun edit(a:Activity,scope:String,label:String,source:NexusAutomaticOrganization.Source){
         val layout=editor(a)

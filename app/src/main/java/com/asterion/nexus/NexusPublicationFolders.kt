@@ -281,6 +281,24 @@ internal object NexusPublicationFolders {
         if(category=="comics"&&com.azrael.pixivdumpsync.ChapterQueue(context).use{it.restoreStorage(account.scope);it.next()!=null})
             com.azrael.pixivdumpsync.ChapterArchives.schedule(context)
     }
+    /** Core's media-category correction resolves existing folders only.
+     * Never create a path as a side effect of identifying a Character.
+     * An explicit mapping remains authoritative; actual provider identity
+     * is rechecked at the destination mutation boundary. */
+    internal fun organizationRoot(context:Context,cloud:FgTeraboxClient,scope:String,category:String):Pair<String,Long>?{
+        require(category=="kuroha"||category=="kyora")
+        configured(context,scope,category)?.let{return requireIdentity(cloud,scope,it)}
+        val observed=automatic(context,scope,category)
+        if(observed!=null&&cacheMatchesCategory(category,observed)&&cloud.existingDirectory(observed))
+            return requireIdentity(cloud,scope,observed)
+        val owner=ownerObserved(category)
+        if(owner!=null&&cloud.existingDirectory(owner))return requireIdentity(cloud,scope,owner)
+        val retained=FgTeraboxSearchIndex(context,cloud,scope,null).use{it.destinationFolders()}
+        val selected=verifiedCandidate(category,retained.paths,retained.complete){path->cloud.existingDirectory(path)}
+            ?:return null
+        return requireIdentity(cloud,scope,selected)
+    }
+
     internal fun resolveForAccount(context:Context,account:NduSettings.UploadAccount,category:String):String =
         resolve(context,account,category,null,false)
 

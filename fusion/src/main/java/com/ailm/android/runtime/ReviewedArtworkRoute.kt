@@ -9,19 +9,20 @@ import org.json.JSONObject
 internal object ReviewedArtworkRoute {
     data class Subject(val index: Int, val id: String, val name: String,
                        val series: String, val title: String, val prominence: Double)
-    data class Decision(val key: String, val subjects: List<Subject>) {
-        fun encode() = JSONObject().put("key",key).put("subjects",JSONArray().apply {
+    data class Decision(val key: String, val subjects: List<Subject>,val originalCharacter:Boolean=false) {
+        fun encode() = JSONObject().put("key",key).put("originalCharacter",originalCharacter).put("subjects",JSONArray().apply {
             for (s in subjects) put(JSONArray(listOf(s.index,s.id,s.name,s.series,s.title,s.prominence)))
         })
 
         fun plan() = AutomationPathPolicy.plan(subjects.map {
             ResolvedCharacterPathInput(it.index,it.prominence,it.name,it.series,it.title)
-        })
+        },originalCharacter=originalCharacter)
     }
 
     fun approved(key: String, workflow: Map<String,*>, current: Map<Int,String>): Decision? {
         if (workflow["accepted"] != true || workflow["manual_correction"] != true ||
             workflow["all_subjects_resolved"] != true || workflow["queued_for_review"] != false) return null
+        if(workflow["original_character"]==true&&current.isEmpty()&&key.isNotBlank())return Decision(key,emptyList(),true)
         val rows = workflow["resolved_characters"] as? List<*> ?: return null
         val subjects = rows.map {
             val row = it as? Map<*,*> ?: return null
@@ -36,6 +37,7 @@ internal object ReviewedArtworkRoute {
     fun read(value: JSONObject, expected: String, current: Map<Int,String>): Decision? {
         if (value.optString("key") != expected) return null
         val rows = value.optJSONArray("subjects") ?: return null
+        if(value.optBoolean("originalCharacter"))return Decision(expected,emptyList(),true).takeIf{rows.length()==0&&current.isEmpty()&&expected.isNotBlank()}
         return try {
             checked(expected,List(rows.length()) { i ->
                 val row = rows.getJSONArray(i)

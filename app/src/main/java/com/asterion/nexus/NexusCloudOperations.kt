@@ -95,11 +95,13 @@ object NexusCloudOperations {
         // before any remote request; an unreadable journal cannot authorize it.
         val headroom=if(move.state in setOf("PREPARED","REQUESTED"))768 else 0
         check(bytes.size<=RECEIPT_LIMIT-headroom){"Path too long to save a recoverable cloud operation"}
-        synchronized(receiptIO){
-            val file=journal(context,move.id);val out=file.startWrite()
-            try{out.write(bytes);file.finishWrite(out)}
-            catch(e:Exception){file.failWrite(out);throw e}
-            check(bytes.contentEquals(read(file))){"Cloud operation receipt not confirmed"}
+        NexusCloudMoveReceiptIndex.write(root(context),move,{accept->allReceipts(context,accept)}){
+            synchronized(receiptIO){
+                val file=journal(context,move.id);val out=file.startWrite()
+                try{out.write(bytes);file.finishWrite(out)}
+                catch(e:Exception){file.failWrite(out);throw e}
+                check(bytes.contentEquals(read(file))){"Cloud operation receipt not confirmed"}
+            }
         }
         return move
     }
@@ -182,11 +184,17 @@ object NexusCloudOperations {
         for(account in rows.map{it.original.account}.distinct())FgTeraboxClient.forScope(context,account).requireScope(account)
         return HistoryPage(rows,page.previous,page.next,damaged,labels)
     }
+    private fun allReceipts(context:Context,accept:(Move)->Unit){
+        find(context){move->accept(move);false}
+    }
+
     internal fun pendingConflicts(context:Context,account:String,paths:List<String>,except:String?=null):Boolean=
-        find(context){move->
-            move.id!=except&&move.original.account==account&&move.state in pending&&
+        NexusCloudMoveReceiptIndex.pending(root(context),account,pending){accept->allReceipts(context,accept)}
+            .any{row->row.id!=except&&listOf(row.source,row.destination).any{p->
+                paths.any{q->NexusCloudTreeOrganization.overlaps(p,q)}
+            }&&load(context,row.id).let{move->move.original.account==account&&move.state in pending&&
                 listOf(move.original.path,move.target).any{p->paths.any{q->NexusCloudTreeOrganization.overlaps(p,q)}}
-        }!=null
+            }}
     private fun state(context:Context,move:Move,value:String,error:String=""):Move =
         persist(context,move.copy(state=value,updated=System.currentTimeMillis(),error=error))
     private fun note(context:Context,client:FgTeraboxClient,move:Move,from:String,to:String){
@@ -245,23 +253,30 @@ object NexusCloudOperations {
      * unresolved request or owner rollback. Read every journal, not just the UI page. */
     internal fun priorMoves(context:Context,account:String,candidates:Set<Long>,stop:()->Boolean={false}):Set<Long>{
         if(candidates.isEmpty())return emptySet()
-        val ids=HashSet<Long>()
-        find(context,stop){entry->
-            // CANCELLED is written only before a remote request is admitted.
-            if(entry.original.account==account&&entry.state!="CANCELLED"&&entry.original.fsId in candidates)
-                ids.add(entry.original.fsId)
-            ids.size==candidates.size
-        }
-        return ids
+        return NexusCloudMoveReceiptIndex.objects(root(context),account,candidates){accept->allReceipts(context,accept)}
+            .asSequence().filter{it.state!="CANCELLED"}.mapNotNull{row->
+                if(stop())throw InterruptedIOException("History check stopped")
+                load(context,row.id).takeIf{it.original.account==account&&it.state!="CANCELLED"&&it.original.fsId in candidates}
+                    ?.original?.fsId
+            }.toSet()
     }
+    /** A previously verified move (for example acquisition organization)
+     * does not forbid a later independently verified Character rename.
+     * Unresolved operations and explicit rollback remain owner-review cases. */
+    private fun artworkPriorConflict(context:Context,remote:Remote):Boolean=
+        NexusCloudMoveReceiptIndex.objects(root(context),remote.account,setOf(remote.fsId)){accept->allReceipts(context,accept)}
+            .any{row->row.state!="CANCELLED"&&row.state!="MOVED"&&load(context,row.id).let{entry->
+                entry.original.account==remote.account&&entry.original.fsId==remote.fsId&&
+                    entry.state!="CANCELLED"&&entry.state!="MOVED"
+            }}
     private fun parent(path:String)=path.substringBeforeLast('/').ifEmpty{"/"}
     /** The source identity shown in the confirmation is re-read before mutation. */
     @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,artwork:ArtworkBinding?=null,
-                           recoverAutomatically:Boolean=false,canProceed:()->Boolean={true}):Move{
+                           recoverAutomatically:Boolean=false,expectedDestinationId:Long?=null,canProceed:()->Boolean={true}):Move{
         require(!recoverAutomatically||automatic&&artwork==null)
         val destination=target(directory,name)
         return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path),parent(destination)),{!canProceed()}){
-            moveLocked(context,expected,destination,automatic,artwork,recoverAutomatically,canProceed)
+            moveLocked(context,expected,destination,automatic,artwork,recoverAutomatically,canProceed,expectedDestinationId=expectedDestinationId)
         }
     }
     /** Reuse the normal verified move, with a durable receipt handed back
@@ -275,7 +290,7 @@ object NexusCloudOperations {
         }
     }
     private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,recoverAutomatically:Boolean,canProceed:()->Boolean,
-                           onPrepared:((Move)->Unit)?=null):Move{
+                           onPrepared:((Move)->Unit)?=null,expectedDestinationId:Long?=null):Move{
         require(destination!=expected.path){"Source and destination are identical"}
         check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path,destination))){
             "Reconcile the affected cloud operation first"
@@ -286,7 +301,7 @@ object NexusCloudOperations {
         check(expected.same(current)){"Selected source changed"}
         if(automatic){
             check(expected.md5.isNotEmpty()&&current.md5==expected.md5){"Automatic routing requires matching remote checksum"}
-            check(current.fsId !in priorMoves(context,current.account,setOf(current.fsId))){"Prior move requires explicit owner review"}
+            check(if(artwork==null)current.fsId !in priorMoves(context,current.account,setOf(current.fsId)) else !artworkPriorConflict(context,current)){"Prior move requires explicit owner review"}
         }
         artwork?.let{
             require(it.imageId>0&&it.sha.matches(Regex("[a-f0-9]{64}")))
@@ -316,7 +331,8 @@ object NexusCloudOperations {
             entry=state(context,entry,"REQUESTED")
             registry.job(job,"RECEIVING",0,null)
             client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes,current.fsId,current.md5){
-                !Thread.currentThread().isInterrupted && canProceed() && artworkStillBound()
+                !Thread.currentThread().isInterrupted && canProceed() && artworkStillBound() &&
+                    (expectedDestinationId==null||client.directoryIdentity(current.account,parent(destination))==expectedDestinationId)
             }
             return reconcileInternal(context,entry,false)
         }catch(e:FgTeraboxClient.MoveNotStarted){
@@ -343,7 +359,7 @@ object NexusCloudOperations {
             return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Identity reported at both paths")
         // Prove the old path is absent, or occupied by a different identity.
         // An exception from fileDetails alone may be an outage, not absence.
-        if(duplicate==null){
+        if(duplicate==null&&!runCatching{client.confirmedPathAbsent(move.original.account,former)}.getOrDefault(false)){
             try{
                 NexusOrganizationListing.walk(context,client,move.original.account,parent(former),{!current()}){_,row->
                     check(row.id!=move.original.fsId||(!row.folder&&row.path==wanted)){

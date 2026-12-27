@@ -389,6 +389,12 @@ internal class FusionResolutionStore(
             while (rows.moveToNext()) put(rows.getInt(0), rows.getString(1))
         } }
 
+    fun currentResolvedSubjectIdentities(imageId:Int):Map<Int,String> =
+        database.readableDatabase.rawQuery("SELECT subject_index,resolved_character_id FROM fusion_image_subjects "+
+            "WHERE image_id=? AND status IN ('corrected','resolved') AND resolved_character_id IS NOT NULL",arrayOf(imageId.toString())).use{rows->
+            buildMap{while(rows.moveToNext())put(rows.getInt(0),rows.getString(1))}
+        }
+
     fun allSubjectIdentitiesResolved(imageId: Int): Boolean =
         database.readableDatabase.rawQuery(
             """SELECT COUNT(*), COUNT(CASE WHEN status IN ('corrected','resolved')

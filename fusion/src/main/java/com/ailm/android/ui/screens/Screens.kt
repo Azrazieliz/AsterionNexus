@@ -7602,7 +7602,28 @@ private fun org.json.JSONObject.reviewRecordedScore(key: String): Double? =
 
 private fun reviewIdentityCandidates(payloadJson: String, selectedSubjectIndex: Int?): List<ReviewIdentityCandidate> =
     runCatching {
-        val subjects = org.json.JSONObject(payloadJson).optJSONArray("subjects") ?: return@runCatching emptyList()
+        val payload=org.json.JSONObject(payloadJson)
+        val native=payload.optString("native_recognition").takeIf{it.isNotBlank()}?.let{org.json.JSONObject(it)}
+        if(native!=null){
+            val subjects=native.optJSONArray("subjects")?:return@runCatching emptyList()
+            return@runCatching buildList {
+                for(i in 0 until subjects.length()){
+                    if(selectedSubjectIndex!=null&&i!=selectedSubjectIndex||selectedSubjectIndex==null&&subjects.length()!=1)continue
+                    val members=subjects.optJSONObject(i)?.optJSONArray("members")?:continue
+                    for(j in 0 until members.length()){
+                        val member=members.getJSONObject(j)
+                        val best=member.optJSONObject("rankSummary")?.optJSONObject("best")
+                        val witness=member.optJSONObject("alternateViewReview")
+                        for(candidate in listOfNotNull(best,witness)){
+                            val id=candidate.optString("identity").takeIf{it.matches(Regex("CH[0-9]+"))}?:continue
+                            add(ReviewIdentityCandidate(i,id,candidate.optString("canonicalName").ifBlank{id},
+                                candidate.optString("seriesCode"),candidate.reviewRecordedScore("probability"),null,null,true))
+                        }
+                    }
+                }
+            }.distinctBy{it.subjectIndex to it.id}
+        }
+        val subjects = payload.optJSONArray("subjects") ?: return@runCatching emptyList()
         buildList {
             for (i in 0 until subjects.length()) {
                 val subject = subjects.optJSONObject(i) ?: continue

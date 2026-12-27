@@ -153,6 +153,9 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     if(analysing)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                     if(status.isNotBlank())Text(status,Modifier.padding(horizontal=12.dp,vertical=5.dp),
                         style=MaterialTheme.typography.bodySmall,maxLines=3,overflow=TextOverflow.Ellipsis)
+                    selection?.takeIf{it.remote!=null}?.let{opened->
+                        NexusArtworkCategoryReview(opened.id,opened.pin)
+                    }
                     val details:@Composable (Modifier)->Unit={extent->
                     Box(extent){
                         val opened=selection
@@ -228,4 +231,38 @@ private fun MetadataArtworkPreview(uri:Uri,title:String,modifier:Modifier,onRati
             }
         }
     }
+}
+
+/** A small, one-purpose owner correction. It does not change content
+ * ratings, invent labels for other images, or rename a file on dialog tap. */
+@Composable private fun NexusArtworkCategoryReview(imageId:Int,pin:com.ailm.android.runtime.StandaloneRuntime.NexusRatingSource){
+    val c=LocalContext.current.applicationContext
+    val task=rememberCoroutineScope()
+    var choice by remember(imageId,pin){mutableStateOf<String?>(null)}
+    var shown by remember(imageId,pin){mutableStateOf(false)}
+    var busy by remember(imageId,pin){mutableStateOf(false)}
+    var error by remember(imageId,pin){mutableStateOf<String?>(null)}
+    LaunchedEffect(imageId,pin){choice=withContext(Dispatchers.IO){
+        runCatching{NexusArtworkCategoryEvidence.category(c,pin)}.getOrNull()
+    }}
+    fun submit(value:String?){
+        shown=false;busy=true;error=null
+        task.launch{
+            try{choice=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusArtworkCategoryEvidence.correct(c,imageId,pin,value)}}
+            catch(cancel:CancellationException){throw cancel}
+            catch(failure:Exception){error=failure.message?:"Category review failed."}
+            finally{busy=false}
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+        Text(when(choice){"artwork"->"Category: Artwork";"cosplay"->"Category: Cosplay";else->"Category: not reviewed"},Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+        TextButton(onClick={shown=true},enabled=!busy){Text(if(busy)"Verifying original…" else "Correct category")}
+    }
+    error?.let{Text(it,Modifier.padding(horizontal=10.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
+    if(shown)AlertDialog(onDismissRequest={shown=false},title={Text("Original category")},text={Column{
+        Text("Choose the actual medium. Core can use this exact reviewed original on its next verified filing. This is separate from rating.")
+        TextButton(onClick={submit("artwork")}){Text("Artwork")}
+        TextButton(onClick={submit("cosplay")}){Text("Cosplay")}
+        TextButton(onClick={submit(null)}){Text("Unknown / remove correction")}
+    }},confirmButton={TextButton(onClick={shown=false}){Text("Cancel")}})
 }

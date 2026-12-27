@@ -255,7 +255,7 @@ fun NexusWorkspace(
 private fun NexusProcessingActivity(onRoute:(String)->Unit){
     val activity=LocalContext.current as Activity
     data class CloudCycle(val label:String,val status:String,val enabled:Int,val scope:String,
-                          val artwork:Boolean,val powered:Boolean)
+                          val powered:Boolean)
     var cloud by remember{mutableStateOf<List<CloudCycle>>(emptyList())}
     var translations by remember{mutableStateOf<List<NexusTranslationQueue.ActivityEntry>>(emptyList())}
     var cloudError by remember{mutableStateOf(false)}
@@ -275,7 +275,6 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
                     val sources=NexusAutomaticOrganization.sources(activity,account.scope)
                     CloudCycle(account.label,NexusAutomaticOrganization.lastStatus(activity,account.scope),
                         sources.count{it.enabled},account.scope,
-                        NexusArtworkOrganization.settings(activity,account.scope).enabled,
                         com.azrael.pixivdumpsync.AppPower.enabled(activity))
                 }}
                 val t=runCatching{NexusTranslationQueue(activity).activityPage(if(expanded)24 else 5)}
@@ -314,13 +313,12 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
                     1->"1 file source enabled"
                     else->"${cycle.enabled} file sources enabled"
                 }
-                Text(files+(if(cycle.artwork)" · Artwork moves enabled" else " · Artwork moves off"),fontSize=12.sp,color=C_MUTED)
+                Text(files+" · Artwork organization automatic",fontSize=12.sp,color=C_MUTED)
                 if(!cycle.powered)Text("Nexus paused · Folder choices retained",fontSize=12.sp,color=C_MUTED)
                 else if(cycle.enabled>0)Text(cycle.status,fontSize=12.sp,color=C_MUTED)
-                else if(!cycle.artwork)Text("Choose where incoming files arrive to get started.",fontSize=12.sp,color=C_MUTED)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     TextButton(onClick={NexusOrganizationActions.configureAccount(activity,cycle.scope,cycle.label)}){Text("File sources")}
-                    TextButton(onClick={NexusOrganizationActions.artwork(activity,cycle.scope,cycle.label)}){Text("Artwork folders")}
+                    TextButton(onClick={NexusOrganizationActions.artwork(activity,cycle.scope,cycle.label)}){Text("Artwork organization")}
                 }
             }
         }

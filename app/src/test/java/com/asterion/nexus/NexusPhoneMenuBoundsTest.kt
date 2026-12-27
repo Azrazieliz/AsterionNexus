@@ -33,8 +33,8 @@ class NexusPhoneMenuBoundsTest {
         }
     }
     @Test fun mainMenuHasExactlyTheTwoOwnerRequestedDestinations() {
-        assertEquals(listOf("Home","Library"),NexusLibraryNavigationMenu.choices.map(NexusLibraryNavigationMenu::label))
-        assertEquals(listOf("Home","Folders"),NexusLibraryNavigationMenu.choices)
+        assertEquals(listOf("Home","Folders","Series"),NexusLibraryNavigationMenu.choices.map(NexusLibraryNavigationMenu::label))
+        assertEquals(listOf("Home","Folders","Series"),NexusLibraryNavigationMenu.choices)
         for(contextual in listOf("Library:DeviceFolders","Collections","EpisodeAssembly","CloudConnect"))
             assertFalse(contextual in NexusLibraryNavigationMenu.choices)
     }

@@ -881,7 +881,7 @@ public final class FgTeraboxClient {
             throw new IllegalArgumentException("Invalid move");
         String scope=metadataScope();
         if(!scope.isEmpty())requireScope(scope);
-        if(expectedId>0)requireMovedIdentity(fileDetails(from),from,expectedSize,expectedId,expectedMd5);
+        if(expectedId>0)requireMovedIdentity(selectedFileMetadata(from),from,expectedSize,expectedId,expectedMd5);
         if(!scope.isEmpty())requireScope(scope);
         JSONArray files=new JSONArray();
         files.put(new JSONObject().put("path",from).put("dest",dest)
@@ -889,7 +889,7 @@ public final class FgTeraboxClient {
         if(!canProceed.getAsBoolean())throw new MoveNotStarted();
         try{manageCloudFile("move",files);}
         finally{invalidateCloudFolder(cloudParent(from));invalidateCloudFolder(dest);}
-        JSONObject readBack=fileDetails(target);
+        JSONObject readBack=selectedFileMetadata(target);
         if(!target.equals(readBack.optString("path","")))
             throw new IOException("Move response unverified: destination path");
         long remoteSize=FgCloudRevision.number(readBack,"size",-1);
@@ -1582,6 +1582,11 @@ public final class FgTeraboxClient {
     /** Independent exact-location evidence for catalogue reconciliation.
      * Undocumented provider codes and malformed responses are NOT absence. */
     enum PathPresence { PRESENT, ABSENT, UNKNOWN }
+    /** Exact provider proof of absence is distinct from a generic error.
+     * Callers may skip full directory enumeration only for this exact path. */
+    public boolean confirmedPathAbsent(String expectedScope,String path)throws Exception {
+        return probePathPresence(expectedScope,path)==PathPresence.ABSENT;
+    }
     PathPresence probePathPresence(String expectedScope,String path)throws Exception{
         String safe=safePath(path);
         requireScope(expectedScope);

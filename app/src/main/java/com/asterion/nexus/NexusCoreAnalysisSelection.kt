@@ -96,6 +96,12 @@ internal object NexusCoreAnalysisSelection {
             }
             override fun usesNativeRecognition(ref:CoreOwnerArtworkAnalysis.Ref):Boolean =
                 state(c)==State.Unselected&&nativeRecognition.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)
+            override fun recognitionRoster(ref:CoreOwnerArtworkAnalysis.Ref):String? =
+                if(state(c)==State.Unselected)nativeRecognition.recognitionRoster(ref) else null
+            override fun reviewedIdentities(ref:CoreOwnerArtworkAnalysis.Ref,values:List<String>):List<CoreOwnerArtworkAnalysis.CanonicalIdentity>? =
+                if(state(c)==State.Unselected)nativeRecognition.reviewedIdentities(ref,values) else null
+            override fun reviewedRating(ref:CoreOwnerArtworkAnalysis.Ref,term:String):String? =
+                if(state(c)==State.Unselected)nativeRecognition.reviewedRating(ref,term) else null
             override fun routeCurrent(ref:CoreOwnerArtworkAnalysis.Ref,route:CoreOwnerArtworkAnalysis.NativeRoute):Boolean =
                 state(c)==State.Unselected&&nativeRecognition.routeCurrent(ref,route)
             override fun verify(ref:CoreOwnerArtworkAnalysis.Ref, signal:CancellationSignal, current:()->Unit):Long {

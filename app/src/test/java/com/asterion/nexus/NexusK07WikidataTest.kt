@@ -32,4 +32,24 @@ class NexusK07WikidataTest {
         assertEquals("フリーレン",name)
         assertEquals(setOf("Frieren","Frieren the Mage"),aliases.toSet())
     }
+    @Test fun directWorkStatementsDoNotWaitForReverseIndex(){
+        val hash="b".repeat(64)
+        fun claim(id:String,rank:String,property:String="P674")=JSONObject().put("rank",rank)
+            .put("mainsnak",JSONObject().put("property",property).put("snaktype","value")
+                .put("datavalue",JSONObject().put("type","wikibase-entityid")
+                    .put("value",JSONObject().put("entity-type","item").put("id",id))))
+        val row=JSONObject().put("claims",JSONObject().put("P674",org.json.JSONArray()
+            .put(claim("Q1","normal")).put(claim("Q2","preferred")).put(claim("Q3","deprecated"))
+            .put(claim("Q4","normal","P179")).put(claim("Q1","preferred"))))
+        val found=NexusK07Wikidata.directMemberships(row,hash)
+        assertEquals(listOf("Q1","Q2"),found.map{it.id})
+        assertTrue(found.all{it.sha==hash&&it.relation=="P674"})
+    }
+    @Test fun signedLegacyWorkPinSurvivesNameChanges(){
+        val legacy=JSONObject().put("canonicalName","New title").put("provenance",JSONObject()
+            .put("evidence",org.json.JSONArray(listOf("https://www.wikidata.org/wiki/Q9","sha256:example"))))
+        assertEquals("Q9",NexusK07Wikidata.signedWork(legacy))
+        legacy.getJSONObject("provenance").getJSONArray("evidence").put("https://www.wikidata.org/wiki/Q10")
+        assertTrue(runCatching{NexusK07Wikidata.signedWork(legacy)}.isFailure)
+    }
 }
