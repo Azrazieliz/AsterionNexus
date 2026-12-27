@@ -18,28 +18,17 @@ object NduSettings {
     fun cloudOnly(ctx:Context):Boolean = true
     // A generation is a revocation boundary, not a transfer grant. The
     // outbox separately binds each one-off approval to one exact request.
-    private const val UPLOAD_POLICY="publication-epoch"
-    private const val PHONE_WAKE="confirmed-phone-wake"
-    internal fun policyEpoch(ctx:Context):Long=ctx.getSharedPreferences(PREF,0).getLong(UPLOAD_POLICY,1L)
-    internal fun oneOffEpoch(ctx:Context):Long{
-        val state=ctx.getSharedPreferences(PREF,0)
-        if(enabled(ctx))return 0L
-        return state.getLong(PHONE_WAKE,0L).takeIf{it>0L&&it==state.getLong(UPLOAD_POLICY,1L)}?:0L
-    }
+    internal fun policyEpoch(ctx:Context):Long=try{FgPermanentStorage.publicationEpoch(ctx)}catch(_:Exception){0L}
+    internal fun oneOffEpoch(ctx:Context):Long=try{FgPermanentStorage.phoneWakeEpoch(ctx)}catch(_:Exception){0L}
     internal fun allowsPass(ctx:Context,oneOff:Long,power:AppPower.Ticket?=null):Boolean=
         cloudOnly(ctx)&&(if(power==null)AppPower.enabled(ctx) else AppPower.current(ctx,power))&&
             (if(oneOff==0L)enabled(ctx) else oneOff>0L&&oneOffEpoch(ctx)==oneOff)
     @Synchronized internal fun requestPhoneWake(ctx:Context,epoch:Long){
         check(epoch>0L&&epoch==policyEpoch(ctx)&&AppPower.enabled(ctx)&&cloudOnly(ctx))
-        if(!enabled(ctx)&&oneOffEpoch(ctx)!=epoch)
-            check(ctx.getSharedPreferences(PREF,0).edit().putLong(PHONE_WAKE,epoch).commit())
+        if(!enabled(ctx)&&oneOffEpoch(ctx)!=epoch)FgPermanentStorage.requestPhoneWake(ctx,epoch)
     }
     @Synchronized internal fun setPaused(ctx:Context,paused:Boolean){
         if(enabled(ctx) == !paused)return
-        if(paused){
-            check(ctx.getSharedPreferences(PREF,0).edit().remove(PHONE_WAKE)
-                .putLong(UPLOAD_POLICY,Math.incrementExact(policyEpoch(ctx))).commit())
-        }
         FgPermanentStorage.pause(ctx,paused)
         if(paused)NduPhoneBodyCancellation.live.powerOff()
         NduCloudScheduler.configure(ctx,!paused)

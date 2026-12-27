@@ -27,11 +27,23 @@ public final class FgPermanentStorage {
     private static volatile Owner active;
     private static volatile boolean loaded;
     private static volatile PendingIdentity pending;
+    private static volatile PublicationPolicy activePolicy;
+    private static final class PublicationPolicy {
+        final long epoch,wake;
+        PublicationPolicy(long epoch,long wake)throws IOException{
+            if(epoch<=0||(wake!=0&&wake!=epoch))throw new IOException("Invalid saved publication policy");
+            this.epoch=epoch;this.wake=wake;
+        }
+    }
+
     // Keep an ambiguous installation closed to workers. The migration worker
     // can authenticate distinct legacy sessions outside the SQLite lock.
     static final class PendingIdentity extends IOException {
         final Owner base;
         final List<String> sessions;
+        // Only a positively refused browser login AND root with a retained
+        // owner commitment can offer the same-identity replacement form.
+        volatile boolean browserExpired;
         PendingIdentity(Owner base,Set<String> sessions){
             super("Waiting for historical storage verification");
             this.base=base;
@@ -84,6 +96,8 @@ public final class FgPermanentStorage {
                 "browser TEXT NOT NULL,upload TEXT NOT NULL,host TEXT NOT NULL,generation TEXT NOT NULL,"+
                 "sealed TEXT NOT NULL,iv TEXT NOT NULL,subject TEXT,named INTEGER NOT NULL,"+
                 "paused INTEGER NOT NULL,expired INTEGER NOT NULL,recovery INTEGER NOT NULL)");
+            opened.execSQL("CREATE TABLE IF NOT EXISTS publication_policy (id INTEGER PRIMARY KEY CHECK(id=1),epoch INTEGER NOT NULL,wake INTEGER NOT NULL)");
+            opened.execSQL("CREATE TABLE IF NOT EXISTS recovery_steps (generation TEXT NOT NULL,step TEXT NOT NULL,PRIMARY KEY(generation,step)) WITHOUT ROWID");
             database=opened;
         }
         return database;
@@ -100,6 +114,44 @@ public final class FgPermanentStorage {
         db.execSQL("INSERT OR REPLACE INTO owner VALUES(1,?,?,?,?,?,?,?,?,?,?,?)",new Object[]{
             value.browser,value.upload,value.host,value.generation,value.sealed,value.iv,value.subject,
             value.named?1:0,value.paused?1:0,value.expired?1:0,value.recovery?1:0});
+    }
+    private static void writePolicy(SQLiteDatabase db,PublicationPolicy policy){
+        db.execSQL("INSERT OR REPLACE INTO publication_policy VALUES(1,?,?)",new Object[]{policy.epoch,policy.wake});
+    }
+    // Only the first migration reads the former donor's policy preferences.
+    // An owner pause and its approval revocation now share one transaction.
+    private static synchronized PublicationPolicy policy(Context context)throws IOException{
+        main(context);
+        if(activePolicy!=null)return activePolicy;
+        SQLiteDatabase db=db(context);
+        PublicationPolicy value=null;
+        db.beginTransaction();
+        try{
+            try(Cursor row=db.rawQuery("SELECT epoch,wake FROM publication_policy WHERE id=1",null)){
+                if(row.moveToFirst())value=new PublicationPolicy(row.getLong(0),row.getLong(1));
+            }
+            if(value==null){
+                SharedPreferences old=context.getSharedPreferences("nocturne_ndus_cloud",0);
+                long epoch=old.getLong("publication-epoch",1L),wake=old.getLong("confirmed-phone-wake",0L);
+                value=new PublicationPolicy(epoch,wake==epoch?wake:0L);
+                writePolicy(db,value);
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        // Commit the row before exposing it as the process authority.
+        activePolicy=value;return value;
+    }
+    public static long publicationEpoch(Context context)throws IOException{return policy(context).epoch;}
+    public static synchronized long phoneWakeEpoch(Context context)throws IOException{
+        Owner owner=checked(context);
+        return owner!=null&&owner.paused?policy(context).wake:0L;
+    }
+    public static synchronized void requestPhoneWake(Context context,long epoch)throws IOException{
+        Owner owner=checked(context);PublicationPolicy old=policy(context);
+        if(owner==null||!owner.paused||epoch!=old.epoch)throw new IOException("Publication approval changed");
+        if(old.wake==epoch)return;
+        PublicationPolicy next=new PublicationPolicy(epoch,epoch);
+        writePolicy(db(context),next);activePolicy=next;
     }
     public static Owner checked(Context context)throws IOException{
         if(loaded)return active;
@@ -136,7 +188,7 @@ public final class FgPermanentStorage {
     static synchronized Owner verified(Context context,PendingIdentity observed,String token,String proof)throws Exception{
         main(context);
         if(loaded)return active;
-        require(pending==observed&&observed.sessions.contains(token));
+        require(pending==observed&&(observed.sessions.contains(token)||observed.browserExpired&&observed.base.subject!=null));
         Owner base=observed.base;
         String[] parts=FgTeraboxClient.sealCookie(token);
         Owner result=new Owner(base.browser,base.upload,base.host,base.generation,parts[0],parts[1],
@@ -168,7 +220,13 @@ public final class FgPermanentStorage {
             UUID.randomUUID().toString(),parts[0],parts[1],subject,now!=null&&now.named,
             now!=null&&now.paused,false,true);
         if(!token.equals(replacement.token()))throw new IOException("Session verification failed");
-        write(db(context),replacement);
+        SQLiteDatabase db=db(context);
+        db.beginTransaction();
+        try{
+            write(db,replacement);
+            db.execSQL("DELETE FROM recovery_steps");
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
         active=replacement;
         return replacement;
     }
@@ -183,15 +241,60 @@ public final class FgPermanentStorage {
         if(owner.expired!=expired)persist(context,owner.flags(owner.subject,owner.paused,expired,!expired));
         return true;
     }
-    public static synchronized void recovered(Context context,String generation)throws IOException{
+    private static Owner recoveryOwner(Context context,String generation,boolean paused)throws IOException{
+        main(context);
         Owner owner=checked(context);
-        if(owner!=null&&owner.generation.equals(generation)&&owner.recovery&&!owner.expired)
-            persist(context,owner.flags(owner.subject,owner.paused,false,false));
+        if(owner==null||!owner.generation.equals(generation)||owner.paused!=paused||owner.expired||!owner.recovery)
+            throw new IOException("Filesystem recovery scope changed");
+        return owner;
+    }
+    private static void recoveryName(String step)throws IOException{
+        if(step==null||!step.matches("[a-z][a-z-]{0,63}"))throw new IOException("Invalid recovery step");
+    }
+    /** A busy downstream queue cannot force all other queues to repeat
+     * their recovery. These markers carry no new transfer authorization. */
+    public static synchronized boolean recoveryStepDone(Context context,String generation,boolean paused,String step)throws IOException{
+        recoveryOwner(context,generation,paused);recoveryName(step);
+        try(Cursor row=db(context).rawQuery("SELECT 1 FROM recovery_steps WHERE generation=? AND step=?",new String[]{generation,step})){
+            return row.moveToFirst();
+        }
+    }
+    public static synchronized void recoveryStepCompleted(Context context,String generation,boolean paused,String step)throws IOException{
+        recoveryOwner(context,generation,paused);recoveryName(step);
+        db(context).execSQL("INSERT OR IGNORE INTO recovery_steps(generation,step) VALUES(?,?)",new Object[]{generation,step});
+    }
+    public static synchronized void recovered(Context context,String generation,boolean paused)throws IOException{
+        Owner owner=recoveryOwner(context,generation,paused);
+        Owner completed=owner.flags(owner.subject,owner.paused,false,false);
+        SQLiteDatabase db=db(context);
+        db.beginTransaction();
+        try{
+            write(db,completed);
+            db.execSQL("DELETE FROM recovery_steps WHERE generation=?",new Object[]{generation});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        active=completed;
     }
     public static synchronized void pause(Context context,boolean paused)throws IOException{
+        main(context);
         Owner owner=checked(context);
         if(owner==null)throw new IOException("Storage unavailable");
-        persist(context,owner.flags(owner.subject,paused,owner.expired,owner.recovery||!paused));
+        if(owner.paused==paused)return;
+        Owner update=owner.flags(owner.subject,paused,owner.expired,owner.recovery||!paused);
+        PublicationPolicy previous=policy(context);
+        PublicationPolicy next=new PublicationPolicy(paused?Math.incrementExact(previous.epoch):previous.epoch,0L);
+        SQLiteDatabase db=db(context);
+        db.beginTransaction();
+        try{
+            write(db,update);
+            writePolicy(db,next);
+            // Deliberate policy changes form a new recovery pass, not a
+            // different account or a different credential generation.
+            db.execSQL("DELETE FROM recovery_steps WHERE generation=?",new Object[]{owner.generation});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        activePolicy=next;
+        active=update;
     }
     private static void persist(Context context,Owner value){
         write(db(context),value);

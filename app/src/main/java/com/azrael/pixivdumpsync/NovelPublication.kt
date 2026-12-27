@@ -43,20 +43,19 @@ internal object NovelPublication {
         db.execSQL("CREATE INDEX novel_job ON novel_publications(uri,upload_scope,name,folder_id)")
     }
 
-    /** Read only the owner's current explicit Books mapping. A browsing
-     * account alone, an inferred folder or a legacy unassigned job remain local. */
-    fun destination(app:Context):Pair<String,String>?{
-        val (scope,path)=NexusCloudPublication.acquisitionDestination(app,CATEGORY)?:return null
-        if(path.isNullOrBlank()||path=="/")return null
-        // Removing the account while this is read cannot convert an old
-        // browsing session into a new outbound grant.
-        val browser=NduSettings.browserForReceipt(app,scope)?:return null
-        if(NexusPublicationFolders.configured(app,browser,CATEGORY)!=path)return null
-        return scope to NduSettings.validateDirectory(path)
+    /** New downloads bind the one saved owner immediately. The actual
+     * Books folder is discovered by the worker when no explicit mapping
+     * exists; an unspecified folder must not silently produce a local-only
+     * book on a connected installation. Local-only historic tasks survive. */
+    fun destination(app:Context):Pair<String,String?>?{
+        val owner=com.openlocal.office.core.FgPermanentStorage.checked(app)?:return null
+        val path=NexusPublicationFolders.configured(app,owner.browser,CATEGORY)
+        return owner.upload to path?.let(NduSettings::validateDirectory)
     }
 
-    class DestinationIssue:java.io.IOException(
-        "Restore the selected TeraBox account and Books folder, then retry. No other destination was used.")
+    class DestinationIssue(val retryAt:Long?=null,cause:Throwable?=null):java.io.IOException(
+        if(retryAt!=null)"Storage temporarily unavailable; the original Books destination will retry."
+        else "Waiting for the original Books destination. Saved chapters are unchanged.",cause)
 
     class Binding(val task:NovelEpubTask,private val account:NduSettings.UploadAccount?,private val epoch:Long){
         fun requireCurrent(app:Context){
@@ -76,7 +75,14 @@ internal object NovelPublication {
         return try{bindSelected(app,db,task,stop,task.scope)}
         catch(stopped:CancellationException){throw stopped}
         catch(stopped:InterruptedException){throw stopped}
-        catch(_:Exception){throw DestinationIssue()}
+        catch(error:Exception){
+            val owner=com.openlocal.office.core.FgPermanentStorage.current(app)
+            val hold=owner==null||owner.upload!=task.scope||owner.paused||owner.expired||
+                error is com.asterion.nexus.DestinationMappingRequired||error is IllegalStateException||error is IllegalArgumentException
+            val retry=if(hold)null else (error as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
+                ?:System.currentTimeMillis()+60_000L
+            throw DestinationIssue(retry,error)
+        }
     }
     private fun bindSelected(app:Context,db:NovelEpubQueue,task:NovelEpubTask,stop:()->Boolean,scope:String):Binding{
         val epoch=NduSettings.policyEpoch(app)
@@ -86,15 +92,18 @@ internal object NovelPublication {
             ?:error("Waiting for the original destination.")
         check(NduSettings.stillAuthorized(app,account)){"Waiting for the original destination."}
         val cloud=FgTeraboxClient.forScope(app,account.browserScope)
-        val (path,folder)=NexusPublicationFolders.requireIdentity(cloud,account.browserScope,
-            checkNotNull(task.destination),task.folder.takeIf{it>0L})
-        check(active()&&path==task.destination&&NduSettings.stillAuthorized(app,account)){
+        if(task.folder>0L)check(!task.destination.isNullOrBlank()){ "Pinned Books destination is incomplete" }
+        val selected=task.destination?:NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
+        val (path,folder)=NexusPublicationFolders.requireIdentity(cloud,account.browserScope,selected,task.folder.takeIf{it>0L})
+        check(active()&&(task.destination==null||path==task.destination)&&NduSettings.stillAuthorized(app,account)){
             "Restore the selected Books folder and retry. No other destination was used."
         }
-        check(db.writableDatabase.update("novels",ContentValues().apply{put("folder_id",folder)},
-            "url=? AND selection=? AND claim=? AND state='WORKING' AND upload_scope=? AND destination=? AND folder_id=?",
-            arrayOf(task.url,task.selection,task.claim,scope,path,task.folder.toString()))==1)
-        return Binding(task.copy(folder=folder),account,epoch).also{it.requireCurrent(app)}
+        val where="url=? AND selection=? AND claim=? AND state='WORKING' AND upload_scope=? AND folder_id=? AND "+
+            (if(task.destination==null)"destination IS NULL" else "destination=?")
+        val args=arrayOf(task.url,task.selection,task.claim,scope,task.folder.toString())+
+            listOfNotNull(task.destination)
+        check(db.writableDatabase.update("novels",ContentValues().apply{put("destination",path);put("folder_id",folder)},where,args)==1)
+        return Binding(task.copy(destination=path,folder=folder),account,epoch).also{it.requireCurrent(app)}
     }
 
     private fun origin(url:String,selection:String,signature:String):String{

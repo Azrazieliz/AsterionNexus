@@ -151,26 +151,30 @@ internal fun FilesystemConnection(dismiss:()->Unit,expected:String?=null,recheck
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
     var attempt by remember{mutableIntStateOf(0)}
-    val directory by produceState<Result<List<FgTeraboxClient.Account>>?>(null,attempt){
+    val directory by produceState<Result<FgTeraboxClient.ConnectionView>?>(null,attempt){
         value=try{Result.success(runInterruptible(Dispatchers.IO){
             recheck()
-            FgTeraboxClient.checkedAccounts(app).also{if(expected!=null)check(it.single().scope==expected)}
+            FgTeraboxClient.connectionView(app).also{if(expected!=null)check(it.account?.scope==expected)}
         })}catch(c:CancellationException){throw c}catch(e:Exception){Result.failure(e)}
     }
-    val entries=directory?.getOrNull()
-    val owner=entries?.singleOrNull()
+    val view=directory?.getOrNull()
+    val owner=view?.account
     val ready by rememberUpdatedState(connected)
-    val existing=owner!=null&&!NduSettings.expired(app)
-    if(existing&&!busy){
+    if(view?.ready==true&&!busy){
         LaunchedEffect(owner){ready(checkNotNull(owner))}
         return
     }
     fun close(){if(!busy){input="";dismiss()}}
-    AlertDialog(onDismissRequest=::close,title={Text(if(owner!=null)"Reconnect" else "Connect")},text={
+    AlertDialog(onDismissRequest=::close,title={Text(when{
+        view?.verifyingHistory==true&&view.requiresCredential==false->"Restoring Library"
+        owner!=null->"Reconnect"
+        else->"Connect"
+    })},text={
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
             when{
                 directory==null->LinearProgressIndicator(Modifier.fillMaxWidth())
-                entries==null->Text("Saved storage unavailable. Files and pending work are unchanged.")
+                view==null->Text("Saved storage unavailable. Files and pending work are unchanged.")
+                !view.requiresCredential->Text("Verifying existing storage. Files and pending work are unchanged.")
                 else->OutlinedTextField(input,{input=it},enabled=!busy,singleLine=true,label={Text("NDUS")},
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
                     visualTransformation=PasswordVisualTransformation())
@@ -179,16 +183,20 @@ internal fun FilesystemConnection(dismiss:()->Unit,expected:String?=null,recheck
             if(error.isNotBlank())Text(error)
         }
     },confirmButton={
-        if(directory?.isFailure==true)TextButton(onClick={attempt++}){Text("Retry")}
-        else TextButton(enabled=entries!=null&&!busy&&input.isNotBlank(),onClick={
+        if(directory?.isFailure==true||view?.verifyingHistory==true&&!view.requiresCredential)TextButton(onClick={
+            NexusCloudPublication.restoreAsync(app);attempt++
+        }){Text("Retry")}
+        else TextButton(enabled=view?.requiresCredential==true&&!busy&&input.isNotBlank(),onClick={
             val supplied=input
             input="";busy=true;error=""
             tasks.launch{
                 try{
                     val verified=runInterruptible(Dispatchers.IO){
                         recheck()
-                        check(FgTeraboxClient.checkedAccounts(app).singleOrNull()?.scope==owner?.scope)
-                        NexusCloudPublication.connect(app,supplied)
+                        val current=FgTeraboxClient.connectionView(app)
+                        check(current.account?.scope==owner?.scope)
+                        if(current.ready)checkNotNull(current.account)
+                        else{check(current.requiresCredential);NexusCloudPublication.connect(app,supplied)}
                     }
                     ready(verified)
                 }catch(c:CancellationException){throw c}
@@ -206,11 +214,16 @@ internal fun FilesystemConnection(dismiss:()->Unit,expected:String?=null,recheck
 @Composable
 internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit)=FilesystemConnection(dismiss,connected={ready()})
 
+private var activeFilesystemSheet=java.lang.ref.WeakReference<androidx.activity.ComponentDialog>(null)
+
 internal fun showFilesystemConnection(owner:android.app.Activity,expected:String?=null,
                                       recheck:()->Unit={},ready:()->Unit={}){
     owner.runOnUiThread{
         if(owner.isFinishing||owner.isDestroyed)return@runOnUiThread
+        if(activeFilesystemSheet.get()?.isShowing==true)return@runOnUiThread
         val sheet=androidx.activity.ComponentDialog(owner).apply{setOwnerActivity(owner)}
+        activeFilesystemSheet=java.lang.ref.WeakReference(sheet)
+        sheet.setOnDismissListener{if(activeFilesystemSheet.get()===sheet)activeFilesystemSheet.clear()}
         sheet.setContentView(androidx.compose.ui.platform.ComposeView(owner).apply{
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent{NexusSkin{

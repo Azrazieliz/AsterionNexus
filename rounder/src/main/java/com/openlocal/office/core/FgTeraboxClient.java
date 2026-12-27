@@ -115,6 +115,25 @@ public final class FgTeraboxClient {
         FgPermanentStorage.Owner owner=FgPermanentStorage.checked(context);
         return owner==null?Collections.emptyList():Collections.singletonList(new Account(owner.browser,"Library",true));
     }
+    /** Display-only transition, including a known historical browser
+     * whose connection is not yet a usable filesystem grant. Ordinary
+     * callers must still use checkedAccounts/forScope. */
+    public static final class ConnectionView {
+        public final Account account;
+        public final boolean ready,requiresCredential,verifyingHistory;
+        ConnectionView(Account account,boolean ready,boolean credential,boolean history){
+            this.account=account;this.ready=ready;this.requiresCredential=credential;this.verifyingHistory=history;
+        }
+    }
+    public static ConnectionView connectionView(Context context)throws IOException{
+        try{
+            FgPermanentStorage.Owner owner=FgPermanentStorage.checked(context);
+            if(owner==null)return new ConnectionView(null,false,true,false);
+            return new ConnectionView(new Account(owner.browser,"Library",true),!owner.expired,owner.expired,false);
+        }catch(FgPermanentStorage.PendingIdentity conflict){
+            return new ConnectionView(new Account(conflict.base.browser,"Library",true),false,conflict.browserExpired,true);
+        }
+    }
     public static List<Account> independentlyReadableAccounts(Context context){return accounts(context);}
     public static Set<String> independentlyReadableScopes(Context context){
         List<Account> accounts=accounts(context);
@@ -249,6 +268,13 @@ public final class FgTeraboxClient {
                 JSONObject login=rawApi("/api/check/login",Collections.emptyMap(),"ndus="+owner.token());
                 if(!"0".equals(String.valueOf(login.opt("errno"))))throw new IOException("Incomplete login response");
                 rememberLogin(owner,login);
+                // A successful writer bootstrap is the same authenticated
+                // provider login observation. Establish a missing historical
+                // subject without another independent probe or token store.
+                if(owner.subject==null){
+                    String subject=FgProviderAccountProof.observe(login).subject();
+                    if(subject!=null)FgPermanentStorage.rememberSubject(app,owner,sealSubject(owner.browser,subject));
+                }
                 return loginBds;
             }catch(MetadataFailure denied){
                 if(denied.sessionExpired&&confirmRejection(generation,false,true))throw denied;
@@ -273,7 +299,19 @@ public final class FgTeraboxClient {
                 catch(MetadataFailure rejected){
                     // An encrypted browser commitment can establish its old
                     // identity even after that particular cookie was revoked.
-                    if(rejected.sessionExpired&&proof!=null&&token.equals(base.token()))continue;
+                    if(rejected.sessionExpired&&proof!=null&&token.equals(base.token())){
+                        // A login endpoint's error is not proof of expiry;
+                        // independently confirm the exact old browser root.
+                        try{cloud.directoryRows("/",1,"ndus="+token,true);}
+                        catch(MetadataFailure rootDenied){
+                            if(!rootDenied.sessionExpired)throw rootDenied;
+                            conflict.browserExpired=true;
+                            continue;
+                        }
+                        throw new IOException("Historical login is temporarily unavailable",rejected);
+                    }
+                    if(rejected.sessionExpired&&proof!=null&&conflict.browserExpired)
+                        throw new AccountUnproved(); // unrelated expired credentials are never rebound
                     throw rejected;
                 }
                 FgProviderAccountProof.Observation current=FgProviderAccountProof.observe(login);
@@ -298,13 +336,46 @@ public final class FgTeraboxClient {
         }
     }
 
+    /** A migration conflict cannot turn a proven expired browser into a
+     * permanent Retry loop. Accept a new token only when independently
+     * proving the old encrypted owner commitment and every other exact
+     * retained session. A contradictory/unproved legacy writer remains
+     * held; no historical reference is silently reassigned. */
+    private static Account replacePending(Context context,FgPermanentStorage.PendingIdentity conflict,String token)throws Exception{
+        if(!conflict.browserExpired||conflict.base.subject==null)throw new AccountUnproved();
+        FgTeraboxClient cloud=new FgTeraboxClient(context);
+        FgPermanentStorage.Owner old=conflict.base;
+        String prior=cloud.readSubject(old.browser,old.subject);
+        String session="ndus="+token;
+        JSONObject response=cloud.rawApi("/api/check/login",Collections.emptyMap(),session);
+        FgProviderAccountProof.Observation candidate=FgProviderAccountProof.observe(response);
+        String subject=candidate.subject();
+        if(subject==null||!candidate.includes(prior))throw new AccountUnproved();
+        for(String historical:conflict.sessions){
+            if(historical.equals(token)||historical.equals(old.token()))continue;
+            FgProviderAccountProof.Observation other;
+            try{other=cloud.observeLogin("ndus="+historical);}
+            catch(MetadataFailure rejected){if(rejected.sessionExpired)throw new AccountUnproved();throw rejected;}
+            if(!candidate.sameAccount(other))throw new AccountUnproved();
+        }
+        JSONArray root=cloud.directoryRows("/",1,session,true);
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Connection cancelled");
+        FgPermanentStorage.Owner result=FgPermanentStorage.verified(context,conflict,token,cloud.sealSubject(old.browser,subject));
+        cloud.rememberThumbnails(result.browser,root);
+        rememberRoot(result);rememberLogin(result,response);
+        FgSavedBrowseAccess.renewed(result.browser);
+        return new Account(result.browser,"Library",true);
+    }
+
     /** Authenticate before committing. A candidate has no slot and cannot
      * affect the current owner's status, reader permits or queued work. */
     public static Account connect(Context context,String token)throws Exception{
         if(token==null||token.length()<12||token.length()>4096||token.matches("(?s).*[;\\s].*"))
             throw new IOException("Invalid access");
         synchronized(AUTH_CHECK){
-            FgPermanentStorage.Owner old=FgPermanentStorage.checked(context);
+            FgPermanentStorage.Owner old;
+            try{old=FgPermanentStorage.checked(context);}
+            catch(FgPermanentStorage.PendingIdentity conflict){return replacePending(context,conflict,token);}
             String scope=old==null?UUID.randomUUID().toString():old.browser;
             FgTeraboxClient cloud=old==null?new FgTeraboxClient(context):forScope(context,scope);
             String next="ndus="+token;

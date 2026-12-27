@@ -43,19 +43,33 @@ object NexusCloudPublication {
         // never turn a successful credential change into another login prompt.
         com.azrael.pixivdumpsync.DownloadStateSignals.previewAccessChanged(app)
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(app)
+        runCatching{NexusFilesystemCatalogueJob.configure(app);NexusFilesystemCatalogueJob.request(app,replaceDelayed=true)}
         restoreAsync(app)
         return account
     }
     private val recovery=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val requested=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val running=java.util.concurrent.atomic.AtomicBoolean(false)
     internal fun restoreAsync(context:Context){
         val app=context.applicationContext
+        requested.set(true)
+        if(!running.compareAndSet(false,true))return
         recovery.execute{
-            runCatching{restore(app)}.onFailure{
-                android.util.Log.w("NexusStorage","Filesystem recovery deferred")
-                // No upload scheduler can run while a legacy identity is still
-                // unresolved. Keep one network-constrained retry of the migration.
-                if(it !is FgTeraboxClient.AccountUnproved&&com.azrael.pixivdumpsync.AppPower.enabled(app)&&
-                    !NduSettings.expired(app))runCatching{NexusFilesystemRecovery.schedule(app)}
+            try{
+                while(requested.getAndSet(false)){
+                    runCatching{restore(app)}.onFailure{
+                        android.util.Log.w("NexusStorage","Filesystem recovery deferred: "+it.javaClass.simpleName)
+                        // No upload scheduler can run while a legacy identity is still
+                        // unresolved. Keep one network-constrained retry of the migration.
+                        if(it !is FgTeraboxClient.AccountUnproved&&com.azrael.pixivdumpsync.AppPower.enabled(app)&&
+                            !NduSettings.expired(app))runCatching{NexusFilesystemRecovery.schedule(app)}
+                    }
+                }
+            }finally{
+                running.set(false)
+                // A credential/policy change racing the final observation is
+                // handled by the next single-flight restoration, not lost.
+                if(requested.get())restoreAsync(app)
             }
         }
     }
@@ -63,39 +77,81 @@ object NexusCloudPublication {
     internal fun restore(context:Context):Unit=synchronized(restoreLock){
         val owner=FgPermanentStorage.restore(context,com.azrael.pixivdumpsync.AppPower.enabled(context))?:return
         if(owner.expired){
+            NexusFilesystemCatalogueJob.cancel(context)
             com.openlocal.office.core.FgSavedBrowseAccess.restoreExpired(owner.browser)
             return
         }
-        NexusPublicationFolders.migrateLegacy(context,owner.browser,owner.upload)
-        NduCloudScheduler.configure(context,!owner.paused)
-        if(!owner.recovery)return
+        // Metadata discovery is independent of upload pause, and must not
+        // be held hostage by a busy or unavailable publication ledger.
+        val scheduleFailures=mutableListOf<Exception>()
+        fun schedule(action:()->Unit){try{action()}catch(error:Exception){scheduleFailures.add(error)}}
+        schedule{NexusFilesystemCatalogueJob.configure(context)}
+        schedule{NduCloudScheduler.configure(context,!owner.paused)}
+        if(!owner.recovery){
+            if(scheduleFailures.isNotEmpty())throw java.io.IOException("Filesystem scheduler recovery deferred",scheduleFailures.first())
+            return
+        }
         val cloud=FgTeraboxClient.forScope(context,owner.browser)
         val lease=checkNotNull(NduSettings.uploadAccount(context,owner.browser))
         if(lease.cipherIdentity!=owner.generation)return
         if(!com.azrael.pixivdumpsync.AppPower.enabled(context))return
-        // Migrations can be entirely offline. Validate legacy sessions once
-        // before clearing any old login holds, never at every process start.
-        cloud.checkSavedBrowseRoot(owner.browser)
-        cloud.retainAccountIdentity(owner.browser)
-        if(!NduSettings.acknowledgeVerifiedSession(context,lease))return
-        NduUploadEngine.reconsiderUnassigned()
-        if(!owner.paused)DirectDownloadRetry.destinationAvailable(context,lease)
-        NexusArtworkCatalogBridge.onVerifiedBrowseRenewal(context,owner.browser)
-        com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,owner.browser,null).use{
-            it.clearVerifiedBrowseLoginWarning()
+        val policy=NduSettings.policyEpoch(context)
+        fun current():Boolean=com.azrael.pixivdumpsync.AppPower.enabled(context)&&
+            NduSettings.policyEpoch(context)==policy&&NduSettings.stillAuthorized(context,lease)&&
+            FgPermanentStorage.current(context)?.let{it.generation==owner.generation&&it.paused==owner.paused&&!it.expired&&it.recovery}==true
+        fun requireCurrent(){if(!current()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Filesystem recovery scope changed")}
+        // The exact committed browser transaction is the sole session
+        // authority. After a successful verification, every operation still
+        // retains its own original-id/byte/owner fences. Never repeatedly
+        // probe the remote account merely because a local queue was busy.
+        fun finishStep(name:String,action:()->Unit){
+            requireCurrent()
+            if(FgPermanentStorage.recoveryStepDone(context,owner.generation,owner.paused,name))return
+            action()
+            synchronized(NduSettings){
+                requireCurrent()
+                FgPermanentStorage.recoveryStepCompleted(context,owner.generation,owner.paused,name)
+            }
         }
+        finishStep("verified-session"){
+            cloud.checkSavedBrowseRoot(owner.browser)
+            cloud.retainAccountIdentity(owner.browser)
+        }
+        val failures=scheduleFailures
+        fun restoreStep(name:String,action:()->Unit){
+            try{finishStep(name,action)}catch(error:Exception){requireCurrent();failures.add(error)}
+        }
+        restoreStep("legacy-folders"){NexusPublicationFolders.migrateLegacy(context,owner.browser,owner.upload)}
+        restoreStep("upload-login-holds"){check(NduSettings.acknowledgeVerifiedSession(context,lease))}
+        restoreStep("unassigned-publications"){NduUploadEngine.reconsiderUnassigned()}
+        restoreStep("core-source-holds"){NexusArtworkCatalogBridge.onVerifiedBrowseRenewal(context,owner.browser)}
+        restoreStep("catalogue-login-hold"){
+            com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,owner.browser,null).use{it.clearVerifiedBrowseLoginWarning()}
+        }
+        restoreStep("previews"){NexusPreviewPreparation.onCatalogueChanged(context)}
         if(!owner.paused){
-            com.azrael.galleryflow.GalleryRequestLedger.restoreStorage(context,lease)
-            com.asterion.videoflow.VideoDb(context).use{it.restoreStorage(lease)}
-            NexusBookIndex(context).retryUnavailableCloudSources()
-            NexusTranslationQueue(context).retryUnavailableCloudSources()
-            NexusLearningCloudArchive.scheduleAll(context)
-            NexusOrganizationJob.schedule(context,immediate=true)
-            NexusPreviewPreparation.onCatalogueChanged(context)
+            restoreStep("download-destinations"){DirectDownloadRetry.destinationAvailable(context,lease)}
+            restoreStep("gallery-recovery"){com.azrael.galleryflow.GalleryRequestLedger.restoreStorage(context,lease)}
+            restoreStep("video-recovery"){com.asterion.videoflow.VideoDb(context).use{it.restoreStorage(lease)}}
+            restoreStep("book-recovery"){
+                NexusBookIndex(context).retryUnavailableCloudSources()
+                if(com.azrael.pixivdumpsync.NovelEpubQueue(context).use{it.restoreStorage(lease.scope);it.next()!=null}){
+                    com.azrael.pixivdumpsync.NovelEpubService.ensure(context)
+                    com.azrael.pixivdumpsync.NovelEpubService.schedule(context)
+                }
+                if(com.azrael.pixivdumpsync.ChapterQueue(context).use{it.restoreStorage(lease.scope);it.next()!=null})
+                    com.azrael.pixivdumpsync.ChapterArchives.schedule(context)
+            }
+            restoreStep("translation-recovery"){NexusTranslationQueue(context).retryUnavailableCloudSources()}
+            restoreStep("learning-archives"){NexusLearningCloudArchive.scheduleAll(context)}
+            restoreStep("organization"){NexusOrganizationJob.schedule(context,immediate=true)}
+            restoreStep("publication-wake"){NduCloudScheduler.requestImmediate(context)}
         }
-        check(NduSettings.stillAuthorized(context,lease))
-        FgPermanentStorage.recovered(context,owner.generation)
-        NduCloudScheduler.requestImmediate(context)
+        if(failures.isNotEmpty())throw java.io.IOException("Retained filesystem recovery will resume",failures.first())
+        synchronized(NduSettings){
+            requireCurrent()
+            FgPermanentStorage.recovered(context,owner.generation,owner.paused)
+        }
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
         Unit
     }

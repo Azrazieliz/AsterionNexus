@@ -93,6 +93,7 @@ class RestoreDownloadSchedulesJob:JobService() {
                     restore("terabox"){
                         NduCloudScheduler.restoreAfterPowerOn(app)
                     }
+                    restore("library-metadata"){com.asterion.nexus.NexusFilesystemCatalogueJob.configure(app)}
                     restore("cosplay"){com.azrael.galleryflow.Scheduler.ensure(app)}
                     restore("video"){com.asterion.videoflow.Scheduling.ensure(app)}
                 }

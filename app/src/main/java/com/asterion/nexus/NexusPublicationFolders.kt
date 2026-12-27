@@ -274,6 +274,12 @@ internal object NexusPublicationFolders {
         NduCloudQueue(context).use{it.retryUnroutedCategory(account.scope,category)}
         TeraBoxRemoteQueue(context).use{it.retryUnroutedCategory(account.scope,category)}
         runCatching{DirectDownloadRetry.destinationAvailable(context,account,category)}
+        if(category=="books"&&com.azrael.pixivdumpsync.NovelEpubQueue(context).use{it.restoreStorage(account.scope);it.next()!=null}){
+            com.azrael.pixivdumpsync.NovelEpubService.ensure(context)
+            com.azrael.pixivdumpsync.NovelEpubService.schedule(context)
+        }
+        if(category=="comics"&&com.azrael.pixivdumpsync.ChapterQueue(context).use{it.restoreStorage(account.scope);it.next()!=null})
+            com.azrael.pixivdumpsync.ChapterArchives.schedule(context)
     }
     internal fun resolveForAccount(context:Context,account:NduSettings.UploadAccount,category:String):String =
         resolve(context,account,category,null,false)

@@ -46,13 +46,13 @@ class NovelEpubQueue(context:Context):
         }
         if(old<4)NovelPublication.install(db)
     }
-    @Synchronized fun enqueue(url:String,title:String,target:Pair<String,String>?=null):Boolean{
+    @Synchronized fun enqueue(url:String,title:String,target:Pair<String,String?>?=null):Boolean{
         require(NovelEpubParser.supportedSeries(url)){
             "Supported chapter-based novel series URL required"
         }
         val selection=java.util.UUID.randomUUID().toString()
         target?.let{require(it.first.matches(Regex("[0-9a-f-]{36}"))&&
-            it.second==NduSettings.validateDirectory(it.second)&&it.second!="/")}
+            (it.second==null||it.second==NduSettings.validateDirectory(checkNotNull(it.second))&&it.second!="/"))}
         val v=ContentValues().apply{
             put("selection",selection);put("upload_scope",target?.first);put("destination",target?.second)
             put("url",url);put("title",title.take(180))
@@ -320,10 +320,17 @@ class NovelEpubQueue(context:Context):
     }
     internal fun waitForDestination(task:NovelEpubTask,issue:NovelPublication.DestinationIssue){
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","WAIT_STORAGE");putNull("claim")
+            put("state",if(issue.retryAt==null)"WAIT_STORAGE" else "RETRY");putNull("claim")
+            put("retry_after",issue.retryAt?.coerceAtLeast(System.currentTimeMillis()+1000L)?:0L)
             put("last_error",issue.message);put("last_update",System.currentTimeMillis())
         },ownership,args(task))
     }
+
+    /** Reconnect or a deliberate folder update reopens only the exact old
+     * bound publication scope; source-site login and owner pause stay held. */
+    internal fun restoreStorage(scope:String):Int=writableDatabase.update("novels",ContentValues().apply{
+        put("state","PENDING");put("retry_after",0L);putNull("last_error");put("last_update",System.currentTimeMillis())
+    },"state='WAIT_STORAGE' AND upload_scope=? AND (automatic=0 OR sync_enabled=1)",arrayOf(scope))
 
     internal fun waitForRoute(task:NovelEpubTask){
         writableDatabase.update("novels",ContentValues().apply{

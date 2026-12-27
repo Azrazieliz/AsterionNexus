@@ -291,6 +291,17 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
             return true
         }finally{db.endTransaction()}
     }
+    /** Reconnection/mapping correction affects only exact retained owner
+     * requests, never paused or dismissed chapters or website-login holds. */
+    internal fun restoreStorage(scope:String):Int=writableDatabase.compileStatement("""
+        UPDATE tasks SET state='queued',updated=?,error=NULL WHERE state='error' AND $granted
+        AND error IN (?,?,?) AND EXISTS (SELECT 1 FROM comic_editions e
+            WHERE e.request=tasks.edition AND e.task=tasks.id AND e.upload_scope=?)
+    """).use{query->
+        query.bindLong(1,System.currentTimeMillis());query.bindString(2,ChapterPublication.STORAGE_WAIT)
+        query.bindString(3,ChapterPublication.STORAGE_RETRY);query.bindString(4,ChapterPublication.STORAGE_MAPPING)
+        query.bindString(5,scope);query.executeUpdateDelete()
+    }
     fun retryDueFailures():Int{
         val now=System.currentTimeMillis()
         var queued=0
@@ -299,14 +310,18 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
             "did not return an image|invalid image|login|required sign-in|captcha|choose a TeraBox|folder identity changed|free storage")
         while(!Thread.currentThread().isInterrupted){
             val rows=readableDatabase.rawQuery("""SELECT id,attempts,updated,error FROM tasks
-                WHERE state='error' AND attempts<4 AND $granted AND id>? ORDER BY id LIMIT 96""",
-                arrayOf(after.toString())).use{c->buildList{
+                WHERE state='error' AND (attempts<4 OR error=?) AND $granted AND id>? ORDER BY id LIMIT 96""",
+                arrayOf(ChapterPublication.STORAGE_RETRY,after.toString())).use{c->buildList{
                 while(c.moveToNext()){
                     after=c.getLong(0)
                     val attempts=c.getInt(1)
                     val last=c.getLong(2)
-                    if(!blocked.containsMatchIn(c.getString(3).orEmpty())&&
-                        now-last>=30_000L.shl(attempts.coerceIn(0,6)))add(Triple(after,last,attempts))
+                    val reason=c.getString(3).orEmpty()
+                    val storageRetry=reason==ChapterPublication.STORAGE_RETRY&&NduSettings.configured(app)&&
+                        readableDatabase.rawQuery("SELECT 1 FROM comic_editions e JOIN tasks t ON e.request=t.edition AND e.task=t.id WHERE t.id=? AND e.upload_scope=?",
+                            arrayOf(after.toString(),NduSettings.currentAccountScope(app))).use{it.moveToFirst()}
+                    val ordinary=reason !in setOf(ChapterPublication.STORAGE_WAIT,ChapterPublication.STORAGE_RETRY,ChapterPublication.STORAGE_MAPPING)&&!blocked.containsMatchIn(reason)
+                    if((storageRetry||ordinary)&&now-last>=30_000L.shl(attempts.coerceIn(0,6)))add(Triple(after,last,attempts))
                 }
             }.let{it to c.count}}
             for((id,last,attempts) in rows.first){

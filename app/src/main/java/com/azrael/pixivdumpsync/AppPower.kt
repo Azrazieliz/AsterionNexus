@@ -148,6 +148,7 @@ object AppPower {
                                 NduUploadService::class.java
                             ))runCatching{app.stopService(android.content.Intent(app,service))}
                             runCatching{AcquisitionSchedules.cancel(app)}
+                            runCatching{com.asterion.nexus.NexusFilesystemCatalogueJob.cancel(app)}
                         }
                     }
                 }
