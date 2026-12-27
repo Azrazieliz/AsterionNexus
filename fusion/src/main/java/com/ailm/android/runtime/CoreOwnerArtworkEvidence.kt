@@ -189,11 +189,10 @@ internal object CoreOwnerArtworkEvidence {
         return changed
     }
 
-    private fun retainReviewSource(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:String,location:String){
+    private fun retainReviewSource(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:String,location:String):Boolean=
         db.insertWithOnConflict("fusion_e08_review_source_links",null,ContentValues().apply{
             put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source);put("location_key",location)
-        },SQLiteDatabase.CONFLICT_IGNORE)
-    }
+        },SQLiteDatabase.CONFLICT_IGNORE)>=0
 
     /** The app invokes this only after exact retained native Review has
      * verified the actual chosen candidate and immutable source. Distinct
@@ -205,6 +204,7 @@ internal object CoreOwnerArtworkEvidence {
         val proof=row.getString("reviewReceipt");val event=row.getString("event")
         require(source.matches(Regex("[a-f0-9]{64}"))&&proof.matches(Regex("[a-f0-9]{64}"))&&
             aperture.isNotBlank()&&term.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*"))&&row.getString("scope")=="subject")
+        CoreE08RasterWitness.key(row.optJSONObject("decodedRasterWitness"),source)?.let{retainReviewSource(db,ref,source,it)}
         row.optString("sourceLocation").takeIf{it.matches(Regex("[a-f0-9]{64}"))}?.let{
             retainReviewSource(db,ref,source,"retained-review:$it")
         }
@@ -278,6 +278,7 @@ internal object CoreOwnerArtworkEvidence {
         }
         upsert(db,"fusion_e08_concept_review",data)
         retainReviewSource(db,ref,source,"core-image:$imageId")
+        CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),source)?.let{retainReviewSource(db,ref,source,it)}
         // The next actual native E08 run fits from the updated retained
         // supervision. Repeated corrections replace the exact prior event.
         db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1")
@@ -538,6 +539,17 @@ internal object CoreOwnerArtworkEvidence {
                 put("image_id",imageId);put("source_revision",sourceRevision);put("edition",ref.edition)
                 put("authority",ref.authority);put("proof",result.receiptSha);put("evidence",raw)
             })
+            // Previously reviewed sources can acquire the exact new raster
+            // witness on an ordinary reanalysis. Never add millions of
+            // unreviewed Library originals to the reviewed fit grouping.
+            CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),result.sourceSha)?.let{key->
+                val reviewed=db.rawQuery("""SELECT 1 FROM fusion_e08_region_teaching WHERE edition=? AND authority=? AND source_sha=?
+                    UNION ALL SELECT 1 FROM fusion_e08_concept_review WHERE edition=? AND authority=? AND source_sha=? LIMIT 1""",
+                    arrayOf(ref.edition,ref.authority.toString(),result.sourceSha,ref.edition,ref.authority.toString(),result.sourceSha)).use{it.moveToFirst()}
+                if(reviewed&&retainReviewSource(db,ref,result.sourceSha,key)){
+                    db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1");bank=null
+                }
+            }
             projectNative(db,imageId,evidence)
             evidence.optJSONObject("learnedFeatures")?.let{markProjection(db,ref,imageId,sourceRevision,result.receiptSha,result.sourceSha,it)}
             populationAcquired=observePopulation(db,ref,evidence)

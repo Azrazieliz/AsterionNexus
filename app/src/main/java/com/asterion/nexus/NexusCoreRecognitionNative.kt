@@ -316,6 +316,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 .put("spec",task.spec).put("checkpoint",checkpoint).put("object",id).put("original",observed)
                 .put("taxonomy",taxonomy).put("interpretation",state).put("subjects",subjects)
                 .put("scene",scene?:JSONObject.NULL)
+            val rasterWitness=try{query(native,pin,id,"/payload/measurements/decodedRasterWitness") as? JSONObject}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();current();null}
+            if(com.ailm.android.runtime.CoreE08RasterWitness.key(rasterWitness,original.sha)!=null)evidence.put("decodedRasterWitness",rasterWitness)
             // The very same signed native E08 graph supplies region-local
             // embeddings. Retain them only for the exact original/producer.
             run {

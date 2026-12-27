@@ -7,6 +7,7 @@ use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 use std::collections::BTreeMap;
 #[path="owned_image_landmark_stream.rs"]mod landmark_stream;
+#[path="owned_image_raster_witness.rs"]mod raster_witness;
 
 const ENTRY_BYTES:u64=128;
 const RUN_BYTES:u64=192;
@@ -195,9 +196,18 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     admit(&mut held,w.checked_mul(std::mem::size_of::<(usize,f64)>() as u64).ok_or("E_LIMIT: texture row")?,statistic_cap)?;
     let mut prior=vec![(UNASSIGNED,0.0);usize::try_from(w)?];
     let mut left=(UNASSIGNED,0.0);
-    if landmark.is_some(){b.limits.work=work_limit-reserve;}
+    let landmark_reserve=if landmark.is_some(){reserve}else{0};
+    let remaining=work_limit.saturating_sub(b.work).saturating_sub(landmark_reserve);
+    let raster_reserve=pixels.checked_mul(12).and_then(|n|n.checked_add(128)).unwrap_or(u64::MAX);
+    let mut raster=if q["decodedRasterWitness"]==true&&raster_reserve<=remaining/8&&
+        statistic_cap.saturating_sub(held)>=1024&&result_cap.saturating_sub(result_base)>=1024{
+        admit(&mut held,1024,statistic_cap)?;result_base+=1024;
+        Some(raster_witness::RasterWitness::new(w,h))
+    }else{None};
+    b.limits.work=work_limit-landmark_reserve-if raster.is_some(){raster_reserve}else{0};
     let mut accumulate=|x:u64,y:u64,codes:[u16;4],charge:&mut dyn FnMut(u64)->Result<()>|->Result<()>{
         charge(1)?;
+        if let Some(witness)=raster.as_mut(){witness.observe(x,y,codes);}
         let mx=cell(x,w,u64::from(mw))?;let my=cell(y,h,u64::from(mh))?;
         let owner=owners[my*mw as usize+mx];
         if let Some(collector)=landmark.as_mut(){
@@ -298,6 +308,10 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         b.charge(collector.finish_work(),0)?;
         collector.finish(&digest).ok()
     }else{measured?;None};
+    let decoded_raster=if let Some(witness)=raster{
+        b.record_observed(witness.work(),0,true)?;
+        witness.finish(&digest)
+    }else{None};
     drop(owners);
     let mut rows=Vec::new();rows.try_reserve_exact(regions.len())?;
     if landmark.as_ref().is_some_and(|v|v.len()!=regions.len()){return Err("E_INTEGRITY: original region landmark roster".into());}
@@ -317,9 +331,11 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         rows.push(region_result);
     }
     b.check()?;
-    Ok(json!({"sourceSha256":digest,"sourceExtent":[h,w],"regions":rows,"completeOriginalCoverage":true,
+    let mut result=json!({"sourceSha256":digest,"sourceExtent":[h,w],"regions":rows,"completeOriginalCoverage":true,
         "fullDecodedRasterRetained":false,"supportEncoding":"sorted-half-open-source-pixel-runs",
-        "originalResourcePreserved":true}))
+        "originalResourcePreserved":true});
+    if q["decodedRasterWitness"]==true{result["decodedRasterWitness"]=json!(decoded_raster);}
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -351,6 +367,13 @@ mod tests{
         assert_eq!(observed["regions"][0]["color"]["channels"][0]["median"],0.5);
         assert_eq!(observed["regions"][0]["color"]["chromaticity"][0]["count"],1);
         assert_eq!(observed["fullDecodedRasterRetained"],false);
+        q["decodedRasterWitness"]=json!(true);
+        let with_witness=measure(&q,&info,&mut budget(),read)?;
+        let witness=&with_witness["decodedRasterWitness"];
+        assert_eq!(witness["sourceSha256"],digest);
+        assert_eq!(witness["samples"],6);
+        assert_eq!(witness["deletionAuthority"],false);
+        assert_eq!(with_witness["regions"],observed["regions"]);
         q["sourceExtent"]=json!([3,2]);
         assert!(measure(&q,&info,&mut budget(),read).is_err());
         Ok(())

@@ -216,7 +216,7 @@ def streamed_measurement_functions(policy, maximum_source_bytes):
         maximumRegions=const(policy["maximum_regions"]),minimumPixels=const(policy["minimum_pixels"]),
         opacityThreshold=const(policy["opacity_threshold"]),minimumChromaticSum=const(policy["minimum_chromatic_sum"]),
         quantiles=const(policy["quantiles"]),maskShape=var("maskShape"),cores=var("cores"),appearanceLandmarks=const(True),
-        sourceExtent=source_extent,sourceSha256=get(var("pixels"),"/sourceSha256"))
+        sourceExtent=source_extent,sourceSha256=get(var("pixels"),"/sourceSha256"),decodedRasterWitness=const(True))
     aggregate["bindings"].extend([
         {"name":"sourceInfo","value":get(request("resourceInfo"),"/info")},
         {"name":"sourceValid","value":require(compare("eq",get(var("sourceInfo"),"/sha256"),get(var("pixels"),"/sourceSha256")),const(True),"actual-measurement-original-digest")},
@@ -231,6 +231,7 @@ def streamed_measurement_functions(policy, maximum_source_bytes):
             get(var("measured"),"/regions"),"authenticated-complete-original-region-coverage")},
     ])
     aggregate["body"]["body"]["args"].append(var("streamedRegions"))
+    aggregate["body"]=record(measurements=aggregate["body"],decodedRasterWitness=get(var("measured"),"/decodedRasterWitness",None))
     return functions
 
 
@@ -239,10 +240,14 @@ def measurement_program(policy, *, maximum_source_bytes=None):
     functions=(measurement_functions(policy) if maximum_source_bytes is None else
                streamed_measurement_functions(policy,maximum_source_bytes))
     functions.update(catalog_functions(policy))
-    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,
-        "body":bind([("measurements",call("measure.all",get(inputs,"/pixels"),get(inputs,"/masks"),get(inputs,"/maskShape"),get(inputs,"/landmarks"),get(inputs,"/source")))],
-            record(measurements=var("measurements"),catalog=call("measure.catalog",var("measurements")),summary=call("measure.summary",var("measurements")),
-                calibration=const(measurement_policy(policy)["revision"]),canonicalWrite=const(False)))}
+    observed=call("measure.all",get(inputs,"/pixels"),get(inputs,"/masks"),get(inputs,"/maskShape"),get(inputs,"/landmarks"),get(inputs,"/source"))
+    bindings=[("measurements",observed)] if maximum_source_bytes is None else [
+        ("sourceObservation",observed),("measurements",get(var("sourceObservation"),"/measurements"))]
+    result=record(measurements=var("measurements"),catalog=call("measure.catalog",var("measurements")),summary=call("measure.summary",var("measurements")),
+                calibration=const(measurement_policy(policy)["revision"]),canonicalWrite=const(False))
+    if maximum_source_bytes is not None:result["fields"]["decodedRasterWitness"]=get(var("sourceObservation"),"/decodedRasterWitness",None)
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":bind(bindings,result)}
+
 
 
 def catalog_functions(policy):

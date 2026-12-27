@@ -231,6 +231,38 @@ internal object NexusIntegratedExecutables {
     }
     fun operationalJournal(c:Context,profile:String):JSONObject?=architectureOrigin(c,profile)?.journal
 
+    /** Export the exact accepted comparison predecessor without changing
+     * the head or its production routes. The caller holds the learning lease. */
+    internal fun rollbackCheckpoint(c:Context,profile:String,signal:CancellationSignal):Pair<Revision,JSONObject> =
+        locked(c,profile){dir->
+            val snapshot=state(dir,profile)
+            val list=snapshot.getJSONArray("revisions")
+            require(list.length()>1){"No accepted comparison predecessor"}
+            val head=revision(dir,list.getString(list.length()-1),profile,snapshot)
+            val link=snapshot.getJSONObject("activation")
+            require(link.optBoolean("rollbackAuthorized"))
+            val report=activation(dir,snapshot,head.binding.sha)
+            val target=report.getString("baseline")
+            val headRow=read(File(dir,"${head.binding.sha}.json"))
+            require(target==link.getString("baseline")&&target==headRow.getString("baselineSha256")&&
+                NexusCompetenceQualification.covers(report)&&report.getString("profile")==profile&&
+                report.getString("afterRevision")==head.binding.revision&&
+                (0 until list.length()-1).count{list.getString(it)==target}==1)
+            val previous=revision(dir,target,profile,snapshot)
+            val qualification=report.getJSONObject("qualification")
+            val contract=qualification.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract")
+            require(!previous.candidate&&previous.binding.namespace==head.binding.namespace&&
+                contract.getString("baselineSha256")==target&&
+                qualification.getJSONObject("verification").getString("baseline")==previous.binding.revision)
+            approvedKnowledge(snapshot,report)?.let{NexusJointActivation.validate(c,profile,it,signal)}
+            inspect(c,File(dir,"$target.asterion"),previous,signal)
+            signal.throwIfCanceled()
+            val journal=checkNotNull(read(File(dir,"$target.json")).optJSONObject("journal")){
+                "The accepted predecessor has no complete retained learning journal"
+            }
+            previous to journal
+        }
+
     data class Edition(val sha:String,val revision:String,val attached:Boolean)
     fun editions(c:Context,profile:String):List<Edition> = locked(c,profile){dir->
         val s=state(dir,profile)

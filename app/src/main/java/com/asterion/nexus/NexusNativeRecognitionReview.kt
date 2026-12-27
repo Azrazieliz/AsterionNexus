@@ -346,7 +346,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         return state
     }
 
-    private data class TeachingProjection(val key:String,val vector:String,val support:String?)
+    private data class TeachingProjection(val key:String,val vector:String,val support:String?,val raster:String?)
     // Disposable same-dialog exact aperture reuse. Only one current
     // projection is retained; no ceiling is placed on owner teaching.
     private var teachingProjection:TeachingProjection?=null
@@ -392,14 +392,18 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
             NexusReviewedVisualRegion.capture(original.sha256,extent,runs,count,region,aperture).toString()
         }catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(_:Exception){null}
-        teachingProjection=TeachingProjection(key,vector,support)
+        val raster=if(retained!=null)retained.raster else try{
+            val witness=pointer(fresh.output.id,"/payload/measurements/decodedRasterWitness") as? JSONObject
+            witness?.takeIf{com.ailm.android.runtime.CoreE08RasterWitness.key(it,original.sha256)!=null}?.toString()
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){null}
+        teachingProjection=TeachingProjection(key,vector,support,raster)
         return terms.distinct().map{(term,positive)->JSONObject().put("schema","nexus.e08-region-review-teaching/1")
             .put("namespace",namespace).put("revision",revision).put("source",original.sha256)
             .put("sourceLocation",original.sourceKey)
             .put("aperture",fresh.subject.offer.getString("subject")).put("term",term).put("scope","subject")
             .put("positive",positive).put("embedding",JSONArray(vector)).put("reviewReceipt",digest(receipt))
             .put("event",receipt.getString("event")).put("canonicalWrite",false)
-            .also{row->support?.let{row.put("sourceSupport",JSONObject(it))}}}
+            .also{row->support?.let{row.put("sourceSupport",JSONObject(it))};raster?.let{row.put("decodedRasterWitness",JSONObject(it))}}}
     }
     fun teaching(original:Original,decision:Decision,receipt:JSONObject):List<JSONObject>{
         val choice=receipt.getString("choice")

@@ -31,7 +31,10 @@ import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicReference
 
-private enum class PortableLearningAction { EXPORT, IMPORT }
+private enum class PortableLearningAction {
+    EXPORT, EXPORT_PREDECESSOR, IMPORT;
+    val exporting get() = this != IMPORT
+}
 
 /** Process-local ownership only. No password participates in saved UI state. */
 private class PortableLearningPassword {
@@ -70,6 +73,7 @@ internal fun NexusPortableLearningUi(profile: String) {
     var selectionKnown by remember(profile) { mutableStateOf(false) }
     var selectionEpoch by remember(profile) { mutableIntStateOf(0) }
     var selecting by remember(profile) { mutableStateOf(false) }
+    var pendingExport by remember(profile) { mutableStateOf<PortableLearningAction?>(null) }
     var clearing by remember(profile) { mutableStateOf(false) }
     var active by remember(profile) { mutableStateOf<PortableLearningTransfer?>(null) }
     var dialog by remember(profile) { mutableStateOf<PortableLearningAction?>(null) }
@@ -125,18 +129,19 @@ internal fun NexusPortableLearningUi(profile: String) {
         ++selectionEpoch
         active = task
         problem = ""
-        message = if (action == PortableLearningAction.EXPORT) "Encrypting and exporting the learned checkpoint…"
+        message = if (action.exporting) "Encrypting and exporting the learned checkpoint…"
             else "Decrypting and verifying the selected checkpoint…"
         val work = scope.launch {
             try {
                 val imported = withContext(Dispatchers.IO) {
                     task.signal.throwIfCanceled()
                     val descriptor = checkNotNull(c.contentResolver.openFileDescriptor(uri,
-                        if (action == PortableLearningAction.EXPORT) "wt" else "r", task.signal))
-                    if (action == PortableLearningAction.EXPORT) {
+                        if (action.exporting) "wt" else "r", task.signal))
+                    if (action.exporting) {
                         ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
                             task.attach(output)
-                            try { NexusPortableLearning.exportCheckpoint(c, profile, output, secret, task.signal) }
+                            try { NexusPortableLearning.exportCheckpoint(c, profile, output, secret, task.signal,
+                                predecessor = action == PortableLearningAction.EXPORT_PREDECESSOR) }
                             finally { task.release(output) }
                         }
                         null
@@ -151,19 +156,19 @@ internal fun NexusPortableLearningUi(profile: String) {
                 task.signal.throwIfCanceled()
                 if (active === task) {
                     if (action == PortableLearningAction.IMPORT) check(!imported.isNullOrBlank())
-                    message = if (action == PortableLearningAction.EXPORT) "Encrypted learning checkpoint saved."
+                    message = if (action.exporting) "Encrypted learning checkpoint saved."
                         else checkNotNull(imported)
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: LinkageError) {
                 problem = "The native checkpoint runtime could not load."
-                message = if (action == PortableLearningAction.EXPORT) "Treat the destination document as incomplete." else ""
+                message = if (action.exporting) "Treat the destination document as incomplete." else ""
             } catch (limited: NexusPortableLearning.Capacity) {
                 problem = limited.message.orEmpty()
-                message = if (action == PortableLearningAction.EXPORT) "Treat the destination document as incomplete."
+                message = if (action.exporting) "Treat the destination document as incomplete."
                     else "The retained selection is shown in this panel."
             } catch (_: Exception) {
-                if (action == PortableLearningAction.EXPORT) {
+                if (action.exporting) {
                     problem = if (task.signal.isCanceled) "Export stopped." else "The checkpoint could not be exported. Check destination access and the retained learned edition."
                     message = "Treat the destination document as incomplete; export again to a fresh document."
                 } else {
@@ -180,8 +185,8 @@ internal fun NexusPortableLearningUi(profile: String) {
                 } catch (_: Exception) { if (active === task) selectionKnown = false }
                 if (active === task) {
                     if (task.signal.isCanceled && problem.isBlank()) {
-                        problem = if (action == PortableLearningAction.EXPORT) "Export stopped." else "Import stopped."
-                        message = if (action == PortableLearningAction.EXPORT) "Treat the destination document as incomplete; export again to a fresh document."
+                        problem = if (action.exporting) "Export stopped." else "Import stopped."
+                        message = if (action.exporting) "Treat the destination document as incomplete; export again to a fresh document."
                             else "The retained selection is shown in this panel."
                     }
                     active = null
@@ -194,11 +199,13 @@ internal fun NexusPortableLearningUi(profile: String) {
 
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val secret = pendingPassword.take()
+        val action = pendingExport
+        pendingExport = null
         selecting = false
-        if (uri == null || secret == null) {
+        if (uri == null || secret == null || action == null) {
             secret?.fill('\u0000')
             if (secret != null) message = "Export cancelled before writing."
-        } else transfer(PortableLearningAction.EXPORT, uri, secret)
+        } else transfer(action, uri, secret)
     }
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val expected = selecting
@@ -256,13 +263,18 @@ internal fun NexusPortableLearningUi(profile: String) {
 
     val action = dialog
     if (action != null) {
-        val exporting = action == PortableLearningAction.EXPORT
+        val exporting = action.exporting
         val valid = (exporting || importMiB.isBlank() || NexusCreatorSpans.fromMiB(importMiB)!=null) && password.length in 12..1024 && (!exporting || password == repeated)
         AlertDialog(onDismissRequest = { clearForm(); pendingPassword.clear() },
             title = { Text(if (exporting) "Encrypt learning checkpoint" else "Open encrypted checkpoint") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(if (exporting) "Choose a password for this export, then choose its destination." else "Enter the checkpoint password to verify it against the matching edition.")
+                    if (exporting) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Checkbox(checked=action == PortableLearningAction.EXPORT_PREDECESSOR,
+                            onCheckedChange={dialog=if(it)PortableLearningAction.EXPORT_PREDECESSOR else PortableLearningAction.EXPORT})
+                        Text("Save the accepted rollback checkpoint instead. The active edition stays unchanged.")
+                    }
                     if (!exporting) OutlinedTextField(value=importMiB,onValueChange={importMiB=it.take(10)},
                         label={Text("Optional checkpoint size limit (MiB)")},singleLine=true,
                         supportingText={Text("Leave blank to use available phone storage. Nexus keeps the storage reserve and reuses verified spans.")})
@@ -285,9 +297,10 @@ internal fun NexusPortableLearningUi(profile: String) {
                     val source = importDocument
                     clearForm()
                     if (exporting) {
-                        pendingPassword.replace(secret); selecting = true
-                        try { exportPicker.launch("Asterion-$profile-learning.checkpoint") }
-                        catch (_: Exception) { selecting = false; pendingPassword.clear(); problem = "The document picker is unavailable." }
+                        pendingPassword.replace(secret); pendingExport=action; selecting = true
+                        val label=if(action==PortableLearningAction.EXPORT_PREDECESSOR)"predecessor" else "learning"
+                        try { exportPicker.launch("Asterion-$profile-$label.checkpoint") }
+                        catch (_: Exception) { selecting = false; pendingExport=null; pendingPassword.clear(); problem = "The document picker is unavailable." }
                     } else if (source != null) transfer(PortableLearningAction.IMPORT, source, secret, NexusCreatorSpans.fromMiB(importMiB))
                     else { secret.fill('\u0000'); problem = "Choose the checkpoint document again." }
                 }) { Text(if (exporting) "Choose destination" else "Verify and select") }

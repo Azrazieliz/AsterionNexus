@@ -262,11 +262,15 @@ internal object NexusPortableLearning {
     fun clearSelection(c:Context,profile:String){NexusIntegratedExecutables.learningLease(c,profile){
         AtomicFile(file(root(c),"$profile.selection.json")).delete();sync(root(c))
     }}
-    fun exportCheckpoint(c:Context,profile:String,output:OutputStream,password:CharArray,signal:CancellationSignal) {
+    fun exportCheckpoint(c:Context,profile:String,output:OutputStream,password:CharArray,signal:CancellationSignal,
+                         predecessor:Boolean=false) {
         NexusIntegratedExecutables.learningLease(c,profile){
-            val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"No authenticated acquired edition"}
+            val (current,journal)=if(predecessor)NexusIntegratedExecutables.rollbackCheckpoint(c,profile,signal)
+                else {
+                    val head=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"No authenticated acquired edition"}
+                    head to checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile)){"The complete historical learning journal is unavailable"}
+                }
             val origin=NexusLearningRecovery.origin(c,current,signal);val old=origin.getJSONArray("lineage").getJSONObject(0)
-            val journal=checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile)){"The complete historical learning journal is unavailable"}
             require(!journal.optBoolean("weightsOnly")){"Weight-only restart has no historical optimizer state to export"}
             val source=checkNotNull(NexusCreatorTraining.fullTerminal(c,journal.getString("job"),profile,signal))
             require(source.requestSha==old.getString("requestSha256")&&source.checkpointSha==old.getString("checkpointSha256")&&

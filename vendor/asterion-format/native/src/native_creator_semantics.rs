@@ -757,6 +757,22 @@ pub(crate) fn structure_character(context:Value,b:&mut Budget,c:&AtomicBool)->Re
     }
     Ok(result)
 }
+#[path="native_creator_character_regions.rs"]mod character_regions;
+pub(crate) fn structure_character_regions(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=structure_character(context,b,c)?;
+    if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("characterLocalAppearance");}
+    let actual=b.with_live_scope(|b|character_regions::summarize(&result,b,c));
+    let report=match actual{
+        Ok(report)=>report,
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>
+            Some(json!({"schema":"asterion.creator-character-local-appearance/1","state":"resource-pending","canonicalTruth":false})),
+        Err(error)=>return Err(error)
+    };
+    if let Some(report)=report{
+        let n=crate::native_program::value_bytes(&report,b.max_bytes,0)?;
+        if b.reserve(n.checked_add(256).ok_or("E_LIMIT: retained Character local appearance")?).is_ok(){result["task"]["characterLocalAppearance"]=report;}
+    }Ok(result)
+}
 pub(crate) fn structure_artist(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_multimodal(context,b,c)?;
     if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("artistPulseEvidence");}
