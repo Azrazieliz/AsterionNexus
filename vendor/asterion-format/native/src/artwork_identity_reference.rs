@@ -20,6 +20,20 @@ fn pin(v:&Value)->Result<()>{if v["profile"]!="K01"||v["namespace"].as_str().is_
 /// parent. Match the actual selected signed source, complete ordered original
 /// and projection roster, raw bytes, exact applied style rules and producer
 /// grid. No stale parent coordinates can be cached here.
+pub(super) fn reference_proof(knowledge:&Value,view:&Value)->Result<Value>{
+    let original=sha(&view["originalSha256"])?;let projection=sha(&view["projectionSha256"])?;
+    let mut proof=json!({"originalSha256":original,"projectionSha256":projection,"width":view["width"],"height":view["height"]});
+    if let Some(custody)=view.get("originalCustody"){
+        if custody["schema"]!="asterion.k01-native-original-projection/1"||custody["selectedRevision"]!=knowledge["revision"]||custody["namespace"]!=knowledge["namespace"]||
+           custody["projectionSha256"]!=projection||custody["resource"].as_str().is_none_or(str::is_empty)||custody["sourceBytes"].as_u64().is_none_or(|v|v==0)||
+           !matches!(custody["sourceRole"].as_str(),Some("signed-canonical"|"signed-original-reference-custody"))||custody["filter"]!="lanczos3"||custody["fullOriginalSourceWindow"]!=true||
+           custody["originalResolution"].as_array().is_none_or(|r|r.len()!=2||r.iter().any(|v|v.as_u64().is_none_or(|n|n==0))){
+            return Err("E_EVIDENCE: exact K01 original custody projection".into());
+        }
+        proof["originalCustody"]=custody.clone();
+    }
+    Ok(proof)
+}
 pub(super) fn reference_source(knowledge:&Value,rows:&[Value],style_rules:&Value,revision:&str,head:&str,grid:[usize;5],b:&mut Budget<'_>)->Result<(String,Vec<Value>)>{
     pin(knowledge)?;if rows.len()<2{return Err("E_INCONCLUSIVE: independent K01 visual reference roster".into());}
     let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();let mut proof=Vec::new();
@@ -34,7 +48,7 @@ pub(super) fn reference_source(knowledge:&Value,rows:&[Value],style_rules:&Value
         for chunk in raw.as_bytes().chunks(8192){b.charge(chunk.len()as u64+1,0)?;let mut buf=[0u8;4096];let mut len=0;
             for pair in chunk.chunks_exact(2){buf[len]=decode(pair[0]).zip(decode(pair[1])).map(|(a,z)|a*16+z).ok_or("E_TYPE: actual K01 projection hex")?;len+=1;}digest.update(&buf[..len]);}
         if format!("{:x}",digest.finalize())!=projection{return Err("E_INTEGRITY: exact K01 cached source projection changed".into());}
-        proof.push(json!({"originalSha256":original,"projectionSha256":projection,"width":w,"height":h}));
+        proof.push(reference_proof(knowledge,row)?);
     }
     let key=crate::operative::digest_metered("artwork-k01-independent-reference-bank/1",&json!({"knowledge":knowledge,"references":proof,"styleRules":style_rules,"producerRevision":revision,"artworkHead":head,"grid":grid}),&mut |n|b.charge(n,0))?;
     Ok((key,proof))
@@ -251,6 +265,15 @@ pub(super) fn apply_mode(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:
         assert_eq!(reference_source(&knowledge(),&rows,&style,"rev","head",[4,4,2,2,2],&mut b)?.0,key);
         assert_ne!(reference_source(&knowledge(),&rows,&style,"other","head",[4,4,2,2,2],&mut b)?.0,key);
         assert_ne!(reference_source(&knowledge(),&rows,&json!([{"model":{"kind":"Tone"},"strength":0.8}]),"rev","head",[4,4,2,2,2],&mut b)?.0,key);
+        let projection=rows[0]["projectionSha256"].clone();
+        rows[0]["originalCustody"]=json!({"schema":"asterion.k01-native-original-projection/1","selectedRevision":knowledge()["revision"],"namespace":knowledge()["namespace"],
+            "sourceBytes":91842,"resource":"actual-reference","sourceRole":"signed-canonical","filter":"lanczos3","fullOriginalSourceWindow":true,
+            "originalResolution":[1920,1080],"projectionSha256":projection});
+        let (original_key,original_proof)=reference_source(&knowledge(),&rows,&style,"rev","head",[4,4,2,2,2],&mut b)?;
+        assert_ne!(original_key,key);assert_eq!(original_proof[0]["originalCustody"],rows[0]["originalCustody"]);
+        rows[0]["originalCustody"]["selectedRevision"]=json!("bad");
+        assert!(reference_source(&knowledge(),&rows,&style,"rev","head",[4,4,2,2,2],&mut b).is_err());
+        rows[0].as_object_mut().unwrap().remove("originalCustody");
         rows[0]["rgba"]=json!("00ff00ff");assert!(reference_source(&knowledge(),&rows,&style,"rev","head",[4,4,2,2,2],&mut b).is_err());Ok(())
     }
     #[test]fn fine_reference_applies_only_current_parent_local_witnesses_no_global_shift()->Result<()>{

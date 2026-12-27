@@ -18,6 +18,15 @@ class NexusLearningCapsuleCompressionTest {
         assertTrue(compact.size<old.size/8)
         println("Exact raw ${raw.size}, legacy ${old.size}, compressed ${compact.size}; no precision change")
     }
+    @Test fun denseNumericalBytePlanesCompressWithoutChangingAnyMantissa(){
+        val random=java.util.Random(31)
+        val bytes=java.nio.ByteBuffer.allocate(512*1024+3).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(65536){bytes.putDouble(random.nextGaussian()*0.00025)};bytes.put(7);bytes.put(9);bytes.put(11)
+        val raw=bytes.array();val plain=encode(raw,2);val shuffled=encode(raw,3)
+        assertArrayEquals(raw,decode(shuffled));assertArrayEquals(raw,decode(plain))
+        assertTrue(shuffled.size<plain.size)
+        println("Dense numeric ${raw.size}, contiguous ${plain.size}, reversible planes ${shuffled.size}")
+    }
     @Test fun authenticatedEncodedExtentAndTerminatorCannotBeChanged(){
         val raw=ByteArray(80000){(it%113).toByte()};val encoded=encode(raw)
         val header="ASTERION-LEARNING-CAPSULE\u0000".toByteArray(Charsets.US_ASCII).size+12+16+8

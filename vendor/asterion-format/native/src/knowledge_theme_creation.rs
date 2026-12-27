@@ -71,7 +71,7 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         // Even a single requested interpretation must follow the actual
         // authored relation authority when it exists. Multiple variants
         // reuse the same draw instead of activating a different ontology.
-        let variants=interpretations::contextual_interpretations(method,&selection,&json!({"scores":scores,"constraints":constraints}),interpretation_count,b)?;
+        let variants=interpretations::contextual_interpretations(method,&selection,&json!({"scores":scores,"constraints":constraints,"interpretationSearchPolicy":q["interpretationSearchPolicy"]}),interpretation_count,b)?;
         let native=variants.is_some();
         let authored=variants.as_ref().map_or(0,Vec::len);
         // Missing optional affordance data is not a permanent constraint

@@ -267,9 +267,22 @@ fn coherent(edges:&[&Instance],b:&mut Budget<'_>)->Result<bool>{
     Ok(true)
 }
 
+/// Compute actual executable meaning before spending an E09 construction
+/// operation on a graph. An equivalent transitive restatement does not
+/// consume one of the requested creative alternatives.
+fn effective_key(all:&[Instance],atoms:&[&str],edges:&[usize],b:&mut Budget<'_>)->Result<Option<String>>{
+    let relations=edges.iter().map(|&i|all[i].row()).collect::<Vec<_>>();
+    let members=atoms.iter().map(|id|(id.to_string(),BTreeSet::from([id.to_string()]))).collect::<BTreeMap<_,_>>();
+    let scene=super::scene::manifest(&relations,b)?;
+    let mut actual=json!({});if let Some(scene)=scene{actual["sceneRealization"]=scene;}
+    let expected=json!({"state":"authored-relational-construction","relations":relations});
+    let observed=operational::observe(&actual,&expected,&relations,&members,b)?;
+    if observed["operationalCoherent"]!=true||observed["strictOrderClosureComplete"]!=true{return Ok(None)}
+    Ok(observed["effectiveMeaningDigest"].as_str().map(str::to_owned))
+}
 fn skeletons<'a>(
     all:&'a [Instance],atoms:&[&str],required:&BTreeSet<String>,start:usize,chosen:&mut Vec<usize>,
-    desired:usize,results:&mut Vec<Vec<usize>>,held:&mut u64,b:&mut Budget<'_>
+    desired:usize,results:&mut Vec<Vec<usize>>,held:&mut u64,mut meanings:Option<&mut BTreeSet<String>>,b:&mut Budget<'_>
 )->Result<()>{
     b.branch()?;
     if results.len()>=desired{return Ok(());}
@@ -290,6 +303,11 @@ fn skeletons<'a>(
             if required.iter().all(|id|present.contains(id.as_str()))&&components(atoms,&edges,b)?==1{minimal=trial;}
         }
         if !results.contains(&minimal){
+            if let Some(seen)=meanings.as_deref_mut(){
+                let Some(key)=effective_key(all,atoms,&minimal,b)?else{return Ok(())};
+                if !seen.insert(key){return Ok(())}
+                *held=held.checked_add(128).ok_or("E_LIMIT: Theme effective skeleton keys")?;
+            }
             *held=held.checked_add(minimal.len()as u64*8+128).filter(|n|*n<=b.limits.memory_bytes/4)
                 .ok_or("E_RESOURCE_EXHAUSTED: Theme connected skeletons")?;
             results.push(minimal);
@@ -306,7 +324,7 @@ fn skeletons<'a>(
         let connects=components(atoms,&next,b)?<parts;
         let obligation=required.contains(&all[i].declaration)&&!present.contains(all[i].declaration.as_str());
         if (connects||obligation)&&coherent(&next,b)?{
-            skeletons(all,atoms,required,i+1,chosen,desired,results,held,b)?;
+            skeletons(all,atoms,required,i+1,chosen,desired,results,held,meanings.as_deref_mut(),b)?;
         }
         chosen.pop();if results.len()>=desired{break;}
     }
@@ -330,10 +348,10 @@ fn emit_graph(authority:&Value,all:&[Instance],atoms:&[&str],edges:&[usize],dept
 /// different signed relation instance, not a local object name or a shuffle.
 /// Interleave connected skeletons and their refinements so a dense first
 /// skeleton cannot consume all requested interpretations.
-fn refine(authority:&Value,all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,desired:usize,b:&mut Budget<'_>)->Result<Vec<Value>>{
+fn refine(authority:&Value,all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,desired:usize,effective:bool,b:&mut Budget<'_>)->Result<Vec<Value>>{
     use std::collections::VecDeque;
     let mut results=Vec::new();let mut seen=BTreeSet::<Vec<usize>>::new();let mut pending=VecDeque::<(Vec<usize>,usize,usize)>::new();
-    let mut held=0u64;let mut frontier=0u64;
+    let mut held=0u64;let mut frontier=0u64;let mut meanings=BTreeSet::new();
     let mut seed_iter=seeds.into_iter();
     // Depth-first expansion of one skeleton used to stop at connectivity;
     // breadth-first single-step refinements preserve distinct meanings.
@@ -345,7 +363,14 @@ fn refine(authority:&Value,all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,d
                 let size=seed.len()as u64*8+192;
                 frontier=frontier.checked_add(size*2).filter(|n|*n<=b.limits.memory_bytes/4)
                     .ok_or("E_RESOURCE_EXHAUSTED: Theme interpretation frontier")?;
-                emit_graph(authority,all,atoms,&seed,0,&mut results,&mut held,b)?;
+                if !effective{
+                    emit_graph(authority,all,atoms,&seed,0,&mut results,&mut held,b)?;
+                }else if let Some(key)=effective_key(all,atoms,&seed,b)?{
+                    if meanings.insert(key.clone()){
+                        emit_graph(authority,all,atoms,&seed,0,&mut results,&mut held,b)?;
+                        let row=results.last_mut().unwrap();row["plannedEffectiveMeaningDigest"]=json!(key);
+                    }
+                }
                 pending.push_back((seed,0,0));advanced=true;
             }
         }
@@ -366,7 +391,17 @@ fn refine(authority:&Value,all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,d
                 frontier=frontier.checked_add(size*2).filter(|n|*n<=b.limits.memory_bytes/4)
                     .ok_or("E_RESOURCE_EXHAUSTED: Theme expressive relation frontier")?;
                 seen.insert(next.clone());
-                emit_graph(authority,all,atoms,&next,depth+1,&mut results,&mut held,b)?;
+                if !effective{
+                    emit_graph(authority,all,atoms,&next,depth+1,&mut results,&mut held,b)?;
+                }else if let Some(key)=effective_key(all,atoms,&next,b)?{
+                    if meanings.insert(key.clone()){
+                        emit_graph(authority,all,atoms,&next,depth+1,&mut results,&mut held,b)?;
+                        results.last_mut().unwrap()["plannedEffectiveMeaningDigest"]=json!(key);
+                    }
+                }
+                // Equivalent raw graphs may still have unvisited authored
+                // additions. Keep their frontier but never bill them as
+                // distinct realized interpretations.
                 pending.push_back((next,depth+1,0));advanced=true;break;
             }
             if at<all.len()&&(graph.len()as u32)<b.limits.depth{
@@ -398,8 +433,10 @@ pub(super) fn contextual_interpretations(method:&Value,selection:&Value,context:
     let instances=instances(authority,&atoms,context,b)?;
     let atoms=atoms.keys().copied().collect::<Vec<_>>();
     let mut seeds=Vec::new();let mut held=0;
-    skeletons(&instances,&atoms,&required,0,&mut Vec::new(),count,&mut seeds,&mut held,b)?;
-    Ok(Some(refine(authority,&instances,&atoms,seeds,count,b)?))
+    let effective=context["interpretationSearchPolicy"]=="effective-distinct-frontier/1";
+    let mut meanings=BTreeSet::new();
+    skeletons(&instances,&atoms,&required,0,&mut Vec::new(),count,&mut seeds,&mut held,effective.then_some(&mut meanings),b)?;
+    Ok(Some(refine(authority,&instances,&atoms,seeds,count,effective,b)?))
 }
 
 // Resolve molecule ports to their exact frozen atoms. Local heavy-atom
@@ -549,6 +586,24 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn effective_planning_skips_transitive_restatements_before_creator_work()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let relation=|a:&str,z:&str,kind:&str,semantic:&str,roles:(&str,&str),axis:&str|Instance{
+            declaration:kind.into(),semantic:semantic.into(),kind:kind.into(),ports:BTreeMap::from([(roles.0.into(),a.into()),(roles.1.into(),z.into())]),
+            orders:vec![(axis.into(),a.into(),z.into())],signature:format!("{kind}-{a}-{z}"),scene_effect:None};
+        let all=vec![relation("a","b","left-of","spatial",("left","right"),"horizontal"),
+            relation("b","c","left-of","spatial",("left","right"),"horizontal"),
+            relation("a","c","left-of","spatial",("left","right"),"horizontal"),
+            relation("a","c","causes","causal",("cause","effect"),"time")];
+        let atoms=["a","b","c"];
+        assert_eq!(effective_key(&all,&atoms,&[0,1],&mut b)?,effective_key(&all,&atoms,&[0,1,2],&mut b)?);
+        assert_ne!(effective_key(&all,&atoms,&[0,1],&mut b)?,effective_key(&all,&atoms,&[0,1,3],&mut b)?);
+        let results=refine(&json!({}),&all,&atoms,vec![vec![0,1]],3,true,&mut b)?;
+        assert_eq!(results.len(),2);
+        let keys=results.iter().map(|r|r["plannedEffectiveMeaningDigest"].as_str().unwrap()).collect::<BTreeSet<_>>();
+        assert_eq!(keys.len(),2);Ok(())
+    }
     use std::sync::atomic::AtomicBool;
     fn atom(id:&str,role:&str)->Value{json!({"id":id,"name":id,"native":{"fragment":{"role":role}}})}
     #[test]fn same_frozen_atoms_admit_distinct_connected_causal_meanings(){

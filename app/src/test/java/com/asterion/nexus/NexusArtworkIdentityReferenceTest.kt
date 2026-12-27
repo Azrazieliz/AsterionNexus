@@ -8,6 +8,17 @@ import java.io.File
 import java.io.RandomAccessFile
 
 class NexusArtworkIdentityReferenceTest {
+    @Test fun originalReferenceExtentUsesActualHeadAndWireRatherThanStudySize(){
+        val wire=4L*1024*1024
+        val side=NexusArtworkIdentityReference.originalSide(256,384,wire,100_000,2,wire)
+        assertTrue(side>64&&side<=256)
+        assertTrue(side.toLong()*side*128<=wire)
+        assertTrue(side.toLong()*side*8*3+100_000<=wire)
+        val many=NexusArtworkIdentityReference.originalSide(256,384,wire,100_000,200,wire)
+        assertTrue(many<side&&many.toLong()*many*8*201+100_000<=wire)
+        assertEquals(48,NexusArtworkIdentityReference.originalSide(48,512,wire,100_000,2,wire))
+        assertEquals(0,NexusArtworkIdentityReference.originalSide(256,384,wire,wire,2,wire))
+    }
     @Test fun exactSelectedReferencesAndAuthoredCropDoNotMixOverlappingSubjects(){
         val pin=JSONObject().put("profile","K01").put("namespace","asterion:K01/A").put("revision","aa".repeat(32)).put("sha256","bb".repeat(32)).put("manifestChunk","cc".repeat(32))
         val first="01".repeat(32);val second="02".repeat(32)

@@ -79,7 +79,8 @@ internal object NexusThemeCreation {
         val native=NexusVisualKnowledge.read(c,method,signal){reader->
             val result=JSONObject(reader.request(JSONObject().put("method","themeCreationPlan").put("expected",method.revision)
                 .put("seed",seed).put("atomCount",atoms).put("count",count).put("interpretationCount",interpretations).put("scores",scores)
-                .put("keywords",JSONArray(keywords)).put("constraints",constraints).toString()))
+                .put("keywords",JSONArray(keywords)).put("constraints",constraints)
+                .put("interpretationSearchPolicy","effective-distinct-frontier/1").toString()))
             require(result.getString("schema")=="asterion.theme-creation-plan/1"&&
                 result.getJSONObject("methodology").getString("namespace")==method.namespace&&
                 result.getJSONObject("methodology").getString("revision")==method.revision&&

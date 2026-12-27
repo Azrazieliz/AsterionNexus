@@ -133,7 +133,8 @@ internal object NexusArtworkKnowledge {
         val rules=NexusVisualKnowledge.production(c,profile,selected.filter{it.optString("profile") in setOf("K02","K04")&&it.optBoolean("visual")},signal)
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
     }
-    fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String="E01"):Prepared{
+    fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String="E01",
+                referenceGrid:NexusCanvasCapacity.Grid?=null,referenceWireBytes:Long=0):Prepared{
         require(profile in setOf("E01","E02","E03","E04"))
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
@@ -296,7 +297,11 @@ internal object NexusArtworkKnowledge {
                 signal.throwIfCanceled()
                 val identity=source.data.getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
                 val actual=invoke(c,source,"character.observations",JSONObject(),signal).getJSONObject("result").getJSONObject("observations")
-                NexusArtworkIdentityReference.source(identity,source.pin,actual)?.let{visualReferences.put(it)}
+                val legacy=NexusArtworkIdentityReference.source(identity,source.pin,actual)
+                val reference=if(plan.originalReferenceProjection&&referenceGrid!=null)
+                    NexusArtworkIdentityReference.originalSource(c,source.row,identity,source.pin,actual,legacy,referenceGrid,referenceWireBytes,context,rules,seed,signal)
+                else legacy
+                reference?.let{visualReferences.put(it)}
             }
         }
         return Prepared(rules,context,evidence,visualReferences,physicalReference)

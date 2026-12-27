@@ -468,7 +468,7 @@ internal object NexusProgressiveCanvas {
             ?:uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
-        val nativeArtwork=if(artworkCorrection)NexusArtworkKnowledge.prepareCorrection(c,selected,signal,pin.profile)else artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal,pin.profile)}
+        val nativeArtwork=if(artworkCorrection)NexusArtworkKnowledge.prepareCorrection(c,selected,signal,pin.profile)else artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal,pin.profile,approved?.grid,JNI_REQUEST_BYTES)}
         val rules=nativeArtwork?.rules?:route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         checkSignedConditioning?.invoke(rules)
         NexusSceneGoals.compose(scene,rules)

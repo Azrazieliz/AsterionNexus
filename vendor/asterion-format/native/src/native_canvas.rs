@@ -654,7 +654,7 @@ impl NativeSession{
                 (cached.observed,cached.local,cached.proof,Some(cached._reservation))
             }else{
                 let mut observed=Vec::new();let mut local_views=Vec::new();let mut proofs=Vec::new();
-                for view in rows{b.check()?;let(moments,local,_,_)=observe(view,true,b)?;observed.push(moments);if let Some(local)=local{local_views.push(local);}proofs.push(json!({"originalSha256":view["originalSha256"],"projectionSha256":view["projectionSha256"],"width":view["width"],"height":view["height"]}));}
+                for view in rows{b.check()?;let(moments,local,_,_)=observe(view,true,b)?;observed.push(moments);if let Some(local)=local{local_views.push(local);}proofs.push(identity_reference::reference_proof(&q["knowledgePin"],view)?);}
                 (observed,local_views,proofs,None)
             };
             // Every phase encodes its actual current parent anew. Only the

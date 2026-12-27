@@ -4,6 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import android.content.Context
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import java.io.File
 
 /** Host observes exact selected K01 source projections and an actual parent
  * crop. Learned feature extraction and reference intervention live in Files. */
@@ -36,6 +40,77 @@ internal object NexusArtworkIdentityReference {
             views.put(JSONObject().put("originalSha256",original).put("projectionSha256",projection).put("width",side).put("height",side).put("rgba",encoded))
         }
         return if(views.length()<2)null else JSONObject().put("identity",identity).put("knowledgePin",p.copy(pin)).put("side",side).put("views",views)
+    }
+    const val ORIGINAL_PROJECTION="asterion.k01-native-original-projection/1"
+    /** Actual acquired head and transport admission, not a study-sized
+     * fixed grid. The source decoder output is NCHW JSON; price a complete
+     * binary64 scalar with its delimiter before materializing anything. */
+    fun originalSide(w:Int,h:Int,wireBytes:Long,headerBytes:Long,sourceCount:Int,decoderBytes:Long):Int{
+        if(w<=0||h<=0||sourceCount<2||wireBytes<=headerBytes||decoderBytes<=0)return 0
+        val requestPixels=(wireBytes-headerBytes)/(8L*(sourceCount.toLong()+1))
+        val responsePixels=minOf(decoderBytes,wireBytes)/128L
+        val pixels=minOf(requestPixels,responsePixels,w.toLong()*h)
+        var side=minOf(w,h,kotlin.math.sqrt(pixels.toDouble()).toInt())
+        while(side>0&&side.toLong()*side>pixels)side--
+        return side
+    }
+    @Synchronized fun originalSource(c:Context,row:JSONObject,identity:String,pin:JSONObject,observations:JSONObject,legacy:JSONObject?,
+                       grid:NexusCanvasCapacity.Grid,wireBytes:Long,context:JSONObject,rules:JSONArray,seed:String,signal:CancellationSignal):JSONObject?{
+        val originals=observations.getJSONArray("originals")
+        if(originals.length()<2)return legacy
+        require(originals.getJSONObject(0).getString("canonicalResourceSha256")==originals.getJSONObject(0).getString("sha256"))
+        val ids=(0 until originals.length()).map{originals.getJSONObject(it).getString("sha256")}.toSet()
+        require(ids.all{p.sha.matches(it)})
+        val header=context.toString().toByteArray(Charsets.UTF_8).size.toLong()+rules.toString().toByteArray(Charsets.UTF_8).size.toLong()+
+            pin.toString().toByteArray(Charsets.UTF_8).size+16384L+ids.size*1024L
+        val output=NexusKnowledgeFiles.admission(c,NexusKnowledgeFiles.binding(row)).resources.getLong("output_bytes")
+        val side=originalSide(grid.w,grid.h,wireBytes,header,ids.size,output)
+        if(side<2||side<=(legacy?.getInt("side")?:0))return legacy
+        val dir=File(c.noBackupFilesDir,"nexus-artwork-original-reference");require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
+        val sourceKey=p.digest(JSONObject().put("schema",ORIGINAL_PROJECTION).put("pin",pin).put("identity",identity).put("side",side)
+            .put("originals",JSONArray(ids.sorted())).put("policy","signed-custody-full-normalized-lanczos3"))
+        val stored=AtomicFile(File(dir,"$sourceKey.signed"))
+        val routeKey=p.digest("$sourceKey/$seed");val route=AtomicFile(File(dir,"route-$routeKey.signed"))
+        fun verify(value:JSONObject):JSONObject{
+            require(value.getString("identity")==identity&&p.same(value.getJSONObject("knowledgePin"),pin)&&value.getInt("side")==side&&value.getString("sourcePolicy")==ORIGINAL_PROJECTION)
+            val views=value.getJSONArray("views");require(views.length()>=2)
+            val seen=hashSetOf<String>();val projections=hashSetOf<String>()
+            for(i in 0 until views.length()){
+                val v=views.getJSONObject(i);val original=v.getString("originalSha256");val projection=v.getString("projectionSha256");val custody=v.getJSONObject("originalCustody")
+                require(original in ids&&seen.add(original)&&projections.add(projection)&&p.sha.matches(projection)&&v.getInt("width")==side&&v.getInt("height")==side&&
+                    v.getString("rgba").length==side*side*8&&sha(bytes(v.getString("rgba")))==projection&&custody.getString("schema")==ORIGINAL_PROJECTION&&
+                    custody.getString("selectedRevision")==pin.getString("revision")&&custody.getString("namespace")==pin.getString("namespace")&&
+                    custody.getString("projectionSha256")==projection&&custody.getString("filter")=="lanczos3"&&custody.getBoolean("fullOriginalSourceWindow")&&
+                    custody.getLong("sourceBytes")>0&&custody.getString("sourceRole") in setOf("signed-canonical","signed-original-reference-custody"))
+            }
+            return value
+        }
+        val chosen=NexusPhoneReview.load(route)
+        if(chosen?.optString("sourceKey")==sourceKey&&chosen.optString("state")=="historical-study-fallback")return legacy
+        val cached=NexusPhoneReview.load(stored)
+        if(cached!=null){
+            require(cached.getString("sourceKey")==sourceKey)
+            return verify(cached.getJSONObject("source"))
+        }
+        // One independent projection bank per exact signed source/grid. A
+        // temporary fallback is explicit and frozen for this work seed,
+        // not an irrevocable decision for later independent creations.
+        val available=NexusPhoneBudget.spendable(dir)
+        fun fallback():JSONObject?{
+            if(available>=32768L)NexusPhoneReview.save(route,JSONObject().put("sourceKey",sourceKey).put("state","historical-study-fallback"))
+            return legacy
+        }
+        if(available<side.toLong()*side*8L*ids.size*2+65536L)return fallback()
+        val views=try{NexusGeometryReferenceViews.artworkOriginals(c,row,ids,side,signal)}catch(e:Exception){
+            signal.throwIfCanceled();val why=e.message.orEmpty()
+            if(!(e is NexusResidentBudget.MemoryPressure||listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_UNSUPPORTED").any{why.contains(it)}))throw e
+            return fallback()
+        }
+        if(views.length()<2)return fallback()
+        val exact=verify(JSONObject().put("identity",identity).put("knowledgePin",p.copy(pin)).put("side",side).put("sourcePolicy",ORIGINAL_PROJECTION).put("views",views))
+        if(exact.toString().toByteArray(Charsets.UTF_8).size.toLong()+header+side.toLong()*side*8>wireBytes)return fallback()
+        NexusPhoneReview.save(stored,JSONObject().put("sourceKey",sourceKey).put("source",exact))
+        return exact
     }
     fun manifest(references:JSONArray)=JSONArray((0 until references.length()).map{i->
         val row=p.copy(references.getJSONObject(i));val views=row.getJSONArray("views")
@@ -98,6 +173,7 @@ internal object NexusArtworkIdentityReference {
         for(i in 0 until observed.length()){
             for(key in listOf("originalSha256","projectionSha256"))require(observed.getJSONObject(i).getString(key)==expected.getJSONObject(i).getString(key))
             for(key in listOf("width","height"))require(observed.getJSONObject(i).getInt(key)==expected.getJSONObject(i).getInt(key))
+            expected.getJSONObject(i).optJSONObject("originalCustody")?.let{require(p.same(it,observed.getJSONObject(i).getJSONObject("originalCustody")))}
         }
         val delta=plan.getJSONArray("delta");require(delta.length()>0&&(0 until delta.length()).all{delta.getDouble(it).isFinite()})
         if(plan.getString("schema")==FEEDBACK_PLAN){

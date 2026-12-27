@@ -20,7 +20,7 @@ import javax.crypto.spec.SecretKeySpec
  * No provider is asked to buffer a multi-gigabyte GCM message. */
 internal object NexusLearningCapsule {
     private val magic="ASTERION-LEARNING-CAPSULE\u0000".toByteArray(Charsets.US_ASCII)
-    private const val VERSION=2
+    private const val VERSION=3
     private const val LEGACY_VERSION=1
     private const val ITERATIONS=600_000
     private const val CHUNK=65_536
@@ -53,22 +53,47 @@ internal object NexusLearningCapsule {
             finally { raw.fill(0) }
         } finally { spec.clearPassword() }
     }
-    private fun cipher(mode:Int,key:SecretKeySpec,header:Header,index:Long,total:Long,length:Int,stored:Int=length):Cipher {
+    private fun cipher(mode:Int,key:SecretKeySpec,header:Header,index:Long,total:Long,length:Int,stored:Int=length,codec:Int=0):Cipher {
         require(index in 0..0xffff_ffffL&&total in 0..MAX_PLAIN&&length in 0..CHUNK&&stored in 0..length)
         val nonce=ByteBuffer.allocate(12).put(header.nonce).putInt(index.toInt()).array()
         return Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(mode,key,GCMParameterSpec(128,nonce));updateAAD(header.bytes)
             // V1 authenticates the original exact header/length contract.
             // V2 authenticates both extents before decoding any compressed bytes.
-            val aad=ByteBuffer.allocate(if(header.version==LEGACY_VERSION)20 else 24).putLong(index).putLong(total).putInt(length)
+            val aad=ByteBuffer.allocate(if(header.version==LEGACY_VERSION)20 else if(header.version==2)24 else 28).putLong(index).putLong(total).putInt(length)
             if(header.version!=LEGACY_VERSION)aad.putInt(stored)
+            if(header.version>=3)aad.putInt(codec)
             updateAAD(aad.array())
         }
+    }
+    /** Byte planes are a reversible permutation, never lower precision.
+     * Sample actual lane diversity to avoid a second expensive compression
+     * attempt on generic high-entropy or already compressed frames. */
+    private fun plausibleWord(bytes:ByteArray,size:Int):Int{
+        if(size<256)return 0
+        val lanes=Array(8){BooleanArray(256)}
+        val stride=maxOf(1,size/8/256)*8
+        for(base in 0 until size-7 step stride)for(lane in 0..7)lanes[lane][bytes[base+lane].toInt() and 255]=true
+        val all=(0..255).count{v->lanes.any{it[v]}}
+        val four=(0..3).sumOf{l->(0..255).count{v->lanes[l][v]||lanes[l+4][v]}}
+        val eight=lanes.sumOf{lane->lane.count{it}}
+        if(all<8)return 0
+        if(eight*10<four*18)return 8
+        return if(four*10<all*36)4 else 0
+    }
+    private fun shuffle(input:ByteArray,output:ByteArray,size:Int,word:Int,reverse:Boolean){
+        var at=0
+        for(lane in 0 until word)for(i in lane until size step word){
+            if(reverse)output[i]=input[at++] else output[at++]=input[i]
+        }
+        check(at==size)
     }
     private class Encrypted(val out:DataOutputStream,val key:SecretKeySpec,val header:Header,
                             val signal:CancellationSignal):OutputStream() {
         private val buffer=ByteArray(CHUNK)
         private val packed=ByteArray(CHUNK)
+        private val shuffled=ByteArray(CHUNK)
+        private val alternate=ByteArray(CHUNK)
         private val compressor=java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED,true)
         private var size=0
         private var index=0L
@@ -78,18 +103,32 @@ internal object NexusLearningCapsule {
             signal.throwIfCanceled();check(!done)
             if(size==0&&!final)return
             require(total<=MAX_PLAIN-size)
-            var stored=size;var data=buffer
+            var stored=size;var data=buffer;var codec=0
             // Exact lossless independent blocks keep bounded memory, recover
             // zeros/similar optimizer bytes, and bypass incompressible data.
             // The signed inner tensor roster still authenticates raw bytes.
             if(header.version!=LEGACY_VERSION&&size>0){
                 compressor.reset();compressor.setInput(buffer,0,size);compressor.finish()
                 val count=compressor.deflate(packed,0,size)
-                if(compressor.finished()&&count in 1 until size){stored=count;data=packed}
+                if(compressor.finished()&&count in 1 until size){stored=count;data=packed;codec=1}
+                // Float masters and moments often concentrate exponent/sign
+                // bits in particular byte lanes. A reversible permutation
+                // can retain all mantissa bits with substantially fewer bytes.
+                // Only prefer it when the actual encoded frame is smaller.
+                if(header.version>=3&&stored>size/8){
+                    val word=plausibleWord(buffer,size)
+                    if(word>0){
+                        shuffle(buffer,shuffled,size,word,false)
+                        compressor.reset();compressor.setInput(shuffled,0,size);compressor.finish()
+                        val other=compressor.deflate(alternate,0,stored)
+                        if(compressor.finished()&&other in 1 until stored){stored=other;data=alternate;codec=word}
+                    }
+                }
                 signal.throwIfCanceled()
             }
-            val result=cipher(Cipher.ENCRYPT_MODE,key,header,index,total,size,stored).doFinal(data,0,stored)
+            val result=cipher(Cipher.ENCRYPT_MODE,key,header,index,total,size,stored,codec).doFinal(data,0,stored)
             out.writeInt(size);if(header.version!=LEGACY_VERSION)out.writeInt(stored)
+            if(header.version>=3)out.writeInt(codec)
             out.write(result);total+=size;index++
             buffer.fill(0,0,size);size=0
             if(final)done=true
@@ -103,7 +142,7 @@ internal object NexusLearningCapsule {
                 if(size==CHUNK)frame()}
         }
         fun finish() { frame();frame(final=true);out.flush() }
-        fun discard() { buffer.fill(0);packed.fill(0);compressor.end() }
+        fun discard() { buffer.fill(0);packed.fill(0);shuffled.fill(0);alternate.fill(0);compressor.end() }
     }
     private class Decrypted(val input:DataInputStream,val key:SecretKeySpec,val header:Header,
                             val signal:CancellationSignal):InputStream() {
@@ -119,8 +158,10 @@ internal object NexusLearningCapsule {
             val count=input.readInt();require(count in 0..CHUNK&&total<=MAX_PLAIN-count){"Invalid encrypted checkpoint extent"}
             val stored=if(header.version==LEGACY_VERSION)count else input.readInt()
             require(if(count==0)stored==0 else stored in 1..count){"Invalid compressed checkpoint extent"}
+            val codec=if(header.version>=3)input.readInt()else if(stored==count)0 else 1
+            require(if(codec==0)stored==count else codec in setOf(1,4,8)&&stored in 1 until count){"Invalid checkpoint frame codec"}
             val sealed=ByteArray(stored+16).also(input::readFully)
-            val clear=cipher(Cipher.DECRYPT_MODE,key,header,index,total,count,stored).doFinal(sealed)
+            val clear=cipher(Cipher.DECRYPT_MODE,key,header,index,total,count,stored,codec).doFinal(sealed)
             require(clear.size==stored)
             buffer=if(stored==count)clear else{
                 val decoded=ByteArray(count);val inflater=java.util.zip.Inflater(true)
@@ -131,7 +172,7 @@ internal object NexusLearningCapsule {
                         require(n>0){"Incomplete compressed checkpoint frame"};written+=n
                     }
                     require(written==count&&inflater.finished()&&inflater.remaining==0){"Compressed checkpoint frame differs from its authenticated extent"}
-                    decoded
+                    if(codec==1)decoded else ByteArray(count).also{result->shuffle(decoded,result,count,codec,true);decoded.fill(0)}
                 }finally{clear.fill(0);inflater.end()}
             }
             at=0;total+=count;index++

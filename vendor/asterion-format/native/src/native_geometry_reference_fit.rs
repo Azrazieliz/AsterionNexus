@@ -7,6 +7,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 #[path="native_geometry_reference_material.rs"]mod reference_material;
+#[path="native_geometry_reference_rig.rs"]mod reference_rig;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual reference rows".into())}
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual reference ordinal")?)?)}
@@ -307,6 +308,10 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         let contacts=if let Some(proof)=fitted.get("contactCorrection"){proof["finalDelta"].clone()}else{contact_delta(asset,candidate,b,c)?};
         if contacts["sameExactFaceContactIncidence"]!=true{let mut result=unresolved("reference-refit-changed-exact-cross-component-contact-incidence",asset,json!(summary));result["crossComponentContactDelta"]=contacts;return Ok(result);}
         let mut result=fitted;
+        let point_support=result.as_object_mut().unwrap().remove("pointSupport").unwrap_or(Value::Null);
+        let rig=reference_rig::refine(asset,&mut result["asset"],&point_support,b,c)?;
+        result["pointSupport"]=point_support;
+        if !rig.is_null(){result["sourceRigTransport"]=rig;}
         // The accepted fitted surface and its existing camera/evidence
         // partitions also nominate actual material context. No new source
         // projection or camera inference is needed.
