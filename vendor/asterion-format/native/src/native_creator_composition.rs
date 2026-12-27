@@ -163,6 +163,13 @@ pub(crate) fn compose_relational(fragments:&Value,expected:&Value,b:&mut Budget,
     if let Some(values)=result["values"].as_array_mut(){for row in values{row["composition"]["sourcePartitionRouting"]=receipt.clone();}}
     Ok(result)
 }
+#[path="native_creator_frontier_join.rs"]mod frontier_join;
+pub(crate) fn compose_compatible(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    frontier_join::compose(fragments,expected,b,c)
+}
+pub(crate) fn compose_grounded_frontier(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    frontier_join::compose_grounded(fragments,expected,context,b,c)
+}
 fn miss(reason:&str,detail:Value)->Value{
     json!({"complete":false,"values":[],"decode_policy":"source-partitioned-composition/1",
         "bounded_search":{"composition":{"state":"unresolved","reason":reason,"detail":detail,

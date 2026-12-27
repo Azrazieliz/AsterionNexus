@@ -4,6 +4,7 @@
 use crate::Result;
 pub(crate) const POLICY:&str="asterion.sound-acoustic-forecast/1";
 pub(crate) const MACRO_POLICY:&str="asterion.sound-acoustic-macro-forecast/1";
+pub(crate) const ORIGINAL_DRAW_POLICY:&str="asterion.sound-original-transition-draw/1";
 /// Three fifths of a second: an actual source-clock span, never a beat
 /// claim or a tempo inferred from insufficient evidence.
 pub(crate) fn macro_frames(rate:u64)->Result<u64>{

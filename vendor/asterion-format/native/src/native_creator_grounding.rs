@@ -600,64 +600,68 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
 /// is actually supported, all prior supported claims survive with the same
 /// predicates, and no new contradictions are introduced. Dropping claims or
 /// merely producing valid/shorter material cannot count as improvement.
-pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let a=&original["bounded_search"]["sourceGrounding"];let z=&revised["bounded_search"]["sourceGrounding"];
-    let(Some(first),Some(second))=(a["claims"].as_array(),z["claims"].as_array())else{return Ok(original.clone())};
-    if revised["complete"]!=true||revised["values"].as_array().is_none_or(|v|v.len()!=1){return Ok(original.clone())}
+pub(crate) fn source_repair_count(a:&Value,z:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<u64>>{
+    let(Some(first),Some(second))=(a["claims"].as_array(),z["claims"].as_array())else{return Ok(None)};
     let mut index=BTreeMap::new();
-    for r in second{b.charge(1,c)?;let key=(r["path"].as_str(),r["sourceRoot"].as_str(),r["left"].as_str(),r["right"].as_str(),r["metric"].as_str());if index.insert(key,r).is_some(){return Ok(original.clone())}}
+    for r in second{b.charge(1,c)?;let key=(r["path"].as_str(),r["sourceRoot"].as_str(),r["left"].as_str(),r["right"].as_str(),r["metric"].as_str());if index.insert(key,r).is_some(){return Ok(None)}}
     // A lower aggregate is insufficient if a corrective decoder introduces
     // a new contradiction/conflict at a different claim path.
     let mut prior_states=BTreeMap::new();
     for r in first{
         b.charge(1,c)?;
         let key=(r["path"].as_str(),r["sourceRoot"].as_str(),r["left"].as_str(),r["right"].as_str(),r["metric"].as_str());
-        if prior_states.insert(key,&r["state"]).is_some(){return Ok(original.clone())}
+        if prior_states.insert(key,&r["state"]).is_some(){return Ok(None)}
     }
     for (key,next)in &index{
         b.charge(1,c)?;
         if matches!(next["state"].as_str(),Some("contradicted"|"conflicting-sources"))&&
-            prior_states.get(key).is_none_or(|state|**state!=next["state"]){return Ok(original.clone())}
+            prior_states.get(key).is_none_or(|state|**state!=next["state"]){return Ok(None)}
     }
     let mut repaired=0;
     for prior in first{
         b.charge(1,c)?;
         let key=(prior["path"].as_str(),prior["sourceRoot"].as_str(),prior["left"].as_str(),prior["right"].as_str(),prior["metric"].as_str());
-        let Some(next)=index.get(&key)else{return Ok(original.clone())};
-        if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(original.clone())}
+        let Some(next)=index.get(&key)else{return Ok(None)};
+        if prior["state"]=="supported"&&(next["state"]!="supported"||prior["predicate"]!=next["predicate"]){return Ok(None)}
         // An already useful independent K03 interpretation is not a
         // repair target for a different version. Preserve its actual effective
         // relation meaning when correcting a duplicated sibling.
         if prior["state"]=="supported"&&prior["observations"][0]["actual"]["effectiveAlternativeComparison"].is_object()&&
             prior["observations"][0]["actual"]["operationalInterpretation"]["effectiveMeaningDigest"]!=
-                next["observations"][0]["actual"]["operationalInterpretation"]["effectiveMeaningDigest"]{return Ok(original.clone())}
+                next["observations"][0]["actual"]["operationalInterpretation"]["effectiveMeaningDigest"]{return Ok(None)}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-joint-representation"&&
-            prior["observations"][0]["requestedBindingDigest"]!=next["observations"][0]["requestedBindingDigest"]{return Ok(original.clone())}
+            prior["observations"][0]["requestedBindingDigest"]!=next["observations"][0]["requestedBindingDigest"]{return Ok(None)}
         if prior["observations"][0]["association"]=="exact-native-written-methodology-witness"{
             let before=&prior["observations"][0]["actual"];let after=&next["observations"][0]["actual"];
-            if prior["state"]=="supported"&&before["policyDigest"]!=after["policyDigest"]{return Ok(original.clone())}
+            if prior["state"]=="supported"&&before["policyDigest"]!=after["policyDigest"]{return Ok(None)}
             if prior["state"]=="contradicted"&&before["protectedNonimplicatedRules"].as_object().is_some_and(|rules|
-                rules.iter().any(|(id,digest)|after["ruleDigests"].get(id)!=Some(digest))){return Ok(original.clone())}
+                rules.iter().any(|(id,digest)|after["ruleDigests"].get(id)!=Some(digest))){return Ok(None)}
         }
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-cross-modal-projection-representation"&&
-            prior["observations"][0]["requestedComparison"]!=next["observations"][0]["requestedComparison"]{return Ok(original.clone())}
+            prior["observations"][0]["requestedComparison"]!=next["observations"][0]["requestedComparison"]{return Ok(None)}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-cross-original-representation"&&
-            prior["observations"][0]["requestedLiteral"]!=next["observations"][0]["requestedLiteral"]{return Ok(original.clone())}
+            prior["observations"][0]["requestedLiteral"]!=next["observations"][0]["requestedLiteral"]{return Ok(None)}
         if prior["state"]=="supported"&&matches!(prior["observations"][0]["association"].as_str(),Some("exact-catalog-binding"|"exact-catalog-program-contract"))&&
             (prior["observations"][0]["actual"]["requested"]!=next["observations"][0]["actual"]["requested"]||
                 prior["observations"][0]["actual"]["expectedContractDigest"]!=next["observations"][0]["actual"]["expectedContractDigest"]){
-            return Ok(original.clone())
+            return Ok(None)
         }
         if prior["exactSourceContradiction"]==true&&next["state"]=="supported"&&
             next["observations"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|matches!(r["association"].as_str(),
                 Some("exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference"|"exact-catalog-binding"|"exact-catalog-program-contract"|
                     "exact-frozen-theme-selection"|"native-theme-version-resolution"|"exact-acquired-joint-representation"|"exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation"|"exact-native-written-methodology-witness"|"exact-acquired-artist-pulse-representation")))){repaired+=1}
-        if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(original.clone())}
+        if prior["state"]!="contradicted"&&next["state"]=="contradicted"{return Ok(None)}
     }
     let first_bad=a["recoverableContradicted"].as_u64().unwrap_or(0);let second_bad=z["recoverableContradicted"].as_u64().unwrap_or(u64::MAX);
     if repaired==0||second_bad>=first_bad||z["conflicting"].as_u64().unwrap_or(u64::MAX)>a["conflicting"].as_u64().unwrap_or(0){
-        return Ok(original.clone())
+        return Ok(None)
     }
+    Ok(Some(repaired))
+}
+pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let a=&original["bounded_search"]["sourceGrounding"];let z=&revised["bounded_search"]["sourceGrounding"];
+    if revised["complete"]!=true||revised["values"].as_array().is_none_or(|v|v.len()!=1){return Ok(original.clone())}
+    let Some(repaired)=source_repair_count(a,z,b,c)?else{return Ok(original.clone())};
     let mut result=revised.clone();
     result["values"][0]["composition"]=json!({"state":"source-grounding-recovery","unresolvedAttempt":a,
         "repairedClaims":repaired,"priorComposition":original["values"][0]["composition"],"independentlyAccepted":false,"canonicalWrite":false});

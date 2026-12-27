@@ -8,6 +8,7 @@ use super::*;
 #[path="audio_specialist_plan.rs"]pub(crate) mod specialists;
 #[path="sound_acoustic_goal.rs"]mod acoustic_goal;
 #[path="sound_goal_draw.rs"]mod goal_draw;
+#[path="sound_transition_draw.rs"]mod transition_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
 #[path="sound_headroom_bridge.rs"]mod headroom_bridge;
 use sha2::{Sha256,Digest as _};
@@ -250,6 +251,9 @@ impl NativeSession{
             Some("history-observe")=>{
                 if q["acousticMacroPlan"].get("acousticPrior").is_some()&&!m.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){return Err("E_SCOPE: acquired Sound macro language unavailable".into());}
                 if !history::supported(self,&layout){return Err("E_UNSUPPORTED: causal Sound history head".into());}
+                if q.get("transitionDrawPolicy").is_some()&&!m.exports.contains_key(&format!("owned/{}/acoustic-macro-forecast",layout.label)){
+                    return Err("E_SCOPE: acquired original Sound transition head unavailable".into())
+                }
                 if q.get("emergentRhythmPolicy").is_some()&&!m.exports.contains_key(&format!("owned/{}/rhythmic-clock-score-context",layout.label)){
                     return Err("E_SCOPE: acquired emergent Sound clock unavailable".into())
                 }
@@ -457,6 +461,10 @@ impl NativeSession{
                 "claimsDeliveredBeatAccuracy":false,"independentMusicalQualityAccepted":false})))
         }else{None};
         let state=if history::supported(self,layout){history::State::open(q,layout,self.source.revision(),b)?}else{None};
+        if q.get("transitionDrawPolicy").is_some()&&(state.is_none()||
+            !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-forecast",layout.label))){
+            return Err("E_SCOPE: acquired original Sound transition and causal history unavailable".into())
+        }
         if q.get("emergentRhythmPolicy").is_some()&&(state.is_none()||
             !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/rhythmic-clock-score-context",layout.label))){
             return Err("E_SCOPE: acquired emergent Sound clock and causal history unavailable".into())
@@ -546,23 +554,37 @@ impl NativeSession{
                         }
                         let reference=if macro_eligible{state.as_ref().map(|state|state.reprise_reference(q,&context_digest)).transpose()?.flatten()}else{None};
                         let preceding=if macro_eligible{state.as_ref().and_then(history::State::actual_transition)}else{None};
-                        let conditioned_artist=preceding.map(|previous|crate::knowledge_audio::macro_grammar::choose_conditioned(&candidates,reference,&q["knowledge"],previous)).transpose()?.flatten();
-                        let artist=if conditioned_artist.is_some(){conditioned_artist}else if macro_eligible{crate::knowledge_audio::macro_grammar::choose(&candidates,reference,&q["knowledge"])?}else{None};
-                        let (label,support)=if let Some((label,support,_))=artist{(label,support)}
-                            else if let Some(reference)=reference{crate::owned_sound_corpus::macro_reprise::choose(&candidates,reference)?}else{plan::choose(&candidates)?};
+                        let prefix_digest=operative::digest("acoustic-forecast-prefix",&json!(prefix))?;
+                        let (label,support,artist,conditional_artist,draw)=if q["transitionDrawPolicy"]==transition_draw::POLICY{
+                            use crate::knowledge_audio::macro_grammar as grammar;
+                            let conditional=preceding.map(|previous|grammar::conditioned_prior(&q["knowledge"],previous)).transpose()?.flatten();
+                            let prior=if conditional.is_some(){conditional}else if macro_eligible{grammar::prior(&q["knowledge"])?}else{None};
+                            let root=operative::field(&q["stream"],"root")?;
+                            let history_digest=operative::field(history_receipt.as_ref().ok_or("E_EVIDENCE: prior Sound history")?,"stateDigest")?;
+                            let (label,support,draw)=transition_draw::choose(&candidates,prior,reference,root,origin,history_digest,&prefix_digest)?;
+                            let artist=prior.map(|(v,strength)|(label,support,v[(label as u8-b'a')as usize]*strength));
+                            (label,support,artist,conditional.is_some(),Some(draw))
+                        }else{
+                            let conditioned_artist=preceding.map(|previous|crate::knowledge_audio::macro_grammar::choose_conditioned(&candidates,reference,&q["knowledge"],previous)).transpose()?.flatten();
+                            let artist=if conditioned_artist.is_some(){conditioned_artist}else if macro_eligible{crate::knowledge_audio::macro_grammar::choose(&candidates,reference,&q["knowledge"])?}else{None};
+                            let (label,support)=if let Some((label,support,_))=artist{(label,support)}
+                                else if let Some(reference)=reference{crate::owned_sound_corpus::macro_reprise::choose(&candidates,reference)?}else{plan::choose(&candidates)?};
+                            (label,support,artist,conditioned_artist.is_some(),None)
+                        };
                         let base=if macro_eligible{plan::macro_conditioned(history,label,&conditioning_phrase)?}else{plan::conditioned(history,label,&conditioning_phrase)?};
                         let next=if let Some(witness)=&lexical{crate::owned_sound_corpus::macro_language::condition(&base,operative::field(witness,"context")?)?}else{base};
                         let mut proof=json!({"policy":if macro_eligible{plan::MACRO_POLICY}else{plan::POLICY},
                             "category":label.to_string(),"relativeCategorySupport":support,
                             "historyStateDigest":history_receipt.as_ref().and_then(|r|r.get("stateDigest")),
-                            "prefixDigest":operative::digest("acoustic-forecast-prefix",&json!(prefix))?,
+                            "prefixDigest":prefix_digest,
                             "usesFutureTarget":false,"independentQualityAccepted":false});
+                        if let Some(draw)=draw{proof["transitionDraw"]=draw;}
                         if local_replan{proof["replannedAfterMacroRealization"]=json!(true);}
                         if let Some((_,_,offset))=artist{
                             proof["artistMacro"]=json!({"policy":crate::knowledge_audio::macro_grammar::POLICY,
                                 "knowledgeDigest":operative::digest("sound-accent-knowledge",&q["knowledge"])?,"selectedLogPrior":offset,
                                 "nativeProbabilityUnadjusted":true,"rawAudioReused":false});
-                            if conditioned_artist.is_some(){
+                            if conditional_artist{
                                 proof["artistMacro"]["policy"]=json!(crate::knowledge_audio::macro_grammar::TRANSITION_POLICY);
                                 proof["artistMacro"]["previousActualCategory"]=json!(preceding.unwrap().to_string());
                             }

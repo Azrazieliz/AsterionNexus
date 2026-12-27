@@ -81,6 +81,7 @@ impl Projection{
     pub(super) fn screen(&self,p:Vec3)->Option<XY>{let (uv,_)=self.coordinates(p)?;
         let q=[0.5+uv[0]*self.scale/self.width,0.5-uv[1]*self.scale/self.height];
         q.iter().all(|v|(0. ..=1.).contains(v)).then_some(q)}
+    pub(super) fn depth_scale(&self)->f64{self.reference_depth}
     pub(super) fn ray(&self,p:XY)->Option<(crate::native_geometry::Ray,crate::native_geometry::Interval)>{
         if p.iter().any(|v|!v.is_finite()||!(0. ..=1.).contains(v)){return None;}
         let a=(p[0]-0.5)*self.width/self.scale;let u=(0.5-p[1])*self.height/self.scale;

@@ -22,6 +22,7 @@ internal object NexusArrangement {
     private const val HARMONIC_JOIN="asterion.sound-periodic-join/1"
     private const val HEADROOM_BRIDGE="asterion.sound-headroom-bridge/1"
     private const val EMERGENT_RHYTHM="asterion.sound-emergent-accent-conditioning/1"
+    private const val TRANSITION_DRAW="asterion.sound-original-transition-draw/1"
     private const val MACRO_REPRISE="asterion.sound-acoustic-macro-reprise/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
@@ -176,7 +177,7 @@ internal object NexusArrangement {
             val artistMacro=artistModel?.optString("macroAccentPolicy")=="asterion.artist-macro-accent-relation/1"||
                 artistModel?.optString("macroTransitionPolicy")=="asterion.artist-acoustic-transition-grammar/1"
             val macroRecordMaximum=Math.addExact(
-                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(autoPartition)512 else 0),
+                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0),
                     if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
                 learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
@@ -337,6 +338,8 @@ internal object NexusArrangement {
             val emergentRhythm=durationUs!=null&&autoGoal&&causalHistoryAvailable&&!barMemory&&
                 layout.optString("rhythmicClockPolicy")=="asterion.sound-accent-clock-conditioning/1"&&!retained(selected.work)
             if(emergentRhythm){record.put("emergentRhythmPolicy",EMERGENT_RHYTHM);selected=select(record)}
+            val transitionDraw=autoGoal&&macroAvailable&&macroFeedback&&!retained(selected.work)
+            if(transitionDraw){record.put("transitionDrawPolicy",TRANSITION_DRAW);selected=select(record)}
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -409,6 +412,7 @@ internal object NexusArrangement {
                                 require(clock.getString("policy")==EMERGENT_RHYTHM&&clock.getLong("through")==next.toLong()&&
                                     clock.getInt("rate")==rate&&clock.getInt("channels")==channels)
                             }else require(!body.has("emergentRhythm"))
+                            if(transitionDraw)require(body.getString("transitionDrawPolicy")==TRANSITION_DRAW)else require(!body.has("transitionDrawPolicy"))
                             return value
                         }
                         fun historyStream(position:Int,count:Int)=JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
@@ -421,6 +425,11 @@ internal object NexusArrangement {
                             q.put("macroPriorPcm24Hex",p.hex(bytes))
                         }
                         var realizedMacros=0L;var matchedMacros=0L;var replannedMacros=0L;var totalMacroDistance=0L
+                        var artistRealized=0L;var artistMatched=0L;var artistReplanned=0L;var artistDistance=0L
+                        var artistThrough=0L;var artistKnowledgeDigest:String?=null
+                        val artistGrammarPolicies=sortedSetOf<String>()
+                        val artistUsePin=(0 until knowledge.length()).map{knowledge.getJSONObject(it)}.singleOrNull()?.takeIf{it.optString("profile")=="K05"}
+                            ?.let{source->JSONObject().apply{for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))put(k,source.getString(k))}}
                         fun macroOutcome(value:JSONObject){
                             if(!macroFeedback)return
                             val row=value.getJSONObject("body").optJSONObject("macroRealization")?:return
@@ -430,6 +439,18 @@ internal object NexusArrangement {
                             val distance=row.getLong("axisDistance");require(distance in 0L..4L&&row.getBoolean("replanLocally")== (distance>=2L))
                             realizedMacros++;if(distance==0L)matchedMacros++;if(row.getBoolean("replanLocally"))replannedMacros++
                             totalMacroDistance=Math.addExact(totalMacroDistance,distance)
+                            val artist=row.optJSONObject("artistMacro")?:return
+                            require(artistUsePin!=null&&artist.getString("policy")=="asterion.sound-realized-artist-macro/1")
+                            val digest=artist.getString("knowledgeDigest");val grammar=artist.getString("grammarPolicy")
+                            require(p.sha.matches(digest)&&grammar in setOf("asterion.artist-macro-accent-relation/1","asterion.artist-acoustic-transition-grammar/1"))
+                            require(artistKnowledgeDigest==null||artistKnowledgeDigest==digest)
+                            if(artist.has("previousActualCategory"))require(artist.getString("previousActualCategory").length==1)
+                            val through=row.getLong("measuredThrough");require(through>artistThrough)
+                            artistThrough=through;artistKnowledgeDigest=digest;artistGrammarPolicies.add(grammar)
+                            artistRealized=Math.addExact(artistRealized,1L)
+                            if(distance==0L)artistMatched=Math.addExact(artistMatched,1L)
+                            if(row.getBoolean("replanLocally"))artistReplanned=Math.addExact(artistReplanned,1L)
+                            artistDistance=Math.addExact(artistDistance,distance)
                         }
                         // Only offsets into the already bound durable sidecar
                         // are retained, never previous waveform arrays or a
@@ -532,6 +553,7 @@ internal object NexusArrangement {
                                         .put("pcm24Hex",p.hex(data)).put("sha256",digest)
                                     history?.let{observation.put("history",it)}
                                     if(emergentRhythm)observation.put("emergentRhythmPolicy",EMERGENT_RHYTHM)
+                                    if(transitionDraw)observation.put("transitionDrawPolicy",TRANSITION_DRAW)
                                     if(sectionRelation){
                                         observation.put("sectionClock",sectionClock(section)).put("score",planned[section])
                                         if(rhythmicClock&&!legacy)observation.put("rhythmicClock",JSONObject().put("policy","asterion.sound-accent-clock-conditioning/1").put("bpm",bpm))
@@ -572,6 +594,7 @@ internal object NexusArrangement {
                                     if(harmonicJoin)put("harmonicJoinPolicy",HARMONIC_JOIN)
                                     if(headroomBridge)put("headroomBridgePolicy",HEADROOM_BRIDGE)
                                     if(emergentRhythm)put("emergentRhythmPolicy",EMERGENT_RHYTHM)
+                                    if(transitionDraw)put("transitionDrawPolicy",TRANSITION_DRAW)
                                     if(causalArtist)put("artistDynamicsPolicy",CAUSAL_ARTIST)
                                     if(sectionRelation)put("sectionClock",sectionClock(section))
                                 }
@@ -723,6 +746,13 @@ internal object NexusArrangement {
                             .put("completedForecasts",realizedMacros).put("matchedForecasts",matchedMacros)
                             .put("contradictedForecastsRequiringLocalReplan",replannedMacros).put("totalAxisDistance",totalMacroDistance)
                             .put("independentMusicalQualityAccepted",false))
+                        if(artistRealized>0L)record.put("artistMacroRealizationSummary",JSONObject()
+                            .put("schema","nexus.sound-artist-macro-realization-summary/1").put("source",checkNotNull(artistUsePin))
+                            .put("knowledgeDigest",checkNotNull(artistKnowledgeDigest)).put("grammarPolicies",JSONArray(artistGrammarPolicies.toList()))
+                            .put("observedMacroFrames",macroSpan).put("lastMeasuredThrough",artistThrough)
+                            .put("completedForecasts",artistRealized).put("matchedForecasts",artistMatched)
+                            .put("contradictedForecastsRequiringLocalReplan",artistReplanned).put("totalAxisDistance",artistDistance)
+                            .put("independentMusicalQualityAccepted",false).put("causalUtilityEstablished",false))
                         if(macroReprise)record.put("macroRepriseSummary",JSONObject().put("policy",MACRO_REPRISE)
                             .put("learnedRepriseDecisions",repriseDecisions).put("exactCategorySelections",repriseMatches)
                             .put("totalSelectionAxisDistance",repriseDistance).put("rawAudioReused",false)

@@ -46,7 +46,7 @@ impl Roots{
         let subjects=Roots{roots:vec![0,1],owner:vec![0,1],inverse_parent:vec![a,a]};
         let field=(0..16).map(|i|if i%4<2{[0.1,0.]}else{[-0.1,0.]}).collect::<Vec<_>>();
         let laws=json!([{"strength":1.,"model":{"kind":"Motion","fps":1.,"cycle":false,"tracks":[field]}}]);
-        let(tracks,travel,witness)=motion_with_response(&rig,&laws,2,1,false,false,None,None,None,None,Some(&subjects),None,&mut b,&c)?;
+        let(tracks,travel,witness)=motion_with_response(&rig,&laws,2,1,false,false,None,None,None,None,Some(&subjects),None,None,None,&mut b,&c)?;
         assert!(travel.is_empty());assert_eq!(tracks.len(),2);assert!(tracks.iter().all(|t|t.path=="translation"&&t.node!=usize::MAX));
         let left=tracks.iter().find(|t|t.node==0).unwrap();let right=tracks.iter().find(|t|t.node==1).unwrap();
         assert!((left.values[3]-0.125).abs()<1e-6);assert!((right.values[3]-0.875).abs()<1e-6);

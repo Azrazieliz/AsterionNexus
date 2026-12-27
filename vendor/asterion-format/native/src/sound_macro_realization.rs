@@ -6,6 +6,7 @@ use crate::Result;
 use serde_json::{json,Value};
 use super::future_plan;
 pub(crate) const POLICY:&str="asterion.sound-macro-realization/1";
+pub(crate) const ARTIST_LINK_POLICY:&str="asterion.sound-realized-artist-macro/1";
 const SCALE:f64=8388608.0;
 
 #[derive(Clone,Debug)]
@@ -81,10 +82,24 @@ impl Progress{
     let a=self.prior.features()?;let z=self.future.features()?;
     let predicted=plan["category"].as_str().and_then(|s|s.chars().next()).ok_or("E_TYPE: macro predicted category")?;
     let actual=future_plan::macro_category(a,z);let distance=future_plan::distance(predicted,actual)?;
-    Ok(json!({"policy":POLICY,"plannedAt":plan["plannedAt"],"measuredThrough":plan["expiresAt"],
+    let mut result=json!({"policy":POLICY,"plannedAt":plan["plannedAt"],"measuredThrough":plan["expiresAt"],
         "predictedCategory":predicted.to_string(),"actualCategory":actual.to_string(),"axisDistance":distance,
         "measuredPrefixFrames":self.prior.span(),"measuredDeliveredFrames":self.future.frames(),"priorPcmSha256":self.prior_sha,
-        "replanLocally":distance>=2,"independentMusicalQualityAccepted":false}))
+        "replanLocally":distance>=2,"independentMusicalQualityAccepted":false});
+    if plan["transitionDraw"]["policy"]==future_plan::ORIGINAL_DRAW_POLICY{
+        if let Some(artist)=plan.get("artistMacro"){
+            let digest=artist["knowledgeDigest"].as_str().filter(|v|v.len()==64&&v.bytes().all(|c|c.is_ascii_digit()||(b'a'..=b'f').contains(&c))).ok_or("E_TYPE: realized Artist Knowledge digest")?;
+            let grammar=artist["policy"].as_str().filter(|v|matches!(*v,"asterion.artist-macro-accent-relation/1"|"asterion.artist-acoustic-transition-grammar/1"))
+                .ok_or("E_SCOPE: realized Artist grammar")?;
+            let mut link=json!({"policy":ARTIST_LINK_POLICY,"knowledgeDigest":digest,"grammarPolicy":grammar});
+            if grammar=="asterion.artist-acoustic-transition-grammar/1"{
+                let previous=artist["previousActualCategory"].as_str().filter(|v|v.len()==1&&future_plan::LABELS.contains(&v.as_bytes()[0])).ok_or("E_TYPE: realized previous Artist category")?;
+                link["previousActualCategory"]=json!(previous);
+            }
+            result["artistMacro"]=link;
+        }
+    }
+    Ok(result)
  }
 }
 
@@ -103,6 +118,12 @@ impl Progress{
     let actual=future_plan::macro_observed(&data,&vec![1.;data.len()],1,data.len(),span,rate,&|_|Ok(()))?.unwrap();
     let plan=json!({"category":"a","plannedAt":span,"expiresAt":2*span});
     let outcome=resumed.outcome(&plan)?;assert_eq!(outcome["actualCategory"],actual.to_string());
-    assert_eq!(outcome["replanLocally"],true);assert_eq!(outcome["axisDistance"],4);Ok(())
+    assert_eq!(outcome["replanLocally"],true);assert_eq!(outcome["axisDistance"],4);
+    let mut linked=plan;linked["artistMacro"]=json!({"policy":"asterion.artist-acoustic-transition-grammar/1","knowledgeDigest":"a".repeat(64),"previousActualCategory":"h"});
+    assert!(resumed.outcome(&linked)?.get("artistMacro").is_none());
+    linked["transitionDraw"]=json!({"policy":future_plan::ORIGINAL_DRAW_POLICY});
+    let realized=resumed.outcome(&linked)?;
+    assert_eq!(realized["artistMacro"]["policy"],ARTIST_LINK_POLICY);assert_eq!(realized["artistMacro"]["knowledgeDigest"],"a".repeat(64));
+    assert_eq!(realized["artistMacro"]["previousActualCategory"],"h");assert_eq!(realized["actualCategory"],actual.to_string());Ok(())
  }
 }

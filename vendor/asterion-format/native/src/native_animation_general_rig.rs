@@ -18,6 +18,7 @@ use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_contact_stage.rs"]mod contact_stage;
 #[path="native_animation_pose_bridges.rs"]mod pose_bridges;
 #[path="native_animation_terminal_motion.rs"]mod terminal_motion;
+#[path="native_animation_morph_motion.rs"]mod morph_motion;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -70,7 +71,9 @@ impl Rig{
             for (joint,bind) in joints.into_iter().zip(inv){b.charge(768,c)?;let i=joint.index();if !active.contains(&i){return Err("E_SCOPE: actual skin joint outside active source scene".into());}
                 present.insert(i);let observed=mul(rest[i],bind);error=error.max(bounded_error(observed,rest[node.index()]));}
         }}
-        if present.is_empty(){return Err("E_EVIDENCE: selected E03 model has no active editable skin".into());}
+        if present.is_empty()&&!doc.nodes().filter(|n|active.contains(&n.index())).any(|n|n.mesh().is_some_and(|m|m.primitives().any(|p|p.morph_targets().any(|t|t.positions().is_some())))){
+            return Err("E_EVIDENCE: selected E03 model has no active editable skin or positional morph basis".into());
+        }
         if !error.is_finite()||error>1e-5{return Err("E_EVIDENCE: original portable bind matrices do not close in the selected actual scene".into());}
         let mut animated=vec![None;n];let mut joints=Vec::new();let mut joint_index=vec![None;n];let mut joint_parents=Vec::new();
         for &i in &order{if present.contains(&i){b.charge(384,c)?;
@@ -276,20 +279,21 @@ impl Track{
     }
 }
 fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
-    motion_with_response(rig,rules,frames,fps,closed,mirror,camera,visibility,None,None,None,None,None,b,c)
+    motion_with_response(rig,rules,frames,fps,closed,mirror,camera,visibility,None,None,None,None,None,None,b,c)
 }
-fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,mut responsive:Option<responsive_bank::Bank>,skin:Option<&skin_quality::SkinQuality>,subjects:Option<&subject_roots::Roots>,contact:Option<&contact_stage::Stage>,terminal:Option<&terminal_motion::Opening>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
+fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,mut responsive:Option<responsive_bank::Bank>,skin:Option<&skin_quality::SkinQuality>,subjects:Option<&subject_roots::Roots>,contact:Option<&contact_stage::Stage>,terminal:Option<&terminal_motion::Opening>,morph:Option<&morph_motion::Opening>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
     if responsive.is_some()&&(mirror||camera.is_some()||visibility.is_some()){return Err("E_SCOPE: authored responsive receiver is separate from generated registered motion".into());}
     if frames<2||fps==0{return Err("E_CLOCK: actual E04 animation duration".into());}
     let laws=rows(rules)?.iter().map(|v|Law::read(v,b,c)).collect::<Result<Vec<_>>>()?;if responsive.is_none()&&laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
     let rest=rig.joints.iter().map(|&i|origin(rig.rest[i])).collect::<Vec<_>>();let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];for p in &rest{for i in 0..2{lo[i]=lo[i].min(p[i]);hi[i]=hi[i].max(p[i]);}}
     let span=if camera.is_some(){let low=rest.iter().map(|p|p[2]).fold(f64::INFINITY,f64::min);let high=rest.iter().map(|p|p[2]).fold(f64::NEG_INFINITY,f64::max);
         (hi[0]-lo[0]).hypot(hi[1]-lo[1]).hypot(high-low)}else{(hi[0]-lo[0]).max(hi[1]-lo[1])};
-    if span<=0.||!span.is_finite(){return Err("E_EVIDENCE: no measurable projected rig extent".into());}
-    let center=[(hi[0]+lo[0])/2.,(hi[1]+lo[1])/2.];
+    let span=if span>0.&&span.is_finite(){span}else if morph.is_some(){camera.map(|v|v.depth_scale()).ok_or("E_EVIDENCE: actual morph source projection")?}
+        else{return Err("E_EVIDENCE: no measurable projected rig extent".into());};
+    let center=if rest.is_empty(){[0.;2]}else{[(hi[0]+lo[0])/2.,(hi[1]+lo[1])/2.]};
     let projected=rest.iter().map(|p|if let Some(camera)=camera{camera.screen(*p)}else{Some([0.5+(p[0]-center[0])*0.8/span,0.5-(p[1]-center[1])*0.8/span])}).collect::<Vec<_>>();
     let screen=projected.iter().map(|p|p.unwrap_or([-1.;2])).collect::<Vec<_>>();
-    if camera.is_some()&&projected.iter().all(Option::is_none){return Err("E_EVIDENCE: actual original rig has no projected opening joints".into());}
+    if camera.is_some()&&projected.iter().all(Option::is_none)&&morph.is_none(){return Err("E_EVIDENCE: actual original rig has no projected opening joints".into());}
     let n=rig.joints.len();let bytes=(n as u64).checked_mul(frames as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: actual portable pose key bank")?;
     let path_bytes=laws.iter().try_fold(0u64,|sum,m|(m.tracks.len()as u64+1).checked_mul(n as u64).and_then(|v|v.checked_mul(32)).and_then(|v|sum.checked_add(v)).ok_or("E_LIMIT: actual observed rig paths"))?;
     b.reserve(bytes.checked_add(path_bytes).and_then(|v|v.checked_add(rig.locals.len()as u64*2048)).ok_or("E_LIMIT: actual general rig solver workspace")?)?;
@@ -299,13 +303,28 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         let bytes=count.checked_mul(48).ok_or("E_LIMIT: terminal actual trace memory")?;
         if bytes>b.max_bytes.saturating_sub(b.live_bytes)/4||count.saturating_mul(512)>b.max_work.saturating_sub(b.work)/8{terminal_active=None;}else{b.reserve(bytes)?;}
     }
-    let (paths,visibility_witness,terminal_paths)=if let Some(source)=visibility{
+    let mut morph_active=morph;
+    if let Some(opening)=morph_active{
+        let count=(opening.anchors()as u64).checked_mul(laws.first().map_or(0,|law|law.tracks.len()as u64+1)).ok_or("E_LIMIT: actual morph trace extent")?;
+        let track_width=opening.initial().iter().map(|v|v.len()as u64).sum::<u64>();
+        let bytes=count.checked_mul(48).and_then(|n|n.checked_add(track_width.checked_mul(frames as u64)?.checked_mul(if mirror{12}else{8})?)).ok_or("E_LIMIT: actual morph animation track memory")?;
+        if bytes>b.max_bytes.saturating_sub(b.live_bytes)/4||count.saturating_mul(512)>b.max_work.saturating_sub(b.work)/8{morph_active=None;}else{b.reserve(bytes)?;}
+    }
+    if rig.joints.is_empty()&&morph_active.is_none(){return Err("E_EVIDENCE: actual morph-only model needs registered visible surface motion and working grant".into());}
+    let (paths,visibility_witness,mut terminal_paths)=if let Some(source)=visibility{
         if laws.len()!=1{return Err("E_SCOPE: one observed source guide visibility law".into());}
-        let extra=terminal_active.map(|v|v.anchors.iter().map(|a|a.screen).collect::<Vec<_>>()).unwrap_or_default();
+        let mut extra=terminal_active.map(|v|v.anchors.iter().map(|a|a.screen).collect::<Vec<_>>()).unwrap_or_default();
+        if let Some(morph)=morph_active{extra.extend(morph.screens());}
         let (paths,fitted,proof,extra_paths)=laws[0].paths_visible_extra(&screen,&rig.joint_parents,source,&extra,b,c)?;
         (vec![(paths,fitted)],Some(proof),extra_paths)
     }else{(laws.iter().map(|m|m.paths(&screen,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>()?,None,Vec::new())};
     let mut terminal_witness=terminal_motion::Witness::default();
+    let split=terminal_active.map_or(0,|v|v.anchors.len());
+    let morph_paths=if morph_active.is_some(){terminal_paths.split_off(split)}else{Vec::new()};
+    let mut morph_witness=morph_motion::Witness::default();
+    let mut morph_values=morph_active.map(|v|v.initial().to_vec()).unwrap_or_default();
+    let mut morph_tracks=morph_active.map(|v|v.nodes().iter().zip(v.initial()).map(|(&node,w)|Track{node,path:"weights",times:Vec::new(),values:Vec::new(),width:w.len()}).collect::<Vec<_>>()).unwrap_or_default();
+    let mut morph_history=Vec::<Vec<Vec<f32>>>::new();
     let bridge_limit=b.max_work;b.max_work=b.work.saturating_add(bridge_limit.saturating_sub(b.work)/8);
     let bridge_paths=b.with_live_scope(|b|paths.iter().map(|(p,_)|pose_bridges::build(p,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>());
     b.max_work=bridge_limit;
@@ -342,7 +361,8 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
     if mirror{b.reserve(bytes)?;}
     for frame in 0..frames{b.charge(n as u64*32,c)?;
         let root_motion;
-        if mirror&&frame>=forward{let (pose,root,subject)=&history[frames-1-frame];q.clone_from(pose);subject_pose.clone_from(subject);root_motion=*root;}
+        if mirror&&frame>=forward{let (pose,root,subject)=&history[frames-1-frame];q.clone_from(pose);subject_pose.clone_from(subject);root_motion=*root;
+            if morph_active.is_some(){morph_values.clone_from(&morph_history[frames-1-frame]);}}
         else{
         let old_roots=if contact.is_some(){subject_pose.clone()}else{Vec::new()};
         let old_subject_rig=if contact.is_some(){subject_rig.clone()}else{None};
@@ -408,7 +428,8 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         let project_targets=|values:&[Option<[f64;2]>]|values.iter().enumerate().map(|(i,v)|v.map(|d|if let Some(camera)=camera{camera.target([screen[i][0]+d[0],screen[i][1]+d[1]])}
             else{add(rest[i],[(d[0]-last_travel[0])*span/0.8,-(d[1]-last_travel[1])*span/0.8,0.])})).collect::<Vec<_>>();
         let desired=project_targets(&target);let hint_desired=project_targets(&hint);
-        if closed&&!mirror&&frame==frames-1{q.clone_from(&cycle_initial.as_ref().ok_or("E_CLOCK: actual closed cycle initial pose")?.0);}
+        if closed&&!mirror&&frame==frames-1{q.clone_from(&cycle_initial.as_ref().ok_or("E_CLOCK: actual closed cycle initial pose")?.0);
+            if let Some(opening)=morph_active{morph_values.clone_from_slice(opening.initial());}}
         else if (frame!=0||responsive.is_some())&&!(closed&&!mirror&&frame==frames-1){
             let motion_rig=subject_rig.as_ref().unwrap_or(rig);
             let (next,a,z)=if camera.is_some(){solve_with_camera(motion_rig,&q,&desired,span,camera,root_motion,b,c)?}else{solve(motion_rig,&q,&desired,span,b,c)?};
@@ -437,10 +458,15 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
                 }).collect::<Vec<_>>();
                 if let Some(pose)=terminal_motion::refine(opening,motion_rig,&candidate,&terminal_targets,camera,root_motion,skin,contact,&mut terminal_witness,b,c)?{candidate=pose;}
             }
+            if let (Some(opening),Some(camera))=(morph_active,camera){
+                let common=if subjects.is_some(){None}else{cycle_travel[0]};
+                let actual_targets=morph_paths.iter().map(|trace|laws[0].point(trace,frame,forward,fps as f64,closed&&!mirror,common)).collect::<Vec<_>>();
+                if let Some(next)=opening.refine(motion_rig,&candidate,&morph_values,&actual_targets,camera,root_motion,&mut morph_witness,b,c)?{morph_values=next;}
+            }
             q=candidate;before+=a;after+=error;
         }else{q.fill(QID);}
         if (responsive.is_some()||closed&&!mirror)&&frame==0{cycle_initial=Some((q.clone(),root_motion,subject_pose.clone()));}
-        if mirror{history.push((q.clone(),root_motion,subject_pose.clone()));}
+        if mirror{history.push((q.clone(),root_motion,subject_pose.clone()));if morph_active.is_some(){morph_history.push(morph_values.clone());}}
         }
         for (i,&node) in rig.joints.iter().enumerate(){let local=rig.animated[node].unwrap();let mut rotation=qnormalize(qmul(q[i],local.rotation))?.map(|v|v as f32);
             if let Some(prior)=tracks[i].values.chunks_exact(4).last(){if prior.iter().zip(rotation).map(|(a,z)|a*z).sum::<f32>()<0.{rotation=rotation.map(|v|-v);}}
@@ -448,8 +474,9 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         }
         for (track,local) in subject_tracks.iter_mut().zip(&subject_pose){track.push(frame,fps,&local.map(|v|v as f32),false)?;}
         travel.push(frame,fps,&root_motion.map(|v|v as f32),false)?;
+        for (track,weights)in morph_tracks.iter_mut().zip(&morph_values){track.push(frame,fps,weights,false)?;}
     }
-    if observed==0{return Err("E_EVIDENCE: no supported observed motion on actual general rig".into());}
+    if observed==0&&morph_witness.accepted==0{return Err("E_EVIDENCE: no supported observed motion on actual general rig or authored morph surface".into());}
     for t in &mut tracks{let final_=t.values[t.values.len()-4..].to_vec();t.push(frames,fps,&final_,true)?;}
     let final_=travel.values[travel.values.len()-3..].to_vec();travel.push(frames,fps,&final_,true)?;
     // Constant channels need no appended animation sampler; original node
@@ -463,7 +490,16 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
     for(mut track,rest)in subject_tracks.into_iter().zip(&subject_rest){if track.values.chunks_exact(3).any(|v|v!=&rest.map(|v|v as f32)){
         let final_=track.values[track.values.len()-3..].to_vec();track.push(frames,fps,&final_,true)?;tracks.push(track);active_subject_tracks+=1;
     }}
-    if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose or root travel".into());}
+    let mut active_morph_tracks=0usize;
+    if let Some(opening)=morph_active{
+        for (mut track,original)in morph_tracks.into_iter().zip(opening.initial()){
+            if track.values.chunks_exact(track.width).any(|v|v!=original.as_slice()){
+                let final_=track.values[track.values.len()-track.width..].to_vec();track.push(frames,fps,&final_,true)?;
+                tracks.push(track);active_morph_tracks+=1;
+            }
+        }
+    }
+    if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose, root travel or authored morph controls".into());}
     let mut witness=json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
         "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed&&direct_travel&&responsive.is_none(),"rootTravelChannelChanged":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
     if let Some(s)=subjects{witness["independentSkinRootMotion"]=json!({"schema":"asterion.e04-independent-skin-root-motion/1","sourceIndependentRoots":s.roots.len(),"actualRootChannels":active_subject_tracks,"observedRootSamples":subject_checked,"unobservedRootSamplesHeld":subject_unsupported,"sharedRootAveraging":false,"staticSceneGeometryMovedByRootWrapper":false,"independentDepthObserved":false});}
@@ -471,6 +507,14 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         "inferredRootSamples":subject_inferred,"independentDescendantBranchVotes":subject_inferred_branches,"supportedDescendantSamples":subject_inferred_samples,
         "retainPreviousTravelSquaredError":subject_baseline,"leaveOneBranchOutSquaredError":subject_withheld,"appliedCommonTravelSquaredError":subject_applied,
         "exclusiveOriginalAndCurrentRasterRegions":true,"rootIndependentlyObserved":false,"depthMotionIndependentlyObserved":false,"sharedMotionFieldNotIndependentCapture":true});}
+    if let Some(opening)=morph_active{witness["actualEditableMorphMotion"]=json!({"schema":"asterion.e04-original-morph-surface-motion/1",
+        "openingOriginalSurfaceAnchors":opening.anchors(),"sourceSupportedPathSamples":morph_paths.iter().flatten().filter(|p|p.is_some()).count(),
+        "actualEditableWeightTracks":active_morph_tracks,"acceptedShapeUpdates":morph_witness.accepted,"acceptedSurfaceAnchorRows":morph_witness.supported,
+        "fitSquaredErrorBefore":morph_witness.fit_before,"fitSquaredErrorAfter":morph_witness.fit_after,
+        "heldoutSquaredErrorBefore":morph_witness.held_before,"heldoutSquaredErrorAfter":morph_witness.held_after,
+        "originalMorphBasisAndDefaultControlsPreserved":true,"actualPosedFaceCollapseChecked":true,
+        "sourceVisibilityAndMeasuredFieldSupportRequired":true,"independentDepthMotionObserved":false,
+        "continuousMorphIdentityIndependentlyEstablished":false,"posedSelfIntersectionOrContinuousContactVerified":false});}
     if let Some(opening)=terminal_active{witness["actualTerminalSurfaceMotion"]=json!({"schema":"asterion.e04-registered-terminal-surface-motion/1",
         "exactOpeningSurfaceAnchors":opening.anchors.len(),"sourceSupportedPathSamples":terminal_paths.iter().flatten().filter(|p|p.is_some()).count(),
         "acceptedLeafPoseUpdates":terminal_witness.accepted,"acceptedActualSurfaceSamples":terminal_witness.samples,
@@ -522,7 +566,7 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
     let mut decomposed=BTreeSet::new();
     for track in &tracks{
         let i=track.node;
-        if i>=rig.locals.len()||json["nodes"][i]["matrix"].is_null()||!decomposed.insert(i){continue;}
+        if track.path=="weights"||i>=rig.locals.len()||json["nodes"][i]["matrix"].is_null()||!decomposed.insert(i){continue;}
         let local=matrix_joint_local(rig.locals[i],rig.animated[i].ok_or("E_BINDING: animated matrix joint")?)?;
         // Existing animation-pointer channels that target this matrix cannot
         // silently change their meaning as a result of a derivative edit.
@@ -549,7 +593,8 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
             if let Some([a,z])=bounds{row["min"]=json!([a]);row["max"]=json!([z]);}access.push(row);Ok(index)
         };
         let input=append(&track.times,1,"SCALAR",Some([track.times[0],*track.times.last().unwrap()]))?;
-        let out=append(&track.values,track.width,if track.width==4{"VEC4"}else{"VEC3"},None)?;
+        let out=if track.path=="weights"{append(&track.values,1,"SCALAR",None)?}
+            else{append(&track.values,track.width,if track.width==4{"VEC4"}else{"VEC3"},None)?};
         let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":"STEP"}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
     }
     if output["animations"].is_null(){output["animations"]=json!([]);}let animations=output["animations"].as_array_mut().ok_or("E_SHAPE: original GLB animations")?;
@@ -636,31 +681,34 @@ fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bo
     // The registered original opening and actual reciprocal source pixels
     // are the only route to a terminal surface target. No legacy unbound
     // regional field is allowed to invent a leaf orientation.
-    let terminal=if let (Some(camera),Some(_))=(camera.as_ref(),visibility.as_ref()){
+    let (terminal,morph)=if let (Some(camera),Some(_))=(camera.as_ref(),visibility.as_ref()){
         let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/8);
-        let result=b.with_live_scope(|b|->Result<Option<terminal_motion::Opening>>{
+        let result=b.with_live_scope(|b|->Result<(Option<terminal_motion::Opening>,Option<morph_motion::Opening>)>{
             let m=&rows(rules)?[0]["model"];
-            let Some(e)=m.get("observedRasterAnchors")else{return Ok(None);};
+            let Some(e)=m.get("observedRasterAnchors")else{return Ok((None,None));};
             let canvas:[usize;2]=serde_json::from_value(e["canvas"].clone())?;
-            let track=rows(&m["tracks"])?.first().ok_or("E_SCOPE: actual terminal source first raster interval")?;
+            let track=rows(&m["tracks"])?.first().ok_or("E_SCOPE: actual source first raster interval")?;
             let field=rows(track)?.iter().map(|r|if r.is_null(){Ok(None)}else{Ok(Some(serde_json::from_value::<[f64;2]>(r.clone())?))}).collect::<Result<Vec<_>>>()?;
-            let row=rows(&e["intervals"])?.first().ok_or("E_SCOPE: actual terminal first anchor interval")?;
+            let row=rows(&e["intervals"])?.first().ok_or("E_SCOPE: actual first anchor interval")?;
             let points=motion_field::MotionField::read(row,canvas,&field,b,c)?.source_points();
-            terminal_motion::Opening::read(&rig,&doc,bin,camera,&points,b,c)
+            if doc.nodes().any(|node|rig.order.contains(&node.index())&&node.mesh().is_some_and(|mesh|mesh.primitives().any(|p|p.morph_targets().len()>0))){
+                Ok((None,morph_motion::Opening::read(&rig,&doc,bin,camera,&points,b,c)?))
+            }else{Ok((terminal_motion::Opening::read(&rig,&doc,bin,camera,&points,b,c)?,None))}
         });b.max_work=limit;
         match result{
-            Ok(Some(v))=>{let bytes=(v.anchors.capacity()as u64).checked_mul(128).ok_or("E_LIMIT: actual terminal retained anchors")?;
-                if bytes>b.max_bytes.saturating_sub(b.live_bytes){None}else{b.reserve(bytes)?;Some(v)}},
-            Ok(None)=>None,
-            Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE","E_GEOMETRY","E_EVIDENCE","E_NUMERIC"].iter().any(|code|e.to_string().contains(code))=>None,
+            Ok((Some(v),None))=>{let bytes=(v.anchors.capacity()as u64).checked_mul(128).ok_or("E_LIMIT: actual terminal retained anchors")?;
+                if bytes>b.max_bytes.saturating_sub(b.live_bytes){(None,None)}else{b.reserve(bytes)?;(Some(v),None)}},
+            Ok((None,Some(v)))=>{let bytes=v.memory();if bytes>b.max_bytes.saturating_sub(b.live_bytes){(None,None)}else{b.reserve(bytes)?;(None,Some(v))}},
+            Ok((None,None))=> (None,None),Ok((Some(_),Some(_)))=>return Err("E_INTERNAL: incompatible actual opening surface banks".into()),
+            Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE","E_GEOMETRY","E_EVIDENCE","E_NUMERIC"].iter().any(|code|e.to_string().contains(code))=>(None,None),
             Err(e)=>return Err(e),
         }
-    }else{None};
+    }else{(None,None)};
     let skin=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
     let subjects=subject_roots::Roots::read(&rig,&doc,b,c)?;
     let contact=contact_stage::Stage::read(&rig,&doc,bin,subjects.as_ref(),b,c)?;
-    let (tracks,_,mut witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),contact.as_ref(),terminal.as_ref(),b,c)?;
-    let converted=tracks.iter().filter(|t|t.node<rig.locals.len()&&!json["nodes"][t.node]["matrix"].is_null()).map(|t|t.node).collect::<BTreeSet<_>>();
+    let (tracks,_,mut witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),contact.as_ref(),terminal.as_ref(),morph.as_ref(),b,c)?;
+    let converted=tracks.iter().filter(|t|t.path!="weights"&&t.node<rig.locals.len()&&!json["nodes"][t.node]["matrix"].is_null()).map(|t|t.node).collect::<BTreeSet<_>>();
     let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;
     if !converted.is_empty(){witness["editableOriginalMatrixJoints"]=json!({"schema":"asterion.e04-original-matrix-joint-trs/1","actualConvertedNodes":converted,
         "originalGeometryAndSkinBytesUnchanged":true,"sameRestWorldAndInverseBindClosureVerified":true,"nonTransformNodeMetadataPreserved":true,"arbitraryShearApproximated":false});}
@@ -855,6 +903,31 @@ mod tests{
             "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn actual_portable_weight_channel_preserves_original_morph_basis_and_binary_data()->Result<()>{
+        let c=AtomicBool::new(false);let source=original()?;let raw=gltf::binary::Glb::from_slice(&source)?;
+        let mut j:Value=serde_json::from_slice(&raw.json)?;let mut bin=raw.bin.as_deref().unwrap().to_vec();
+        let offset=bin.len();for value in [0f32,0.,0.,0.,0.,0.,0.25,0.,0.]{bin.extend(value.to_le_bytes());}
+        let view=j["bufferViews"].as_array().unwrap().len();j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
+        let accessor=j["accessors"].as_array().unwrap().len();j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0.25,0,0]}));
+        for p in j["meshes"][0]["primitives"].as_array_mut().unwrap(){p["targets"]=json!([{"POSITION":accessor}]);}
+        j["meshes"][0]["weights"]=json!([0.25]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}
+        let mut model=Vec::new();for word in [0x46546c67u32,2,(28+header.len()+bin.len())as u32,header.len()as u32,0x4e4f534a]{model.extend(word.to_le_bytes());}
+        model.extend(&header);model.extend((bin.len()as u32).to_le_bytes());model.extend(0x004e4942u32.to_le_bytes());model.extend(&bin);
+        let mut b=Numeric::new(1<<28,1<<29);let(doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&model,&header,&bin,None,&mut b,&c)?;
+        let rig=Rig::read(&doc,&j,&bin,&mut b,&c)?;
+        let mut track=Track{node:0,path:"weights",times:Vec::new(),values:Vec::new(),width:1};
+        track.push(0,24,&[0.25],false)?;track.push(1,24,&[0.5],false)?;track.push(2,24,&[0.5],true)?;
+        let derivative=append_tracks(&model,&doc,&j,&bin,&rig,vec![track],&mut b,&c)?;
+        let output=gltf::binary::Glb::from_slice(&derivative)?;let new_bin=output.bin.as_deref().unwrap();assert_eq!(new_bin.get(..bin.len()),Some(bin.as_slice()));
+        let actual:gltf::Gltf=gltf::Gltf::from_slice(&derivative)?;
+        let animation=actual.animations().last().unwrap();let channel=animation.channels().next().unwrap();
+        assert_eq!(channel.target().property(),gltf::animation::Property::MorphTargetWeights);
+        let reader=channel.reader(|buf|if buf.index()==0{Some(new_bin)}else{None});
+        match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::MorphTargetWeights(w)=>assert_eq!(w.into_f32().collect::<Vec<_>>(),vec![0.25,0.5,0.5]),_=>panic!("actual morph weight accessor shape")}
+        let parsed:Value=serde_json::from_slice(&output.json)?;assert_eq!(parsed["meshes"],j["meshes"]);assert_eq!(parsed["nodes"],j["nodes"]);
+        Ok(())
     }
     #[test]fn actual_matrix_authored_skin_is_animated_as_editable_trs_without_replacing_original_surfaces()->Result<()>{
         let cancel=AtomicBool::new(false);let source=original()?;let glb=gltf::binary::Glb::from_slice(&source)?;

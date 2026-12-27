@@ -2068,6 +2068,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut foundation_context_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::foundation_context::construct(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::foundation_context::exact_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: native Foundation context alignment must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["originalFoundationNativeContextSupervision"]=json!({"schema":crate::owned_artwork_corpus::foundation_context::POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;foundation_context_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         if let Some(focus)=geometry_lab_focus::validate(&state["request"])?{
             if !earlier_fresh.is_empty(){return Err("E_SCOPE: local geometry correction requires an unchanged retained topology".into());}
             let (selected,roles)=geometry_lab_focus::selection(&base,focus,b)?;
@@ -2131,7 +2160,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&packing.get("interiorWeight").is_some();
+        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&packing.get("interiorWeight").is_some();
         if demand_packed==Some(true)&&!packed_available{return Ok((retained(),retention,None,Some("The measured packed-detail role retains its existing teacher until its exact packed route is available".into())));}
         let packed_growth=packed_available&&demand_packed.unwrap_or(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
@@ -2236,6 +2265,7 @@ impl NativeSession{
             "qualityVerified":false});
         if relational_typed_applied{record["relationalTypedTeacherApplied"]=json!(true);}
         if reviewed_spatial_applied{record["reviewedSpatialTeacherApplied"]=json!(true);}
+        if foundation_context_applied{record["foundationNativeContextTeacherApplied"]=json!(true);}
         if demand{record["demandDrivenExperiment"]=json!(true);}
         Ok((Some(expanded),retention,Some(record),None))
     }
@@ -2787,6 +2817,12 @@ impl NativeSession{
                     if !crate::owned_artwork_corpus::foundation::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: foundation source teacher changed learned slots".into());}
                     base=teacher;
                 }
+                if wish["foundationNativeContext"]==crate::owned_artwork_corpus::foundation_context::POLICY&&
+                    base.pointer(path).and_then(|v|v.get("foundationNativeContext"))!=Some(&wish["foundationNativeContext"]){
+                    let teacher=crate::owned_artwork_corpus::foundation_context::construct(&base,b)?.ok_or("E_INTEGRITY: recorded native Foundation context unavailable")?;
+                    if !crate::owned_artwork_corpus::foundation_context::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: native Foundation context changed learned slots".into());}
+                    base=teacher;
+                }
                 if &base==z{return Ok(fresh);}
             }
             Err("E_INCOMPATIBLE: retained corpus proposal is not the exact native reconstructed teacher or parameter migration".into())
@@ -2819,9 +2855,12 @@ impl NativeSession{
                 let radiant=if image&&growth["radianceTeacherApplied"]==true{
                     crate::owned_artwork_corpus::radiance::construct(&reviewed,b)?.ok_or("E_INTEGRITY: recorded radiance source teacher extension is unavailable")?
                 }else{reviewed};
-                derived=if image&&growth["foundationTeacherApplied"]==true{
+                let foundation=if image&&growth["foundationTeacherApplied"]==true{
                     crate::owned_artwork_corpus::foundation::construct(&radiant,b)?.ok_or("E_INTEGRITY: recorded foundation source teacher extension is unavailable")?
                 }else{radiant};
+                derived=if image&&growth["foundationNativeContextTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::foundation_context::construct(&foundation,b)?.ok_or("E_INTEGRITY: recorded native Foundation context extension is unavailable")?
+                }else{foundation};
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived

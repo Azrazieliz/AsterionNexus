@@ -55,6 +55,7 @@ internal object NexusKnowledgeObservationQueue {
         if(references(row).none{ref->
             (row.optString("profile")=="E07"&&ref.profile=="K02")||
                 (row.optString("profile")=="E04"&&ref.profile=="K06")||
+                (row.optString("profile")=="E05"&&ref.profile=="K05")||
                 (ref.profile=="K03"&&NexusCreatorDownstreamFeedback.hasArtworkUse(row))||
                 NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}==true
         })return
@@ -90,6 +91,7 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     // modify the Knowledge. A retained downstream use never
                     // becomes a self-accepted training example.
                     if(producer=="E07"&&ref.profile=="K02"||producer=="E04"&&ref.profile=="K06"||
+                        producer=="E05"&&ref.profile=="K05"||
                         ref.profile=="K03"&&NexusCreatorDownstreamFeedback.hasArtworkUse(receipt)){
                         try{NexusCreatorDownstreamFeedback.collect(c,ref,receipt,sha,signal)}
                         catch(cancel:android.os.OperationCanceledException){throw cancel}

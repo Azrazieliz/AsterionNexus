@@ -7,7 +7,7 @@ use super::{json, nonempty, BTreeMap, Budget, Result, Value};
 
 type Heads = BTreeMap<&'static str, Value>;
 
-fn split(heads: &mut Heads, g: &Value, role: &str, b: &mut Budget<'_>) -> Result<()> {
+fn split(heads: &mut Heads, g: &Value, role: &str, foundation_typed:bool, b: &mut Budget<'_>) -> Result<()> {
     let nodes = g["nodes"]
         .as_array()
         .filter(|n| !n.is_empty())
@@ -70,6 +70,7 @@ fn split(heads: &mut Heads, g: &Value, role: &str, b: &mut Budget<'_>) -> Result
     }
 
     let typed = role == "native-conditioning";
+    let typed_context=typed||foundation_typed;
     let begin = if typed {
         // Odd extents have an extra pad before the first source convolution.
         nodes.iter().position(|v| v["inputs"][0] == "source")
@@ -113,7 +114,7 @@ fn split(heads: &mut Heads, g: &Value, role: &str, b: &mut Budget<'_>) -> Result
         &[("context", prompt)],
         b,
     )?;
-    if typed {
+    if typed_context {
         if left["op"] != "concat"
             || right["op"] != "concat"
             || left["attrs"]["axis"] != 1
@@ -258,13 +259,14 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     crate::owned_artwork_corpus::foundation::verify_graph(profile,&arch["programs"][flow],&arch["programs"]["codec"],b)?;
     crate::owned_artwork_corpus::codec_radiance::verify_graph(profile,&arch["programs"]["codec"],b)?;
     for role in ["codec", flow, "native-conditioning", "edit-localization"] {
-        split(&mut heads, &arch["programs"][role], role, b)?;
+        split(&mut heads, &arch["programs"][role], role, role==flow&&crate::owned_artwork_corpus::foundation_context::enabled(profile), b)?;
     }
     if flow == "image-flow" {
         split(
             &mut heads,
             &arch["programs"]["analytic-drawing"],
             "analytic-drawing",
+            false,
             b,
         )?;
     }

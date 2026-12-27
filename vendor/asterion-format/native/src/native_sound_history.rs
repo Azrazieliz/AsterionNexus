@@ -63,6 +63,7 @@ fn validate_macro(row:&Value,position:u64,rate:u64)->Result<Value>{
         "contextDigest":row["contextDigest"],"prefixDigest":row["prefixDigest"],"historyStateDigest":row["historyStateDigest"],
         "relativeCategorySupport":support,"usesFutureTarget":false,"independentQualityAccepted":false});
     if let Some(reference)=row.get("reprise"){result["reprise"]=reference.clone();}
+    if let Some(draw)=row.get("transitionDraw"){result["transitionDraw"]=draw.clone();}
     if let Some(artist)=row.get("artistMacro"){
         result["artistMacro"]=artist.clone();
     }
@@ -91,6 +92,22 @@ fn verify_artist_macro(plan:&Value,q:&Value)->Result<()>{
     }
     Ok(())
 }
+fn verify_transition_draw(plan:&Value,q:&Value,root:&str,enabled:bool)->Result<()>{
+    if enabled!=plan.get("transitionDraw").is_some(){return Err("E_SCOPE: retained original Sound transition draw changed".into())}
+    if !enabled{return Ok(())}
+    use crate::knowledge_audio::macro_grammar as grammar;
+    let prior=if let Some(artist)=plan.get("artistMacro"){
+        if artist["policy"]==grammar::TRANSITION_POLICY{
+            let previous=operative::field(artist,"previousActualCategory")?.chars().next().ok_or("E_TYPE: previous Sound category")?;
+            grammar::conditioned_prior(&q["knowledge"],previous)?
+        }else{grammar::prior(&q["knowledge"])?}
+    }else{
+        if grammar::prior(&q["knowledge"])?.is_some(){return Err("E_INTEGRITY: missing selected Artist transition prior".into())}
+        None
+    };
+    let reference=plan.get("reprise").map(|r|->Result<char>{operative::field(r,"actualCategory")?.chars().next().ok_or_else(||"E_TYPE: reprise actual category".into())}).transpose()?;
+    super::transition_draw::verify(plan,root,plan["plannedAt"].as_u64().ok_or("E_CLOCK: original transition origin")?,prior,reference)
+}
 #[derive(Clone)]
 pub(super) struct State{
     history:CausalHistory,
@@ -98,7 +115,7 @@ pub(super) struct State{
     revision:String,
     digest:String,
     macro_plan:Option<Value>,
-    feedback:bool,reprise:bool,progress:Option<realization::Progress>,outcome:Option<Value>,
+    feedback:bool,reprise:bool,draw:bool,progress:Option<realization::Progress>,outcome:Option<Value>,
     rate:u64,section:Option<section_relation::Section>,rhythm:Option<rhythm::Tracker>,
 }
 impl State{
@@ -109,6 +126,8 @@ impl State{
         let reprise=q["macroReprisePolicy"]==reprise::POLICY;
         if q.get("macroRealizationPolicy").is_some()&&!feedback{return Err("E_SCOPE: macro realization policy".into());}
         if q.get("macroReprisePolicy").is_some()&&(!feedback||!reprise){return Err("E_SCOPE: actual macro reprise policy".into());}
+        let draw=q["transitionDrawPolicy"]==super::transition_draw::POLICY;
+        if q.get("transitionDrawPolicy").is_some()&&!draw{return Err("E_SCOPE: exact original Sound transition draw policy".into())}
         let emergent=q["emergentRhythmPolicy"]==rhythm::EMERGENT_POLICY;
         if q.get("emergentRhythmPolicy").is_some()&&(!emergent||q.get("rhythmicClock").is_some()){
             return Err("E_SCOPE: emergent Sound rhythm and explicit clock are distinct".into())
@@ -119,7 +138,7 @@ impl State{
             // stream can start a complete history; never invent past frames.
             if position!=0{return Ok(None);}
             let section=section_relation::Section::open(q,None,0,layout.channels)?;
-            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,reprise,progress:None,outcome:None,rate:layout.rate as u64,section,rhythm:emergent.then(||rhythm::Tracker::new(layout.rate as usize,layout.channels)).transpose()?}));
+            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,reprise,draw,progress:None,outcome:None,rate:layout.rate as u64,section,rhythm:emergent.then(||rhythm::Tracker::new(layout.rate as usize,layout.channels)).transpose()?}));
         };
         let body=&raw["body"];
         let _=super::super::canvas::bytes(operative::field(body,"lastPcmSha256")?,32)?;
@@ -147,9 +166,10 @@ impl State{
             rhythm::Tracker::restore(row,layout.rate as usize,layout.channels,position)
         }).transpose()?;
         let macro_plan=body.get("macroPlan").map(|v|validate_macro(v,position,layout.rate as u64)).transpose()?;
-        if feedback!=(body["macroRealizationPolicy"]==realization::POLICY)||reprise!=(body["macroReprisePolicy"]==reprise::POLICY){return Err("E_INTEGRITY: retained macro realization route changed".into())}
+        if feedback!=(body["macroRealizationPolicy"]==realization::POLICY)||reprise!=(body["macroReprisePolicy"]==reprise::POLICY)||draw!=(body["transitionDrawPolicy"]==super::transition_draw::POLICY){return Err("E_INTEGRITY: retained macro realization route changed".into())}
         if let Some(plan)=&macro_plan{
             verify_artist_macro(plan,q)?;
+            verify_transition_draw(plan,q,root,draw)?;
             if let Some(reference)=plan.get("reprise"){
                 if !reprise{return Err("E_SCOPE: retained Sound reprise requires its actual route".into())}
                 let context=operative::field(plan,"contextDigest")?;
@@ -177,6 +197,23 @@ impl State{
                 row["replanLocally"]!=(distance>=2)||row["independentMusicalQualityAccepted"]!=false||progress.is_some(){
                 return Err("E_INTEGRITY: actual macro realization receipt".into());
             }
+            if let Some(link)=row.get("artistMacro"){
+                use crate::knowledge_audio::macro_grammar as grammar;
+                if !draw||link["policy"]!=realization::ARTIST_LINK_POLICY||link["knowledgeDigest"]!=operative::digest("sound-accent-knowledge",&q["knowledge"])?{
+                    return Err("E_INTEGRITY: realized Artist exact Knowledge link".into())
+                }
+                let prior=if link["grammarPolicy"]==grammar::TRANSITION_POLICY{
+                    let previous_text=operative::field(link,"previousActualCategory")?;
+                    if previous_text.len()!=1{return Err("E_TYPE: realized preceding Artist category".into())}
+                    let previous=previous_text.chars().next().ok_or("E_TYPE: realized preceding Artist category")?;
+                    if link.as_object().is_none_or(|v|v.len()!=4){return Err("E_TYPE: realized conditional Artist link".into())}
+                    grammar::conditioned_prior(&q["knowledge"],previous)?
+                }else{
+                    if link["grammarPolicy"]!=grammar::POLICY||link.as_object().is_none_or(|v|v.len()!=3){return Err("E_SCOPE: realized Artist macro link".into())}
+                    grammar::prior(&q["knowledge"])?
+                };
+                if prior.is_none(){return Err("E_EVIDENCE: realized Artist link has no acquired prior".into())}
+            }
             Ok(row.clone())
         }).transpose()?}else{None};
         if body.get("macroRealization").is_some()&&outcome.is_none(){return Err("E_INTEGRITY: actual macro realization receipt".into())}
@@ -185,7 +222,7 @@ impl State{
             (true,None,None)|(false,_,None)=>{},
             _=>return Err("E_INTEGRITY: incomplete actual Sound reprise witness".into()),
         }
-        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,reprise,progress,outcome,rate:layout.rate as u64,section,rhythm}))
+        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,reprise,draw,progress,outcome,rate:layout.rate as u64,section,rhythm}))
     }
     pub(super) fn emergent_clock(&self,phrase:&str,capacity:usize,b:&mut Budget<'_>)->Result<Option<(String,Value)>>{
         let Some(tracker)=&self.rhythm else{return Ok(None)};
@@ -296,6 +333,7 @@ impl State{
             "partial":cell(&h.partial),"last":h.last.map(bits),"lastPcmSha256":last_sha});
         if let Some(section)=&self.section{body["sectionState"]=section.wire();}
         if let Some(tracker)=&self.rhythm{body["emergentRhythm"]=tracker.wire();}
+        if self.draw{body["transitionDrawPolicy"]=json!(super::transition_draw::POLICY);}
         if let Some(plan)=&self.macro_plan{
             if plan["expiresAt"].as_u64().is_some_and(|end|end>h.frames){body["macroPlan"]=plan.clone();}
         }
@@ -320,6 +358,7 @@ impl State{
         if let Some(raw)=raw{
             let plan=validate_macro(raw,self.history.frames,self.rate)?;
             verify_artist_macro(&plan,q)?;
+            verify_transition_draw(&plan,q,&self.root,self.draw)?;
             let origin=plan["plannedAt"].as_u64().unwrap();
             if origin==self.history.frames{
                 let artist=&plan["artistMacro"];
