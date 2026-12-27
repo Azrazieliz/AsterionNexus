@@ -2239,7 +2239,11 @@ internal object NexusProgressiveCanvas {
                                 val sha=png(layer,target,signal,approved?.output?:NexusCanvasCapacity.encoded(width,height),raw)
                                 val decodedRaw=p.hex(raw.digest())
                                 if(artwork!=null)require(record.getJSONObject("artworkFullRaster").getString("rgbaSha256")==decodedRaw){"The reopened artwork differs from the full-resolution candidate"}
-                                record.put("progressivePng",NexusCanvasPngProof.read(target,width,height,decodedRaw,sha,signal))
+                                val regionalCapture=if(artwork!=null&&previousPublication==null)NexusArtworkFinalRegionalStyle.plan(record)?.let{
+                                    NexusArtworkFinalRegionalStyle.Capture(width,height,it)
+                                }else null
+                                record.put("progressivePng",NexusCanvasPngProof.read(target,width,height,decodedRaw,sha,regionalCapture?.let{it::add},signal::throwIfCanceled))
+                                regionalCapture?.let{record.put("artworkFinalRegionalStyle",it.finish(decodedRaw,sha))}
                                 val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                                 BitmapFactory.decodeFile(target.path,bounds)
                                 require(bounds.outWidth==width&&bounds.outHeight==height)

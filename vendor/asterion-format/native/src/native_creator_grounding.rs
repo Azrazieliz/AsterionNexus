@@ -556,6 +556,19 @@ pub(crate) fn ground_branching_methodology(decoded:&Value,context:&Value,b:&mut 
 pub(crate) fn ground_proportional_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     ground_policy(decoded,context,true,true,true,false,true,true,true,b,c)
 }
+pub(crate) fn ground_operational_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut out=ground_proportional_methodology(decoded,context,b,c)?;
+    let Some(values)=out["values"].as_array_mut()else{return Ok(out)};
+    for row in values{
+        let Ok(mut candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
+        let receipt=crate::native_program::creator_semantics::enact_method_procedure(&mut candidate,context,b,c)?;
+        if receipt["state"]=="source-derived-owned-procedure-operation"{
+            let raw=row["value"].take();let tree=creator_tree::type_proposal(&candidate)?;
+            if row.get("preEnactmentTree").is_none(){row["preEnactmentTree"]=raw;}
+            row["value"]=tree;row["authoredProcedureEnactment"]=receipt;
+        }
+    }Ok(out)
+}
 pub(crate) fn ground_authored_motion(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     ground_authored_motion_policy(decoded,context,false,b,c)
 }

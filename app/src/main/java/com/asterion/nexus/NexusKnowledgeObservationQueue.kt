@@ -56,7 +56,9 @@ internal object NexusKnowledgeObservationQueue {
             (row.optString("profile")=="E07"&&ref.profile=="K02")||
                 (row.optString("profile")=="E04"&&ref.profile=="K06")||
                 (row.optString("profile")=="E05"&&ref.profile=="K05")||
+                (ref.profile=="K05"&&NexusCreatorDownstreamFeedback.hasArtistVoiceUse(row))||
                 (ref.profile=="K03"&&NexusCreatorDownstreamFeedback.hasArtworkUse(row))||
+                (ref.profile=="K04"&&NexusCreatorDownstreamFeedback.hasRegionalStyleUse(row))||
                 NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}==true
         })return
         val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -92,7 +94,9 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     // becomes a self-accepted training example.
                     if(producer=="E07"&&ref.profile=="K02"||producer=="E04"&&ref.profile=="K06"||
                         producer=="E05"&&ref.profile=="K05"||
-                        ref.profile=="K03"&&NexusCreatorDownstreamFeedback.hasArtworkUse(receipt)){
+                        ref.profile=="K05"&&NexusCreatorDownstreamFeedback.hasArtistVoiceUse(receipt)||
+                        ref.profile=="K03"&&NexusCreatorDownstreamFeedback.hasArtworkUse(receipt)||
+                        ref.profile=="K04"&&NexusCreatorDownstreamFeedback.hasRegionalStyleUse(receipt)){
                         try{NexusCreatorDownstreamFeedback.collect(c,ref,receipt,sha,signal)}
                         catch(cancel:android.os.OperationCanceledException){throw cancel}
                         catch(e:Exception){retry=true}

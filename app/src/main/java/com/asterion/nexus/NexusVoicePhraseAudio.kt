@@ -101,6 +101,8 @@ internal object NexusVoicePhraseAudio {
                 "The final Voice phrase clock differs from its retained render."
             }
             val piece=MessageDigest.getInstance("SHA-256")
+            val artist=row.optJSONObject("artistVoiceEnvelopeObservation")
+            val phraseOnly=if(artist==null)null else MessageDigest.getInstance("SHA-256")
             fun range(bytes:Long,silent:Boolean){
                 var missing=bytes
                 while(missing>0L){
@@ -112,6 +114,7 @@ internal object NexusVoicePhraseAudio {
                     }
                     whole.update(block,0,count)
                     piece.update(block,0,count)
+                    if(!silent)phraseOnly?.update(block,0,count)
                     missing-=count
                 }
             }
@@ -119,6 +122,13 @@ internal object NexusVoicePhraseAudio {
             range(n*stride,false)
             require(p.hex(piece.digest())==row.getString("pcmDigest")){
                 "The final Voice samples changed. Resume the same take to restore the phrase."
+            }
+            if(artist!=null){
+                require(artist.getString("policy")==NexusVoiceArtistEnvelope.POLICY&&artist.getString("wavSha256")==row.getString("wavSha256")&&
+                    artist.getLong("frames")==n&&artist.getInt("channels")==channels&&artist.getInt("sampleRate")==rate&&
+                    p.hex(checkNotNull(phraseOnly).digest())==artist.getString("pcmSha256")){
+                    "The delivered Artist voice observation no longer matches the exact selected phrase PCM."
+                }
             }
             end=start+n
             chain=p.digest(row)

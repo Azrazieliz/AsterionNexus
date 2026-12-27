@@ -43,7 +43,7 @@ internal object NexusWritingMethodologyCooperation {
             val acquiredRecords=acquiredResult.getJSONArray("records")
             val acquired=acquiredRecords.optJSONObject(0)?.takeIf{acquiredResult.optBoolean("complete")&&
                 acquiredRecords.length()==1&&it.optString("id")==id&&it.optBoolean("present")}?.optJSONObject("value")?.takeIf{
-                it.optString("schema")=="asterion.creator-authored-procedure-synthesis/2"&&it.optString("sourceRoot")==digest&&
+                it.optString("schema") in setOf("asterion.creator-authored-procedure-synthesis/2","asterion.creator-authored-procedure-synthesis/3")&&it.optString("sourceRoot")==digest&&
                     !it.optBoolean("canonicalTruth",true)&&!it.optBoolean("independentlyAccepted",true)
             }
             JSONObject().apply{

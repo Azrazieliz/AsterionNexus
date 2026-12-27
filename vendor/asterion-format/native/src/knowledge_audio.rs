@@ -335,6 +335,18 @@ fn effort_observation(frames:usize,rate:u32,support:&[f64],mut sample:impl FnMut
     let targets=std::array::from_fn(|k|sums[k].map(|v|0.5*libm::log((v/weights[k]).max(1e-8))));
     Ok(Some((EffortObservation{targets},location)))
 }
+/// Coarse readback of the *actual produced* PCM using exactly the source
+/// law's periodic support and four-band relative energy. No effort/register
+/// search, no source decode and no claimed speech/identity acceptance.
+pub(crate) fn periodic_voice_bands(frames:usize,rate:u32,mut sample:impl FnMut(usize)->Result<f64>,b:&mut Budget<'_>)->Result<Option<Bands>>{
+    if frames==0||!(8000..=192000).contains(&rate){return Err("E_CLOCK: actual periodic vocal observation".into())}
+    let hop=(rate as usize/100).max(1);
+    let work=(frames.div_ceil(hop)as u64).saturating_mul(850_000).saturating_add((frames as u64).saturating_mul(80));
+    if work>b.limits.work.saturating_sub(b.work)/2||(frames.div_ceil(hop)as u64).saturating_mul(16)>b.limits.memory_bytes/4{return Ok(None)}
+    let support=voicing_with(frames,rate,&mut sample,b)?;
+    supported_bands(frames,rate,&support,sample,b)
+}
+
 pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<(Option<Bands>,Option<EffortObservation>,Option<[Option<f64>;12]>,Option<register::Observation>)>{
     let hop=(rate as usize/100).max(1);
     let work=(samples.len().div_ceil(hop)as u64).saturating_mul(850_000).saturating_add((samples.len()as u64).saturating_mul(80));

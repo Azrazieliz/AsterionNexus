@@ -297,6 +297,23 @@ internal object NexusVoicePhrases {
         }else false
         val pitchRealization=!oldPitchRetained&&choiceInfo?.optString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY
         if(pitchRealization)identity.put("pitchRealizationPolicy",NexusVoicePitchRealization.POLICY)
+        val oldArtistEnvelope=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val retainedArtistEnvelope=if(oldArtistEnvelope.isDirectory){
+            require(oldArtistEnvelope.canonicalFile==oldArtistEnvelope)
+            File(oldArtistEnvelope,"0.json").isFile||File(oldArtistEnvelope,"0.json.bak").isFile||
+                File(oldArtistEnvelope,"phrases.wav").length()>44L||File(oldArtistEnvelope,"audio-publication.signed").isFile||
+                File(oldArtistEnvelope,"audio-publication.signed.bak").isFile
+        }else false
+        val artistEnvelope=route==null&&approvedTask==null&&requiredVoice?.optString("profile")=="K05"&&!retainedArtistEnvelope&&
+            knowledge.optJSONObject(0)?.optJSONObject("model")?.optString("periodicLaw")=="asterion.knowledge-vocal-periodic-envelope/1"&&
+            NexusVisualKnowledge.read(c,pin,signal){native->
+                val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision)
+                    .put("requiredVocalSource",requiredVoice).put("knowledge",knowledge).toString()))
+                require(info.getString("revision")==pin.revision)
+                info.optString("artistVoiceEnvelopePolicy")==NexusVoiceArtistEnvelope.POLICY
+            }
+        if(artistEnvelope)identity.put("artistVoiceEnvelopePolicy",NexusVoiceArtistEnvelope.POLICY)
+        val artistObservation=if(artistEnvelope)NexusVoiceArtistEnvelope.Summary(checkNotNull(requiredVoice),knowledge)else null
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -311,6 +328,7 @@ internal object NexusVoicePhrases {
                     require(record.getString(field)==identity.getString(field))
                 if(approvedTask!=null)require(p.same(approvedTask.witness(),record.getJSONObject("signedTask")))
                 delivery?.let{require(p.same(it.wire(),record.getJSONObject("voiceDelivery")))}
+                if(artistEnvelope)require(record.getString("artistVoiceEnvelopePolicy")==NexusVoiceArtistEnvelope.POLICY)
                 if(pitchRealization){
                     require(record.getString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY)
                     val retained=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
@@ -543,6 +561,7 @@ internal object NexusVoicePhrases {
                     val checkpoint=AtomicFile(File(dir,"$index.json"))
                     val request=p.copy(line).put("mode","produce").put("knowledge",knowledge)
                         .put("seed",if(route==null)JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)})else JSONArray(List(32){0}))
+                    if(artistEnvelope)request.put("artistVoiceEnvelopePolicy",NexusVoiceArtistEnvelope.POLICY)
                     val realizePitch=pitchRealization&&NexusVoicePronunciationChoice.automatic(line)
                     if(realizePitch)request.put("pitchRealizationPolicy",NexusVoicePitchRealization.POLICY)
                     val realizeSpectrum=spectralRealization&&NexusVoicePronunciationChoice.automatic(line)
@@ -724,6 +743,7 @@ internal object NexusVoicePhrases {
                         }
                         continuityState=state
                     }
+                    artistObservation?.append(record)
                     chain=p.digest(record)
                     offset=next;frames=lastFrame
                 }
@@ -743,6 +763,7 @@ internal object NexusVoicePhrases {
             identity.put("chain",chain).put("phraseTimeline",NexusVoiceTimeline.seal(dir,key,lines.size,chain,signal::throwIfCanceled))
                 .put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
+            artistObservation?.finish(finalWaveDigest,identity.getJSONObject("phraseTimeline"))?.let{identity.put("artistVoiceEnvelopeSummary",it)}
             if(reference!=null)identity.put("listeningReference",reference)
             current()
             approvedTask?.verifyNative(native,signal)

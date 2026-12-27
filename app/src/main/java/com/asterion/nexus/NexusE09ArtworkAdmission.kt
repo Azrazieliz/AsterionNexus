@@ -174,10 +174,16 @@ internal object NexusE09ArtworkAdmission {
         val models=linkedSetOf<String>();val roster=JSONArray()
         for(label in labels){
             val headModels=linkedSetOf<String>()
+            // Existing accepted image review digests deliberately retain
+            // their historic roster. New stochastic detail editions carry
+            // the full codec detail roster from their first comparison.
+            val independentImageRoles=if(exports.has("owned/$label/detail-flow"))
+                listOf("latent-detail","texture-detail","detail-flow").filter{exports.has("owned/$label/$it")}.toSet()
+                else emptySet()
             val actualRoles=when(pin.profile){
-                "E01"->weighted
+                "E01"->weighted+independentImageRoles
                 "E04"->setOf("context","native-construction","decode","flow","flow-source","source-encode","edit-localization","artwork-source","spatial-motion","spatial-scene","artwork-correspondence") + listOf("clip-encoder","spatial-rotation","spatial-translation").filter{exports.has("owned/$label/$it")}.toSet()
-                else->weighted-"analytic-drawing"
+                else->(weighted-"analytic-drawing")+independentImageRoles
             }
             for(role in actualRoles.sorted()){
                 val name="owned/$label/$role";val body=mechanism(name,"owned:learned-closure")

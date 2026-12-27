@@ -951,20 +951,26 @@ pub(crate) fn structure_motion_phase(context:Value,b:&mut Budget,c:&AtomicBool)-
     }Ok(result)
 }
 #[path="native_creator_method_source.rs"]mod method_source;
+pub(crate) fn enact_method_procedure(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    method_source::enact(candidate,context,b,c)
+}
 pub(crate) fn structure_method_source(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    structure_method_source_policy(context,false,b,c)
+    structure_method_source_policy(context,false,false,b,c)
 }
 pub(crate) fn structure_method_branch(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    structure_method_source_policy(context,true,b,c)
+    structure_method_source_policy(context,true,false,b,c)
 }
-fn structure_method_source_policy(context:Value,branches:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn structure_method_bound(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    structure_method_source_policy(context,true,true,b,c)
+}
+fn structure_method_source_policy(context:Value,branches:bool,bound:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_multimodal(context,b,c)?;
     if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("authoredProcedureSynthesis");}
-    let actual=b.with_live_scope(|b|if branches{method_source::summarize_branching(&result,b,c)}else{method_source::summarize(&result,b,c)});
+    let actual=b.with_live_scope(|b|if bound{method_source::summarize_bound(&result,b,c)}else if branches{method_source::summarize_branching(&result,b,c)}else{method_source::summarize(&result,b,c)});
     let report=match actual{
         Ok(report)=>report,
         Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>
-            Some(json!({"schema":if branches{"asterion.creator-authored-procedure-synthesis/2"}else{"asterion.creator-authored-procedure-synthesis/1"},"state":"resource-pending","canonicalTruth":false})),
+            Some(json!({"schema":if bound{"asterion.creator-authored-procedure-synthesis/3"}else if branches{"asterion.creator-authored-procedure-synthesis/2"}else{"asterion.creator-authored-procedure-synthesis/1"},"state":"resource-pending","canonicalTruth":false})),
         Err(error)=>return Err(error)
     };
     if let Some(report)=report{

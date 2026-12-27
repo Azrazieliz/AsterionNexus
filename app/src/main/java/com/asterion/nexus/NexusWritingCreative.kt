@@ -47,7 +47,7 @@ internal object NexusWritingCreative {
                        val narrativeObservation:String?=null,val narrativeAgenda:String?=null,val planningPolicy:String?=null){
         init{require(literal.isNotBlank()&&NexusCorpusProtocol.digest(literal)==digest&&listOf(operation,captured,digest).all{NexusCorpusProtocol.sha.matches(it)}&&
             earlier.map{it.section}==earlier.map{it.section}.distinct().sorted())
-            require(planningPolicy==null||planningPolicy=="acquired-outline-context/2")
+            require(planningPolicy==null||planningPolicy in setOf("acquired-outline-context/2","acquired-outline-context/3"))
             narrativeObservation?.let{raw->
                 val actual=JSONObject(raw)
                 require(planningPolicy!=null&&actual.getString("schema")=="asterion.writing-narrative-observation/1"&&actual.getString("literalSha256")==digest&&

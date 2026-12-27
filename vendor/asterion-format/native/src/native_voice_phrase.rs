@@ -5,6 +5,7 @@ use crate::native_program::{voice_pronunciation_choice as pronunciation_choice,v
 use super::*;
 use sha2::{Sha256,Digest as _};
 #[path="native_voice_condition_proof.rs"] mod condition_proof;
+#[path="native_voice_artist_fit.rs"]mod artist_fit;
 #[path="voice_prosody_hierarchy.rs"]pub(super) mod prosody;
 #[path="voice_causal_moments.rs"]pub(super) mod causal_moments;
 #[path="native_voice_continuity.rs"]mod continuity;
@@ -494,6 +495,28 @@ impl NativeSession{
                 baseline["voiceContinuity"]=state.delivered(&baseline,b)?;
             }
         }
+        if q.get("artistVoiceEnvelopePolicy").is_some(){
+            if q["artistVoiceEnvelopePolicy"]!=artist_fit::POLICY||q["reviewTransition"]==true||
+                q["requiredVocalSource"]["profile"]!="K05"{
+                return Err("E_SCOPE: exact selected Artist voice periodic envelope readback".into())
+            }
+            // Only the selected final take is observed. Do not repeat the
+            // work for a rejected retake or reopen any source recording.
+            let limits=b.limits.clone();
+            let reserve=(baseline["timeline"]["end"].as_u64().unwrap_or(0)).saturating_mul(12).saturating_add(16384);
+            if reserve<b.limits.work.saturating_sub(b.work){
+                b.limits.work=limits.work-reserve;
+                let result=artist_fit::observe(&baseline,&q["requiredVocalSource"],&q["knowledge"],b);
+                b.limits=limits;
+                match result{
+                    Ok(Some(fit))=>baseline["artistVoiceEnvelopeObservation"]=fit,
+                    Ok(None)=>{},
+                    // Diagnostic inability is not a production refusal. An
+                    // interrupted owner run still propagates cancellation.
+                    Err(_)=>{b.check()?;}
+                }
+            }
+        }
         b.output(&baseline)?;Ok(baseline)
     }
     fn voice_phrase_attempt(&self,q:&Value,refinement:Option<&Value>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -584,6 +607,7 @@ impl NativeSession{
             if articulation_port{result["knowledgeArticulationAvailable"]=json!(true);}
             if knowledge_articulation{result["knowledgeArticulationPolicy"]=json!(KNOWLEDGE_ARTICULATION);}
             if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
+            if condition.is_some_and(|v|v["profile"]=="K05"){result["artistVoiceEnvelopePolicy"]=json!(artist_fit::POLICY);}
             if q["chooseSpecialistRoute"]==true&&condition.is_none()&&q["reviewTransition"]!=true{
                 if let Some(route)=self.voice_specialist_plan(config,b)?{result["audioSpecialistRoute"]=route;}
             }

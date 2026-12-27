@@ -10,7 +10,7 @@ internal object NexusWritingSemanticRecall {
     private val p=NexusCorpusProtocol
     private val hash=Regex("[0-9a-f]{64}")
     data class Source(val section:Int,val literalSha:String,val observation:JSONObject?)
-    private data class Claim(val key:String,val trajectory:String,val entities:Set<String>,val labels:Set<String>)
+    private data class Claim(val key:String,val trajectory:String,val entities:Set<String>,val labels:Set<String>,val perspective:Set<String>,val accessMatters:Set<String>)
     private data class Observation(val parser:String,val claims:List<Claim>)
     // Real memory grant; exceeding it abandons optional semantic retrieval,
     // retaining normal lexical selection. No section or claim count ceiling.
@@ -18,7 +18,7 @@ internal object NexusWritingSemanticRecall {
         private var used=0L
         fun retain(bytes:Long):Boolean{if(bytes<0||bytes>maximum-used)return false;used+=bytes;return true}
     }
-    private fun read(source:Source,grant:Grant,trajectoryAware:Boolean):Observation?{
+    private fun read(source:Source,grant:Grant,trajectoryAware:Boolean,perspectiveAware:Boolean):Observation?{
         val row=source.observation?:return null
         if(row.optString("schema")!="asterion.writing-narrative-observation/1"||row.optString("literalSha256")!=source.literalSha||
             !hash.matches(source.literalSha)||row.opt("canonicalWrite")!=false||row.opt("independentAcceptance")!=false)return null
@@ -37,12 +37,17 @@ internal object NexusWritingSemanticRecall {
                 (commitment!="quoted"&&speaker!=JSONObject.NULL)||span.length()!=2||span.optLong(0,-1)<0||span.optLong(1,-1)<=span.optLong(0,-1)||
                 !hash.matches(claim.optString("spanSha256")))return null
             val entities=linkedSetOf<String>();val labels=linkedSetOf<String>()
+            val participants=linkedSetOf<String>();val perspective=linkedSetOf<String>();val accessMatters=linkedSetOf<String>()
             labels+=NexusWritingMemory.profile(predicate).frequencies.keys
             for(j in 0 until arguments.length()){
                 val term=arguments.optJSONObject(j)?:return null;val type=term.optString("type")
                 if(term.length()!=2||type.isEmpty())return null
                 val entity=term.opt("entity") as? String;val reference=term.opt("claim") as? String
-                if(entity!=null){if(entity.isEmpty())return null;entities+=p.digest(JSONObject().put("type",type).put("entity",entity));labels+=NexusWritingMemory.profile(entity).frequencies.keys}
+                if(entity!=null){
+                    if(entity.isEmpty())return null
+                    entities+=p.digest(JSONObject().put("type",type).put("entity",entity));labels+=NexusWritingMemory.profile(entity).frequencies.keys
+                    if(perspectiveAware&&type in setOf("character","person","agent","speaker","recipient"))participants+=entity
+                }
                 else if(reference!=null){if(!hash.matches(reference))return null;entities+=p.digest(JSONObject().put("type",type).put("claim",reference))}
                 else if(term.has("literal")){val value=term.opt("literal");if(value is JSONObject||value is org.json.JSONArray)return null;if(value is String)labels+=NexusWritingMemory.profile(value).frequencies.keys}
                 else return null
@@ -55,9 +60,27 @@ internal object NexusWritingSemanticRecall {
             // name match. The scope, polarity and commitment stay in the
             // separate complete claim identity above.
             val trajectory=if(trajectoryAware)p.digest(JSONObject().put("predicate",predicate).put("arguments",arguments))else ""
-            val size=256L+trajectory.length*2L+entities.sumOf{it.length.toLong()*2+96}+labels.sumOf{it.length.toLong()*2+96}
+            if(perspectiveAware){
+                (speaker as? String)?.let{participants+=it;labels+=NexusWritingMemory.profile(it).frequencies.keys}
+                // Exact acquired attribution can retrieve a speaker even
+                // when the subject of their dialogue is an unrelated object.
+                // The cross-scope label is only a retrieval hypothesis.
+                for(who in participants){
+                    perspective+=p.digest(JSONObject().put("parser",parser).put("speakerLabel",who))
+                    perspective+=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("speakerLabel",who))
+                }
+                val matter=when{
+                    predicate in setOf("knows","learns","believes","hears","witnesses","suspects","remembers","forgets","discovers")&&arguments.length()==2->arguments.optJSONObject(1)
+                    predicate in setOf("tells","reveals","informs","withholds","conceals","asks","warns","promises")&&arguments.length()==3->arguments.optJSONObject(2)
+                    commitment=="quoted"->JSONObject().put("predicate",predicate).put("arguments",arguments)
+                    else->null
+                }
+                if(matter!=null)for(who in participants)accessMatters+=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("speakerLabel",who).put("matter",matter))
+            }
+            val size=256L+trajectory.length*2L+entities.sumOf{it.length.toLong()*2+96}+labels.sumOf{it.length.toLong()*2+96}+
+                (perspective.size+accessMatters.size)*192L
             if(!grant.retain(size))throw NoMemory()
-            result+=Claim(digest,trajectory,entities,labels)
+            result+=Claim(digest,trajectory,entities,labels,perspective,accessMatters)
         }
         return Observation(parser,result)
     }
@@ -65,19 +88,21 @@ internal object NexusWritingSemanticRecall {
     /** Returns each reachable section's novel typed proposition evidence.
      * Exact prior parser ID and source digest are checked before using it.
      * The selected raw passages are independently rechecked natively later. */
-    fun evidence(query:NexusWritingMemory.Profile,preceding:Source,opening:Source?,earlier:List<Source>,available:Long,trajectoryAware:Boolean=false):Map<Int,Map<String,Double>>{
+    fun evidence(query:NexusWritingMemory.Profile,preceding:Source,opening:Source?,earlier:List<Source>,available:Long,trajectoryAware:Boolean=false,perspectiveAware:Boolean=false):Map<Int,Map<String,Double>>{
         if(earlier.isEmpty()||available<=0)return emptyMap()
         return try{
             val grant=Grant(available)
-            val prior=read(preceding,grant,trajectoryAware)?:opening?.let{read(it,grant,trajectoryAware)}?:return emptyMap()
+            val prior=read(preceding,grant,trajectoryAware,perspectiveAware)?:opening?.let{read(it,grant,trajectoryAware,perspectiveAware)}?:return emptyMap()
             val known=prior.claims.mapTo(hashSetOf()){it.key}
             val tracks=if(trajectoryAware)prior.claims.mapTo(hashSetOf()){it.trajectory}else emptySet()
-            fun links(claim:Claim):Set<String> = if(trajectoryAware)claim.entities+claim.trajectory else claim.entities
+            val access=if(perspectiveAware)prior.claims.flatMapTo(hashSetOf()){it.accessMatters}else emptySet()
+            val speakers=if(perspectiveAware)prior.claims.flatMapTo(hashSetOf()){it.perspective}else emptySet()
+            fun links(claim:Claim):Set<String> = (if(trajectoryAware)claim.entities+claim.trajectory else claim.entities) + claim.perspective+claim.accessMatters
             val anchors=prior.claims.flatMapTo(hashSetOf(),::links)
             val wanted=query.frequencies.keys
             val observations=linkedMapOf<Int,Observation>();val byEntity=mutableMapOf<String,MutableSet<Int>>()
             for(source in earlier){
-                val observation=read(source,grant,trajectoryAware)?:continue
+                val observation=read(source,grant,trajectoryAware,perspectiveAware)?:continue
                 if(observation.parser!=prior.parser||observation.claims.isEmpty())continue
                 if(observations.put(source.section,observation)!=null)return emptyMap()
                 for(claim in observation.claims)for(entity in links(claim)){
@@ -105,7 +130,10 @@ internal object NexusWritingSemanticRecall {
                     // trajectory is especially informative for continuity.
                     // It may be a recounted event or a quoted alternative,
                     // never a verified contradiction or a new story truth.
-                    claims[claim.key]=if(trajectoryAware&&claim.trajectory in tracks)weight+1.0 else weight
+                    val trajectoryBonus=if(trajectoryAware&&claim.trajectory in tracks)1.0 else 0.0
+                    val speakerBonus=if(perspectiveAware&&claim.accessMatters.any{it in access})2.0
+                        else if(perspectiveAware&&claim.perspective.any{it in speakers})0.5 else 0.0
+                    claims[claim.key]=weight+trajectoryBonus+speakerBonus
                 }
                 if(claims.isNotEmpty())result[section]=claims
             }

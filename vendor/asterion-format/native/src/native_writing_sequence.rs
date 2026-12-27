@@ -625,7 +625,7 @@ Complete draft to revise:
                 }
             }else{(capture,Value::Null)};
             let carriage=narrative_carriage(q,b)?;
-            let (capture,agenda_receipt)=if matches!(q["manuscriptAgendaPolicy"].as_str(),Some("same-scope-questions/1"|"attributed-perspectives/2"|"scoped-event-dependencies/3"|"focused-event-recall/4"|"character-objective-recall/5"))&&q["mode"]=="continue"{
+            let (capture,agenda_receipt)=if matches!(q["manuscriptAgendaPolicy"].as_str(),Some("same-scope-questions/1"|"attributed-perspectives/2"|"scoped-event-dependencies/3"|"focused-event-recall/4"|"character-objective-recall/5"|"character-information-access/6"))&&q["mode"]=="continue"{
                 if let Some(carriage)=&carriage{
                     // Optional agenda preparation cannot consume the
                     // producer's remaining working grant. Keep the exact
@@ -633,7 +633,8 @@ Complete draft to revise:
                     let old_work=b.limits.work;
                     b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/8);
                     let attempt=b.with_memory_cap(b.limits.memory_bytes/4,|b|{
-                        let goals=q["manuscriptAgendaPolicy"]=="character-objective-recall/5";
+                        let access=q["manuscriptAgendaPolicy"]=="character-information-access/6";
+                        let goals=access||q["manuscriptAgendaPolicy"]=="character-objective-recall/5";
                         let focused=goals||q["manuscriptAgendaPolicy"]=="focused-event-recall/4";
                         let rows=if focused{agenda::focused_questions(carriage,b)?}else if q["manuscriptAgendaPolicy"]=="scoped-event-dependencies/3"{agenda::event_questions(carriage,b)?}else if q["manuscriptAgendaPolicy"]=="attributed-perspectives/2"{agenda::combined_questions(carriage,b)?}else{agenda::questions(carriage,b)?};
                         if rows.is_empty()&&!goals{return Ok(None)}
@@ -646,7 +647,8 @@ Complete draft to revise:
                                 Err(e)=>Err(e)
                             }
                         };
-                        if goals{agenda::goal_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
+                        if access{agenda::access_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
+                        else if goals{agenda::goal_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
                         else if focused{agenda::focused_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
                         else{agenda::condition(capture.clone(),&rows,b,fits).map(Some)}
                     });

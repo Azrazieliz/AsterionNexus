@@ -133,6 +133,16 @@ pub(super) fn goal_condition(capture:String,rows:&[Value],carriage:&Value,b:&mut
     receipt["characterObjectiveRecall"]=goal_receipt;
     Ok((capture,receipt))
 }
+#[path="native_writing_access.rs"]mod access;
+pub(super) fn access_condition(capture:String,rows:&[Value],carriage:&Value,b:&mut Budget<'_>,
+    mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
+    // Preserve the existing admitted objective and event guidance first.
+    // Add complete speaker-access context within the remaining actual
+    // tokenizer grant rather than evicting established continuity evidence.
+    let (capture,mut receipt)=goal_condition(capture,rows,carriage,b,&mut fits)?;
+    let (capture,access_receipt)=access::condition(capture,carriage,b,fits)?;
+    receipt["characterInformationAccess"]=access_receipt;Ok((capture,receipt))
+}
 pub(super) fn condition(mut capture:String,rows:&[Value],b:&mut Budget<'_>,
     mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
     let mut admitted=Vec::new();let mut omitted=Vec::new();let mut perspectives=Vec::new();let mut event_graphs=Vec::new();

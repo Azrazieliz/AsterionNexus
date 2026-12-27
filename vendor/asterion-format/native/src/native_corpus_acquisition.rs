@@ -331,6 +331,46 @@ fn flow_detail_course_parameters(proposal:&Value,b:&mut Budget<'_>)->Result<(BTr
 /// graphs rather than handing a capacity map to the generic route parser.
 /// Keep the complementary prior macro branch in the same flow path, even
 /// during focused updates to just a new fine/codec component.
+/// The high-band branch is independent of every pre-existing codec output.
+/// An inherited course that updates only its four verified slots need not
+/// compute unrelated image/radiance/texture losses or their adjoints. The
+/// signed proposal still retains the complete old graph and objectives.
+fn focus_image_detail_objectives(checked:&mut crate::owned_graph::Checked,b:&mut Budget<'_>)->Result<()>{
+    let selected=checked.recipe["exclusiveParameters"].as_array().ok_or("E_MODEL: independent detail learning selection")?;
+    const PREFIX:&str="parameter/codec.stochastic_detail.";
+    if selected.len()!=4||selected.iter().any(|v|v.as_str().is_none_or(|name|!name.starts_with(PREFIX))){
+        return Ok(()); // mixed courses retain every objective
+    }
+    let graph=checked.graphs.get("codec").ok_or("E_MODEL: actual acquired high-band codec")?;
+    let selected=selected.iter().map(|v|v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
+    let locals=graph["parameters"].as_object().ok_or("E_MODEL: acquired high-band parameters")?;
+    let nodes=graph["nodes"].as_array().ok_or("E_MODEL: acquired high-band dependency graph")?;
+    let stage=checked.recipe["stages"].as_array_mut().and_then(|rows|rows.iter_mut().find(|row|row["graph"]=="codec"))
+        .ok_or("E_MODEL: exact high-band acquisition stage")?;
+    let mut active=Vec::new();
+    for objective in stage["objectives"].as_array().ok_or("E_MODEL: actual image codec loss roster")?{
+        let output=operative::field(objective,"output")?;
+        let edge=graph["outputs"][output].as_str().ok_or("E_MODEL: actual image codec output")?;
+        let mut live=BTreeSet::from([edge]);
+        for node in nodes.iter().rev(){
+            b.branch()?;if !live.contains(operative::field(node,"id")?){continue;}
+            for input in node["inputs"].as_array().ok_or("E_MODEL: actual image dependency inputs")?{
+                live.insert(input.as_str().ok_or("E_MODEL: actual image edge identity")?);
+            }
+        }
+        let reached=locals.iter().filter(|(local,_)|live.contains(local.as_str()))
+            .filter_map(|(_,d)|d["acquisitionKey"].as_str().filter(|name|selected.contains(*name)).map(str::to_owned))
+            .collect::<BTreeSet<_>>();
+        if reached.is_empty(){continue;}
+        if output!=crate::owned_artwork_corpus::stochastic_detail::OUTPUT||reached!=selected{
+            return Err("E_INTEGRITY: independent detail branch shares an unauthorized codec loss".into());
+        }
+        active.push(objective.clone());
+    }
+    if active.len()!=1{return Err("E_MODEL: actual independent original detail target missing".into());}
+    stage["objectives"]=json!(active);
+    Ok(())
+}
 fn configure_image_hierarchy_routes(checked:&mut crate::owned_graph::Checked,b:&mut Budget<'_>)->Result<()>{
     let known=BTreeSet::from([crate::owned_artwork_corpus::scene_grid::ID,
         crate::owned_artwork_corpus::coarse_velocity::ID,crate::owned_artwork_corpus::fine_velocity::ID]);
@@ -2744,6 +2784,10 @@ impl NativeSession{
                     super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&json!({"components":selected}),b)?;
                 }else if matches!(growth["growthKind"].as_str(),Some("latent-detail"|"independent-detail-flow"|"scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy")){
                     configure_image_hierarchy_routes(&mut checked,b)?;
+                    if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE&&
+                        (growth["growthKind"]=="independent-detail-flow"||growth["plan"].get("independent-detail-flow").is_some()){
+                        focus_image_detail_objectives(&mut checked,b)?;
+                    }
                 }else{super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&growth["plan"],b)?;}
             }
         }

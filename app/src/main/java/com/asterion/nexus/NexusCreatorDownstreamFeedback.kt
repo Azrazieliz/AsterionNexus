@@ -21,6 +21,18 @@ internal object NexusCreatorDownstreamFeedback {
     private fun proof(c:Context,knowledge:String,output:String)=AtomicFile(File(root(c),"$knowledge-$output.signed").also{
         require(p.sha.matches(knowledge)&&p.sha.matches(output)&&it.canonicalFile==it)
     })
+    private fun regionalProof(c:Context,knowledge:String,output:String)=AtomicFile(File(root(c),"$knowledge-$output.regional.signed").also{
+        require(p.sha.matches(knowledge)&&p.sha.matches(output)&&it.canonicalFile==it)
+    })
+    private fun checkedRegional(c:Context,pin:NexusPrivateReviewSource.Binding,output:String):JSONObject?{
+        if(pin.profile!="K04")return null
+        val value=NexusPhoneReview.load(regionalProof(c,pin.sha,output))?:return null
+        require(value.getString("schema")==NexusCreatorRegionalStyleUseCore.SCHEMA&&value.getString("consumerProfile") in setOf("E01","E02")&&
+            value.getString("knowledgeNamespace")==pin.namespace&&value.getString("knowledgeRevision")==pin.revision&&
+            value.getString("knowledgeSha256")==pin.sha&&value.getString("outputSha256")==output&&
+            !value.getBoolean("productionQualityAccepted")&&!value.getBoolean("causalUtilityEstablished"))
+        return value
+    }
     private fun sectionProof(c:Context,pin:NexusPrivateReviewSource.Binding,output:String,ordinal:Int)=AtomicFile(
         File(root(c),"${pin.sha}-$output-$ordinal.section.signed").also{
             require(p.sha.matches(pin.sha)&&p.sha.matches(output)&&ordinal>0&&it.canonicalFile==it)
@@ -56,7 +68,8 @@ internal object NexusCreatorDownstreamFeedback {
             "K02"->value.getString("schema")==NexusCreatorDownstreamCore.SCHEMA&&value.getString("consumerProfile")=="E07"
             "K03"->value.getString("schema")==NexusCreatorArtworkUseCore.SCHEMA&&value.getString("consumerProfile") in setOf("E01","E02")
             "K04"->value.getString("schema")==NexusCreatorStyleUseCore.SCHEMA&&value.getString("consumerProfile") in setOf("E01","E02")
-            "K05"->value.getString("schema")==NexusCreatorArtistUseCore.SCHEMA&&value.getString("consumerProfile")=="E05"
+            "K05"->(value.getString("schema")==NexusCreatorArtistUseCore.SCHEMA&&value.getString("consumerProfile")=="E05")||
+                (value.getString("schema")==NexusCreatorArtistVoiceUseCore.SCHEMA&&value.getString("consumerProfile")=="E06")
             "K06"->value.getString("schema")==NexusCreatorMotionUseCore.SCHEMA&&value.getString("consumerProfile")=="E04"
             "K01"->value.getString("schema")=="nexus.creator-downstream-recognition-use/1"&&value.getString("consumerProfile")=="E08"
             else->false
@@ -75,8 +88,16 @@ internal object NexusCreatorDownstreamFeedback {
             db.execSQL("CREATE INDEX uses_failure ON uses(knowledge,failure,output)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("No downstream evidence migration")
+        override fun onOpen(db:SQLiteDatabase){
+            super.onOpen(db)
+            db.execSQL("CREATE TABLE IF NOT EXISTS regional_uses(knowledge TEXT NOT NULL,output TEXT NOT NULL,positive INTEGER NOT NULL,failure INTEGER NOT NULL,PRIMARY KEY(knowledge,output))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS regional_uses_positive ON regional_uses(knowledge,positive,output)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS regional_uses_failure ON regional_uses(knowledge,failure,output)")
+        }
         fun remember(pin:NexusPrivateReviewSource.Binding,value:JSONObject){
-            writableDatabase.insertWithOnConflict("uses",null,ContentValues().apply{
+            val regional=value.optString("schema")==NexusCreatorRegionalStyleUseCore.SCHEMA
+            val table=if(regional)"regional_uses" else "uses"
+            writableDatabase.insertWithOnConflict(table,null,ContentValues().apply{
                 put("knowledge",pin.sha);put("output",value.getString("outputSha256"))
                 put("positive",if(value.optBoolean("verifiedPositiveUse"))1 else 0)
                 put("failure",if(value.optBoolean("diagnosticFailure"))1 else 0)
@@ -84,9 +105,10 @@ internal object NexusCreatorDownstreamFeedback {
         }
         fun example(c:Context,pin:NexusPrivateReviewSource.Binding,positive:Boolean):JSONObject?{
             val field=if(positive)"positive"else "failure";val flag=if(positive)"verifiedPositiveUse"else "diagnosticFailure"
-            readableDatabase.rawQuery("SELECT output FROM uses WHERE knowledge=? AND $field=1 ORDER BY output",arrayOf(pin.sha)).use{rows->
+            for(table in if(pin.profile=="K04")listOf("uses","regional_uses") else listOf("uses"))
+            readableDatabase.rawQuery("SELECT output FROM $table WHERE knowledge=? AND $field=1 ORDER BY output",arrayOf(pin.sha)).use{rows->
                 while(rows.moveToNext()){
-                    val actual=runCatching{checked(c,pin,rows.getString(0))}.getOrNull()
+                    val actual=runCatching{if(table=="regional_uses")checkedRegional(c,pin,rows.getString(0)) else checked(c,pin,rows.getString(0))}.getOrNull()
                     if(actual?.optBoolean(flag)==true)return actual
                 }
             };return null
@@ -139,6 +161,43 @@ internal object NexusCreatorDownstreamFeedback {
         if(!currentRecognitionReview(c,value.getString("reviewScope"),value.getString("event"),value.getLong("eventRow")))return
         retain(c,pin,originalSha,value,s)
     }
+    fun hasRegionalStyleUse(receipt:JSONObject)=receipt.optString("profile") in setOf("E01","E02")&&
+        receipt.optJSONObject("nativeResult")?.has("artworkFinalRegionalStyle")==true
+    private fun collectRegionalStyle(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,s:CancellationSignal){
+        val row=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha);val pin=NexusKnowledgeFiles.binding(row)
+        require(pin.profile=="K04"&&pin.namespace==ref.namespace&&pin.revision==ref.revision&&pin.sha==ref.sha)
+        val native=receipt.getJSONObject("nativeResult")
+        val evidence=native.getJSONObject("artworkFinalRegionalStyle")
+        val style=evidence.getJSONObject("source");val theme=evidence.getJSONObject("themeSource")
+        val keys=listOf("profile","namespace","revision","sha256","manifestChunk")
+        if(keys.any{style.opt(it)!=row.opt(it)})return
+        if(theme.optString("profile")!="K03")return
+        val themeRow=NexusKnowledgeFiles.resolve(c,theme.getString("namespace"),theme.getString("sha256"))
+        if(keys.any{theme.opt(it)!=themeRow.opt(it)})return
+        val files=receipt.getJSONArray("files");if(files.length()!=1)return
+        val file=files.getJSONObject(0);if(file.optString("mime")!="image/png")return
+        val output=file.getString("sha256")
+        checkedRegional(c,pin,output)?.let{Index(c).use{index->index.remember(pin,it)};return}
+        val work=native.getString("canvasWork");require(p.sha.matches(work))
+        val journal=File(c.noBackupFilesDir.canonicalFile,"nexus-canvas/$work/canvas-publication.signed")
+        require(journal.canonicalFile==journal)
+        val publication=NexusPhoneReview.load(AtomicFile(journal),checkCapacity=true)?:return
+        if(!NexusCreatorArtworkUseCore.publication(native,publication,output,file.getLong("bytes")))return
+        val measured=NexusPhoneBudget.exclusive(c,s){
+            NexusVisualKnowledge.read(c,NexusKnowledgeFiles.binding(themeRow),s){Unit}
+            val source=NexusArtworkKnowledge.regionalStyleSource(c,row,s)?:return@exclusive null
+            NexusCreatorRegionalStyleUseCore.measure(native,source,output)
+        }?:return
+        measured.put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision).put("knowledgeSha256",pin.sha)
+            .put("consumerProfile",receipt.getString("profile")).put("consumerNamespace",receipt.getString("namespace"))
+            .put("consumerRevision",receipt.getString("revision")).put("consumerSha256",receipt.getString("executableSha256"))
+            .put("receiptSha256",receiptSha).put("publicationProofSha256",p.digest(publication))
+        s.throwIfCanceled()
+        NexusPhoneReview.save(regionalProof(c,pin.sha,output),measured)
+        Index(c).use{it.remember(pin,measured)}
+    }
+    fun hasArtistVoiceUse(receipt:JSONObject)=receipt.optString("profile")=="E06"&&
+        receipt.optJSONObject("nativeResult")?.has("artistVoiceEnvelopeSummary")==true
     fun hasArtworkUse(receipt:JSONObject)=receipt.optString("profile") in setOf("E01","E02")&&
         receipt.optJSONObject("nativeResult")?.has("artworkFinalPhysicalObservedAppearance")==true
     private fun collectArtwork(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,s:CancellationSignal){
@@ -184,6 +243,28 @@ internal object NexusCreatorDownstreamFeedback {
      * Each final effective section is independently re-read by exact byte
      * offset and digest, not by opening the producer or replaying generation. */
     fun collect(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,s:CancellationSignal){
+        if(ref.profile=="K04"&&hasRegionalStyleUse(receipt)){collectRegionalStyle(c,ref,receipt,receiptSha,s);return}
+        if(ref.profile=="K05"&&hasArtistVoiceUse(receipt)){
+            val row=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)
+            val pin=NexusKnowledgeFiles.binding(row)
+            require(pin.profile==ref.profile&&pin.namespace==ref.namespace&&pin.revision==ref.revision&&pin.sha==ref.sha)
+            val value=NexusCreatorArtistVoiceUseCore.measure(pin,row.getString("manifestChunk"),receipt,receiptSha)?:return
+            val output=value.getString("outputSha256")
+            checked(c,pin,output)?.let{Index(c).use{index->index.remember(pin,it)};return}
+            val result=receipt.getJSONObject("nativeResult")
+            val work=result.getString("audioWork");require(p.sha.matches(work))
+            val path=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$work/audio-publication.signed")
+            require(path.canonicalFile==path)
+            val publication=NexusPhoneReview.load(AtomicFile(path),Int.MAX_VALUE.toLong(),true)?:return
+            val files=receipt.getJSONArray("files")
+            val waveform=(0 until files.length()).map{files.getJSONObject(it)}.single{it.getString("sha256")==output}
+            if(publication.getString("schema")!="nexus.audio-publication/1"||publication.getString("work")!=work||
+                publication.getLong("bytes")!=waveform.getLong("bytes")||!p.same(publication.getJSONObject("result"),result))return
+            value.put("publicationProofSha256",p.digest(publication))
+            value.put("consumerProfile","E06").put("consumerNamespace",receipt.getString("namespace"))
+                .put("consumerRevision",receipt.getString("revision")).put("consumerSha256",receipt.getString("executableSha256"))
+            retain(c,pin,output,value,s);return
+        }
         if(ref.profile=="K05"&&receipt.optString("profile")=="E05"){
             val row=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)
             val pin=NexusKnowledgeFiles.binding(row)

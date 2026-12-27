@@ -302,6 +302,42 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
     }
     if source_intent&&!outline{
         for policy in &policies{
+            if policy.row["authoredProcedureIntent"]["schema"]=="asterion.creator-authored-procedure-synthesis/3"{
+                // Actual task facts come from ordinary Writing, not a
+                // guessed branch label. Reuse the same native K02 scheduler
+                // as its file-owned operation. Nothing marks a step complete.
+                let mut facts=case["writing"].clone();
+                if let Some(genres)=facts.get("genres").cloned(){facts["genre"]=genres;}
+                let result=crate::native_program::methodology_procedure::plan(policy.source,&policy.row["authoredProcedureIntent"],
+                    &facts,&json!([]),b)?;
+                let plans=result["procedures"].as_array().ok_or("E_INTEGRITY: actual Methodology procedure plan")?;
+                for plan in plans{
+                    b.branch()?;
+                    // The active graph and unresolved conditions are
+                    // actual task guidance; no requirement is inferred
+                    // from document order and no score is fabricated.
+                    let guidance=json!({"procedure":plan["procedure"],"strictEdges":plan["strictEdges"],
+                        "scheduleFrontiers":plan["scheduleFrontiers"],"readyUnderKnownFacts":plan["readyUnderKnownFacts"],
+                        "blockedByUnconfirmedPredecessors":plan["blockedByUnconfirmedPredecessors"],
+                        "conditionStates":plan["conditionStates"],"unresolvedConditions":plan["unresolvedConditions"],
+                        "cycleOrDependentSteps":plan["cycleOrDependentSteps"],"executionEstablished":false});
+                    let wire=serde_json::to_string(&guidance)?;
+                    let separator="\nSelected Methodology procedure planned from this actual task context. Respect active edges where relevant; unknown conditions and unconfirmed execution remain open:\n";
+                    let extent=capture.len().checked_add(separator.len()).and_then(|n|n.checked_add(wire.len()))
+                        .ok_or("E_LIMIT: actual Methodology procedure guidance")?;
+                    let mut conditioned=false;
+                    if extent as u64<=b.limits.memory_bytes{
+                        let candidate=format!("{capture}{separator}{wire}");
+                        if fits(&candidate,b)?{capture=candidate;conditioned=true;}
+                    }
+                    receipts.push(json!({"namespace":policy.row["namespace"],"revision":policy.row["revision"],"sha256":policy.row["sha256"],
+                        "sourceSha256":policy.row["writtenSourceSha256"],"procedureSourceSpan":plan["procedureSourceSpan"],
+                        "procedurePlanDigest":operative::digest_metered("writing-actual-methodology-procedure/1",plan,&mut|n|b.charge(n,0))?,
+                        "state":if conditioned{"conditioned-actual-context-procedure"}else{"actual-context-capacity-pending"},
+                        "executionEstablished":false}));
+                }
+                continue;
+            }
             let plans=acquired_procedure_intent(policy,b)?;
             if !plans.is_empty(){
                 let wire=serde_json::to_string(&plans)?;

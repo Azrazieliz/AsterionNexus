@@ -516,6 +516,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     let mut mask=actual_valid(&media,&valid)?;
     let mut additions=BTreeMap::new();let mut structure_additions=BTreeMap::<String,Value>::new();
     if role=="codec"{
+        let detail_only=stage["objectives"].as_array().is_some_and(|rows|rows.len()==1&&rows[0]["output"]==stochastic_detail::OUTPUT);
         if config["selfSupervision"]["localDetail"]==LOCAL_DETAIL{
             let native=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
                 .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: local Artwork detail original receipt")?;
@@ -556,6 +557,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                 row["artworkLocalDetail"]=proof;mask=weighted;
             }
         }
+        if !detail_only{
         if let Some(packing)=architecture["source"]["imageProfile"].get("artworkDetailPacking").filter(|p|p.get("structureWeight").is_some()){
             for level in packing["levels"].as_array().ok_or("E_MODEL: actual Artwork structure scales")?{
                 let f=level["factor"].as_u64().ok_or("E_MODEL: actual Artwork structure scale")? as usize;
@@ -577,6 +579,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             additions.insert(radiance::EXTENT,record(&observed.extent.shape,observed.extent.values)?);
             for (port,target,coverage) in observed.outputs{structure_additions.insert(port.clone(),record(&target.shape,target.values)?);structure_additions.insert(format!("{port}_valid"),record(&coverage.shape,coverage.values)?);}
         }
+        }
         if stochastic_detail::enabled(&architecture["source"]["imageProfile"]){
             let seed=json!({"schema":stochastic_detail::POLICY,"step":checkpoint["step"],"source":checkpoint["sourceRevision"],"stage":name,
                 "original":hash,"ordinal":ordinal,"seed":checked.recipe["seed"]});
@@ -588,10 +591,12 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             row["artworkIndependentDetailObservation"]=json!({"schema":stochastic_detail::POLICY,"originalSha256":hash,
                 "stateIsIndependentOriginalHighbandBridge":true,"allObservedSubcellPixelsUsed":true,"generatedTeacher":false});
         }
+        if !detail_only{
         additions.insert("media_valid",record(&media.shape,mask.clone())?);
         for (axis,port,vport) in [(2,"row_delta","row_delta_valid"),(3,"column_delta","column_delta_valid")]{
             let (delta,mask)=adjacent(&media,&mask,axis,b)?;
             additions.insert(port,delta);additions.insert(vport,mask);
+        }
         }
     }else if matches!(role,"analytic-drawing"|"edit-localization"){
         let graph=checked.graphs.get(role).ok_or("E_MODEL: actual Artwork supervised graph")?;

@@ -18,6 +18,34 @@ fn models()->Value{
     json!({"op":"get","value":{"op":"input","path":""},"path":"/visualKnowledge","default":{"op":"const","value":[]}})
 }
 
+fn constant(value:Value)->Value{json!({"op":"const","value":value})}
+/// Exact optional learned own-wave refinements are part of the signed
+/// production data flow. Verify both the active and disabled arms, and
+/// remove only the two known wrappers in their fixed native order.
+fn own_decoded_route(rows:&[Value],audio:&Value,rate:usize)->Result<bool>{
+    let mut route=audio;
+    let wrappers=[
+        ("spectralRealization","voiceSpectralRealizationPolicy","voice.realize-learned-spectrum",crate::native_program::voice_spectral_realization::POLICY),
+        ("pitchRealization","voicePitchRealizationPolicy","voice.realize-learned-pitch",crate::native_program::voice_pitch_realization::POLICY),
+    ];
+    let mut consumer=rows.iter().position(|v|v["name"]=="audio").ok_or("E_INCOMPLETE: actual vocal audio")?;
+    for (name,port,operation,policy) in wrappers{
+        if *route!=get(named(name),"/audio"){continue}
+        let index=rows.iter().position(|v|v["name"]==name).ok_or("E_INCOMPLETE: acquired own-wave refinement")?;
+        if index>=consumer{return Ok(false)}
+        let actual=find(rows,name)?;
+        let dry=actual.pointer("/else/fields/audio").ok_or("E_INCOMPATIBLE: exact own-wave disabled arm")?;
+        let marker=json!({"op":"get","value":{"op":"input","path":""},"path":format!("/{port}"),"default":constant(Value::Null)});
+        let correct=json!({"op":operation,"request":{"op":"record","fields":{
+            "policy":constant(json!(policy)),"tensor":dry,"performance":named("performance"),"timeline":named("timeline"),"sampleRate":constant(json!(rate))
+        }}});
+        let default=json!({"op":"record","fields":{"audio":dry,"proof":constant(Value::Null)}});
+        let expected=json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[marker,constant(json!(policy))]},"then":correct,"else":default});
+        if *actual!=expected{return Ok(false)}
+        consumer=index;route=dry;
+    }
+    Ok(*route==json!({"op":"call","name":"voice.crop","args":[named("wave"),get(named("timeline"),"/end")]}))
+}
 /// The consumed operator must lie on the acquired WAV dataflow. An unused
 /// voice.envelope node or a copied provenance field is not accepted.
 pub(super) fn program(program:&Value,rate:usize)->Result<(&str,&str)>{
@@ -54,7 +82,7 @@ pub(super) fn program(program:&Value,rate:usize)->Result<(&str,&str)>{
     let roles=["audio","gain","pcm","encoded"];
     if audio["op"]!="voice.envelope"||audio["models"]!=condition||
         audio["rate"]!=json!({"op":"const","value":rate})||
-        audio["tensor"]!=json!({"op":"call","name":"voice.crop","args":[named("wave"),get(named("timeline"),"/end")]})||
+        !own_decoded_route(rows,&audio["tensor"],rate)?||
         *find(rows,"pcm")?!=pcm||*find(rows,"gain")?!=gain||*find(rows,"peak")?!=peak||
         exact_const("revision")?!="self"||encoded["op"]!="get"||encoded["path"]!="/result"||
         encoded["value"]["op"]!="native.invoke"||encoder["op"]!="record"||
@@ -146,6 +174,21 @@ mod tests{
         assert!(program(&relabel,16000).is_err());
         let invalid:Value=serde_json::from_str(include_str!("bootstrap_voice.json")).unwrap();
         assert!(program(&invalid["window"],16000).is_err());
+    }
+    #[test] fn selected_knowledge_proves_actual_acquired_pitch_and_spectral_controller_chain()->Result<()>{
+        let template:Value=serde_json::from_str(include_str!("bootstrap_voice.json"))?;
+        let mut window=template["window"].clone();
+        crate::native_program::voice_pitch_realization::bind(&mut window,16000)?;
+        crate::native_program::voice_spectral_realization::bind(&mut window,16000)?;
+        let bindings=window["body"]["value"]["bindings"].as_array_mut().unwrap();
+        let audio=bindings.iter_mut().find(|row|row["name"]=="audio").unwrap();
+        audio["value"]=json!({"op":"voice.envelope","tensor":audio["value"],"models":models(),"rate":{"op":"const","value":16000}});
+        window["body"]["value"]["body"]["body"]["fields"]["objects"]["items"][1]["fields"]["payload"]["fields"]["knowledge"]=models();
+        assert_eq!(program(&window,16000)?,("@owner","@wav"));
+        let mut forged=window.clone();let rows=forged["body"]["value"]["bindings"].as_array_mut().unwrap();
+        rows.iter_mut().find(|v|v["name"]=="pitchRealization").unwrap()["value"]["then"]["request"]["fields"]["tensor"]=named("replacement");
+        assert!(program(&forged,16000).is_err());
+        Ok(())
     }
     #[test] fn exact_artist_envelope_is_consumed_without_claiming_artist_identity(){
         let pin=json!({"profile":"K05","bytes":5,"namespace":"artist","revision":"r","sha256":"p","manifestChunk":"m"});

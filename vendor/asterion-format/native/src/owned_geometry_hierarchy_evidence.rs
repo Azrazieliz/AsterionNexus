@@ -29,7 +29,7 @@ pub(crate) fn actual_teacher(sample:&Value,stage:&str,step:u64,checkpoint:&Value
             "layout"=>target["parts"].as_array().is_some_and(|rows|rows.len()>=2)&&
                 target["materials"].as_array().is_some_and(|rows|!rows.is_empty()),
             "page"=>target["component"]["vertices"].as_array().is_some_and(|rows|rows.len()>=3)&&
-                target["component"]["faces"].as_array().is_some_and(|rows|!rows.is_empty())&&target["requirements"].is_object(),
+                target["component"]["triangles"].as_array().is_some_and(|rows|!rows.is_empty())&&target["requirements"].is_object(),
             _=>false,
         };
         if !valid{continue;} // direct-route negative lesson is not hierarchy capability.
@@ -61,7 +61,7 @@ pub(crate) fn eligible(current:&Value,previous:&Value,checkpoint:&Value)->bool{
     "preparation":[{"sourceObservation":{"modality":"geometry","claimsCanonicalTruth":false,"sha256":"original-root",
       "spatialObservation":{"originalSha256":"original-root","sourceUnmodified":true,"appearanceSurfaceTarget":{"actualOriginalDerived":true,
         "explicitReferenceDropout":true,"nativeHierarchy":{"schema":marker,"completeOriginalStaticGeometry":true,"mode":"page",
-          "actualTarget":{"component":{"vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]]},"requirements":{"component":"c"}}}}}}}]});
+          "actualTarget":{"component":{"vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]},"requirements":{"component":"c"}}}}}}}]});
   let cp=json!({"parameters":{(PARAMETER):{"acquisition":{"evidence":["sample-root"]}}}});
   assert_eq!(actual_teacher(&observed,"native-surface",7,&cp)?.unwrap().0,"page");
   assert!(actual_teacher(&observed,"geometry",7,&cp)?.is_none());

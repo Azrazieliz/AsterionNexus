@@ -32,16 +32,21 @@ internal object NexusWritingCreativePlanning {
         val legacyJournal=AtomicFile(File(base,p.digest(legacyOwner)+".json"))
         val old=NexusPhoneReview.load(legacyJournal)
         val semantic=old==null
-        val owner=if(semantic)p.copy(legacyOwner).put("schema","nexus.writing-outline/2").put("planningPolicy","acquired-outline-context/2") else legacyOwner
+        val priorOwner=p.copy(legacyOwner).put("schema","nexus.writing-outline/2").put("planningPolicy","acquired-outline-context/2")
+        val priorJournal=AtomicFile(File(base,p.digest(priorOwner)+".json"))
+        val retainedPrior=if(semantic)NexusPhoneReview.load(priorJournal)else null
+        val policy=if(!semantic)null else if(retainedPrior!=null)"acquired-outline-context/2" else "acquired-outline-context/3"
+        val perspective=policy=="acquired-outline-context/3"
+        val owner=if(!semantic)legacyOwner else if(perspective)p.copy(legacyOwner).put("schema","nexus.writing-outline/3").put("planningPolicy",policy) else priorOwner
         val id=p.digest(owner)
         val journal=if(semantic)AtomicFile(File(base,"$id.json"))else legacyJournal
-        val retained=if(semantic)NexusPhoneReview.load(journal)else old
+        val retained=if(!semantic)old else if(!perspective)retainedPrior else NexusPhoneReview.load(journal)
         val outline=mutableListOf<NexusWritingCreative.Outline>()
         retained?.let{row->
             require(p.same(row.getJSONObject("owner"),owner))
             val values=row.getJSONArray("outline");require(values.length()<=request.sections)
             for(i in 0 until values.length()){
-                val row=NexusWritingCreative.Outline.read(values.getJSONObject(i));row.verifyEarlier(outline);require((row.planningPolicy!=null)==semantic);outline.add(row)
+                val row=NexusWritingCreative.Outline.read(values.getJSONObject(i));row.verifyEarlier(outline);require(row.planningPolicy==policy);outline.add(row)
             }
         }
         val vm=Runtime.getRuntime()
@@ -59,7 +64,7 @@ internal object NexusWritingCreativePlanning {
                 if((0 until knowledge.length()).any{knowledge.getJSONObject(it).has("writtenPolicy")})
                     input.put("writingContext",NexusWritingMethodologyCooperation.context(request,"outline",number,request.sections))
                 if(semantic)input.put("retainNarrativeSemantic",true).put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
-                    .put("manuscriptAgendaPolicy","character-objective-recall/5")
+                    .put("manuscriptAgendaPolicy",if(perspective)"character-information-access/6"else "character-objective-recall/5")
                 var requested=emptyList<Int>()
                 if(number>1){
                     val direction=request.outlineDirection(number)
@@ -79,7 +84,7 @@ internal object NexusWritingCreativePlanning {
                         }
                         val eligible=candidates.mapTo(hashSetOf()){it.section}
                         val typed=if(semantic)NexusWritingSemanticRecall.evidence(query,source(number-1),source(1),
-                            (2 until number-1).map(::source),free()/16,trajectoryAware=true).filterKeys{it in eligible}else emptyMap()
+                            (2 until number-1).map(::source),free()/16,trajectoryAware=true,perspectiveAware=perspective).filterKeys{it in eligible}else emptyMap()
                         requested=NexusWritingMemory.select(query,candidates,allowance,typed).map{it.section}
                         if(requested.isNotEmpty()){
                             input.put("earlierContinuity",JSONArray(requested.map{section->val earlier=outline[section-1]
@@ -105,7 +110,7 @@ internal object NexusWritingCreativePlanning {
                     NexusWritingCreative.Outline.excerpts(result.optJSONArray("earlierContinuity")),result.optJSONObject("textSpecialistRouting")?.let(p::canonical),
                     if(semantic)result.optJSONObject("narrativeObservation")?.let(p::canonical)else null,
                     if(semantic)result.optJSONObject("narrativeAgenda")?.let(p::canonical)else null,
-                    if(semantic)"acquired-outline-context/2"else null)
+                    policy)
                 require(entry.earlier.isEmpty()||entry.earlier.map{it.section}==requested){"Native outline recalled different earlier passages."}
                 entry.verifyEarlier(outline)
                 current();outline.add(entry)

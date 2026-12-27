@@ -48,9 +48,10 @@ fn order(edges:&[Edge],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         "cycleOrBlockedSteps":incoming.into_iter().filter(|(_,n)|*n>0).map(|(node,_)|node).collect::<Vec<_>>(),
         "onlyExplicitEdgesPrescribeOrder":true,"authorIntentEstablished":false}))
 }
-pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{summarize_policy(context,false,b,c)}
-pub(super) fn summarize_branching(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{summarize_policy(context,true,b,c)}
-fn summarize_policy(context:&Value,branches_enabled:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{summarize_policy(context,false,false,b,c)}
+pub(super) fn summarize_branching(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{summarize_policy(context,true,false,b,c)}
+pub(super) fn summarize_bound(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{summarize_policy(context,true,true,b,c)}
+fn summarize_policy(context:&Value,branches_enabled:bool,bound:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let goals=&context["task"]["objective"]["goals"];if goals["writtenMethodology"]!=true{return Ok(None)}
     let Some(root)=goals["authoredDocumentSha256"].as_str()else{return Ok(None)};
     let mut rows=context["task"]["evidence"].as_array().into_iter().flatten().filter(|r|r["root"]==root&&r["sha256"]==root);
@@ -87,6 +88,20 @@ fn summarize_policy(context:&Value,branches_enabled:bool,b:&mut Budget,c:&Atomic
             let Some((condition,(ca,cz)))=agreed_span(record,"condition",source,graph,b,c)?else{continue};
             if !distinct((ca,cz),(a,z))||!distinct((ca,cz),(ba,bz))||!distinct((ca,cz),(aa,az)){continue}
             let mut witness=item;witness["conditionSpan"]=json!([ca,cz]);
+            if bound{
+                // Exact separately typed source fields within the acquired
+                // conditional clause, not a parser of arbitrary prose.
+                let field=agreed_span(record,"conditionField",source,graph,b,c)?;
+                let operator=agreed_span(record,"conditionOperator",source,graph,b,c)?;
+                let value=agreed_span(record,"conditionValue",source,graph,b,c)?;
+                if let (Some((field,fs)),Some((operator,os)),Some((value,vs)))=(field,operator,value){
+                    let mut spans=[fs,os,vs];spans.sort_unstable();
+                    if spans.iter().all(|(a,z)|ca<=*a&&*z<=cz)&&spans.windows(2).all(|p|p[0].1<=p[1].0){
+                        witness["conditionBinding"]=json!({"field":field,"operator":operator,"value":value,
+                            "fieldSpan":fs,"operatorSpan":os,"valueSpan":vs});
+                    }
+                }
+            }
             let extent=(condition.len()as u64).checked_add(256).ok_or("E_LIMIT: actual written branch")?;
             b.reserve(extent)?;
             branches.entry((procedure.to_owned(),a,z)).or_default().entry((condition.to_owned(),ca,cz))
@@ -113,15 +128,23 @@ fn summarize_policy(context:&Value,branches_enabled:bool,b:&mut Budget,c:&Atomic
                 let ordering=order(&all,b,c)?;
                 let extent=crate::native_program::value_bytes(&ordering,b.max_bytes,0)?;
                 b.reserve(extent.checked_add(256).ok_or("E_LIMIT: retained conditional procedure schedule")?)?;
-                cases.push(json!({"condition":condition,"conditionSourceSpan":[ca,cz],
-                    "orderingIfApplicable":ordering,"applicabilityEstablished":false}));
+                let mut result=json!({"condition":condition,"conditionSourceSpan":[ca,cz],
+                    "orderingIfApplicable":ordering,"applicabilityEstablished":false});
+                if bound{
+                    // Every acquired guarded edge must agree on exactly
+                    // the same typed conditional occurrence.
+                    if let Some(first)=branch.first().map(|e|&e.witness["conditionBinding"]).filter(|v|v.is_object()){
+                        if branch.iter().all(|e|e.witness["conditionBinding"]==*first){result["conditionBinding"]=first.clone();}
+                    }
+                }
+                cases.push(result);
             }
             procedure["conditionalOrdering"]=json!(cases);procedure["conditionsExhaustive"]=json!(false);
             procedure["conditionsMutuallyExclusive"]=json!(false);
         }
         procedures.push(procedure);
     }
-    Ok(Some(json!({"schema":if branches_enabled{"asterion.creator-authored-procedure-synthesis/2"}else{"asterion.creator-authored-procedure-synthesis/1"},"sourceRoot":root,
+    Ok(Some(json!({"schema":if bound{"asterion.creator-authored-procedure-synthesis/3"}else if branches_enabled{"asterion.creator-authored-procedure-synthesis/2"}else{"asterion.creator-authored-procedure-synthesis/1"},"sourceRoot":root,
         "procedures":procedures,"scope":"explicit exact source literal role bindings, not document reading order",
         "independentlyAccepted":false,"canonicalTruth":false,"semanticEntailmentEstablished":false})))
 }
@@ -194,4 +217,49 @@ fn summarize_policy(context:&Value,branches_enabled:bool,b:&mut Budget,c:&Atomic
         assert_eq!(cases[1]["applicabilityEstablished"],false);Ok(())
     }
 
+}
+
+/// Install the actual source-owned procedure task operation, not a new
+/// learned success claim. The live signed profile is reopened each time.
+pub(super) fn enact(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if candidate["derivative"]!="K02"{return Ok(Value::Null)}
+    let report=&context["task"]["authoredProcedureSynthesis"];
+    if report["schema"]!="asterion.creator-authored-procedure-synthesis/3"||
+        report["procedures"].as_array().is_none_or(|rows|!rows.iter().any(|r|
+            r["conditionalOrdering"].as_array().is_some_and(|cases|cases.iter().any(|c|c["conditionBinding"].is_object())))){return Ok(Value::Null)}
+    let Some(source)=candidate["data"]["methodology"]["writtenPolicy"]["source"].as_str()else{return Ok(Value::Null)};
+    b.charge(source.len()as u64,c)?;
+    if report["sourceRoot"]!=format!("{:x}",Sha256::digest(source.as_bytes())){return Ok(Value::Null)}
+    let op="methodology.plan-procedure";let role="creator-authored-procedure-planner";
+    let policy=&context["ownerExportPolicy"];
+    if !policy.is_object()||!candidate["operations"].is_object()||!candidate["exports"].is_object()||
+        candidate["operations"].get(op).is_some()||candidate["exports"].get(op).is_some()||
+        candidate["mechanisms"].as_array().is_none_or(|rows|rows.iter().any(|row|row["key"]==role)){return Ok(Value::Null)}
+    let roles=|keys:&[&str]|json!(keys.iter().map(|key|(*key,json!({"semantic_id":format!("asterion:methodology/{key}"),
+        "native_type":format!("methodology:{key}"),"schema_revision":"asterion.native/1","shape":[],"unit":null,"frame":null,"orientation":null,
+        "range":{"lower":null,"upper":null},"statuses":["known","unknown","conflicted","inapplicable"]}))).collect::<BTreeMap<_,_>>());
+    let contract=json!({"id":"asterion.methodology.plan-procedure/1","version":1,"owner_revision":"self",
+        "inputs":roles(&["facts","completed"]),"outputs":roles(&["schema","sourceSha256","procedures","scope","receiverModified","canonicalTruth","independentlyAccepted"]),
+        "effects":[],"preconditions":[],"postconditions":[],"numeric_policy":"strict-reference-v1","fidelity":{},"reference_checks":[],
+        "applicability":"owned-methodology-plan-procedure"});
+    let reference=json!({"nativeRef":role});
+    let query=json!({"op":"native.query","request":{"op":"record","fields":{"operation":{"op":"const","value":"get"},
+        "kind":{"op":"const","value":"objects"},"revision":{"op":"const","value":"self"},
+        "id":{"op":"const","value":{"nativeRef":"$profile"}},"limit":{"op":"const","value":1}}}});
+    let get=|p:&str|json!({"op":"get","value":{"op":"var","name":"profile"},"path":p});
+    let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},
+        "body":{"op":"let","bindings":[{"name":"profile","value":query}],"body":{"op":"methodology.plan-source-procedure",
+            "source":get("/records/0/payload/data/methodology/writtenPolicy/source"),
+            "procedure":get("/records/0/payload/data/authoredProcedureIntent"),
+            "facts":{"op":"input","path":"/facts"},"completed":{"op":"input","path":"/completed"}}}});
+    let mut proposed=candidate.clone();
+    proposed["data"]["authoredProcedureIntent"]=report.clone();
+    proposed["mechanisms"].as_array_mut().unwrap().push(json!({"key":role,"kernel":"native.program","mode":"deterministic","program":program,"contract":contract}));
+    proposed["operations"][op]=reference.clone();
+    proposed["exports"][op]=json!({"object":reference,"contract":contract,"policy":policy,"closureRoots":[
+        {"table":"mechanisms","id":reference},{"table":"objects","id":{"nativeRef":"$profile"}}]});
+    b.reserve(crate::native_program::value_bytes(&proposed,b.max_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: acquired Methodology proposal")?)?;
+    *candidate=proposed;
+    Ok(json!({"schema":"asterion.creator-authored-procedure-operation/1","state":"source-derived-owned-procedure-operation",
+        "sourceRoot":report["sourceRoot"],"operation":op,"independentlyAccepted":false,"canonicalTruth":false}))
 }

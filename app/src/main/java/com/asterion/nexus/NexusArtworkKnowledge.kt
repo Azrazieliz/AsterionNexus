@@ -41,6 +41,12 @@ internal object NexusArtworkKnowledge {
             Source(row,objects.getJSONObject(0).getJSONObject("payload").getJSONObject("data"),exports.keys().asSequence().toSet(),pin(row))
         }
     }
+    /** Reopen exact held-independent Style evidence without new rendering. */
+    fun regionalStyleSource(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject?{
+        val source=source(c,row,signal)
+        require(source.pin.getString("profile")=="K04")
+        return NexusStyleReferenceEvidence.context(source.data.optJSONObject("styleReferenceEvidence"),source.pin)
+    }
     private fun invoke(c:Context,source:Source,operation:String,input:JSONObject,signal:CancellationSignal,realizeTheme:Boolean=false):JSONObject =
         NexusVisualKnowledge.read(c,NexusKnowledgeFiles.binding(source.row),signal){native->
             require(operation in source.exports)
