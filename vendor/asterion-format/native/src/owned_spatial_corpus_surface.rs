@@ -83,13 +83,17 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         // neither the current world pose nor a measured posed surface.
         // The new explicit surface-uv curriculum rebases a real original
         // skin to an internally consistent editable bind-world model.
-        let rigged=patch["source"]["frame"]=="original-accessor"&&selection["role"]=="surface-uv";
+        let rigged=patch["source"]["frame"]=="original-accessor"&&matches!(selection["role"].as_str(),Some("surface-uv"|"surface-geometry"));
         if !rigged&&patch["source"]["frame"]!="original-active-world-metres"{return Err("E_EVIDENCE: original static world-surface label not established; use original rig event curriculum".into());}
-        if count_mask(&patch,"texcoordValid")?!=vertices{return Err("E_EVIDENCE: original UV observation missing; do not invent a trained texture chart".into());}
+        let uv_count=count_mask(&patch,"texcoordValid")?;
+        let has_uv=uv_count==vertices;
+        let recover_uv=selection["role"]=="surface-geometry"&&uv_count==0&&
+            crate::owned_spatial_corpus_patch::no_material_maps(decoded,&patch["source"]["observedSourceMaterial"]);
+        if !has_uv&&!recover_uv{return Err("E_EVIDENCE: original UV observation missing; do not invent a trained texture chart".into());}
         b.reserve((vertices as u64).checked_mul(512).and_then(|n|n.checked_add((faces as u64).checked_mul(1024)?))
             .and_then(|n|n.checked_add((t as u64).checked_mul(128)?)).ok_or("E_LIMIT: actual surface teaching workspace")?)?;
         let positions=collect::<3>(from_field(&patch,"positions")?,vertices)?;
-        let uv=collect::<2>(from_field(&patch,"texcoords")?,vertices)?;
+        let uv=if has_uv{Some(collect::<2>(from_field(&patch,"texcoords")?,vertices)?)}else{None};
         let flat=from_field(&patch,"topology")?;
         let mut triangles=Vec::new();let mut edge_lengths=Vec::new();
         let mut generated=vec![[0.;3];vertices];
@@ -131,8 +135,14 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
             "components":[{"id":"c","vertices":positions,"triangles":triangles,"normals":normals,"uv":uv,"material":0,"weights":[],"joint_indices":[]}],
             "materials":[material],"joints":[],"inverse_bind_matrices":[],
             "surfaceConstruction":{"components":[{"component":"c","faceLabels":(0..faces).map(|i|format!("f{i}")).collect::<Vec<_>>(),
-                "protectedVertices":[],"featureEdges":[],"targetEdgeLength":edge,"connectedComponents":components,"boundaryLoops":boundary,"genusSum":genus,"uvMode":"preserve"}]},
+                "protectedVertices":[],"featureEdges":[],"targetEdgeLength":edge,"connectedComponents":components,"boundaryLoops":boundary,"genusSum":genus,"uvMode":if has_uv{"preserve"}else{"recover"}}]},
             "solidReconstruction":null});
+        if recover_uv{
+            // Padded tensor zeros are never geometry sequence targets.
+            // Omit the unobserved chart, and teach the existing native
+            // reconstruction contract as a future operation.
+            target["components"][0].as_object_mut().unwrap().remove("uv");
+        }
         let mut rig_receipt=None;
         if rigged{
             let learned=rig::prepare(decoded,&patch,cap(events,"jointCapacity")?,b,c)?;
@@ -178,9 +188,10 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         }
         let mut result=json!({"fields":fields,
             "source":{"schema":"asterion.e03-original-native-surface-sequence/1","originalSha256":decoded["sourceSha256"],"patch":patch["source"],
-                "localSurfaceStudy":true,"surfaceJson":target,"actualAuthoredUVs":true,"derivedNormalCount":derived,"typedConstruction":construction,
+                "localSurfaceStudy":true,"surfaceJson":target,"actualAuthoredUVs":has_uv,"derivedNormalCount":derived,"typedConstruction":construction,
                 "neutralNativeControlsUnobserved":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}});
         if let Some(receipt)=rig_receipt{result["source"]["originalRigBindSurface"]=receipt;}
+        if recover_uv{result["source"]["uvObservationScope"]=json!({"state":"unobserved-original-chart","derivedUvTargets":false,"nativeRecoveryRequested":true,"actualMaterialMapsAbsent":true});}
         if selection["materialMapCurriculum"]=="glTF-PBR-map-role/3"{result["source"]["nativeControlsUnobserved"]=json!(false);result["source"]["materialMapCurriculum"]=selection["materialMapCurriculum"].clone();}
         Ok(result)
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
@@ -208,6 +219,39 @@ mod tests{
         assert_eq!(recovered,*target);
         assert_eq!(actual["source"]["derivedNormalCount"],3);
         assert_eq!(actual["source"]["independentEvaluation"],false);
+    }
+    #[test]fn actual_uvless_plain_original_teaches_only_observed_surface_and_native_chart_recovery()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let source=json!({"sourceSha256":"a".repeat(64),"document":{"scene":0,"scenes":[{"nodes":[0]}],
+            "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.6,0.4,1.],"metallicFactor":0.1}}]},
+            "nodes":[{"index":0,"name":"unmapped sculpt","matrixLayout":"column-major","mesh":0,"children":[],"matrix":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[1.,2.,3.,1.]]}],
+            "parts":[{"mesh":0,"primitive":0,"mode":"Triangles","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"indices":[0,1,2],"material":0,"morphTargets":[]}]});
+        let policy=json!({"events":{"maximumVertices":3,"maximumFaces":2,"maximumNodes":16,"tokenCapacity":4096,"jointCapacity":4,"briefCapacity":32}});
+        let old=json!({"schema":"asterion.original-spatial-patch-auto/1","window":0,"role":"surface-uv"});
+        assert!(prepare(&source,&old,&policy,&mut b,&c).is_err());
+        let selection=json!({"schema":"asterion.original-spatial-patch-auto/1","window":0,"role":"surface-geometry","materialMapCurriculum":"glTF-PBR-map-role/3"});
+        let actual=prepare(&source,&selection,&policy,&mut b,&c)?;
+        let target=&actual["source"]["surfaceJson"];
+        assert_eq!(target["components"][0]["vertices"],json!([[1.,2.,3.],[2.,2.,3.],[1.,3.,3.]]));
+        assert!(target["components"][0].get("uv").is_none());
+        assert_eq!(target["surfaceConstruction"]["components"][0]["uvMode"],"recover");
+        assert_eq!(target["materials"][0]["base_color"],json!([0.2,0.6,0.4,1.]));
+        assert_eq!(actual["source"]["actualAuthoredUVs"],false);
+        assert_eq!(actual["source"]["uvObservationScope"]["derivedUvTargets"],false);
+        let bytes=actual["fields"]["targets"]["values"].as_array().unwrap().iter().take_while(|v|v.as_i64()!=Some(2)).map(|v|u8::try_from(v.as_i64().unwrap()-8).unwrap()).collect::<Vec<_>>();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes)?,*target);
+        // A material map exists but its actual chart is absent. This is
+        // not a valid untextured lesson; preserve the original evidence.
+        let mut missing=source.clone();
+        missing["document"]["materials"][0]["extensions"]["KHR_materials_clearcoat"]["clearcoatTexture"]=json!({"index":0,"texCoord":1});
+        assert!(prepare(&missing,&selection,&policy,&mut b,&c).is_err());
+        // Normal historical surface remains represented identically when
+        // its actual chart is supplied; the new selector doesn't replace it.
+        let mut mapped=source; mapped["parts"][0]["uv"]=json!([[0,0],[1,0],[0,1]]);
+        let observed=prepare(&mapped,&selection,&policy,&mut b,&c)?;
+        assert_eq!(observed["source"]["surfaceJson"]["components"][0]["uv"],json!([[0.,0.],[1.,0.],[0.,1.]]));
+        assert_eq!(observed["source"]["surfaceJson"]["surfaceConstruction"]["components"][0]["uvMode"],"preserve");
+        Ok(())
     }
     #[test]fn real_rigged_glb_surface_teacher_keeps_editable_bind_skin()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);

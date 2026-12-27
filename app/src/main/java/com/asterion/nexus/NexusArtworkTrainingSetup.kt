@@ -317,7 +317,7 @@ internal object NexusArtworkTrainingSetup {
      * stage teachers and subsequent signed incremental courses. The cache
      * uses the native journal's actual metadata and physical private-storage
      * grants, never determines which originals or roles may be learned. */
-    private fun preparationCache(configuration:JSONObject,store:Long,originals:Long,roles:Int){
+    private fun preparationCache(configuration:JSONObject,store:Long,originals:Long,roles:Int,standaloneImage:Boolean=false){
         require(store>0&&originals>0&&roles>0)
         val metadata=configuration.getLong("maximumStateBytes")/2048
         // 8192 is the existing signed disposable cache wire extent. It is
@@ -326,7 +326,9 @@ internal object NexusArtworkTrainingSetup {
         val entries=minOf(8192L,metadata,useful)
         val bytes=store/8
         if(entries>0&&bytes>0)configuration.put("preparedObservationCache",JSONObject()
-            .put("maximumEntries",entries).put("maximumBytes",bytes))
+            .put("maximumEntries",entries).put("maximumBytes",bytes).apply{
+                if(standaloneImage)put("projectionIdentity","standalone-image-export-content/1")
+            })
     }
     private fun domainArchitectureGrant(profile:JSONObject,resources:JSONObject,store:Long):JSONObject{
         val offered=profile.getJSONObject("architectureLimits")
@@ -414,7 +416,7 @@ internal object NexusArtworkTrainingSetup {
             .put("corpora",JSONObject().put("artwork",declaration)).put("protectedGroups",JSONArray()).put("graphAcquisition",graph)
             .put("derivatives",JSONArray().put(profile)).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,mem/8),store))
             .put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
-        preparationCache(configuration,store,trainingCount,stages.size)
+        preparationCache(configuration,store,trainingCount,stages.size,standaloneImage=standalone)
         localizedReplay?.let{require(targetedReplay!=null&&it.getString("schema")==NexusArtworkLocalizedReplay.POLICY&&it.getString("sourceRevision")==revision);configuration.put("artworkLocalizedReplay",p.copy(it))}
         val evidence=JSONArray();val initialCount=if(fresh==0L)trainingCount else fresh?:count;val references=minOf(8L,initialCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","artwork").put("ordinal",i*(initialCount/references)+minOf(i,initialCount%references)))

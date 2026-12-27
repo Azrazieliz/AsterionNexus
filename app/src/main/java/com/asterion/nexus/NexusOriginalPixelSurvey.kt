@@ -13,13 +13,14 @@ import java.io.File
  * integrates all of its native pixels, including transparent pixels. This
  * is measured evidence, not a claim of semantic identity or artistic truth. */
 internal object NexusOriginalPixelSurvey {
-    internal class Accumulator(val width:Int,val height:Int){
+    internal class Accumulator(val width:Int,val height:Int,private val directional:Boolean=false){
         init{
             require(width>0&&height>0&&Math.multiplyExact(width.toLong(),height.toLong())<=Long.MAX_VALUE/65025L)
             require(NexusJournalWire.admitLocal(Math.multiplyExact(width.toLong(),8L),2))
         }
         private val cells=Array(256){LongArray(9)}
         private val above=IntArray(width)
+        private val tensor=if(directional)Array(256){LongArray(4)}else null
         private var next=0
         fun accept(row:IntArray,y:Int){
             require(row.size==width&&y==next&&y<height)
@@ -29,10 +30,16 @@ internal object NexusOriginalPixelSurvey {
                 val a=pixel ushr 24
                 val r=pixel ushr 16 and 255;val g=pixel ushr 8 and 255;val b=pixel and 255
                 val l=(54*r+183*g+19*b+128) ushr 8
-                val cell=cells[(16L*y/height*16+16L*x/width).toInt()]
+                val index=(16L*y/height*16+16L*x/width).toInt()
+                val cell=cells[index]
                 cell[0]++;cell[1]+=a.toLong();cell[2]+=l.toLong();cell[3]+=(l*l).toLong()
                 if(x>0)cell[4]+=kotlin.math.abs(l-left).toLong()
                 if(y>0)cell[5]+=kotlin.math.abs(l-above[x]).toLong()
+                if(tensor!=null&&x>0&&y>0){
+                    val dx=(l-left).toLong();val dy=(l-above[x]).toLong()
+                    val t=tensor[index]
+                    t[0]++;t[1]+=dx*dx;t[2]+=dy*dy;t[3]+=dx*dy
+                }
                 cell[6]+=(r-g).toLong();cell[7]+=(b-g).toLong()
                 if(a<255)cell[8]++
                 above[x]=l;left=l
@@ -48,17 +55,20 @@ internal object NexusOriginalPixelSurvey {
                 .put("completeNativeResolution",true).put("cells",JSONArray(cells.map{JSONArray(it.toList())}))
                 .put("fields",JSONArray(listOf("count","alphaSum","luminanceSum","luminanceSquaredSum",
                     "horizontalDifference","verticalDifference","redMinusGreen","blueMinusGreen","nonOpaqueCount")))
+                .apply{tensor?.let{put("directionalStructure",JSONObject().put("schema","nexus.original-luminance-structure-tensor/1")
+                    .put("fields",JSONArray(listOf("jointNativeNeighbors","horizontalSquare","verticalSquare","crossProduct")))
+                    .put("cells",JSONArray(it.map{cell->JSONArray(cell.toList())})))}}
         }
     }
     @Suppress("DEPRECATION")
-    fun measure(file:File,signal:CancellationSignal):JSONObject{
+    fun measure(file:File,signal:CancellationSignal,directional:Boolean=false):JSONObject{
         signal.throwIfCanceled()
         val region=try{BitmapRegionDecoder.newInstance(file.path,false)}
             catch(_:java.io.IOException){null}
             catch(_:IllegalArgumentException){null}
             catch(_:UnsupportedOperationException){null}
         if(region!=null)try{
-            val w=region.width;val h=region.height;val accum=Accumulator(w,h)
+            val w=region.width;val h=region.height;val accum=Accumulator(w,h,directional)
             val row=IntArray(w)
             val options=BitmapFactory.Options().apply{inPreferredConfig=Bitmap.Config.ARGB_8888;inScaled=false;inSampleSize=1}
             val rowBytes=Math.multiplyExact(w.toLong(),4L)
@@ -89,7 +99,7 @@ internal object NexusOriginalPixelSurvey {
         val bitmap=checkNotNull(BitmapFactory.decodeFile(file.path,options))
         try{
             require(bitmap.width==bounds.outWidth&&bitmap.height==bounds.outHeight)
-            val accum=Accumulator(bitmap.width,bitmap.height);val row=IntArray(bitmap.width)
+            val accum=Accumulator(bitmap.width,bitmap.height,directional);val row=IntArray(bitmap.width)
             for(y in 0 until bitmap.height){signal.throwIfCanceled();bitmap.getPixels(row,0,bitmap.width,0,y,bitmap.width,1);accum.accept(row,y)}
             return accum.finish()
         }finally{bitmap.recycle()}

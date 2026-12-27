@@ -102,7 +102,7 @@ impl Surface{
         let sets=[fields::Uv{set:0,values:[[0.,0.],[1.,0.],[0.,1.]]}];
         let n=V([0.,0.,1.]);let authored=Authored{axes:[0.3,0.6],uv_set:0,rotation:0.};
         let frame=authored.frame(&sets,points,n,authored.axes)?.unwrap();
-        let surface=super::super::Surface{kind:"conductor",reflectance:0.8,eta:0.5,k:2.,emission:0.,roughness:0.6,normal:n,anisotropy:Some(frame)};
+        let surface=super::super::Surface{kind:"conductor",reflectance:0.8,eta:0.5,k:2.,emission:0.,roughness:0.6,normal:n,anisotropy:Some(frame),film:None};
         let mut rng=super::super::Rng{seed:[23;32],counter:0};
         let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=super::super::Budget::new(1<<20,10000);
         let mut accepted=0;

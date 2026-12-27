@@ -563,6 +563,8 @@ impl NativeSession{
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
+            if config["acousticStressPolicy"]==delivery_control::ACOUSTIC_STRESS_POLICY{result["acousticStressPolicy"]=json!(delivery_control::ACOUSTIC_STRESS_POLICY);}
+            if config["balancedDeliveryClockPolicy"]==delivery_control::BALANCED_CLOCK_POLICY{result["balancedDeliveryClockPolicy"]=json!(delivery_control::BALANCED_CLOCK_POLICY);}
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&manifest.exports.contains_key("plan/voice-contextual"){
                 result["contextualPlanningPolicy"]=json!(lexical::PLANNING_POLICY);
             }
@@ -717,7 +719,15 @@ impl NativeSession{
             let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"frames":end,
                 "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
             if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
-            if let Some(value)=delivery{output["voiceDelivery"]=value.clone();}
+            if let Some(value)=delivery{
+            output["voiceDelivery"]=value.clone();
+            if config["balancedDeliveryClockPolicy"]==delivery_control::BALANCED_CLOCK_POLICY{
+                output["balancedDeliveryClockPolicy"]=json!(delivery_control::BALANCED_CLOCK_POLICY);
+            }
+            if config["acousticStressPolicy"]==delivery_control::ACOUSTIC_STRESS_POLICY&&phones.is_empty()&&notes.is_empty()&&value["emphasis"].as_f64().is_some_and(|v|v>0.){
+                output["acousticStressPolicy"]=json!(delivery_control::ACOUSTIC_STRESS_POLICY);
+            }
+        }
             if let Some((_,receipt))=contextual{output["contextualPlanning"]=receipt;}
             b.output(&output)?;return Ok(output)
         }
@@ -867,7 +877,15 @@ impl NativeSession{
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
         if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
-        if let Some(value)=delivery{output["voiceDelivery"]=value.clone();}
+        if let Some(value)=delivery{
+            output["voiceDelivery"]=value.clone();
+            if config["balancedDeliveryClockPolicy"]==delivery_control::BALANCED_CLOCK_POLICY{
+                output["balancedDeliveryClockPolicy"]=json!(delivery_control::BALANCED_CLOCK_POLICY);
+            }
+            if config["acousticStressPolicy"]==delivery_control::ACOUSTIC_STRESS_POLICY&&phones.is_empty()&&notes.is_empty()&&value["emphasis"].as_f64().is_some_and(|v|v>0.){
+                output["acousticStressPolicy"]=json!(delivery_control::ACOUSTIC_STRESS_POLICY);
+            }
+        }
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if knowledge_continuity&&causal.is_some(){output["knowledgeContinuityPolicy"]=json!(KNOWLEDGE_CONTINUITY);}
         if knowledge_articulation{output["knowledgeArticulationPolicy"]=json!(KNOWLEDGE_ARTICULATION);}

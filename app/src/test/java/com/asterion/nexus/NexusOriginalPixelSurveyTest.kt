@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusOriginalPixelSurveyTest {
+    @Test fun directionalStructureMeasuresActualNeighborCovariance(){
+        val a=NexusOriginalPixelSurvey.Accumulator(3,3,true)
+        for(y in 0..2)a.accept(IntArray(3){x->val v=20*(x+y);0xff000000.toInt() or (v shl 16) or (v shl 8) or v},y)
+        val cells=a.finish().getJSONObject("directionalStructure").getJSONArray("cells")
+        assertEquals(4L,(0 until cells.length()).sumOf{cells.getJSONArray(it).getLong(0)})
+        for(k in 1..3)assertEquals(1600L,(0 until cells.length()).sumOf{cells.getJSONArray(it).getLong(k)})
+    }
     @Test fun everyOriginalPixelIncludingLastPartialRegionAndAlphaIsObserved(){
         val w=513;val h=257
         val survey=NexusOriginalPixelSurvey.Accumulator(w,h)

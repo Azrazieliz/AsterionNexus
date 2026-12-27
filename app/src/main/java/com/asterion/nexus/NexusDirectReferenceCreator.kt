@@ -186,7 +186,7 @@ internal object NexusDirectReferenceCreator {
             val observation=if(decoded!=null){
                 try{NexusAnimationOriginalAudio.convertExistingToWav(stage,decoded,signal,true);acoustic(decoded,signal)}
                 catch(e:Exception){decoded.delete();throw e}
-            }else NexusVisualKnowledge.sample(stage,expected,signal,true,false,null,null,c,fullResolution=true)
+            }else NexusVisualKnowledge.sample(stage,expected,signal,true,false,null,null,c,fullResolution=true,directionalStyle=profile=="K04")
             return@studyOriginal Source(stage,name,expected,mime,count,observation,pages,decodedAudio=decoded)
         }.let{return it}
     }

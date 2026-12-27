@@ -73,6 +73,19 @@ fn source_scene(decoded:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Resul
     Ok(actual)
 }
 
+/// A UV-less original can teach geometry independently of texture. If
+/// any actual material map is referenced but its chart is unavailable,
+/// do not teach the surface as an apparently untextured source.
+pub(super) fn no_material_maps(decoded:&Value,material:&Value)->bool{
+    fn map_present(v:&Value)->bool{
+        match v{
+            Value::Object(m)=>m.iter().any(|(key,value)|key!="extras"&&((key.ends_with("Texture")&&!value.is_null())||map_present(value))),
+            Value::Array(a)=>a.iter().any(map_present),_=>false,
+        }
+    }
+    if material.is_null(){return true;}
+    material.as_u64().and_then(|i|decoded["document"]["materials"].get(i as usize)).is_some_and(|m|m.is_object()&&!map_present(m))
+}
 /// Choose a repeatable, complete face window from a genuine decoded model.
 /// The original active nodes and primitive topology supply the selection.
 /// No manual mesh annotation, invented geometry or incomplete face is used.
@@ -83,7 +96,7 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
         if nv<3||nf==0||nn==0||nv>16_777_216{return Err("E_LIMIT: actual spatial patch shape".into());}
         let requested=selection["window"].as_u64().ok_or("E_TYPE: automatic geometry source window")?;
         let role=selection["role"].as_str().unwrap_or("all");
-        if !matches!(role,"all"|"rigged"|"static-uv"|"surface-uv"){return Err("E_TYPE: signed geometry curriculum role".into());}
+        if !matches!(role,"all"|"rigged"|"static-uv"|"surface-uv"|"surface-geometry"){return Err("E_TYPE: signed geometry curriculum role".into());}
         let active=source_scene(decoded,nn,b,c)?;
         let nodes=decoded["nodes"].as_array().ok_or("E_SHAPE: decoded active source nodes")?;
         let parts=decoded["parts"].as_array().ok_or("E_SHAPE: decoded actual mesh primitives")?;
@@ -118,8 +131,8 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
                     &&part["morphWeights"].is_null()&&part["morphTargets"].as_array().is_some_and(Vec::is_empty);
                 let uv=part["uv"].as_array().is_some_and(|v|v.len()==positions.len());
                 if role=="static-uv"&&(!static_geometry||!uv){continue;}
-                if role=="surface-uv"{
-                    if !uv{continue;}
+                if matches!(role,"surface-uv"|"surface-geometry"){
+                    if !uv&&(role=="surface-uv"||!part["uv"].is_null()||!no_material_maps(decoded,&part["material"])){continue;}
                     // Direct bind teaching needs an actual skin and exact
                     // original bind matrices. Corrective morph targets have
                     // a separate source role until the editable surface

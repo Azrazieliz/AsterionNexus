@@ -5511,10 +5511,11 @@ class KnowledgeProvider:
     def _motion(self, assembly, motion, descriptors, item, evidence, context, budget):
         from .knowledge_motion_force_envelope import (PORT as FORCE_ENVELOPE, SOFT_PORT as SOFT_ENVELOPE,
             owned_force_envelope, owned_soft_target_envelope)
-        from .knowledge_motion_temporal import (CYCLIC,FINITE,RESPONSIVE,validate_temporal_driver,
+        from .knowledge_motion_temporal import (CYCLIC,FINITE,RESPONSIVE,validate_temporal_driver,validate_context_timeline,
             temporal_sample_program,temporal_sample_contract,response_program,response_contract,remap_program,remap_contract,
             timeline_study_program,timeline_study_contract,retained_motion_task,
             composite_timeline_program,composite_timeline_contract,file_physical_operations)
+        validate_context_timeline(motion)
         drivers = keyed(motion["drivers"])
         if not drivers:
             fail("unacquired_motion", "Motion has no actual native time field")

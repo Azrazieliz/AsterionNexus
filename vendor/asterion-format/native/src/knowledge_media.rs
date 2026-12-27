@@ -56,11 +56,16 @@ pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;
 pub(crate) const MOTION_RASTER_WORKSPACE:u64=motion_raster::WORKSPACE;
 pub(crate) use motion_raster::VideoProjection;
 pub(crate) fn observe_projected_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
-    fps:u32,regions:u16,projection:&mut VideoProjection,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    fps:u32,regions:u16,projection:&mut VideoProjection,regional_cycle:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     b.check()?;let dir=motion_raster::scope(creator,stage)?;
-    motion_raster::observe_projected(input,rasters,&dir,fps,regions,Some(projection),b)
+    motion_raster::observe_projected(input,rasters,&dir,fps,regions,Some(projection),regional_cycle,b)
 }
 
+pub(crate) fn observe_original_rasters_cycle(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
+    fps:u32,regions:u16,regional_cycle:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    b.check()?;let dir=motion_raster::scope(creator,stage)?;
+    motion_raster::observe_projected(input,rasters,&dir,fps,regions,None,regional_cycle,b)
+}
 pub(crate) fn observe_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
     fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     b.check()?;

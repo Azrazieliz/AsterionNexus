@@ -3,7 +3,7 @@ import unittest
 import uuid
 from copy import deepcopy
 from asterion.knowledge_providers import Assembly,KnowledgeProvider,C,V,G,A,List, ordinary_contract,validate_native_candidate
-from asterion.knowledge_motion_temporal import validate_temporal_driver
+from asterion.knowledge_motion_temporal import validate_temporal_driver,validate_context_timeline
 from asterion.owned.creator import WorkItem
 from asterion.owned.contracts import Budget
 
@@ -52,6 +52,16 @@ class MotionTemporalScope(unittest.TestCase):
         self.assertIn("motion.response-study-task",assembly.exports)
         self.assertNotIn("motion.compose",assembly.exports)
         self.assertFalse(assembly.dependencies)
+
+    def test_authored_context_events_keep_exact_physical_times_and_receiver_separate(self):
+        motion={"contextTimeline":{"schema":"asterion.motion-context-timeline/1","events":[
+            {"time":0.3,"context":{"wind":-0.1}},{"time":0.625,"context":{"wind":0.4}}]}}
+        original=deepcopy(motion);validate_context_timeline(motion)
+        self.assertEqual(motion,original)
+        motion["contextTimeline"]["events"][1]["time"]=0.3
+        with self.assertRaises(Exception):validate_context_timeline(motion)
+        motion=deepcopy(original);motion["contextTimeline"]["events"][0]["context"]["rig"]={}
+        with self.assertRaises(Exception):validate_context_timeline(motion)
 
     def test_exact_finite_discrete_transition_not_silently_smoothed(self):
         d=validate_temporal_driver(motion_driver("finite-linear",segments=[

@@ -78,6 +78,16 @@ def physical_controls(version, identity, authority):
                 {'type':'array','minItems':2,'maxItems':2,'items':scalar(maximum=1,positive=True)})
             field(f'/scene/materials/{index}/anisotropicSurface/rotationRadians',f'Material {index+1} directional highlight orientation',directional['rotationRadians'],scalar(),'rad')
 
+        if 'thinFilm' in row:
+            film=row['thinFilm']
+            need(row['kind'] in ('conductor','dielectric') and isinstance(film,dict) and set(film)=={'thicknessNm','refractiveIndex'},'Actual transparent dielectric thin film')
+            thickness=film['thicknessNm']
+            need(numeric(thickness) and thickness>=0,'Actual authored thin film thickness')
+            indices=film['refractiveIndex']
+            need(isinstance(indices,list) and len(indices)==len(wavelengths) and all(numeric(v) and v>0 for v in indices),'Actual positive film dispersion at source wavelengths')
+            field(f'/scene/materials/{index}/thinFilm/thicknessNm',f'Material {index+1} transparent film thickness',thickness,scalar(0),'nm')
+            field(f'/scene/materials/{index}/thinFilm/refractiveIndex',f'Material {index+1} transparent film spectral index',indices,
+                {'type':'array','minItems':len(wavelengths),'maxItems':len(wavelengths),'items':scalar(positive=True)})
         vector(f'/scene/materials/{index}/albedo',f'Material {index+1} spectral reflectance',row.get('albedo'),len(wavelengths),None,0,1)
         vector(f'/scene/materials/{index}/emissionRadiance',f'Material {index+1} spectral emission',row.get('emissionRadiance'),len(wavelengths),'per-nm',0)
         # Coupled surface/medium optical index is not exposed as an independent

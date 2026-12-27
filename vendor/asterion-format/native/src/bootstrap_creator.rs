@@ -408,9 +408,9 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
         // the complete actual context outgrows its acquired training extent.
         let decoder=if blueprint&&em.creator_operational {
             let group=variable("group");
-            let context=merge(input.clone(),record(json!({"task":merge(get(input.clone(),"/task"),record(json!({"evidence":get(group.clone(),"/evidence")})))})));
+            let context=merge(input.clone(),record(json!({"task":merge(get(input.clone(),"/task"),get(group.clone(),"/taskPatch"))})));
             let fragments=json!({"op":"map","value":get(variable("partition"),"/groups"),"itemName":"group","body":record(json!({
-                "roots":get(group,"/roots"),"decoded":call("decode-one",vec![context])}))});
+                "roots":get(group.clone(),"/roots"),"partitionReceipt":get(group,"/partitionReceipt"),"decoded":call("decode-one",vec![context])}))});
             let whole=call("decode-one",vec![input.clone()]);
             let unresolved=get(variable("composed"),"/bounded_search/composition");
             let recovery=record(json!({"state":constant(json!("whole-context-recovery")),"unresolvedAttempt":unresolved.clone()}));
@@ -422,11 +422,11 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 "body":{"op":"creator.reconcile-proposals","original":variable("composed"),"revised":merge(variable("fallback"),record(json!({"bounded_search":fallback_search,"values":fallback_values})))}});
             json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "functions":{"decode-one":{"parameters":["context"],"body":one(variable("context"))}},
-                "body":{"op":"let","bindings":[{"name":"partition","value":{"op":"creator.partition-context","context":input,
+                "body":{"op":"let","bindings":[{"name":"partition","value":{"op":"creator.partition-context-v2","context":input,
                     "tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
                     "body":{"op":"if","condition":get(variable("partition"),"/partitioned"),
                         "then":{"op":"let","bindings":[{"name":"fragments","value":fragments},
-                            {"name":"composed","value":{"op":"creator.compose-proposals-v2","fragments":variable("fragments"),
+                            {"name":"composed","value":{"op":"creator.compose-proposals-v3","fragments":variable("fragments"),
                                 "roots":get(variable("partition"),"/sourceRoots")}}],
                             "body":{"op":"if","condition":get(variable("composed"),"/complete"),"then":variable("composed"),"else":fallback}},
                         "else":whole}}})
@@ -461,7 +461,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             let binding=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator context binding")?
                 .iter_mut().find(|row|row["name"]=="captured_context").ok_or("E_MODEL: Creator captured context")?;
             let context=binding["value"].take();
-            binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v15"}else if profile=="K03"{"creator.structure-evidence-v4"}else if profile=="K05"{"creator.structure-evidence-v16"}else if profile=="K04"{"creator.structure-evidence-v14"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v10"}else{"creator.structure-evidence-v3"},"context":context});
+            binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v15"}else if profile=="K03"{"creator.structure-evidence-v4"}else if profile=="K05"{"creator.structure-evidence-v16"}else if profile=="K04"{"creator.structure-evidence-v17"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v10"}else{"creator.structure-evidence-v3"},"context":context});
             if profile=="K06"{
                 // Preserve independently computed phase intent in the actual signed K06 data.
                 let bindings=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator Motion profile data")?;

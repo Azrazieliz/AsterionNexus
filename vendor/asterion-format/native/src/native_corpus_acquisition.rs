@@ -1280,6 +1280,15 @@ impl NativeSession{
             // key omits changing corpus ordinals and transient handles only
             // after binding exact actual original content and selections.
             let mut original_digests=BTreeMap::new();let mut media_recipes=Vec::new();
+            // Fresh standalone image courses may reuse revision-neutral
+            // original raster tensors when the exact signed native
+            // preparation export, contract, closure, rights and resolved
+            // source window have not changed. This excludes general
+            // custom programs, native metadata and every previous policy.
+            let standalone_code=if configuration["preparedObservationCache"]["projectionIdentity"]=="standalone-image-export-content/1"{
+                self.standalone_image_training_source()
+            }else{None};
+            let mut export_identity=Vec::new();let mut exact_image=standalone_code.is_some();
             for (name,original) in &originals{
                 b.branch()?;if sources[name]["kind"]!="original-media"{continue;}
                 // The exact original's SHA and MIME describe the decoder
@@ -1293,10 +1302,32 @@ impl NativeSession{
                 if sources[name]["kind"]=="original-media"{
                     media_recipes.push(json!({"source":name,"operation":recipe["operation"],"fields":recipe["fields"],
                         "selection":select(&recipe["selection"],&original_context,b,0)?}));
+                    if let Some(code)=standalone_code.as_deref().filter(|_|exact_image){
+                        let operation=operative::field(recipe,"operation")?;
+                        let prefix=format!("acquire/prepare/observe/image/standalone/{code}/");
+                        let known_fields=recipe["fields"].as_object().is_some_and(|fields|!fields.is_empty()&&fields.values().all(|pointer|
+                            matches!(pointer.as_str(),Some("/media"|"/valid"|"/textureSource"|"/textureResidual"|"/textureValid"))));
+                        if operation.starts_with(&prefix)&&operation.ends_with("/artwork-texture")&&known_fields&&
+                            prepared.get(operation).is_some_and(|row|row["modality"]=="image"&&row["canonicalWrite"]==false){
+                            let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: exact original raster export")?;
+                            if prepared[operation]["mechanism"]!=export.object.to_string(){return Err("E_INTEGRITY: exact raster export enrollment".into());}
+                            let policy=crate::native_session::projection_bounded(&export.policy,64<<10)?;
+                            export_identity.push(json!({"object":export.object.to_string(),"contract":export.contract.to_string(),
+                                "closure":export.closure.to_string(),"policy":policy,"enrollment":prepared[operation]}));
+                        }else{exact_image=false;}
+                    }
                 }
             }
-            let portable=if media_recipes.is_empty(){None}else{Some(prepared_cache::portable_key(&json!({"producer":self.source.namespace(),"revision":self.source.revision(),
-                "purpose":purpose,"actualOriginals":original_digests,"preparations":media_recipes,"compactNumerical":compact_numerical}),b)?)};
+            let portable=if media_recipes.is_empty(){None}else{
+                let mut identity=json!({"producer":self.source.namespace(),"revision":self.source.revision(),
+                    "purpose":purpose,"actualOriginals":original_digests,"preparations":media_recipes,"compactNumerical":compact_numerical});
+                if exact_image&&export_identity.len()==media_recipes.len(){
+                    identity.as_object_mut().ok_or("E_TYPE: actual original preparation identity")?.remove("revision");
+                    identity["projectionIdentity"]=json!("standalone-image-export-content/1");
+                    identity["exactNativePreparationExports"]=json!(export_identity);
+                }
+                Some(prepared_cache::portable_key(&identity,b)?)
+            };
             (Some(cache.key(&signature,b)?),portable)
         }else{(None,None)};
         let cached=match (cache_key.as_deref(),cache.as_deref_mut()){

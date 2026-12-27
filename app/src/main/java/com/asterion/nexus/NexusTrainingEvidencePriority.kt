@@ -17,11 +17,12 @@ internal object NexusTrainingEvidencePriority {
     const val FIELD="replayOrdering"
     const val POLICY="observed-exact-view-learning-progress/3"
     const val DIRECTION_POLICY="observed-signed-view-resource-time-yield/6"
+    const val COVERAGE_POLICY="observed-directional-coverage-yield/7"
     const val TIME_POLICY="observed-exact-view-resource-time-yield/5"
     const val RESOURCE_POLICY="observed-exact-view-resource-yield/4"
     const val PREVIOUS_POLICY="observed-objective-learning-progress/2"
     const val LEGACY_POLICY="observed-objective-difficulty/1"
-    fun exact(policy:String)=policy==POLICY||policy==RESOURCE_POLICY||policy==TIME_POLICY||policy==DIRECTION_POLICY
+    fun exact(policy:String)=policy==POLICY||policy==RESOURCE_POLICY||policy==TIME_POLICY||policy==DIRECTION_POLICY||policy==COVERAGE_POLICY
     fun supports(policy:String)=exact(policy)||policy==PREVIOUS_POLICY||policy==LEGACY_POLICY
     private val protocol=NexusCorpusProtocol
     private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,5){
@@ -79,6 +80,22 @@ internal object NexusTrainingEvidencePriority {
     private val timeScore="CASE WHEN r.mean_work>0 AND w.mean_work>0 AND r.mean_ns>0 AND w.mean_ns>0 THEN e.priority*(0.5+0.5*(w.mean_work/(w.mean_work+r.mean_work)+w.mean_ns/(w.mean_ns+r.mean_ns))) ELSE ($resourceScore) END"
     private val directionJoin=" LEFT JOIN directional_evidence d ON d.bank=e.bank AND d.sha=e.sha AND d.name=e.name AND d.objective=e.objective"
     private val directionalTimeScore=timeScore.replace("e.priority","(CASE WHEN d.paired>0 THEN d.priority ELSE e.priority END)")
+    // The actual optimizer-observation count for each current objective is
+    // already retained. This small-stage join favors relatively under-
+    // studied objectives only when the same-view observations establish
+    // positive net progress (and not recurrent worsening). It does not
+    // manufacture a rare class or equate exposure with learned quality.
+    private val coverageJoin=" LEFT JOIN objective_stage coverage ON coverage.bank=e.bank AND coverage.name=e.name AND coverage.objective=e.objective"+
+        " LEFT JOIN (SELECT o.bank,AVG(o.observations) AS typical FROM objective_stage o JOIN current_objective s ON o.bank=s.bank AND o.name=s.name AND o.objective=s.objective GROUP BY o.bank) coverage_bank ON coverage_bank.bank=e.bank"
+    private val coverageTimeScore="($directionalTimeScore)*(CASE WHEN d.paired>0 AND d.net_gain>0 AND d.net_gain>d.regression AND coverage.observations>0 AND coverage_bank.typical>0 THEN 1.0+0.5*d.net_gain*coverage_bank.typical/(coverage_bank.typical+coverage.observations) ELSE 1.0 END)"
+    internal fun coveragePriority(base:Double,gain:Double?,regression:Double?,stageObservations:Double?,typical:Double?):Double{
+        require(base.isFinite()&&base>=0)
+        if(gain==null||regression==null||stageObservations==null||typical==null||
+            !gain.isFinite()||gain<=0||gain>1||!regression.isFinite()||regression<0||gain<=regression||
+            !stageObservations.isFinite()||stageObservations<=0||!typical.isFinite()||typical<=0)return base
+        val scale=maxOf(typical,stageObservations);val relative=(typical/scale)/(typical/scale+stageObservations/scale)
+        return base*(1.0+0.5*gain*relative)
+    }
     private fun hasDirectional(db:SQLiteDatabase,bank:String)=db.rawQuery("SELECT 1 FROM directional_evidence WHERE bank=? AND paired>0 LIMIT 1",arrayOf(bank)).use{it.moveToFirst()}
     internal fun timePriority(priority:Double,baselineWork:Double?,actualWork:Double?,baselineNs:Double?,actualNs:Double?):Double{
         require(priority.isFinite()&&priority>=0)
@@ -287,7 +304,7 @@ internal object NexusTrainingEvidencePriority {
             val lineage=bank(db,prior.job)
             val exact=lineage?.let{db.rawQuery("SELECT 1 FROM exact_view_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
             val adaptive=lineage?.let{db.rawQuery("SELECT 1 FROM objective_evidence WHERE bank=? LIMIT 1",arrayOf(it)).use{row->row.moveToFirst()}}==true
-            if(exact&&lineage!=null&&hasDirectional(db,lineage))DIRECTION_POLICY
+            if(exact&&lineage!=null&&hasDirectional(db,lineage))COVERAGE_POLICY
             else if(exact&&lineage!=null&&hasResource(db,lineage))TIME_POLICY else if(exact)POLICY else if(adaptive)PREVIOUS_POLICY else if(db.rawQuery("SELECT 1 FROM evidence WHERE job=? LIMIT 1",arrayOf(prior.job)).use{it.moveToFirst()})LEGACY_POLICY else null
         }}.getOrNull()
         return if(policy!=null)JSONObject(base.toString()).put(FIELD,policy)else base
@@ -321,9 +338,9 @@ internal object NexusTrainingEvidencePriority {
             val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
             val args=(listOf(lineage)+roles).toTypedArray()
             val directed=hasDirectional(db,lineage);val metered=directed||hasResource(db,lineage)
-            val score=if(directed)directionalTimeScore else if(metered)timeScore else "e.priority"
+            val score=if(directed)coverageTimeScore else if(metered)timeScore else "e.priority"
             val population="SELECT e.sha,MAX($score) AS priority FROM exact_view_evidence e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+
-                (if(metered)resourceJoin else "")+(if(directed)directionJoin else "")+" WHERE e.bank=?$clause GROUP BY e.sha"
+                (if(metered)resourceJoin else "")+(if(directed)directionJoin+coverageJoin else "")+" WHERE e.bank=?$clause GROUP BY e.sha"
             val baseline=db.rawQuery("SELECT COUNT(*),AVG(priority) FROM ($population)",args).use{
                 if(!it.moveToFirst()||it.getLong(0)==0L||it.isNull(1))return@use null
                 it.getLong(0) to it.getDouble(1)
@@ -353,7 +370,7 @@ internal object NexusTrainingEvidencePriority {
             return DoubleArray(shas.size){i->
                 val sha=shas[i];val observed=generic[sha]?:ln1p(1.0);val detail=local[sha]
                 if(!localized.available)observed
-                else if(policy==DIRECTION_POLICY)observed/(1.0+observed)+(detail?.let{0.5+0.5*it/(1.0+it)}?:0.0)
+                else if(policy==DIRECTION_POLICY||policy==COVERAGE_POLICY)observed/(1.0+observed)+(detail?.let{0.5+0.5*it/(1.0+it)}?:0.0)
                 else detail?.let{1.0+it/(1.0+it)}?:observed/(1.0+observed)
             }
         }
@@ -371,11 +388,12 @@ internal object NexusTrainingEvidencePriority {
                     val table=if(exact(policy))"exact_view_evidence" else "objective_evidence"
                     val roles=if(exact(policy))(soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty())else emptyList()
                     val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
-                    val directed=policy==DIRECTION_POLICY
+                    val coverage=policy==COVERAGE_POLICY
+                    val directed=policy==DIRECTION_POLICY||coverage
                     val metered=directed||policy==RESOURCE_POLICY||policy==TIME_POLICY
-                    val score=when(policy){DIRECTION_POLICY->directionalTimeScore;TIME_POLICY->timeScore;RESOURCE_POLICY->resourceScore;else->"e.priority"}
+                    val score=when(policy){COVERAGE_POLICY->coverageTimeScore;DIRECTION_POLICY->directionalTimeScore;TIME_POLICY->timeScore;RESOURCE_POLICY->resourceScore;else->"e.priority"}
                     query="SELECT e.sha,MAX($score) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+
-                        (if(metered)resourceJoin else "")+(if(directed)directionJoin else "")+" WHERE e.bank=? AND e.sha IN ($marks)$clause GROUP BY e.sha"
+                        (if(metered)resourceJoin else "")+(if(directed)directionJoin else "")+(if(coverage)coverageJoin else "")+" WHERE e.bank=? AND e.sha IN ($marks)$clause GROUP BY e.sha"
                     args=(listOf(lineage)+group+roles).toTypedArray()
                 }else{
                     query="SELECT sha,MAX(score) FROM evidence WHERE job=? AND sha IN ($marks) GROUP BY sha"

@@ -90,6 +90,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                 "correspondenceTarget":null,"solidTarget":null,"independentEvaluation":false,"physicalCalibrationClaimed":false,
                 "bindAccessorMayDifferFromRenderedPose":source["frame"]=="original-accessor","sourceUnmodified":true}});
             if let Some(rig)=original["source"].get("originalRigBindSurface"){result["source"]["appearanceSurfaceTarget"]["originalRigBindSurface"]=rig.clone();}
+            if let Some(uv)=original["source"].get("uvObservationScope"){result["source"]["appearanceSurfaceTarget"]["uvObservationScope"]=uv.clone();}
             return Ok(result);
         }
         let node=usize::try_from(source["node"].as_u64().ok_or("E_TYPE: selected source node")?)?;
@@ -257,6 +258,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             for key in ["brief_tokens","tokens","targets"]{fields[key]=original["fields"][key].clone();}
             appearance_target=json!({"actualOriginalDerived":true,"surfaceTarget":original["source"]["surfaceJson"],
                 "explicitReferenceDropout":rig_without_visible,"activeViewRequest":wanted,"independentCalibration":false});
+            if let Some(uv)=original["source"].get("uvObservationScope"){appearance_target["uvObservationScope"]=uv.clone();}
             if let Some(rig)=original["source"].get("originalRigBindSurface"){
                 appearance_target["originalRigBindSurface"]=rig.clone();
                 if rig_without_visible{appearance_target["referenceState"]=json!("actual-rig-bind-teacher-retained-no-visible-posed-view");}

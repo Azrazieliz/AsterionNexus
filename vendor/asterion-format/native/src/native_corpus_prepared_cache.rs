@@ -90,6 +90,9 @@ impl<'a> Cache<'a>{
         let maximum=configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: current acquisition journal extent")?;
         let configured=configuration.get("preparedObservationCache");
         let (slots,capacity)=if let Some(option)=configured{
+            if option.get("projectionIdentity").is_some_and(|mode|mode!="standalone-image-export-content/1"){
+                return Err("E_TYPE: exact prepared original projection identity policy".into());
+            }
             let count=option["maximumEntries"].as_u64().filter(|n|*n>0&&*n<=8192&&n.saturating_mul(512)<=maximum/4)
                 .ok_or("E_RESOURCE: actual prepared observation slot grant exceeds journal metadata")?;
             let capacity=option["maximumBytes"].as_u64().filter(|n|*n<=work.storage/4)

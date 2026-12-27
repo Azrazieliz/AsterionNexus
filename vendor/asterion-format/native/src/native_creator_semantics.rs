@@ -859,6 +859,27 @@ pub(crate) fn structure_style_disjoint(context:Value,b:&mut Budget,c:&AtomicBool
         if b.reserve(n.checked_add(256).ok_or("E_LIMIT: retained Artist style synthesis")?).is_ok(){result["task"]["styleReferenceSynthesis"]=report;}
     }Ok(result)
 }
+#[path="native_creator_style_structure.rs"]mod style_structure;
+pub(crate) fn structure_style_directional(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=structure_style_disjoint(context,b,c)?;
+    if result["task"]["styleReferenceSynthesis"]["schema"]!="asterion.creator-style-reference-synthesis/2"{return Ok(result)}
+    let computed=b.with_live_scope(|b|->Result<Value>{
+        let old=&result["task"]["styleReferenceSynthesis"];
+        let n=crate::native_program::value_bytes(old,b.max_bytes,0)?;
+        b.reserve(n.checked_add(256).ok_or("E_LIMIT: style reference report clone")?)?;
+        let mut report=old.clone();
+        style_structure::extend(&result,&mut report,b,c)?;
+        Ok(report)
+    });
+    match computed{
+        Ok(report) if report["schema"]=="asterion.creator-style-reference-synthesis/3"=>{
+            let size=crate::native_program::value_bytes(&report,b.max_bytes,0)?;
+            if b.reserve(size.checked_add(256).ok_or("E_LIMIT: directional style report")?).is_ok(){result["task"]["styleReferenceSynthesis"]=report;}
+        },Ok(_)=>{},
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>{},
+        Err(error)=>return Err(error)
+    }Ok(result)
+}
 #[path="native_creator_motion_clock.rs"]mod motion_clock;
 pub(crate) fn structure_motion(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_multimodal(context,b,c)?;

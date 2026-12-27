@@ -344,8 +344,11 @@ fn window(
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
     let delivery_control=src["voiceDeliveryControl"]==crate::native_session::voice_phrase::delivery_control::POLICY;
+    let acoustic_stress=delivery_control&&measured_performance;
     if delivery_control{
         crate::native_session::voice_phrase::delivery_control::bind(&mut program,usize::try_from(cap)?)?;
+        crate::native_session::voice_phrase::delivery_control::bind_balanced_clock(&mut program,dimension(&refs["hop"])?,samples)?;
+        if acoustic_stress{crate::native_session::voice_phrase::delivery_control::bind_acoustic_stress(&mut program,usize::try_from(cap)?,usize::try_from(dimension(&spec["context_width"])?)?)?;}
         templates["productionContract"]["inputs"]["voiceDelivery"]=contract("e06","produce/voice",&["voiceDelivery"],&[])["inputs"]["voiceDelivery"].clone();
         program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields").and_then(Value::as_object_mut)
             .ok_or("E_MODEL: actual Voice delivery receipt")?.insert("voiceDelivery".into(),crate::native_session::voice_phrase::delivery_control::input());
@@ -470,7 +473,11 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
-    if delivery_control{production_card["deliveryControlPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::POLICY);}
+    if delivery_control{
+        production_card["deliveryControlPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::POLICY);
+        production_card["balancedDeliveryClockPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::BALANCED_CLOCK_POLICY);
+    }
+    if acoustic_stress{production_card["acousticStressPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::ACOUSTIC_STRESS_POLICY);}
     if lexical_continuity{production_card["lexicalContinuationPolicy"]=json!(crate::native_session::voice_phrase::lexical::POLICY);}
     if score_conditioned{production_card["scoreConditioningPolicy"]=json!(crate::native_session::voice_phrase::score_condition::POLICY);}
     if src["voiceSingingPlanner"]=="asterion.voice-acquired-original-singing-plan/1"{

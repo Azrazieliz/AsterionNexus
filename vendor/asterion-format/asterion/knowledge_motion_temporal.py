@@ -67,6 +67,26 @@ def validate_temporal_driver(driver):
     return result
 
 
+def validate_context_timeline(motion):
+    """Preserve exact authored physical event times and context patches.
+    Receiver rig/shot are supplied by the real consumer, not the file.
+    Native responsive integration splits at events without inventing input."""
+    timeline=motion.get("contextTimeline")
+    if timeline is None:return
+    if not isinstance(timeline,dict) or timeline.get("schema")!="asterion.motion-context-timeline/1" or not isinstance(timeline.get("events"),list):
+        fail("invalid_motion_context_timeline","An authored Motion context timeline needs its exact event roster")
+    prior=-1.
+    for event in timeline["events"]:
+        if not isinstance(event,dict) or "time" not in event or not isinstance(event["time"],(int,float)) or isinstance(event["time"],bool):
+            fail("invalid_motion_context_event","A Motion context event needs an actual physical time")
+        time=finite(event["time"])
+        if time<0 or time<=prior or not isinstance(event.get("context"),dict):
+            fail("invalid_motion_context_clock","Authored context events must have strictly increasing nonnegative physical times and input objects")
+        if any(key in event["context"] for key in ("rig","shot")):
+            fail("invalid_motion_context_receiver","Authored context cannot overwrite the actual receiver or shot clock")
+        prior=time
+
+
 def temporal_functions():
     from .knowledge_providers import motion_program_functions
     f=motion_program_functions()

@@ -2,7 +2,7 @@
 //! smooth dielectric boundaries. The conserved transverse Snell momentum
 //! determines both the bent physical path and geometric spreading. Unsupported
 //! curved, rough or differently ordered paths are not guessed.
-use super::{Scene,V,Ray,Hit,Rng,Budget,Result,AtomicBool,attenuation,fresnel,basis};
+use super::{Scene,V,Ray,Hit,Rng,Budget,Result,AtomicBool,attenuation,material_fresnel,basis};
 pub(crate) const POLICY:&str="asterion.transport-planar-point-refraction/1";
 pub(super) struct Connection{pub direction:V,pub geometry:f64,pub transmission:f64}
 pub(super) enum Outcome{Clear,Blocked,Refracted(Connection),Unsupported}
@@ -122,11 +122,11 @@ pub(super) fn connect(scene:&Scene,origin:V,light:V,w:usize,initial:&[(usize,usi
                     (hit.distance-segment).abs()>epsilon*4.||(hit.point.sub(origin).dot(axis)-expected_depth).abs()>epsilon*4.{return Ok(Outcome::Unsupported)}
                 let surface=scene.surface(hit,w,b,c)?;let next=layers[i+1].eta;
                 if (front&&surface.eta!=next)||(!front&&surface.eta!=row.eta){return Ok(Outcome::Unsupported)}
-                if row.eta!=next&&(surface.roughness!=0.||!parallel(surface.normal,hit.normal)||surface.normal.dot(hit.normal)<=0.){return Ok(Outcome::Unsupported)}
+                if (row.eta!=next||surface.film.is_some())&&(surface.roughness!=0.||!parallel(surface.normal,hit.normal)||surface.normal.dot(hit.normal)<=0.){return Ok(Outcome::Unsupported)}
                 // Fresnel power loss is reciprocal along the exact refracted
                 // angles. The emitter-to-receiver geometric Jacobian handles
                 // the index factors; do not multiply camera radiance eta^2.
-                let f=if row.eta==next{0.}else{fresnel(direction.dot(hit.normal),row.eta,next)?};
+                let f=if row.eta==next&&surface.film.is_none(){0.}else{material_fresnel(&surface,direction.dot(hit.normal),row.eta,next)?};
                 interface_transmission*=surface.reflectance*(1.-f);
                 at=hit.point;hit.distance
             }else{

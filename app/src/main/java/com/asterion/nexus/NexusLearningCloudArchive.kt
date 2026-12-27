@@ -79,7 +79,7 @@ internal object NexusLearningCloudArchive {
                     .setRequiresBatteryNotLow(true).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,1,TimeUnit.MINUTES)
                 .build()
-            WorkManager.getInstance(c).enqueueUniqueWork("nexus-learning-cloud-$profile",ExistingWorkPolicy.KEEP,work)
+            WorkManager.getInstance(c).enqueueUniqueWork("nexus-learning-cloud-$profile",ExistingWorkPolicy.APPEND_OR_REPLACE,work)
         }
     }
     fun scheduleAll(c:Context){for(profile in NexusIntegratedExecutables.profiles)schedule(c,profile)}
@@ -119,17 +119,16 @@ internal object NexusLearningCloudArchive {
      * SHA before any upload. Matching every range proves the identical byte
      * stream while allowing cancellation/recovery without rereading an
      * already verified range. */
-    private fun verifyParts(client:FgTeraboxClient,scope:String,pin:NexusPrivateReviewSource.Binding,node:NexusCloudTreeOrganization.Node,
+    private fun verifyParts(client:FgTeraboxClient,scope:String,pin:NexusPrivateReviewSource.Binding,revision:FgCloudRevision.Selection,
                             plan:NduBoundUpload.Plan,receipt:AtomicFile,signal:CancellationSignal,active:()->Unit){
         val progressFile=sidecar(receipt,".readback")
         val binding=JSONObject().put("schema","nexus.learning-archive-readback/1").put("browser",scope)
-            .put("path",path(pin)).put("sha256",pin.sha).put("objectId",node.id).put("modified",node.modified)
-            .put("bytes",node.bytes).put("md5",plan.md5)
+            .put("path",path(pin)).put("sha256",pin.sha).put("objectId",revision.objectId).put("modified",revision.modified)
+            .put("bytes",revision.size).put("md5",plan.md5)
         val previous=NexusPhoneReview.load(progressFile,32L shl 10)
         var next=if(previous!=null&&p.same(previous.optJSONObject("binding")?:JSONObject(),binding))
             previous.getInt("nextPart").also{require(it in 0..plan.parts.size)} else 0
         var offset=plan.parts.take(next).sumOf{it.bytes.toLong()}
-        val revision=FgCloudRevision.Selection(path(pin),node.id,node.bytes,node.modified,node.md5)
         val block=ByteArray(128*1024)
         while(next<plan.parts.size){
             active()
@@ -143,11 +142,11 @@ internal object NexusLearningCloudArchive {
                 require(input.read()==-1)
             }
             require(p.hex(sha.digest())==part.sha256&&p.hex(md5.digest())==part.md5){"Cloud archive part differs from exact local source"}
-            revision.requireDetails(client.fileDetails(path(pin)))
+            revision.requireDetails(client.selectedFileDetails(path(pin)))
             offset+=part.bytes;next++
             NexusPhoneReview.save(progressFile,JSONObject().put("binding",binding).put("nextPart",next),16 shl 10)
         }
-        require(offset==pin.bytes);active();revision.requireDetails(client.fileDetails(path(pin)))
+        require(offset==pin.bytes);active();revision.requireDetails(client.selectedFileDetails(path(pin)))
     }
 
     private const val receiptRoom=(8L shl 20)+512L
@@ -274,12 +273,8 @@ internal object NexusLearningCloudArchive {
                 return
             }
             require(matches(known,pin)&&known.getLong("folderId")==folderId)
-            val at=C.locate(c,client,scope,path(pin),stop,folderId,refresh=true,allowed={ !signal.isCanceled })?:error("Verified archive is temporarily unavailable")
-            val node=C.fileNode(client,scope,at,name(pin),false,stop)
-            require(node.id==known.getLong("objectId")&&node.bytes==pin.bytes&&
-                node.modified==known.getLong("modified")&&node.md5.equals(known.getString("md5"),true)){
-                "Verified cloud learning archive changed"
-            }
+            FgCloudRevision.Selection(path(pin),known.getLong("objectId"),pin.bytes,known.getLong("modified"),known.getString("md5"))
+                .requireDetails(client.selectedFileDetails(path(pin)))
             publishReceipt(c,pin,receipt,client,account,folderId,signal,stop,::active)
             return
         }
@@ -295,28 +290,25 @@ internal object NexusLearningCloudArchive {
         }
         val plan=retainedPlan(receipt,pin,local,signal,stop)
         active()
-        val prior=C.locate(c,client,scope,path(pin),stop,folderId,refresh=true,allowed={ !signal.isCanceled })
-        val at=if(prior!=null)prior else {
-            val uploader=NduTeraboxClient(account.token,account.host)
-            uploader.connect();active()
-            // Content-addressed final name and existing resumable part
-            // session avoid an unnecessary staging rename and repeat scan.
-            val proof=uploader.uploadPinned(c,Uri.EMPTY,name(pin),folder,account.scope,plan,
-                {signal.throwIfCanceled();stop.get()},{_,_->},destinationCheck=::active,
-                openPrivate={signal.throwIfCanceled();local.inputStream()})
-            require(proof.path==path(pin)&&proof.size==pin.bytes&&proof.fsId>0&&proof.hashVerified)
-            (C.locate(c,client,scope,path(pin),stop,folderId,refresh=true,allowed={ !signal.isCanceled })?:error("Cloud archive has not reopened"))
-                .also{require(it.id==proof.fsId)}
-        }
-        require(!at.folder&&at.bytes==pin.bytes)
-        val verified=C.fileNode(client,scope,at,name(pin),false,stop)
-        require(verified.md5.equals(plan.md5,true)&&verified.bytes==pin.bytes)
+        // The existing exact-content upload session already reopens a
+        // matching final object and rejects conflicts without replacing it.
+        // No repeated complete archive-folder enumeration is required.
+        val uploader=NduTeraboxClient(account.token,account.host)
+        uploader.connect();active()
+        val proof=uploader.uploadPinned(c,Uri.EMPTY,name(pin),folder,account.scope,plan,
+            {signal.throwIfCanceled();stop.get()},{_,_->},destinationCheck=::active,
+            openPrivate={signal.throwIfCanceled();local.inputStream()})
+        require(proof.path==path(pin)&&proof.size==pin.bytes&&proof.fsId>0&&proof.hashVerified)
+        val details=client.selectedFileDetails(path(pin))
+        val verified=FgCloudRevision.Selection(path(pin),proof.fsId,pin.bytes,
+            FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(details,"server_mtime",-1L)),plan.md5)
+        verified.requireDetails(details)
         verifyParts(client,scope,pin,verified,plan,receipt,signal,::active)
         active()
         NexusPhoneReview.save(receipt,JSONObject().put("schema",schema).put("profile",pin.profile)
             .put("namespace",pin.namespace).put("revision",pin.revision).put("sha256",pin.sha)
             .put("bytes",pin.bytes).put("browser",scope).put("upload",account.scope).put("folderId",folderId)
-            .put("objectId",verified.id).put("modified",verified.modified).put("md5",verified.md5.lowercase())
+            .put("objectId",verified.objectId).put("modified",verified.modified).put("md5",plan.md5)
             .put("path",path(pin)).put("verifiedAt",System.currentTimeMillis())
             .put("verification","exact-ordered-source-part-sha256-readback").put("verifiedParts",plan.parts.size),16 shl 10)
         // Only the metadata sidecars are redundant after full verification.
@@ -453,7 +445,6 @@ internal object NexusLearningCloudArchive {
             }
             val parent=checkNotNull(target.parentFile)
             require(NexusPhoneBudget.spendable(parent)>=pin.bytes){"Not enough private storage to recover the accepted cloud edition"}
-            val stop=AtomicBoolean(false)
             for(row in rows){
                 signal.throwIfCanceled()
                 val scope=row.getString("browser")
@@ -475,11 +466,8 @@ internal object NexusLearningCloudArchive {
                         sync(parent)
                         return@synchronized true
                     }
-                    val at=C.locate(c,client,scope,path(pin),stop,row.getLong("folderId"),refresh=true,allowed={ !signal.isCanceled })?:continue
-                    val node=C.fileNode(client,scope,at,name(pin),false,stop)
-                    require(node.id==row.getLong("objectId")&&node.bytes==pin.bytes&&node.modified==row.getLong("modified")&&
-                        node.md5.equals(row.getString("md5"),true))
-                    val revision=FgCloudRevision.Selection(path(pin),node.id,node.bytes,node.modified,row.getString("md5"))
+                    val revision=FgCloudRevision.Selection(path(pin),row.getLong("objectId"),pin.bytes,row.getLong("modified"),row.getString("md5"))
+                    revision.requireDetails(client.selectedFileDetails(path(pin)))
                     val digest=MessageDigest.getInstance("SHA-256");var remaining=pin.bytes
                     val block=ByteArray(128*1024)
                     client.openRangeStream(path(pin),0,pin.bytes,revision).use{input->
@@ -495,7 +483,7 @@ internal object NexusLearningCloudArchive {
                         }
                     }
                     require(temp.length()==pin.bytes&&p.hex(digest.digest())==pin.sha)
-                    revision.requireDetails(client.fileDetails(path(pin)));client.requireScope(scope)
+                    revision.requireDetails(client.selectedFileDetails(path(pin)));client.requireScope(scope)
                     signal.throwIfCanceled();require(temp.setReadOnly())
                     // A concurrent native publication may already have
                     // installed this exact content-addressed path. Do not

@@ -366,6 +366,13 @@ internal object NexusArtworkKnowledge {
                         source.put("anisotropicSurface",NexusArtworkPhysicalReference.ANISOTROPIC_SURFACE)
                     }
                 }
+                if(profile in setOf("E01","E02")&&plan.thinFilm){
+                    val materials=NexusArtworkPhysicalReference.authored(source).getJSONObject("scene").getJSONArray("materials")
+                    if((0 until materials.length()).any{materials.getJSONObject(it).has("thinFilm")}){
+                        context.put("physicalThinFilm",NexusArtworkPhysicalReference.THIN_FILM)
+                        source.put("thinFilm",NexusArtworkPhysicalReference.THIN_FILM)
+                    }
+                }
                 scene=p.copy(checkNotNull(scene)).apply{remove("physicalScene");put("physicalSceneEvidence",NexusArtworkPhysicalReference.summary(source))}
             }
             context.put("scene",scene)

@@ -146,11 +146,27 @@ internal object NexusResponsiveMotion {
             .put("duration",(frames-1).toDouble()/fps))
         return value
     }
+    private data class ContextEvent(val time:Double,val context:JSONObject)
+    /** The source owns piecewise-constant environmental inputs, not the
+     * actual receiver geometry/clock. Changes are applied at exact physical
+     * event times; a source event between video frames is not rounded. */
+    private fun contextEvents(timeline:JSONObject?):List<ContextEvent>{
+        if(timeline==null)return emptyList()
+        require(timeline.getString("schema")=="asterion.motion-context-timeline/1")
+        val rows=timeline.getJSONArray("events");var prior= -1.0
+        return List(rows.length()){i->
+            val row=rows.getJSONObject(i);require(row.get("time") is Number);val time=row.getDouble("time")
+            require(time.isFinite()&&time>=0.0&&time>prior){"Motion context events need an exact strictly increasing source clock"}
+            val context=row.getJSONObject("context")
+            require(!context.has("rig")&&!context.has("shot")){"Authored context cannot overwrite actual receiver geometry or clock"}
+            prior=time;ContextEvent(time,context)
+        }
+    }
     /** Each native block carries the exact preceding complete coupled state.
      * A block is an output-size tile, not a duration cap. The integrator's
      * time/state never resets at a tile boundary. */
     internal fun sample(drivers:JSONObject,context:JSONObject,frames:Int,fps:Int,loop:Boolean,
-                        check:()->Unit={},invoke:(JSONObject)->JSONObject):Field{
+                        check:()->Unit={},timeline:JSONObject?=null,invoke:(JSONObject)->JSONObject):Field{
         require(frames>=2&&fps>0)
         val paths=channels(drivers)
         val dimensions=drivers.keys().asSequence().filter{drivers.getJSONObject(it).optString("basis")=="responsive-state"}
@@ -158,7 +174,10 @@ internal object NexusResponsiveMotion {
         require(dimensions.isNotEmpty()&&dimensions.values.all{it>0})
         val positions=ArrayList<Array<DoubleArray?>>(frames)
         var state:JSONObject?=null
-        var offset=0
+        var nextFrame=1
+        var currentTime=0.0
+        val events=contextEvents(timeline);var nextEvent=0
+        val active=p.copy(context)
         fun verify(state:JSONObject):Array<DoubleArray?>{
             require(state.keys().asSequence().toSet()==dimensions.keys){"Native Motion changed the coupled state roster"}
             val output=arrayOfNulls<DoubleArray>(16)
@@ -174,16 +193,34 @@ internal object NexusResponsiveMotion {
         // states use larger blocks; all requested frames are solved.
         val rowBytes=p.utf8(context.toString()).size.toLong()+dimensions.entries.sumOf{(id,n)->id.length.toLong()*4+n.toLong()*32+32}
         var tile=(512L*1024/rowBytes.coerceAtLeast(1)).coerceAtLeast(1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        while(offset<frames-1){
-            check();val n=minOf(tile,frames-1-offset)
-            val q=JSONObject().put("start",offset.toDouble()/fps).put("initialState",state?:JSONObject.NULL)
-                .put("segments",JSONArray().put(JSONObject().put("duration",n.toDouble()/fps).put("steps",n).put("context",context)))
+        while(nextFrame<frames){
+            check()
+            while(nextEvent<events.size&&events[nextEvent].time<=currentTime){
+                val patch=events[nextEvent++].context
+                for(key in patch.keys())active.put(key,patch.get(key))
+            }
+            val event=events.getOrNull(nextEvent)?.time?:Double.POSITIVE_INFINITY
+            // A native segment can have multiple equally spaced video
+            // samples only if it starts on the E04 clock. Otherwise finish
+            // the split interval exactly, preserving the intermediate state.
+            val onFrame=currentTime==(nextFrame-1).toDouble()/fps
+            var lastFrame=if(onFrame)nextFrame+minOf(tile,frames-nextFrame)-1 else nextFrame
+            if(lastFrame.toDouble()/fps>event){
+                var a=nextFrame-1;var z=lastFrame
+                while(a<z){val mid=a+(z-a+1)/2;if(mid.toDouble()/fps<=event)a=mid else z=mid-1}
+                lastFrame=a
+            }
+            val emit=lastFrame>=nextFrame
+            val n=if(emit)lastFrame-nextFrame+1 else 1
+            val end=if(emit)lastFrame.toDouble()/fps else event
+            require(end.isFinite()&&end>currentTime)
+            val q=JSONObject().put("start",currentTime).put("initialState",state?:JSONObject.NULL)
+                .put("segments",JSONArray().put(JSONObject().put("duration",end-currentTime).put("steps",n).put("context",active)))
             val out=try{invoke(q)}catch(e:Exception){
                 check()
                 val reason=e.message.orEmpty()
                 if(n>1&&(reason.contains("E_RESOURCE")||reason.contains("E_LIMIT")||reason.contains("E_BUDGET"))){
-                    // Shrink only an attempted read/evaluation block. No
-                    // state/frame was accepted, and no source was changed.
+                    // No intermediate state has been accepted on refusal.
                     tile=maxOf(1,n/2);continue
                 }
                 throw e
@@ -191,19 +228,20 @@ internal object NexusResponsiveMotion {
             require(out.getString("scope")=="task-state"&&out.getBoolean("receiverModified")==false)
             val samples=out.getJSONArray("frames");require(samples.length()==n+1)
             for(i in 0..n){
-                check();val frame=samples.getJSONObject(i);val expected=(offset+i).toDouble()/fps
-                require(abs(frame.getDouble("time")-expected)<=1e-8*max(1.0,abs(expected))){"Native Motion clock differs from the E04 frame clock"}
+                check();val frame=samples.getJSONObject(i)
+                val expected=if(i==0)currentTime else if(emit)(nextFrame+i-1).toDouble()/fps else end
+                require(abs(frame.getDouble("time")-expected)<=1e-8*max(1.0,abs(expected))){"Native Motion clock differs from the E04 frame/event clock"}
                 val actual=frame.getJSONObject("state")
                 val projected=verify(actual)
                 if(i==0){
                     if(state!=null)require(p.same(state!!,actual)){"Native Motion changed the previous state"}
-                    else initial=p.copy(actual)
-                }
-                if(offset==0||i>0)positions.add(projected)
+                    else{initial=p.copy(actual);positions.add(projected)}
+                }else if(emit)positions.add(projected)
             }
             state=out.getJSONObject("final")
             require(p.same(state!!,samples.getJSONObject(n).getJSONObject("state")))
-            offset+=n
+            currentTime=end
+            if(emit)nextFrame=lastFrame+1
         }
         require(positions.size==frames)
         if(loop){
@@ -238,7 +276,7 @@ internal object NexusResponsiveMotion {
             fun invoke(operation:String,inputs:JSONObject)=JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",operation)
                 .put("inputs",inputs).toString())).getJSONObject("result")
             val responsive=if(exports.has("motion.respond")&&hasResponsive(drivers)){
-                sample(drivers,context(parents,positions,frames,fps,motion),frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.respond",inputs)}
+                sample(drivers,context(parents,positions,frames,fps,motion),frames,fps,loop,signal::throwIfCanceled,motion.optJSONObject("contextTimeline")){inputs->invoke("motion.respond",inputs)}
             }else null
             val temporal=if(exports.has("motion.sample-timeline")&&hasTemporal(drivers)){
                 sampleTemporal(drivers,frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.sample-timeline",inputs)}

@@ -134,6 +134,35 @@ pub(crate) fn partition(context:&Value,tokenizer:&Value,trained:usize,b:&mut Bud
         "trainedContextSlots":trained,"commonTokenCount":common,"exactObservationsPreserved":true}))
 }
 
+#[path="native_creator_partition_relations.rs"]mod relational_partition;
+pub(crate) fn partition_relational(context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=relational_partition::partition_relations(context,tokenizer,trained,b,c)?;
+    if let Some(groups)=result["groups"].as_array_mut(){
+        for group in groups{
+            b.charge(1,c)?;
+            if group.get("taskPatch").is_none(){group["taskPatch"]=json!({"evidence":group["evidence"].take()});}
+            group["partitionReceipt"]=json!({"roots":group["roots"],"actualContextTokenCount":group["actualContextTokenCount"],
+                "taskPatchDigest":crate::operative::digest_metered("creator-local-partition-context/1",&group["taskPatch"],&mut|n|b.charge(n,c))?});
+        }
+    }Ok(result)
+}
+pub(crate) fn compose_relational(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=compose_impl(fragments,expected,b,c,true)?;
+    let mut routing=Vec::new();
+    for fragment in rows(fragments)?{
+        b.charge(1,c)?;
+        let receipt=&fragment["partitionReceipt"];
+        if receipt["roots"]!=fragment["roots"]||receipt["taskPatchDigest"].as_str().is_none_or(|s|s.len()!=64){return Err("E_INTEGRITY: source relation partition receipt".into())}
+        routing.push(receipt.clone());
+    }
+    let receipt=json!({"schema":"asterion.creator-relation-partition/1","groups":routing,
+        "exactSourceRosterCovered":true,"sameEntityInferred":false,"crossGroupGroundingRetained":true});
+    let size=crate::native_program::value_bytes(&receipt,b.max_bytes,0)?;
+    b.reserve(size.checked_mul(3).ok_or("E_LIMIT: Creator relation partition receipt")?)?;
+    result["bounded_search"]["composition"]["sourcePartitionRouting"]=receipt.clone();
+    if let Some(values)=result["values"].as_array_mut(){for row in values{row["composition"]["sourcePartitionRouting"]=receipt.clone();}}
+    Ok(result)
+}
 fn miss(reason:&str,detail:Value)->Value{
     json!({"complete":false,"values":[],"decode_policy":"source-partitioned-composition/1",
         "bounded_search":{"composition":{"state":"unresolved","reason":reason,"detail":detail,

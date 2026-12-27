@@ -16,6 +16,7 @@ internal object NexusArtworkPhysicalReference {
     const val DETAIL="asterion.artwork-authored-physical-detail/1"
     const val PARTITION="asterion.artwork-character-material-partition/1"
     const val FOUNDATION="asterion.artwork-authored-camera-foundation/1"
+    const val THIN_FILM="asterion.transport-transparent-thin-film/1"
     const val ANISOTROPIC_SURFACE="asterion.transport-anisotropic-microfacet/1"
     const val PLANAR_REFRACTION="asterion.transport-planar-point-refraction/1"
     const val AREA_VISIBILITY="asterion.transport-null-area-mis/1"
@@ -54,6 +55,18 @@ internal object NexusArtworkPhysicalReference {
                 evidence.getBoolean("countsIncludeExecutedPilotAndProduction")&&!evidence.getBoolean("materialIdentityInferred"))
         }
     }
+    private fun verifyThinFilmEvidence(source:JSONObject,row:JSONObject){
+        if(row.optString("thinFilm")==THIN_FILM){
+            val evidence=row.getJSONObject("thinFilmEvidence")
+            val scene=authored(source).getJSONObject("scene")
+            val materials=scene.getJSONArray("materials")
+            val count=(0 until materials.length()).count{materials.getJSONObject(it).has("thinFilm")}
+            val actualTriangles=Math.addExact(scene.getJSONArray("triangles").length().toLong(),row.optJSONObject("characterInstances")?.optLong("materializedTriangles",0L)?:0L)
+            require(evidence.getInt("actualCoatedMaterials")==count&&evidence.getLong("actualCoatedTriangles") in 0L..actualTriangles&&
+                evidence.getLong("surfaceEvaluationsThisStage")>=0L&&evidence.getBoolean("actualSpectralInterference")&&
+                evidence.getBoolean("countsIncludeExecutedPilotAndProduction")&&!evidence.getBoolean("materialIdentityInferred"))
+        }
+    }
     private fun verifyCharacterGeometry(source:JSONObject,row:JSONObject){
         val authority=source.getJSONObject("authority")
         if(authority.has("physicalGeometryWireSha256")){
@@ -77,6 +90,8 @@ internal object NexusArtworkPhysicalReference {
             .also{row->source.getJSONObject("authority").optJSONArray("geometrySources")?.let{row.put("characterGeometryState","bound-native-source").put("characterGeometrySources",it.length())}}
             .also{row->if(expectedVisibility(source,"anisotropicSurface")==ANISOTROPIC_SURFACE)
                 row.put("directionalMaterialCount",(0 until materials.length()).count{materials.getJSONObject(it).has("anisotropicSurface")})}
+            .also{row->if(expectedVisibility(source,"thinFilm")==THIN_FILM)
+                row.put("coatedMaterialCount",(0 until materials.length()).count{materials.getJSONObject(it).has("thinFilm")})}
     }
     private fun bytes(hex:String):ByteArray{
         require(hex.length%2==0&&hex.all{it in '0'..'9'||it in 'a'..'f'})
@@ -88,8 +103,8 @@ internal object NexusArtworkPhysicalReference {
         val wire=result.getString("physicalReceiptWire")
         require(p.digest(wire)==result.getString("physicalReceiptSha256"))
         val receipt=JSONObject(wire)
-        verifyPlanarEvidence(receipt);verifyAnisotropicEvidence(source,receipt);verifyCharacterGeometry(source,receipt)
-        require(receipt.optString("pointLightVisibility")==expectedVisibility(source,"pointLightVisibility")&&receipt.optString("areaLightVisibility")==expectedVisibility(source,"areaLightVisibility")&&receipt.optString("planarPointRefraction")==expectedVisibility(source,"planarPointRefraction")&&receipt.optString("anisotropicSurface")==expectedVisibility(source,"anisotropicSurface"))
+        verifyPlanarEvidence(receipt);verifyAnisotropicEvidence(source,receipt);verifyThinFilmEvidence(source,receipt);verifyCharacterGeometry(source,receipt)
+        require(receipt.optString("pointLightVisibility")==expectedVisibility(source,"pointLightVisibility")&&receipt.optString("areaLightVisibility")==expectedVisibility(source,"areaLightVisibility")&&receipt.optString("planarPointRefraction")==expectedVisibility(source,"planarPointRefraction")&&receipt.optString("anisotropicSurface")==expectedVisibility(source,"anisotropicSurface")&&receipt.optString("thinFilm")==expectedVisibility(source,"thinFilm"))
         require(receipt.getString("schema")==RECEIPT&&p.same(receipt.getJSONObject("source"),auth)&&receipt.getString("producerRevision")==revision&&receipt.getString("artworkHead")==head&&
             receipt.getJSONArray("canvas").toString()==JSONArray(listOf(w,h)).toString()&&receipt.getString("projectionSha256")==result.getString("projectionSha256")&&
             receipt.getJSONArray("fitted").toString()==result.getJSONArray("fitted").toString()&&receipt.getBoolean("samplingComplete")&&
@@ -118,7 +133,7 @@ internal object NexusArtworkPhysicalReference {
     }.getOrDefault(false)
     fun verifyDetail(source:JSONObject,actual:JSONObject,revision:String,head:String,seed:String,w:Int,h:Int,x:Int,y:Int,tw:Int,th:Int):JSONObject{
         verifyCharacterGeometry(source,actual)
-        require(actual.optString("pointLightVisibility")==expectedVisibility(source,"pointLightVisibility")&&actual.optString("areaLightVisibility")==expectedVisibility(source,"areaLightVisibility")&&actual.optString("planarPointRefraction")==expectedVisibility(source,"planarPointRefraction")&&actual.optString("anisotropicSurface")==expectedVisibility(source,"anisotropicSurface"))
+        require(actual.optString("pointLightVisibility")==expectedVisibility(source,"pointLightVisibility")&&actual.optString("areaLightVisibility")==expectedVisibility(source,"areaLightVisibility")&&actual.optString("planarPointRefraction")==expectedVisibility(source,"planarPointRefraction")&&actual.optString("anisotropicSurface")==expectedVisibility(source,"anisotropicSurface")&&actual.optString("thinFilm")==expectedVisibility(source,"thinFilm"))
         val fit=fitted(source,w,h);val ox=maxOf(x,fit[0]);val oy=maxOf(y,fit[1]);val rx=minOf(x.toLong()+tw,fit[0].toLong()+fit[2],w.toLong());val ry=minOf(y.toLong()+th,fit[1].toLong()+fit[3],h.toLong())
         val covered=if(rx>ox&&ry>oy)Math.multiplyExact(rx-ox,ry-oy) else 0L
         require(actual.getString("schema")==DETAIL&&p.same(actual.getJSONObject("source"),source.getJSONObject("authority"))&&actual.getString("producerRevision")==revision&&actual.getString("artworkHead")==head&&
@@ -139,7 +154,7 @@ internal object NexusArtworkPhysicalReference {
             }
         }
         if(covered>0){
-            verifyPlanarEvidence(actual);verifyAnisotropicEvidence(source,actual)
+            verifyPlanarEvidence(actual);verifyAnisotropicEvidence(source,actual);verifyThinFilmEvidence(source,actual)
             require(actual.getJSONArray("clip").toString()==JSONArray(listOf(ox.toLong(),oy.toLong(),rx-ox,ry-oy)).toString()&&
                 actual.getJSONArray("actualSensorOrigin").toString()==JSONArray(listOf(ox-fit[0],oy-fit[1])).toString()&&actual.getJSONArray("sampleCountRange").getLong(0)>=2&&
                 actual.getJSONArray("sampleCountRange").getLong(1)>=actual.getJSONArray("sampleCountRange").getLong(0))

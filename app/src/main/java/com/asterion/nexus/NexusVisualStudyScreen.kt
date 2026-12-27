@@ -846,9 +846,11 @@ private fun SignedStudyReport(type: String, visible: JSONObject?, reportView: JS
                     Text("Dynamics · ${motion.getInt("clockHz")} fps",style=MaterialTheme.typography.titleMedium)
                     motion.optJSONObject("cycle")?.let{cycle->
                         val count=cycle.getInt("playedFrames")
-                        if(cycle.getBoolean("sameSourceEndpoint")){
+                        if(cycle.getBoolean("sameSourceEndpoint")||cycle.optBoolean("identicalOriginalRasterEndpoint")){
                             Text("Closed playback · $count frames. The repeated endpoint confirms the return and does not add a pause.")
                             Text("${cycle.getInt("periodicDrivers")} paths close with matching position and speed. Any drifting path stays finite.")
+                        }else if(cycle.optBoolean("regionalClosureOnly")){
+                            Text("Finite source playback · $count frames. Selected regional motion repeats with an exact observed local seam.")
                         }else Text("Open playback · $count frames. Motion ends at the last observed position.")
                     }
                     val regions=motion.optInt("regionMask",65535)

@@ -250,9 +250,9 @@ pub(super) fn reciprocal(a:&mut Raster,z:&mut Raster,point:[i32;2],b:&mut Budget
 /// A pair of rasters is enough. An interval keeps its normalized results and
 /// a complete driver's current material location, not the backing frames.
 pub(super) fn observe(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
-    observe_projected(input,descriptors,dir,fps,regions,None,b)
+    observe_projected(input,descriptors,dir,fps,regions,None,false,b)
 }
-pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,mut projection:Option<&mut VideoProjection>,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,mut projection:Option<&mut VideoProjection>,regional_cycle:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     if input.len()<4||input.len()!=descriptors.len()||regions==0||!(1..=240).contains(&fps){
         return Err("E_SHAPE: complete ordered original-resolution Motion roster".into());
     }
@@ -266,9 +266,22 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
     let (mut previous,first)=open(0,b)?;
     let extent=previous.extent;
     let origin=|k:usize|[extent[0]*(2*(k%4)as i32+1)/8,extent[1]*(2*(k/4)as i32+1)/8];
+    let mut first_patches:[Option<[[u8;4];25]>;16]=[None;16];
+    if regional_cycle{
+        let old_work=b.limits.work;let old_read=b.limits.read_bytes;
+        b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/32);
+        b.limits.read_bytes=b.read_bytes.saturating_add(old_read.saturating_sub(b.read_bytes)/32);
+        let attempt=(||->Result<()>{
+            for k in 0..16{if regions&(1<<k)!=0{first_patches[k]=patch(&mut previous,origin(k),1,b)?;}}
+            Ok(())
+        })();
+        b.limits.work=old_work;b.limits.read_bytes=old_read;
+        match attempt{Ok(())=>{},Err(e)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{b.check()?;},Err(e)=>return Err(e)}
+    }
     let mut evidence=vec![first];
     let mut alive=[true;16];
     let mut position=[[0.;2];16];
+    let mut half_pixel_position=[[0i64;2];16];
     let mut paths:[Vec<[f64;2]>;16]=std::array::from_fn(|_|vec![[0.;2]]);
     let mut tracks=Vec::new();
     let mut phase=vec![0.];
@@ -298,7 +311,13 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
             let point=std::array::from_fn(|axis|centre[axis]+(position[k][axis]*sizes[axis]).round()as i32);
             let path_step=if point==centre{measured}else{reciprocal(&mut previous,&mut current,point,b)?};
             if let Some((movement,_))=path_step{
-                for axis in 0..2{position[k][axis]+=movement[axis];}
+                for axis in 0..2{
+                    position[k][axis]+=movement[axis];
+                    if regional_cycle{
+                        let step=(movement[axis]*sizes[axis]*2.).round()as i64;
+                        half_pixel_position[k][axis]=half_pixel_position[k][axis].checked_add(step).ok_or("E_LIMIT: exact Motion path displacement")?;
+                    }
+                }
                 paths[k].push(position[k]);
             }else{alive[k]=false;}
         }
@@ -318,29 +337,63 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
     for v in &mut phase{*v/=total;}
     let closed=evidence.first().zip(evidence.last()).is_some_and(|(first,last)|
         first["sha256"]==last["sha256"]&&first["rasterSha256"]==last["rasterSha256"]);
+    let raster_closed=regional_cycle&&evidence.first().zip(evidence.last()).is_some_and(|(first,last)|first["rasterSha256"]==last["rasterSha256"]);
+    let mut seam=[false;16];
+    if regional_cycle&&!raster_closed&&!closed{
+        let old_work=b.limits.work;let old_read=b.limits.read_bytes;
+        b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/16);
+        b.limits.read_bytes=b.read_bytes.saturating_add(old_read.saturating_sub(b.read_bytes)/16);
+        let attempt=(||->Result<()>{
+            for k in 0..16{
+                if !alive[k]||half_pixel_position[k]!=[0,0]||paths[k].len()!=input.len(){continue}
+                let Some(first)=first_patches[k]else{continue};
+                // Exact coordinate and byte-equal original material patch at
+                // the seam; no whole-raster equality or physical contact.
+                if let Some(last)=patch(&mut previous,origin(k),1,b)?{seam[k]=first==last;}
+            }Ok(())
+        })();
+        b.limits.work=old_work;b.limits.read_bytes=old_read;
+        match attempt{Ok(())=>{},Err(e)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{b.check()?;},Err(e)=>return Err(e)}
+        previous.unchanged(b)?;
+    }
     let mut drivers=serde_json::Map::new();
     let mut periodic=0usize;
     for k in 0..16{
         if !alive[k]||regions&(1<<k)==0||paths[k].len()!=input.len(){continue}
         let name=format!("screen/{}/{}",k/4,k%4);
-        let driver=path_driver_extent(&name,origin(k),&paths[k],fps,closed,extent);
+        let exact_cycle=regional_cycle&&half_pixel_position[k]==[0,0]&&(closed||raster_closed||seam[k]);
+        if exact_cycle{
+            // Reciprocal measurements are exact half-pixel displacements.
+            // Their integer sum is zero; erase only floating summation drift
+            // from the closing point, not any observed interior control.
+            *paths[k].last_mut().unwrap()=[0.,0.];
+        }
+        let driver=path_driver_extent(&name,origin(k),&paths[k],fps,closed||raster_closed||exact_cycle,extent);
         if driver["basis"]=="observed-periodic-hermite"{periodic+=1;}
         drivers.insert(name,driver);
     }
-    let complete=!drivers.is_empty()&&periodic==drivers.len();
+    let regional_only=regional_cycle&&!closed&&!raster_closed;
+    let complete=!drivers.is_empty()&&periodic==drivers.len()&&(!regional_only||drivers.len()==regions.count_ones()as usize);
     let motion=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(2),cycle:complete.then_some(true)};
     motion.validate()?;
     let events=events::describe(&motion,b)?;
     b.check()?;
-    let report=json!({"motion":{"activity":events,"drivers":drivers,"regionMask":regions,"phase":motion.phase,
+    let mut report=json!({"motion":{"activity":events,"drivers":drivers,"regionMask":regions,"phase":motion.phase,
         "rmsSpeed":speeds,"unresolvedTiles":uncertain,"coordination":groups,"clockHz":fps,
         "frame":"normalised screen","scope":"regional clocks and complete screen paths, no inferred anatomical correspondences",
         "cycle":{"sameSourceEndpoint":closed,"periodicDrivers":periodic,"allDriversPeriodic":complete,
-            "observedFrames":input.len(),"playedFrames":input.len()-usize::from(closed),
+            "observedFrames":input.len(),"playedFrames":input.len()-usize::from(closed||raster_closed),
             "seam":"matching controls and first derivatives required","physicalContact":"unknown"},
         "correspondence":{"schema":TRANSPORT,"sourceExtent":extent,"finalSample":"consecutive original pixels",
             "roundTripTolerancePixels":1,"previewUsedAsEvidence":false,"rasters":evidence}},
         "independentQuality":"unevaluated"});
+    if regional_cycle{
+        report["motion"]["cycle"]["identicalOriginalRasterEndpoint"]=json!(raster_closed);
+        report["motion"]["cycle"]["regionalClosureOnly"]=json!(regional_only&&complete);
+        report["motion"]["cycle"]["exactRegionalSeam"]=json!({"schema":"asterion.motion-local-exact-seam/1",
+            "halfPixelDisplacement":half_pixel_position,"originalPatchEquality":seam,"patchExtent":[5,5],
+            "wholeRasterEqualityInferredFromRegions":false,"sameMaterialContactEstablished":false});
+    }
     Ok((motion,report))
 }
 
@@ -472,6 +525,25 @@ mod tests{
             let mut older=row.clone();older["namespace"]=json!("legacy");older["model"]["correspondence"]=json!(1);
             assert!(super::super::scene_motion(&[&row,&older],&mut budget()).err().unwrap().to_string().contains("evidence versions"));
         }
+        Ok(())
+    }
+
+    #[test]fn independently_closed_local_motion_remains_distinct_from_whole_frame_loop()->Result<()>{
+        let dir=tempfile::tempdir()?;let root=dir.path().canonicalize()?;
+        let mut frames=[0,1,2,1,0].map(|i|fine(i,0));
+        frames[4][0]^=1; // outside selected central material regions
+        let stage=held(&root,"motion-source-00000000-0000-4000-8000-000000000004")?;
+        let(roots,refs)=roster(&stage,&frames)?;
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(Limits{work:800_000_000,read_bytes:512<<20,..Limits::default()},&cancel);
+        let(law,report)=observe_projected(&roots,&refs,&stage,24,0x0660,None,true,&mut budget)?;
+        assert_eq!(report["motion"]["cycle"]["sameSourceEndpoint"],false);
+        assert_eq!(report["motion"]["cycle"]["identicalOriginalRasterEndpoint"],false);
+        assert_eq!(report["motion"]["cycle"]["playedFrames"],5);
+        let seam=&report["motion"]["cycle"]["exactRegionalSeam"];
+        assert!(seam["originalPatchEquality"].as_array().unwrap().iter().any(|v|v==true));
+        if law.cycle==Some(true){assert_eq!(report["motion"]["cycle"]["regionalClosureOnly"],true);}
+        assert_eq!(seam["wholeRasterEqualityInferredFromRegions"],false);
         Ok(())
     }
 

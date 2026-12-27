@@ -48,7 +48,9 @@ internal object NexusNativeAcquisition {
         val stateGrant=maxOf(64L*1024*1024,trust.resources.getLong("memory_bytes")/8)
         require(stateBytes<=stateGrant&&positive(config,"maximumJournalBytes")>=stateBytes)
         config.optJSONObject("preparedObservationCache")?.let{cache->
-            require(cache.keys().asSequence().toSet()==setOf("maximumEntries","maximumBytes"))
+            require(cache.keys().asSequence().toSet() in setOf(setOf("maximumEntries","maximumBytes"),
+                setOf("maximumEntries","maximumBytes","projectionIdentity")))
+            if(cache.has("projectionIdentity"))require(cache.getString("projectionIdentity")=="standalone-image-export-content/1")
             // Identical limits to the native signed disposable cache; no
             // corpus or training population is limited by the slot count.
             NexusCorpusProtocol.integer(cache,"maximumEntries",1,minOf(8192L,stateBytes/2048))

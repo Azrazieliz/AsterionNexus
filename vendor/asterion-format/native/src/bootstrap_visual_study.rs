@@ -202,7 +202,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
     if profile=="K06"{
         // A repeated closing observation is evidence at precisely T. Do not
         // play it twice at T and T + 1/fps, or loop an open capture.
-        let closed=report["motion"]["cycle"]["sameSourceEndpoint"]==true;
+        let closed=report["motion"]["cycle"]["sameSourceEndpoint"]==true||report["motion"]["cycle"]["identicalOriginalRasterEndpoint"]==true;
         let span=rows.len()-usize::from(closed);
         let durations=Value::Array((0..span).map(|_|json!({"numerator":1,"denominator":report["motion"]["clockHz"]})).collect());
         b.charge((span*N*256) as u64,0)?;
@@ -741,6 +741,7 @@ impl NativeSession{
             let (law,report)=if original_motion{
                 let descriptors=q["motionOriginalRasters"].as_array().ok_or("E_TYPE: held original Motion raster roster")?;
                 let source=self.source.reader.restart_path().ok_or("E_PERMISSION: physically held Creator Motion scope required")?;
+                let regional_cycle=!independent&&q["motionCycleEvidencePolicy"]=="exact-local-seam/1";
                 let learned=(!independent&&q["motionAcquiredInterpretationPolicy"]=="original-raster-windows/1").then(||
                     manifest.exports.get("interpret/video").and_then(|e|motion_semantics::dims(&root,&form,&e.object.to_string()))).flatten();
                 let projection=learned.and_then(|(dims,tokens)|{
@@ -755,7 +756,7 @@ impl NativeSession{
                 if let Some((dims,tokens,count,memory))=projection{
                     if let Ok(_projection_hold)=self.reserve_external(memory){
                         let mut captured=crate::knowledge_media::VideoProjection::new(dims,count,b.limits.work.saturating_sub(b.work)/8);
-                        let(law,mut report)=crate::knowledge_media::observe_projected_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,&mut captured,b)?;
+                        let(law,mut report)=crate::knowledge_media::observe_projected_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,&mut captured,regional_cycle,b)?;
                         let old=b.limits.work;
                         b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/2);
                         let optional=self.acquired_motion_windows(&captured,tokens,descriptors,fps,b,&cancel);
@@ -767,8 +768,8 @@ impl NativeSession{
                             Err(error)=>return Err(error)
                         }
                         (law,report)
-                    }else{crate::knowledge_media::observe_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,b)?}
-                }else{crate::knowledge_media::observe_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,b)?}
+                    }else{crate::knowledge_media::observe_original_rasters_cycle(input,descriptors,source,&q["motionOriginalStage"],fps,regions,regional_cycle,b)?}
+                }else{crate::knowledge_media::observe_original_rasters_cycle(input,descriptors,source,&q["motionOriginalStage"],fps,regions,regional_cycle,b)?}
             }else{crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?};
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
