@@ -59,6 +59,12 @@ internal object NexusKnowledgeCloudArchive {
             arrayOf(scope,System.currentTimeMillis().toString())).use{r->
             if(!r.moveToFirst())null else NexusPrivateReviewSource.Binding("knowledge",r.getString(1),r.getString(0),r.getString(2),r.getString(3),r.getString(1),r.getLong(4))
         }
+        fun committed(pin:NexusPrivateReviewSource.Binding){
+            // Wake only the same durable intent and its existing scope. A
+            // receipt update must never reopen a verified archive.
+            writableDatabase.execSQL("UPDATE issued SET next_at=0 WHERE namespace=? AND sha=? AND revision=? AND bytes=? AND done=0",
+                arrayOf(pin.namespace,pin.sha,pin.revision,pin.bytes))
+        }
         fun result(scope:String,pin:NexusPrivateReviewSource.Binding,done:Boolean){
             writableDatabase.execSQL("UPDATE issued SET done=?,next_at=? WHERE scope=? AND namespace=? AND sha=? AND revision=? AND bytes=?",
                 arrayOf(if(done)1 else 0,if(done)0L else System.currentTimeMillis()+15*60_000L,scope,pin.namespace,pin.sha,pin.revision,pin.bytes))
@@ -67,6 +73,18 @@ internal object NexusKnowledgeCloudArchive {
     private val workerLock=java.util.concurrent.locks.ReentrantLock()
     private const val NOW="nexus-issued-knowledge-archive"
     private const val PERIODIC="nexus-issued-knowledge-archive-periodic"
+    /** Persist intake *before* the local signed receipt is committed. A
+     * crash at any later boundary leaves an exact queued pin independent of
+     * Library index/UI publication. The worker must reopen the actual issued
+     * receipt before any transfer, so a not-yet-committed intent cannot upload. */
+    fun recordIntent(c:Context,pin:NexusPrivateReviewSource.Binding){
+        val scope=FgPermanentStorage.current(c)?.browser.orEmpty()
+        Ledger(c).use{it.insert(scope,pin)}
+    }
+    fun receiptCommitted(c:Context,pin:NexusPrivateReviewSource.Binding){
+        Ledger(c).use{it.committed(pin)}
+        schedule(c)
+    }
     fun offer(c:Context,refs:List<NexusResultIndex.Ref>){
         if(refs.isEmpty())return
         val scope=FgPermanentStorage.current(c)?.browser.orEmpty()
