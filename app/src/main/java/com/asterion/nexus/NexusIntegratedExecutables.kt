@@ -1507,6 +1507,11 @@ internal object NexusIntegratedExecutables {
                     report.getString("beforeRevision")==current.binding.revision&&journal.getBoolean("lineageComplete")&&
                     report.getString("checkpoint")==journal.getString("checkpointSha256")&&
                     report.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
+                if(pin.profile=="E06"){
+                    val marker=journal.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)
+                    val observed=report.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)
+                    require(if(marker==null)observed==null else observed!=null&&p.same(marker,observed))
+                }
                 val audit=NexusPairedDecision.adjudicate(pin.profile,next,report)
                 require(audit.getString("decision")=="beneficial"&&p.same(audit,report.getJSONObject("assessment")))
             }

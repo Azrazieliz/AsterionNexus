@@ -884,6 +884,13 @@ internal object NexusCreatorTraining {
         val signed=checkNotNull(fullTerminal(c,id,profile,signal))
         require(signed.requestSha==journal.getString("requestSha256")&&signed.checkpointSha==journal.getString("checkpointSha256")&&
             signed.approval==journal.getString("approvalBinding"))
+        if(profile=="E06"){
+            val raw=Journal(c,id,full=NexusFullAcquisition.route("E06"),signal=signal).read(0)
+            require(sha(raw.raw)==signed.requestSha)
+            val marker=NexusVoiceSupervisedCorrection.marker(raw.json())
+            val retained=journal.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)
+            require(if(marker==null)retained==null else retained!=null&&p.same(marker,retained))
+        }
     }
 
     /** Read just the enrolled signed endpoints to estimate a volume.
@@ -1732,6 +1739,7 @@ internal object NexusCreatorTraining {
                 .put("cumulative",parentSha!=null)
                 .apply{
                     if(focus!=null)put("refinementFocus",focus)
+                    if(route.profile=="E06")NexusVoiceSupervisedCorrection.marker(checked.request)?.let{put(NexusVoiceSupervisedCorrection.FIELD,p.copy(it))}
                     journal.voiceTopologyTransition()?.let{put("voiceTopologyTransition",it)}
                     checked.previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.takeIf{it.optString("schema")=="asterion.text-foundation-transfer/1"}?.let{put("foundationInitialization",it)}

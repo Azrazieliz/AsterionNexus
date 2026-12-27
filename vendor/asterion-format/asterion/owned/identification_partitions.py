@@ -62,7 +62,8 @@ def _partitions(subjects,masks,measurements,features,*,source,policy,budget):
                 "featureCosine":cosine,"duplicateProbability":probability,"state":state,"calibration":policy["revision"]})
     frontier=[{"groups":[[region] for region in regions],"separations":[],"logProbability":0.}]
     position=0;reason=None
-    for pair in pairs:
+    search_pairs=sorted(pairs,key=lambda pair: {"duplicate-inferred":0,"distinct-inferred":1,"ambiguous":2}[pair["state"]])
+    for pair in search_pairs:
         if position>=policy["maximum_pairs_per_stage"]:
             reason="pair-stage-bound";break
         proposed=[]
@@ -96,6 +97,14 @@ def _partitions(subjects,masks,measurements,features,*,source,policy,budget):
     alternatives=[]
     if complete:
         for state in frontier:
+            membership={region:i for i,group in enumerate(state["groups"]) for region in group}
+            separations=[];score=0.
+            for pair in pairs:
+                duplicate=membership[pair["left"]]==membership[pair["right"]]
+                if not duplicate:separations.append([pair["left"],pair["right"]])
+                probability=pair["duplicateProbability"]
+                if probability is not None:score+=math.log(max(1e-300,probability if duplicate else 1-probability))
+            state={**state,"separations":separations,"logProbability":score}
             groups=[]
             for members in state["groups"]:
                 actual=np.zeros_like(masks[members[0]],dtype=np.bool_)
@@ -108,7 +117,7 @@ def _partitions(subjects,masks,measurements,features,*,source,policy,budget):
             alternatives.append({**state,"subjects":groups})
     return {"complete":complete,"alternatives":alternatives,"pairs":pairs,
         "continuation":None if complete else {"pairIndex":position,"frontier":frontier,"reason":reason,
-            "source":source,"calibration":policy["revision"],"requiresAuthenticatedTaskResume":True},
+            "source":source,"calibration":policy["revision"],"searchPairs":search_pairs,"requiresAuthenticatedTaskResume":True},
         "calibration":policy["revision"],"canonicalWrite":False}
 
 

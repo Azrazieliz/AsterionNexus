@@ -368,6 +368,10 @@ internal object NexusProductionComparison {
         report.put("frozenCases",p.copy(spec)).put("independence","Frozen inputs and known source digests checked. Related works, paraphrases and historical overlap are unverified.")
         try{
             NexusCreatorTraining.verifyTrial(c,journal,pin.profile,signal)
+            if(pin.profile=="E06")journal.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)?.let{marker->
+                report.put(NexusVoiceSupervisedCorrection.FIELD,p.copy(marker))
+                NexusVoiceCorrectiveComparison.admit(pin.profile,report)
+            }
             for(case in cases)for(stream in 0 until NexusPairedDecision.streams(pin.profile)){
                 val id=case.getString("caseId")
                 measured.put(JSONObject().put("case",id).put("purpose",case.getString("purpose"))

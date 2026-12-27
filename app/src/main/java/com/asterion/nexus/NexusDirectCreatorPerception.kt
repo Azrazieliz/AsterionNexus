@@ -47,7 +47,9 @@ internal class NexusDirectCreatorPerception private constructor(
             effort.record(Math.addExact(receipt.getLong("fuel"),receipt.getLong("hostWork")))
             row.put("outputSha256",p.digest(actual)).put("complete",actual.getBoolean("complete"))
                 .put("decodePolicy",actual.opt("decode_policy")).put("searchState",actual.optJSONObject("bounded_search")?.optString("reason"))
-                .put("alternatives",NexusCreatorPerceptionCore.alternatives(actual,if(media==null)text else null))
+                .put("alternatives",NexusCreatorPerceptionCore.alternatives(actual,if(media==null)text else null,
+                    work={used->signal.throwIfCanceled();effort.prepare(used)},
+                    admit={bytes->NexusJournalWire.admitLocal(bytes,2)}))
             return actual.getBoolean("complete")&&row.getJSONArray("alternatives").length()>0
         }catch(e:OperationCanceledException){throw e}
         catch(e:Exception){signal.throwIfCanceled();if(e.message?.contains("E_INTEGRITY: Creator acquired specialist execution receipt")==true)throw e

@@ -49,34 +49,94 @@ pub(super) fn schema(tokens:u64)->Result<Value>{
     Ok(json!({"type":"object","minProperties":1,"maxProperties":tokens,"propertyNames":{"type":"string","minLength":1,"maxLength":max},
         "additionalProperties":{"oneOf":values}}))
 }
-fn support(value:&Value,path:&str,text:&str,out:&mut Vec<Value>,b:&mut Budget<'_>)->Result<()>{
-    b.charge(path.len()as u64+1,0)?;match value{
-        Value::Object(m)=>for(key,v)in m{support(v,&format!("{path}/{}",key.replace('~',"~0").replace('/',"~1")),text,out,b)?;},
-        Value::Array(a)=>for(i,v)in a.iter().enumerate(){support(v,&format!("{path}/{i}"),text,out,b)?;},
-        Value::String(literal)if !literal.is_empty()=>{
-            // Every possible exact original occurrence, including overlapping
-            // matches. No semantic source assertion is inferred by matching.
-            let mut cursor=0usize;
-            loop{
-                b.charge(text.len().saturating_sub(cursor)as u64+1,0)?;
-                let Some(found)=text[cursor..].find(literal)else{break};let start=cursor+found;let end=start+literal.len();
-                out.push(json!({"path":path,"startByte":start,"endByte":end}));
-                cursor=start+text[start..].chars().next().unwrap().len_utf8();
+// Exact per-window shared literal preparation. Each distinct hypothesis is
+// scanned once, including overlapping matches; role and alternative aliases
+// reuse that byte-coordinate index. KMP failure links avoid suffix rescans.
+use std::collections::BTreeMap;
+struct LiteralIndex<'a>{text:&'a str,spans:BTreeMap<String,Vec<(usize,usize)>>,work_end:u64,memory_end:u64,used:u64}
+impl LiteralIndex<'_>{
+    fn work(&self,b:&mut Budget<'_>,work:u64)->Result<()>{
+        if b.work.checked_add(work).is_none_or(|n|n>self.work_end){return Err("E_RESOURCE_EXHAUSTED: exact literal preparation work".into())}
+        b.charge(work,0)
+    }
+    fn memory(&mut self,n:u64)->Result<()>{
+        self.used=self.used.checked_add(n).filter(|n|*n<=self.memory_end).ok_or("E_RESOURCE_EXHAUSTED: exact literal preparation memory")?;Ok(())
+    }
+    fn prepare(&mut self,literal:&str,b:&mut Budget<'_>)->Result<()>{
+        self.work(b,literal.len()as u64+1)?;
+        if self.spans.contains_key(literal){return Ok(())}
+        let pattern=literal.as_bytes();
+        let cost=(pattern.len()as u64).checked_mul(9).and_then(|n|n.checked_add(128)).ok_or("E_RESOURCE_EXHAUSTED: literal index extent")?;
+        self.memory(cost)?;
+        let mut failure=vec![0usize;pattern.len()];let mut state=0;
+        for i in 1..pattern.len(){
+            self.work(b,1)?;
+            while state>0&&pattern[state]!=pattern[i]{self.work(b,1)?;state=failure[state-1];}
+            if pattern[state]==pattern[i]{state+=1;}failure[i]=state;
+        }
+        state=0;let mut spans=Vec::new();let text=self.text;
+        for(i,&byte)in text.as_bytes().iter().enumerate(){
+            self.work(b,1)?;
+            while state>0&&pattern[state]!=byte{self.work(b,1)?;state=failure[state-1];}
+            if pattern[state]==byte{state+=1;}
+            if state==pattern.len(){
+                let end=i+1;let start=end-pattern.len();
+                if !text.is_char_boundary(start)||!text.is_char_boundary(end){return Err("E_INTEGRITY: UTF-8 literal boundary".into())}
+                self.memory(32)?;spans.push((start,end));state=failure[state-1];
             }
-        },_=>{}
-    }Ok(())
+        }
+        self.spans.insert(literal.to_owned(),spans);Ok(())
+    }
+    fn support(&mut self,value:&Value,path:&str,out:&mut Vec<Value>,b:&mut Budget<'_>,depth:u32)->Result<()>{
+        if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: literal nesting".into())}
+        self.work(b,path.len()as u64+1)?;
+        match value{
+            Value::Object(m)=>for(key,v)in m{self.support(v,&format!("{path}/{}",key.replace('~',"~0").replace('/',"~1")),out,b,depth+1)?;},
+            Value::Array(a)=>for(i,v)in a.iter().enumerate(){self.support(v,&format!("{path}/{i}"),out,b,depth+1)?;},
+            Value::String(literal)if !literal.is_empty()=>{
+                self.prepare(literal,b)?;
+                let n=self.spans[literal].len()as u64;
+                self.memory(n.checked_mul(path.len()as u64+256).ok_or("E_RESOURCE_EXHAUSTED: literal witness extent")?)?;
+                self.work(b,n.checked_mul(path.len()as u64+1).ok_or("E_RESOURCE_EXHAUSTED: literal witness work")?)?;
+                for &(start,end)in &self.spans[literal]{out.push(json!({"path":path,"startByte":start,"endByte":end}));}
+            },_=>{}
+        }Ok(())
+    }
 }
-pub(super) fn alternatives(output:&Value,text:&str,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn alternatives_with_grant(output:&Value,text:&str,b:&mut Budget<'_>,work_end:u64,memory_end:u64)->Result<Value>{
+    let mut index=LiteralIndex{text,spans:BTreeMap::new(),work_end:work_end.min(b.limits.work),memory_end:memory_end.min(b.limits.memory_bytes),used:0};
     let mut values=Vec::new();
     for row in output["values"].as_array().into_iter().flatten(){
         b.branch()?;let value=&row["value"];if value.as_object().is_none_or(|m|m.is_empty()){continue;}
-        let mut literal=Vec::new();support(value,"",text,&mut literal,b)?;
+        index.memory(crate::native_program::value_bytes(value,index.memory_end,0)?.saturating_add(128))?;
+        let mut literal=Vec::new();index.support(value,"",&mut literal,b,0)?;
         values.push(json!({"value":value,"literalSupport":literal,"searchComplete":output["complete"]==true,"independentlyAccepted":false}));
     }
     Ok(json!(values))
 }
+#[cfg(test)]fn alternatives(output:&Value,text:&str,b:&mut Budget<'_>)->Result<Value>{
+    let work=b.limits.work;let memory=b.limits.memory_bytes;
+    alternatives_with_grant(output,text,b,work,memory)
+}
 #[cfg(test)]mod tests{
     use super::*;use std::sync::atomic::AtomicBool;
+    #[test]fn repetitive_overlapping_literals_share_exact_work_and_keep_all_roles()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(Default::default(),&c);
+        let text=format!("{}雪雪雪","a".repeat(4096));
+        let output=json!({"complete":true,"values":[{"value":{"x":"aa","y":"aa","z":"雪雪"}},{"value":{"x":"aa"}}]});
+        let result=alternatives(&output,&text,&mut b)?;
+        assert_eq!(result[0]["literalSupport"].as_array().unwrap().len(),4095*2+2);
+        assert_eq!(result[1]["literalSupport"].as_array().unwrap().len(),4095);
+        assert_eq!(result[0]["literalSupport"][4095*2],json!({"path":"/z","startByte":4096,"endByte":4102}));
+        // Previous suffix-based accounting alone exceeded 25 million
+        // work units on the repeated aa roles; exact shared scan remains
+        // proportional to original bytes and required output witnesses.
+        assert!(b.work<100_000);
+        let mut restricted=Budget::new(Default::default(),&c);
+        let m=restricted.limits.memory_bytes;
+        assert!(alternatives_with_grant(&output,&text,&mut restricted,100,m).is_err());
+        Ok(())
+    }
     #[test]fn only_exact_complete_utf8_original_is_eligible_for_inference()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(Default::default(),&c);let raw="雪 and 🌸";
         let native=json!({"observations":[{"selection":{"text":raw,"start":0,"end":raw.chars().count(),"units":"Unicode scalar positions"}}]});

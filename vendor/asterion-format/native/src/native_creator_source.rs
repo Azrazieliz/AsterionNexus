@@ -900,7 +900,15 @@ impl NativeSession{
             if output["namespace"]!=self.source.namespace()||output["revision"]!=self.source.revision(){return Err("E_INTEGRITY: acquired text observer source revision changed".into())}
             let actual=&output["result"];crate::native_session::text_specialists::creator_receipt(route,actual)?;
             if !route.is_null(){row["textSpecialistExecution"]=actual["textSpecialistExecution"].clone();}
-            let alternatives=acquired_text::alternatives(actual,window.text,b)?;
+            let alternatives=match acquired_text::alternatives_with_grant(actual,window.text,b,work_end,memory_end.saturating_sub(held)){
+                Ok(values)=>values,
+                Err(error)if error.to_string().starts_with("E_RESOURCE")=>{
+                    b.check()?;row["complete"]=json!(false);row["technicalState"]=json!("exact-literal-preparation-pending");
+                    let extent=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;
+                    if held.checked_add(extent).is_some_and(|n|n<=memory_end){reservations.push(self.reserve_external(extent)?);held+=extent;rows.push(row);}
+                    return Ok(None)
+                },Err(error)=>return Err(error)
+            };
             let success=actual["complete"]==true&&alternatives.as_array().is_some_and(|a|!a.is_empty());
             row["outputSha256"]=json!(operative::digest_metered("native-creator-text-interpretation-output/1",actual,&mut|n|b.charge(n,0))?);
             row["complete"]=actual["complete"].clone();row["decodePolicy"]=actual["decode_policy"].clone();row["searchState"]=actual["bounded_search"]["reason"].clone();row["alternatives"]=alternatives;

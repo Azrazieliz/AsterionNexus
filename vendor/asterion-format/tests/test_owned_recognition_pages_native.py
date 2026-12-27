@@ -47,6 +47,57 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         with self.library.open(path, trustedKeys=self.trust, compute=True, budget=native_fixture_budget()) as session:
             return session.request({"method": "nativeInvoke", "operation": "numeric-ranking", "inputs": {}})["result"]["value"]
 
+    def test_partition_solver_uses_late_actual_mask_and_landmark_evidence_to_settle_partial_views(self):
+        import math
+        from asterion.owned.identification_partitions_native import partition_functions
+        from asterion.owned.resolver_native import var, get
+        from asterion.owned.construction_native import range_
+        policy={"revision":"fixture-only","evidence":["numeric-partition-fixture"],"independent":True,
+                "logistic_coefficients":[-5.,10.,0.,0.,0.],"minimum_shared_landmarks":1,
+                "maximum_frontier_states":1,"maximum_pairs_per_stage":6,
+                "maximum_distinct_probability":.1,"minimum_duplicate_probability":.9}
+        left=[True,True,False,False];right=[False,False,True,True]
+        masks=[left,right,left,right]
+        seen=[{0},{1},{0,2},{1,2}]
+        measures=[{"landmarks":[{"status":"observed-inferred" if i in visible else "not-visible",
+            "position":[.2,.3],"covariance":[[.01,0.],[0.,.01]]} for i in range(3)]} for visible in seen]
+        subjects=[{"identity":f"source-crop-{i}","region":i} for i in range(4)]
+        functions=partition_functions(policy)
+        value=self.invoke(call("partition.all",const(subjects),const(masks),const(measures),
+            const({"shape":[1,4,2],"values":[1.,0.]*4}),const({"sha256":"a"*64})),extra_functions=functions)
+        self.assertTrue(value["complete"])
+        pairs=value["pairs"]
+        self.assertEqual(pairs[0]["state"],"ambiguous")
+        self.assertIsNone(pairs[0]["duplicateProbability"])
+        self.assertEqual([(p["left"],p["right"],p["state"]) for p in pairs if p["state"]!="ambiguous"],
+                         [(0,2,"duplicate-inferred"),(1,3,"duplicate-inferred"),(2,3,"distinct-inferred")])
+        self.assertEqual(len(value["alternatives"]),1)
+        leaf=value["alternatives"][0]
+        self.assertEqual(leaf["groups"],[[0,2],[1,3]])
+        self.assertEqual([g["mask"] for g in leaf["subjects"]],[left,right])
+        self.assertEqual(leaf["separations"],[[0,1],[0,3],[1,2],[2,3]])
+        expected=sum(math.log(p["duplicateProbability"] if p["state"]=="duplicate-inferred" else 1-p["duplicateProbability"])
+                     for p in pairs if p["duplicateProbability"] is not None)
+        self.assertAlmostEqual(leaf["logProbability"],expected)
+        self.assertFalse(value["canonicalWrite"])
+        initial={"pairIndex":0,"paused":False,"reason":None,"frontier":[
+            {"groups":[[i] for i in range(4)],"separations":[],"logProbability":0.0}]}
+        def solve(search):
+            return {"op":"fold","value":range_(const(len(pairs))),"initial":const(initial),
+                    "body":call("partition.stage",var("acc"),search)}
+        legacy=self.invoke(solve(const(pairs)),extra_functions=functions)
+        self.assertEqual(legacy["pairIndex"],0)
+        self.assertTrue(legacy["paused"])
+        conflict=[dict(p,state="duplicate-inferred",duplicateProbability=.95) if (p["left"],p["right"])==(0,1) else p for p in pairs]
+        # The transitive duplicate component now contradicts the measured 2–3 separation.
+        contradicted=self.invoke(solve(call("partition.schedule",const(conflict))),extra_functions=functions)
+        self.assertEqual(contradicted["frontier"],[])
+        self.assertTrue(contradicted["paused"])
+        unknown=[dict(p,state="ambiguous",duplicateProbability=.5) for p in pairs]
+        blocked=self.invoke(solve(call("partition.schedule",const(unknown))),extra_functions=functions)
+        self.assertEqual(blocked["pairIndex"],0)
+        self.assertTrue(blocked["paused"])
+
     def test_decision_reduction_is_invariant_to_page_boundaries_and_retains_exact_best_evidence(self):
         values = [0.31, None, 0.95, 0.12, 0.72, 0.94, None]
         candidates = [{"identity": f"numeric-case-{index}", "probability": value, "status": "numeric-only", "graph": {"largeActualWitness": [index] * 100}}

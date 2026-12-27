@@ -11,6 +11,7 @@ pub(super) const FEEDBACK_PLAN:&str="asterion.artwork-k01-latent-reference-plan/
 pub(super) const FEEDBACK:&str="asterion.artwork-k01-reference-observation/1";
 #[path="artwork_identity_local.rs"] mod local;
 pub(super) use local::LocalMap;
+pub(super) fn assess_local(plan:&Value,map:&LocalMap,b:&mut Budget<'_>)->Result<Option<Value>>{local::assess(&plan["local"],map,plan["referenceViews"].as_array().ok_or("E_EVIDENCE: local source roster")?.len(),b)}
 fn sha(v:&Value)->Result<&str>{v.as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))).ok_or_else(||"E_INTEGRITY: Artwork reference digest".into())}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: Artwork reference latent".into())}
 fn pin(v:&Value)->Result<()>{if v["profile"]!="K01"||v["namespace"].as_str().is_none_or(str::is_empty){return Err("E_SCOPE: actual K01 reference pin".into());}for k in ["revision","sha256","manifestChunk"]{sha(&v[k])?;}Ok(())}
@@ -91,6 +92,9 @@ fn digest(value:&Value,b:&mut Budget<'_>)->Result<String>{
         let rows=canonical["local"]["cells"].as_array_mut().ok_or("E_SHAPE: actual K01 local field")?;
         for row in rows{let values=row["delta"].as_array().ok_or("E_SHAPE: typed K01 local field")?.iter().map(finite).collect::<Result<Vec<_>>>()?;row["delta"]=json!(values);}
     }
+    if let Some(rows)=canonical.get_mut("local").and_then(|v|v.get_mut("assessment")).and_then(|v|v.get_mut("cells")).and_then(Value::as_array_mut){
+        for row in rows{for key in ["low","high","scale","confidence"]{row[key]=json!(finite(&row[key])?);}}
+    }
     if canonical["schema"]==FEEDBACK_PLAN{
         canonical["parentSupport"]=json!(finite(&canonical["parentSupport"])?);
         let fields=canonical["envelope"].as_array_mut().ok_or("E_TYPE: actual independent visual envelope")?;
@@ -118,6 +122,14 @@ pub(super) fn seal_local(identity:&str,knowledge:&Value,parent:&Value,views:&[Va
     let mut value=seal(identity,knowledge,parent,views,bounds,delta,revision,head,style,b)?;
     if references.len()!=views.len(){return Err("E_EVIDENCE: exact K01 local source roster".into());}
     value["schema"]=json!(LOCAL_PLAN);value["local"]=local::plan(references,parent_map,b)?;
+    local::Field::parse(&value["local"],c,views.len())?;
+    value["digest"]=json!(digest(&value,b)?);Ok(value)
+}
+pub(super) fn seal_local_assessed(identity:&str,knowledge:&Value,parent:&Value,views:&[Value],bounds:[f64;4],delta:Vec<f64>,references:&[LocalMap],parent_map:&LocalMap,revision:&str,head:&str,style:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let c=delta.len();
+    let mut value=seal(identity,knowledge,parent,views,bounds,delta,revision,head,style,b)?;
+    if references.len()!=views.len(){return Err("E_EVIDENCE: exact K01 local source roster".into());}
+    value["schema"]=json!(LOCAL_PLAN);value["local"]=local::plan_assessed(references,parent_map,b)?;
     local::Field::parse(&value["local"],c,views.len())?;
     value["digest"]=json!(digest(&value,b)?);Ok(value)
 }

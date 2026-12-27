@@ -175,6 +175,10 @@ internal object NexusCreatorPerceptionCore {
         private var expected=0L
         fun next()=allowance>used&&(expected==0L||expected<=allowance-used)
         fun record(work:Long){if(work<=0){used=allowance;return};used=(used+work.coerceAtMost(Long.MAX_VALUE-used));expected=maxOf(expected,work)}
+        fun prepare(work:Long){
+            require(work>=0&&work<=remaining()){"E_RESOURCE_EXHAUSTED: exact literal preparation work"}
+            used=Math.addExact(used,work)
+        }
         fun spent()=used
         fun remaining()=(allowance-used).coerceAtLeast(0)
         fun fairShare(remainingSources:Int):Long {
@@ -187,7 +191,38 @@ internal object NexusCreatorPerceptionCore {
             return left>0&&(expected==0L||expected<=left)
         }
     }
-    fun alternatives(output:JSONObject,text:String?):JSONArray {
+    fun alternatives(output:JSONObject,text:String?,work:(Long)->Unit={},admit:(Long)->Boolean={true}):JSONArray {
+        val source=text?.toByteArray(Charsets.UTF_8)
+        require(source==null||String(source,Charsets.UTF_8)==text)
+        var memory=source?.size?.toLong()?:0L
+        fun reserve(n:Long){memory=Math.addExact(memory,n);require(admit(memory)){"E_RESOURCE_EXHAUSTED: exact literal preparation memory"}}
+        val cache=hashMapOf<String,List<Pair<Int,Int>>>()
+        fun spans(pattern:String):List<Pair<Int,Int>>{
+            work(pattern.length.toLong()+1)
+            return cache.getOrPut(pattern){
+                val bytes=pattern.toByteArray(Charsets.UTF_8)
+                if(String(bytes,Charsets.UTF_8)!=pattern)return@getOrPut emptyList()
+                reserve(bytes.size.toLong()*9+128)
+                val fail=IntArray(bytes.size);var state=0
+                for(i in 1 until bytes.size){
+                    work(1)
+                    while(state>0&&bytes[state]!=bytes[i]){work(1);state=fail[state-1]}
+                    if(bytes[state]==bytes[i])state++
+                    fail[i]=state
+                }
+                state=0;val locations=ArrayList<Pair<Int,Int>>()
+                checkNotNull(source).forEachIndexed{i,byte->
+                    work(1)
+                    while(state>0&&bytes[state]!=byte){work(1);state=fail[state-1]}
+                    if(bytes[state]==byte)state++
+                    if(state==bytes.size){
+                        reserve(48);locations+=i+1-bytes.size to i+1
+                        state=fail[state-1]
+                    }
+                }
+                locations
+            }
+        }
         val result=JSONArray()
         // A syntactically complete value from truncated search remains a
         // hypothesis, never evidence that alternatives were exhausted.
@@ -202,14 +237,11 @@ internal object NexusCreatorPerceptionCore {
                         is JSONObject->item.keys().forEach{visit(item.opt(it),path+"/"+it.replace("~","~0").replace("/","~1"))}
                         is JSONArray->for(j in 0 until item.length())visit(item.opt(j),path+"/"+j)
                         is String->if(item.isNotEmpty()){
-                            // Preserve every exact candidate occurrence, not
-                            // a fabricated unique location at the first match.
-                            var index=text.indexOf(item)
-                            while(index>=0){
-                                literal.put(JSONObject().put("path",path)
-                                    .put("startByte",text.substring(0,index).toByteArray(Charsets.UTF_8).size)
-                                    .put("endByte",text.substring(0,index+item.length).toByteArray(Charsets.UTF_8).size))
-                                index=text.indexOf(item,index+1)
+                            // Each literal scans the exact UTF-8 source only
+                            // once, even when multiple alternatives reuse it.
+                            for((start,end) in spans(item)){
+                                work(path.length.toLong()+1);reserve(path.length.toLong()*2+256)
+                                literal.put(JSONObject().put("path",path).put("startByte",start).put("endByte",end))
                             }
                         }
                     }

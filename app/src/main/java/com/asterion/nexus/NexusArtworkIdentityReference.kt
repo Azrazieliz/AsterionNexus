@@ -135,7 +135,7 @@ internal object NexusArtworkIdentityReference {
             actual.optLong("parentEncoderAttemptedInvocations",1)>=1)
         return actual
     }
-    fun hasAssessment(plan:JSONObject)=plan.optString("schema")==FEEDBACK_PLAN&&plan.optJSONArray("envelope")?.length()?.let{it>0}==true
+    fun hasAssessment(plan:JSONObject)=plan.optString("schema")==FEEDBACK_PLAN&&(plan.optJSONArray("envelope")?.length()?.let{it>0}==true||plan.optJSONObject("local")?.optJSONObject("assessment")?.optJSONArray("cells")?.length()?.let{it>0}==true)
     fun verifyAssessment(plan:JSONObject,crop:JSONObject,actual:JSONObject):JSONObject{
         val raw=bytes(crop.getString("rgba"));require(raw.size%4==0)
         val supportSha=sha(ByteArray(raw.size/4){raw[it*4+3]})
@@ -145,7 +145,20 @@ internal object NexusArtworkIdentityReference {
             actual.getString("rasterSha256")==crop.getString("parentRasterSha256")&&actual.getString("projectionSha256")==crop.getString("projectionSha256")&&
             actual.getString("artisticAcceptance")=="unreviewed"&&!actual.getBoolean("identityEstablished")&&
             actual.getInt("stableChannels")==plan.getJSONArray("envelope").length()&&actual.getDouble("support") in 0.0..1.0&&
-            actual.getDouble("normalizedObservedDistance").let{it.isFinite()&&it>=0.0})
+            (if(actual.getInt("stableChannels")==0)actual.isNull("normalizedObservedDistance")else actual.getDouble("normalizedObservedDistance").let{it.isFinite()&&it>=0.0}))
+        plan.optJSONObject("local")?.optJSONObject("assessment")?.let{expected->
+            val observed=actual.getJSONObject("localObservedAppearance")
+            require(observed.getString("schema")==expected.getString("schema")&&observed.getInt("sourceCells")==expected.getJSONArray("cells").length()&&
+                !observed.getBoolean("claimsIdentity")&&!observed.getBoolean("claimsNamedPart"))
+            val cells=expected.getJSONArray("cells");val byIndex=(0 until cells.length()).map{cells.getJSONObject(it)}.associateBy{it.getInt("index")}
+            val measured=observed.getJSONArray("cells");var previous=-1
+            for(i in 0 until measured.length()){
+                val row=measured.getJSONObject(i);val index=row.getInt("index");val source=checkNotNull(byIndex[index])
+                require(index>previous&&row.getInt("channel")==source.getInt("channel")&&row.getDouble("confidence")==source.getDouble("confidence")&&
+                    row.getDouble("support") in 0.0..1.0&&row.getDouble("support")>0&&row.getDouble("distance").let{it.isFinite()&&it>=0})
+                previous=index
+            }
+        }
         return actual
     }
     /** Signed reference distance only adjudicates comparative observed
@@ -163,8 +176,22 @@ internal object NexusArtworkIdentityReference {
             val other=byPlan[digest]?:return null
             if(row.getString("identity")!=other.getString("identity")||row.getInt("stableChannels")!=other.getInt("stableChannels")||
                 row.getString("supportSha256")!=other.getString("supportSha256"))return null
-            val x=row.getDouble("normalizedObservedDistance");val y=other.getDouble("normalizedObservedDistance")
-            if(x+1e-8<y)gain=true else if(y+1e-8<x)loss=true
+            if(row.isNull("normalizedObservedDistance")!=other.isNull("normalizedObservedDistance"))return null
+            if(!row.isNull("normalizedObservedDistance")){val x=row.getDouble("normalizedObservedDistance");val y=other.getDouble("normalizedObservedDistance");if(x+1e-8<y)gain=true else if(y+1e-8<x)loss=true}
+            val local=row.optJSONObject("localObservedAppearance");val prior=other.optJSONObject("localObservedAppearance")
+            if((local==null)!=(prior==null))return null
+            if(local!=null&&prior!=null){
+                if(local.getInt("sourceCells")!=prior.getInt("sourceCells"))return null
+                val left=local.getJSONArray("cells");val right=prior.getJSONArray("cells")
+                if(left.length()!=right.length())return null
+                for(j in 0 until left.length()){
+                    val u=left.getJSONObject(j);val v=right.getJSONObject(j)
+                    if(u.getInt("index")!=v.getInt("index")||u.getInt("channel")!=v.getInt("channel")||
+                        u.getDouble("support")!=v.getDouble("support")||u.getDouble("confidence")!=v.getDouble("confidence"))return null
+                    val d=u.getDouble("distance");val e=v.getDouble("distance")
+                    if(d+1e-8<e)gain=true else if(e+1e-8<d)loss=true
+                }
+            }
         }
         return when{gain&&!loss->-1;loss&&!gain->1;!gain&&!loss->0;else->null}
     }

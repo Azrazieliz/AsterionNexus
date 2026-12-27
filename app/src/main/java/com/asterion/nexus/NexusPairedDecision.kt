@@ -68,6 +68,8 @@ internal object NexusPairedDecision {
         require(measured.size==cases.size*repeats)
         val adverse=JSONArray();val gains=JSONArray();val veto=JSONArray()
         val qualified=mutableSetOf<String>()
+        val corrective=NexusVoiceCorrectiveComparison.admit(profile,report)
+        val correctiveWins=corrective?.required?.associateWith{mutableSetOf<String>()}.orEmpty()
         val trace=JSONArray()
         for((i,case) in cases.withIndex()){
             val id=case.getString("caseId");val purpose=case.getString("purpose")
@@ -98,6 +100,7 @@ internal object NexusPairedDecision {
                 require(row.getJSONObject("before").getString("scope")==row.getJSONObject("after").getString("scope"))
             }
             val strong=mutableSetOf<String>()
+            val lowerByAxis=linkedMapOf<String,Double>()
             for((key,limit) in controls){
                 val differences=group.map{row->
                     fun value(side:String)=row.getJSONObject(side).getJSONObject("errors").getDouble(key).also{require(it.isFinite()&&it>=0)}
@@ -112,6 +115,7 @@ internal object NexusPairedDecision {
                 val floor=differences.minOrNull()!!
                 val spread=differences.maxOrNull()!!-floor
                 val lower=floor-spread*0.5
+                if(corrective!=null)lowerByAxis[key]=lower
                 trace.put(JSONObject().put("case",id).put("axis",key).put("worst",floor).put("range",spread)
                     .put("tolerance",limit.noise).put("required",if(limit.gain.isFinite())limit.gain else JSONObject.NULL))
                 if(lower>=limit.gain){
@@ -128,7 +132,14 @@ internal object NexusPairedDecision {
                 "E08"->"softOverlapLoss" in strong&&"boxBrier" in strong
                 else->"failedRelations" in strong||"contradictedValues" in strong||"missingPaths" in strong
             }
-            if(meaningful&&purpose=="novel")qualified.add(id)
+            if(purpose=="novel"){
+                if(corrective==null){if(meaningful)qualified.add(id)}
+                else{
+                    val wins=NexusVoiceCorrectiveComparison.improved(corrective,case,lowerByAxis)
+                    for(won in wins)correctiveWins.getValue(won).add(id)
+                    if(wins.isNotEmpty())qualified.add(id)
+                }
+            }
         }
         val coverage=listOf("novel","preserve","difficult").all{purpose->cases.count{it.getString("purpose")==purpose}>=2}&&
             when(profile){
@@ -137,14 +148,17 @@ internal object NexusPairedDecision {
                 "E09"->cases.any{it.getJSONArray("truth").rows().any{f->f.has("related")}}
                 else->true
             }
+        val corrected=corrective==null||correctiveWins.values.all{it.size>=2}
         val result=when{
             adverse.length()>0->"regression"
-            veto.length()>0||!coverage||qualified.size<2||!NexusCompetenceQualification.covers(report)||
+            veto.length()>0||!coverage||!corrected||qualified.size<2||!NexusCompetenceQualification.covers(report)||
                 spec.optString("policy")!=policy||!spec.optBoolean("activate")->"inconclusive"
             else->"beneficial"
         }
         return JSONObject().put("decision",result).put("coverage",coverage).put("regressions",adverse)
-            .put("critical",veto).put("gains",gains).put("novelWins",qualified.size).put("intervals",trace)
+            .put("critical",veto).put("gains",gains).put("novelWins",qualified.size).put("intervals",trace).apply{
+                if(corrective!=null)put("correctiveCoverage",corrected).put("correctiveNovelWins",JSONObject(correctiveWins.mapValues{(_,cases)->JSONArray(cases.sorted())}))
+            }
     }
     private fun payload(report:JSONObject)=p.utf8(policy+"/"+NexusComparisonRecord.digest(report,detached=true))
     fun seal(report:JSONObject){report.put("proof",p.hex(NexusExecutableKeys.sign(payload(report))))}

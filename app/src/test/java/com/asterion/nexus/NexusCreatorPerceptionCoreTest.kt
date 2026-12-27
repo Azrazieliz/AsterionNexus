@@ -109,4 +109,17 @@ class NexusCreatorPerceptionCoreTest {
         assertTrue(budget.next());budget.record(120);assertTrue(budget.next());budget.record(120);assertFalse(budget.next())
         assertEquals(240L,budget.spent())
     }
+    @Test fun repeatedOverlappingLiteralRolesShareSourceScan(){
+        val text="a".repeat(4096)+"雪雪雪"
+        val output=JSONObject("""{"complete":true,"values":[{"value":{"x":"aa","y":"aa","z":"雪雪"}},{"value":{"x":"aa"}}]}""")
+        var work=0L
+        val actual=NexusCreatorPerceptionCore.alternatives(output,text,work={work+=it})
+        val first=actual.getJSONObject(0).getJSONArray("literalSupport")
+        assertEquals(4095*2+2,first.length())
+        assertEquals(4095,actual.getJSONObject(1).getJSONArray("literalSupport").length())
+        val unicode=(0 until first.length()).map{first.getJSONObject(it)}.filter{it.getString("path")=="/z"}
+        assertEquals(listOf(4096,4099),unicode.map{it.getInt("startByte")})
+        assertEquals(listOf(4102,4105),unicode.map{it.getInt("endByte")})
+        assertTrue(work<100_000)
+    }
 }

@@ -801,6 +801,7 @@ internal object NexusProgressiveCanvas {
                             val q=request("artworkIdentityReferencePlan").put("referenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN).put("referenceAcquisitionReceipt",true).put("identity",subject.id).put("knowledgePin",source.getJSONObject("knowledgePin"))
                                 .put("artworkConstruction",construction).put("knowledge",regional).put("bounds",JSONArray(subject.box))
                                 .put("parent",crop).put("references",source.getJSONArray("views"))
+                            if(artworkPlan.localReferenceAssessment)q.put("referenceLocalAssessment",true)
                             try{
                                 val text=q.toString();require(text.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact K01 reference projection request"}
                                 progress("Observing the selected Character’s visual reference through the acquired image encoder")

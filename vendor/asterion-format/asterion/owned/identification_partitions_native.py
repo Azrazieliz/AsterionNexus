@@ -39,6 +39,29 @@ def partition_functions(policy):
         sharedLandmarks=length(var("common")),meanScaledLandmarkDistance=var("mean"),featureCosine=var("cosine"),duplicateProbability=var("probability"),
         state=branch(var("supported"),branch(compare("ge",var("probability"),const(policy["minimum_duplicate_probability"])),const("duplicate-inferred"),
             branch(compare("le",var("probability"),const(policy["maximum_distinct_probability"])),const("distinct-inferred"),const("ambiguous"))),const("ambiguous")),calibration=const(policy["revision"]))))
+    # Solve signed mandatory equivalences and separations before optional
+    # ambiguous pairs. Keep the actual source observations in their original
+    # order; search order alone cannot change the admissible partitions.
+    pairs=var("pairs")
+    f["partition.schedule"]=function(["pairs"],concat(
+        filter_(pairs,"pair",compare("eq",get(var("pair"),"/state"),const("duplicate-inferred"))),
+        filter_(pairs,"pair",compare("eq",get(var("pair"),"/state"),const("distinct-inferred"))),
+        filter_(pairs,"pair",compare("eq",get(var("pair"),"/state"),const("ambiguous")))))
+    pair=var("pair")
+    together=compare("gt",length(filter_(get(var("state"),"/groups"),"group",and_(
+        compare("in",get(pair,"/left"),var("group")),compare("in",get(pair,"/right"),var("group"))))),const(0))
+    # Restore canonical separation and score order, including every measured
+    # pair, even when its binary choice was logically forced by other pairs.
+    f["partition.finalize"]=function(["state","pairs"],bind([
+        ("split",map_(pairs,"pair",{"op":"not","value":together})),
+        ("separations",map_(filter_(range_(length(pairs)),"i",at(var("split"),var("i"))),"i",
+            array(get(at(pairs,var("i")),"/left"),get(at(pairs,var("i")),"/right")))),
+        ("score",{"op":"fold","value":range_(length(pairs)),"initial":const(0.0),"body":bind([
+            ("p",get(at(pairs,var("item")),"/duplicateProbability")),
+        ],arithmetic("add",var("acc"),branch(compare("eq",var("p"),const(None)),const(0.0),
+            arithmetic("log",arithmetic("max",const(1e-300),branch(at(var("split"),var("item")),
+                arithmetic("sub",const(1.0),var("p")),var("p")))))))}),
+    ],merge(var("state"),record(separations=var("separations"),logProbability=var("score")))))
     f["partition.expand"]=function(["state","pair"],bind([
         ("left",at(filter_(get(var("state"),"/groups"),"group",compare("in",get(var("pair"),"/left"),var("group"))),const(0))),
         ("right",at(filter_(get(var("state"),"/groups"),"group",compare("in",get(var("pair"),"/right"),var("group"))),const(0))),
@@ -70,14 +93,15 @@ def partition_functions(policy):
         ("regions",{"op":"sort","order":"numeric","value":map_(var("subjects"),"subject",get(var("subject"),"/region"))}),
         ("pairs",flat(map_(var("regions"),"left",map_(filter_(var("regions"),"right",compare("gt",var("right"),var("left"))),"right",
             call("partition.pair",var("left"),var("right"),var("masks"),var("measurements"),var("features")))))),
-        ("state",{"op":"fold","value":range_(length(var("pairs"))),"initial":record(pairIndex=const(0),paused=const(False),reason=const(None),
+        ("searchPairs",call("partition.schedule",var("pairs"))),
+        ("state",{"op":"fold","value":range_(length(var("searchPairs"))),"initial":record(pairIndex=const(0),paused=const(False),reason=const(None),
             frontier=array(record(groups=map_(var("regions"),"region",array(var("region"))),separations=const([]),logProbability=const(0.0)))),
-            "body":call("partition.stage",var("acc"),var("pairs"))}),
+            "body":call("partition.stage",var("acc"),var("searchPairs"))}),
         ("complete",compare("eq",get(var("state"),"/pairIndex"),length(var("pairs")))),
-        ("alternatives",branch(var("complete"),map_(get(var("state"),"/frontier"),"candidate",merge(var("candidate"),record(subjects=map_(get(var("candidate"),"/groups"),"group",
+        ("alternatives",branch(var("complete"),map_(get(var("state"),"/frontier"),"candidate",merge(call("partition.finalize",var("candidate"),var("pairs")),record(subjects=map_(get(var("candidate"),"/groups"),"group",
             call("partition.group",var("group"),var("subjects"),var("masks"),var("source")))))),const([]))),
     ],record(complete=var("complete"),alternatives=var("alternatives"),pairs=var("pairs"),calibration=const(policy["revision"]),canonicalWrite=const(False),
-        continuation=branch(var("complete"),const(None),merge(var("state"),record(source=var("source"),calibration=const(policy["revision"]),requiresAuthenticatedTaskResume=const(True)))))))
+        continuation=branch(var("complete"),const(None),merge(var("state"),record(source=var("source"),calibration=const(policy["revision"]),searchPairs=var("searchPairs"),requiresAuthenticatedTaskResume=const(True)))))))
     f["partition.decisions"]=function(["partition","decisions"],map_(get(var("partition"),"/subjects"),"group",bind([
         ("ids",map_(get(var("group"),"/members"),"subject",get(var("subject"),"/identity"))),
         ("members",filter_(var("decisions"),"decision",compare("in",get(var("decision"),"/subject"),var("ids")))),

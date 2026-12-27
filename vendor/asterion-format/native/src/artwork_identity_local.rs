@@ -75,7 +75,9 @@ fn reciprocal(a:&LocalMap,z:&LocalMap,b:&mut Budget<'_>)->Result<Vec<Option<(usi
         (z.unique()&&z.index==i).then(||(m.index,m.confidence().min(z.confidence())))
     }).collect())
 }
-pub(super) fn plan(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn plan(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,false,b)}
+pub(super) fn plan_assessed(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->Result<Value>{plan_mode(references,parent,true,b)}
+fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,b:&mut Budget<'_>)->Result<Value>{
     b.check()?;
     if references.iter().any(|r|r.c!=parent.c||r.w!=parent.w||r.h!=parent.h){return Err("E_SHAPE: actual same-producer K01 local features".into());}
     let grids=references.iter().map(|r|[r.w,r.h]).collect::<Vec<_>>();
@@ -100,13 +102,14 @@ pub(super) fn plan(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->R
         return Ok(envelope("resource-deferred",Vec::new()));
     }
     let mut correspondence=Vec::new();for r in references{b.check()?;correspondence.push(reciprocal(parent,r,b)?);}
-    let mut cells=Vec::new();
+    let mut cells=Vec::new();let mut intervals=Vec::new();
+    let retain=assess&&estimate.is_some_and(|(work,bytes)|visible.checked_mul(768).and_then(|n|bytes.checked_add(n)).is_some_and(|n|n<=b.limits.output_bytes&&n<=b.limits.memory_bytes)&&work.checked_add(visible.saturating_mul(1024)).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work)));
     for i in 0..parent.support.len(){b.check()?;
         let agreed=correspondence.iter().enumerate().filter_map(|(view,rows)|rows[i].map(|(cell,confidence)|(view,cell,confidence))).collect::<Vec<_>>();
         if agreed.len()<2{continue;}
         b.charge((agreed.len()as u64).checked_mul(parent.c as u64*32+16).ok_or("E_LIMIT: actual local K01 consensus work")?,0)?;
         let confidence=agreed.iter().map(|(_,_,c)|*c).fold(1.,f64::min);
-        let mut direction=Vec::with_capacity(parent.c);
+        let mut direction=Vec::with_capacity(parent.c);let mut strongest:Option<(f64,Value)>=None;
         for k in 0..parent.c{
             let low=agreed.iter().map(|(v,j,_)|references[*v].value(k,*j)).fold(f64::INFINITY,f64::min);
             let high=agreed.iter().map(|(v,j,_)|references[*v].value(k,*j)).fold(f64::NEG_INFINITY,f64::max);
@@ -116,17 +119,26 @@ pub(super) fn plan(references:&[LocalMap],parent:&LocalMap,b:&mut Budget<'_>)->R
             let range=high-low;
             let d=if scale>0.&&range<=scale{(p.clamp(low,high)-p).clamp(-scale,scale)*0.35*(1.-range/scale)*confidence}else{0.};
             direction.push(d);
+            if retain&&scale>0.&&range<scale{
+                let trust=confidence*(1.-range/scale)*agreed.iter().map(|(v,j,_)|references[*v].support[*j]).fold(parent.support[i],f64::min);
+                if trust>0.&&strongest.as_ref().is_none_or(|(old,_)|trust>*old){
+                    strongest=Some((trust,json!({"index":i,"channel":k,"low":low,"high":high,"scale":scale,"confidence":trust,"witnesses":agreed.iter().map(|(v,j,_)|[*v,*j]).collect::<Vec<_>>()})));
+                }
+            }
         }
+        if let Some((_,row))=strongest{intervals.push(row);}
         if direction.iter().any(|d|*d!=0.){
             cells.push(json!({"index":i,"delta":direction,"witnesses":agreed.iter().map(|(v,j,_)|[*v,*j]).collect::<Vec<_>>() }));
         }
     }
-    Ok(envelope("measured",cells))
+    let mut result=envelope("measured",cells);
+    if assess&&retain{result["assessment"]=json!({"schema":"asterion.artwork-k01-local-appearance/1","selection":"strongest-stable-channel-per-corroborated-cell","cells":intervals});}
+    Ok(result)
 }
 pub(super) struct Field{w:usize,h:usize,cells:BTreeMap<usize,Vec<f64>>}
 impl Field{
     pub fn parse(raw:&Value,c:usize,views:usize)->Result<Self>{
-        if raw["schema"]!=SCHEMA||raw["claimsNamedPart"]!=false||raw["claimsIdentity"]!=false||raw.as_object().is_none_or(|m|m.len()!=7)||!matches!(raw["status"].as_str(),Some("measured"|"resource-deferred"))||raw["status"]=="resource-deferred"&&raw["cells"].as_array().is_none_or(|v|!v.is_empty()){
+        if raw["schema"]!=SCHEMA||raw["claimsNamedPart"]!=false||raw["claimsIdentity"]!=false||raw.as_object().is_none_or(|m|m.len()!=7+usize::from(m.contains_key("assessment")))||!matches!(raw["status"].as_str(),Some("measured"|"resource-deferred"))||raw["status"]=="resource-deferred"&&raw["cells"].as_array().is_none_or(|v|!v.is_empty()){
             return Err("E_SCOPE: exact source-observed local K01 field".into());
         }
         let [w,h]:[usize;2]=serde_json::from_value(raw["grid"].clone())?;
@@ -143,7 +155,7 @@ impl Field{
             if witnesses.len()<2||witnesses.iter().any(|[view,cell]|!distinct.insert(*view)||reference.get(*view).is_none_or(|n|*cell>=*n))||delta.iter().all(|v|*v==0.){
                 return Err("E_EVIDENCE: actual independent local K01 witnesses".into());}
             cells.insert(i,delta);
-        }Ok(Self{w,h,cells})
+        }if raw.get("assessment").is_some(){validate_intervals(raw,c,views)?;}Ok(Self{w,h,cells})
     }
     pub fn grid(&self)->(usize,usize){(self.w,self.h)}
     /// Accumulate only positively observed local directions. Unknown cells
@@ -158,6 +170,36 @@ impl Field{
     pub fn direction(&self,k:usize,weights:&BTreeMap<usize,f64>)->(f64,f64){
         let mut sum=0.;let mut mass=0.;for (i,w)in weights{if let Some(row)=self.cells.get(i){sum+=w*row[k];mass+=w;}}(sum,mass)
     }
+}
+
+fn validate_intervals(raw:&Value,c:usize,views:usize)->Result<Vec<(usize,usize,f64,f64,f64,f64)>>{
+    let [w,h]:[usize;2]=serde_json::from_value(raw["grid"].clone())?;
+    let n=w.checked_mul(h).ok_or("E_LIMIT: actual local evidence grid")?;
+    let a=&raw["assessment"];
+    if a["schema"]!="asterion.artwork-k01-local-appearance/1"||a["selection"]!="strongest-stable-channel-per-corroborated-cell"||a.as_object().is_none_or(|m|m.len()!=3){return Err("E_INTEGRITY: local reference evidence schema".into());}
+    let mut prior=None;let mut out=Vec::new();
+    for row in a["cells"].as_array().ok_or("E_TYPE: local reference intervals")?{
+        let i=row["index"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v<n&&prior.is_none_or(|p|*v>p)).ok_or("E_INTEGRITY: ordered source cells")?;prior=Some(i);
+        let k=row["channel"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v<c).ok_or("E_SHAPE: source interval channel")?;
+        let f=|key:&str|row[key].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: source interval");
+        let(lo,hi,scale,trust)=(f("low")?,f("high")?,f("scale")?,f("confidence")?);
+        let witnesses:Vec<[usize;2]>=serde_json::from_value(row["witnesses"].clone())?;let mut distinct=BTreeSet::new();
+        if row.as_object().is_none_or(|m|m.len()!=7)||lo>hi||scale<=0.||hi-lo>=scale||trust<=0.||trust>1.||witnesses.len()<2||witnesses.iter().any(|[v,j]|*v>=views||*j>=n||!distinct.insert(*v)){return Err("E_EVIDENCE: independent stable local source interval".into());}
+        out.push((i,k,lo,hi,scale,trust));
+    }Ok(out)
+}
+pub(super) fn assess(raw:&Value,observed:&LocalMap,views:usize,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if raw.get("assessment").is_none(){return Ok(None)}
+    if raw["grid"]!=json!([observed.w,observed.h]){return Err("E_SHAPE: actual candidate local grid".into())}
+    let intervals=validate_intervals(raw,observed.c,views)?;
+    let mut measured=Vec::new();
+    for &(i,k,lo,hi,scale,trust) in &intervals{
+        b.branch()?;if observed.support[i]<=0.{continue}
+        let v=observed.value(k,i);let distance=(v-v.clamp(lo,hi)).abs()/scale;
+        if !distance.is_finite(){return Err("E_NUMERIC: local source residual".into())}
+        measured.push(json!({"index":i,"channel":k,"support":observed.support[i],"confidence":trust,"distance":distance}));
+    }
+    Ok(Some(json!({"schema":"asterion.artwork-k01-local-appearance/1","sourceCells":intervals.len(),"cells":measured,"claimsIdentity":false,"claimsNamedPart":false})))
 }
 
 #[cfg(test)]
@@ -181,6 +223,18 @@ mod tests{
         let field=Field::parse(&q,1,2)?;let mut weights=BTreeMap::new();field.accumulate(0.125,0.5,1.,&mut weights);
         let(dir,mass)=field.direction(0,&weights);assert_eq!(mass,1.);assert_eq!(dir,rows[0]["delta"][0].as_f64().unwrap());
         let mut tamper=q.clone();tamper["cells"][0]["witnesses"]=json!([[0,0],[0,1]]);assert!(Field::parse(&tamper,1,2).is_err());
+        Ok(())
+    }
+    #[test]fn local_source_observations_distinguish_equal_global_means()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let a=observed(vec![0.,1.,2.,3.],vec![1.;4]);let z=observed(vec![3.,0.,2.,1.],vec![1.;4]);
+        let parent=observed(vec![0.,1.,2.,3.],vec![1.;4]);let q=plan_assessed(&[a,z],&parent,&mut b)?;
+        let good=assess(&q,&parent,2,&mut b)?.unwrap();
+        let moved=observed(vec![3.,2.,1.,0.],vec![1.;4]);let bad=assess(&q,&moved,2,&mut b)?.unwrap();
+        assert_eq!(parent.moments.mean,moved.moments.mean);
+        assert!(good["cells"].as_array().unwrap().len()>0);
+        assert!(good["cells"].as_array().unwrap().iter().all(|r|r["distance"]==0.));
+        assert!(bad["cells"].as_array().unwrap().iter().any(|r|r["distance"].as_f64().unwrap()>0.));
         Ok(())
     }
     #[test]fn repeated_or_hidden_features_are_not_invented_correspondences()->Result<()>{

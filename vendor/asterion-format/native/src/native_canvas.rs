@@ -581,7 +581,8 @@ impl NativeSession{
             let bank=if feedback&&!evaluating{Some(identity_reference::reference_source(&q["knowledgePin"],rows,&style_rules,self.source.revision(),label,[w,h,lc,lw,lh],b)?)}else{None};
             let cached=bank.as_ref().and_then(|(key,_)|self.artwork_k01_reference_cache.borrow_mut().remove(key));
             let reused=cached.is_some();
-            let _retained_local=if local_protocol{
+            let local_assessment=evaluating&&q["plan"]["local"].get("assessment").is_some();
+            let _retained_local=if local_protocol||local_assessment{
                 let maps=if reused{1}else{(rows.len()as u64).checked_add(1).ok_or("E_LIMIT: actual K01 source count")?};
                 let bytes=(lc as u64).checked_mul(lh as u64).and_then(|n|n.checked_mul(lw as u64))
                     .and_then(|n|n.checked_mul(maps)).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: actual K01 local feature bank")?;
@@ -612,7 +613,7 @@ impl NativeSession{
                 let latent=result["result"]["outputs"]["latent"].take();
                 if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired K01 reference encoder output".into());}
                 let moments=identity_reference::moments(&latent,&alpha,w,h,b)?;
-                let local=if local_protocol{Some(identity_reference::LocalMap::read(&latent,&alpha,w,h,moments.clone(),b)?)}else{None};
+                let local=if local_protocol||local_assessment{Some(identity_reference::LocalMap::read(&latent,&alpha,w,h,moments.clone(),b)?)}else{None};
                 let support_sha=format!("{:x}",Sha256::digest(raw.chunks_exact(4).map(|p|p[3]).collect::<Vec<_>>()));
                 Ok((moments,local,identity_reference::coverage(&alpha)?,support_sha))
             };
@@ -620,8 +621,9 @@ impl NativeSession{
                 let plan=&q["plan"];
                 if plan["identity"]!=identity||plan["knowledge"]!=q["knowledgePin"]||plan["bounds"].as_array().and_then(|v|v.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()).as_deref()!=Some(bounds.as_slice()){
                     return Err("E_SCOPE: exact K01 feedback owner and subject".into());}
-                let (moments,_,support,support_sha)=observe(&q["candidate"],false,b)?;
-                let result=identity_reference::assess(plan,&moments,support,&support_sha,&q["candidate"],self.source.revision(),label,&style,b)?;
+                let (moments,local,support,support_sha)=observe(&q["candidate"],false,b)?;
+                let mut result=identity_reference::assess(plan,&moments,support,&support_sha,&q["candidate"],self.source.revision(),label,&style,b)?;
+                if let Some(map)=local{if let Some(actual)=identity_reference::assess_local(plan,&map,b)?{result["localObservedAppearance"]=actual;}}
                 b.output(&result)?;return Ok(result);
             }
             let (observed,local_views,proofs,retained)=if let Some(cached)=cached{
@@ -636,7 +638,7 @@ impl NativeSession{
             // independently observed K01 source maps are retained.
             let(parent,parent_map,parent_support,_)=observe(&q["parent"],false,b)?;
             let delta=identity_reference::direction(&observed,&parent)?;
-            let result=if local_protocol{identity_reference::seal_local(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map.ok_or("E_EVIDENCE: exact K01 parent local feature bank")?,self.source.revision(),label,&style,b)?}
+            let result=if local_protocol{let seal=if feedback&&q["referenceLocalAssessment"]==true{identity_reference::seal_local_assessed}else{identity_reference::seal_local};seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map.ok_or("E_EVIDENCE: exact K01 parent local feature bank")?,self.source.revision(),label,&style,b)?}
                 else{identity_reference::seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,self.source.revision(),label,&style,b)?};
             let result=if feedback{identity_reference::seal_feedback(result,&observed,parent_support,b)?}else{result};
             drop(_retained_local);

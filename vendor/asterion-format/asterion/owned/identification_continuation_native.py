@@ -49,16 +49,16 @@ def identification_task_program(namespace,plan,entries,functions,capture):
         ("regions",{"op":"sort","order":"numeric","value":map_(get(var("observed"),"/subjects"),"subject",get(var("subject"),"/region"))}),
         ("pairs",flat(map_(var("regions"),"left",map_(filter_(var("regions"),"right",compare("gt",var("right"),var("left"))),"right",
             call("partition.pair",var("left"),var("right"),get(var("evidence"),"/masks"),get(var("evidence"),"/measurement/measurements"),get(var("evidence"),"/perception/features"))))))],
-        record(pairs=var("pairs"),stack=array(record(pairIndex=const(0),groups=map_(var("regions"),"region",array(var("region"))),separations=const([]),logProbability=const(0.0))),
+        record(pairs=var("pairs"),searchPairs=call("partition.schedule",var("pairs")),stack=array(record(pairIndex=const(0),groups=map_(var("regions"),"region",array(var("region"))),separations=const([]),logProbability=const(0.0))),
             alternatives=const([]),pages=const([]),count=const(0),unique=const(None),visited=const(0),complete=const(False),calibration=const(plan["partition_calibration"]["revision"]))))
     state=var("state");stack=get(state,"/stack");last=integer("sub",length(stack),const(1))
     define("partition.depth-step",["state"],branch(compare("eq",length(stack),const(0)),merge(state,record(complete=const(True))),bind([
         ("current",at(stack,last)),("rest",map_(range_(last),"index",at(stack,var("index")))),
         ("leaf",compare("eq",get(var("current"),"/pairIndex"),length(get(state,"/pairs")))),
-        ("expanded",branch(var("leaf"),const([]),map_(call("partition.expand",var("current"),at(get(state,"/pairs"),get(var("current"),"/pairIndex"))),"candidate",
+        ("expanded",branch(var("leaf"),const([]),map_(call("partition.expand",var("current"),at(branch(compare("eq",get(state,"/searchPairs",None),const(None)),get(state,"/pairs"),get(state,"/searchPairs")),get(var("current"),"/pairIndex"))),"candidate",
             merge(var("candidate"),record(pairIndex=integer("add",get(var("current"),"/pairIndex"),const(1))))))),
         ("stack",concat(var("rest"),var("expanded")))],merge(state,record(stack=var("stack"),visited=integer("add",get(state,"/visited"),const(1)),complete=compare("eq",length(var("stack")),const(0)),
-            alternatives=branch(var("leaf"),concat(get(state,"/alternatives"),array(var("current"))),get(state,"/alternatives")))))))
+            alternatives=branch(var("leaf"),concat(get(state,"/alternatives"),array(call("partition.finalize",var("current"),get(state,"/pairs")))),get(state,"/alternatives")))))))
     define("partition.task-slice",["state"],{"op":"fold","value":range_(const(plan["partition_calibration"]["maximum_pairs_per_stage"])),"initial":state,
         # Materialize at most one potentially large subject-mask alternative
         # per page. This is a working-set boundary, not a search count limit.

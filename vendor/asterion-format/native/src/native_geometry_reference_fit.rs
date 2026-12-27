@@ -33,7 +33,29 @@ pub(super) fn schema(asset:&Value,views:usize,b:&mut Budget,c:&AtomicBool)->Resu
         "anchors":{"type":"array","minItems":0,"maxItems":total,"items":{"oneOf":choices}}}));
     Ok(object(json!({"views":{"type":"array","minItems":views,"maxItems":views,"items":view}})))
 }
-struct Image<'a>{w:usize,h:usize,area:usize,value:&'a[Value],handle:Value,digest:String}
+#[derive(Default,Clone,Copy)]
+struct Moments{weight:f64,first:[f64;2],second:[f64;2],xx:f64,yy:f64,xy:f64,nearest:f64}
+impl Moments{
+    fn add(&mut self,p:[f64;2],g:[f64;2],center:[f64;2],radius:[f64;2]){
+        let [gx,gy]=g;let weight=gx*gx+gy*gy;if weight==0.{return;}
+        let distance=(0..2).map(|k|((p[k]-center[k])/radius[k]).powi(2)).sum::<f64>();
+        self.nearest=if self.weight==0.{distance}else{self.nearest.min(distance)};
+        self.xx+=gx*gx;self.yy+=gy*gy;self.xy+=gx*gy;self.weight+=weight;
+        for k in 0..2{self.first[k]+=weight*p[k];self.second[k]+=weight*p[k]*p[k];}
+    }
+    fn observation(&self,corner:bool,center:[f64;2],radius:[f64;2])->Option<([f64;2],[f64;2])>{
+        let total=self.weight;if !total.is_finite()||total<=0.{return None;}
+        let strength=0.5*(self.xx+self.yy-(self.xx-self.yy).hypot(2.*self.xy));
+        if corner&&strength<=f64::EPSILON*total{return None;}
+        let mean=self.first.map(|v|v/total);
+        let uncertainty=std::array::from_fn(|i|((self.second[i]/total-mean[i]*mean[i]).max(0.)+0.25).sqrt());
+        if mean.iter().enumerate().any(|(i,v)|(v-center[i]).abs()>radius[i])||uncertainty.iter().enumerate().any(|(i,v)|*v>radius[i]+0.5){return None;}
+        Some((mean,uncertainty))
+    }
+}
+struct Image<'a>{w:usize,h:usize,area:usize,value:&'a[Value],handle:Value,digest:String,
+    gradient_cache:std::cell::RefCell<Option<Vec<[f64;4]>>>,gradient_bytes:u64}
+
 impl<'a> Image<'a>{
     fn open(reference:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let media=&reference["media"];let shape=rows(&media["shape"])?;
@@ -46,10 +68,26 @@ impl<'a> Image<'a>{
         for i in 0..area{if i%1024==0{b.charge(16*1024,c)?;}for channel in 0..4{let n=scalar(&value[channel*area+i])?;if !(-1.0..=1.0).contains(&n){return Err("E_NUMERIC: exact native reference intensity".into());}block.push(((n+1.)*127.5).round()as u8);}
             if block.len()==4096{hash.update(&block);block.clear();}}
         hash.update(&block);b.release(4096);if format!("{:x}",hash.finalize())!=expected{return Err("E_INTEGRITY: learned reference tensor differs from verified projected pixels".into());}
-        Ok(Self{w,h,area,value,handle:source.clone(),digest})
+        let gradient_bytes=(area as u64).checked_mul(32).unwrap_or(u64::MAX);
+        // Optional per-original cache, not a source resolution limit. Keep
+        // enough physical room for the current anchor and shape fit.
+        let (gradient_cache,gradient_bytes)=if gradient_bytes<=b.max_bytes.saturating_sub(b.live_bytes)/4{
+            b.reserve(gradient_bytes)?;
+            let mut data=Vec::new();if data.try_reserve_exact(area).is_ok(){data.resize(area,[f64::NAN;4]);(Some(data),gradient_bytes)}
+            else{b.release(gradient_bytes);(None,0)}
+        }else{(None,0)};
+        Ok(Self{w,h,area,value,handle:source.clone(),digest,gradient_cache:std::cell::RefCell::new(gradient_cache),gradient_bytes})
     }
     fn sample(&self,x:usize,y:usize,alpha:bool)->f64{let i=y*self.w+x;let raw=|channel:usize|(self.value[channel*self.area+i].as_f64().unwrap()+1.)*0.5;
         if alpha{raw(3)}else{raw(3)*(0.2126*raw(0)+0.7152*raw(1)+0.0722*raw(2))}}
+    fn gradient(&self,x:usize,y:usize,alpha:bool,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
+        let mut cache=self.gradient_cache.borrow_mut();let lane=if alpha{2}else{0};
+        if let Some(rows)=cache.as_ref(){let row=rows[y*self.w+x];if row[lane].is_finite(){b.charge(8,c)?;return Ok([row[lane],row[lane+1]]);}}
+        b.charge(32,c)?;
+        let g=[(self.sample(x+1,y,alpha)-self.sample(x-1,y,alpha))*0.5,(self.sample(x,y+1,alpha)-self.sample(x,y-1,alpha))*0.5];
+        if let Some(rows)=cache.as_mut(){rows[y*self.w+x][lane..lane+2].copy_from_slice(&g);}
+        Ok(g)
+    }
     /// Learnable semantic prediction supplies a search location, not a
     /// calibrated probability. Actual local edge/corner evidence supplies
     /// position and spatial uncertainty. Unobserved/flat patches remain so.
@@ -64,21 +102,44 @@ impl<'a> Image<'a>{
         let lo=std::array::from_fn::<_,2,_>(|i|(center[i]-radius[i]).floor().max(1.)as usize);
         let hi=std::array::from_fn::<_,2,_>(|i|(center[i]+radius[i]).ceil().min(size[i]-2.).max(0.)as usize);
         if lo[0]>hi[0]||lo[1]>hi[1]{return Ok(None);}
-        let mut total=0.;let mut first=[0.;2];let mut second=[0.;2];let(mut xx,mut yy,mut xy)=(0.,0.,0.);
-        for y in lo[1]..=hi[1]{for x in lo[0]..=hi[0]{b.charge(48,c)?;
-            let gx=(self.sample(x+1,y,alpha)-self.sample(x-1,y,alpha))*0.5;let gy=(self.sample(x,y+1,alpha)-self.sample(x,y-1,alpha))*0.5;
-            let weight=gx*gx+gy*gy;if weight==0.{continue;}xx+=gx*gx;yy+=gy*gy;xy+=gx*gy;total+=weight;
-            for (i,p) in [x as f64,y as f64].into_iter().enumerate(){first[i]+=weight*p;second[i]+=weight*p*p;}
-        }}
-        if !total.is_finite()||total<=0.{return Ok(None);}
-        let strength=0.5*(xx+yy-(xx-yy).hypot(2.*xy));
-        // Rank-two corner support is a physical measured fact, not a
-        // learned confidence threshold. One-pixel signal is the floor.
-        if feature=="corner"&&strength<=f64::EPSILON*total{return Ok(None);}
-        let mean=first.map(|v|v/total);let variance=std::array::from_fn::<_,2,_>(|i|(second[i]/total-mean[i]*mean[i]).max(0.));
-        let uncertainty=variance.map(|v|(v+0.25).sqrt());
-        if mean.iter().enumerate().any(|(i,v)|(v-center[i]).abs()>radius[i])||uncertainty.iter().enumerate().any(|(i,v)|*v>radius[i]+0.5){return Ok(None);}
-        Ok(Some((mean,uncertainty)))
+        let width=hi[0]-lo[0]+1;let height=hi[1]-lo[1]+1;
+        let count=width.checked_mul(height).ok_or("E_LIMIT: actual source anchor window")?;
+        let memory=(count as u64).checked_mul(40).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: actual connected anchor workspace")?;
+        if memory>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}
+        b.with_live_scope(|b|{
+            b.reserve(memory)?;
+            let mut gradients=vec![[0.;2];count];
+            for y in lo[1]..=hi[1]{for x in lo[0]..=hi[0]{
+                let g=self.gradient(x,y,alpha,b,c)?;b.charge(16,c)?;
+                gradients[(y-lo[1])*width+x-lo[0]]=g;
+
+            }}
+            let mut visited=vec![false;count];let mut modes=Vec::with_capacity(2);let mut stack=Vec::new();let mut members=Vec::new();
+            stack.try_reserve_exact(count)?;members.try_reserve_exact(count)?;
+            for start in 0..count{b.charge(1,c)?;if visited[start]||gradients[start]==[0.;2]{continue;}
+                visited[start]=true;stack.push(start);members.clear();
+                while let Some(at)=stack.pop(){b.charge(16,c)?;members.push(at);let x=at%width;let y=at/width;
+                    for dy in y.saturating_sub(1)..=(y+1).min(height-1){for dx in x.saturating_sub(1)..=(x+1).min(width-1){
+                        let i=dy*width+dx;if !visited[i]&&gradients[i]!=[0.;2]{visited[i]=true;stack.push(i);}
+                    }}
+                }
+                b.charge((members.len()as u64).saturating_mul((members.len().max(1).ilog2()+1)as u64),c)?;
+                members.sort_unstable();let mut local=Moments::default();
+                for &at in &members{b.charge(16,c)?;local.add([(lo[0]+at%width)as f64,(lo[1]+at/width)as f64],gradients[at],center,radius);}
+                if let Some(observed)=local.observation(feature=="corner",center,radius){
+                    let candidate=(local.nearest,observed);
+                    if modes.len()<2{modes.push(candidate);modes.sort_by(|a,z|a.0.total_cmp(&z.0));}
+                    else if candidate.0<modes[1].0{modes[1]=candidate;modes.sort_by(|a,z|a.0.total_cmp(&z.0));}
+                }
+            }
+            if modes.is_empty(){return Ok(None);}
+            // Never average disconnected edges into a point which was not
+            // present. Select only an unambiguous closest compatible mode.
+            // A connected feature preserves the original raster-order sums.
+            modes.sort_by(|a,z|a.0.total_cmp(&z.0));
+            if modes.len()>1&&(modes[1].0-modes[0].0).abs()<=f64::EPSILON*modes[1].0.abs().max(1.){return Ok(None);}
+            Ok(Some(modes[0].1))
+        })
     }
 }
 fn unresolved(reason:&str,_asset:&Value,views:Value)->Value{json!({"state":"original-learned-proposal-retained","reason":reason,"asset":null,"views":views,
@@ -210,6 +271,8 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
             supported.sort_by(|a,z|a["component"].as_str().cmp(&z["component"].as_str()).then(a["vertex"].as_u64().cmp(&z["vertex"].as_u64())));
             let mut camera_fit=Vec::new();let mut camera_check=Vec::new();let mut shape_rows=Vec::new();
             for (i,row) in supported.into_iter().enumerate(){match i%4{0=>camera_check.push(row),1=>shape_rows.push(row),_=>camera_fit.push(row)}}
+            // No gradient planes survive the actual per-view sampling.
+            image.gradient_cache.borrow_mut().take();b.release(image.gradient_bytes);
             let model=view["model"].as_str().ok_or("E_TYPE: actual acquired camera family")?;
             let policy=camera_policy(model);let camera=b.with_live_scope(|b|super::camera_fit::fit(&json!(camera_fit),&json!(camera_check),model,&policy,b,c))?;
             b.reserve(crate::native_program::value_bytes(&camera,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
@@ -251,6 +314,24 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn disconnected_edges_never_average_into_blank_space_and_reuse_actual_gradients()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);let(w,h)=(20usize,12usize);let area=w*h;
+        // Two equally strong vertical boundaries; midpoint is flat.
+        let mut v=vec![-1.;4*area];
+        for y in 0..h{for x in 0..w{let i=y*w+x;for k in 0..3{v[k*area+i]=if (5..15).contains(&x){1.}else{-1.};}v[3*area+i]=1.;}}
+        let mut hash=Sha256::new();for i in 0..area{for k in 0..4{hash.update([((v[k*area+i]+1f64)*127.5).round()as u8]);}}
+        let r=json!({"media":{"shape":[1,4,h,w],"values":v},"source":{"sourceResourceSha256":"a".repeat(64),"projectionSha256":format!("{:x}",hash.finalize())}});
+        let image=Image::open(&r,&mut b,&c)?;
+        let q=|x:f64|json!({"visibility":"visible","feature":"edge","image":[(x+0.5)/w as f64,0.5],"sigma":[0.5,0.3]});
+        assert!(image.measure(&q(9.5),&mut b,&c)?.is_none());
+        let left=image.measure(&q(5.),&mut b,&c)?.expect("actual left source edge");assert!((left.0[0]-4.5).abs()<1e-12);
+        let right=image.measure(&q(14.),&mut b,&c)?.expect("actual right source edge");assert!((right.0[0]-14.5).abs()<1e-12);
+        let start=b.work;let repeated=image.measure(&q(5.),&mut b,&c)?.unwrap();let cached=b.work-start;
+        image.gradient_cache.borrow_mut().take();b.release(image.gradient_bytes);
+        let start=b.work;let uncached=image.measure(&q(5.),&mut b,&c)?.unwrap();let cold=b.work-start;
+        assert_eq!(left,repeated);assert_eq!(repeated,uncached);assert!(cached<cold);
+        println!("actual edge x={} versus {}, cached work {} vs {}",left.0[0],right.0[0],cached,cold);Ok(())
+    }
     #[test]fn contact_directed_active_set_preserves_supported_unaffected_shape_before_heldout()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
         let source=json!({"components":[

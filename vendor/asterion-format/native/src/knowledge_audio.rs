@@ -250,6 +250,41 @@ fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
     report["selected"]=json!(choice);
     Ok((model,report))
 }
+pub(crate) const PERIODIC_VOCAL_LAW:&str="asterion.knowledge-vocal-periodic-envelope/1";
+/// Same nonlinear support law in observation and application. A voice's
+/// resonant vowels must not be inferred from unrelated noise or silence.
+fn support_at(support:&[f64],i:usize,rate:u32)->f64{
+    let t=((i as f64+0.5)/(rate/100) as f64-0.5).clamp(0.,(support.len()-1)as f64);
+    let j=t as usize;let u=t-j as f64;support[j]*(1.-u)+support[(j+1).min(support.len()-1)]*u
+}
+fn supported_bands(frames:usize,rate:u32,support:&[f64],mut sample:impl FnMut(usize)->Result<f64>,b:&mut Budget<'_>)->Result<Option<Bands>>{
+    if support.is_empty(){return Ok(None)}
+    let mut filter=split(rate);let mut energy=[0.;4];let mut coverage=0.;
+    b.charge((frames as u64).checked_mul(80).ok_or("E_LIMIT: vocal support work")?,0)?;
+    for i in 0..frames{if i%4096==0{b.check()?;}
+        let x=sample(i)?;let parts=filter(x);let w=support_at(support,i,rate);
+        if w>0.5{coverage+=w;for k in 0..4{energy[k]+=w*parts[k]*parts[k];}}
+    }
+    let total=energy.iter().sum::<f64>();
+    if coverage<(rate as f64)*0.03||!total.is_finite()||total<1e-10{return Ok(None)}
+    Ok(Some(energy.map(|v|0.5*libm::log((v/total).max(1e-8)))))
+}
+pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<Option<Bands>>{
+    let support=voicing_with(samples.len(),rate,|i|Ok(samples[i]),b)?;
+    supported_bands(samples.len(),rate,&support,|i|Ok(samples[i]),b)
+}
+pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[Option<Bands>])->Result<Value>{
+    let mut model=voice(rows)?;
+    if periodic.len()!=rows.len(){return Err("E_INTEGRITY: matched vocal support observations".into())}
+    // Every independent recording must actually support the region. Leave
+    // the historical broad target intact when the evidence does not agree.
+    if let Some(supported)=periodic.iter().copied().collect::<Option<Vec<_>>>(){
+        if let Ok(fitted)=voice(&supported){
+            model["periodicLaw"]=json!(PERIODIC_VOCAL_LAW);
+            model["periodicTarget"]=fitted["target"].clone();
+        }
+    }Ok(model)
+}
 pub(crate) fn voice(rows:&[Bands])->Result<Value>{
     if rows.len()<2{return Err("E_INCOMPLETE: need multiple attributed samples".into())}
     let mut targets=[None;4];
@@ -324,14 +359,17 @@ fn scratch(frames:usize,rate:u32,vocal:bool,dynamic:bool)->Result<u64>{
 // following hops as the full-source algorithm. Reuse the overlap; each
 // frame is folded once in this pass, including the final partial hop.
 fn voicing(source:&Planar<'_>,rate:u32,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    voicing_with(source.frames,rate,|i|source.mono(i),b)
+}
+fn voicing_with(frames:usize,rate:u32,mut sample:impl FnMut(usize)->Result<f64>,b:&mut Budget<'_>)->Result<Vec<f64>>{
     let hop=rate as usize/100;
     let stride=(rate as usize/8000).max(1);
-    let mut support=Vec::new();support.try_reserve_exact(source.frames.div_ceil(hop))?;
-    let mut span=Vec::new();span.try_reserve_exact(source.frames.min(3*hop))?;
+    let mut support=Vec::new();support.try_reserve_exact(frames.div_ceil(hop))?;
+    let mut span=Vec::new();span.try_reserve_exact(frames.min(3*hop))?;
     let mut origin=0;
-    for start in (0..source.frames).step_by(hop){
-        let end=(start+hop).min(source.frames);
-        let lo=start.saturating_sub(hop);let hi=(end+hop).min(source.frames);
+    for start in (0..frames).step_by(hop){
+        let end=(start+hop).min(frames);
+        let lo=start.saturating_sub(hop);let hi=(end+hop).min(frames);
         let mut best=0f64;
         b.charge(850000,0)?;
         if lo>origin{
@@ -339,7 +377,7 @@ fn voicing(source:&Planar<'_>,rate:u32,b:&mut Budget<'_>)->Result<Vec<f64>>{
             span.copy_within(skip..,0);span.truncate(span.len()-skip);
             origin=lo;
         }
-        for i in lo+span.len()..hi{span.push(source.mono(i)?);}
+        for i in lo+span.len()..hi{span.push(sample(i)?);}
         let mut rise=0.;let mut before=0.;
         for i in start-lo..end-lo{
             rise+=span[i]*span[i];
@@ -479,8 +517,15 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         .and_then(|w|w.checked_add((n as u64).checked_mul(per_frame)?)).ok_or("E_LIMIT: acoustic work")?;
     b.charge(work,0)?;
     let source=Planar{values:values.as_slice(),frames:n,channels};
-    let (current,levels)=source.survey(rate,vocal,dynamic,b)?;
-    let params=model[if vocal{"target"}else{"offset"}].as_array().filter(|a|a.len()==4).ok_or("E_TYPE: four band law")?;
+    let (mut current,levels)=source.survey(rate,vocal,dynamic,b)?;
+    let conditional=vocal&&model["periodicLaw"]==PERIODIC_VOCAL_LAW;
+    if vocal&&model.get("periodicLaw").is_some()&&!conditional{return Err("E_TYPE: exact vocal support law".into())}
+    let periodic=if vocal&&gain!=0.{voicing(&source,rate,b)?}else{Vec::new()};
+    if conditional&&gain!=0.{
+        let Some(observed)=supported_bands(n,rate,&periodic,|i|source.mono(i),b)?else{return Ok(tensor)};
+        current=observed;
+    }
+    let params=model[if conditional{"periodicTarget"}else if vocal{"target"}else{"offset"}].as_array().filter(|a|a.len()==4).ok_or("E_TYPE: four band law")?;
     let mut gains=[1.;4];
     for k in 0..4{
         if vocal&&params[k].is_null(){continue}
@@ -507,7 +552,6 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         }
         return Ok(tensor)
     }
-    let periodic=if vocal{voicing(&source,rate,b)?}else{Vec::new()};
     let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
         let mut filter=split(rate);
@@ -522,7 +566,7 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
                 let j=t as usize;let u=t-j as f64;
                 let voiced=periodic[j]*(1.-u)+periodic[(j+1).min(periodic.len()-1)]*u;
                 let dry=x.as_f64().ok_or("E_TYPE: vocal sample")?;
-                let shift=(wet-dry)*(0.12+0.88*voiced);
+                let shift=(wet-dry)*if conditional{((voiced-0.5)*2.).clamp(0.,1.)}else{0.12+0.88*voiced};
                 let room=if shift>0.{1.-dry}else{1.+dry};
                 let fraction=if shift.abs()>room.max(0.)*0.75{
                     let cap=room.max(0.);
