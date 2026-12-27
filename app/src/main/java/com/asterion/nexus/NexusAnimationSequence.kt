@@ -224,6 +224,7 @@ internal object NexusAnimationSequence {
                 ?:error("A selected Knowledge revision is no longer available")}
         }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E04",selected,signal)
+        val phaseSources=if(route==null)selected.filter(NexusMotionPhaseCooperation::accepts).map{NexusMotionPhaseCooperation.source(c,it,signal)}else emptyList()
         val closure=JSONArray()
         for(i in 0 until knowledge.length()){
             val entry=knowledge.getJSONObject(i)
@@ -239,6 +240,12 @@ internal object NexusAnimationSequence {
             require(take.shots.all{it.surface?.skin!=null}&&!take.shotMotion)
             NexusKnowledgeFiles.requireStudySelection(c,row)
             closure.put(NexusResponsiveMotion.pin(row))
+        }
+        for(source in phaseSources){
+            val sha=source.getString("sha256")
+            if((0 until closure.length()).none{closure.getJSONObject(it).getString("sha256")==sha}){
+                closure.put(JSONObject().apply{for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))put(key,source.get(key))})
+            }
         }
         NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
         approvedTask?.closure(closure)
@@ -426,6 +433,7 @@ internal object NexusAnimationSequence {
                     val semantic=if(take.studioBrief!=null&&selected.isNotEmpty()&&(prior==null||shot.id==take.reviseOnly)){
                         val construction=stableScene?.let{JSONObject(it.toString())}?:NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04").construction
                         construction.put("shot",JSONObject().put("direction",shot.instruction).put("frames",shot.frames).put("fps",take.fps))
+                        if(phaseSources.isNotEmpty())construction.put("authoredMotionPhaseIntent",NexusMotionPhaseCooperation.context(phaseSources))
                         construction
                     }else null
                     val limit=if(openingOnly)1 else draft?.frames?:shot.frames
@@ -509,7 +517,7 @@ internal object NexusAnimationSequence {
                         val shotAddress=if(route==null)shot.id else NexusAnimationReview.identifier(i)
                         val seed=p.digest("${take.seed}/$shotAddress/$offset")
                         val source=JSONObject().put("schema","nexus.e04-plate/3").put("producer",pin.sha)
-                            .put("layout",layout).put("mode","generate").put("instruction",direction.text)
+                            .put("layout",layout).put("mode","generate").put("instruction",if(phaseSources.isEmpty()||semantic!=null)direction.text else NexusMotionPhaseCooperation.condition(direction.text,phaseSources,layout.getInt("contextCapacity")))
                             .put("seed",seed).put("knowledge",knowledge)
                         take.studioSteps?.let{source.put("steps",it)}
                         semantic?.let{source.put("animationConstruction",it)}

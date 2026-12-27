@@ -577,6 +577,39 @@ pub fn midpoint_with_error(first:Point,second:Point,b:&mut Budget,c:&AtomicBool)
         }if !error.is_finite(){return Err("E_NUMERIC: midpoint error bound".into());}Ok((position,error))
     })();b.release(EXACT_SCRATCH);result
 }
+/// Verify an existing (not proposed/rounded) interior segment vertex
+/// and optional corresponding affine field point. The actual binary64
+/// coordinates determine an arbitrary exact rational parameter; no
+/// conversion to a bounded numerator/denominator or guessed tolerance.
+pub(crate) fn exact_edge_interpolant(first:Point,second:Point,middle:Point,
+    attribute:Option<[Point;3]>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if first.iter().chain(&second).chain(&middle).any(|v|!v.is_finite())||
+        attribute.is_some_and(|r|r.iter().flatten().any(|v|!v.is_finite())){return Ok(false);}
+    let Some(axis)=(0..3).find(|&k|first[k]!=second[k])else{return Ok(false)};
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<bool>{
+        let mut ar=Arithmetic{budget:b,cancel:c};
+        let e=exponent(first.into_iter().chain(second).chain(middle));
+        let [a,z,m]=[ar.vector(first,e)?,ar.vector(second,e)?,ar.vector(middle,e)?];
+        let delta=ar.vector_sub(&z,&a)?;let displacement=ar.vector_sub(&m,&a)?;
+        let mut den=delta[axis].clone();let mut num=displacement[axis].clone();
+        if den.sign()==Sign::Minus{den=-den;num=-num;}
+        if num.sign()!=Sign::Plus||ar.compare(&num,&den)?!=Ordering::Less{return Ok(false);}
+        let agrees=|delta:[BigInt;3],displacement:[BigInt;3],ar:&mut Arithmetic<'_>|->Result<bool>{
+            for k in 0..3{let lhs=ar.mul(&displacement[k],&den)?;let rhs=ar.mul(&delta[k],&num)?;
+                if ar.compare(&lhs,&rhs)?!=Ordering::Equal{return Ok(false);}}
+            Ok(true)
+        };
+        if !agrees(delta,displacement,&mut ar)?{return Ok(false);}
+        if let Some([a,z,m])=attribute{
+            let e=exponent(a.into_iter().chain(z).chain(m));
+            let [a,z,m]=[ar.vector(a,e)?,ar.vector(z,e)?,ar.vector(m,e)?];
+            let delta=ar.vector_sub(&z,&a)?;let displacement=ar.vector_sub(&m,&a)?;
+            if !agrees(delta,displacement,&mut ar)?{return Ok(false);}
+        }Ok(true)
+    })();
+    b.release(EXACT_SCRATCH);result
+}
 /// Exact authored interior edge fraction; both geometry and independent
 /// conventional reopening consume the same canonical oriented wire value.
 #[derive(Clone,Copy)]

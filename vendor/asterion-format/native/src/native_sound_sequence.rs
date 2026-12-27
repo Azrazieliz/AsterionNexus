@@ -249,7 +249,16 @@ impl NativeSession{
                 if q["acousticMacroPlan"].get("acousticPrior").is_some()&&!m.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){return Err("E_SCOPE: acquired Sound macro language unavailable".into());}
                 if !history::supported(self,&layout){return Err("E_UNSUPPORTED: causal Sound history head".into());}
                 let state=history::State::open(q,&layout,self.source.revision(),b)?.ok_or("E_INCOMPLETE: causal replay must start at actual stream origin")?;
-                let result=json!({"revision":self.source.revision(),"history":state.replay(q,&layout,b)?});
+                let section_receipt=if q.get("sectionClock").is_some(){
+                    let room=if let Some(clock)=q.get("rhythmicClock"){
+                        let bpm=clock["bpm"].as_u64().ok_or("E_CLOCK: restored Sound section rhythm")?;
+                        let token=crate::owned_sound_corpus::rhythmic_clock::requested(bpm,layout.rate as u64,state.position())?.token();
+                        layout.score.saturating_sub(token.len()+1)
+                    }else{layout.score};
+                    state.section_condition(operative::field(q,"score")?,room)?.1
+                }else{None};
+                let mut result=json!({"revision":self.source.revision(),"history":state.replay(q,&layout,b)?});
+                if let Some(receipt)=section_receipt{result["sectionRelationConditioning"]=receipt;}
                 b.output(&result)?;return Ok(result)
             },
             Some("pulse")=>return pulse::render(self,q,&layout,b,cancel),
@@ -434,9 +443,12 @@ impl NativeSession{
             Some((clock.token(),json!({"policy":rhythm::POLICY,"bpm":bpm,"position":position,"tempoBin":clock.tempo,"phaseBin":clock.phase,
                 "claimsDeliveredBeatAccuracy":false,"independentMusicalQualityAccepted":false})))
         }else{None};
-        let conditioning_phrase=if let Some((token,_))=&requested_clock{format!("{phrase}\n{token}")}else{phrase.to_owned()};
-        if conditioning_phrase.len()+2>layout.score&&requested_clock.is_some(){return Err("E_CAPACITY: complete Sound phrase and selected rhythmic clock".into());}
         let state=if history::supported(self,layout){history::State::open(q,layout,self.source.revision(),b)?}else{None};
+        if q.get("sectionClock").is_some()&&state.is_none(){return Err("E_SCOPE: actual Sound section context requires admitted causal history".into())}
+        let relation_room=if let Some((token,_))=&requested_clock{layout.score.saturating_sub(token.len()+1)}else{layout.score};
+        let (section_phrase,section_receipt)=if let Some(state)=&state{state.section_condition(phrase,relation_room)?}else{(phrase.to_owned(),None)};
+        let conditioning_phrase=if let Some((token,_))=&requested_clock{format!("{section_phrase}\n{token}")}else{section_phrase};
+        if conditioning_phrase.len()+2>layout.score&&requested_clock.is_some(){return Err("E_CAPACITY: complete Sound phrase and selected rhythmic clock".into());}
         let (mut conditioned,history_receipt)=if let Some(state)=&state{state.condition(&conditioning_phrase,layout,b)?}else{(conditioning_phrase.clone(),None)};
         let mut forecast_receipt=None;
         let mut macro_receipt=None;
@@ -662,6 +674,7 @@ impl NativeSession{
             result["artistDynamicsReference"]=json!({"policy":crate::knowledge_audio::CAUSAL_ARTIST_DYNAMICS,
                 "observedFrames":count,"foldedPower":power,"usesDeliveredHistory":true,"usesFutureTarget":false});
         }
+        if let Some(receipt)=section_receipt{result["sectionRelationConditioning"]=receipt;}
         controls::receipt(q,&mut result,channels,b)?;
         if let Some((_,receipt))=requested_clock{result["rhythmicClock"]=receipt;}
         if let Some(plan)=macro_receipt{result["acousticMacroPlan"]=plan;}

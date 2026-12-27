@@ -50,6 +50,26 @@ internal object NexusCreatorLearningPriority {
         if(ordered.size<2||ordered[0].value<=0.0||ordered[0].value-ordered[1].value<=1e-8)return null
         return ordered[0].key
     }
+    /** Exact disjoint admitted exercise identities, not different filenames,
+     * are necessary to treat relative weakness as a persistent signal. */
+    fun repeatedDisjointWeakness(previous:JSONObject?,current:JSONObject):Boolean{
+        if(previous==null||previous.optString("role").isBlank()||
+            previous.optString("role")!=current.optString("role")||
+            previous.optString("comparisonSha256")==current.optString("comparisonSha256"))return false
+        fun hashes(row:JSONObject,key:String):Set<String>?{
+            val values=row.optJSONArray(key)?:return null
+            val hashes=(0 until values.length()).map{values.optString(it)}
+            if(hashes.isEmpty()||hashes.any{!NexusCorpusProtocol.sha.matches(it)})return null
+            return hashes.toSet()
+        }
+        if(!NexusCorpusProtocol.sha.matches(previous.optString("comparisonSha256"))||
+            !NexusCorpusProtocol.sha.matches(current.optString("comparisonSha256")))return false
+        return listOf("sealedSources","sealedWorks").all{key->
+            val prior=hashes(previous,key)?:return false
+            val fresh=hashes(current,key)?:return false
+            prior.intersect(fresh).isEmpty()
+        }
+    }
     /** New run/branch identifiers do not make a failed experiment novel.
      * Compare the actual structural intervention; a wider/contextual branch
      * is meaningful, an identical component with another UUID is not. */

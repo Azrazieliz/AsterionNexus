@@ -53,6 +53,7 @@ internal object NexusVisualKnowledge {
         else if(consumer=="E08")row.optString("profile")=="K07"||row.optString("profile")=="K01"&&row.optBoolean("visual")
         else if(consumer=="E06")row.optString("profile")=="K01"&&row.optBoolean("vocalEvidence")
         else if(consumer=="E07"&&NexusWritingMethodologyCooperation.accepts(row))true
+        else if(consumer=="E04"&&NexusMotionPhaseCooperation.accepts(row))true
         else if(consumer=="E04"&&NexusResponsiveMotion.accepts(row))true
         else row.optBoolean("visual")&&when(consumer){
             "E01","E02"->row.optString("profile") in setOf("K01","K02","K03","K04")
@@ -742,7 +743,7 @@ internal object NexusVisualKnowledge {
             require(rules.isNotEmpty()){"No retained writing relations or authored Methodology are available in these Knowledge editions"}
             return JSONArray(rules.values.toList())
         }
-        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot(NexusResponsiveMotion::accepts)else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04")
+        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusMotionPhaseCooperation.accepts(it)&&!it.optBoolean("visual")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character voice")
         val pin=files.binding(row)
         require(pin.profile=="K01")

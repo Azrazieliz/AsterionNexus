@@ -1,7 +1,7 @@
 //! Optional supervised attribute geometry. Unlike identity retrieval, this
 //! learns an attribute-specific signed direction from explicitly confirmed
 //! presence AND absence, not from canonical attributes of a presumed CH.
-use super::{Budget,Result,Value,json,normalize,retain_mode,Mode,vector};
+use super::{Budget,Result,Value,json,normalize,retain_weighted_mode,Mode,vector};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
@@ -33,6 +33,8 @@ pub(super) fn fit(samples:&[Sample<'_>],b:&mut Budget,c:&AtomicBool)->Result<Val
         let mut train_vectors=BTreeSet::new();
         let mut fit_sources=BTreeSet::new();
         let mut fit_sign_groups=[BTreeSet::new(),BTreeSet::new()];
+        let mut fitting=Vec::<&Sample<'_>>::new();
+        let mut group_counts=BTreeMap::<(&str,usize),u64>::new();
         for r in samples.iter().filter(|r|!held(r.source)){
             let k=usize::from(r.positive);
             b.charge((d as u64).saturating_mul(4),c)?;
@@ -43,11 +45,26 @@ pub(super) fn fit(samples:&[Sample<'_>],b:&mut Budget,c:&AtomicBool)->Result<Val
             if train_vectors.contains(&(1-k,key.clone())){return Ok(Value::Null);}
             if !train_vectors.insert((k,key)){continue;}
             counts[k]+=1;fit_sources.insert(r.source);fit_sign_groups[k].insert(r.source);
-            for j in 0..d{sums[k][j]+=r.embedding[j];squares[k][j]+=r.embedding[j].powi(2);}
-            retain_mode(&mut modes[k],r.embedding,b,c)?;
+            b.reserve(16)?;
+            fitting.push(r);
+            let key=(r.source,k);
+            if !group_counts.contains_key(&key){b.reserve(128)?;}
+            let n=group_counts.entry(key).or_default();
+            *n=n.checked_add(1).ok_or("E_LIMIT: reviewed attribute source views")?;
         }
         if fit_sign_groups.iter().any(|groups|groups.len()<2)||fit_sources.len()<4{return Ok(Value::Null);}
-        for k in 0..2{for j in 0..d{sums[k][j]/=counts[k]as f64;squares[k][j]=(squares[k][j]/counts[k]as f64-sums[k][j].powi(2)).max(0.);}}
+        // A related depiction can express a different legitimate view;
+        // retain that direction without letting prolific sources dominate
+        // the independently held source-group qualification.
+        for r in fitting{
+            let k=usize::from(r.positive);
+            let weight=1./group_counts[&(r.source,k)]as f64;
+            b.charge(d as u64,c)?;
+            for j in 0..d{sums[k][j]+=r.embedding[j]*weight;squares[k][j]+=r.embedding[j].powi(2)*weight;}
+            retain_weighted_mode(&mut modes[k],r.embedding,weight,b,c)?;
+        }
+        for k in 0..2{let n=fit_sign_groups[k].len()as f64;
+            for j in 0..d{sums[k][j]/=n;squares[k][j]=(squares[k][j]/n-sums[k][j].powi(2)).max(0.);}}
         let peak=(0..d).map(|j|(squares[0][j]+squares[1][j])*0.5).fold(0.,f64::max);
         let separation=(0..d).map(|j|(sums[1][j]-sums[0][j]).powi(2)).fold(0.,f64::max);
         if separation==0.{return Ok(Value::Null);}
@@ -86,6 +103,8 @@ pub(super) fn fit(samples:&[Sample<'_>],b:&mut Budget,c:&AtomicBool)->Result<Val
         if held_counts.contains(&0)||outcomes.len()<2||gains==0{return Ok(Value::Null);}
         Ok(json!({"schema":"asterion.e08-reviewed-attribute-projection/1","direction":direction,"intercept":intercept,
             "fitOriginals":fit_sources.len(),"fitPositive":counts[1],"fitNegative":counts[0],
+            "fitPositiveSourceGroups":fit_sign_groups[1].len(),"fitNegativeSourceGroups":fit_sign_groups[0].len(),
+            "sourceViewWeighting":"one-vote-per-reviewed-source-group-and-polarity",
             "heldOriginals":outcomes.len(),"heldPositive":held_counts[1],"heldNegative":held_counts[0],
             "improvedOriginals":gains,"baseline":"fit-only-raw-angular-modes","sourceDisjoint":true,
             "canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false}))

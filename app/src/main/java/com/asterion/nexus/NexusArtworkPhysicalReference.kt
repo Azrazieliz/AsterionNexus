@@ -13,6 +13,8 @@ internal object NexusArtworkPhysicalReference {
     const val DETAIL="asterion.artwork-authored-physical-detail/1"
     const val PARTITION="asterion.artwork-character-material-partition/1"
     const val FOUNDATION="asterion.artwork-authored-camera-foundation/1"
+    const val AREA_VISIBILITY="asterion.transport-null-area-mis/1"
+    const val POINT_VISIBILITY="asterion.transport-point-null-visibility/1"
     const val VISIBILITY="asterion.transport-first-surface-agreement/1"
     private val p=NexusCorpusProtocol
     fun capture(scene:JSONObject,authority:JSONObject):JSONObject?{
@@ -21,6 +23,9 @@ internal object NexusArtworkPhysicalReference {
         val wire=p.canonical(actual)
         val pin=p.copy(authority).put("physicalSourceSha256",p.digest(wire))
         return JSONObject().put("authority",pin).put("wire",wire)
+    }
+    private fun expectedVisibility(source:JSONObject,field:String):String=source.optString(field).ifBlank{
+        JSONObject(source.getString("wire")).getJSONObject("transport").optString(field)
     }
     fun unchanged(source:JSONObject,scene:JSONObject)=scene.optJSONObject("physicalScene")?.let{p.digest(p.canonical(it))==source.getJSONObject("authority").getString("physicalSourceSha256")}==true
     fun summary(source:JSONObject):JSONObject{
@@ -43,6 +48,7 @@ internal object NexusArtworkPhysicalReference {
         val wire=result.getString("physicalReceiptWire")
         require(p.digest(wire)==result.getString("physicalReceiptSha256"))
         val receipt=JSONObject(wire)
+        require(receipt.optString("pointLightVisibility")==expectedVisibility(source,"pointLightVisibility")&&receipt.optString("areaLightVisibility")==expectedVisibility(source,"areaLightVisibility"))
         require(receipt.getString("schema")==RECEIPT&&p.same(receipt.getJSONObject("source"),auth)&&receipt.getString("producerRevision")==revision&&receipt.getString("artworkHead")==head&&
             receipt.getJSONArray("canvas").toString()==JSONArray(listOf(w,h)).toString()&&receipt.getString("projectionSha256")==result.getString("projectionSha256")&&
             receipt.getJSONArray("fitted").toString()==result.getJSONArray("fitted").toString()&&receipt.getBoolean("samplingComplete")&&
@@ -70,6 +76,7 @@ internal object NexusArtworkPhysicalReference {
         else fit[2].toLong()<=mw&&fit[3].toLong()<=mh
     }.getOrDefault(false)
     fun verifyDetail(source:JSONObject,actual:JSONObject,revision:String,head:String,seed:String,w:Int,h:Int,x:Int,y:Int,tw:Int,th:Int):JSONObject{
+        require(actual.optString("pointLightVisibility")==expectedVisibility(source,"pointLightVisibility")&&actual.optString("areaLightVisibility")==expectedVisibility(source,"areaLightVisibility"))
         val fit=fitted(source,w,h);val ox=maxOf(x,fit[0]);val oy=maxOf(y,fit[1]);val rx=minOf(x.toLong()+tw,fit[0].toLong()+fit[2],w.toLong());val ry=minOf(y.toLong()+th,fit[1].toLong()+fit[3],h.toLong())
         val covered=if(rx>ox&&ry>oy)Math.multiplyExact(rx-ox,ry-oy) else 0L
         require(actual.getString("schema")==DETAIL&&p.same(actual.getJSONObject("source"),source.getJSONObject("authority"))&&actual.getString("producerRevision")==revision&&actual.getString("artworkHead")==head&&

@@ -8,6 +8,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 #[path="native_geometry_reference_material.rs"]mod reference_material;
 #[path="native_geometry_reference_rig.rs"]mod reference_rig;
+#[path="native_geometry_reference_texture.rs"]pub(super) mod reference_texture;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual reference rows".into())}
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual reference ordinal")?)?)}
@@ -317,6 +318,8 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         // projection or camera inference is needed.
         let material=reference_material::refine(&mut result["asset"],refs,&cameras,&sources,b,c)?;
         if !material.is_null(){result["sourceMaterialContextRefinement"]=material;}
+        let texture_cameras=if result["effectiveCameras"].is_array(){result["effectiveCameras"].clone()}else{json!(cameras)};
+        result["textureSources"]=json!({"schema":"asterion.e03-reference-texture-sources/1","cameras":texture_cameras,"sources":sources});
         result["state"]=json!("reference-reprojection-improved-candidate");result["views"]=json!(summary);
         result["originalFitRmsSigma"]=json!(prior_fit);result["originalHeldoutRmsSigma"]=json!(prior_held);result["worldCalibrationEstablished"]=json!(false);
         result["independentGeometryVerified"]=json!(false);result["pointSupportScope"]=json!("heldout inferred-camera image geometry; no metric calibration, surface visibility or canonical truth established");

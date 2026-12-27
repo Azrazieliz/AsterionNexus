@@ -25,6 +25,8 @@ internal object NexusCreatorFullPair {
             .put("receiptSha256",receipt)
     }
 
+    internal class IndependentExerciseUnavailable:IllegalStateException("No independent sealed exercise remains for this role and source exclusion")
+
     internal fun exercise(bank:JsonObject,id:String,heldOut:Boolean,learned:Set<String> = emptySet(),profile:String?=null,
                           excludedSealedSources:Set<String> = emptySet(),excludedSealedWorks:Set<String> = emptySet()):JSONObject{
         require(bank.getValue("schema").jsonPrimitive.content=="nexus.creator-construction-pair-exercises/1")
@@ -40,6 +42,7 @@ internal object NexusCreatorFullPair {
         val available=(if(heldOut)evaluation else train).filter{row->
             matches(row)&&(!heldOut||source(row) !in excludedSealedSources&&work(row) !in excludedSealedWorks)
         }
+        if(available.isEmpty()&&heldOut)throw IndependentExerciseUnavailable()
         require(available.isNotEmpty())
         // Preserve the independently selected sealed arm exactly; structural
         // exposure is acquired exclusively from construction lessons.

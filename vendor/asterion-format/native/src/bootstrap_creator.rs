@@ -462,6 +462,15 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 .iter_mut().find(|row|row["name"]=="captured_context").ok_or("E_MODEL: Creator captured context")?;
             let context=binding["value"].take();
             binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v12"}else if profile=="K03"{"creator.structure-evidence-v4"}else if profile=="K05"{"creator.structure-evidence-v11"}else if profile=="K04"{"creator.structure-evidence-v7"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v10"}else{"creator.structure-evidence-v3"},"context":context});
+            if profile=="K06"{
+                // Preserve independently computed phase intent in the actual signed K06 data.
+                let bindings=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator Motion profile data")?;
+                let at=bindings.iter().rposition(|row|row["name"]=="data").ok_or("E_MODEL: Creator Motion final data")?;
+                let prior=bindings[at]["value"].take();
+                bindings[at]["value"]=json!({"op":"merge","replace":true,"args":[prior,
+                    {"op":"record","fields":{"motionPhaseIntent":{"op":"get","value":variable("captured_context"),
+                        "path":"/task/motionPhaseSynthesis","default":constant(Value::Null)}}}]});
+            }
             // Store measured composition provenance beside, not inside, the
             // exact signed training-pair wire. Reopened downstream review can
             // distinguish composed teaching from a single learned decode.

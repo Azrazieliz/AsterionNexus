@@ -17,6 +17,7 @@ internal object NexusArrangement {
     private val p=NexusCorpusProtocol
     private const val POLICY=NexusSoundWorkIdentity.POLICY
     private const val MACRO_REALIZATION="asterion.sound-macro-realization/1"
+    private const val SECTION_RELATION="asterion.sound-actual-section-relation/1"
     private const val CAUSAL_ARTIST="asterion.sound-artist-causal-dynamics/1"
     private const val HARMONIC_JOIN="asterion.sound-periodic-join/1"
     private const val MACRO_REPRISE="asterion.sound-acoustic-macro-reprise/1"
@@ -150,7 +151,7 @@ internal object NexusArrangement {
             val macroLanguageAvailable=layout.optString("acousticMacroLanguagePolicy")=="asterion.sound-acoustic-macro-language/1"
             val artistMacro=knowledge.optJSONObject(0)?.optJSONObject("model")?.optString("macroAccentPolicy")=="asterion.artist-macro-accent-relation/1"
             val macroRecordMaximum=Math.addExact(
-                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0),
+                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(autoPartition)512 else 0),
                     if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
                 learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
@@ -303,6 +304,8 @@ internal object NexusArrangement {
             if(harmonicJoin){record.put("harmonicJoinPolicy",HARMONIC_JOIN);selected=select(record)}
             val causalArtist=causalHistoryAvailable&&artist!=null&&!barMemory&&!retained(selected.work)
             if(causalArtist){record.put("artistDynamicsPolicy",CAUSAL_ARTIST);selected=select(record)}
+            val sectionRelation=autoPartition&&macroAvailable&&causalHistoryAvailable&&macroLanguageAvailable&&!retained(selected.work)
+            if(sectionRelation){record.put("actualSectionRelationPolicy",SECTION_RELATION);selected=select(record)}
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -335,6 +338,17 @@ internal object NexusArrangement {
                         val completeWave=MessageDigest.getInstance("SHA-256").apply{update(waveHeader)}
                         var position=0;var section=0;var ordinal=0
                         val sectionFeedback=if(autoPartition)NexusSoundSectionFeedback(renderEnds,rate,channels,planned)else null
+                        val sectionRelations=JSONArray()
+                        fun sectionClock(i:Int)=JSONObject().put("policy",SECTION_RELATION).put("index",i)
+                            .put("start",end(i)).put("end",end(i+1))
+                        fun retainSectionRelation(receipt:JSONObject?,at:Int,i:Int){
+                            if(receipt==null)return
+                            require(sectionRelation&&i>0&&at.toLong()==end(i)&&receipt.getString("policy")==SECTION_RELATION&&
+                                receipt.getInt("section")==i&&receipt.getInt("actualPriorSection")==i-1&&
+                                receipt.getLong("observedThrough")==end(i)&&receipt.getDouble("observedRms").let{it.isFinite()&&it>=0.0}&&
+                                !receipt.getBoolean("usesFutureTarget"))
+                            sectionRelations.put(receipt)
+                        }
                         var history:JSONObject?=null
                         val executed=JSONObject()
                         fun recordReceipts(rows:JSONObject?){
@@ -481,6 +495,10 @@ internal object NexusArrangement {
                                     val observation=JSONObject().put("mode","history-observe").put("stream",historyStream(position,n))
                                         .put("pcm24Hex",p.hex(data)).put("sha256",digest)
                                     history?.let{observation.put("history",it)}
+                                    if(sectionRelation){
+                                        observation.put("sectionClock",sectionClock(section)).put("score",planned[section])
+                                        if(rhythmicClock&&!legacy)observation.put("rhythmicClock",JSONObject().put("policy","asterion.sound-accent-clock-conditioning/1").put("bpm",bpm))
+                                    }
                                     if(artistMacro)observation.put("knowledge",knowledge)
                                     if(macroFeedback)observation.put("macroRealizationPolicy",MACRO_REALIZATION)
                                     if(macroReprise)observation.put("macroReprisePolicy",MACRO_REPRISE)
@@ -489,7 +507,16 @@ internal object NexusArrangement {
                                         observation.put("acousticMacroPlan",it)
                                         if(macroFeedback&&it.getLong("plannedAt")==position.toLong())macroPrior(observation,position)
                                     }
-                                    history=observedHistory(invoke(observation).getJSONObject("history"),position+n,digest)
+                                    val replayed=invoke(observation)
+                                    if(sectionRelation){
+                                        val actual=replayed.optJSONObject("sectionRelationConditioning")
+                                        val saved=macroRow?.optJSONObject("sectionRelation")
+                                        require((actual==null&&saved==null)||(actual!=null&&saved!=null&&p.same(actual,saved))){
+                                            "Recovered Sound section relation differs from actual retained history."
+                                        }
+                                        retainSectionRelation(actual,position,section)
+                                    }
+                                    history=observedHistory(replayed.getJSONObject("history"),position+n,digest)
                                     macroOutcome(checkNotNull(history))
                                     if(macroReprise){
                                         val actual=actualReprise(history,section);val saved=macroRow?.optJSONObject("repriseWitness")
@@ -507,6 +534,7 @@ internal object NexusArrangement {
                                 val q=JSONObject().put("mode","continue").put("score",planned[section]).apply{
                                     if(harmonicJoin)put("harmonicJoinPolicy",HARMONIC_JOIN)
                                     if(causalArtist)put("artistDynamicsPolicy",CAUSAL_ARTIST)
+                                    if(sectionRelation)put("sectionClock",sectionClock(section))
                                 }
                                     .put("knowledge",knowledge)
                                 val cachedPlan=if(macroFeedback)history?.optJSONObject("body")?.optJSONObject("macroPlan")else null
@@ -546,6 +574,8 @@ internal object NexusArrangement {
                                 }
                                 pulse?.attach(q,checkNotNull(span),pcm)
                                 val r=invoke(q)
+                                val sectionProof=r.optJSONObject("sectionRelationConditioning")
+                                retainSectionRelation(sectionProof,position,section)
                                 signal.throwIfCanceled()
                                 if(rhythmicClock&&!legacy){
                                     val clock=r.getJSONObject("rhythmicClock");val denominator=60L*rate
@@ -597,6 +627,7 @@ internal object NexusArrangement {
                                         .put("pcmSha256",p.hex(MessageDigest.getInstance("SHA-256").digest(data)))
                                         .put("plan",r.optJSONObject("acousticMacroPlan")?:JSONObject.NULL)
                                     history?.let{row.put("historyDigest",it.getString("digest"))}
+                                    if(sectionProof!=null)row.put("sectionRelation",sectionProof)
                                     val witness=actualReprise(history,section)
                                     if(witness!=null)row.put("repriseWitness",witness)
                                     if(learnedRoute!=null){
@@ -639,6 +670,7 @@ internal object NexusArrangement {
                         pcm.setLength(waveBytes);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
                         if(sectionFeedback!=null)record.put("actualAcousticSectionOutcomes",sectionFeedback.complete())
+                        if(sectionRelation)record.put("actualSectionRelationConditioning",sectionRelations)
                         if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
                         if(causalHistory)record.put("causalHistory",checkNotNull(history))
                         if(macroFeedback)record.put("macroRealizationSummary",JSONObject().put("policy",MACRO_REALIZATION)

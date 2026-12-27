@@ -252,10 +252,18 @@ internal object NexusSelfTraining {
                 val holdId=UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString()
                 val trainingPair=frozen.optJSONObject("fullPair")
                 val diagnostic=frozen.optJSONObject("correctiveFocus")
-                val evaluation=if(diagnostic!=null&&trainingPair!=null)
+                fun ordinaryHoldout()=if(trainingPair?.has("pairs")==true)NexusCreatorFullPair.selectCurriculum(c,id,true,s)
+                    else trainingPair?.let{NexusCreatorFullPair.selectSingleHeldout(c,id,it,s)}?:NexusCreatorFullPair.select(c,id,true,s)
+                val evaluation=if(diagnostic!=null&&trainingPair!=null)try{
                     NexusCreatorFullPair.correctiveHeldout(c,holdId,trainingPair,diagnostic,s)
-                else if(trainingPair?.has("pairs")==true)NexusCreatorFullPair.selectCurriculum(c,id,true,s)
-                else trainingPair?.let{NexusCreatorFullPair.selectSingleHeldout(c,id,it,s)}?:NexusCreatorFullPair.select(c,id,true,s)
+                }catch(_:NexusCreatorFullPair.IndependentExerciseUnavailable){
+                    // No optimizer request exists yet. Resume the ordinary
+                    // novel course rather than spending a targeted run on
+                    // an already exposed comparison or stopping the campaign.
+                    s.throwIfCanceled();frozen.remove("correctiveFocus");row.remove("creatorDiagnostic")
+                    row.put("deferredCorrectiveFocus",diagnostic)
+                    ordinaryHoldout()
+                }else ordinaryHoldout()
                 NexusLocalCreatorGenesis.freeze(holdId,System.currentTimeMillis(),frozen.getJSONObject("recipe").getLong("maximum"),s,
                     heldOut=true,fullPair=evaluation,graph=NexusCreatorIntake.Graph.frozen(frozen))
             }.also{
@@ -363,18 +371,48 @@ internal object NexusSelfTraining {
                 // already authorized novel construction pairs with the best
                 // existing acquired graph. Actual regressions are handled
                 // above by exact role correction before optional growth.
-                if(!anyFocus&&!automaticCorrection){
+                val progress=if(!anyFocus&&!automaticCorrection){
                     val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
-                    NexusCreatorLearningPriority.weakestProgress(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))?.let{role->
-                        row.put("relativeProgressObservation",JSONObject().put("role",role).put("comparisonSha256",p.digest(tested))
-                            .put("newParametersAllocated",false).put("scope","independent analytic progress; not a production-quality judgement"))
-                    }
-                }
+                    val heldPair=held.optJSONObject("fullPair")
+                    NexusCreatorLearningPriority.weakestProgress(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))
+                        ?.takeIf{heldPair!=null}?.let{role->
+                            val exact=NexusCreatorFullPair.rows(checkNotNull(heldPair))
+                            JSONObject().put("role",role).put("comparisonSha256",p.digest(tested))
+                                .put("sealedSources",JSONArray(exact.map{it.getString("sourceSha256")}.distinct().sorted()))
+                                .put("sealedWorks",JSONArray(exact.map{it.getString("workSha256")}.distinct().sorted()))
+                                .put("newParametersAllocated",false)
+                                .put("scope","independent analytic progress; not a production-quality judgement")
+                        }
+                }else null
+                progress?.let{row.put("relativeProgressObservation",it)}
                 // Advance the full-pair curriculum only when the independently
                 // tested candidate actually replaces the prior learned state.
                 val pair=frozen.optJSONObject("fullPair")
                 if(pair!=null&&constructorObserved){
                     val state=NexusPhoneReview.load(accepted(c,profile))?:JSONObject().put("lab",id)
+                    // A single outlying weak exercise never redirects a
+                    // successful curriculum. Two disjoint accepted comparisons
+                    // with the same relative weakness may focus an existing
+                    // independent role on a new course, without allocating
+                    // parameters or repeating either sealed source.
+                    val priorProgress=state.optJSONObject("relativeProgressObservation")
+                    if(progress!=null&&row.optBoolean("creatorRemaining")&&
+                        NexusCreatorLearningPriority.repeatedDisjointWeakness(priorProgress,progress)){
+                        val role=progress.getString("role")
+                        val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
+                        if(role!="native-construction"&&NexusCreatorLearningPriority.independent(actualRequest,roles,role)){
+                            fun union(key:String)=JSONArray(listOf(checkNotNull(priorProgress),progress).flatMap{value->
+                                val a=value.getJSONArray(key);(0 until a.length()).map(a::getString)
+                            }.distinct().sorted())
+                            row.put("nextCorrectiveFocus",JSONObject().put("role",role)
+                                .put("parentRequest",tested.getString("requestSha256"))
+                                .put("comparisonSha256",progress.getString("comparisonSha256"))
+                                .put("sealedSources",union("sealedSources")).put("sealedWorks",union("sealedWorks"))
+                                .put("basis","repeated-disjoint-relative-weakness").put("parametersAdded",0))
+                            state.remove("relativeProgressObservation")
+                        }else state.put("relativeProgressObservation",progress)
+                    }else if(progress!=null)state.put("relativeProgressObservation",progress)
+                    else state.remove("relativeProgressObservation")
                     val old=state.optJSONArray("fullPairLearned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
                     state.put("fullPairLearned",JSONArray((old+fullSeen+NexusCreatorFullPair.learnedSources(pair)-actualRoots).sorted()))
                         .put("fullPairComparison",p.digest(tested)).put("fullPairJob",intake.job)

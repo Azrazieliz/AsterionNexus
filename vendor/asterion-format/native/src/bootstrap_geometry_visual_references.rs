@@ -132,12 +132,18 @@ pub(super) fn wire_correspondence(program:&mut Value,reference:&Value,correspond
     rows.insert(position,binding("referenceCorrespondenceSchema",schema));
     rows.insert(position+1,binding("referenceRefinement",refined));
     rows.insert(position+2,binding("proposed_asset",maybe(compare("eq",get(var("referenceRefinement"),"/state"),con(json!("reference-reprojection-improved-candidate"))),get(var("referenceRefinement"),"/asset"),asset)));
+    let export=rows.iter().position(|v|v["name"]=="encoded_output").ok_or("E_MODEL: actual generated texture before GLB export")?;
+    let source_texture=maybe(json!({"op":"and","items":[var("texture_active"),compare("eq",get(var("referenceRefinement"),"/state"),con(json!("reference-reprojection-improved-candidate")))]}),
+        json!({"op":"geometry.refine-reference-texture","asset":var("asset"),"references":var("canonicalVisualReferences"),"sources":get(var("referenceRefinement"),"/textureSources")}),con(Value::Null));
+    rows.insert(export,binding("sourceTextureRefinement",source_texture));
+    rows.insert(export+1,binding("asset",maybe(compare("ne",var("sourceTextureRefinement"),con(Value::Null)),get(var("sourceTextureRefinement"),"/asset"),var("asset"))));
     // The construction already retains the selected complete mesh. Do not
     // duplicate it in the source-bound geometric evaluation evidence.
     let receipt=json!({"op":"merge","replace":true,"args":[var("referenceRefinement"),con(json!({"asset":null}))]});
     fn retain(v:&mut Value,receipt:&Value)->bool{
         if let Some(fields)=v.get_mut("fields").and_then(Value::as_object_mut){if fields.contains_key("surfaceProducer")&&fields.contains_key("surfacePreparation"){
-            fields.insert("acquiredReferenceRefinement".into(),receipt.clone());return true;}}
+            fields.insert("acquiredReferenceRefinement".into(),receipt.clone());
+            fields.insert("sourceTextureDetail".into(),json!({"op":"if","condition":compare("ne",var("sourceTextureRefinement"),con(Value::Null)),"then":get(var("sourceTextureRefinement"),"/receipt"),"else":con(Value::Null)}));return true;}}
         match v{Value::Array(a)=>a.iter_mut().any(|r|retain(r,receipt)),Value::Object(o)=>o.values_mut().any(|r|retain(r,receipt)),_=>false}
     }
     if !retain(program,&receipt){return Err("E_MODEL: actual correspondence output receipt binding".into());}Ok(())

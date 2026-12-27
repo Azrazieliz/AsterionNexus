@@ -256,6 +256,8 @@ internal object NexusArtworkKnowledge {
                 // retain its actual compact descriptors and signed source,
                 // never a fabricated replacement scene or raw triangle text.
                 context.put("themePhysicalAuthority",source.getJSONObject("authority"))
+                if(profile in setOf("E01","E02")&&plan.transparentPointLight){context.put("physicalPointVisibility",NexusArtworkPhysicalReference.POINT_VISIBILITY);source.put("pointLightVisibility",NexusArtworkPhysicalReference.POINT_VISIBILITY)}
+                if(profile in setOf("E01","E02")&&plan.transparentAreaLight){context.put("physicalAreaVisibility",NexusArtworkPhysicalReference.AREA_VISIBILITY);source.put("areaLightVisibility",NexusArtworkPhysicalReference.AREA_VISIBILITY)}
                 scene=p.copy(checkNotNull(scene)).apply{remove("physicalScene");put("physicalSceneEvidence",NexusArtworkPhysicalReference.summary(source))}
             }
             context.put("scene",scene)

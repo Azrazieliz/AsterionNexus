@@ -49,7 +49,7 @@ impl Rng{
 struct Material{kind:String,reflectance:Vec<f64>,eta:Vec<f64>,k:Vec<f64>,emission:Vec<f64>,roughness:f64,two_sided:bool,medium:Option<usize>,fields:fields::Fields}
 struct Medium{absorption:Vec<f64>,scattering:Vec<f64>,g:Vec<f64>,eta:Vec<f64>,emission:Vec<f64>,grid:Option<volume::Grid>}
 struct Point{position:V,intensity:Vec<f64>,motion:Option<motion::Track<1>>}
-struct Scene{triangles:Vec<Triangle>,uv:Vec<Vec<fields::Uv>>,motion:Vec<Option<motion::Track<3>>>,textures:Vec<fields::Texture>,materials:Vec<Material>,media:Vec<Medium>,points:Vec<Point>,environment:Vec<f64>,geometry:Option<crate::native_geometry::Bvh>,emitters:Vec<usize>,tracking_steps:usize}
+struct Scene{triangles:Vec<Triangle>,uv:Vec<Vec<fields::Uv>>,motion:Vec<Option<motion::Track<3>>>,textures:Vec<fields::Texture>,materials:Vec<Material>,media:Vec<Medium>,points:Vec<Point>,environment:Vec<f64>,geometry:Option<crate::native_geometry::Bvh>,emitters:Vec<usize>,tracking_steps:usize,point_null_visibility:bool,area_null_visibility:bool}
 #[derive(Clone,Copy)]struct Hit{distance:f64,triangle:usize,point:V,normal:V,barycentric:[f64;3],front:bool}
 struct Surface<'a>{kind:&'a str,reflectance:f64,eta:f64,k:f64,emission:f64,roughness:f64,normal:V}
 impl Scene{
@@ -167,7 +167,58 @@ fn sample_light(scene:&Scene,p:V,w:usize,rng:&mut Rng,b:&mut Budget,c:&AtomicBoo
     let emitted=scene.surface(Hit{distance,triangle,point:target,normal:t.normal,barycentric,front:true},w,b,c)?.emission;
     Ok(LightSample{direction,distance,radiance:if cosine>0.||m.two_sided{emitted}else{0.},pdf:if cosine==0.{f64::INFINITY}else{distance*distance/(cosine.abs()*t.area*choices as f64)}})
 }
-fn direct(scene:&Scene,p:V,n:Option<V>,wo:V,material:Option<&Surface<'_>>,g:f64,w:usize,eta_i:f64,eta_t:f64,medium:Option<usize>,transmitted_medium:Option<usize>,epsilon:f64,rng:&mut Rng,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+// An exactly index-matched dielectric is a null-direction optical
+// interface under the very same owned scatter law (no Fresnel deflection).
+// A point-light connection may therefore cross it without inventing a
+// refracted connection. Non-matched interfaces and opaque surfaces still
+// block this straight estimator; general specular caustics are separate.
+pub(crate) const POINT_NULL_VISIBILITY:&str="asterion.transport-point-null-visibility/1";
+pub(crate) const AREA_NULL_VISIBILITY:&str="asterion.transport-null-area-mis/1";
+fn point_visibility(scene:&Scene,p:V,direction:V,distance:f64,w:usize,stack:&[(usize,usize)],boundary:Option<Hit>,epsilon:f64,rng:&mut Rng,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let item=std::mem::size_of::<(usize,usize)>()as u64;
+    let mut bytes=(stack.len()as u64).checked_mul(item).ok_or("E_LIMIT: point optical medium stack")?;
+    b.reserve(bytes)?;
+    let result=(||->Result<f64>{
+        let mut media=Vec::new();media.try_reserve_exact(stack.len())?;media.extend_from_slice(stack);
+        let mut push=|media:&mut Vec<(usize,usize)>,entry:(usize,usize),b:&mut Budget|->Result<()>{
+            if media.len()==media.capacity(){let next=bytes.checked_add(item).ok_or("E_LIMIT: point optical medium stack")?;b.reserve(item)?;bytes=next;media.try_reserve_exact(1)?;}media.push(entry);Ok(())
+        };
+        if let Some(hit)=boundary.filter(|h|h.normal.dot(direction)<0.){
+            let t=scene.triangles[hit.triangle];let m=&scene.materials[t.material];
+            if m.kind!="dielectric"{return Ok(0.);}
+            if hit.front{push(&mut media,(t.object,m.medium.ok_or("E_TYPE: actual point dielectric medium")?),b)?;}
+            else if media.pop().map(|e|e.0)!=Some(t.object){return Err("E_INCONSISTENT: outgoing point connection medium boundary".into());}
+        }
+        let(mut origin,mut remaining,mut transmission)=(p,distance,1.);
+        loop{
+            b.charge(16,c)?;
+            let ray=Ray{origin,direction};let medium=media.last().map(|&(_,m)|m);
+            let hit=scene.intersect(ray,remaining-epsilon*2.,epsilon,b,c)?;
+            let Some(hit)=hit else{return Ok(transmission*attenuation(scene,medium,ray,remaining,w,rng,b,c)?);};
+            let triangle=scene.triangles[hit.triangle];let material=&scene.materials[triangle.material];
+            if material.kind!="dielectric"{return Ok(0.);}
+            let physical=scene.surface(hit,w,b,c)?;
+            let eta_i=medium.map(|m|scene.media[m].eta[w]).unwrap_or(1.);
+            let next=if hit.front{material.medium}else{media.iter().rev().nth(1).map(|e|e.1)};
+            let eta_t=if hit.front{physical.eta}else{next.map(|m|scene.media[m].eta[w]).unwrap_or(1.)};
+            if eta_i!=eta_t{return Ok(0.);}
+            // The actual interval is measured to the physical hit, not its
+            // epsilon-offset location; no volume attenuation is discarded.
+            transmission*=attenuation(scene,medium,ray,hit.distance,w,rng,b,c)?*physical.reflectance;
+            if transmission==0.{return Ok(0.);}
+            if hit.front{push(&mut media,(triangle.object,material.medium.ok_or("E_TYPE: actual point dielectric medium")?),b)?;}
+            else if media.pop().map(|e|e.0)!=Some(triangle.object){return Err("E_INCONSISTENT: nonnested point optical medium boundary".into());}
+            if hit.point.0==origin.0{return Err("E_NUMERIC: null optical connection cannot advance".into());}
+            if remaining.is_finite(){
+                let rest=remaining-hit.distance;
+                if !rest.is_finite()||rest>=remaining||rest<=0.{return Err("E_NUMERIC: finite optical connection cannot advance".into());}
+                remaining=rest;
+            }else if remaining!=f64::INFINITY{return Err("E_NUMERIC: actual optical connection extent".into());}
+            origin=hit.point;
+        }
+    })();b.release(bytes);result
+}
+fn direct(scene:&Scene,p:V,n:Option<V>,wo:V,material:Option<&Surface<'_>>,g:f64,w:usize,eta_i:f64,eta_t:f64,medium:Option<usize>,transmitted_medium:Option<usize>,stack:&[(usize,usize)],boundary:Option<Hit>,epsilon:f64,rng:&mut Rng,b:&mut Budget,c:&AtomicBool)->Result<f64>{
     let evaluate=|direction:V|->Result<(f64,f64)>{if let(Some(geometric),Some(m))=(n,material){let local=to_local(direction,m.normal)?;let outgoing=to_local(wo,m.normal)?;
         // This camera-side radiance estimator uses the declared shading-normal
         // BSDF. Geometric hemispheres still determine visibility and volume
@@ -177,12 +228,24 @@ fn direct(scene:&Scene,p:V,n:Option<V>,wo:V,material:Option<&Surface<'_>>,g:f64,
     let light=sample_light(scene,p,w,rng,b,c)?;let mut value=0.;
     let active_medium=|direction:V|if n.is_some_and(|n|n.dot(direction)<0.){transmitted_medium}else{medium};
     if light.radiance>0.&&light.pdf.is_finite()&&light.distance>epsilon*2.{let(f,pdf)=evaluate(light.direction)?;
-        if f>0.&&scene.intersect(Ray{origin:p.add(light.direction.scale(epsilon)),direction:light.direction},light.distance-epsilon*2.,epsilon,b,c)?.is_none(){
-            value+=f*light.radiance*attenuation(scene,active_medium(light.direction),Ray{origin:p,direction:light.direction},light.distance,w,rng,b,c)?*power(light.pdf,pdf)/light.pdf;
+        if f>0.{
+            if scene.area_null_visibility{
+                let transmittance=point_visibility(scene,p,light.direction,light.distance,w,stack,boundary,epsilon,rng,b,c)?;
+                if transmittance>0.{value+=f*light.radiance*transmittance*power(light.pdf,pdf)/light.pdf;}
+            }else if scene.intersect(Ray{origin:p.add(light.direction.scale(epsilon)),direction:light.direction},light.distance-epsilon*2.,epsilon,b,c)?.is_none(){
+                value+=f*light.radiance*attenuation(scene,active_medium(light.direction),Ray{origin:p,direction:light.direction},light.distance,w,rng,b,c)?*power(light.pdf,pdf)/light.pdf;
+            }
         }
     }
     for light in &scene.points{b.charge(96,c)?;let delta=light.position.sub(p);let distance=delta.norm();if !distance.is_finite(){return Err("E_NUMERIC: actual point-light separation".into());}if distance<=epsilon{continue;}let direction=delta.scale(1./distance);let(f,_)=evaluate(direction)?;
-        if f>0.&&scene.intersect(Ray{origin:p.add(direction.scale(epsilon)),direction},distance-epsilon*2.,epsilon,b,c)?.is_none(){value+=f*light.intensity[w]*attenuation(scene,active_medium(direction),Ray{origin:p,direction},distance,w,rng,b,c)?/(distance*distance);}}
+        if f>0.{
+            if scene.point_null_visibility{
+                let transmission=point_visibility(scene,p,direction,distance,w,stack,boundary,epsilon,rng,b,c)?;
+                if transmission>0.{value+=f*light.intensity[w]*transmission/(distance*distance);}
+            }else if scene.intersect(Ray{origin:p.add(direction.scale(epsilon)),direction},distance-epsilon*2.,epsilon,b,c)?.is_none(){
+                value+=f*light.intensity[w]*attenuation(scene,active_medium(direction),Ray{origin:p,direction},distance,w,rng,b,c)?/(distance*distance);
+            }
+        }}
     if !value.is_finite(){return Err("E_NUMERIC: actual direct-light estimate overflow".into());}Ok(value)
 }
 struct Trace{radiance:f64,terminated:bool,bounces:usize}
@@ -194,7 +257,7 @@ fn trace(scene:&Scene,mut ray:Ray,first_hit:Option<Hit>,w:usize,initial_media:&[
             radiance+=throughput*segment.emission;if !radiance.is_finite(){return Err("E_NUMERIC: actual volumetric emission overflow".into());}
             if let Some(collision)=segment.collision{
                 throughput*=collision.albedo;if throughput==0.{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});}
-                let position=ray.origin.add(ray.direction.scale(collision.distance));radiance+=throughput*direct(scene,position,None,ray.direction.scale(-1.),None,collision.anisotropy,w,medium.eta[w],medium.eta[w],current,current,epsilon,rng,b,c)?;
+                let position=ray.origin.add(ray.direction.scale(collision.distance));radiance+=throughput*direct(scene,position,None,ray.direction.scale(-1.),None,collision.anisotropy,w,medium.eta[w],medium.eta[w],current,current,&stack,None,epsilon,rng,b,c)?;
                 let direction=phase_sample(ray.direction,collision.anisotropy,rng,b,c)?;previous_pdf=hg(ray.direction.dot(direction),collision.anisotropy);previous_delta=false;previous=position;
                 // A volumetric collision has no surface to self-intersect.
                 // Moving it by a geometric epsilon would omit actual density.
@@ -208,17 +271,33 @@ fn trace(scene:&Scene,mut ray:Ray,first_hit:Option<Hit>,w:usize,initial_media:&[
         let eta_i=current.map(|id|scene.media[id].eta[w]).unwrap_or(1.);
         let transmitted_medium=if hit.front{material.medium}else{stack.iter().rev().nth(1).map(|(_,id)|*id)};
         let eta_t=if hit.front{surface.eta}else{transmitted_medium.map(|id|scene.media[id].eta[w]).unwrap_or(1.)};
-        let wo=ray.direction.scale(-1.);radiance+=throughput*direct(scene,hit.point,Some(hit.normal),wo,Some(&surface),0.,w,eta_i,eta_t,current,transmitted_medium,epsilon,rng,b,c)?;
-        let Some(scattered)=scatter(&surface,to_local(wo,surface.normal)?,eta_i,eta_t,rng,b,c)?else{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});};
-        let direction=to_world(scattered.direction,surface.normal)?;
+        let wo=ray.direction.scale(-1.);
+        let null_interface=scene.area_null_visibility&&surface.kind=="dielectric"&&eta_i==eta_t;
+        // Both direct-light and BSDF estimators traverse this identical null
+        // segment; no scattering distribution is sampled at the interface.
+        // Emission at the actual surface was already evaluated above.
+        if !null_interface{radiance+=throughput*direct(scene,hit.point,Some(hit.normal),wo,Some(&surface),0.,w,eta_i,eta_t,current,transmitted_medium,&stack,Some(hit),epsilon,rng,b,c)?;}
+        let scatter_result=if null_interface{
+            Some(Scatter{direction:ray.direction,weight:surface.reflectance,pdf:1.,delta:true,transmission:true})
+        }else{scatter(&surface,to_local(wo,surface.normal)?,eta_i,eta_t,rng,b,c)?};
+        let Some(scattered)=scatter_result else{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});};
+        let direction=if null_interface{ray.direction}else{to_world(scattered.direction,surface.normal)?};
         if (hit.normal.dot(direction)<0.)!=scattered.transmission{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});}
         throughput*=scattered.weight;if !throughput.is_finite()||!radiance.is_finite(){return Err("E_NUMERIC: spectral transport left its finite domain".into());}
         if scattered.transmission{if hit.front{let medium=material.medium.ok_or("E_TYPE: dielectric interior requires its actual spectral medium")?;stack.push((triangle.object,medium));}
             else{let(object,_)=stack.pop().ok_or("E_INCONSISTENT: exiting an unentered dielectric boundary")?;if object!=triangle.object{return Err("E_INCONSISTENT: overlapping or nonnested medium boundary".into());}}}
-        previous_pdf=scattered.pdf;previous_delta=scattered.delta;previous=hit.point;
-        ray=Ray{origin:hit.point.add(direction.scale(epsilon)),direction};
+        if null_interface{
+            // Null direction is exact. Keep the PDF and original vertex of
+            // the preceding actual scattering for the competing light PDF;
+            // otherwise a BSDF path returning from environment/area light
+            // after a null surface is weighted as delta and double counted.
+            ray=Ray{origin:hit.point,direction};
+        }else{
+            previous_pdf=scattered.pdf;previous_delta=scattered.delta;previous=hit.point;
+            ray=Ray{origin:hit.point.add(direction.scale(epsilon)),direction};
+        }
         if throughput==0.{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});}
-        if bounce>=roulette{let survival=throughput.abs().clamp(0.05,0.95);if rng.next(b,c)?>survival{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});}throughput/=survival;}
+        if !null_interface&&bounce>=roulette{let survival=throughput.abs().clamp(0.05,0.95);if rng.next(b,c)?>survival{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});}throughput/=survival;}
     }Ok(Trace{radiance,terminated:false,bounces:maximum_bounces})})();b.release(stack_bytes);result
 }
 
@@ -269,7 +348,9 @@ fn prepare(program:&Value,native:&Value,camera:&Value,b:&mut Budget,c:&AtomicBoo
     if samples<2||maximum_bounces==0||roulette>=maximum_bounces||leaf==0||epsilon<=0.{return Err("E_TYPE: explicit owned transport sampling/precision policy".into());}
     let triangles=native["triangles"].as_array().ok_or("E_TYPE: actual native scene triangles")?;if triangles.len()>count(&program["maximumTriangles"])?{return Err("E_BUDGET: actual triangle admission".into());}
     reserve(b,triangles.len(),std::mem::size_of::<Triangle>()+std::mem::size_of::<Option<motion::Track<3>>>()+std::mem::size_of::<Vec<fields::Uv>>()+std::mem::size_of::<usize>())?;
-    let mut scene=Scene{triangles:Vec::new(),uv:Vec::new(),motion:Vec::new(),textures:fields::textures(native,program,b,c)?,materials:Vec::new(),media:Vec::new(),points:Vec::new(),environment:spectrum(&native["environmentRadiance"],n,None,b,c)?,geometry:None,emitters:vec![],tracking_steps:0};
+    let point_null_visibility=match program.get("pointLightVisibility"){None=>false,Some(v) if v==POINT_NULL_VISIBILITY=>true,_=>return Err("E_TYPE: actual point-light visibility policy".into())};
+    let area_null_visibility=match program.get("areaLightVisibility"){None=>false,Some(v) if v==AREA_NULL_VISIBILITY=>true,_=>return Err("E_TYPE: actual area-light visibility policy".into())};
+    let mut scene=Scene{triangles:Vec::new(),uv:Vec::new(),motion:Vec::new(),textures:fields::textures(native,program,b,c)?,materials:Vec::new(),media:Vec::new(),points:Vec::new(),environment:spectrum(&native["environmentRadiance"],n,None,b,c)?,geometry:None,emitters:vec![],tracking_steps:0,point_null_visibility,area_null_visibility};
     scene.triangles.try_reserve_exact(triangles.len())?;scene.uv.try_reserve_exact(triangles.len())?;scene.motion.try_reserve_exact(triangles.len())?;scene.emitters.try_reserve_exact(triangles.len())?;
     for(field,limit,width)in[("media","maximumMedia",std::mem::size_of::<Medium>()),("materials","maximumMaterials",std::mem::size_of::<Material>()),("pointLights","maximumPointLights",std::mem::size_of::<Point>())]{
         let length=native[field].as_array().ok_or("E_TYPE: actual optical record list")?.len();if length>count(&program[limit])?{return Err("E_BUDGET: actual optical record admission".into());}reserve(b,length,width)?;
@@ -382,6 +463,8 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
             "volumeEstimator":"delta-tracking-collisions-null-event-emission-and-independent-ratio-tracking-transmittance","shadingModel":"geometric-hemisphere-clipped-radiance-BSDF",
             "numericalPolicy":{"arithmetic":"binary64-libm","rayOriginOffsetMeters":epsilon,"surfacePredicates":"exact-on-admitted-binary64-geometry","finitePrecisionErrorPresent":true},
             "nativeRepresentationRetained":true,"empiricalAcceptance":"pending"}});
+    if scene.point_null_visibility{result["transport"]["pointLightVisibility"]=json!(POINT_NULL_VISIBILITY);}
+    if scene.area_null_visibility{result["transport"]["areaLightVisibility"]=json!(AREA_NULL_VISIBILITY);}
     if let Some(mut v)=visibility{
         if !sampled.sampling_complete{return Err("E_INCOMPLETE: complete first-surface visibility observation".into());}
         v.finish_pixel();
@@ -434,6 +517,69 @@ impl PreparedWindow{
 
 #[cfg(test)]mod first_surface_tests{
     use super::*;
+    #[test]fn null_dielectric_point_illumination_crosses_actual_absorbing_slab_not_refractive_glass()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1_000_000);
+        let program=json!({"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1","pointLightVisibility":POINT_NULL_VISIBILITY,
+            "wavelengthsNm":[550.],"quadratureWeightsNm":[1.],"sensorResponse":[[1.,1.,1.]],"samplesPerPixel":2,"maximumBounces":4,"rouletteStart":3,
+            "leafTriangles":2,"rayEpsilonMeters":1e-6,"maximumTriangles":2,"maximumMaterials":1,"maximumMedia":1,"maximumPointLights":1});
+        let mut scene=json!({"lengthUnit":"m","spectralUnit":"per-nm","environmentRadiance":[0.],"pointLights":[{"position":[-0.5,-0.5,4.],"spectralIntensity":[16.]}],
+            "media":[{"refractiveIndex":[1.],"absorptionPerMeter":[0.5],"scatteringPerMeter":[0.],"anisotropy":[0.]}],
+            "materials":[{"kind":"dielectric","roughness":0.,"refractiveIndex":[1.],"albedo":[0.8],"extinctionCoefficient":[0.],"emissionRadiance":[0.],"twoSidedEmission":false,"interiorMedium":0}],
+            "triangles":[{"vertices":[[-2.,-2.,1.],[-2.,2.,1.],[2.,-2.,1.]],"material":0,"object":7},
+                         {"vertices":[[-2.,-2.,3.],[2.,-2.,3.],[-2.,2.,3.]],"material":0,"object":7}]});
+        let camera=json!({"containingMedia":[]});
+        let prepared=prepare(&program,&scene,&camera,&mut b,&c)?;
+        let mut rng=Rng{seed:[4;32],counter:0};
+        let p=V([-0.5,-0.5,0.]);let direction=V([0.,0.,1.]);
+        let received=point_visibility(&prepared.scene,p,direction,4.,0,&[],None,1e-6,&mut rng,&mut b,&c)?;
+        // 2 m of actual absorption and two exact surface transmissions.
+        assert!((received-0.8*0.8*libm::exp(-1.)).abs()<1e-12);
+        assert_eq!(rng.counter,0);
+        let receiver=Surface{kind:"diffuse",reflectance:1.,eta:1.,k:0.,emission:0.,roughness:0.,normal:direction};
+        let lit=direct(&prepared.scene,p,Some(direction),direction,Some(&receiver),0.,0,1.,1.,None,None,&[],None,1e-6,&mut rng,&mut b,&c)?;
+        assert!((lit-received/PI).abs()<1e-12);
+        let mut historical=program.clone();historical.as_object_mut().unwrap().remove("pointLightVisibility");
+        let old=prepare(&historical,&scene,&camera,&mut b,&c)?;
+        assert_eq!(direct(&old.scene,p,Some(direction),direction,Some(&receiver),0.,0,1.,1.,None,None,&[],None,1e-6,&mut rng,&mut b,&c)?,0.);
+        scene["materials"][0]["refractiveIndex"]=json!([1.5]);scene["media"][0]["refractiveIndex"]=json!([1.5]);
+        let refractive=prepare(&program,&scene,&camera,&mut b,&c)?;
+        assert_eq!(point_visibility(&refractive.scene,p,direction,4.,0,&[],None,1e-6,&mut rng,&mut b,&c)?,0.);
+        Ok(())
+    }
+    #[test]fn null_transmission_retains_competing_environment_pdf_and_actual_path_weight()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1_000_000);
+        let program=json!({"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1","areaLightVisibility":AREA_NULL_VISIBILITY,
+            "wavelengthsNm":[550.],"quadratureWeightsNm":[1.],"sensorResponse":[[1.,1.,1.]],"samplesPerPixel":2,"maximumBounces":4,"rouletteStart":3,
+            "leafTriangles":2,"rayEpsilonMeters":1e-6,"maximumTriangles":3,"maximumMaterials":2,"maximumMedia":1,"maximumPointLights":0});
+        let scene=json!({"lengthUnit":"m","spectralUnit":"per-nm","environmentRadiance":[1.],"pointLights":[],
+            "media":[{"refractiveIndex":[1.],"absorptionPerMeter":[0.],"scatteringPerMeter":[0.],"anisotropy":[0.]}],
+            "materials":[{"kind":"dielectric","roughness":0.,"refractiveIndex":[1.],"albedo":[0.8],"extinctionCoefficient":[0.],"emissionRadiance":[0.],"twoSidedEmission":false,"interiorMedium":0},
+                         {"kind":"diffuse","roughness":0.,"refractiveIndex":[1.],"albedo":[1.],"extinctionCoefficient":[0.],"emissionRadiance":[0.],"twoSidedEmission":false,"interiorMedium":null}],
+            "triangles":[{"vertices":[[-100.,-100.,1.],[0.,100.,1.],[100.,-100.,1.]],"material":0,"object":7},
+                         {"vertices":[[-100.,-100.,2.],[100.,-100.,2.],[0.,100.,2.]],"material":0,"object":7},
+                         {"vertices":[[-100.,-100.,0.],[100.,-100.,0.],[0.,100.,0.]],"material":1,"object":8}]});
+        let camera=json!({"containingMedia":[]});let prepared=prepare(&program,&scene,&camera,&mut b,&c)?;
+        let ray=Ray{origin:V([0.,0.,0.5]),direction:V([0.,0.,-1.])};
+        let first=prepared.scene.intersect(ray,f64::INFINITY,1e-6,&mut b,&c)?;
+        assert_eq!(first.map(|h|h.triangle),Some(2));
+        let mut rng=Rng{seed:[5;32],counter:0};
+        let result=trace(&prepared.scene,ray,first,0,&[],4,3,1e-6,&mut rng,&mut b,&c)?;
+        // Independently derive the two actual sampling densities from this
+        // fixed seed. The deterministic null interfaces must not add a new
+        // sampling event or erase the preceding diffuse density.
+        let mut reference=Rng{seed:[5;32],counter:0};
+        let _=reference.next(&mut b,&c)?;
+        let z=1.-2.*reference.next(&mut b,&c)?;let _=reference.next(&mut b,&c)?;
+        let cosine=libm::sqrt(1.-reference.next(&mut b,&c)?);let _=reference.next(&mut b,&c)?;
+        assert!(z>0.&&cosine>0.);
+        let lp=1./(4.*PI);
+        let expected=0.64*(z/PI*power(lp,z/PI)/lp+power(cosine/PI,lp));
+        assert!(result.terminated);assert_eq!(rng.counter,5);
+        assert!((result.radiance-expected).abs()<1e-12);
+        let transmitted=point_visibility(&prepared.scene,V([0.,0.,0.]),V([0.,0.,1.]),f64::INFINITY,0,&[],None,1e-6,&mut rng,&mut b,&c)?;
+        assert!((transmitted-0.64).abs()<1e-12);
+        Ok(())
+    }
     #[test]fn first_surface_pair_agreement_groups_actual_triangle_seams_but_not_occluders()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,10000);
         let mut observations=SurfaceAgreement::new(vec![(7,2),(7,2),(8,2),(7,3)],3);

@@ -24,6 +24,18 @@ class NexusCreatorLearningPriorityTest {
         assertNull(NexusCreatorLearningPriority.weakestProgress(roles,samples(0,1),
             JSONArray(listOf(2.0,4.0)),JSONArray(listOf(1.0,2.0))))
     }
+    @Test fun targetedStudyRequiresRepeatedWeaknessOnDisjointActualWorks(){
+        fun observation(role:String,comparison:String,source:String,work:String)=JSONObject()
+            .put("role",role).put("comparisonSha256",comparison.repeat(64))
+            .put("sealedSources",JSONArray(listOf(source.repeat(64))))
+            .put("sealedWorks",JSONArray(listOf(work.repeat(64))))
+        val first=observation("image","a","b","c")
+        assertTrue(NexusCreatorLearningPriority.repeatedDisjointWeakness(first,observation("image","d","e","f")))
+        assertFalse(NexusCreatorLearningPriority.repeatedDisjointWeakness(first,observation("audio","d","e","f")))
+        assertFalse(NexusCreatorLearningPriority.repeatedDisjointWeakness(first,observation("image","d","b","f")))
+        assertFalse(NexusCreatorLearningPriority.repeatedDisjointWeakness(first,observation("image","d","e","c")))
+        assertFalse(NexusCreatorLearningPriority.repeatedDisjointWeakness(first,observation("image","a","e","f")))
+    }
     @Test fun anotherIdentityDoesNotMakeAnUnsuccessfulInterventionNew(){
         fun plan(id:String,width:Int)=JSONObject().put("schema","asterion.native-component-expansion-plan/1")
             .put("components",JSONArray().put(JSONObject().put("id",id).put("graph","source-text").put("edge","feature").put("width",width)))

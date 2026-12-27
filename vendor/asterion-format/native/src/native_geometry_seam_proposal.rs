@@ -105,8 +105,8 @@ fn exact_plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&Atomic
     })?;if let Some(weld)=&answer{b.reserve(weld.memory)?;}Ok(answer)
 }
 
-// A decoded coarse edge and two fine opposite boundary edges can describe
-// the same exact physical surface. Reconcile their T-junction only when all
+// A decoded coarse edge and a finer opposite boundary chain can describe
+// the same exact physical surface. Reconcile nonconforming chains only when all
 // retained interpolants are proven identical and declared topology closes.
 pub(super) fn plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Weld>>{
     if let Some(weld)=exact_plan(part,requirements,solid,b,c)?{return Ok(Some(weld));}
@@ -134,46 +134,91 @@ pub(super) fn plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&A
         let points=part["vertices"].as_array().unwrap().iter().map(vec3).collect::<Option<Vec<_>>>();
         let Some(points)=points else{return Ok(None)};
         let key=|p:[f64;3]|p.map(|x|if x==0.{0}else{x.to_bits()});
-        let mut boundary=BTreeMap::<([u64;3],[u64;3]),Vec<[usize;2]>>::new();
+        let mut outgoing=BTreeMap::<[u64;3],Vec<[usize;2]>>::new();
         let mut owners=BTreeMap::<[usize;2],usize>::new();
         for (i,face) in edges.faces.iter().enumerate(){for k in 0..3{b.charge(16,c)?;
             let mut index=[face[k],face[(k+1)%3]];index.sort_unstable();
-            if edges.uses[&index].len()==1{let directed=[face[k],face[(k+1)%3]];owners.insert(directed,i);boundary.entry((key(points[directed[0]]),key(points[directed[1]]))).or_default().push(directed);}
+            if edges.uses[&index].len()==1{let directed=[face[k],face[(k+1)%3]];owners.insert(directed,i);outgoing.entry(key(points[directed[0]])).or_default().push(directed);}
         }}
-        let mut selected=Vec::new();let mut touched=BTreeSet::new();
-        for (&[a,z],&face) in &owners{b.charge(64,c)?;
+        let mut selected=Vec::<(usize,usize,usize,Vec<usize>,usize)>::new();let mut touched=BTreeSet::new();
+        let mut subdivisions=0usize;let mut all_midpoints=true;
+        for (&[a,z],&face) in &owners{b.charge(32,c)?;
             if touched.contains(&face)||protected.contains(&a)||protected.contains(&z){continue;}
-            let (mid,error)=crate::native_geometry::midpoint_with_error(points[a],points[z],b,c)?;
-            if error!=0.||mid==points[a]||mid==points[z]{continue;}
-            let Some(left)=boundary.get(&(key(points[z]),key(mid)))else{continue};
-            let Some(right)=boundary.get(&(key(mid),key(points[a])))else{continue};
-            let ([left],[right])=(left.as_slice(),right.as_slice())else{continue};
-            let m=left[1];if m!=right[0]||[left[0],m,right[1]].iter().any(|i|protected.contains(i))||[a,z].contains(&m){continue;}
-            if owners[left]==face||owners[right]==face||touched.contains(&owners[left])||touched.contains(&owners[right]){continue;}
-            // Source coarse endpoint fields must match the fine chart
-            // endpoint fields. Skin and authored unit normals must be
-            // constant across the edge to preserve deformation everywhere.
+            let Some(start)=outgoing.get(&key(points[z]))else{continue};
+            let Some(axis)=(0..3).find(|&k|points[a][k]!=points[z][k])else{continue;};
+            let forward=points[z][axis]>points[a][axis];
+            // Walk actual opposite directed fine boundary edges monotonically
+            // from z back toward a. Ambiguous coincident starts or alternate
+            // chains cannot select one arbitrarily; no point-only welding.
+            let mut chain=Vec::<usize>::new();let mut fine_faces=BTreeSet::new();let mut previous=z;let mut begin=true;
+            let mut valid=true;
+            loop{
+                let Some(edges)=outgoing.get(&key(points[previous]))else{valid=false;break};
+                let mut choices=Vec::new();
+                for edge in edges{b.charge(32,c)?;let [from,to]=*edge;
+                    if (begin&&from==z)||(!begin&&from!=previous)||owners[edge]==face||touched.contains(&owners[edge])||
+                        protected.contains(&from)||protected.contains(&to){continue;}
+                    let advances=if forward{points[to][axis]<points[previous][axis]&&points[to][axis]>=points[a][axis]}
+                        else{points[to][axis]>points[previous][axis]&&points[to][axis]<=points[a][axis]};
+                    if !advances{continue;}
+                    if points[to]!=points[a]&&!crate::native_geometry::exact_edge_interpolant(points[a],points[z],points[to],None,b,c)?{continue;}
+                    choices.push(*edge);
+                }
+                let [edge]=choices.as_slice()else{valid=false;break};
+                let [from,to]=*edge;if begin{chain.push(from);begin=false;}
+                chain.push(to);fine_faces.insert(owners[edge]);previous=to;
+                if points[to]==points[a]{break;}
+            }
+            if !valid||chain.len()<3||chain.last().is_none_or(|i|points[*i]!=points[a]){continue;}
+            let first=chain[0];let last=*chain.last().unwrap();let interior=&chain[1..chain.len()-1];
+            if interior.iter().any(|i|[a,z].contains(i)){continue;}
+            // Actual coarse/fine endpoint fields agree exactly. On every
+            // existing fine knot the UV vector has the same exact rational
+            // affine parameter as geometry, and authored unit frame/skin
+            // support is constant over the full subdivided edge.
             let mut compatible=true;
             for (k,v) in &lanes{let rows=v.as_array().unwrap();if rows.is_empty(){continue;}
-                if rows[a]!=rows[right[1]]||rows[z]!=rows[left[0]]{compatible=false;break;}
+                if rows[a]!=rows[last]||rows[z]!=rows[first]{compatible=false;break;}
                 if matches!(*k,"uv"|"uvs"){
                     let uv=|v:&Value|->Option<[f64;3]>{let r=v.as_array().filter(|r|r.len()==2)?;Some([r[0].as_f64()?,r[1].as_f64()?,0.])};
-                    let (Some(a),Some(z),Some(m))=(uv(&rows[a]),uv(&rows[z]),uv(&rows[m]))else{compatible=false;break};
-                    let(mid,e)=crate::native_geometry::midpoint_with_error(a,z,b,c)?;if e!=0.||mid!=m{compatible=false;break;}
-                }else if *k!="vertices"&&(rows[a]!=rows[z]||rows[a]!=rows[m]){compatible=false;break;}
+                    let (Some(ua),Some(uz))=(uv(&rows[a]),uv(&rows[z]))else{compatible=false;break};
+                    for &i in interior{let Some(um)=uv(&rows[i])else{compatible=false;break};
+                        if !crate::native_geometry::exact_edge_interpolant(points[a],points[z],points[i],Some([ua,uz,um]),b,c)?{compatible=false;break;}
+                    }
+                }else if *k!="vertices"&&(rows[a]!=rows[z]||interior.iter().any(|i|rows[a]!=rows[*i])){compatible=false;}
+                if !compatible{break;}
             }
             if !compatible{continue;}
             let Some(other)=edges.faces[face].iter().find(|i|**i!=a&&**i!=z).copied()else{continue};
-            touched.insert(face);touched.insert(owners[left]);touched.insert(owners[right]);selected.push((face,a,z,m,other));
+            touched.insert(face);touched.extend(fine_faces);
+            subdivisions=subdivisions.checked_add(interior.len()).ok_or("E_LIMIT: actual nonconforming source subdivisions")?;
+            if interior.len()!=1{all_midpoints=false;}else if all_midpoints{let(mid,error)=crate::native_geometry::midpoint_with_error(points[a],points[z],b,c)?;all_midpoints=error==0.&&mid==points[interior[0]];}
+            selected.push((face,a,z,interior.iter().rev().copied().collect(),other));
         }
         if selected.is_empty(){return Ok(None);}
-        let mut target=part.clone();let mut req=requirements.clone();
-        for (ordinal,&(face,a,z,m,other)) in selected.iter().enumerate(){b.charge(64,c)?;
-            let mid=n+ordinal;
-            for (key,value) in &lanes{let rows=value.as_array().unwrap();if !rows.is_empty(){target[*key].as_array_mut().unwrap().push(rows[m].clone());}}
-            let faces=target["triangles"].as_array_mut().unwrap();faces[face]=json!([a,mid,other]);faces.push(json!([mid,z,other]));
-            req["faceLabels"].as_array_mut().unwrap().push(labels[face].clone());
-            if let Some(rows)=face_materials{target["faceMaterials"].as_array_mut().unwrap().push(rows[face].clone());}
+        // Each new coarse chart row is copied from one actual fine source
+        // vertex after the exact interpolation proof. Reserve its actual
+        // full attribute and companion-face bytes before producing anything.
+        let added=selected.iter().try_fold(0u64,|sum,(face,_,_,knots,_)|->Result<u64>{
+            knots.iter().try_fold(sum,|sum,&i|->Result<u64>{let material_bytes=face_materials.map(|r|crate::native_program::value_bytes(&r[*face],b.max_bytes,0)).transpose()?.unwrap_or(0);
+                let mut bytes=512u64.checked_add(crate::native_program::value_bytes(&labels[*face],b.max_bytes,0)?).and_then(|v|v.checked_add(material_bytes)).ok_or("E_LIMIT: actual copied face labels")?;
+                for(_,lane)in &lanes{let rows=lane.as_array().unwrap();if !rows.is_empty(){bytes=bytes.checked_add(crate::native_program::value_bytes(&rows[i],b.max_bytes,0)?).ok_or("E_LIMIT: actual fine chart interpolant")?;}}
+                sum.checked_add(bytes).ok_or_else(||"E_LIMIT: actual fine chart copy".into())
+            })
+        })?;
+        b.reserve(added.checked_mul(2).ok_or("E_LIMIT: actual fine chart temporary output")?)?;
+        let mut target=part.clone();let mut req=requirements.clone();let mut next_index=n;
+        for (face,a,z,knots,other) in &selected{
+            let mut coarse=vec![*a];
+            for &m in knots{b.charge(64,c)?;coarse.push(next_index);next_index=next_index.checked_add(1).ok_or("E_LIMIT: coarse chart new vertex")?;
+                for (key,value) in &lanes{let rows=value.as_array().unwrap();if !rows.is_empty(){target[*key].as_array_mut().unwrap().push(rows[m].clone());}}
+            }
+            coarse.push(*z);
+            let faces=target["triangles"].as_array_mut().unwrap();faces[*face]=json!([coarse[0],coarse[1],other]);
+            for pair in coarse.windows(2).skip(1){b.charge(32,c)?;faces.push(json!([pair[0],pair[1],other]));
+                req["faceLabels"].as_array_mut().unwrap().push(labels[*face].clone());
+                if let Some(rows)=face_materials{target["faceMaterials"].as_array_mut().unwrap().push(rows[*face].clone());}
+            }
         }
         let Some(mut weld)=exact_plan(&target,&req,false,b,c)?else{return Ok(None)};
         let Some(points)=weld.part["vertices"].as_array().unwrap().iter().map(vec3).collect::<Option<Vec<_>>>()else{return Ok(None)};
@@ -185,9 +230,10 @@ pub(super) fn plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&A
         let (_,findings)=tree.surface_intersections(&faces,pair_bound.max(1),1,b,c)?;
         if !findings.is_empty(){return Ok(None);}
         weld.evidence["independentExactSurfaceIntersectionCheck"]=json!(true);
-        weld.evidence["nonconformingSourceEdges"]=json!(selected.iter().map(|&(face,a,z,m,_)|json!({"sourceFace":face,"coarseEdge":[a,z],"fineMidpoint":m})).collect::<Vec<_>>());
+        weld.evidence["nonconformingSourceEdges"]=json!(selected.iter().map(|(face,a,z,knots,_)|json!({"sourceFace":face,"coarseEdge":[a,z],"fineInteriorVertices":knots})).collect::<Vec<_>>());
         weld.evidence["topologyBefore"]=shape_value(before);
-        weld.evidence["exactMidpointSubdivision"]=json!(true);
+        weld.evidence["exactMidpointSubdivision"]=json!(all_midpoints);
+        weld.evidence["exactNonconformingSubdivision"]=json!(true);weld.evidence["actualFineKnots"]=json!(subdivisions);
         weld.memory=crate::native_program::value_bytes(&weld.part,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&weld.requirements,b.max_bytes,0)?).and_then(|v|v.checked_add(crate::native_program::value_bytes(&weld.evidence,b.max_bytes,0).ok()?)).ok_or("E_LIMIT: retained T seam correction")?;
         Ok(Some(weld))
     })?;
@@ -197,6 +243,25 @@ pub(super) fn plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&A
 #[cfg(test)]
 mod nonconforming_test{
     use super::*;
+    #[test]fn arbitrary_actual_fine_chain_conforms_without_rounding_or_losing_interpolants()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<30);
+        let part=json!({"id":"panel","vertices":[[0,0,0],[4,0,0],[0,2,0],[4,0,0],[3,0,0],[1,0,0],[0,0,0],[2,-2,0]],
+            "triangles":[[0,1,2],[3,4,7],[4,5,7],[5,6,7]],"normals":vec![[0,0,1];8],
+            "uv":[[0,0],[1,0],[0,1],[1,0],[0.75,0],[0.25,0],[0,0],[0.5,1]],"weights":vec![[0.6,0.4];8],"joint_indices":vec![[0,1];8],
+            "faceMaterials":[0,1,1,1],"material":0});
+        let req=json!({"component":"panel","connectedComponents":1,"boundaryLoops":1,"genusSum":0,"faceLabels":["panel","trim","trim","trim"],"protectedVertices":[],"featureEdges":[],"targetEdgeLength":1.,"uvMode":"preserve"});
+        let result=plan(&part,&req,false,&mut b,&c)?.expect("exact arbitrary nonconforming chart chain");
+        assert_eq!(result.part["triangles"].as_array().unwrap().len(),6);
+        assert_eq!(result.part["vertices"].as_array().unwrap().len(),6);
+        assert_eq!(result.part["faceMaterials"],json!([0,1,1,1,0,0]));
+        assert_eq!(result.requirements["faceLabels"],json!(["panel","trim","trim","trim","panel","panel"]));
+        assert_eq!(result.evidence["actualFineKnots"],2);assert_eq!(result.evidence["exactMidpointSubdivision"],false);
+        assert_eq!(result.evidence["independentExactSurfaceIntersectionCheck"],true);
+        let mut invalid=part.clone();invalid["uv"][4]=json!([0.8,0]);
+        assert!(plan(&invalid,&req,false,&mut b,&c)?.is_none());
+        let mut invalid=part.clone();invalid["vertices"][4]=json!([3,0.0001,0]);
+        assert!(plan(&invalid,&req,false,&mut b,&c)?.is_none());Ok(())
+    }
     #[test]fn actual_coarse_fine_chart_seam_preserves_surface_and_skin()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<29);
         let part=json!({"id":"panel","vertices":[[0,0,0],[2,0,0],[0,1,0],[2,0,0],[1,0,0],[0,0,0],[1,-1,0]],

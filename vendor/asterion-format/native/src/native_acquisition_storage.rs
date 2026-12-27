@@ -583,6 +583,38 @@ impl Storage{
         }
         Ok(reference)
     }
+    /// Authenticate a repeated positive-zero record by checking each
+    /// distinct actual immutable page once. The independent deterministic
+    /// full zero digest is already known from exact zero construction. No
+    /// cached digest supplies authority for missing bytes or a nonzero page.
+    fn known_positive_zero_record(&self,record:&Value,shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<bool>{
+        if record["dtype"]!="f64le"||integers(&record["shape"])?!=shape{return Ok(false);}
+        let expected=(extent(shape)? as u64).checked_mul(8).ok_or("E_LIMIT: zero record extent")?;
+        if expected==0||record["bytes"].as_u64()!=Some(expected){return Ok(false);}
+        let capacity=usize::try_from(b.max_bytes/256/128).unwrap_or(usize::MAX);
+        let known=ZERO_DIGESTS.get_or_init(||Mutex::new(ZeroDigestMemo::default())).lock().ok()
+            .and_then(|mut memo|memo.get(expected,capacity));
+        let Some(known)=known else{return Ok(false);};
+        if operative::field(record,"sha256")?!=digest_text(known){return Ok(false);}
+        let spans=record["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: positive-zero record spans")?;
+        let first=&spans[0];let page=size(first)?;
+        if page%8!=0||page>1<<20||spans.len()as u64!=expected.div_ceil(page){return Ok(false);}
+        let mut remaining=expected;
+        for reference in spans{
+            b.charge(16,c)?;self.authorize(reference)?;
+            let n=remaining.min(page);
+            if size(reference)?!=n||(n==page&&reference!=first){return Ok(false);}
+            remaining-=n;
+        }
+        if remaining!=0{return Ok(false);}
+        let prove=|reference:&Value,b:&mut NumericBudget|self.read_span(reference,b,c,|raw|{
+            if raw.iter().any(|byte|*byte!=0){return Err("E_INTEGRITY: nonzero actual byte in positive-zero record".into());}Ok(())
+        });
+        prove(first,b)?;
+        let last=spans.last().ok_or("E_INTEGRITY: positive-zero record tail")?;
+        if last!=first{prove(last,b)?;}
+        Ok(true)
+    }
     fn save_span(&self,raw:&[u8],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         b.charge((raw.len()as u64).checked_mul(4).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: actual acquisition output work")?,c)?;
         let sha=format!("{:x}",Sha256::digest(raw));let native=Digest::chunk(ChunkKind::NATIVE,raw).to_string();
@@ -1378,6 +1410,11 @@ impl CheckpointStorage for Storage{
     }
     fn accumulate_squares(&self,record:&Value,sum:&mut f64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         let shape=integers(&record["shape"])?;
+        if b.acceleration.consume_complete_paged_adjoint()&&self.known_positive_zero_record(record,&shape,b,c)?{
+            *sum+=0.0;
+            if !sum.is_finite(){return Err("E_NUMERIC: exact streamed gradient norm overflow".into());}
+            return Ok(());
+        }
         self.read(record,8,&shape,"f64le",b,c,|word|{
             let x=f64::from_le_bytes(word.try_into()?);*sum+=x*x;
             if !sum.is_finite(){return Err("E_NUMERIC: exact streamed gradient norm overflow".into());}Ok(())
@@ -1415,21 +1452,23 @@ impl CheckpointStorage for Storage{
                 row["first"]==*gradient&&row["second"]==*gradient{
                 // This ordered cursor authenticates the content and complete
                 // logical digest while reusing consecutive identical pages.
-                let mut cursor=Cursor::new(self,gradient,&shape,8,"f64le")?;
-                let window=cursor.window(b,c)?;
-                b.reserve(window.checked_add(65536).ok_or("E_LIMIT: inactive optimizer window")?)?;
-                let zero=(||->Result<bool>{
-                    cursor.buffer.try_reserve_exact(usize::try_from(window)?)?;
-                    let mut all=true;
-                    for start in (0..n).step_by(4096){
-                        let raw=cursor.take((n-start).min(4096),b,c)?;
-                        b.charge(raw.len()as u64,c)?;
-                        if raw.iter().any(|byte|*byte!=0){all=false;}
-                    }
-                    cursor.finish()?;Ok(all)
-                })();
-                b.release(window+65536);
-                if zero?{
+                let zero=if self.known_positive_zero_record(gradient,&shape,b,c)?{true}else{
+                    let mut cursor=Cursor::new(self,gradient,&shape,8,"f64le")?;
+                    let window=cursor.window(b,c)?;
+                    b.reserve(window.checked_add(65536).ok_or("E_LIMIT: inactive optimizer window")?)?;
+                    let zero=(||->Result<bool>{
+                        cursor.buffer.try_reserve_exact(usize::try_from(window)?)?;
+                        let mut all=true;
+                        for start in (0..n).step_by(4096){
+                            let raw=cursor.take((n-start).min(4096),b,c)?;
+                            b.charge(raw.len()as u64,c)?;
+                            if raw.iter().any(|byte|*byte!=0){all=false;}
+                        }
+                        cursor.finish()?;Ok(all)
+                    })();
+                    b.release(window+65536);zero?
+                };
+                if zero{
                     self.validate_record(&row["tensor"],false,b,c)?;
                     // Preserve fixed historical output geometry and charge
                     // retained descriptor copies as real live metadata.
@@ -2006,6 +2045,13 @@ mod tests{
             Ok(if i%3==0{-0.0f32}else if i%3==1{0.125}else{-0.25}),b,&c))?;
         let zero=exact.with_live_scope(|b|storage.zero_f64(&shape,b,&c))?;
         let row=json!({"tensor":weights,"first":zero,"second":zero});
+        let mut baseline_norm=-0.0f64;
+        let before=reads.used();storage.accumulate_squares(&zero,&mut baseline_norm,&mut exact,&c)?;
+        let reference_norm_reads=reads.used()-before;
+        let mut accelerated_norm=-0.0f64;
+        let before=reads.used();storage.accumulate_squares(&zero,&mut accelerated_norm,&mut fast,&c)?;
+        assert_eq!(baseline_norm.to_bits(),accelerated_norm.to_bits());
+        assert!(reads.used()-before<reference_norm_reads);
         let controls=[0.001,0.0,0.9,0.999,1e-8,0.0,0.5,0.1,0.001];
         let before=reads.used();let original=exact.with_live_scope(|b|storage.update_adamw(&row,&zero,controls,b,&c))?;
         let reference_reads=reads.used()-before;

@@ -2,14 +2,20 @@ package com.ailm.android.runtime
 
 import org.json.JSONArray
 
-/** Only a Review ordering hint for one actual grouped subject. Previously
- * every region had to be ambiguous and supply an alternate-view hint; an
- * already independently identified agreeing region incorrectly prevented a
- * useful whole-subject suggestion. Conflicts or missing regions still defer. */
+/** Only Review ordering for one actual grouped subject. Correlated regions
+ * never multiply confidence. A complete candidate scan can offer an exact
+ * reference/Index witness even if some K01 graph comparisons are unavailable. */
 object CoreE08ReviewPriority{
-    data class Hint(val identity:String,val reviewedRetrieval:Boolean,val agreeingIdentifiedRegions:Int){
-        fun explanation()=if(reviewedRetrieval)"alternate viewpoint and reviewed identity evidence" else
-            if(agreeingIdentifiedRegions>0)"alternate viewpoint and agreeing identified region" else "alternate viewpoint"
+    data class Hint(val identity:String,val reviewedRetrieval:Boolean,val agreeingIdentifiedRegions:Int,
+                    val unscoredReferenceRegions:Int=0,val independentIndexRegions:Int=0){
+        fun explanation()=when{
+            independentIndexRegions>0 && unscoredReferenceRegions>0->"K07 attributes, reference geometry and reviewed visual contrast; some comparisons unavailable"
+            independentIndexRegions>0->"K07 attributes and reviewed visual contrast; linked Character reference unavailable"
+            unscoredReferenceRegions>0->"reference geometry and reviewed visual contrast; calibrated comparison unavailable"
+            reviewedRetrieval->"alternate viewpoint and reviewed identity evidence"
+            agreeingIdentifiedRegions>0->"alternate viewpoint and agreeing identified region"
+            else->"alternate viewpoint"
+        }
     }
     fun consensus(members:JSONArray):Hint?{
         if(members.length()==0)return null
@@ -17,6 +23,8 @@ object CoreE08ReviewPriority{
         var reviewHints=0
         var reviewedRetrieval=false
         var identified=0
+        var unscored=0
+        var index=0
         for(i in 0 until members.length()){
             val member=members.getJSONObject(i)
             val chosen=if(member.optString("status")=="identified-inferred"&&member.opt("canonical_write")==false&&
@@ -27,15 +35,33 @@ object CoreE08ReviewPriority{
                 val view=member.optJSONObject("alternateViewReview")?.takeIf{
                     it.optString("scope")=="review-first-not-identity"&&it.opt("canonicalWrite")==false
                 }?:return null
-                if(member.optString("status")!="ambiguous"||member.optJSONObject("knownness")?.optBoolean("permitsIdentity")!=true)return null
+                if(member.optJSONObject("knownness")?.optBoolean("permitsIdentity")!=true)return null
+                val basis=view.optString("basis")
+                when(member.optString("status")){
+                    "ambiguous"->if(basis!="geometry-only"&&basis!="geometry-and-reviewed-retrieval")return null
+                    "unresolved"->{
+                        // The native decision explicitly distinguishes an
+                        // exhaustive candidate scan from scored comparison
+                        // coverage. Only its actual review-first witness
+                        // can support the unavailable-comparison case.
+                        if(member.opt("pageScanComplete")!=true||member.opt("complete")!=false||
+                            member.opt("canonical_write")!=false||!member.isNull("identity"))return null
+                        when(basis){
+                            "unscored-reference-and-reviewed-retrieval"->unscored++
+                            "independent-index-and-reviewed-contrast"->index++
+                            else->return null
+                        }
+                    }
+                    else->return null
+                }
                 reviewHints++
-                reviewedRetrieval=reviewedRetrieval||view.optString("basis")=="geometry-and-reviewed-retrieval"
+                reviewedRetrieval=reviewedRetrieval||basis!="geometry-only"
                 view.optString("identity").takeIf{it.isNotBlank()}
             }?:return null
             if(identity!=null&&identity!=chosen)return null
             identity=chosen
         }
         // Never create another Review for an already fully identified group.
-        return identity?.takeIf{reviewHints>0}?.let{Hint(it,reviewedRetrieval,identified)}
+        return identity?.takeIf{reviewHints>0}?.let{Hint(it,reviewedRetrieval,identified,unscored,index)}
     }
 }

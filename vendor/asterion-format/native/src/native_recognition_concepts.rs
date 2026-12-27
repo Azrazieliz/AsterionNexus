@@ -309,8 +309,8 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         fit_cache::field(class_hashes.entry(key).or_default(),&fit_cache::finish(hash));
     }
     let digests=class_hashes.into_iter().map(|(key,mut h)|{
-        fit_cache::field(&mut h,"attribute-projection-and-apertures/v3-group-balanced");
-        if key.0=="subject"&&identity_metric::identity(&key.1){fit_cache::field(&mut h,"identity-reviewed-contrast/v1");}
+        fit_cache::field(&mut h,"attribute-projection-and-apertures/v4-group-balanced-contrast");
+        if key.0=="subject"&&identity_metric::identity(&key.1){fit_cache::field(&mut h,"identity-reviewed-contrast/v2-balanced");}
         (key,fit_cache::finish(h))
     }).collect::<BTreeMap<_,_>>();
     let prior=&payload["fitReuse"];

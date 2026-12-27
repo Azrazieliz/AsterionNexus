@@ -44,20 +44,18 @@ fn nearest(x:&[f64],modes:&[Vec<f64>],b:&mut Budget,c:&AtomicBool)->Result<Optio
 fn correct(score:Option<f64>,positive:bool)->bool{score.is_some_and(|s|if positive{s>0.}else{s<0.})}
 pub(super) fn fit(rows:&[&Value],population:&Value,linear:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
-        // Single-view-only reviewed classes cannot benefit from this
-        // alternative. Reject before allocating any feature vectors.
-        let mut fit_counts=BTreeMap::<(&str,bool),usize>::new();
+        // A rare apparent resemblance may be a single misleading source,
+        // even when each independent source contains only one observed
+        // aperture. Test the corroborated geometry in both cases.
         let mut fit_sign_groups=[BTreeSet::new(),BTreeSet::new()];
         for row in rows{
             b.charge(1,c)?;
             let group=qualification_group(row)?;
             if held(group){continue;}
             let positive=row["positive"].as_bool().ok_or("E_EVIDENCE: explicit reviewed attribute sign")?;
-            if !fit_counts.contains_key(&(group,positive)){b.reserve(128)?;}
-            *fit_counts.entry((group,positive)).or_default()+=1;
-            fit_sign_groups[usize::from(positive)].insert(group);
+            if fit_sign_groups[usize::from(positive)].insert(group){b.reserve(128)?;}
         }
-        if fit_sign_groups.iter().any(|g|g.len()<2)||!fit_counts.values().any(|n|*n>1){return Ok(Value::Null);}
+        if fit_sign_groups.iter().any(|g|g.len()<2){return Ok(Value::Null);}
         let mut fit:[Groups;2]=Default::default();let mut check:[Groups;2]=Default::default();
         let mut seen=BTreeSet::new();let mut train_vectors=BTreeMap::<Vec<u64>,usize>::new();let mut d=None;
         // First pass: fit only. The exact-source/aperture/sign combination
@@ -85,8 +83,7 @@ pub(super) fn fit(rows:&[&Value],population:&Value,linear:&Value,b:&mut Budget,c
                 }else{train_vectors.insert(key,k);fit[k].entry(group.to_owned()).or_default().push(x);}
             }
         }
-        if fit.iter().any(|sign|sign.len()<2)||check.iter().any(Groups::is_empty)||
-            !fit.iter().flat_map(|sign|sign.values()).any(|x|x.len()>1){return Ok(Value::Null);}
+        if fit.iter().any(|sign|sign.len()<2)||check.iter().any(Groups::is_empty){return Ok(Value::Null);}
         let raw=[averaged(&fit[0],&Value::Null,b,c)?,averaged(&fit[1],&Value::Null,b,c)?];
         let adapted=[averaged(&fit[0],population,b,c)?,averaged(&fit[1],population,b,c)?];
         let mut outcomes=BTreeMap::<&str,(bool,bool)>::new();let mut held_count=0usize;
@@ -126,7 +123,7 @@ pub(super) fn fit(rows:&[&Value],population:&Value,linear:&Value,b:&mut Budget,c
         b.reserve(output_bytes)?;b.charge(output_work,c)?;
         Ok(json!({"schema":SCHEMA,"state":"qualified-attribute-aperture-priority","dimension":d,
             "fitViews":{"negative":fit[0],"positive":fit[1]},"heldSourceGroups":outcomes.len(),"heldApertures":held_count,
-            "improvedSourceGroups":gains,"baseline":"fit-only-raw-and-adapted-averages-plus-qualified-linear-projection",
+            "improvedSourceGroups":gains,"requiresMultipleAperturesPerSource":false,"baseline":"fit-only-raw-and-adapted-averages-plus-qualified-linear-projection",
             "sourceDisjoint":true,"canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false}))
     })
 }
@@ -162,4 +159,32 @@ pub(super) fn score(model:&Value,raw:&[f64],b:&mut Budget,c:&AtomicBool)->Result
         }
         Ok(Some((margins[1],margins[0])))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn single_aperture_sources_can_corroborate_rare_view_against_isolated_false_match(){
+        let row=|source:char,positive:bool,degrees:f64|{
+            let theta=degrees.to_radians();
+            json!({"source":source.to_string().repeat(64),"positive":positive,
+                "scope":"subject","aperture":"one-real-region","embedding":[theta.cos(),theta.sin()]})
+        };
+        let examples=[row('1',true,20.),row('2',true,40.),row('3',false,0.),row('5',false,180.),
+            row('4',true,5.),row('8',false,-90.)];
+        let mut b=Budget::new(1<<20,1<<20);let c=AtomicBool::new(false);
+        let model=fit(&examples.iter().collect::<Vec<_>>(),&Value::Null,&Value::Null,&mut b,&c).unwrap();
+        assert_eq!(model["state"],"qualified-attribute-aperture-priority");
+        assert_eq!(model["improvedSourceGroups"],1);
+        let theta=5f64.to_radians();
+        let (p,n)=score(&model,&[theta.cos(),theta.sin()],&mut b,&c).unwrap().unwrap();
+        assert!(p>n);
+        let (p,n)=score(&model,&[0.,-1.],&mut b,&c).unwrap().unwrap();
+        assert!(p<n);
+        // Another copy of the same fitting depiction does not meet the
+        // independent source threshold for the positive class.
+        let mut linked=examples.clone();linked[1]["qualificationGroup"]=json!("1".repeat(64));
+        assert!(fit(&linked.iter().collect::<Vec<_>>(),&Value::Null,&Value::Null,&mut b,&c).unwrap().is_null());
+    }
 }

@@ -1175,6 +1175,7 @@ internal object NexusKnowledgeFiles {
                     NexusNativeTaskOptions.applyOpeningGrant(options,admission)
                     NexusResidentBudget.requireOpening(c,options)
                     signal.throwIfCanceled()
+                    var motionPhaseIntent=false
                     val manifest=NativePackage.openEmbedded(checked,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reopened->
                         signal.setOnCancelListener(reopened::cancel)
                         try{
@@ -1206,6 +1207,14 @@ internal object NexusKnowledgeFiles {
                                     .put("inputs",JSONObject().put("native",JSONObject()).put("context",JSONObject())).toString())).getJSONObject("result")
                                 require(actual.getString("schema")=="asterion.written-method-evaluation/1"&&
                                     actual.getJSONArray("trace").length()==policy.getJSONArray("rules").length())
+                            }
+                            if(profile=="K06"&&conceptSource!=null){
+                                val root=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                                val response=JSONObject(reopened.request(JSONObject().put("method","nativeQuery").put("operation","get")
+                                    .put("kind","objects").put("id",root).put("pointer","/payload/data/motionPhaseIntent").put("limit",1).toString()))
+                                val entry=response.getJSONArray("records")
+                                if(response.getBoolean("complete")&&entry.length()==1&&entry.getJSONObject(0).getString("id")==root&&entry.getJSONObject(0).getBoolean("present"))
+                                    motionPhaseIntent=NexusMotionPhaseCooperation.validated(entry.getJSONObject(0).optJSONObject("value"),conceptSource.sha)
                             }
                             val report=closure.getJSONObject("report")
                             require(report.getString("namespace")==namespace&&report.getString("profile")==profile&&
@@ -1246,7 +1255,7 @@ internal object NexusKnowledgeFiles {
                     signedCreator?.let{row.put("signedCreator",it.task.receipt())}
                     writtenSource?.let{row.put("title",it.name).put("writtenSourceSha256",it.sha)
                         .put("authoredWrittenMethodology",true).put("writtenPolicyInspected",true)}
-                    conceptSource?.let{row.put("title",it.name).put("conceptSourceSha256",it.sha).put("conceptAuthored",true)}
+                    conceptSource?.let{row.put("title",it.name).put("conceptSourceSha256",it.sha).put("conceptAuthored",true);if(motionPhaseIntent)row.put("motionPhaseIntent",true)}
                     referenceSources?.let{source->
                         row.put("title",source.title).put("referenceConstruction",true)
                             .put("referenceCount",source.evidence.size)

@@ -122,11 +122,13 @@ internal object NexusE08DirectEvidence {
             val subject=subjects.getJSONObject(i);val label="Subject "+(i+1)
             val members=subject.optJSONArray("members")?:continue
             if(subject.isNull("identity")){
-                CoreE08ReviewPriority.consensus(members)?.let{add(label+" · review first ("+it.explanation()+"): "+it.identity)}
+                val hint=CoreE08ReviewPriority.consensus(members)
+                hint?.let{add(label+" · review first ("+it.explanation()+"): "+it.identity)}
                 val candidates=(0 until members.length()).mapNotNull{j->members.getJSONObject(j)
                     .optJSONObject("rankSummary")?.optJSONObject("best")?.optString("identity")?.takeIf{it.isNotBlank()}}.distinct()
+                    .filter{it!=hint?.identity}
                 if(candidates.isNotEmpty())add(label+" · possible: "+candidates.joinToString(", "))
-                else add(label+" · unknown identity")
+                else if(hint==null)add(label+" · unknown identity")
             }
             for(j in 0 until members.length())tags(label,members.getJSONObject(j).optJSONObject("characterization"))
         }

@@ -20,4 +20,21 @@ class CoreE08ReviewPriorityTest{
         assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(accepted("CH1"),accepted("CH1")))))
         assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(ambiguous("CH1"),ambiguous("CH2")))))
     }
+    private fun unavailable(identity:String,basis:String)=ambiguous(identity).put("status","unresolved")
+        .put("pageScanComplete",true).put("complete",false).put("canonical_write",false).also{
+            it.getJSONObject("alternateViewReview").put("basis",basis)
+        }
+    @Test fun completeUnscoredIndexAndReferenceEvidenceCanAgreeWithoutForcingIdentity(){
+        val index=unavailable("CH1","independent-index-and-reviewed-contrast")
+        val reference=unavailable("CH1","unscored-reference-and-reviewed-retrieval")
+        val single=CoreE08ReviewPriority.consensus(JSONArray(listOf(index)))
+        assertEquals("CH1",single?.identity);assertEquals(1,single?.independentIndexRegions)
+        val grouped=CoreE08ReviewPriority.consensus(JSONArray(listOf(index,reference,accepted("CH1"))))
+        assertEquals("CH1",grouped?.identity)
+        assertEquals(1,grouped?.independentIndexRegions);assertEquals(1,grouped?.unscoredReferenceRegions)
+        assertEquals(1,grouped?.agreeingIdentifiedRegions)
+        assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(index,accepted("CH2")))))
+        assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(index.put("pageScanComplete",false)))))
+        assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(reference.put("status","unknown-perceptual-domain")))))
+    }
 }

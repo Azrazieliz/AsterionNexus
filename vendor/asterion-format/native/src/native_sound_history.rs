@@ -7,6 +7,7 @@ use crate::owned_sound_corpus::{CausalHistory,SoundHistoryCell as Cell,macro_rea
 use sha2::{Sha256,Digest as _};
 
 pub(super) const POLICY:&str="asterion.causal-sound-history/1";
+#[path="sound_section_relation.rs"]mod section_relation;
 const DOMAIN:&str="native-causal-sound-history";
 // Host journals transport exact moment bits, not decimal JSON floats.
 // Android/JS/V8 number formatting must never perturb a resumed native sum
@@ -89,7 +90,7 @@ pub(super) struct State{
     digest:String,
     macro_plan:Option<Value>,
     feedback:bool,reprise:bool,progress:Option<realization::Progress>,outcome:Option<Value>,
-    rate:u64,
+    rate:u64,section:Option<section_relation::Section>,
 }
 impl State{
     pub(super) fn open(q:&Value,layout:&Layout,revision:&str,b:&mut Budget<'_>)->Result<Option<Self>>{
@@ -104,7 +105,8 @@ impl State{
             // Older host clients remain functional. Only a genuinely new
             // stream can start a complete history; never invent past frames.
             if position!=0{return Ok(None);}
-            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,reprise,progress:None,outcome:None,rate:layout.rate as u64}));
+            let section=section_relation::Section::open(q,None,0,layout.channels)?;
+            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,reprise,progress:None,outcome:None,rate:layout.rate as u64,section}));
         };
         let body=&raw["body"];
         let _=super::super::canvas::bytes(operative::field(body,"lastPcmSha256")?,32)?;
@@ -125,6 +127,7 @@ impl State{
             if last.abs()>1.{return Err("E_EVIDENCE: causal last sample".into());}
             history.last[ch]=last;
         }
+        let section=section_relation::Section::open(q,body.get("sectionState"),position,layout.channels)?;
         let macro_plan=body.get("macroPlan").map(|v|validate_macro(v,position,layout.rate as u64)).transpose()?;
         if feedback!=(body["macroRealizationPolicy"]==realization::POLICY)||reprise!=(body["macroReprisePolicy"]==reprise::POLICY){return Err("E_INTEGRITY: retained macro realization route changed".into())}
         if let Some(plan)=&macro_plan{
@@ -164,9 +167,13 @@ impl State{
             (true,None,None)|(false,_,None)=>{},
             _=>return Err("E_INTEGRITY: incomplete actual Sound reprise witness".into()),
         }
-        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,reprise,progress,outcome,rate:layout.rate as u64}))
+        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,reprise,progress,outcome,rate:layout.rate as u64,section}))
+    }
+    pub(super) fn section_condition(&self,goal:&str,score:usize)->Result<(String,Option<Value>)>{
+        if let Some(section)=&self.section{section.condition(goal,score)}else{Ok((goal.to_owned(),None))}
     }
     pub(super) fn macro_plan(&self,context:&str,maximum_delivery:u64)->Option<Value>{
+        if self.section.as_ref().is_some_and(section_relation::Section::boundary){return None}
         let row=self.macro_plan.as_ref()?;
         if row["contextDigest"]!=context||self.history.frames.checked_add(maximum_delivery)? > row["expiresAt"].as_u64()?{return None}
         Some(row.clone())
@@ -231,6 +238,7 @@ impl State{
                 controls::append(&mut digest,code);*v=code as f64/8388608.;actual[i]=code;
             }
             self.history.append(&frame[..self.history.channels],&charge)?;
+            if let Some(section)=self.section.as_mut(){charge(self.history.channels as u64*4)?;section.append(&frame[..self.history.channels])?;}
             if let Some(progress)=self.progress.as_mut(){
                 charge(8*self.history.channels as u64)?;
                 if !progress.future.full(){progress.future.append(&actual[..self.history.channels])?;}
@@ -249,6 +257,7 @@ impl State{
         let mut body=json!({"schema":POLICY,"root":self.root,"revision":self.revision,"position":h.frames,"channels":h.channels,
             "cellFrames":h.cell_frames,"maximumCells":h.maximum_cells,"cells":h.cells.iter().map(cell).collect::<Vec<_>>(),
             "partial":cell(&h.partial),"last":h.last.map(bits),"lastPcmSha256":last_sha});
+        if let Some(section)=&self.section{body["sectionState"]=section.wire();}
         if let Some(plan)=&self.macro_plan{
             if plan["expiresAt"].as_u64().is_some_and(|end|end>h.frames){body["macroPlan"]=plan.clone();}
         }
